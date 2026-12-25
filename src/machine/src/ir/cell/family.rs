@@ -1,21 +1,23 @@
-//! The objects each cell or buffer value can be, found before any routine
-//! is written, so that an object is given up by code that knows what it
-//! holds. Enter through [`Families::of`].
+//! Finds which objects each cell or buffer value can be, so that a release
+//! routine only handles the fields its objects can have. Enter through
+//! [`Families::of`].
 //!
-//! A family is a set of the types that are built: one type, the members of
-//! a slot type, or what a leaf holds where objects built alike hold objects
-//! of several types there. It is read from the classes of the values that
-//! build and read objects, in one walk over those instructions. A family is
-//! closed: every cell of one is built by an [`Op::Cell`] of one of its
-//! types or laid out before the program runs and never freed.
+//! A family is a set of types that the program builds: a single type, the
+//! members of a slot type, or the types that a leaf can hold. A leaf can hold
+//! several types if objects of the same shape are built with different ones.
+//! Families are read from the classes of the values that build and read
+//! objects, in one walk over the program.
 //!
-//! A cell built in a region is not counted, and never given up alone, so
-//! its family does not list its shape.
+//! A family is closed. Each of its cells was either built by an [`Op::Cell`] of
+//! one of its types, or is a constant, which is never freed. Cells built in a
+//! region are left out, because they have no count and are only released with
+//! their region.
 //!
-//! A value of a family of several types may be any of their objects, so
-//! one tag can be built of two shapes, and a buffer hold one of several
-//! elements. Such objects say which in their header: their variant,
-//! numbered among every type that shares a family with theirs.
+//! If a family has several types, a value may be an object of any of them. Two
+//! shapes can then have the same tag, and the elements of a buffer can have one
+//! of several shapes. The object's header holds a variant that tells them
+//! apart. Variants are numbered across all types that share a family, directly
+//! or through other types.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,8 +32,8 @@ impl Family {
     }
 }
 
-/// A cell a family's cells may be built as: a constructor's tag and the
-/// shape of its fields.
+/// A kind of cell in a family: its constructor's tag and the shape of its
+/// fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::ir) struct Built {
     pub tag: u32,
@@ -40,22 +42,21 @@ pub(in crate::ir) struct Built {
 
 type Leaf = (ShapeId, u32);
 
-/// The family of every cell and buffer value of a program.
+/// The family of every cell and buffer value in a program.
 pub(in crate::ir) struct Families {
     of_value: Vec<Option<Family>>,
-    /// Ordered by tag, then shape.
     built: Vec<BTreeSet<Built>>,
     children: Vec<BTreeMap<Leaf, Family>>,
     elements: Vec<BTreeSet<ShapeId>>,
-    /// The cells and elements of every type sharing a family with one of
-    /// each family's, whose order numbers the variants.
+    /// The cells and elements of all types in the same group as the family's.
+    /// Their order gives the variants their numbers.
     alike: Vec<std::rc::Rc<Held>>,
-    /// The types each family's objects may be, in order.
+    /// The types that the objects of each family may have, in order.
     members: Vec<Members>,
     list_forms: Vec<Option<super::super::ListForm>>,
 }
 
-/// What the objects of some types are built as and written with.
+/// The cells built as some types, and the elements written to their buffers.
 #[derive(Default)]
 struct Held {
     built: BTreeSet<Built>,
@@ -63,7 +64,7 @@ struct Held {
 }
 
 impl Families {
-    /// `regional` says which functions build their cells in a region.
+    /// `regional` returns whether a function builds its cells in a region.
     pub(in crate::ir) fn of(p: &Program, regional: &dyn Fn(FunctionId) -> bool) -> Self {
         let mut types = Types::new(p);
         for (id, function) in p.functions.iter_enumerated() {
@@ -78,20 +79,19 @@ impl Families {
         types.finish()
     }
 
-    /// The family of `value`, a cell or a buffer.
+    /// Returns the family of `value`, which must be a cell or a buffer.
     pub(in crate::ir) fn of_value(&self, value: ValueId) -> Family {
         self.of_value[value.index()].expect("a cell or buffer value has a family")
     }
 
-    /// The family of `value`, where it is a cell or a buffer.
+    /// Returns the family of `value`, or `None` if it isn't a cell or a buffer.
     pub(in crate::ir) fn find(&self, value: ValueId) -> Option<Family> {
         self.of_value[value.index()]
     }
 
-    /// The family of what leaf `index` of an object of `shape` in `family`
-    /// holds, where the program reads or builds one: a cell or buffer leaf
-    /// nothing reads or builds holds only objects laid out before the
-    /// program runs.
+    /// Returns the family of the objects in leaf `index` of an object. It is
+    /// `None` if the program never reads or builds such a leaf. Only constants
+    /// are then in a cell or buffer leaf.
     pub(in crate::ir) fn child(
         &self,
         family: Family,
@@ -105,14 +105,14 @@ impl Families {
         self.list_forms[family.index()]
     }
 
-    /// The shapes of the elements written to a family's buffers, in order.
+    /// Returns the shapes of the elements written to the family's buffers, in
+    /// order.
     pub(in crate::ir) fn elements(&self, family: Family) -> impl Iterator<Item = ShapeId> + '_ {
         self.elements[family.0].iter().copied()
     }
 
-    /// The shapes of the elements written to the buffers of every type
-    /// sharing a family with one of `family`'s, in the order that numbers
-    /// their variants.
+    /// Returns the shapes of the elements written to the buffers of every type
+    /// in the family's group, in the order that numbers their variants.
     pub(in crate::ir) fn elements_alike(
         &self,
         family: Family,
@@ -120,14 +120,13 @@ impl Families {
         self.alike[family.0].elements.iter().copied()
     }
 
-    /// The cells a family's own cells are built as, holding fields.
+    /// Returns the family's cells that have fields.
     pub(in crate::ir) fn built(&self, family: Family) -> impl Iterator<Item = Built> + '_ {
         self.built[family.0].iter().copied()
     }
 
-    /// Which of the shapes its tag is built as a cell is, among every type
-    /// sharing a family with one of `family`'s: zero where it is the only
-    /// one.
+    /// Returns the variant of `built`: its position among the cells with the
+    /// same tag in the family's group. It is zero if there is only one.
     pub(in crate::ir) fn variant(&self, family: Family, built: Built) -> u64 {
         let before = self.alike[family.0]
             .built
@@ -137,7 +136,7 @@ impl Families {
         u64::try_from(before).expect("a variant fits a word")
     }
 
-    /// Whether `built` shares its tag with another shape of its family.
+    /// Returns whether the family has another shape with the same tag.
     pub(in crate::ir) fn has_variants(&self, family: Family, built: Built) -> bool {
         self.built[family.0]
             .iter()
@@ -154,8 +153,8 @@ impl Families {
             .unwrap_or(0)
     }
 
-    /// The families an object of `family` may also be a value of: those
-    /// with a type of its own, itself among them.
+    /// Returns the families that an object of `family` may also belong to:
+    /// those that have a type in common with it, including itself.
     pub(in crate::ir) fn overlapping(&self, family: Family) -> impl Iterator<Item = Family> + '_ {
         let own = &self.members[family.0];
         self.all()
@@ -167,10 +166,10 @@ impl Families {
     }
 }
 
-/// The types an object may be, each one that is built, in order.
+/// The types that an object may have, in order.
 type Members = Vec<TypeId>;
 
-/// What each type that is built is built as, written with, and holds at
+/// The facts gathered for each type: its cells, its elements and the types in
 /// each leaf.
 struct Types<'a> {
     p: &'a Program,
@@ -188,7 +187,7 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// The types a value of `class` may be an object of.
+    /// Returns the types that an object of `class` may have.
     fn members(&self, class: Class) -> Members {
         let Some(ty) = class.object_type() else {
             return Vec::new();
@@ -252,15 +251,15 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// A buffer written with an element of `shape`, whose leaves follow
-    /// the first `skip` operands.
+    /// Records a write to a buffer. The leaves of the element follow the first
+    /// `skip` operands.
     fn write(&mut self, operands: &[ValueId], skip: usize, shape: ShapeId) {
         let class = self.p.class(operands[0]);
         self.store(class, shape);
         self.leaves(class, shape, &operands[skip..]);
     }
 
-    /// That objects of `parent` and `shape` hold `values` at their leaves.
+    /// Records that objects of `parent` with this shape hold `values`.
     fn leaves(&mut self, parent: Class, shape: ShapeId, values: &[ValueId]) {
         for (index, &value) in (0..).zip(values) {
             let class = self.p.class(value);
@@ -268,14 +267,14 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// That elements of `shape` are written to the buffers of `class`.
+    /// Records that elements of `shape` are written to buffers of `class`.
     fn store(&mut self, class: Class, shape: ShapeId) {
         for ty in self.members(class) {
             self.held[ty.index()].elements.insert(shape);
         }
     }
 
-    /// That objects of `parent` hold a `class` at `leaf`.
+    /// Records that objects of `parent` hold a value of `class` at `leaf`.
     fn child(&mut self, parent: Class, leaf: Leaf, class: Class) {
         let held = self.members(class);
         if held.is_empty() {
@@ -289,8 +288,8 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// Number the families of the values the program has, in the order
-    /// first met, then the families their leaves hold.
+    /// Numbers the families in the order they are found: first those of the
+    /// program's values, then those that their leaves hold.
     fn finish(self) -> Families {
         let p = self.p;
         let mut numbered = Numbered::default();
@@ -342,7 +341,8 @@ impl<'a> Types<'a> {
             .collect()
     }
 
-    /// What an object of any of `members` may hold at each leaf.
+    /// Returns the types that each leaf of an object of any of `members` may
+    /// hold.
     fn leaves_of(&self, members: &[TypeId]) -> BTreeMap<Leaf, BTreeSet<TypeId>> {
         let mut leaves: BTreeMap<_, BTreeSet<TypeId>> = BTreeMap::new();
         for ty in members {
@@ -353,8 +353,6 @@ impl<'a> Types<'a> {
         leaves
     }
 
-    /// What the objects of `members` together are built as and written
-    /// with.
     fn held_by(&self, members: &[TypeId]) -> Held {
         let mut held = Held::default();
         for ty in members {
@@ -365,7 +363,8 @@ impl<'a> Types<'a> {
     }
 }
 
-/// The families met so far, each a set of types, in the order first met.
+/// The families found so far, each a set of types, in the order they were
+/// found.
 #[derive(Default)]
 struct Numbered {
     number: BTreeMap<Members, Family>,
@@ -384,7 +383,7 @@ impl Numbered {
     }
 }
 
-/// The types grouped so that every family's types are in one group.
+/// Groups of types, such that all types of a family are in the same group.
 struct Alike {
     parent: Vec<usize>,
 }
@@ -413,13 +412,13 @@ impl Alike {
         at
     }
 
-    /// The group of `ty`, as an index into [`Alike::groups`].
+    /// Returns the group of `ty` as an index into [`Alike::groups`].
     fn group(&self, ty: TypeId) -> usize {
         self.parent[ty.index()]
     }
 
-    /// The types of each group, by the number of its first type: none for
-    /// a number that is no group's.
+    /// Returns the types of each group, at the index of its first type. The
+    /// other entries are empty.
     fn groups(&self) -> Vec<Members> {
         let mut groups = vec![Vec::new(); self.parent.len()];
         for (at, &root) in self.parent.iter().enumerate() {

@@ -1,4 +1,4 @@
-//! Where source wrote each definition and expression, for Barb to keep.
+//! Records, for Barb, where the source writes each definition and expression.
 
 use std::cell::RefCell;
 
@@ -17,8 +17,7 @@ use crate::specialize::{FunctionKey, Instance};
 use crate::typed::{self, Definition, WrittenSignature};
 use crate::{ModuleId, Symbol};
 
-/// What the source's definitions are, read before specialization drops their
-/// names.
+/// The definitions in the source, read before specialization drops their names.
 pub(crate) struct Definitions {
     functions: Vec<Named>,
     types: HashMap<Symbol, ModuleSite>,
@@ -34,7 +33,8 @@ struct Named {
 
 #[derive(Clone, Copy)]
 struct Parameter {
-    /// Where it is given a name, unless it is only a pattern.
+    /// The place where a clause names the parameter. `None` if the clauses have
+    /// only other patterns there.
     span: Option<Span>,
     ty: Ty,
 }
@@ -113,7 +113,7 @@ impl<'a> Sources<'a> {
         sources
     }
 
-    /// Say where the type `name`, called `shown` in Barb, is declared.
+    /// Records where the type `name` is declared. Barb calls it `shown`.
     pub(super) fn declare_type(&self, name: Symbol, shown: &str) {
         if let Some(&site) = self.types.get(&name) {
             self.places.declare_type(WrittenType {
@@ -153,8 +153,8 @@ impl<'a> Sources<'a> {
         })
     }
 
-    /// Where `key` is defined, and which of the definition's parameters
-    /// each parameter of it is.
+    /// Returns where `key` is defined. For each parameter of `key`, this also
+    /// returns the index of the definition's own parameter, if it is known.
     pub(super) fn function(
         &self,
         key: &FunctionKey,
@@ -172,7 +172,8 @@ impl<'a> Sources<'a> {
         Some((place, of))
     }
 
-    /// Where `expression` is written, in a copy of the definition `name`.
+    /// Returns where `expression` is written. The expression is in a copy of
+    /// the definition `name`.
     pub(super) fn expression(&self, name: Symbol, expression: &Expr) -> Option<PlaceId> {
         let (definition, _) = self.named.get(&name)?;
         let site = expression.site();
@@ -219,7 +220,7 @@ impl<'a> Sources<'a> {
     }
 }
 
-/// A pattern that is only a name.
+/// Returns the text of a pattern that is only a name.
 fn name(pattern: &str) -> Option<Box<str>> {
     let mut characters = pattern.chars();
     let is_name = characters.next().is_some_and(char::is_alphabetic)
@@ -227,15 +228,18 @@ fn name(pattern: &str) -> Option<Box<str>> {
     is_name.then(|| pattern.into())
 }
 
-/// A type as source writes it, unless there is a comment in it.
+/// Returns a type as the source writes it, on one line. Returns `None` if there
+/// is a comment in it.
 fn on_one_line(ty: &str) -> Option<Box<str>> {
     let words: Vec<_> = ty.split_whitespace().collect();
     (!ty.contains('#')).then(|| words.join(" ").into())
 }
 
-/// The path a debugger opens. Only the standard library's files have a
-/// relative one: diagnostics show them in `faun/`, and a checkout of the
-/// compiler has them in `library/`.
+/// Returns the path that a debugger opens.
+///
+/// Diagnostics show the files of the standard library in `faun/`, and no other
+/// file has a relative path. In a checkout of the compiler, these files are in
+/// `library/`.
 fn path(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
     path.strip_prefix("faun").map_or_else(
         |_| path.to_string_lossy(),
@@ -255,9 +259,11 @@ fn bytes(span: Span) -> std::ops::Range<usize> {
     at(span.start)..at(span.end)
 }
 
-/// A definition called with callbacks takes what they capture in place of
-/// them, so only the parameters before the first and after the last are
-/// known to be its own.
+/// Maps the parameters of a specialized copy to those of its definition.
+///
+/// The copy takes the values that each callback captures in place of the
+/// callback. Only the parameters before the first callback and after the last
+/// one are therefore known.
 fn without_callbacks(parameters: &[Parameter], count: usize) -> Vec<Option<usize>> {
     let mut callbacks = parameters
         .iter()
@@ -278,8 +284,9 @@ fn without_callbacks(parameters: &[Parameter], count: usize) -> Vec<Option<usize
     (0..count).map(source).collect()
 }
 
-/// Where what `expression` does is named: past the receiver and the dot of a
-/// method, past the left operand of an operator, and otherwise the start.
+/// Returns where the source names the operation of `expression`. For a method,
+/// this is after the receiver and the dot, and for an operator, after the left
+/// operand. For anything else, it is the start.
 fn word(text: &str, expression: &Expr) -> u32 {
     let span = expression.span;
     let ExprKind::DirectCall(_, arguments) = &expression.kind else {

@@ -102,8 +102,6 @@ pub struct Tuning {
     pub packed_bytes: Option<crate::ir::byte_lanes::Batch>,
     /// Replace cheap branches with a conditional select.
     pub prefer_select: bool,
-    /// Compute a remainder from a quotient by multiplying and subtracting.
-    pub reuse_quotient: bool,
     /// Largest width where multiplying by a reciprocal beats constant division.
     /// Zero keeps native division at every width.
     pub constant_division_bits: u16,

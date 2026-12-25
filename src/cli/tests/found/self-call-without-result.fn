@@ -1,6 +1,6 @@
-# A helper recursing down a count, its answer found in a list built from its
-# own call's: before #351 every target's build panicked in `accumulate`,
-# reading a result one of the helper's calls did not have.
+# `h5` calls itself and then searches a list built from that call's result.
+# Every build panicked in `accumulate`, which read a result that one of the
+# calls did not have (#351).
 
 package {}
 

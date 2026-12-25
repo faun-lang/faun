@@ -1,4 +1,4 @@
-//! The shared conformance cases, run on a Mac.
+//! Runs the shared conformance cases on a Mac.
 
 use crate::Aarch64Macos;
 

@@ -1,6 +1,9 @@
-//! Keep the first iteration in place. Only a step that reaches its tail
-//! call passes an invariant result to the remaining iterations. This keeps
-//! the empty path and the order of effects even if a pure call diverges.
+//! Compute a pure call once if a loop repeats it with the same arguments.
+//!
+//! The first iteration still makes the call where it was, and passes the result
+//! to the remaining iterations if it reaches the recursive call. A loop that
+//! ends at once therefore does no extra work. The order of effects is also the
+//! same, even if the pure call never returns.
 
 use super::periodic::Window;
 use super::{Analysis, Level};
@@ -59,8 +62,9 @@ impl Plan {
         back: ExprId,
     ) -> Option<Self> {
         let mut plan = None;
-        // Carry at most one result. Prefer the last traversal in a chain
-        // so a reduction can release its intermediate collection.
+        // Only one result is saved. Later calls are preferred, because the last
+        // of a chain can be a reduction whose intermediate list can then be
+        // freed.
         for &arm in path {
             analysis
                 .levels
@@ -80,8 +84,8 @@ impl Plan {
                     Expr::Call(f, _) if walks[f.index()] => program.function(f).result,
                     _ => continue,
                 };
-                // A fresh constant list can be the destination of an
-                // in-place update. Saving it would force a copy each time.
+                // A list built from constants alone may be updated in place.
+                // Saving it would force a copy in each iteration.
                 if !given && crate::sequence::sequence(program, result).is_some() {
                     continue;
                 }
@@ -103,8 +107,8 @@ impl Plan {
     }
 
     fn project(&mut self, program: &Program, analysis: &Analysis<'_>, arm: Arm) {
-        // A projection (for instance last().ok_or(default)) can
-        // consume the walk. Keep the projected value across rounds.
+        // If the result is only read to compute another value, as in
+        // `last().ok_or(default)`, save that value instead.
         if let Expr::Match(on, arms) = program.expr(arm.body.tail)
             && let [only] = program.arms(arms)
             && on.0.index() > self.binding
@@ -150,8 +154,9 @@ fn closed_match(program: &Program, analysis: &Analysis<'_>, expr: ExprId) -> Lev
     Level::Closed { expr, work, given }
 }
 
-// A single recursive edge can sit behind guards. The other arms
-// still run in the worker and can leave the loop at any iteration.
+// Returns the arms that lead to the recursive call `back`, which must be in
+// tail position. Also returns the position of the outermost arm. The other arms
+// can still leave the loop in any iteration.
 fn tail_path(program: &Program, back: ExprId, arms: &[Arm]) -> Option<(usize, Vec<Arm>)> {
     let mut path = Vec::new();
     let mut choices = arms;

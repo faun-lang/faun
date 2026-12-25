@@ -1,14 +1,16 @@
-//! Branches written as choices: an `If` whose arms differ only in values
-//! becomes a [`Op::Select`] of them, for a target that chooses without a
-//! branch. Enter through [`choose`].
+//! Replaces a branch with a choice of two values. If the arms of an `If` differ
+//! only in the values they compute, the `If` becomes an [`Op::Select`], for
+//! targets that can select without branching. Enter through [`choose`].
 //!
-//! Choosing runs both arms, so it moves work onto a path that would not have
-//! run it, which `docs/language/computation.md` allows only for work that cannot fail to
-//! finish. So an arm is chosen only where it computes nothing but a few
-//! cheap operations that are total: no load, call, store, division or loop.
-//! The test may have narrowed a number the arm it would now run without
-//! computes, so each is computed in a word, which wraps where it does not
-//! fit. Only the number chosen has to be right, and that one fits.
+//! A choice runs both arms, so it moves work onto a path that didn't have it.
+//! `docs/language/computation.md` allows that only for work that is sure to
+//! finish. An arm therefore qualifies only if it has a few cheap operations
+//! that are total. It can't contain a load, call, store, division or loop.
+//!
+//! The test may have proved that a number in its arm fits a narrow class. That
+//! proof doesn't hold when the arm runs regardless, so each number is computed
+//! in a word, which wraps if the number doesn't fit. Only the chosen number has
+//! to be right, and that one does fit.
 
 use barb::Bounds;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -17,18 +19,19 @@ use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId, WordWidth};
 
-/// The most operations an arm may compute, besides constants and
-/// conversions, and still be run on a path that would not have run it.
+/// The most operations an arm may compute, besides constants and conversions,
+/// to be run on both paths.
 const CHEAP: usize = 4;
 
-/// `program` with each `If` whose arms compute only cheap total operations
-/// and leave alike written as a choice of the values they leave with.
+/// Returns `program` with each suitable `If` replaced by a choice. Both arms
+/// must have only cheap total operations and leave by the same exit.
 #[must_use]
 pub fn choose(program: &Program) -> Program {
     choose_if_needed(program).unwrap_or_else(|| program.clone())
 }
 
-/// An arm holding a branch may be chosen once that branch is.
+/// An arm that contains a branch may qualify once that branch is replaced, so
+/// this repeats until nothing changes.
 pub(crate) fn choose_if_needed(program: &Program) -> Option<Program> {
     let mut chosen = choose_innermost(program)?;
     while let Some(outer) = choose_innermost(&chosen) {
@@ -63,9 +66,11 @@ fn choose_innermost(program: &Program) -> Option<Program> {
     Some(rewrite::rebuild(program, &mut pass))
 }
 
-/// The conditions of the `If`s to choose: in a loop, testing what was
-/// loaded, and yielding nothing a later branch tests, or a distance, which
-/// says nothing to a branch that tests it.
+/// Finds the conditions of the `If`s to replace. The `If` must be in a loop and
+/// test something loaded, and no later branch may test its result.
+///
+/// A distance is replaced even if a later branch tests it, because that branch
+/// learns nothing from the arm taken.
 fn chosen(
     program: &Program,
     defined: &Definitions<'_>,
@@ -91,8 +96,9 @@ fn chosen(
         .collect()
 }
 
-/// The regions that run once each time round a loop: a branch outside one
-/// runs too seldom for a misprediction to cost what both arms do.
+/// Finds the regions that run on every round of a loop. Outside a loop, a
+/// branch runs too rarely for its mispredictions to cost more than running both
+/// arms.
 fn looped(program: &Program) -> Vec<RegionId> {
     let mut looped = Vec::new();
     let mut pending: Vec<(RegionId, bool)> = program.bodies().map(|body| (body, false)).collect();
@@ -115,9 +121,11 @@ fn looped(program: &Program) -> Vec<RegionId> {
     looped
 }
 
-/// Values an `If` tests, directly or compared with another. A branch whose
-/// arms yield what a later branch tests is one the selector threads into
-/// that branch, which a choice would undo.
+/// Finds the values that an `If` tests, directly or in a comparison. If the
+/// arms of a branch yield such a value, the selector can jump from each arm
+/// straight into the later branch.
+///
+/// A choice would prevent that.
 fn tested(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
     let mut tested = HashSet::default();
     for op in &program.ops {
@@ -136,8 +144,8 @@ fn tested(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
             relation,
         }) = defined.op(condition)
         {
-            // A minimum or maximum uses both operands as data. Its arms
-            // have no control flow to thread a previous branch into.
+            // A minimum or maximum only uses the operands as data. It has no
+            // control flow that an earlier branch could jump into.
             if relation == Relation::Less
                 && picks_operands(program, [then_region, else_region], left, right)
             {
@@ -149,7 +157,7 @@ fn tested(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
     include_yields(program, tested)
 }
 
-// What an arm yields is tested where the result it becomes is.
+// If a branch's result is tested, so is the value that each arm yields for it.
 fn include_yields(program: &Program, mut tested: HashSet<ValueId>) -> HashSet<ValueId> {
     loop {
         let before = tested.len();
@@ -189,9 +197,10 @@ fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: 
     yields == [Some(left), Some(right)] || yields == [Some(right), Some(left)]
 }
 
-/// Whether each arm is one operation of the two loaded numbers the test
-/// compared, as where they are the distance between them. Both arms wait for
-/// both numbers, so what a branch would be spared is the operation alone.
+/// Returns whether each arm is one operation on the two loaded numbers that the
+/// test compares, as in `if a < b then b - a else a - b`.
+///
+/// Both arms wait for both loads, so a branch would only save one operation.
 fn is_distance(
     program: &Program,
     defined: &Definitions<'_>,
@@ -213,14 +222,17 @@ fn is_distance(
     arms.into_iter().all(reads_both) && is_loaded(program, defined, condition)
 }
 
-/// The most values [`is_loaded`] looks at before it gives up.
 const MOST_READ: usize = 64;
 
-/// Whether `value` is computed from what a load just read, which a
-/// processor cannot predict as it can a count or an index: choosing pays
-/// only where a branch would often be mispredicted, as on the flags a sieve
-/// counts. The check around a load may be predictable and what it loads not,
-/// so what a branch yields is followed into its arms.
+/// Returns whether `value` is computed from something loaded. A processor can
+/// predict a count or an index, but often not a loaded value, such as the flags
+/// that a sieve counts.
+///
+/// A choice pays only if the branch would often be mispredicted.
+///
+/// The bounds check around a load may be predictable when the loaded value
+/// isn't, so this also looks at what each arm of a branch yields. It gives up
+/// after [`MOST_READ`] values.
 fn is_loaded(program: &Program, defined: &Definitions<'_>, value: ValueId) -> bool {
     let mut read = vec![value];
     let mut at = 0;
@@ -256,13 +268,11 @@ fn is_loaded(program: &Program, defined: &Definitions<'_>, value: ValueId) -> bo
     false
 }
 
-/// Which values are comparisons, and the comparisons that only an `If` to
-/// be chosen tests: each is written just before its select instead, so the
-/// select reads the flags it sets.
+/// `moved` holds the comparisons that only a replaced `If` reads. They are
+/// emitted just before the select, so that it can read the flags they set.
 struct Choices<'a> {
     defined: Definitions<'a>,
     moved: HashMap<ValueId, Op>,
-    /// The conditions of the `If`s to choose.
     chosen: HashSet<ValueId>,
 }
 
@@ -289,7 +299,8 @@ impl Pass for Choices<'_> {
 }
 
 impl Choices<'_> {
-    /// The arms' operations, and a choice of what they leave with.
+    /// Emits the operations of both arms, then a choice of the values they
+    /// leave with.
     fn choose(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -322,7 +333,6 @@ impl Choices<'_> {
         true
     }
 
-    /// A choice of each pair of values the arms leave with.
     fn choices(
         &self,
         rebuild: &Rebuild<'_>,
@@ -351,7 +361,7 @@ impl Choices<'_> {
             .collect()
     }
 
-    /// The condition as a bit, and whether it is one where it was zero.
+    /// Returns the condition as a bit, and whether that bit is inverted.
     fn bit(&self, rebuild: &Rebuild<'_>, b: &mut Builder, condition: ValueId) -> (ValueId, bool) {
         let bit = Class::fixed(1);
         let value = rebuild.value(condition);
@@ -367,8 +377,8 @@ impl Choices<'_> {
     }
 }
 
-/// `then` where `bit` is one and `otherwise` where it is zero, at `class`.
-/// A choice of one and zero is the bit itself, or the bit flipped.
+/// Emits `then` if `bit` is one and `otherwise` if it is zero. A choice of one
+/// and zero is the bit itself, or its inverse.
 fn choice(b: &mut Builder, class: Class, bit: ValueId, values: [ValueId; 2]) -> ValueId {
     let [then, otherwise] = values;
     if then == otherwise {
@@ -385,7 +395,8 @@ fn choice(b: &mut Builder, class: Class, bit: ValueId, values: [ValueId; 2]) -> 
     }
 }
 
-/// Copies one operation of an arm, at the class `widened` gives it.
+/// Copies one operation of an arm, computed at the class that `widened` gives
+/// it.
 fn speculate(
     rebuild: &Rebuild<'_>,
     b: &mut Builder,
@@ -393,8 +404,8 @@ fn speculate(
     widened: &HashMap<ValueId, Class>,
     pass: &mut Choices<'_>,
 ) {
-    // A number known to fit a narrower class fits it only where its arm is
-    // taken, so it is chosen as it is and the choice is what fits.
+    // A conversion to a narrower class may only be valid if this arm is taken.
+    // Skip it here, and narrow the chosen value.
     if let Op::Convert { value } = op
         && rebuild.source().fitted.contains(&results[0])
         && (rebuild.source().class(value)).fits(Class::Word, rebuild.source().word())
@@ -408,7 +419,8 @@ fn speculate(
     };
     let value = match op {
         Op::Binary { op, left, right } => {
-            // A difference that is never zero did not stop there.
+            // A difference above zero means that the subtraction didn't stop at
+            // zero.
             let own = rebuild.source().class(results[0]);
             let above_zero = own.facts().is_some_and(|facts| facts.low > 0);
             let op = match op {
@@ -438,14 +450,13 @@ fn speculate(
     rebuild.stands_for(results[0], value);
 }
 
-/// How both arms of an `If` leave: their values and the classes a choice
-/// of them is held at, and the exit they take, or none where they yield
-/// the `If`'s results.
+/// How both arms of an `If` leave: the values, and the class to choose each at.
+/// `exit` is `None` if the arms yield the results of the `If`.
 struct Leaving {
     values: [Vec<ValueId>; 2],
     classes: Vec<Class>,
     exit: Option<Exit>,
-    /// The arms' numbers computed at a class wider than their own.
+    /// Numbers that must be computed at a wider class than their own.
     widened: HashMap<ValueId, Class>,
 }
 
@@ -487,8 +498,8 @@ impl Leaving {
     }
 }
 
-/// The class of `left` and `right` that holds every number the other can
-/// be, if one does.
+/// Returns whichever class of `left` and `right` contains every number of the
+/// other, if one does.
 pub(super) fn wider(source: &Program, left: ValueId, right: ValueId) -> Option<Class> {
     let word = source.word();
     let (left, right) = (source.class(left), source.class(right));
@@ -503,14 +514,13 @@ pub(super) fn wider(source: &Program, left: ValueId, right: ValueId) -> Option<C
     }
 }
 
-/// Whether a value of `class` is held in one register.
 fn is_register(class: Class, word: WordWidth) -> bool {
     matches!(class, Class::Address | Class::Frame(_)) || class.fits(Class::Word, word)
 }
 
-/// The class each number the arms compute is computed at where that is not
-/// its own, or `None` where an arm computes more than a few operations, or
-/// one that may not run on a path that would not have run it.
+/// Returns the numbers that must be computed at a wider class than their own,
+/// with that class. Returns `None` if an arm has too many operations, or one
+/// that isn't safe to run on both paths.
 fn speculated(source: &Program, arms: [RegionId; 2]) -> Option<HashMap<ValueId, Class>> {
     let mut widened = HashMap::default();
     for arm in arms {
@@ -534,8 +544,9 @@ fn speculated(source: &Program, arms: [RegionId; 2]) -> Option<HashMap<ValueId, 
     Some(widened)
 }
 
-/// The class `op`, whose result is of `class`, is computed at so that it
-/// finishes whatever its operands are, if it may run on any path.
+/// Returns the class at which `op` is sure to finish, whatever its operands
+/// are. `class` is the class of its result. Returns `None` if `op` may not run
+/// on both paths.
 fn computed_at(source: &Program, class: Class, op: Op) -> Option<Class> {
     let in_register = |value| is_register(source.class(value), source.word());
     if !is_register(class, source.word()) {
@@ -547,7 +558,8 @@ fn computed_at(source: &Program, class: Class, op: Op) -> Option<Class> {
             relation: Relation::Equal | Relation::Less,
             ..
         } => Some(class),
-        // A conversion keeps the low bits, which may be any its width holds.
+        // A conversion keeps the low bits, which can be any number of that
+        // width.
         Op::Convert { .. } => Some(class.width().map_or(class, Class::fixed)),
         Op::Binary {
             op: Binary::Monus,
@@ -564,8 +576,7 @@ fn computed_at(source: &Program, class: Class, op: Op) -> Option<Class> {
     }
 }
 
-/// The least and greatest a number of `class` can be, where a word is
-/// `word`.
+/// Returns the least and greatest number of `class`.
 const fn range(class: Class, word: WordWidth) -> Option<(u64, u64)> {
     match class {
         Class::Word => Some((0, u64::MAX >> (64 - word.bits()))),
@@ -578,8 +589,6 @@ const fn range(class: Class, word: WordWidth) -> Option<(u64, u64)> {
     }
 }
 
-/// Whether `class` holds every number from the least to the greatest of
-/// `range`.
 fn holds(class: Class, (low, high): (u64, u64), word: WordWidth) -> bool {
     range(class, word).is_some_and(|(least, most)| least <= low && high <= most)
 }

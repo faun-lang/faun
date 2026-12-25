@@ -1,4 +1,4 @@
-//! Record layout choices and function contracts where the pipeline makes them.
+//! Records layout choices and function contracts as the pipeline makes them.
 
 use std::collections::{BTreeMap, BTreeSet};
 mod accesses;
@@ -100,7 +100,7 @@ struct ResultStorage {
 struct Piece {
     fields: Vec<String>,
     parameter: usize,
-    /// The parameter that source wrote, if it is one.
+    /// The source parameter it came from, if there is one.
     written: Option<usize>,
 }
 
@@ -181,9 +181,9 @@ const fn register_or_stack(at: usize, registers: usize) -> Location {
 /// Where a type's values are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
-    /// Wherever they are held, with no storage of their own.
+    /// Directly, with no storage of their own.
     Value,
-    /// Each in a cell of its own, held by reference.
+    /// In a cell for each value, held by reference.
     Cell,
     /// In a buffer that lists can share, held by reference.
     Buffer,
@@ -193,25 +193,27 @@ pub enum Kept {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TypeLayout {
     pub kept: Kept,
-    /// The bytes of one value, where the type decides them: for a cell, those
-    /// of the largest, its header included.
+    /// The size of one value, if the type determines it. For a cell, this is
+    /// its largest size, including the header.
     pub bytes: Option<u64>,
 }
 
 impl FunctionReport {
-    /// Includes effects inherited through ordinary and tail calls.
+    /// Returns whether the function has an effect, itself or through its calls.
     #[must_use]
     pub fn has_effect(&self, effect: MemoryEffect) -> bool {
         self.summary.contains(effect)
     }
 
-    /// Number of direct sites selected during legalization, before helper expansion.
+    /// Returns the number of direct sites chosen during legalization, before
+    /// helpers are expanded.
     #[must_use]
     pub fn site_count(&self, site: StorageSite) -> usize {
         self.sites.get(&site).copied().unwrap_or_default()
     }
 
-    /// Machine parameters are numbered from zero after splitting and erasure.
+    /// Returns whether the function borrows a machine parameter. These are
+    /// numbered from zero, after values are split and unused ones removed.
     #[must_use]
     pub fn borrows_parameter(&self, index: usize) -> bool {
         self.params
@@ -221,8 +223,8 @@ impl FunctionReport {
 }
 
 impl Report {
-    /// How the type that the program calls `name` is laid out, if it has
-    /// values and only one type is called that.
+    /// Returns the layout of the type called `name`. Returns `None` if the type
+    /// has no values or several types have that name.
     #[must_use]
     pub fn layout(&self, name: &str) -> Option<TypeLayout> {
         let mut named = self.values.iter().filter(|value| value.name == name);
@@ -244,16 +246,16 @@ impl Report {
         })
     }
 
-    /// Look up a surviving machine function by its report name.
+    /// Finds a machine function by its name in the report, if it still exists.
     #[must_use]
     pub fn function(&self, name: &str) -> Option<&FunctionReport> {
         let name = name.strip_prefix("start ").unwrap_or(name);
         self.functions.iter().find(|function| function.name == name)
     }
 
-    /// Select a single named layout or function.
-    /// A host routine or compiler helper shows only when named so.
-    /// Returns `None` when the requested definition is absent from this report.
+    /// Reduces the report to the layout or function called `name`, which may
+    /// also be a host routine or a compiler helper. Returns `None` if there is
+    /// none.
     #[must_use]
     pub fn only(mut self, name: &str) -> Option<Self> {
         let name = name.strip_prefix("start ").unwrap_or(name);
@@ -390,7 +392,7 @@ impl Report {
         self.objects.sort_by(|a, b| a.name.cmp(&b.name));
     }
 
-    /// Include variants that survived Barb's sweep.
+    /// Records the variants that are left after Barb's sweep.
     pub fn variants(&mut self, program: &barb::Program) {
         self.variants = program
             .function_ids()

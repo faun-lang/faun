@@ -1,12 +1,10 @@
-//! A chain of tests of one value against numbers, every one but the last
-//! answering the same constants where the value is its number, asked as
-//! one test of the last.
+//! Replaces a chain of equality tests on one value with a single test.
 //!
-//! A list pattern of four elements asks of the count whether it is zero,
-//! then one, two and three, each answering that the pattern failed, and
-//! loads an element between each; only where the count is four does it go
-//! on. The count is four just where every test passes it by, so one test
-//! of four decides it, and the loads are written where it is four.
+//! A list pattern with four elements tests whether the count is zero, then one,
+//! two and three. Each of these tests fails the pattern, and an element is
+//! loaded after each one. The pattern matches only if the count is four, so one
+//! test for four decides everything. The loads move into the arm where it is
+//! four.
 //!
 //! ```text
 //! if n == 0 then c else (                      if n == 4 then (
@@ -17,9 +15,10 @@
 //!       if n == 4 then ... else c))
 //! ```
 //!
-//! What lies between the tests is written only where the last is reached,
-//! which is less often than before, so only work that reads nothing a
-//! store could change between and that cannot fail is taken that way.
+//! All tests but the last must result in the same constants. The operations
+//! between them then run only if the last test passes. So they must not write
+//! anything or fail. With no writes among them, their loads give the same
+//! values as before.
 
 use barb::Bounds;
 use rustc_hash::FxHashMap as HashMap;
@@ -29,7 +28,8 @@ use super::model::Exit;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
-/// `source` with each chain of tests asked as one test, if there is one.
+/// Returns `source` with each chain replaced by one test, or `None` if there
+/// are none.
 #[must_use]
 pub(super) fn chains(source: &Program) -> Option<Program> {
     let definitions = source.definitions();
@@ -47,25 +47,22 @@ pub(super) fn chains(source: &Program) -> Option<Program> {
     (!chains.is_empty()).then(|| rewrite::rebuild(source, &mut Chains(chains)))
 }
 
-/// A chain of tests, by what it decides.
 #[derive(Clone)]
 struct Chain {
-    /// The value tested.
     value: ValueId,
-    /// The number the last test passes it with, and its class.
+    /// The number that the last test compares with, and its class.
     number: (u64, Class),
-    /// The arms that go on to the next test, whose work before it is
-    /// written where the last test passes.
+    /// The arms that lead to the next test. Their other operations move to
+    /// `passed`.
     between: Vec<RegionId>,
-    /// The arm the last test passes into.
+    /// The arm that runs if the last test passes.
     passed: RegionId,
-    /// What every other arm answers.
+    /// The constants that every other arm results in.
     failed: Vec<u64>,
 }
 
 impl Chain {
-    /// The chain that `op`, a branch, starts, if there is one of two tests
-    /// or more.
+    /// Returns the chain of at least two tests that starts at the branch `op`.
     fn of(source: &Program, definitions: &Definitions<'_>, op: &Op) -> Option<Self> {
         let mut branch = *op;
         let (mut between, mut asked, mut value, mut failed) = (Vec::new(), Vec::new(), None, None);
@@ -96,7 +93,8 @@ impl Chain {
                 between.push(else_region);
                 continue;
             }
-            // The last number passes only if no test before failed it.
+            // The last test can pass only if no earlier test compares with the
+            // same number.
             let chain = Self {
                 value: tested,
                 number,
@@ -110,8 +108,8 @@ impl Chain {
     }
 }
 
-/// Whether `class` holds no number but `asked` and `last`: then one test
-/// of the one number asked already decides it.
+/// Returns whether every value of `class` is `last` or in `asked`. With one
+/// number asked, its own test is then enough and the chain gains nothing.
 fn covers(class: Class, asked: &[u64], last: u64) -> bool {
     let Class::Bounded(Bounds {
         low,
@@ -124,8 +122,8 @@ fn covers(class: Class, asked: &[u64], last: u64) -> bool {
     (low..=high).all(|number| number == last || asked.contains(&number))
 }
 
-/// The value `condition` asks is equal to a number, and that number with
-/// its class.
+/// Returns the value that `condition` compares with a constant for equality,
+/// and the constant with its class.
 pub(super) fn equal_to_number(
     source: &Program,
     definitions: &Definitions<'_>,
@@ -147,8 +145,8 @@ pub(super) fn equal_to_number(
     }
 }
 
-/// The branch that ends `region` and whose answers it answers, if all
-/// before it may be written later and less often.
+/// Returns the branch at the end of `region`, if `region` yields its results
+/// and the operations before it can move into one of its arms.
 pub(super) fn goes_on(source: &Program, region: RegionId) -> Option<&Op> {
     let terminator = source.region(region).terminator?;
     let mut ops = source.walk(region);
@@ -157,8 +155,9 @@ pub(super) fn goes_on(source: &Program, region: RegionId) -> Option<&Op> {
     (answers && matches!(last, Op::If { .. }) && ops.all(|(op, _)| deferrable(op))).then_some(last)
 }
 
-/// Whether `op` writes nothing, reads nothing a store between could change,
-/// and cannot fail, so it may be written later, where fewer paths reach it.
+/// Returns whether `op` can move into an arm where it runs less often. It can
+/// if it writes nothing and can't fail. With no writes in between, a load gives
+/// the same value in either place.
 const fn deferrable(op: &Op) -> bool {
     matches!(
         op,

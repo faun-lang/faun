@@ -1,5 +1,6 @@
-//! Tests of what a counted cell costs: the words before its fields, and
-//! the code that gives it up, read from `faun emit target` for x86-64.
+//! Tests what a reference-counted cell costs on x86-64: the words stored before
+//! its fields, and the code that releases it. They read the output of
+//! `faun emit target`.
 
 use crate::support;
 use crate::support::emitted::{Emitted, Pattern, Stage};
@@ -7,8 +8,8 @@ use crate::support::faun;
 use crate::support::step_cost::StepCost;
 use faun_machine::ir::{Binary, Offset, Width};
 
-/// `simplify` returns a subtree it was given, so the tree is counted, not
-/// built in a region, and its cells are given up one by one.
+/// `simplify` returns subtrees of its argument, so the tree's cells are counted
+/// and released one by one. Otherwise the tree could be built in a region.
 const SHARED_TREE: &str = "
     Expr : [Number(U64), Add(Expr, Expr)]
 
@@ -34,9 +35,9 @@ const SHARED_TREE: &str = "
     )
 ";
 
-/// A cell's fields follow its count alone: an `Add` of two links takes
-/// three words from its size's run. The address the program holds is a
-/// word before the count, so its fields lie where they always have.
+/// Only the count is stored before a cell's fields. An `Add` with two links
+/// therefore takes three words from the run for its size. The program's pointer
+/// is the address of the word before the count.
 #[test]
 fn cell_fields_follow_one_header_word() {
     let emitted = Emitted::of(Stage::Target, SHARED_TREE);
@@ -46,9 +47,9 @@ fn cell_fields_follow_one_header_word() {
     assert_eq!(build.count(Pattern::LastArgument(32)), 0, "{build:?}");
 }
 
-/// A cell's tag is the low bits of its address: a match reads no memory
-/// for it, and where it has tested the tag, reads each field at the
-/// address past the tag, with nothing to clear.
+/// A cell's tag is stored in the low bits of its address, so a match reads no
+/// memory to find it. After testing the tag, the match subtracts it from the
+/// offset of each field, such as 15 for 16, and doesn't need to clear the bits.
 #[test]
 fn cell_tag_is_read_from_its_address() {
     let emitted = Emitted::of(Stage::Target, SHARED_TREE);
@@ -74,9 +75,10 @@ fn cell_tag_is_read_from_its_address() {
     );
 }
 
-/// `Circle` is the only case built with fields as the program runs, but
-/// a `Square` laid out in the image joins the same lists: a cell is not
-/// taken to lie at its address for the cases built alone.
+/// `Circle` is the only constructor with fields that is built at run time. The
+/// `Square` is stored in the program's image, but both end up in the same list.
+///
+/// The compiler must not assume that every cell has the tag of `Circle`.
 #[test]
 fn cell_laid_out_in_the_image_keeps_its_tag_in_its_address() {
     let package = support::Package::new(
@@ -102,9 +104,10 @@ fn cell_laid_out_in_the_image_keeps_its_tag_in_its_address() {
     assert_eq!(ran.status, Some(35 + 6 + 9), "{}", ran.stderr);
 }
 
-/// `Expr`'s release routine knows where `Add` holds its two cells, and
-/// that `Number` holds nothing counted: it walks no descriptor. It gives up
-/// the first cell with a call and the last with a tail call.
+/// The release routine is compiled for `Expr`. It knows that `Add` holds two
+/// cells and `Number` holds nothing counted, so it reads no descriptor.
+///
+/// It releases the first cell with a call and the last with a tail call.
 #[test]
 fn cell_release_walks_no_descriptor() {
     let emitted = Emitted::of(Stage::Target, SHARED_TREE);
@@ -115,9 +118,9 @@ fn cell_release_walks_no_descriptor() {
     assert_eq!(shown.matches("TailCall cell.release").count(), 1, "{shown}");
 }
 
-/// Each step builds a tree, shares it, reads it and gives it up whole.
-/// Every cell built goes back to its size's run, so twice the steps take
-/// no more runs from the heap and grow it no further.
+/// Each step builds a tree, shares it, reads it and releases it. Every cell
+/// returns to the run for its size, so doubling the steps must not take more
+/// runs or grow the heap.
 #[test]
 fn shared_trees_given_up_free_every_cell() {
     let cost = StepCost::of(&format!(
@@ -144,9 +147,9 @@ fn shared_trees_given_up_free_every_cell() {
     assert_eq!(cost.calls_to("grow"), 0, "{cost:?}");
 }
 
-/// A million `B0` nodes, each holding the next as its last cell field, are
-/// given up with the release jumping to the next node's: a frame a level
-/// would overflow eight megabytes of stack.
+/// Each of the million `B0` nodes holds the next as its last cell. The release
+/// routine must jump to the next node. A stack frame for each one would
+/// overflow an eight megabyte stack.
 #[test]
 fn deep_chain_is_given_up_in_no_stack() {
     let package = support::Package::new(
@@ -172,9 +175,11 @@ fn deep_chain_is_given_up_in_no_stack() {
     assert_eq!(ran.stdout.trim(), "999999");
 }
 
-/// A list of strings is given up by a routine that knows an element is
-/// three words holding one buffer: it loops over the elements and over
-/// nothing else, where a descriptor's claims were a loop inside it.
+/// The release routine is compiled for a list of strings. It knows that each
+/// element is three words and holds one buffer, so its only loop is over the
+/// elements.
+///
+/// Reading a descriptor would need a second loop inside that one.
 #[test]
 fn buffer_release_walks_no_descriptor() {
     let emitted = Emitted::of(
@@ -195,8 +200,9 @@ fn buffer_release_walks_no_descriptor() {
     assert_eq!(give.count(Pattern::Binary(Binary::Mul)), 1, "{give:?}");
 }
 
-/// Each arm of `counted` changes one field of a node. The list of them all
-/// is kept, so every tree in it is shared when the next is made of it.
+/// Each arm of `counted` changes one field of a node. The program keeps a list
+/// of every tree, so each tree is still shared when the next one is made from
+/// it.
 const COUNTED_KEYS: &str = "
     Tree : [Leaf, Node(Tree, U8, Nat, Tree)]
 
@@ -220,8 +226,8 @@ const COUNTED_KEYS: &str = "
     )
 ";
 
-/// A routine copies a node something else holds, so `counted` only builds
-/// the node of a new key itself.
+/// `counted` calls a routine to copy a node that is still shared. The only cell
+/// it builds itself is the node for a new key.
 #[test]
 fn cell_changed_in_one_field_is_copied_by_a_call() {
     let emitted = Emitted::of(Stage::Target, COUNTED_KEYS);
@@ -238,7 +244,7 @@ fn cells_copied_for_a_change_leave_the_others_as_they_were() {
     assert_eq!(ran.stdout.trim(), expected, "{}", ran.stderr);
 }
 
-/// A copy of a cell whose fields all change would be written over whole.
+/// When most fields change, a copy would be mostly overwritten.
 #[test]
 fn cell_changed_in_most_fields_is_not_copied() {
     let emitted = Emitted::of(

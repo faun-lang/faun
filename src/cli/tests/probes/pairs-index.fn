@@ -1,5 +1,5 @@
-# The dot product of two lists of `n` numbers: a fold over the indices,
-# reading both lists at each.
+# Computes the dot product of two lists of `n` numbers. This version folds over
+# the indices and reads both lists at each one.
 
 package {}
 

@@ -1,12 +1,13 @@
-//! A sum of naturals only compared with small numbers, added in a word.
+//! Adds naturals in a word if the sum is only compared with small numbers.
 //!
-//! An index worked out from a start read from somewhere is a sum of a
-//! natural with no bound, so adding asks whether either is an object and
-//! whether the sum still fits a word, and the sum has to be given up. But
-//! an index is only asked whether it is below a length, and only read as a
-//! number where it is, and a length is far below what a word holds. A
-//! start as large as [`clip`] or larger answers all of that alike, so it
-//! is held as `clip`, and the sum as a number:
+//! An index computed from a start read from memory is a sum with an unbounded
+//! natural. The addition has to check whether either operand is an object and
+//! whether the sum still fits in a word, and the sum has to be released. But a
+//! program usually only tests whether the index is below a length, and reads it
+//! as a number only if so. A length is far below the largest word.
+//!
+//! Every start of at least [`clip`] gives the same results in those tests. So
+//! the pass replaces a larger start with `clip` and adds in a word:
 //!
 //! ```text
 //! at = start + i             from = if start < clip then start else clip
@@ -15,9 +16,9 @@
 //!                              list[at]
 //! ```
 //!
-//! A start that a loop never changes is held so once, before the loop. One
-//! that a branch answers is left alone: [`super::guarded_naturals`] has
-//! the arms answer it as a number where they work one out.
+//! A start that a loop never changes is clipped once, before the loop. A start
+//! that a branch results in is left alone, because [`super::guarded_naturals`]
+//! makes the arms result in a number where they compute one.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -26,8 +27,8 @@ use super::rewrite::{self, Pass, Rebuild};
 use super::steady_words::is_steady;
 use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId};
 
-/// `source` with each such sum added in a word `word_bits` wide, if it has
-/// any.
+/// Returns `source` with these sums added in a word of `word_bits` bits, or
+/// `None` if there are none.
 #[must_use]
 pub(super) fn index_sums(source: &Program, word_bits: u16) -> Option<Program> {
     let mut found = Found::of(source, word_bits);
@@ -43,13 +44,13 @@ pub(super) fn index_sums(source: &Program, word_bits: u16) -> Option<Program> {
     Some(rewrite::rebuild(source, &mut pass))
 }
 
-/// What a natural this large or larger is held as: three of them add up to
-/// a number a word holds as a natural.
+/// Returns the limit that larger naturals are replaced with. The sum of three
+/// of them still fits in the word of a small natural.
 const fn clip(word_bits: u16) -> u64 {
     1 << (word_bits - 3)
 }
 
-/// A value a loop carries: its loop, its place there and what it starts as.
+/// The loop that carries a value, its position there and its initial value.
 #[derive(Clone, Copy)]
 struct Carried {
     body: RegionId,
@@ -57,13 +58,14 @@ struct Carried {
     initial: ValueId,
 }
 
-/// The sums to add in a word, and what of the program around them says so.
+/// The sums to add in a word, and the loops where their operands are clipped.
 struct Found {
     sums: HashSet<ValueId>,
     carried: HashMap<ValueId, Carried>,
-    /// The places of each loop to hold clipped before it, by its body.
+    /// The positions of the parameters to clip before each loop, by its body.
     loops: HashMap<RegionId, Vec<usize>>,
-    /// The loop parameter whose clipped start each steady addend is.
+    /// For each operand that its loops never change, the parameter that is
+    /// clipped before the outermost loop.
     steady: HashMap<ValueId, ValueId>,
 }
 
@@ -96,7 +98,7 @@ impl Found {
         }
     }
 
-    /// Note the addends their loops never change, each to be held before
+    /// Finds the operands that their loops never change. Each is clipped before
     /// the outermost loop that only passes it on.
     fn hold_before_loops(&mut self, source: &Program) {
         for (op, &results) in source.ops.iter().zip(&source.results) {
@@ -116,8 +118,8 @@ impl Found {
         }
     }
 
-    /// The parameter of the outermost loop that `value` is passed down from
-    /// unchanged, where a loop never changes it.
+    /// Returns the parameter of the outermost loop that passes `value` down
+    /// unchanged, or `None` if `value` isn't such a parameter.
     fn outermost(&self, source: &Program, mut value: ValueId) -> Option<(ValueId, Carried)> {
         let mut outermost = None;
         while let Some(&carried) = self.carried.get(&value)
@@ -130,16 +132,16 @@ impl Found {
     }
 }
 
-/// How each natural is used.
+/// The uses of each natural.
 struct Uses<'a> {
     source: &'a Program,
     definitions: Definitions<'a>,
     clip: u64,
-    /// Whether some use tells each natural from another as large as the
-    /// clip.
+    /// Whether some use can tell each natural apart from another that is also
+    /// at least the clip.
     exact: Vec<bool>,
-    /// The naturals an addition or a branch makes others of, which are used
-    /// as those are.
+    /// Pairs of a natural and the sum or branch result made from it. If the
+    /// second must be exact, so must the first.
     passed: Vec<(ValueId, ValueId)>,
     sums: Vec<ValueId>,
     carried: HashMap<ValueId, Carried>,
@@ -152,7 +154,7 @@ impl Uses<'_> {
         }
     }
 
-    /// Read `region`, where each of `below` is known to be below the clip.
+    /// Reads `region`, in which every value of `below` is less than the clip.
     fn region(&mut self, region: RegionId, below: &mut Vec<ValueId>) {
         let source = self.source;
         for (op, results) in source.walk(region) {
@@ -234,7 +236,7 @@ impl Uses<'_> {
         self.region(body, below);
     }
 
-    /// The natural `condition` finds below a small number where it holds.
+    /// Returns the natural that is below a small number if `condition` holds.
     fn found_small(&self, condition: ValueId) -> Option<ValueId> {
         match self.definitions.op(condition)? {
             Op::Compare {
@@ -246,7 +248,6 @@ impl Uses<'_> {
         }
     }
 
-    /// Whether `value` is always below the clip.
     fn is_small(&self, value: ValueId) -> bool {
         let high = self.definitions.number(value).or_else(|| {
             let Op::Convert { value } = self.definitions.op(value)? else {
@@ -257,7 +258,8 @@ impl Uses<'_> {
         high.is_some_and(|high| high < self.clip)
     }
 
-    /// What makes a natural that has to be exact has to be exact too.
+    /// Marks the operands of every natural that must be exact, until nothing
+    /// changes.
     fn settle(&mut self) {
         let mut is_settled = false;
         while !is_settled {
@@ -274,13 +276,13 @@ impl Uses<'_> {
 
 struct IndexSums {
     found: Found,
-    /// What each loop parameter held clipped before its loop is held as.
+    /// The clipped value of each parameter that is clipped before its loop.
     held: HashMap<ValueId, ValueId>,
     word_bits: u16,
 }
 
 impl IndexSums {
-    /// `addend` as a number no larger than the clip, and the most it can be.
+    /// Returns `addend` as a number of at most the clip, and its upper bound.
     fn number(&self, rebuild: &Rebuild<'_>, b: &mut Builder, addend: ValueId) -> (ValueId, u64) {
         let clip = clip(self.word_bits);
         let from = self.found.steady.get(&addend);
@@ -301,7 +303,6 @@ impl IndexSums {
     }
 }
 
-/// `value`, or `clip` where it is as large or larger.
 fn clipped(b: &mut Builder, value: ValueId, clip: u64) -> ValueId {
     let class = up_to(clip);
     let most = b.constant(Class::Word, clip);

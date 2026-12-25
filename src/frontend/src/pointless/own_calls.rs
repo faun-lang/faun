@@ -1,9 +1,10 @@
-//! Find a parameter that a function reads only to call itself, and a function
+//! Finds a parameter that a function reads only to call itself, and a function
 //! that calls itself with the same arguments on every path.
 //!
-//! The result of an effect may differ the next time, such as a read that is
-//! tried again. A call that only some paths reach may stand for a case that
-//! cannot be, and so may one passed to another function, which need not use it.
+//! The second check skips effects, because the result of an effect can differ
+//! the next time, as when a read is tried again. It also skips a call that only
+//! some paths reach, since the case may be impossible. A call passed to another
+//! function may never be evaluated, so it doesn't count either.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -52,11 +53,12 @@ pub(super) fn find(function: Symbol, written: Written<'_>) -> Vec<Found> {
     passed.collect()
 }
 
-/// What a function's clauses do with one parameter.
+/// The way a function's clauses use one parameter.
 #[derive(Clone, Copy)]
 enum Use {
     None,
-    /// Only calls of the function itself take it, in its own place.
+    /// The parameter is only passed to the function itself, in the same
+    /// position.
     Passed {
         bound: Span,
         passed: Span,
@@ -73,12 +75,12 @@ impl Use {
     }
 }
 
-/// How a clause calls its own function.
+/// The calls that a clause makes of its own function.
 struct OwnCalls<'a> {
     function: Symbol,
     clause: &'a t::Clause,
     prelude: &'a PreludeIds,
-    /// The local that each parameter is as a whole, if it has a name.
+    /// The local that each parameter is bound to as a whole, if it has a name.
     parameters: Vec<Option<LocalId>>,
     passed: HashMap<LocalId, Span>,
     read: HashSet<LocalId>,
@@ -122,7 +124,7 @@ impl<'a> OwnCalls<'a> {
         }
     }
 
-    /// The parameter at `at`, if `argument` is it.
+    /// The local of the parameter at `at`, if `argument` is that parameter.
     fn parameter(&self, at: usize, argument: &t::Expr) -> Option<LocalId> {
         match argument.kind {
             t::ExprKind::Local(local) if self.parameters.get(at) == Some(&Some(local)) => {
@@ -155,8 +157,9 @@ impl<'a> OwnCalls<'a> {
         }
     }
 
-    /// A pattern that is more than a name tests or reads its parameter. A
-    /// leading `_` says that the name is not meant to be read.
+    /// The use of each parameter in this clause. A pattern that is more than a
+    /// name tests or reads its parameter. A name with a leading `_` counts as
+    /// read too, because it is meant to be unused.
     fn uses(&self, source: &str) -> Vec<Use> {
         let parameters = self.clause.patterns.iter().zip(&self.clause.pattern_spans);
         let used = parameters.map(|(pattern, &bound)| match pattern {
@@ -171,9 +174,11 @@ impl<'a> OwnCalls<'a> {
         used.collect()
     }
 
-    /// The call with the same arguments that every path through the clause
-    /// reaches. A definition without parameters is a value, and one that needs
-    /// itself is an error.
+    /// The first call with the same arguments that every path through the
+    /// clause reaches.
+    ///
+    /// A definition without parameters is a value. If it needs itself, that is
+    /// already an error.
     fn endless(&self) -> Option<Span> {
         let body = &self.clause.body;
         (!self.parameters.is_empty())
@@ -229,8 +234,8 @@ impl<'a> OwnCalls<'a> {
         }
     }
 
-    /// Whether a method needs its arguments, as those of numbers, text and
-    /// comparisons do.
+    /// Returns whether a method certainly evaluates its arguments, as the
+    /// methods of numbers, text and comparisons do.
     fn needs_all(&self, arguments: &[t::Expr]) -> bool {
         let prelude = self.prelude;
         arguments.iter().all(|argument| {
@@ -243,7 +248,7 @@ impl<'a> OwnCalls<'a> {
     }
 }
 
-/// Whether a `?` or a `return` in `expression` can leave its clause.
+/// Returns whether a `?` or a `return` in `expression` can leave its clause.
 fn may_leave(expression: &t::Expr) -> bool {
     match &expression.kind {
         t::ExprKind::Try(_) | t::ExprKind::Return(_) => true,

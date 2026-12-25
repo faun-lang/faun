@@ -1,34 +1,28 @@
-//! What is known about a value, said once for every tier that reads one.
+//! The range of values that a number can have.
 //!
-//! Barb works these out, machine IR carries them as the class a value is
-//! held at, and a target reads them to decide how many bytes a value takes
-//! and whether anything has to be taken off it. Said once, here where it is
-//! evaluated, and read below in the same words, because a fact said twice
-//! in two vocabularies is two facts that have to agree and nothing checking
-//! that they do.
+//! Barb infers ranges, machine IR stores them with values, and targets use them
+//! to choose sizes. All three use this type so that their facts can't disagree.
 //!
-//! Today this is an interval. What else is worth knowing -- which bits are
-//! certainly zero, whether a value is certainly not zero -- belongs
-//! beside it rather than instead of it: an interval answers what a
-//! comparison decides, and a bit pattern answers what a mask does, and
-//! neither answers the other.
+//! A range answers comparisons. It can't express that some bits are always
+//! zero, which would help with masks. Such a fact would have to be stored next
+//! to the range.
 
-/// The least and greatest a number can be. No greatest is a number counting
-/// up without a last step, which is every `Nat` until something says less.
+/// The smallest and largest values of a number, both inclusive. `high` is
+/// `None` if there is no known maximum, as for a `Nat` that nothing limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Bounds {
     pub low: u64,
     pub high: Option<u64>,
-    /// Whether it is [counted](Bounds::is_counted), where `high` does not say
-    /// so.
+    /// Whether the number is [counted](Bounds::is_counted), if `high` alone
+    /// doesn't show it.
     counted: bool,
 }
 
-/// The most that a number counted up from at most [`COUNTED_FROM`] can be: at
-/// a billion steps of [`COUNTED_STEP`] a second it takes 18 years to pass it.
+/// The most that a number counted up from at most [`COUNTED_FROM`] is assumed to
+/// reach. At a billion steps of [`COUNTED_STEP`] a second, that takes 18 years.
 const COUNTED: u64 = (1 << 63) - 1;
 const COUNTED_FROM: u64 = 1 << 62;
-/// The most that is added in one step of counting.
+/// The most that one step of counting adds.
 pub(crate) const COUNTED_STEP: u64 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +32,14 @@ pub enum BitwiseMerge {
 }
 
 impl Bounds {
+    /// Every number.
+    pub const ANY: Self = Self::new(0, None);
+
+    /// No number. An analysis starts here and adds the values it finds. If it
+    /// started at [`Self::ANY`] it would learn nothing, because bounds only
+    /// grow during the analysis.
+    pub const NOTHING: Self = Self::new(1, Some(0));
+
     #[must_use]
     pub const fn new(low: u64, high: Option<u64>) -> Self {
         Self {
@@ -47,39 +49,30 @@ impl Bounds {
         }
     }
 
-    /// Nothing is known, so anything is possible.
-    pub const ANY: Self = Self::new(0, None);
-
-    /// And no number at all, which is where a walk starts: a name nothing
-    /// has reached yet holds nothing, rather than holding anything. Starting
-    /// at anything would be sound and would stay there, since what is known
-    /// only ever grows.
-    pub const NOTHING: Self = Self::new(1, Some(0));
-
-    /// Whether every such number is at most [`COUNTED_FROM`], or was reached
-    /// from such a number by small steps, one instruction or more to each.
+    /// Whether every number in these bounds is at most [`COUNTED_FROM`], or was
+    /// counted up from such a number in steps of at most [`COUNTED_STEP`].
     const fn is_counted(self) -> bool {
         self.counted || matches!(self.high, Some(high) if high <= COUNTED_FROM)
     }
 
-    /// Whether a number that is either is counted, and one of them past
-    /// where its highest says so.
+    /// Whether a number from either is counted, though `high` of one of them
+    /// doesn't show it.
     const fn counts_with(self, other: Self) -> bool {
         (self.counted || other.counted) && self.is_counted() && other.is_counted()
     }
 
-    /// These bounds once they grow without end, by no more in each round of
-    /// what grows them than its steps add.
+    /// Returns `low` to `high` as the bounds of a number that starts in these
+    /// bounds and grows. Each round must add no more than its steps do.
     pub(crate) fn widened(self, low: u64, high: Option<u64>) -> Self {
         Self::new(low, high).counting(self.is_counted())
     }
 
-    /// These bounds, of some of the numbers `of` bounds.
+    /// Returns these bounds for a number that is also in `of`.
     pub(crate) fn among(self, of: Self) -> Self {
         self.counting(of.counted)
     }
 
-    /// These bounds, of a number that is counted where `counted` says.
+    /// Returns these bounds for a number that is counted if `counted` holds.
     fn counting(self, counted: bool) -> Self {
         if !counted || self.is_nothing() {
             return Self::new(self.low, self.high);
@@ -92,7 +85,7 @@ impl Bounds {
         }
     }
 
-    /// These bounds alone, without how the number is reached.
+    /// Returns only the least and greatest value, for use after the analysis.
     pub(crate) const fn interval(self) -> Self {
         Self::new(self.low, self.high)
     }
@@ -102,13 +95,14 @@ impl Bounds {
         matches!(self.high, Some(high) if high < self.low)
     }
 
-    /// Exactly this.
+    /// Exactly `value`.
     #[must_use]
     pub const fn at(value: u64) -> Self {
         Self::new(value, Some(value))
     }
 
-    /// Either of two, which is what a match holds where its arms disagree.
+    /// Returns bounds that contain both, such as the result of a match whose
+    /// arms have different bounds.
     #[must_use]
     pub fn or(self, other: Self) -> Self {
         if self.is_nothing() {
@@ -124,7 +118,7 @@ impl Bounds {
         .counting(self.counts_with(other))
     }
 
-    /// One more, which is what a constructor of a number answers.
+    /// Returns the bounds of the successor.
     #[must_use]
     pub fn up(self) -> Self {
         if self.is_nothing() {
@@ -137,7 +131,7 @@ impl Bounds {
         .counting(self.is_counted())
     }
 
-    /// One less, stopping at zero, which is what taking one apart holds.
+    /// Returns the bounds of the predecessor, where zero stays zero.
     #[must_use]
     pub fn down(self) -> Self {
         if self.is_nothing() {
@@ -150,7 +144,7 @@ impl Bounds {
         .counting(self.counted)
     }
 
-    /// Both together, which is what adding them answers.
+    /// Returns the bounds of the sum.
     #[must_use]
     pub fn plus(self, other: Self) -> Self {
         if self.is_nothing() || other.is_nothing() {
@@ -166,7 +160,8 @@ impl Bounds {
         .counting(self.is_counted() && steps(other) || other.is_counted() && steps(self))
     }
 
-    /// The intersection is what a branch establishes in addition to its input.
+    /// Returns the numbers in both. A branch uses this to add the fact it
+    /// tested to what was known before.
     #[must_use]
     pub fn and(self, other: Self) -> Self {
         let both = Self::new(
@@ -250,8 +245,8 @@ impl Bounds {
         Self::new(0, high).counting(self.counted || other.counted)
     }
 
-    /// What a bitwise and of the two can be: no bit either lacks, so no
-    /// more than the smaller.
+    /// Returns the bounds of the bitwise and. The result can't have a bit that
+    /// either operand lacks, so it is at most the smaller one.
     #[must_use]
     pub fn masked(self, other: Self) -> Self {
         if self.is_nothing() || other.is_nothing() {
@@ -267,8 +262,8 @@ impl Bounds {
         .counting(self.counted || other.counted)
     }
 
-    /// What a bitwise or, or exclusive or, of the two can be: no bit above
-    /// the wider's highest.
+    /// Returns the bounds of the bitwise or, or exclusive or. The result has no
+    /// bit above the highest bit of the larger operand.
     #[must_use]
     pub fn merged(self, other: Self, operation: BitwiseMerge) -> Self {
         if self.is_nothing() || other.is_nothing() {
@@ -287,16 +282,16 @@ impl Bounds {
         )
     }
 
-    /// Powers are monotone in both operands for positive bases. If the
-    /// base may be zero, the least exponent can give 0^0 even though
-    /// larger exponents give zero.
+    /// Returns the bounds of a power. For a base of at least one, it grows with
+    /// both operands. If the base may be zero, the result can be zero for any
+    /// exponent but zero, and `0^0` is one.
     #[must_use]
     pub fn power(self, exponent: Self) -> Self {
         if self.is_nothing() || exponent.is_nothing() {
             return Self::NOTHING;
         }
         let high = match self.high {
-            // Zero to the zero is one, and to anything else zero.
+            // `0^0` is one, and every other power of zero is zero.
             Some(0 | 1) => Some(1),
             Some(base) => exponent
                 .high
@@ -315,17 +310,17 @@ impl Bounds {
         )
     }
 
-    /// How many bits hold every number this could be, where anything does.
+    /// Returns the number of bits that can store every possible value, or
+    /// `None` if there is no maximum.
     #[must_use]
     pub fn width(self) -> Option<u16> {
-        // A `u64` needs at most sixty-four bits, so the count is one a
-        // `u16` holds however big the number is.
+        // A `u64` has at most 64 bits, so the conversion can't fail.
         let high = self.high?;
         u16::try_from(high.bit_width()).ok()
     }
 
-    /// Whether this says less than `other` does, which is what says a walk
-    /// has settled.
+    /// Returns whether `other` contains every value of `self`. An analysis is
+    /// finished once new bounds are within the old ones.
     #[must_use]
     pub const fn within(self, other: Self) -> bool {
         if self.is_nothing() {

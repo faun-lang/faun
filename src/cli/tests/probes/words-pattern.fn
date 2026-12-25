@@ -1,5 +1,5 @@
-# The little-endian 32-bit words of `4 * n` bytes, added up: a walk taking
-# four bytes off the list at a time.
+# Adds up the little-endian 32-bit words of `4 * n` bytes. This version takes
+# four bytes at a time off the list with a pattern.
 
 package {}
 

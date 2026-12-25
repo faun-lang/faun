@@ -1,6 +1,5 @@
-# `n` sums of a small tree of numbers, each node asking `?` of both sides.
-# The error names what it could not read in a string, and never happens at
-# these sizes.
+# Evaluates a small tree of numbers `n` times. Each node uses `?` on both of its
+# sides. The errors can hold a string, but no error happens at these sizes.
 
 package {}
 
@@ -15,7 +14,8 @@ Shape : [Leaf(Nat), Pair(Shape, Shape)].(
     Ok((left.total(seed)? * 3 + right.total(seed + 1)?) % 65521)
 )
 
-# A tree of `depth` levels, its leaves numbered from `first`.
+# Builds a tree with `depth` levels of pairs, whose leaves hold consecutive
+# numbers.
 grown : (Nat, Nat) -> Shape
 grown(0, first) -> Leaf(first)
 grown(depth, first) ->

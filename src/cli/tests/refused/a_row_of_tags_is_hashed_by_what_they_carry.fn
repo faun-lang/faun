@@ -1,4 +1,4 @@
-# A tag's own part of the hash is its name. The rest is what it carries.
+# Hashing a tag also hashes what it holds, so `Colour` needs `hash_into`.
 Colour : [Red, Green].(
   equals : (Colour, Colour) -> Bool
 )

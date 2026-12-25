@@ -1,7 +1,9 @@
-//! Recognize arithmetic and sequence length from induction equations.
+//! Recognizes arithmetic and the length of a list from the recursive equations
+//! that define them.
 //!
-//! Bounded normalization removes aliases and expands nonrecursive helpers. A
-//! bodyless call prevents recognition.
+//! Each body is first normalized within a budget, which removes aliases and
+//! expands helpers that aren't recursive. A definition that calls one without a
+//! body can't be recognized.
 
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
@@ -20,7 +22,8 @@ enum Term {
     Constructor(CtorId, Vec<Self>),
     Recursive(Vec<Self>),
     Known(Operation, Vec<Self>),
-    /// The recursive bitwise call remains opaque during normalization.
+    /// A recursive call of a function that computes a bitwise operation.
+    /// Normalization doesn't look into it.
     Walk(Operation, Vec<Self>),
     Match(Box<Self>, Vec<(CtorId, Self)>),
 }
@@ -88,8 +91,9 @@ pub(super) fn recognise(program: &Program) -> Recognised {
     }
 }
 
-/// Whether `id` could be an operation on two naturals, or a walk working
-/// one out: it takes two to four of one natural type.
+/// Returns whether `id` has the parameters of an operation on naturals, or of a
+/// recursive helper for one. It must take two to four parameters of the same
+/// natural type.
 fn combines_naturals(program: &Program, id: FnId) -> bool {
     let Some((ty, rest)) = program.params(id).split_first() else {
         return false;
@@ -101,10 +105,12 @@ fn combines_naturals(program: &Program, id: FnId) -> bool {
         && natural(program, *ty).is_some()
 }
 
-/// Whether `id` may call itself, itself or through what it calls. Every
-/// equation but that of starting a walk needs it to.
+/// Returns whether `id` may call itself, directly or through other definitions.
+/// This must hold for every operation except one that only starts a recursive
+/// helper.
 fn comes_back(program: &Program, id: FnId) -> bool {
-    /// The most definitions looked through.
+    /// The most definitions to look through. If there are more, the answer is
+    /// yes.
     const REACHED: usize = 32;
     let mut reached = vec![id];
     let mut at = 0;
@@ -210,7 +216,8 @@ fn walk<'a>(
     Normal::new(program, id, facts, *ty)
 }
 
-/// The bitwise invariant is `built + place * (a op b)`.
+/// Recognizes a bitwise operation that works through its operands bit by bit.
+/// In every call, the result is `built + place * (a op b)`.
 fn accumulator(program: &Program, id: FnId, facts: &Recognised) -> Option<Operation> {
     let normal = walk(program, id, facts, 4)?;
     let [a, b, place, built] = [0, 1, 2, 3].map(Term::Variable);
@@ -277,7 +284,8 @@ fn halving(normal: &Normal<'_>) -> Option<Term> {
     }
 }
 
-/// Exponentiation by squaring maintains `built * base^exponent`.
+/// Recognizes exponentiation by squaring. In every call, the result is
+/// `built * base^exponent`.
 fn exponentiation(program: &Program, id: FnId, facts: &Recognised) -> Option<Operation> {
     let normal = walk(program, id, facts, 3)?;
     let [base, exponent, built] = [0, 1, 2].map(Term::Variable);
@@ -478,8 +486,8 @@ pub(super) fn is_length(program: &Program, id: FnId, facts: &Recognised) -> bool
             .is_some_and(|step| counts.contains(&step))
 }
 
-/// Whether `id` rebuilds a natural as the same number of another natural
-/// type, one unit for each of its own.
+/// Returns whether `id` converts a natural to the same number in another
+/// natural type.
 pub(super) fn is_conversion(program: &Program, id: FnId, facts: &Recognised) -> bool {
     let (&[from], to) = (program.params(id), program.function(id).result) else {
         return false;
@@ -510,8 +518,8 @@ fn one_more(than: Term) -> [Term; 3] {
     ]
 }
 
-// Failure to normalize a single-column equation does not rule out a two-column
-// equation.
+// A definition may match on both operands at once, so also try equations over
+// both when those over one operand fail.
 pub(super) fn recognise_columns(
     program: &Program,
     id: FnId,
@@ -603,8 +611,8 @@ struct Normal<'a> {
     walks: &'a [Option<Operation>],
     nil: CtorId,
     cons: CtorId,
-    /// The zero and successor of a second natural type, where a definition
-    /// answers one type's numbers in another's.
+    /// The zero and successor of the result type, if that is a different
+    /// natural type.
     result: Option<(CtorId, CtorId)>,
 }
 impl<'a> Normal<'a> {

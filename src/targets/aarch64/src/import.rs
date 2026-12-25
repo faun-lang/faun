@@ -1,16 +1,17 @@
-//! The functions of macOS's libraries that a program calls, under the C
-//! convention, through a table of addresses that dyld binds as it loads
-//! the image.
+//! The library functions of macOS that a program can call, under the C calling
+//! convention. Their addresses are in a table, which dyld fills in when it
+//! loads the image.
 
-/// A library an image loads, after libSystem, which every image loads.
+/// A library that an image can load. Every image loads libSystem, and only the
+/// others that it needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Library {
     System,
     Objc,
     CoreFoundation,
     CoreGraphics,
-    /// Loaded for its classes, which a program finds by name, and never
-    /// called directly.
+    /// Loaded for its classes, which a program looks up by name. The program
+    /// doesn't call its functions directly.
     AppKit,
 }
 
@@ -77,11 +78,11 @@ imports! {
     CgBitmapContextCreateImage = "_CGBitmapContextCreateImage" in CoreGraphics,
 }
 
-/// What an image imports: the functions its code calls, each with a slot
-/// in a table of addresses, and the libraries they are in.
+/// The functions that an image imports. Each has a slot in a table of
+/// addresses.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Imports {
-    /// In the order of their slots.
+    /// Sorted, without duplicates. A function's slot is its position here.
     pub(crate) functions: Vec<Import>,
 }
 
@@ -97,7 +98,7 @@ impl Imports {
         self.functions.is_empty()
     }
 
-    /// Where the address of `import` is in the table, in bytes.
+    /// Returns the offset in bytes of `import` in the table of addresses.
     pub(crate) fn slot(&self, import: Import) -> Option<usize> {
         self.functions
             .iter()
@@ -105,8 +106,10 @@ impl Imports {
             .map(|at| at * 8)
     }
 
-    /// The libraries an image loads, libSystem first. A program that sends
-    /// a message finds `AppKit`'s classes by name, so it loads `AppKit`.
+    /// Returns the libraries that an image loads, with libSystem first.
+    ///
+    /// A program that uses the Objective-C runtime also needs `AppKit`, because
+    /// it looks up `AppKit`'s classes by name.
     pub(crate) fn libraries(&self) -> Vec<Library> {
         let mut libraries: Vec<Library> = self.functions.iter().map(|f| f.library()).collect();
         libraries.push(Library::System);
@@ -118,8 +121,8 @@ impl Imports {
         libraries
     }
 
-    /// The library ordinal dyld binds `import` from: its place among
-    /// [`Self::libraries`], from one.
+    /// Returns the number that tells dyld which library `import` is in. It's
+    /// the library's position in [`Self::libraries`], counted from one.
     pub(crate) fn ordinal(&self, import: Import) -> u8 {
         let at = self
             .libraries()

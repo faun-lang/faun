@@ -1,18 +1,16 @@
-//! IEEE 754 arithmetic on bit patterns, said once for every tier that reads
-//! it.
+//! IEEE 754 arithmetic on bit patterns, shared by every tier.
 //!
-//! A float here is its bit pattern, a number of 32 or 64 bits, and never a
-//! value of its own kind: Barb holds the pattern in whatever the frontend
-//! wrapped it in, machine IR holds it as a number of that many bits, and a
-//! target may compute and retain patterns in native float registers. What
-//! these operations answer is the one IEEE 754-2019 specifies under
-//! round-to-nearest-even and default exception handling, which is what the
-//! host's own `f32` and `f64` compute, and what SSE2 computes with its
-//! control word as a process starts. A NaN's sign and payload are left to
-//! whoever computes it: a program sees every NaN as one value, so nothing
-//! may depend on which pattern one arrives as.
+//! A float is represented by its pattern, a number of 32 or 64 bits. Barb keeps
+//! the pattern in the type that the frontend wrapped it in, and machine IR has
+//! it as a number of that many bits. A target may keep it in a float register.
+//!
+//! The operations round to nearest, ties to even, with the default exception
+//! handling of IEEE 754-2019. Rust's `f32` and `f64` do the same, and so does
+//! SSE2 with the control word that a process starts with. The sign and payload
+//! of a NaN aren't specified. A program can't tell two NaNs apart, so no pass
+//! may depend on the pattern of one.
 
-/// Which IEEE 754 format: how many bits a pattern takes.
+/// A binary interchange format of IEEE 754.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Format {
     Binary32,
@@ -28,7 +26,7 @@ impl Format {
         }
     }
 
-    /// The greatest pattern of the format.
+    /// The largest number that is a pattern of the format.
     #[must_use]
     pub const fn greatest(self) -> u64 {
         match self {
@@ -43,7 +41,8 @@ impl Format {
         1 << (self.bits() - 1)
     }
 
-    /// The pattern of positive infinity, above every finite magnitude.
+    /// The pattern of positive infinity, which is above the pattern of every
+    /// positive finite value.
     #[must_use]
     pub const fn infinity(self) -> u64 {
         match self {
@@ -52,8 +51,8 @@ impl Format {
         }
     }
 
-    /// The pattern of `2^bits`: a pattern below it, with its sign bit
-    /// clear, has an integer part below `2^bits`.
+    /// The pattern of `2^bits`. A pattern below it with a clear sign bit has an
+    /// integer part below `2^bits`.
     #[must_use]
     pub fn power_of_two(self, bits: u16) -> u64 {
         match self {
@@ -62,12 +61,14 @@ impl Format {
         }
     }
 
-    /// The pattern of the reciprocal of `pattern`, where both are normal
-    /// powers of two. The reciprocal is then exact, so a quotient by the one
-    /// and a product by the other round the same real number and return the
-    /// same pattern for every dividend, a zero, an infinity and a NaN among
-    /// them. The greatest power of two has a subnormal reciprocal, which is
-    /// as exact and left out for what a subnormal operand costs a processor.
+    /// Returns the pattern of the reciprocal of `pattern`, if both are normal
+    /// powers of two.
+    ///
+    /// The reciprocal is then exact. Dividing by a value and multiplying by its
+    /// reciprocal round the same real number, so they give the same result for
+    /// every dividend, including zeros, infinities and NaNs. The largest power
+    /// of two has an exact reciprocal too, but it is subnormal, and subnormal
+    /// operands are slow on some processors.
     #[must_use]
     pub const fn reciprocal(self, pattern: u64) -> Option<u64> {
         let (fraction_bits, bias) = match self {
@@ -86,8 +87,8 @@ impl Format {
         Some(pattern & self.sign() | (2 * bias - exponent) << fraction_bits)
     }
 
-    /// The magnitude of the integer part of `pattern`, rounded toward zero,
-    /// where it is finite and that fits 64 bits.
+    /// Rounds the value of `pattern` toward zero and returns its magnitude, if
+    /// it is finite and fits in 64 bits.
     #[must_use]
     pub fn truncated(self, pattern: u64) -> Option<u64> {
         let magnitude = pattern & !self.sign() & self.greatest();
@@ -107,9 +108,9 @@ impl Format {
         Some(whole as u64)
     }
 
-    /// The magnitudes of the integer parts of patterns within `patterns`,
-    /// where all of them are finite of one sign: a magnitude grows with the
-    /// pattern on either side of the sign bit.
+    /// Returns bounds on [`Self::truncated`] for the patterns in `patterns`, if
+    /// they are all finite and have the same sign. For a fixed sign, a larger
+    /// pattern has a larger magnitude.
     #[must_use]
     pub fn truncated_bounds(self, patterns: crate::Bounds) -> Option<crate::Bounds> {
         let high = patterns.high?;
@@ -128,7 +129,7 @@ impl Format {
     }
 }
 
-/// An operation every IEEE 754 format has, correctly rounded.
+/// A correctly rounded operation that every format has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Operation {
     Add,
@@ -138,27 +139,27 @@ pub enum Operation {
     Sqrt,
     /// `a * b + c`, rounded once.
     Fma,
-    /// The rounding error of `a * b`: `a * b - (a * b)` with the second
-    /// product rounded and the difference rounded once.
+    /// The rounding error of `a * b`. This is the exact product minus the
+    /// rounded product, rounded once.
     ProductError,
-    /// `a * b - c`, rounded once. Machine lowering writes it for a
-    /// [`Self::ProductError`]; no definition computes it.
+    /// `a * b - c`, rounded once. Only machine lowering creates it, for a
+    /// [`Self::ProductError`].
     MulSub,
-    /// The nearest integer value under a rule: the standard's
-    /// roundToIntegral operations, which keep the sign of a zero.
+    /// The value rounded to an integer. These are the roundToIntegral
+    /// operations of the standard, which keep the sign of a zero.
     Integral(Rounding),
 }
 
-/// Which integer value a fractional one becomes.
+/// The direction in which to round to an integer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rounding {
-    /// The nearest, a tie to the even one.
+    /// To the nearest integer, and to the even one for a tie.
     Even,
-    /// The greatest not above.
+    /// Down, to the greatest integer that isn't above the value.
     Down,
-    /// The least not below.
+    /// Up, to the least integer that isn't below the value.
     Up,
-    /// The nearest toward zero.
+    /// Toward zero.
     Toward,
 }
 
@@ -183,7 +184,7 @@ impl Rounding {
 }
 
 impl Operation {
-    /// How many patterns it takes.
+    /// The number of operands.
     #[must_use]
     pub const fn arity(self) -> usize {
         match self {
@@ -193,21 +194,22 @@ impl Operation {
         }
     }
 
-    /// Whether only a fused multiply-add computes it in a few instructions.
+    /// Returns whether the operation takes only a few instructions with a fused
+    /// multiply-add, and many without one.
     #[must_use]
     pub const fn is_fused(self) -> bool {
         matches!(self, Self::Fma | Self::ProductError | Self::MulSub)
     }
 
-    /// Whether it rounds to an integer value, which not every processor
-    /// with floats has an instruction for.
+    /// Returns whether the operation rounds to an integer. Some processors with
+    /// floats have no instruction for it.
     #[must_use]
     pub const fn is_integral(self) -> bool {
         matches!(self, Self::Integral(_))
     }
 }
 
-/// One operation at one format.
+/// An operation in one format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Float {
     pub operation: Operation,
@@ -215,9 +217,12 @@ pub struct Float {
 }
 
 impl Float {
-    /// Positive finite patterns and +0 are ordered as unsigned integers.
-    /// Rounding preserves order. Subtraction and division reverse the
-    /// second operand, and neither may cross the edge of this domain.
+    /// Returns bounds on the pattern of the result, if every operand and the
+    /// result are nonnegative and finite.
+    ///
+    /// Such patterns have the same order as their values, and rounding keeps
+    /// that order. For a subtraction or division, the lowest result comes from
+    /// the highest second operand.
     pub(crate) fn nonnegative(self, args: &[crate::Bounds]) -> Option<crate::Bounds> {
         use Operation::{Add, Div, Integral, Mul, Sqrt, Sub};
         let infinity = match self.format {
@@ -249,12 +254,12 @@ impl Float {
         (high < infinity).then_some(crate::Bounds::new(low, Some(high)))
     }
 
-    /// The pattern it answers for these, each taken as a pattern of the
-    /// format: bits above the format's are not part of one.
+    /// Applies the operation to `patterns`. Bits above the format's width are
+    /// ignored.
     ///
     /// # Panics
     ///
-    /// If it is passed other than [`Operation::arity`] patterns.
+    /// If the number of patterns isn't [`Operation::arity`].
     #[must_use]
     pub fn calculate(self, patterns: &[u64]) -> u64 {
         assert_eq!(patterns.len(), self.operation.arity(), "a float's operands");
@@ -376,8 +381,8 @@ mod tests {
         }
     }
 
-    /// Patterns of every kind in a format: zeros, subnormals, the least
-    /// and greatest normals, ones that round, infinities and NaNs.
+    /// Patterns of every kind in a format: zeros, subnormals, the least and
+    /// greatest normal values, values that round, infinities and NaNs.
     fn kinds(format: Format, fraction_bits: u16) -> Vec<u64> {
         let least = 1 << fraction_bits;
         let one = format.power_of_two(0);
@@ -390,8 +395,9 @@ mod tests {
             .collect()
     }
 
-    /// Every power of two with a reciprocal divides as its reciprocal
-    /// multiplies, for dividends of every kind; a NaN is one value.
+    /// Dividing by a power of two gives the same result as multiplying by its
+    /// reciprocal, for every power of two that has one. All NaNs count as
+    /// equal.
     #[test]
     fn divides_by_a_power_of_two_as_its_reciprocal_multiplies() {
         for (format, fraction_bits, exponents) in [
@@ -420,9 +426,8 @@ mod tests {
         }
     }
 
-    /// No reciprocal for a divisor that is no power of two, or whose
-    /// reciprocal is not normal: the greatest power of two and the
-    /// subnormal ones.
+    /// A divisor has no reciprocal if it isn't a power of two, or if it is the
+    /// largest power of two or a subnormal one.
     #[test]
     fn gives_no_reciprocal_that_is_inexact_or_not_normal() {
         let wide = Format::Binary64;
@@ -467,7 +472,7 @@ mod tests {
             format: Format::Binary32,
         };
         assert_eq!(sqrt.calculate(&[2.0f32.to_bits().into()]), 0x3fb5_04f3);
-        // `mul_add` rounds once: (1 + 2^-52)^2 - (1 + 2^-51) is 2^-104.
+        // `mul_add` rounds once, so `(1 + 2^-52)^2 - (1 + 2^-51)` is `2^-104`.
         let fma = Float {
             operation: Operation::Fma,
             format: Format::Binary64,
@@ -487,8 +492,7 @@ mod tests {
         );
     }
 
-    /// The error of a product, `fma(a, b, -a * b)`: (1 + 2^-52)^2 rounds to
-    /// 1 + 2^-51, leaving 2^-104.
+    /// `(1 + 2^-52)^2` rounds to `1 + 2^-51`, so its error is `2^-104`.
     #[test]
     fn calculates_a_products_error() {
         let error = Float {
@@ -519,8 +523,8 @@ mod tests {
         assert_eq!(wide.truncated(0x7FF8_0000_0000_0000), None);
     }
 
-    /// A range of patterns of one sign bounds its magnitudes; one that
-    /// crosses the sign or reaches an infinity bounds nothing.
+    /// Bounds are known for a range of patterns with one sign. They aren't for
+    /// a range that has both signs or an infinity.
     #[test]
     fn bounds_truncations_of_one_sign() {
         let narrow = Format::Binary32;

@@ -1,4 +1,4 @@
-//! Represent literals decoded by [`faun_syntax`].
+//! The literals that [`faun_syntax`] decodes, with their sign and notation.
 
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +27,7 @@ impl From<bool> for Sign {
     }
 }
 
-/// Retain source notation for diagnostics.
+/// The way the source writes a number, which error messages repeat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notation {
     Numeric,

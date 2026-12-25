@@ -1,5 +1,6 @@
-//! Splitting keeps what a program answers: each instruction on numbers wider
-//! than the word answers the same run a word at a time as it does whole.
+//! Tests that splitting a program keeps its results. Each test runs
+//! instructions on numbers wider than the word, both whole and split into
+//! words.
 
 use super::{BufferSlice, WordWidth};
 use num_bigint::BigUint;
@@ -8,8 +9,8 @@ use super::evaluate::{self, RejectHost};
 use super::{Binary, Builder, Class, Direction, FunctionId, Op, Program, Relation, ValueId, split};
 use crate::ir::test_support::{self, BUFFERS, CELLS};
 
-/// A program whose entry answers zero, and a function `test` taking and
-/// answering `params` and `results`, whose body `body` writes.
+/// Returns a program with a function `test` of the given signature, whose body
+/// `body` writes. The entry just returns zero.
 pub(super) fn program(
     params: &[Class],
     results: &[Class],
@@ -48,7 +49,8 @@ pub(super) fn run(p: &Program, test: FunctionId, args: &[BigUint], word_bits: u1
         .to_vec()
 }
 
-/// How many words a target of `word_bits` holds `class` in.
+/// Returns the number of words that hold a value of `class` on a target of
+/// `word_bits`.
 fn words_of(class: Class, word_bits: u16) -> usize {
     class
         .width()
@@ -56,7 +58,7 @@ fn words_of(class: Class, word_bits: u16) -> usize {
         .map_or(1, |bits| usize::from(bits.div_ceil(word_bits)))
 }
 
-/// Each of `values`, at `classes`, as the words a split program takes it in.
+/// Splits each argument into the words that the split program takes.
 fn split_args(values: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigUint> {
     let mask = (BigUint::from(1u8) << usize::from(word_bits)) - 1u8;
     values
@@ -71,7 +73,7 @@ fn split_args(values: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigU
         .collect()
 }
 
-/// A split program's answers, each wide one put back together.
+/// Joins the words that a split program returns back into numbers.
 fn joined(words: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigUint> {
     let mut at = 0;
     classes
@@ -95,8 +97,8 @@ pub(super) struct Signature<'a> {
     pub(super) results: &'a [Class],
 }
 
-/// That `test` answers the same for every one of `cases`, whole and split,
-/// at every narrow word.
+/// Checks that `test` returns the same for each of `cases` whether it runs
+/// whole or split into words of 16 or 32 bits.
 pub(super) fn same(
     p: &Program,
     test: FunctionId,
@@ -108,8 +110,8 @@ pub(super) fn same(
         super::validate(&split).unwrap_or_else(|error| panic!("{word_bits}: {error}"));
         let word = BigUint::from(1u8) << usize::from(word_bits);
         for case in cases {
-            // Whole, where every fixed width is one number; a word it
-            // answers is then what a narrower word holds of it.
+            // On 64 bits, every fixed width is one number. A result of class
+            // `Word` is cut down to what the narrower word holds.
             let whole: Vec<_> = run(p, test, case, 64)
                 .into_iter()
                 .zip(results)
@@ -132,7 +134,8 @@ pub(super) fn same(
     }
 }
 
-/// Numbers to try, below `2^bits`: the edges and some that are not.
+/// Returns numbers below `2^bits` to test with: the edge cases and a few
+/// others.
 fn numbers(bits: u16, seed: u64) -> Vec<BigUint> {
     let top = (BigUint::from(1u8) << usize::from(bits)) - 1u8;
     let mut state = seed;
@@ -161,8 +164,6 @@ pub(super) fn pairs(left: u16, right: u16) -> Vec<(BigUint, BigUint)> {
         .collect()
 }
 
-/// A sum, a difference, a monus and a product: each wide, each answering
-/// what it does whole, where it fits.
 #[test]
 fn preserves_arithmetic_after_word_splitting() {
     let (a, c) = (Class::fixed(40), Class::fixed(24));
@@ -177,7 +178,7 @@ fn preserves_arithmetic_after_word_splitting() {
         });
         let cases: Vec<_> = pairs(40, 24)
             .into_iter()
-            // A difference is asked only of what is at least as large.
+            // `Sub` is only used if the result isn't negative.
             .filter(|(x, y)| op != Binary::Sub || x >= y)
             .map(|(x, y)| vec![x, y])
             .collect();
@@ -193,10 +194,11 @@ fn preserves_arithmetic_after_word_splitting() {
     }
 }
 
-/// A quotient and a remainder of two, three and four words: by divisors
-/// fitting half a word, which is short division, by ones fitting a 16-bit
-/// word, which is long division, and by wider ones, which go through a
-/// natural; by zero as a word's quotient is.
+/// Dividends have two, three or four 16-bit words. A divisor that fits in half
+/// a word uses short division, one that fits in a 16-bit word uses long
+/// division, and a wider one goes through a natural.
+///
+/// Dividing by zero gives the same as it does for a word.
 #[test]
 fn preserves_division_after_word_splitting() {
     let divisors = [7, 8, 12, 16, 24, 32, 40].map(Class::fixed);
@@ -223,8 +225,8 @@ fn preserves_division_after_word_splitting() {
     }
 }
 
-/// Every number within two of a word boundary, and of a divisor's multiple
-/// there, as `x` and `d` for each divisor.
+/// Returns pairs of a dividend and a divisor, for every dividend within two of
+/// a word boundary or of the last multiple of the divisor before it.
 fn boundary_cases(divisors: &[u64]) -> Vec<Vec<BigUint>> {
     let near =
         |middle: u64| (middle.saturating_sub(2)..=middle.saturating_add(2)).map(BigUint::from);
@@ -240,8 +242,8 @@ fn boundary_cases(divisors: &[u64]) -> Vec<Vec<BigUint>> {
     cases
 }
 
-/// Divisors either side of half a word and of a word, 16 bits and 32, each
-/// held in as few bits as it fits.
+/// The divisors are on both sides of half a word and of a whole word, for words
+/// of 16 and 32 bits. Each has the narrowest class that it fits.
 #[test]
 fn divides_across_word_boundaries_after_word_splitting() {
     let a = Class::fixed(64);
@@ -269,8 +271,8 @@ fn divides_across_word_boundaries_after_word_splitting() {
     }
 }
 
-/// A dividend whose top word is below every divisor is divided from the
-/// word under it, with no division of words.
+/// If the top word of the dividend is always less than the divisor, the
+/// division starts at the next word and needs no division instruction.
 #[test]
 fn starts_below_top_word_smaller_than_divisor() {
     let bounded = |low, high| Class::Bounded(barb::Bounds::new(low, Some(high)));
@@ -303,9 +305,9 @@ fn starts_below_top_word_smaller_than_divisor() {
     }
 }
 
-/// A divisor held in a word, converted to the dividend's width as lowering
-/// does: the quotient at that width, and the remainder there and at a word,
-/// with no natural made on a 16-bit word.
+/// Lowering converts a divisor of one word to the width of the dividend. The
+/// quotient has that width, and the remainder has it or is a word. On a 16-bit
+/// word, neither may go through a natural.
 #[test]
 fn divides_by_converted_word_after_word_splitting() {
     for a in [24, 40, 64].map(Class::fixed) {
@@ -333,7 +335,8 @@ fn divides_by_converted_word_after_word_splitting() {
     }
 }
 
-/// What divides of `test` split at 16 bits: words, and naturals.
+/// Counts the divisions in `test` after splitting it at 16 bits. Returns those
+/// on words, then those on naturals.
 fn divisions(p: &Program, test: FunctionId) -> (usize, usize) {
     let split = split(p, 16, 16);
     let body = split.function(test).body().unwrap();
@@ -349,9 +352,9 @@ fn divisions(p: &Program, test: FunctionId) -> (usize, usize) {
     (of(Class::Word), of(Class::Natural))
 }
 
-/// Wider than a word on both sides, a division whose high words are all
-/// zero divides the low words, by zero as a word does, and otherwise goes
-/// through a natural.
+/// Both sides are wider than a word. If their high words are all zero, the low
+/// words are divided, with the usual result for a divisor of zero. Otherwise
+/// the division goes through a natural.
 #[test]
 fn divides_low_words_where_high_words_are_zero() {
     let (a, divisor) = (Class::fixed(64), Class::fixed(40));
@@ -375,9 +378,9 @@ fn divides_low_words_where_high_words_are_zero() {
     }
 }
 
-/// By a divisor of a word or less, a dividend of several words whose high
-/// words are clear is divided as its low word alone: one division of a
-/// word where short division takes one for each half word.
+/// If the high words of the dividend are zero and the divisor fits in a word,
+/// the low word is divided by itself. That is one division, and short division
+/// takes one for each half word.
 #[test]
 fn divides_low_word_alone_by_a_word_where_high_words_are_clear() {
     let a = Class::fixed(32);
@@ -394,8 +397,8 @@ fn divides_low_word_alone_by_a_word_where_high_words_are_clear() {
     }
 }
 
-/// A divisor known to set a word above its lowest never takes the low
-/// words' division.
+/// This divisor is always wider than a word, so the division of low words is
+/// left out.
 #[test]
 fn divides_through_natural_by_divisor_past_a_word() {
     let a = Class::fixed(64);
@@ -418,9 +421,9 @@ fn divides_through_natural_by_divisor_past_a_word() {
     }
 }
 
-/// A number wider than a word reaches a word only through a conversion,
-/// which says the bits above it go: splitting does not pass a low word for
-/// one that validation would have rejected.
+/// A number wider than a word must be converted before it is used as a word. If
+/// the conversion is missing, splitting reports it and doesn't silently pass
+/// the low word.
 #[test]
 #[should_panic(expected = "a number wider than a word goes where one word does")]
 fn passes_no_low_word_unconverted() {
@@ -432,7 +435,7 @@ fn passes_no_low_word_unconverted() {
     let _ = split(&p, 16, 16);
 }
 
-/// The same number converted to a word is its low word.
+/// With a conversion, the same number becomes its low word.
 #[test]
 fn passes_low_word_converted() {
     let (p, test) = program(&[Class::fixed(33)], &[Class::Word], |b, args| {
@@ -474,7 +477,6 @@ fn preserves_shifts_after_word_splitting() {
         (Direction::Up, 3, Class::fixed(43)),
         (Direction::Up, 16, Class::fixed(56)),
         (Direction::Up, 21, Class::fixed(61)),
-        // What a shift answers holds what it shifts.
         (Direction::Down, 5, a),
         (Direction::Down, 32, a),
         (Direction::Down, 17, a),
@@ -495,8 +497,8 @@ fn preserves_shifts_after_word_splitting() {
     }
 }
 
-/// Read at a wider class, a number is itself; at a narrower one, what that
-/// class holds of it; as a word, its lowest word's worth.
+/// A wider class keeps the number. A narrower one keeps the low bits that fit,
+/// and `Word` keeps the lowest word.
 #[test]
 fn preserves_conversions_after_word_splitting() {
     let a = Class::fixed(40);
@@ -521,8 +523,9 @@ fn preserves_conversions_after_word_splitting() {
     }
 }
 
-/// Read at a fixed width, a natural is what that width holds of it, whether
-/// the width is a whole number of words or not, and read back it is that.
+/// Converting a natural to a fixed width keeps the low bits that fit, for
+/// widths that are whole words and for others. Converting the result back gives
+/// that number.
 #[test]
 fn reads_natural_at_fixed_widths_after_word_splitting() {
     let naturals: Vec<BigUint> = [
@@ -556,9 +559,11 @@ fn reads_natural_at_fixed_widths_after_word_splitting() {
     }
 }
 
-/// The arms of the branches at the top of `test`'s body, split at a word of
-/// 32 bits holding `widest` whole, converting small naturals by their low
-/// word where `quick`.
+/// Splits `p` for a 32-bit word on a target that holds up to `widest` bits
+/// whole. Returns the result and the first arm of each branch at the top of
+/// `test`.
+///
+/// With `quick`, small naturals are converted by their low word.
 fn small_arms(
     p: &Program,
     test: FunctionId,
@@ -577,9 +582,9 @@ fn small_arms(
     (split, arms)
 }
 
-/// A natural read as a number wider than a word, and read back, is its
-/// lowest word alone where it is small, whether the number is split into
-/// words or held whole: neither arm for it multiplies or divides.
+/// A small natural is converted to a wide number and back through its lowest
+/// word. The arms that do so contain no multiplication or division, whether the
+/// number is split or held whole.
 #[test]
 fn converts_small_natural_by_its_low_word() {
     let wide = Class::fixed(64);
@@ -605,7 +610,8 @@ fn converts_small_natural_by_its_low_word() {
     }
 }
 
-/// A natural read at a width one word holds is that word, without a test.
+/// A natural converted to a width that one word holds becomes that word,
+/// without a test for its size.
 #[test]
 fn converts_natural_within_a_word_without_a_test() {
     let narrow = Class::fixed(32);
@@ -617,9 +623,8 @@ fn converts_natural_within_a_word_without_a_test() {
     assert!(arms.is_empty());
 }
 
-/// Where code is scarce, a natural is converted to and from a wide number
-/// through the natural's arithmetic, with no test for a small one, and
-/// answers the same.
+/// A target with little room for code leaves out the test for a small natural.
+/// The conversions always use arithmetic on naturals, and give the same result.
 #[test]
 fn converts_natural_without_a_test_where_code_is_scarce() {
     let wide = Class::fixed(64);
@@ -648,8 +653,8 @@ fn converts_natural_without_a_test_where_code_is_scarce() {
     }
 }
 
-/// Wide state iterates a loop, through an `if` and a call, and into a
-/// cell and a buffer and back out, as it does whole.
+/// Passes a wide number around a loop, through an `if` and a call, and in and
+/// out of a cell and a buffer.
 #[test]
 fn passes_split_values_through_regions_calls_and_fields() {
     let wide = Class::fixed(48);
@@ -669,8 +674,8 @@ fn passes_split_values_through_regions_calls_and_fields() {
     );
 }
 
-/// A function taking a `wide` number and a count, iterating a loop with
-/// it, through an `if` and a call, into a cell and a buffer and out.
+/// A function that takes a wide number and a count. It passes the number around
+/// a loop with an `if` and a call, and then through a cell and a buffer.
 fn crossing(wide: Class) -> (Program, FunctionId) {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
@@ -685,7 +690,8 @@ fn crossing(wide: Class) -> (Program, FunctionId) {
     let test = p.declare("test", &[wide, Class::Word], &[wide, wide]);
     p.define(test, |b, args| {
         let looped = halving(b, [args[0], args[1]], wide, twice);
-        // Into a cell beside a word, and a buffer, and back.
+        // Store the number in a cell beside a word, then in a buffer, and read
+        // it back each time.
         let shape = b.shape(&[Class::Word, wide]);
         let seven = b.constant(Class::Word, 7);
         let cell = b.cell(CELLS, 1, shape, &[seven, looped]);
@@ -702,8 +708,8 @@ fn crossing(wide: Class) -> (Program, FunctionId) {
     (p, test)
 }
 
-/// Down from `count`, halving `x` where the count is odd and doubling a
-/// quarter of it by a call to `twice` where not, all at `wide`.
+/// Counts down from `count`, changing `x` in each round. If the count is odd,
+/// `x` is halved. Otherwise a quarter of it is doubled by a call to `twice`.
 fn halving(b: &mut Builder, start: [ValueId; 2], wide: Class, twice: FunctionId) -> ValueId {
     let zero = b.constant(Class::Word, 0);
     b.loop_(&start, &[wide], |b, state| {
@@ -731,7 +737,7 @@ fn halving(b: &mut Builder, start: [ValueId; 2], wide: Class, twice: FunctionId)
     })[0]
 }
 
-/// A routine answering one 64-bit number, in as many words as `words`.
+/// A host whose routine returns one 64-bit number as `words` words.
 struct ReturnHost {
     value: u64,
     words: usize,
@@ -759,10 +765,9 @@ impl evaluate::Host for ReturnHost {
     }
 }
 
-/// A routine answering a number wider than the word answers it as words,
-/// the least significant first, and its declaration says so; what it is
-/// passed is not split. A program adding one to what it answered answers
-/// the same whole and split.
+/// An external routine that returns a number wider than a word returns it as
+/// several words, the least significant first. Its declaration must say so, and
+/// its arguments stay as they are.
 #[test]
 fn returns_wide_external_result_as_words() {
     let wide = Class::fixed(64);
@@ -807,8 +812,8 @@ fn returns_wide_external_result_as_words() {
     }
 }
 
-/// A program whose `test` answers one more than `clock!`, which answers
-/// a number of `wide`: the program, the routine, and `test`.
+/// Returns a program whose `test` adds one to the result of `clock!`, a number
+/// of class `wide`. Also returns the IDs of `clock!` and `test`.
 fn one_after_the_clock(wide: Class) -> (Program, FunctionId, FunctionId) {
     let (mut p, entry) = test_support::program("main");
     p.define(entry, |b, _| {
@@ -851,7 +856,7 @@ fn run_with(
     .to_vec()
 }
 
-/// What a routine was passed, word by word, and answering zero.
+/// Records the arguments of a routine and returns zero.
 #[derive(Default)]
 struct ArgumentHost(Vec<BigUint>);
 
@@ -868,9 +873,9 @@ impl evaluate::Host for ArgumentHost {
     }
 }
 
-/// A routine passed a number wider than the word is passed it as words,
-/// the least significant first, after what it is passed before it, and its
-/// declaration says so.
+/// A number wider than a word is passed to an external routine as several
+/// words, the least significant first. They come after the arguments before it,
+/// and the routine's declaration must say so.
 #[test]
 fn passes_wide_external_argument_as_words() {
     let wide = Class::fixed(64);
@@ -913,8 +918,9 @@ fn passes_wide_external_argument_as_words() {
     }
 }
 
-/// A list whose elements are wider than a word is split though every value
-/// put in it fits a word, so no layout holds a leaf wider than its word.
+/// The elements of this list have a class wider than a word, but every value
+/// stored in it fits in a word. The list must still be split, because a layout
+/// can't hold a leaf wider than its word.
 #[test]
 fn splits_shape_wider_than_a_word_of_narrow_values() {
     let (p, _) = program(&[], &[Class::Word], |b, _| {
@@ -942,8 +948,9 @@ fn splits_shape_wider_than_a_word_of_narrow_values() {
     assert_eq!(leaves(&split(&p, 32, 32)), [Class::fixed(31)]);
 }
 
-/// A target holding 64 bits whole splits no such number, but converts one
-/// to and from a natural a word at a time, since a natural is made of words.
+/// A target that holds 64-bit numbers whole doesn't split them. It still
+/// converts one to and from a natural word by word, because naturals are made
+/// of words.
 #[test]
 fn converts_number_held_whole_through_words() {
     let wide = Class::fixed(64);
@@ -983,8 +990,9 @@ fn converts_number_held_whole_through_words() {
     }
 }
 
-/// A number held whole made from a natural and only ever read as a byte is
-/// the natural's byte: none of its words is made. Read whole as well, it is.
+/// A number converted from a natural and only read as a byte is converted
+/// straight to a byte. If the whole number is read too, all of its words are
+/// made.
 #[test]
 fn reads_byte_of_natural_without_its_words() {
     let wide = Class::fixed(64);
@@ -1023,9 +1031,12 @@ fn reads_byte_of_natural_without_its_words() {
     }
 }
 
-/// A product that takes more products of words than the target writes out
-/// comes from one routine, however many there are. Two 32-bit numbers take
-/// four, and a target without a limit writes out every product.
+/// A target can limit how many products of words are written out for one
+/// multiplication. A multiplication that needs more calls a routine, and the
+/// program has only one such routine.
+///
+/// Multiplying two 32-bit numbers takes four products of 16-bit words. Without
+/// a limit, all are written out.
 #[test]
 fn multiplies_in_one_routine_beyond_what_is_written_out() {
     let (wide, half) = (Class::fixed(64), Class::fixed(32));

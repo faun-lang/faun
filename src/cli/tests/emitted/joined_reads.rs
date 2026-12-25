@@ -1,13 +1,14 @@
-//! Bytes read one after another from a list and joined little-endian are
-//! one read of a word, where the target reads a word at any byte.
+//! Tests that joining consecutive bytes of a list into a little-endian number
+//! compiles to one read of a word. This applies to targets that can read a word
+//! at any address.
 
 use faun_machine::ir::Width;
 
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// A hash of each little-endian word in a list of bytes, as a compressor
-/// enters positions in its table.
+/// Hashes the little-endian word at each position in a list of bytes, as a
+/// compressor does to fill its table of positions.
 const WORDS: &str = r#"
 byte : (List(U8), Nat) -> U8
 byte(bytes, i) -> bytes.get(i).ok_or(0)
@@ -27,7 +28,7 @@ main!(host) -> (
 )
 "#;
 
-/// A list of bytes matched four at a time, where a shorter end is read too.
+/// Matches four bytes at a time and also reads the shorter end.
 const MATCHED: &str = r#"
 hashed : (List(U8), U32) -> U32
 hashed([a, b, c, d, *rest], sum) ->
@@ -42,7 +43,7 @@ main!(host) -> (
 )
 "#;
 
-/// Two words matched at once, the first of them read whole before the second.
+/// Matches two words at once and reads all of the first before the second.
 const PAIRS: &str = r#"
 hashed : (List(U8), U32) -> U32
 hashed([a, b, c, d, e, f, g, h, *rest], sum) ->
@@ -57,19 +58,19 @@ main!(host) -> (
 )
 "#;
 
-/// [`WORDS`] at positions up to five apart. The next position can be more
-/// than a list is long, so only the guard bounds the sums from it.
+/// [`WORDS`] with steps of one to five. The next position can be past the end
+/// of the list, so only the guard bounds `at + 3`.
 fn striding() -> String {
     WORDS.replace("(bytes, at + 1, (sum", "(bytes, at + 1 + sum % 5, (sum")
 }
 
-/// [`striding`] where the guard leaves the last byte in doubt.
+/// [`striding`] with a guard that doesn't prove the last byte is in the list.
 fn unguarded() -> String {
     striding().replace("at + 4 <=", "at + 3 <=")
 }
 
-/// [`WORDS`] joining the bytes of a word, the first highest, with `join`,
-/// where `b0` is the first byte.
+/// [`WORDS`] with `join` in place of the call that joins the bytes. In `join`,
+/// `b0` is the first byte and usually the highest.
 fn spelled(join: &str) -> String {
     let (before, called) = WORDS.split_once("U32.of_le_bytes(").expect("a join");
     let (_, after) = called.split_once('\n').expect("a line after it");
@@ -81,7 +82,7 @@ fn spelled(join: &str) -> String {
     source
 }
 
-/// Ways to write one big-endian word.
+/// Ways to write the same big-endian word.
 const SPELLINGS: [&str; 5] = [
     "(b0 << 24) | (b1 << 16) | (b2 << 8) | b3",
     "b3 | (b1 << 16) | (b0 << 24) | (b2 << 8)",
@@ -90,7 +91,7 @@ const SPELLINGS: [&str; 5] = [
     "((b0 * 256 + b1) * 256 + b2) * 256 + b3",
 ];
 
-/// `join` with the first byte lowest instead of highest.
+/// Reverses the byte order of `join`, so that the first byte is the lowest.
 fn backward(join: &str) -> String {
     (join
         .replace("b0", "x")
@@ -126,7 +127,7 @@ fn reads_every_word_of_a_longer_pattern_as_a_word() {
     assert_eq!(word_reads(PAIRS), 2);
 }
 
-/// `source` with each word's last byte its lowest.
+/// `source` with every word read as big-endian.
 fn big_endian(source: &str) -> String {
     source.replace("of_le_bytes", "of_be_bytes")
 }

@@ -1,5 +1,5 @@
-# `n` numbers put in a list of 64, each taking out the one before it there,
-# by `List.replace`, which is written as a walk.
+# Puts `n` numbers in a list of 64 with `List.replace`, which also returns the
+# number that was there. The library writes `List.replace` as a walk.
 
 package {}
 

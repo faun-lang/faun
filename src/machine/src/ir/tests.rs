@@ -3,9 +3,9 @@ use crate::ir::test_support::{BUFFERS, CELLS};
 use barb::constructor;
 use barb::parameter;
 
-/// What a frontend declares for its host: the authority a program is
-/// passed, a type with no values for what never comes back, and the
-/// routines, each bodyless and named for what answers it.
+/// The types and routines that a frontend declares for its host. `Host` gives a
+/// program access to the routines, and `Never` has no values, because a routine
+/// with that result doesn't return.
 pub(super) struct World {
     pub host: barb::TypeId,
     pub never: barb::TypeId,
@@ -13,9 +13,8 @@ pub(super) struct World {
     pub input: barb::FnId,
 }
 
-/// Declare `exit!` and `read_byte!` over `nat`. The byte read is the
-/// program's input from outside; how wide it is, lowering assumes from the
-/// routine it names.
+/// Declares `exit!` and `read_byte!`. The routine called `read_byte!` tells
+/// lowering how wide its result is.
 pub(super) fn host(program: &mut barb::Program, nat: barb::TypeId) -> World {
     let host = program.declare_type("Host");
     program.define_type(host, &[constructor("Host", &[])]);
@@ -31,9 +30,9 @@ pub(super) fn host(program: &mut barb::Program, nat: barb::TypeId) -> World {
     }
 }
 
-/// `bounded!(host, test, n)`: `n` where `test` is true, and leaving with
-/// zero where it is false. A program writes this to prove a count small
-/// before it does arithmetic on it.
+/// Defines `bounded!(host, test, n)`, which returns `n` if `test` is true and
+/// otherwise exits with status 0. A program can use it to show that a count is
+/// small before calculating with it.
 pub(super) fn bounded(library: &mut barb::fixture::Library, world: &World) -> barb::FnId {
     let (nat, bool_, zero, yes) = (library.nat, library.bool_, library.zero, library.true_);
     let exit = world.exit;
@@ -60,8 +59,8 @@ pub(super) fn bounded(library: &mut barb::fixture::Library, world: &World) -> ba
     bounded
 }
 
-/// Validate and optimize a Barb program as the default pipeline does, then
-/// lower it.
+/// Validates, optimizes and lowers a Barb program, as the default pipeline
+/// does.
 pub(super) fn machine(
     mut program: barb::Program,
     routines: &crate::platform::Routines,
@@ -71,10 +70,8 @@ pub(super) fn machine(
     crate::lower_built_to_machine_ir(&program, routines)
 }
 
-/// A width is what a value needs, so a value needing fewer bits than what
-/// reads it is already what reads it: what it holds above those bits is
-/// zero. Needing more is the mistake, and `Convert` is what says where a
-/// value is taken modulo a width rather than assumed to fit one.
+/// A value may be narrower than its use, because the bits above its width are
+/// zero. A wider value is an error. It has to be shortened with a `Convert`.
 #[test]
 fn rejects_value_wider_than_use() {
     let narrow = |bits| {
@@ -95,8 +92,7 @@ fn rejects_value_wider_than_use() {
     let error = validate(&narrow(16)).unwrap_err();
     assert!(error.contains("main calls `takes`"), "{error}");
 
-    // The entry leaves with a word, and a byte is a word with nothing above
-    // its eight bits.
+    // The entry returns a word, and a byte is narrower than a word.
     let (mut program, main) = test_support::program("main");
     program.define(main, |b, _| {
         let byte = b.constant(Class::fixed(8), 250);
@@ -105,11 +101,9 @@ fn rejects_value_wider_than_use() {
     assert!(validate(&program).is_ok());
 }
 
-/// A number wider than the target's word reaches each place that holds one
-/// word: a result, an argument, a leaf, a branch's result, a loop's state, a
-/// length, a stored value and a word's operand. Each is rejected on a
-/// 32-bit word, and each is right where the number is converted to a word
-/// first, which says the bits above it go, or where the word is 64 bits.
+/// A 33-bit number doesn't fit in a 32-bit word. It must be rejected in every
+/// place that holds one word, and accepted if the word has 64 bits or the
+/// number is converted to a word first.
 #[test]
 fn rejects_number_wider_than_word_held_in_one() {
     for (expected, shape) in wide_in_word() {
@@ -124,7 +118,7 @@ fn rejects_number_wider_than_word_held_in_one() {
 
 type WideInWord = fn(&mut Builder, ValueId, FunctionId);
 
-/// Each place that holds one word, given a number, and what rejects it.
+/// Each place that holds one word, with a part of the error message for it.
 #[expect(clippy::too_many_lines, reason = "one table of shapes")]
 fn wide_in_word() -> [(&'static str, WideInWord); 8] {
     [
@@ -177,7 +171,8 @@ fn wide_in_word() -> [(&'static str, WideInWord); 8] {
     ]
 }
 
-/// `shape` given a 33-bit number, in a program lowered for `word_bits`.
+/// Validates a program that uses a 33-bit number in the place `shape`, on a
+/// machine with words of `word_bits`.
 fn wide_in_word_at(word_bits: u16, shape: WideInWord, converted: bool) -> Result<(), String> {
     let (mut program, main) = test_support::program("main");
     program
@@ -202,8 +197,8 @@ fn returned(b: &mut Builder) {
     b.ret(&[status]);
 }
 
-/// A machine may take a shift's distance modulo the width of what it
-/// shifts, so a distance of that width or more has no instruction.
+/// A machine may take a shift's distance modulo the width of the value. No
+/// instruction can then shift by that width or more.
 #[test]
 fn rejects_shift_past_words_holding_value() {
     let shift_byte = |word_bits, by| {
@@ -228,9 +223,8 @@ fn rejects_shift_past_words_holding_value() {
     }
 }
 
-/// Operands are read at the width of what they answer, and a value needing
-/// fewer bits already reads as one needing more. Wider than what reads it is
-/// the mistake: the bits above would be dropped without anything saying so.
+/// The operands are read at the width of the result. A narrower one is fine,
+/// but the upper bits of a wider one would be lost without a warning.
 #[test]
 fn rejects_operand_wider_than_instruction() {
     let try_copy = |left: Class, right: Class| {
@@ -238,8 +232,7 @@ fn rejects_operand_wider_than_instruction() {
         program.define(main, |b, _| {
             let left = b.constant(left, 1);
             let right = b.constant(right, 1);
-            // The result is as wide as the left operand, which is what a
-            // program building its own IR means by adding them.
+            // The result has the class of the left operand.
             let sum = b.binary(Binary::Add, left, right);
             let sum = b.convert(Class::Word, sum);
             b.ret(&[sum]);
@@ -259,9 +252,8 @@ fn bounds_instruction_size() {
     assert!(size_of::<Op>() <= 24, "{} bytes", size_of::<Op>());
 }
 
-/// A call reads its arguments by position, so one too many or one of the
-/// wrong class is read as something it is not. Nothing below this tier
-/// checks, and a target would compile it in silence.
+/// A call matches its arguments by position. No later tier checks their number
+/// or classes, so a mistake would be compiled without an error.
 #[test]
 fn validates_internal_call_arity_and_classes() {
     let bad = |args: usize, class: Class| {
@@ -279,15 +271,15 @@ fn validates_internal_call_arity_and_classes() {
     assert!(bad(1, Class::Word).is_ok());
     let error = bad(2, Class::Word).unwrap_err();
     assert!(error.contains("main calls `takes_one`"), "{error}");
-    // A byte is read as a word without anything in between; an address is
-    // not a number, whatever it is as wide as.
+    // A byte can be used as a word, but an address is not a number, even at the
+    // same width.
     assert!(bad(1, Class::fixed(8)).is_ok());
     let error = bad(1, Class::Address).unwrap_err();
     assert!(error.contains("main calls `takes_one`"), "{error}");
 }
 
-/// The same of a routine a target answers for, whose signature is the only
-/// thing saying what it reads.
+/// A target's routine is checked in the same way. Its signature is the only
+/// description of what it reads.
 #[test]
 fn validates_platform_call_contract() {
     let (mut program, main) = test_support::program("main");
@@ -302,9 +294,7 @@ fn validates_platform_call_contract() {
     assert!(error.contains("main calls `exit!`"), "{error}");
 }
 
-/// A routine that does not come back is the end of its region. A program
-/// that carries on after one is saying something no target can lay out,
-/// and the mistake is in the saying rather than in any of the three.
+/// A routine that doesn't return must be the last instruction of its region.
 #[test]
 fn rejects_instructions_after_terminal_routine() {
     let (mut program, main) = test_support::program("main");
@@ -328,10 +318,8 @@ fn rejects_instructions_after_terminal_routine() {
     assert!(validate(&program).is_ok());
 }
 
-/// One routine, reached by two names. What a program calls a thing and what
-/// answers for it are different names, so a program may declare the same
-/// routine at as many types as it uses it at -- there is no body to copy, so
-/// nothing is duplicated by saying it twice.
+/// A program may declare one routine several times, with different names and
+/// types. The declarations have no bodies, so nothing is compiled twice.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -383,19 +371,15 @@ fn resolves_multiple_declarations_to_same_provider() {
         .filter(|f| f.definition == Definition::External)
         .map(|f| machine.name(f.name))
         .collect();
-    // Lowering resolves source aliases; machine declarations retain only the
-    // provider name. Parameter names are shared diagnostic symbols.
+    // The names in the source are replaced by the routine's name. The
+    // parameters share the third symbol, which is only used in diagnostics.
     assert_eq!(providers, ["hold", "hold"], "both answered elsewhere");
     assert_eq!(machine.symbols.len(), 3, "main, hold, and v0 only");
 }
 
-/// A value too wide for what a routine reads is rejected, not narrowed.
-///
-/// Where a width was evaluated from the same bounds the value was, holding
-/// a value in fewer bits takes nothing off it. A routine's width came from
-/// outside and says nothing about what a program evaluated, so a value not
-/// fitting one is a program this tier cannot lower rather than a value to
-/// quietly make fit.
+/// A routine's argument is only accepted if its value is known to fit the width
+/// that the routine reads. A wider value is an error, because shortening it
+/// would change it without a warning.
 #[test]
 fn rejects_external_argument_outside_signature_width() {
     let mut routines = crate::platform::Routines::builtin();
@@ -436,9 +420,8 @@ fn rejects_external_argument_outside_signature_width() {
     assert!(error.contains("`narrow`"), "{error}");
 }
 
-/// A payload-carrying constructor is its tag and its payload, not merely
-/// its tag: a sum of numbers is a tagged union, whose slot is as wide as
-/// what the routine read answers.
+/// `Some(n)` is passed as two values: its tag, and a payload as wide as the
+/// result of `read_byte!`.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -496,10 +479,8 @@ fn retains_constructor_payload() {
     assert!(!program.ops.iter().any(|op| matches!(op, Op::Cell { .. })));
 }
 
-/// What a routine reads is what the name means, not what a program hands
-/// it. A type with one constructor says nothing by being one value rather
-/// than another, so it carries no bits and is not passed at all -- which
-/// leaves `exit!` with no status to leave with.
+/// A type with a single constructor and no fields needs no bits, so its value
+/// isn't passed. `exit!` is then missing its status.
 #[test]
 fn rejects_host_call_missing_arguments() {
     let routines = crate::platform::Routines::builtin();
@@ -521,10 +502,8 @@ fn rejects_host_call_missing_arguments() {
     );
 }
 
-/// How wide a number is held is what its values can be, evaluated by the
-/// tier above from what the program does with them. Nothing says it and
-/// nothing wraps: a value needing three bits is held in three bits, and a
-/// value nothing bounds is held in a machine word.
+/// A number is as wide as its greatest possible value needs, which Barb
+/// calculates. A number without a known bound is held in a machine word.
 #[test]
 fn chooses_scalar_width_from_value_bounds() {
     let routines = crate::platform::Routines::builtin();
@@ -547,7 +526,7 @@ fn chooses_scalar_width_from_value_bounds() {
         .map(|at| program.class(ValueId::at(at)))
         .collect();
 
-    // Two and two is four, which three bits hold.
+    // 2 + 2 is 4, which needs three bits.
     assert!(
         classes.iter().any(|class| class.width() == Some(3)),
         "{classes:?}"

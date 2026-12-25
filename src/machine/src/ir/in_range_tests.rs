@@ -5,49 +5,50 @@ use super::{
 };
 use super::{in_range::in_range, validate};
 
-/// What each round of a walk asks is less than a length.
+/// The index that each round of a walk tests against a length.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Index {
-    /// How far the walk starts, and the count.
+    /// The start plus the count.
     Sum,
-    /// Three times the count, less how far the walk starts.
+    /// Three times the count, minus the start.
     Stride,
-    /// Four times the count and how far the walk starts, in halves.
+    /// Four times the count plus the start, divided by two.
     Shifted,
-    /// Sixteen times the count, and sixteen: in the last of the most rounds
-    /// there can be, as much as its class holds.
+    /// Sixteen times the count, plus sixteen. In the last round of the longest
+    /// possible walk, this just fits its class.
     Tight,
-    /// Thirty-two times the count, and sixteen: more than its class holds in
-    /// the last of the most rounds there can be, so there are never as many.
+    /// Thirty-two times the count, plus sixteen. In the last round of the
+    /// longest possible walk, this would be too large for its class. The class
+    /// therefore proves that no walk is that long.
     Proved,
-    /// How far the walk starts, less the count.
+    /// The start minus the count.
     Falling,
-    /// What eight bits keep of the sum.
+    /// The low eight bits of the sum.
     Cut,
-    /// Where the walk starts, whatever the count.
+    /// The start, in every round.
     Steady,
 }
 
-/// How a walk goes on.
+/// The way that a walk decides whether to continue.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Walk {
-    /// Until none are left.
+    /// Until no rounds are left.
     CountingDown,
-    /// Until the count is what the walk is told.
+    /// Until the count equals the number of rounds.
     CountingTo,
-    /// While the count is less than what the walk is told.
+    /// While the count is less than the number of rounds.
     CountingBelow,
-    /// Until none of three are left.
+    /// Until none of three rounds are left.
     ThreeRounds,
-    /// The same, adding to a list in each round.
+    /// The same as [`Self::ThreeRounds`], but each round adds to a list.
     Appending,
-    /// Until none are left, the length one less each round.
+    /// Until no rounds are left, with the length one less in each round.
     Shortening,
-    /// Until none are left, another walk in each round.
+    /// Until no rounds are left, with another loop in each round.
     Nesting,
 }
 
-/// What a walk reads from outside it.
+/// Values from outside the walk.
 #[derive(Clone, Copy)]
 struct Outside {
     from: ValueId,
@@ -91,8 +92,8 @@ fn index(b: &mut Builder, index: Index, from: ValueId, at: ValueId) -> ValueId {
     }
 }
 
-/// What a round adds: one more than the index where that is in range, and
-/// a thousand where it is not.
+/// Returns the number that a round adds to the sum: the index plus one if it is
+/// in range, and otherwise 1000.
 fn added(b: &mut Builder, index: ValueId, length: ValueId) -> ValueId {
     let within = b.compare(Relation::Less, index, length);
     b.if_(
@@ -151,8 +152,8 @@ fn round(b: &mut Builder, state: &[ValueId], outside: Outside, asked: Index, wal
     b.if_(done, &[], leave, go_on);
 }
 
-/// The sums of walks that start so far, go so many rounds and are within
-/// such a length, for a machine with a word of 64 bits.
+/// A program that runs one walk for each `[start, rounds, length]` and combines
+/// their sums, for a 64-bit word.
 fn walks(asked: Index, walk: Walk, of: &[[u64; 3]]) -> Program {
     let mut p = walks_of_any_word(asked, walk, of);
     p.bind_layout(Layout { word_bits: 64 }).unwrap();
@@ -198,7 +199,7 @@ fn walks_of_any_word(asked: Index, walk: Walk, of: &[[u64; 3]]) -> Program {
     p
 }
 
-/// How many comparisons each loop of `p` makes of an index.
+/// Counts the comparisons with `<` in each loop of `p`.
 fn asked_in_loops(p: &Program) -> Vec<usize> {
     p.ops
         .iter()
@@ -221,22 +222,22 @@ fn asked_in_loops(p: &Program) -> Vec<usize> {
         .collect()
 }
 
-/// `asked` is asked in one copy of the loop and not the other, and walks
-/// come to what they did, whichever they take.
+/// Checks that one copy of the loop tests the index and the other doesn't, and
+/// that the walks still give the same sums.
 fn asks_once(asked: Index, walk: Walk, of: &[[u64; 3]]) {
     let p = walks(asked, walk, of);
     let once = in_range(&p).expect("a loop whose indexes rise");
     validate(&once).unwrap();
     let mut asked = asked_in_loops(&once);
     asked.sort_unstable();
-    // A walk that goes on while its count is less asks that of each round.
+    // This walk also has a `<` test of its own in each round.
     let own = usize::from(walk == Walk::CountingBelow);
     assert_eq!(asked, [own, own + 1]);
     assert_eq!(returned(&once, once.entry()), returned(&p, p.entry()));
 }
 
-/// The last index is the last there is, then one past it, and then no
-/// round reaches the one the walk starts past.
+/// The last index is first the last one in range, and then one past the end. In
+/// the other pairs, a walk with no rounds starts past the end.
 #[test]
 fn asks_of_the_last_index_once() {
     let sums = [[3, 12, 15], [3, 13, 15]];
@@ -248,8 +249,8 @@ fn asks_of_the_last_index_once() {
     asks_once(Index::Sum, Walk::CountingBelow, &[[40, 0, 15], [0, 11, 0]]);
 }
 
-/// The index of round `n` from the first, 0, is `16n + 16`, `32n + 16`,
-/// `3n - 4` or `2n + 5`.
+/// In round `n`, counted from 0, these indexes are `16n + 16`, `32n + 16`,
+/// `3n - 4` and `2n + 5`.
 #[test]
 fn asks_of_the_last_of_any_index_that_rises() {
     asks_once(Index::Tight, Walk::CountingDown, &[[0, 3, 49], [0, 3, 48]]);
@@ -266,8 +267,8 @@ fn asks_of_the_last_of_any_index_that_rises() {
     );
 }
 
-/// The first of these is greatest before the last round, the second
-/// starts again from zero past 255, and the third never changes.
+/// The first index falls, so it is greatest in the first round. The second
+/// starts again from zero after 255. The third never changes.
 #[test]
 fn asks_every_round_of_an_index_that_does_not_rise() {
     for asked in [Index::Falling, Index::Cut, Index::Steady] {
@@ -280,14 +281,15 @@ fn asks_every_round_within_a_length_that_changes() {
     assert!(in_range(&walks(Index::Sum, Walk::Shortening, &[[3, 8, 15]])).is_none());
 }
 
-/// Rounds that add to a list are not written out, however few.
+/// Few rounds are normally written out one by one, but not if they add to a
+/// list.
 #[test]
 fn asks_once_of_few_rounds_that_add_to_a_list() {
     asks_once(Index::Sum, Walk::Appending, &[[3, 3, 6], [3, 3, 5]]);
 }
 
-/// A few rounds are written out instead, and one loop is not copied for
-/// the sake of what stands around another.
+/// Three known rounds are written out by another pass. A loop that holds
+/// another one isn't copied.
 #[test]
 fn leaves_known_rounds_and_nested_loops() {
     for walk in [Walk::ThreeRounds, Walk::Nesting] {
@@ -295,7 +297,7 @@ fn leaves_known_rounds_and_nested_loops() {
     }
 }
 
-/// Two numbers of 16 bits can come to more than a word of 16.
+/// The sum of two 16-bit numbers may not fit in a 16-bit word.
 #[test]
 fn asks_every_round_where_the_last_index_may_not_fit_a_word() {
     let sums = [[3, 12, 15]];

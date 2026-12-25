@@ -44,7 +44,6 @@ pub struct TypeBinding {
     pub constructors: HashMap<Symbol, Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
     pub methods: HashMap<Symbol, Symbol>,
-    /// The type parameters, as declared.
     pub parameters: Vec<Symbol>,
     pub kind: TypeKind,
 }
@@ -62,17 +61,19 @@ pub struct Interface {
     pub values: HashMap<Symbol, Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
     pub types: HashMap<Symbol, TypeBinding>,
-    /// Constructors are scoped to types, so one spelling can name several.
+    /// Two types can each have a constructor `Empty`, so a name maps to every
+    /// constructor it could mean.
     #[serde(serialize_with = "crate::sorted::map")]
     pub constructors: HashMap<Symbol, Vec<Symbol>>,
-    /// Modules bound by a brace-less import. A module name shares the
-    /// values' namespace, so neither can shadow the other.
+    /// Modules imported whole, as in `import lib.tools`. Modules and values
+    /// share one namespace, so a module and a value can't have the same name.
     #[serde(serialize_with = "crate::sorted::map")]
     pub modules: HashMap<Symbol, ModuleId>,
 }
 
 impl TypeBinding {
-    /// An alias of either kind has no constructors or methods of its own.
+    /// Returns whether this is an alias of a type or of constraints. Neither
+    /// has constructors or methods of its own.
     #[must_use]
     pub fn is_alias(&self) -> bool {
         self.kind != TypeKind::Data
@@ -140,11 +141,11 @@ pub struct LoadedModule {
     pub import_sources: Vec<ImportSource>,
 }
 
-/// A module that another can certainly import from: one it already does,
-/// `faun`, or `faun.host`.
+/// A module that another module can import from: one it already imports, `faun`
+/// or `faun.host`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImportSource {
-    /// As an import writes it: `faun.combinatorics`.
+    /// The path in an import, such as `faun.combinatorics`.
     pub path: String,
     pub module: ModuleId,
 }
@@ -161,15 +162,17 @@ pub struct LoadedProgram {
     pub symbols: Symbols,
     pub modules: Vec<LoadedModule>,
     pub entry: ModuleId,
-    /// This includes the entry and its path imports within the package.
+    /// The entry, and the modules of its package that it imports, directly or
+    /// through others.
     pub package: Vec<ModuleId>,
     pub prelude: ModuleId,
-    /// The target's host is mounted at `faun.host`.
+    /// The target's host, which modules import as `faun.host`.
     pub host: ModuleId,
-    /// Compilation trusts the host's package alone to declare what the target
-    /// provides.
+    /// The modules of the host's package. Only these may declare a definition
+    /// without a body, which is a routine that the target provides.
     pub target: Vec<ModuleId>,
-    /// The modules of the standard package and of those the host is made of.
+    /// The modules of the packages loaded before the entry's: the standard
+    /// package, the host's, and any that these depend on.
     pub library: Vec<ModuleId>,
 }
 
@@ -188,7 +191,8 @@ impl LoadedProgram {
             .expect("a loaded module has a source")
     }
 
-    /// Includes dependencies declared but never imported.
+    /// Returns the dependencies in the package's header, including those that
+    /// no module imports.
     ///
     /// # Errors
     /// Reports invalid package headers.
@@ -222,7 +226,8 @@ impl Modules<'_> {
     }
 }
 
-/// Each module sees the prelude, and `host` is mounted at `faun.host`.
+/// Loads a package and everything it imports. Every module sees the names of
+/// the prelude, and the target's host is at `faun.host`.
 ///
 /// # Errors
 /// Reports file, syntax, or import and declaration errors.
@@ -234,7 +239,8 @@ pub fn load_program(
     load_program_using(entry, prelude, host, Packages::default())
 }
 
-/// Supplies [`load_program`] with resolved URL dependencies.
+/// Does what [`load_program`] does, with dependencies that were already fetched
+/// from their URLs.
 ///
 /// # Errors
 /// Reports [`load_program`] errors and unresolved URL dependencies.
@@ -281,11 +287,11 @@ impl ImportPath {
     }
 }
 
-/// The index of the path part that names a module its package keeps private
-/// or does not have.
+/// The part of an import path, by its index, that names no public module. The
+/// module may be private to its package, or it may not exist.
 struct NotPublic {
     at: usize,
-    /// The module that does not export it.
+    /// The module that doesn't export this part.
     outer: ModuleId,
 }
 
@@ -304,7 +310,8 @@ struct LinkedImport {
 struct ImportedModule<'a> {
     id: ModuleId,
     face: &'a Interface,
-    /// All the names it has, where the importing package can export them.
+    /// All the module's names, exported or not. This is set only if the
+    /// importing module is in the same package, so that it could export them.
     own_package: Option<&'a Interface>,
 }
 
@@ -322,7 +329,7 @@ impl<'a> ImportItem<'a> {
         import
     }
 
-    /// The name of an earlier import that binds what `local` does.
+    /// Returns the same name as `local` in an earlier import, if there is one.
     fn earlier(self, local: Name, source: &str) -> Option<Name> {
         self.syntax
             .items
@@ -349,13 +356,15 @@ pub(crate) struct Loader {
     packages_of: Vec<usize>,
     #[serde(serialize_with = "crate::sorted::map")]
     loaded: HashMap<PathBuf, ModuleId>,
-    /// The prelude's own modules do not see its exports.
+    /// `None` until the prelude has loaded, so that its own modules don't see
+    /// its exports.
     prelude: Option<Interface>,
-    /// The host cannot import itself.
+    /// `None` while the host loads, so that the host can't import itself.
     host: Option<ModuleId>,
     standard_root: Option<PathBuf>,
     packages: usize,
-    /// The snapshot excludes URL dependencies because the entry supplies them.
+    /// Left out of the snapshot, because each entry supplies its own URL
+    /// dependencies.
     #[serde(skip)]
     fetched: Packages,
     standard: Option<StandardModule>,
@@ -370,8 +379,8 @@ pub(crate) struct LoadedSources<'a> {
 }
 
 impl Loader {
-    /// Load the standard package from its root, `faun.fn`. What every
-    /// module sees without an import is what its `prelude.fn` exports.
+    /// Loads the standard package from its root, `faun.fn`. Every module sees
+    /// what `prelude.fn` exports without importing it.
     pub(crate) fn standard(root_path: &Path, packages: &Packages) -> Result<Self, Diagnostic> {
         let mut loader = Self {
             fetched: packages.only_open(),
@@ -407,7 +416,8 @@ impl Loader {
         }
     }
 
-    /// Modules loaded after the library need only its interfaces.
+    /// Drops the syntax of the modules loaded so far. Modules loaded later need
+    /// only their interfaces.
     pub(crate) fn forget_syntax(&mut self) {
         for module in &mut self.pending {
             module.syntax.items = Vec::new();
@@ -449,7 +459,8 @@ impl Loader {
         Ok(self.into_loaded_program(entry_id, prelude, host_id))
     }
 
-    /// Loads the package of the target's host and mounts it at `std.host`.
+    /// Loads the package of the target's host, which modules import as
+    /// `faun.host`.
     pub(crate) fn load_host(&mut self, host: &Path) -> Result<ModuleId, Diagnostic> {
         let root = self.package_at(host);
         let id = self.load_module(host, Loading::Package(root))?;
@@ -491,7 +502,8 @@ impl Loader {
     ) -> LoadedProgram {
         let package = self.modules_beside(entry);
         let target = self.modules_beside(host);
-        // The packages of the library are the first loaded.
+        // Packages are numbered in the order they load, and those of the
+        // library load before the entry's.
         let first = self.packages_of[entry.index()];
         let modules = self.pending.iter().zip(&self.packages_of);
         let library = modules.filter(|&(_, &of)| of < first);
@@ -568,7 +580,8 @@ impl Loader {
         }
     }
 
-    /// Each name past the first is a module the one before it exports.
+    /// Follows a path such as `lib.inner.tools` from the module `root`. Each
+    /// part after the first is a module that the one before it exports.
     fn exported_module(&self, root: ModuleId, path: &[String]) -> Result<ModuleId, NotPublic> {
         let mut module = root;
         for (at, name) in path.iter().enumerate().skip(1) {
@@ -582,8 +595,9 @@ impl Loader {
         Ok(module)
     }
 
-    /// Whether `path` names a module of another package. Those of a package
-    /// not loaded yet, past its root, are not known.
+    /// Returns whether `path` names a module of another package. For a
+    /// dependency, only a path to its root counts, because its other modules
+    /// may not be loaded yet.
     fn can_import_package(&self, root: &Root, path: &[String]) -> bool {
         if path[0] == "faun"
             && let Some(standard) = &self.standard
@@ -603,7 +617,8 @@ impl Loader {
         let package = path[..at].join(".");
         let module = path[at].clone();
         let directory = self.pending[root.index()].path.parent();
-        // Past the root, a public path need not be a file's path.
+        // Deeper in the path, a module's public name need not match its file,
+        // so only the first part after the package is looked up.
         let exists = at == 1
             && directory.is_some_and(|directory| module_path(directory, &path[1..2]).is_ok());
         if exists {
@@ -620,7 +635,8 @@ impl Loader {
         }
     }
 
-    /// Standard paths use `faun/` regardless of installation location.
+    /// Returns the path to show for a module. A standard module is shown under
+    /// `faun/`, wherever the library is installed.
     fn shown(&self, path: &Path) -> PathBuf {
         if let Some(root) = &self.standard_root
             && let Ok(relative) = path.strip_prefix(root)
@@ -647,7 +663,6 @@ impl Loader {
     }
 }
 
-/// The accepted language version comes from the compiler version.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct LanguageVersion {
     major: u64,
@@ -672,7 +687,8 @@ fn headers(module: &Module) -> impl Iterator<Item = &HeaderDecl> {
     })
 }
 
-/// The header of a package's root module, which is its first line.
+/// Returns the header of a package's root module, which must come before
+/// everything else in it.
 pub(crate) fn package_header<'a>(
     root: &'a Module,
     file: &Source,
@@ -691,7 +707,8 @@ pub(crate) fn package_header<'a>(
     Ok(Some(header))
 }
 
-/// A header may request the installed language version or an older one.
+/// Returns the dependencies in a header. The language version that the header
+/// asks for must be the installed one or an older one.
 pub(crate) fn header_fields<'a>(
     header: &HeaderDecl,
     tree: &'a Tree,
@@ -810,8 +827,8 @@ fn read_source(path: &Path, built_in: Option<&str>) -> Result<String, Diagnostic
     fs::read_to_string(path).map_err(|error| cannot_read(path, error))
 }
 
-/// The path to look `folder` up by. The folder of `main.fn` is empty, which the
-/// system finds only as `.`.
+/// Returns the path to look `folder` up by. The folder of `main.fn` is an empty
+/// path, which the system finds only as `.`.
 fn existing_folder(folder: &Path) -> &Path {
     if folder.as_os_str().is_empty() {
         Path::new(".")
@@ -827,8 +844,8 @@ fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, ModuleFileError
     module_base(root, &joined)
 }
 
-/// Whether a file of `package` beside its root is the module `name`, and
-/// `importer` is another module of the package.
+/// Returns whether `importer` could import `name` as another file of its own
+/// package. The file is looked up beside the package's root.
 pub(crate) fn is_module_of(
     package: &[ModuleId],
     modules: &[LoadedModule],
@@ -846,9 +863,8 @@ pub(crate) fn is_module_of(
             .is_some_and(|path| path != modules[importer.index()].path)
 }
 
-/// The scheme of `written` where it is a URL, as `https` of
-/// `https://example.com/foo`: letters, then letters, digits, `+`, `-` or
-/// `.`, before `://`.
+/// Returns the scheme of a URL, such as `https` for `https://example.com/foo`.
+/// A scheme is a letter followed by letters, digits, `+`, `-` or `.`.
 pub(crate) fn url_scheme(written: &str) -> Option<&str> {
     let (scheme, _) = written.split_once("://")?;
     let mut characters = scheme.chars();
@@ -857,10 +873,11 @@ pub(crate) fn url_scheme(written: &str) -> Option<&str> {
     (first.is_ascii_alphabetic() && rest_fits).then_some(scheme)
 }
 
-/// The module at the base `joined`: `joined.fn`, or `name.fn` in the
-/// directory `joined`, where `name` is its last part, and not both. Where
-/// neither or both are there, they are named from `from`, the directory
-/// the base was written relative to.
+/// Finds the file of a module from its path without an extension. For
+/// `lib/json`, the file is `lib/json.fn` or `lib/json/json.fn`, and it's an
+/// error if both exist.
+///
+/// The error shows both paths relative to `from`.
 pub(crate) fn module_base(from: &Path, joined: &Path) -> Result<PathBuf, ModuleFileError> {
     let mut file = joined.file_name().unwrap_or_default().to_owned();
     file.push(".fn");
@@ -901,8 +918,9 @@ fn declarations(
             Item::Data(data) => {
                 declare_data(&mut own, module, data, file, &namespace, symbols)?;
             }
-            // A constraint alias shares the types' namespace, so that it is
-            // exported and imported as one is, and owns as little as an alias.
+            // A constraint alias is exported and imported like a type alias, so
+            // both share the types' namespace. Neither has constructors or
+            // methods.
             Item::Alias(AliasDecl {
                 name,
                 params: parameters,
@@ -937,7 +955,7 @@ fn declarations(
             Item::Clause(clause) => {
                 declare_value(&mut own, clause.name, source, &namespace, symbols);
             }
-            // An expectation is named by nothing a program can write.
+            // No code can refer to an expectation by name.
             Item::Header(_) | Item::Import(_) | Item::Exports(_) | Item::Expect(_) => {}
             Item::Error(_) => unreachable!("a module that did not parse is not loaded"),
         }
@@ -958,7 +976,7 @@ fn declarations(
     Ok(own)
 }
 
-/// What a module or a type's block writes once for each name.
+/// A line that a module or a type's block can have only once for each name.
 #[derive(Clone, Copy)]
 enum Written {
     Signature(Name),
@@ -1080,7 +1098,7 @@ fn declare_data(
         let method_name = match method {
             MethodItem::Signature(signature) => signature.name,
             MethodItem::Clause(clause) => clause.name,
-            // An example names nothing.
+            // No code can refer to an example by name.
             MethodItem::Expect(_) => continue,
             MethodItem::Error(_) => unreachable!("a module that did not parse is not loaded"),
         };
@@ -1092,7 +1110,8 @@ fn declare_data(
         ));
         binding.methods.insert(spelling, canonical);
     }
-    // An ordered type's `equals` is its `compare`'s `Eq`, declared or not.
+    // A type with a `compare` has an `equals` even if it declares none. The
+    // derived one tests whether `compare` returns `Eq`.
     let compare = symbols.intern("compare");
     let equals = symbols.intern("equals");
     if binding.methods.contains_key(&compare) && !binding.methods.contains_key(&equals) {
@@ -1241,7 +1260,8 @@ fn exports(
     Ok(public)
 }
 
-/// What `name` names in `scope`, where that is not a type of its own.
+/// Returns the kind of thing that `name` means in `scope` if it can't have
+/// constructors: an alias, a value or a module.
 fn unconstructed(scope: &Interface, name: Symbol) -> Option<Unconstructed> {
     if scope.types.get(&name).is_some_and(TypeBinding::is_alias) {
         Some(Unconstructed::Alias)
@@ -1361,7 +1381,8 @@ pub(crate) fn name_clash(
     let Some((imported, module, constructors)) = imported else {
         return LoadError::DeclaredInPrelude { namespace, name }.at(file, declared);
     };
-    // A rename must preserve the first letter’s case and the `!`.
+    // The new name must keep the `!` and the case of the first letter, so a
+    // type gets a capitalised prefix and a value a lowercase one.
     let local = if namespace == Namespace::Type {
         format!("{}{name}", capitalised_words(module))
     } else {
@@ -1427,7 +1448,8 @@ fn module_name_clash(
             if earlier.module == later.module {
                 continue;
             }
-            // Only an imported value can be renamed where it is imported.
+            // An import can rename a value but not a module, so mark the value
+            // if one of the two is a value.
             let (module, other) = if later.module.is_some() && earlier.module.is_none() {
                 (&later, earlier)
             } else {
@@ -1518,8 +1540,9 @@ fn expose_import(
             found = true;
         }
         if let Some(binding) = face.types.get(&exported) {
-            // The type keeps the constructors its module exports, which
-            // `Type.Ctor` names; only `.*` also makes their bare words visible.
+            // The type keeps the constructors that its module exports, so
+            // `Type.Ctor` works. Only `Type.*` also brings `Ctor` into scope by
+            // itself.
             let imported = binding.clone();
             if let Some(previous) = scope.types.get(&local)
                 && previous.canonical != imported.canonical
@@ -1541,8 +1564,8 @@ fn expose_import(
             scope.types.insert(local, imported);
             found = true;
         }
-        // A constructor exported with its type's `.*` may be selected by
-        // itself, without the type or its other constructors.
+        // If a module exports `Shape.*`, its constructor `Circle` can be
+        // imported by itself, without `Shape` or the other constructors.
         if !exposure.constructors
             && let Some(claimants) = face.constructors.get(&exported)
         {
@@ -1556,7 +1579,8 @@ fn expose_import(
             let has = |names: &Interface| {
                 names.values.contains_key(&exported) || names.types.contains_key(&exported)
             };
-            // The prelude's names are in every module's scope.
+            // `own_package` also contains the prelude's names, which every
+            // module has in scope. They aren't private to that module.
             let cause = if own_package.is_some_and(has) && !has(scope) {
                 NotExportedCause::Private
             } else if face.modules.contains_key(&exported) {
@@ -1576,8 +1600,8 @@ fn expose_import(
     Ok(())
 }
 
-/// Reject `x.*` in an import where `face` exports an `x` that is not a type
-/// of its own.
+/// Rejects `x.*` in an import if the module exports `x` as an alias, a value or
+/// a constructor.
 fn constructed(
     face: &Interface,
     exposure: &Exposure,
@@ -1588,7 +1612,7 @@ fn constructed(
     let name = exposure.exported.text(file.text()).to_owned();
     let module = module.to_owned();
     let error = match unconstructed(face, exported) {
-        // An import does not name a module in its braces at all.
+        // The caller reports a module that is named in the braces.
         Some(Unconstructed::Module) => return Ok(()),
         Some(named) => LoadError::NoConstructors {
             named,
@@ -1605,9 +1629,8 @@ fn constructed(
     Err(error.at(file, exposure.exported.0))
 }
 
-/// Reject a rename that changes what the name says of its definition: a
-/// capitalised name is a type's or a constructor's, and one ending in `!` an
-/// effect's.
+/// Rejects a rename that changes the kind of the name. A capitalised name is a
+/// type or a constructor, and a name that ends in `!` is an effect.
 fn renamed_alike(exposure: &Exposure, file: &Source) -> Result<(), Diagnostic> {
     let source = file.text();
     let Exposure {
@@ -1621,8 +1644,7 @@ fn renamed_alike(exposure: &Exposure, file: &Source) -> Result<(), Diagnostic> {
     let suggested = spelled_like(exported, local, source);
     let exported = exported.text(source);
     let constructors = if exposure.constructors { ".*" } else { "" };
-    // The new name in the right spelling may be the old one, as `shape` for
-    // `Shape` is.
+    // The corrected name may be the old one. For `Shape: shape`, it is `Shape`.
     let is_rename_needless = suggested == exported;
     let fixed = if is_rename_needless {
         format!("{exported}{constructors}")
@@ -1651,8 +1673,7 @@ fn spelled_like(exported: Name, local: Name, source: &str) -> String {
     format!("{first}{}{mark}", characters.as_str())
 }
 
-/// `words` with each word between underscores capitalised and the
-/// underscores dropped: `shapes` is `Shapes`, and `flat_shapes` is
+/// Joins words in snake case into one capitalised name: `flat_shapes` becomes
 /// `FlatShapes`.
 fn capitalised_words(words: &str) -> String {
     let mut joined = String::with_capacity(words.len());
@@ -1685,7 +1706,7 @@ fn merge_map(
     Ok(())
 }
 
-/// Add `canonical` to the declarations `word` may name.
+/// Adds `canonical` to the constructors that `word` can mean.
 fn claim(map: &mut HashMap<Symbol, Vec<Symbol>>, word: Symbol, canonical: Symbol) {
     let claimants = map.entry(word).or_default();
     if !claimants.contains(&canonical) {
@@ -1700,14 +1721,14 @@ mod tests {
     use crate::scratch::Scratch as Fixture;
 
     impl Fixture {
-        /// A standard library that exports nothing, beside the fixture's own
-        /// package so it does not claim the fixture's namespaces.
+        /// A standard library that exports nothing. It has its own folder,
+        /// because every module in the folder of the standard library gets a
+        /// standard namespace.
         fn empty_prelude(&self) -> PathBuf {
             self.write("prelude/prelude.fn", "export {}\n");
             self.write("prelude/faun.fn", "package {}\nexport {}\n")
         }
 
-        /// A host exporting `Host`, beside the fixture's own package.
         fn host(&self) -> PathBuf {
             self.write("host/host.fn", "export {Host}\nHost : {argc: Nat}\n")
         }
@@ -1823,7 +1844,8 @@ mod tests {
         fixture.write("lib/zip.fn", "import parts {answer}\nexport {answer}\n");
         fixture.write("lib/parts.fn", "export {answer}\nanswer = 42\n");
         let program = "package {uses: {zip: \"lib/zip\"}}\nimport zip {answer}\n";
-        // Its own file, and a program beside it.
+        // The first program's own file is also called `zip.fn`. The second
+        // program is beside it.
         let zip = fixture.write("zip.fn", program);
         let unzip = fixture.write("unzip.fn", program);
         for entry in [zip, unzip] {

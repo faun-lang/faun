@@ -1,16 +1,18 @@
-//! Tests of how a match finds the arm of a tag, read from `faun emit
-//! claims`: a type with many constructors, each with an arm of its own, is
-//! searched by halving, as are smaller unions with a common payload.
+//! Tests how a match finds the arm for a tag, using the output of
+//! `faun emit claims`. When a type has many constructors with an arm each, the
+//! code halves the range of tags at each comparison.
 //!
-//! A case is one test: a small program whose `score` matches the head of a
-//! list, and the comparisons `score` must contain.
+//! Smaller unions whose constructors share a payload type do the same.
+//!
+//! Each test compiles a small program whose `score` matches the first element
+//! of a list, and checks the comparisons in `score`.
 
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, faun};
 use faun_machine::ir::{Relation, Width};
 
-/// `score` over a list of `ways`, a type declared as `ways`, with `arms`
-/// matching each element.
+/// Compiles `score` for a list of `Way`, a type with the constructors in
+/// `ways`. `arms` match each element.
 fn score(ways: &str, arms: &str) -> Emitted {
     let count = ways.split(',').count();
     let numbered: Vec<String> = ways
@@ -220,9 +222,10 @@ fn a_table_selects_between_arms_of_a_byte_predicate() {
     }
 }
 
-/// Within the arm for `'n'` the facts settle the predicate false, so demand
-/// never reaches `far`. The predicate is not looked up in a table, which
-/// would lower both arms, and only its settled arm is lowered.
+/// In the arm for `'n'` the compiler already knows the predicate is false, so
+/// `far` is never needed. Only the arm that the predicate selects is lowered.
+///
+/// Looking the predicate up in a table would lower both.
 #[test]
 fn a_byte_predicate_the_facts_settle_lowers_only_its_arm() {
     let package = Package::new(
@@ -250,8 +253,9 @@ fn a_byte_predicate_the_facts_settle_lowers_only_its_arm() {
 
 #[test]
 fn four_arms_with_a_common_payload_split_in_half() {
-    // The marks are reversed so they are built: a fold straight over the map
-    // would read each mark where its match makes it, and dispatch on none.
+    // The marks are reversed so that the list is built. Without that, the fold
+    // would fuse with the map that makes the marks, and no match on a mark
+    // would remain.
     let emitted = Emitted::of(
         Stage::Claims,
         "

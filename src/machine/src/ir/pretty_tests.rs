@@ -1,8 +1,7 @@
 use super::{Binary, Class, Detail, Program, Relation, Rendering, validate};
 
-/// `double` adds its word to itself; `main` counts down from ten through a
-/// loop with a branch, casts an address, and leaves through `stop`, which
-/// does not return.
+/// `main` contains a loop with a branch, a cast of an address, a constant
+/// outside its class, and a call to `stop`, which doesn't return.
 fn program() -> Program {
     let (mut p, main) = Program::new("main");
     let double = p.declare("double", &[Class::Word], &[Class::Word]);

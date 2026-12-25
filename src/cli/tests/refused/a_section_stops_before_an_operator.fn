@@ -1,4 +1,4 @@
-# A section is a chain of members, and stops before an operator: the
-# refusal offers the operator's method and the lambda.
+# A short lambda can't contain an operator. The message suggests a lambda with a
+# parameter, `|x| x.damage >= 5`.
 
 expect [{damage: 8}].keep_if(.damage >= 5) == [{damage: 8}]

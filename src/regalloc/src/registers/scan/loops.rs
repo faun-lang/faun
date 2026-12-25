@@ -10,26 +10,33 @@
 use std::cmp::Reverse;
 
 use super::super::distance::LOOP_EXIT_COST;
-use super::super::flow::Predecessor;
+use super::super::flow::{Loops, Predecessor};
 use super::super::liveness::LiveSet;
 use super::super::states::Spot;
-use super::super::{BlockPoints, Constraint, InstId, Rounds, VReg};
+use super::super::{BlockPoints, Constraint, Input, InstId, Rounds, VReg};
 use super::Walk;
 use super::entry::SOON;
 use crate::{RegSet, Register};
 
-/// The blocks from a loop's head to its last block, by block number. This
-/// approximates the loop: a block after the loop that is numbered between
-/// them is counted as part of it.
+/// The blocks of a loop, or if `head` is only where branches join, the blocks
+/// from there to its last predecessor.
 #[derive(Clone, Copy)]
 struct Span<'a> {
     head: &'a BlockPoints,
-    blocks: &'a [BlockPoints],
+    /// The blocks from the head to the last one. Some may not be in the loop.
+    range: &'a [BlockPoints],
+    loops: &'a Loops,
 }
 
 impl<'a> Span<'a> {
+    fn blocks(self) -> impl Iterator<Item = &'a BlockPoints> {
+        let is_loop = self.loops.is_head(self.head.block);
+        (self.range.iter())
+            .filter(move |block| !is_loop || self.loops.contains(self.head.block, block.block))
+    }
+
     fn instructions(self) -> impl Iterator<Item = InstId> + 'a {
-        (self.blocks.iter().flat_map(|block| &block.instructions)).map(|points| points.instruction)
+        (self.blocks().flat_map(|block| &block.instructions)).map(|points| points.instruction)
     }
 }
 
@@ -85,8 +92,12 @@ impl<'a, R: Register> Walk<'a, R> {
             .map(|&Predecessor { from, .. }| from.index())
             .max()?;
         // Blocks are laid out in order of their numbers.
-        let blocks = self.input.liveness.blocks.get(head.block.index()..=last)?;
-        (!blocks.is_empty()).then_some(Span { head, blocks })
+        let range = self.input.liveness.blocks.get(head.block.index()..=last)?;
+        (!range.is_empty()).then_some(Span {
+            head,
+            range,
+            loops: &self.input.flow.loops,
+        })
     }
 
     /// Spills values that the loop doesn't read, if the loop needs their
@@ -144,7 +155,8 @@ impl<'a, R: Register> Walk<'a, R> {
     }
 
     fn most_live(&self, spanned: Span<'a>) -> usize {
-        (spanned.blocks.iter())
+        spanned
+            .blocks()
             .map(|block| self.wishes.pressure[block.block.index()])
             .max()
             .unwrap_or(0)
@@ -187,7 +199,8 @@ impl<'a, R: Register> Walk<'a, R> {
         // A bank can only run out at a point where more values are live than
         // fit the smallest one.
         let narrowest = self.wishes.narrowest;
-        let mut crowded: Vec<_> = (spanned.blocks.iter())
+        let mut crowded: Vec<_> = spanned
+            .blocks()
             .filter(|block| self.wishes.pressure[block.block.index()] > narrowest)
             .flat_map(|block| block.entry.index()..=block.terminator.index())
             .map(|at| liveness.live_at(at))
@@ -254,7 +267,8 @@ impl<'a, R: Register> Walk<'a, R> {
                 self.placement.set(value, Spot::Register(free));
                 continue;
             }
-            if !overwritten.contains(current) || wanted.contains(current) {
+            let disturbed = overwritten.intersection(self.disturbing(value, spanned));
+            if !disturbed.contains(current) || wanted.contains(current) {
                 continue;
             }
             if let Some(free) = self.free_register(self.home(value).without(overwritten)) {
@@ -265,18 +279,34 @@ impl<'a, R: Register> Walk<'a, R> {
         }
     }
 
+    /// The registers that are overwritten while `value` is live. For a
+    /// parameter of the loop's head, this includes the registers that are
+    /// overwritten while its value for the next iteration is live.
+    fn disturbing(&self, value: VReg, spanned: Span<'a>) -> RegSet {
+        let Input { code, flow, .. } = self.input;
+        let head = spanned.head.block;
+        let mut disturbing = self.hazards[value.index()];
+        if let Some(at) = code.params(head).iter().position(|&param| param == value) {
+            for edge in flow.incoming[head.index()]
+                .iter()
+                .filter(|edge| edge.closes_loop)
+            {
+                disturbing |= self.hazards[code.args(edge.args)[at].index()];
+            }
+        }
+        disturbing
+    }
+
     /// The registers that the loop's instructions overwrite: those of calls,
-    /// scratch registers, and fixed result registers.
+    /// scratch registers, and fixed operand and result registers.
     fn overwritten_in(&self, spanned: Span<'a>) -> RegSet {
         let code = self.input.code;
         let mut overwritten = RegSet::EMPTY;
         for id in spanned.instructions() {
             let inst = &code.instructions[id];
-            overwritten |= self.called.clobbers()[id].union(inst.scratch);
-            if let Some(Constraint::Fixed(reg)) = code.result_spec(inst).map(|spec| spec.constraint)
-            {
-                overwritten.insert(reg);
-            }
+            overwritten |= self.called.clobbers()[id]
+                .union(inst.scratch)
+                .union(code.fixed_registers(inst));
         }
         overwritten
     }
@@ -321,8 +351,8 @@ impl<'a, R: Register> Walk<'a, R> {
         // Reads that disagree over the whole program may agree in the loop.
         // This only looks at innermost loops, so that each instruction is
         // visited once.
-        let inner = &spanned.blocks[1..];
-        let is_innermost = !(inner.iter()).any(|block| self.input.flow.loops.is_head(block.block));
+        let is_innermost =
+            !(spanned.blocks().skip(1)).any(|block| self.input.flow.loops.is_head(block.block));
         if is_innermost && crossing.iter().any(|crossing| crossing.uses.is_empty()) {
             self.narrow_to_loop(&mut crossing, spanned);
         }

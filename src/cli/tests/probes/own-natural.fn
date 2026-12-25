@@ -1,5 +1,5 @@
-# A natural number type of the program's own, filled from the library's
-# `Nat` and read back as one: each conversion a walk of one unit a step.
+# Declares a natural number type, converts the library's `Nat` to it and
+# converts the results back. Each conversion takes one step for each unit.
 
 package {}
 

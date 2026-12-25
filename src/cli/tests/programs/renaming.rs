@@ -1,5 +1,5 @@
-//! Renaming and removing files, as programs run on this machine. The tests of
-//! macOS and Windows have their own.
+//! Tests renaming and removing files on Linux. The macOS and Windows tests have
+//! their own versions.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crate::support;
 
-/// Does what its arguments say: `remove` and a name, or `rename` and two.
+/// Carries out its arguments: `remove` and one name, or `rename` and two.
 const PROGRAM: &str = r#"import faun.host {Host}
 
     main!(host) -> (
@@ -31,7 +31,8 @@ const PROGRAM: &str = r#"import faun.host {Host}
     act!(_, _) -> {}
     "#;
 
-/// The program and a directory beside it with files, directories and links.
+/// Creates the program, and beside it a directory with files, directories and
+/// links.
 fn package(target: &str) -> support::Package {
     let package = support::Package::new(&format!("renaming-{target}"), PROGRAM);
     let inside = package.entry().with_file_name("inside");
@@ -47,8 +48,8 @@ fn package(target: &str) -> support::Package {
     package
 }
 
-/// Runs each step within `inside`, and compares what it writes. WASI's runtime
-/// reports a path that leaves its directory as one it may not open.
+/// Runs each step within `inside` and compares what it prints. The WASI runtime
+/// reports a path that leaves the directory as one that may not be opened.
 fn check(target: &str, inside: &Path, cases: &[(&str, &str)]) {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_faun"));
     command
@@ -97,7 +98,8 @@ fn files_are_renamed_and_removed() {
     }
 }
 
-/// By `..`, from the root and through a link, on either side of a rename.
+/// The paths leave through `..`, from the root and through a link, as either
+/// name of a rename.
 #[test]
 fn paths_that_leave_are_rejected() {
     for target in ["x86_64-linux", "wasm32-wasi"] {

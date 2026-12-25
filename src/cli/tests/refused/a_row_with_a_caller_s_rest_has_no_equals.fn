@@ -1,4 +1,4 @@
-# Each `*` is a rest of its own, which the body cannot compare.
+# The body can't compare the tags that a caller chooses for `*`.
 same : ([A, *], [A, *]) -> Bool
 same(a, b) -> a == b
 

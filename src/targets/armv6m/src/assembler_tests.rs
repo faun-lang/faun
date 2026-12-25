@@ -1,4 +1,4 @@
-//! Each expected half is what GNU `as` writes for the instruction beside it.
+//! The expected encodings come from GNU `as`, given the text of each case.
 
 use super::{Access, Alu, HIGH_SCRATCH, Inst, LowRegs, Reg, STACK, Size, Sum, half_word};
 

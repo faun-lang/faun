@@ -4,9 +4,9 @@ use super::{Binary, BufferPosition, BufferSlice, Class, Op, Program, validate};
 
 const MOST: u64 = 100;
 
-/// The entry answers the length of a list joined to itself, where the list
-/// has at most `longest` elements, or as many as any. Where `reads`, it
-/// answers an element of the joined list instead.
+/// A program that joins a list to itself. It returns the length of the joined
+/// list, or one of its elements if `reads` is set. The list has at most
+/// `longest` elements, or any number if that is `None`.
 fn joined(longest: Option<u64>, reads: bool) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
@@ -50,8 +50,8 @@ fn limits_the_length_of_a_join_nothing_builds() {
     }
 }
 
-/// A join that is built fails where it is built, and one whose bounds fit is
-/// never too long.
+/// If the join is built, building it checks the length. If the bounds show that
+/// the length fits, no check is needed.
 #[test]
 fn leaves_a_join_that_is_built_or_fits() {
     assert!(limit_lengths(&joined(None, true), MOST).is_none());

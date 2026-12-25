@@ -2,26 +2,26 @@
 # under the Revised BSD license of the Computer Language Benchmarks Game in
 # LICENSE beside this file.
 #
-# The spectral norm of an infinite matrix, after the benchmarks-game program
-# of the same name: ten rounds of the power method on its leading `n` by `n`
-# corner, each multiplying by the matrix and then by its transpose.
+# This is the benchmarks-game program spectral-norm. It computes the spectral
+# norm of an infinite matrix from its leading `n` by `n` corner. It takes ten
+# rounds of the power method, and each round multiplies by the matrix and then
+# by its transpose. The first argument is `n`, and the program prints the norm
+# to nine decimal places.
 #
-# Every multiplication walks a list of `n` `F64`s once for each of its `n`
-# rows, so this measures `F64` division and folds over long lists. The first
-# argument is `n`; what is printed is the norm to nine decimal places.
+# Each multiplication goes through a list of `n` `F64`s once for each of its `n`
+# rows, so the program measures `F64` division and folds over long lists.
 
-# The matrix's entry at row `i` and column `j`, counting from zero. The
-# indices are floats, as Chapel's and Haskell's programs take them: each
-# is whole and below `2^53`, so exact, and the entry is the one integers
-# would give.
+# Returns the matrix entry at row `i` and column `j`, counting from zero. The
+# indices are floats, as in the Chapel and Haskell programs. They are whole and
+# below `2^53`, so they are exact and give the same entry as integers would.
 entry : (F64, F64) -> F64
 entry(i, j) -> (
   diagonal = i + j
   1.0 / (diagonal * (diagonal + 1.0) * 0.5 + i + 1.0)
 )
 
-# `u` multiplied by the matrix whose entries `at` gives by row and column:
-# each row's entries times `u`, summed left to right.
+# Multiplies `u` by the matrix whose entries `at` returns for a row and a
+# column. Sums each row from left to right.
 times : (List(F64), (F64, F64) -> F64) -> List(F64)
 times(u, at) -> List.range(u.size()).map(|i| (
   row = F64.round_of_nat(i)
@@ -31,15 +31,15 @@ times(u, at) -> List.range(u.size()).map(|i| (
   sum
 ))
 
-# `u` multiplied by the matrix, then by its transpose.
+# Multiplies `u` by the matrix, and then by its transpose.
 times_ata : List(F64) -> List(F64)
 times_ata(u) -> (
   v = times(u, entry)
   times(v, |i, j| entry(j, i))
 )
 
-# Starting from ones, ten rounds each taking `u` to `v` and `v` to the next
-# `u`; then the square root of the ratio of `u`·`v` to `v`·`v`.
+# Starts from ones and takes ten rounds. Each round computes `v` from `u`, and
+# the next `u` from `v`. The norm is the square root of `u`·`v` / `v`·`v`.
 norm : Nat -> F64
 norm(n) -> (
   (u, v) = 10.times((List.repeat(1.0, n), []), |(u, _)| (

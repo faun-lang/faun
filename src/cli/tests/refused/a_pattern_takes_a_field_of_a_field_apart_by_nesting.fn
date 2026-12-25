@@ -1,2 +1,2 @@
-# Paths replace fields in an update; a pattern nests instead.
+# Only an update takes a path such as `a.b`. A pattern has to nest.
 f({a.b: n, *}) -> n

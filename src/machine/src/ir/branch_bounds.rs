@@ -1,20 +1,16 @@
-//! A branch's results, as narrow as what its arms answer, and a loop's
-//! parameters, as narrow as how they count.
+//! Narrows the results of branches and the parameters of loops.
 //!
-//! A class says what a value can be wherever it is read, and a branch's
-//! result is given the class its lowering wrote, often a whole word. But
-//! an arm under `v < c` that answers `v` answers less than `c`, and an arm
-//! answering a constant answers just that: a read of at most `count` bytes
-//! answers `if count < got then 0 else got`, which is at most `count`.
-//! Each result whose arms all answer less than its class says gets the
-//! class of what they answer, and each arm converts what it answers to
-//! that class, a conversion that takes nothing off. A target then holds
-//! the result, and what is worked out from it, as narrow as it can be.
+//! Lowering often gives a branch's result a whole word, even if its arms can
+//! only return small numbers. For example, `if count < got then 0 else got` is
+//! at most `count`. Such a result gets the class of the numbers that its arms
+//! return, and each arm converts its value to that class. The conversion never
+//! drops bits. The target can then keep the result, and values computed from
+//! it, in narrower registers.
 //!
-//! A loop parameter that counts down to zero, or up to a bound, or that
-//! the loop passes on unchanged, from a start with a bound, gets the class of its range, by the rules of
-//! [`super::bounds::highs`]; the loop starts and continues with each value
-//! converted to it.
+//! A loop parameter is narrowed by the rules of [`super::bounds::highs`], if
+//! it starts within a bound and then counts down to zero, counts up to a
+//! bound, or stays unchanged. The loop's starting values and those of each
+//! round are converted to the narrower class.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -22,11 +18,12 @@ use super::model::{Exit, Range, Terminator};
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Op, Program, RegionId, ValueId};
 
-/// `source` with each branch's results narrowed to what its arms answer,
-/// and each loop's parameters to how they count, if any can be.
+/// Narrows the branch results and loop parameters of `source`, or returns
+/// `None` if there are none to narrow.
 ///
-/// A word is narrowed only to a bound it can hold: `word_bits` wide, or
-/// where that is not known, as narrow as any target's word.
+/// A word is only narrowed to a bound that fits in `word_bits`. If the word
+/// size isn't known yet, the bound has to fit in the narrowest word of any
+/// target.
 #[must_use]
 pub(super) fn narrow_branches(source: &Program, word_bits: Option<u16>) -> Option<Program> {
     let mut constants: Vec<Option<u64>> = (0..source.values_count())
@@ -56,8 +53,7 @@ pub(super) fn narrow_branches(source: &Program, word_bits: Option<u16>) -> Optio
     ))
 }
 
-/// For each loop parameter `narrowed` narrows, the class of one less than
-/// it.
+/// Returns the class of `x - 1` for each narrowed loop parameter `x`.
 fn narrowed_params(
     source: &Program,
     narrowed: &HashMap<RegionId, Vec<Class>>,
@@ -79,9 +75,10 @@ fn narrowed_params(
     params
 }
 
-/// The classes of each branch's results, by its first arm, for each branch
-/// with a result to narrow or answered as one constant, and of each loop's
-/// parameters, by its body, for each loop with a parameter to narrow.
+/// Returns the new classes of each branch and loop that changes. A branch is
+/// identified by its first arm, and a loop by its body.
+///
+/// A branch is also included if both arms return the same constant.
 fn narrowed_branches(
     source: &Program,
     answered: &[Option<u64>],
@@ -126,9 +123,9 @@ fn narrowed_branches(
     narrowed
 }
 
-/// Note in `answered` each branch result that every arm answering it
-/// answers as one constant, and in `constants` that it is that constant,
-/// inner branches first.
+/// Finds the branch results that are the same constant in every arm that
+/// yields. They are recorded in `answered`, and also in `constants`, so that
+/// an outer branch can use them.
 fn answer_constants(
     source: &Program,
     region: RegionId,
@@ -167,7 +164,7 @@ fn answer_constants(
     }
 }
 
-/// The class of one less than a value of `class`, where that is not zero.
+/// Returns the class of `x - 1` for an `x` of `class` that isn't zero.
 const fn less_one(class: Class) -> Option<Class> {
     match class {
         Class::Bounded(barb::Bounds { high, .. }) => {
@@ -177,13 +174,12 @@ const fn less_one(class: Class) -> Option<Class> {
     }
 }
 
-/// `class` held to at most `high`, where that is narrower.
-/// The bits of the narrowest word any target has.
+/// The number of bits in the narrowest word of any target.
 const SMALLEST_WORD: u16 = 16;
 
-/// `class` narrowed to at most `high`. A word whose bound is past `most`,
-/// the greatest number a word holds, stays a word: a bound past it would
-/// be wider than the word, not narrower.
+/// Limits `class` to at most `high`. A word stays a word if `high` is above
+/// `most`, the largest number that fits in a word, since the bounded class
+/// would be wider.
 fn narrower(class: Class, high: Option<u64>, most: u64) -> Class {
     let Some(high) = high else {
         return class;
@@ -200,23 +196,24 @@ fn narrower(class: Class, high: Option<u64>, most: u64) -> Class {
 }
 
 struct Narrow {
-    /// The classes of each narrowed branch's results, by its first arm.
+    /// The classes of each narrowed branch's results, by its first arm, and of
+    /// each narrowed loop's parameters, by its body.
     narrowed: HashMap<RegionId, Vec<Class>>,
-    /// Each value an instruction writes as a constant, or every arm of
-    /// the branch writing it answers as one.
+    /// The values known to be constants, including branch results that are the
+    /// same constant in every arm.
     constants: Vec<Option<u64>>,
-    /// Each branch result every arm answers as one constant.
+    /// The branch results that are the same constant in every arm.
     answered: Vec<Option<u64>>,
-    /// The classes of each loop being written, innermost last, where its
-    /// parameters are narrowed.
+    /// For each loop being written, the innermost last, the classes of its
+    /// parameters if they are narrowed.
     loops: Vec<Option<Vec<Class>>>,
-    /// For each loop parameter narrowed, the class of one less than it.
+    /// The class of `x - 1` for each narrowed loop parameter `x`.
     params: HashMap<ValueId, Class>,
 }
 
 impl Narrow {
-    /// Write `region`, an arm of a narrowed branch, converting what it
-    /// answers to `classes`.
+    /// Writes an arm of a narrowed branch, and converts its results to
+    /// `classes`.
     fn arm(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, region: RegionId, classes: &[Class]) {
         let source = rebuild.source();
         for (op, results) in source.walk(region) {
@@ -253,9 +250,11 @@ impl Narrow {
 }
 
 impl Narrow {
-    /// A narrowed parameter less one is less than it, and only ever taken
-    /// where it is not zero, so it fits the parameter's range from zero and
-    /// the loop goes on with it as it stands.
+    /// Computes `x - 1` at a narrowed class for a narrowed parameter `x`.
+    ///
+    /// This is only ever computed where `x` isn't zero, so the result is in
+    /// the range from zero to the parameter's bound. The loop can then pass it
+    /// on without a conversion.
     fn less_one(
         &self,
         rebuild: &Rebuild<'_>,
@@ -283,9 +282,12 @@ impl Narrow {
         true
     }
 
-    /// Write a loop, starting it with each value converted to its
-    /// parameter's class. Every loop is written here, narrowed or not, so
-    /// that a continue edge is known to be the innermost loop's.
+    /// Writes a loop and converts its starting values to the classes of its
+    /// parameters.
+    ///
+    /// Loops that aren't narrowed are written here too, so that `self.loops`
+    /// always ends with the innermost loop, which a `Continue` exit belongs
+    /// to.
     fn repeat(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -365,7 +367,6 @@ impl Pass for Narrow {
                 |b| pass.borrow_mut().arm(rebuild, b, else_region, &classes),
             )
         };
-        // A result every arm answers as one constant is that constant.
         for ((&result, &value), &class) in results.iter().zip(&fresh).zip(&classes) {
             let now =
                 self.answered[result.index()].map_or(value, |number| b.constant(class, number));
@@ -374,7 +375,7 @@ impl Pass for Narrow {
         true
     }
 
-    /// A narrowed loop continues with each value converted to its class.
+    /// Converts the values that a narrowed loop continues with.
     fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
         let Some(Some(classes)) = self.loops.last() else {
             return false;

@@ -36,7 +36,8 @@ fn bits_of(b: &mut Builder, count: barb::BitCount, value: ValueId, plan: CountPl
             let width = b.constant(most, u64::from(bits));
             b.binary_at(most, Binary::Sub, width, set)
         }
-        // The mask includes every bit when the input is zero.
+        // If the value is zero, the mask has every bit set, so the count is the
+        // full width.
         barb::Count::TrailingZeros => {
             let class = Class::fixed(bits);
             let all = mask(bits);
@@ -69,8 +70,9 @@ fn counted_class(bits: u16) -> Class {
     Class::Bounded(barb::Bounds::new(0, Some(u64::from(bits))))
 }
 
-/// Population count from Hacker’s Delight.
-/// Narrow targets add byte counts with shifts to avoid a multiply routine.
+/// Counts the bits that are set, as in Hacker's Delight. On targets with words
+/// of less than 32 bits, the byte counts are added with shifts, because a
+/// multiplication would need a routine.
 fn ones(b: &mut Builder, bits: u16, value: ValueId, word: u16) -> ValueId {
     let class = Class::fixed(bits);
     let all = mask(bits);
@@ -78,7 +80,8 @@ fn ones(b: &mut Builder, bits: u16, value: ValueId, word: u16) -> ValueId {
     let down = |b: &mut Builder, value: ValueId, by: u16| {
         b.shift(class, crate::ir::Direction::Down, value, by)
     };
-    // The count in each pair cannot borrow from its neighbor.
+    // No pair borrows from its neighbor, because a pair is never less than its
+    // high bit.
     let halves = down(b, value, 1);
     let odd = pattern(b, 0x5555_5555_5555_5555);
     let high = b.binary_at(class, Binary::And, halves, odd);
@@ -94,7 +97,8 @@ fn ones(b: &mut Builder, bits: u16, value: ValueId, word: u16) -> ValueId {
     let mut summed = b.binary_at(class, Binary::And, both, nibble);
     let most = counted_class(bits);
     if bits > 8 && word >= 32 {
-        // Multiplication modulo 64 bits sums the bytes into the highest byte.
+        // After the multiplication, the highest byte of the value's width holds
+        // the sum of all byte counts.
         let wide = Class::fixed(64);
         let lowered = b.convert(wide, summed);
         let ones = b.constant(wide, 0x0101_0101_0101_0101 & all);
@@ -126,8 +130,9 @@ fn word_counts(
         count: count.count,
         bits: word,
     };
-    // Each word is read at the count's width: a value known to fit one word
-    // has no higher word to shift down within its own class.
+    // Shift at the full width. The value's own class may be narrower if the
+    // value is known to fit in one word, and it would then have no higher
+    // words.
     let whole = Class::fixed(count.bits);
     (0..count.bits / word)
         .map(|at| {
@@ -142,7 +147,8 @@ fn word_counts(
         .collect()
 }
 
-/// A zero count extends across the next word only if this word is zero.
+/// Counts bits in a value of several words. A count of leading or trailing
+/// zeros only includes the next word if this word is zero.
 pub(super) fn bits_counted(
     b: &mut Builder,
     count: barb::BitCount,

@@ -19,9 +19,9 @@ pub(super) struct ViewOwner {
 }
 
 impl Lowering<'_> {
-    /// Whether a sequence that `ctor` adds to holds as its elements, its field
-    /// `at`, only values of the first constructor of a sum. Their tag is then
-    /// stored as nothing.
+    /// Returns whether every element that the program adds to a sequence with
+    /// `ctor` is built with the first constructor of a sum. The tag then needs
+    /// no storage. `at` is the element's field.
     pub(super) fn one_tag(&self, ctor: CtorId, at: usize) -> bool {
         let sum = self.barb.fields(ctor)[at];
         matches!(self.carries[sum.index()], Storage::Tagged(_))
@@ -389,7 +389,8 @@ fn own(b: &mut Builder, ty: TypeId, view: ByteView) {
         empty,
         &[],
         |b| {
-            // An empty buffer is shared with the image. There is nothing to write.
+            // The empty buffer is a constant in the image, so nothing is
+            // written.
             let buffer = b.buffer_empty(ty, shape);
             b.ret(&[buffer]);
         },

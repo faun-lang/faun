@@ -1,19 +1,20 @@
-//! Tests of the arithmetic a program is left with, read from `faun emit
-//! target`: which operations call the routines for naturals of any size.
+//! Tests which arithmetic in a compiled program calls the routines for naturals
+//! of any size, and which uses machine instructions.
 //!
-//! A case is one test: a small program, the function to read, and the
-//! operations it must or must not contain.
+//! Each test compiles a small program, picks a function from the output of
+//! `faun emit target`, and checks which operations it contains.
 
 use crate::support;
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use faun_machine::ir::{Binary, Class, Relation};
 
-/// `cells` splits each position of a list by a `width` nothing bounds.
+/// `cells` divides each position of a list by `width`, which has no known
+/// bound.
 fn split_by_width(split: &str) -> Emitted {
     split_by_width_passed("width", split)
 }
 
-/// [`split_by_width`], each step passing the next `passed` as its width.
+/// Like [`split_by_width`], but each step passes `passed` as the next width.
 fn split_by_width_passed(passed: &str, split: &str) -> Emitted {
     Emitted::of(
         Stage::Target,
@@ -34,7 +35,8 @@ fn split_by_width_passed(passed: &str, split: &str) -> Emitted {
     )
 }
 
-/// The position is below the list's length, so neither result is more.
+/// The position is below the list's length, so the quotient and the remainder
+/// both fit a word.
 #[test]
 fn bounded_number_is_divided_by_a_natural_as_a_machine_number() {
     let emitted = split_by_width("(sum + at % width * 3 + at / width) % 251");
@@ -44,7 +46,7 @@ fn bounded_number_is_divided_by_a_natural_as_a_machine_number() {
     assert_eq!(cells.count(Pattern::Binary(Binary::Div)), 1, "{cells:?}");
 }
 
-/// Nothing bounds `width * width * width`, the number divided.
+/// The dividend, `width * width * width`, has no known bound.
 #[test]
 fn natural_is_divided_by_a_natural_as_naturals() {
     let emitted = split_by_width("(sum + width * width * width / (width + at)) % 251");
@@ -52,8 +54,8 @@ fn natural_is_divided_by_a_natural_as_naturals() {
     assert_eq!(cells.count(Pattern::CallPrefix("nat.div")), 1, "{cells:?}");
 }
 
-/// `width` goes round the loop as it came, so it is read as a machine
-/// number once before the loop and not where each division needs one.
+/// Every step passes `width` on unchanged. One conversion to a machine word
+/// before the loop is enough for all the divisions.
 #[test]
 fn natural_a_loop_never_changes_is_converted_before_it() {
     let emitted = split_by_width("(sum + at % width * 3 + at / width) % 251");
@@ -70,9 +72,11 @@ fn natural_a_loop_never_changes_is_converted_before_it() {
     );
 }
 
-/// A width that is another natural each time round is compared each time
-/// with the most a position can be, and below it is that number: nothing
-/// converts it, before the loop or in it.
+/// The width changes on every step, so it can't be converted once before the
+/// loop.
+///
+/// Each step compares it with the largest possible position instead. A width
+/// below that is already a machine word and needs no conversion.
 #[test]
 fn natural_a_loop_changes_is_read_as_a_number_where_small() {
     let emitted = split_by_width_passed("width + 1", "(sum + at % width * 3 + at / width) % 251");
@@ -85,7 +89,7 @@ fn natural_a_loop_changes_is_read_as_a_number_where_small() {
     assert_eq!(cells.count(Pattern::CallPrefix("nat.div")), 0, "{cells:?}");
 }
 
-/// `walk` compares `limit`, which nothing bounds, with `compared`.
+/// `walk` compares `limit`, which has no known bound, with `compared`.
 fn compared_with_limit(compared: &str) -> Emitted {
     Emitted::of(
         Stage::Target,
@@ -106,8 +110,8 @@ fn compared_with_limit(compared: &str) -> Emitted {
     )
 }
 
-/// A natural held as an object is more than any number of half a word, so
-/// comparing with one asks which the natural is and calls nothing.
+/// A natural stored as an object is larger than any number of half a word. The
+/// comparison only has to check whether `limit` is an object.
 #[test]
 fn natural_is_compared_with_a_small_number_without_a_call() {
     let emitted = compared_with_limit("1000");
@@ -119,8 +123,8 @@ fn natural_is_compared_with_a_small_number_without_a_call() {
     );
 }
 
-/// Two naturals nothing bounds may both be objects, whose digits a routine
-/// compares.
+/// Neither natural has a known bound, so both may be objects. A routine then
+/// compares their digits.
 #[test]
 fn natural_is_compared_with_a_natural_by_a_call() {
     let emitted = compared_with_limit("other");
@@ -132,8 +136,8 @@ fn natural_is_compared_with_a_natural_by_a_call() {
     );
 }
 
-/// `count` steps `k` until it is `end`, a number below two million, so
-/// nothing but that test says where `k` stops.
+/// `count` steps `k` until it equals `end`, which is below two million. Only
+/// that equality test limits `k`.
 fn counted_to_an_end(passed: &str, step: &str) -> Emitted {
     Emitted::of(
         Stage::Target,
@@ -154,8 +158,8 @@ fn counted_to_an_end(passed: &str, step: &str) -> Emitted {
     )
 }
 
-/// A count that starts no greater than its end, and steps by one only
-/// where the two differ, stays below the end, so it is a machine number.
+/// `k` starts no greater than `end` and steps by one only while the two differ.
+/// It can never pass `end`, so it fits a machine word.
 #[test]
 fn a_count_stepping_to_the_end_it_started_below_stays_below_it() {
     for passed in ["start, start + more", "start, more + start", "0, more"] {
@@ -164,8 +168,8 @@ fn a_count_stepping_to_the_end_it_started_below_stays_below_it() {
     }
 }
 
-/// A count that may start past its end, or step over it, never meets it,
-/// and grows without limit.
+/// If `k` starts past `end` or steps over it, the two are never equal and `k`
+/// grows without limit.
 #[test]
 fn a_count_that_may_pass_its_end_stays_a_natural() {
     for (passed, step) in [
@@ -179,7 +183,7 @@ fn a_count_that_may_pass_its_end_stays_a_natural() {
     }
 }
 
-/// `total` adds each natural of a list, which nothing bounds, to its sum.
+/// `total` adds up a list of naturals that have no known bound.
 fn summed() -> Emitted {
     Emitted::of(
         Stage::Target,
@@ -253,9 +257,8 @@ fn a_sum_returned_beside_a_list_keeps_its_bound() {
     assert!(emitted.calls("nat.add") > 0);
 }
 
-/// A fold keeping three sums bounds each by its own terms. One whose terms
-/// are another sum, or that is doubled, outgrows a word and is added
-/// exactly.
+/// Each of the three sums is bounded by the terms added to it. A sum that adds
+/// another sum, or doubles itself, can outgrow a word and needs exact addition.
 #[test]
 fn every_sum_of_a_fold_is_bounded_by_its_own_terms() {
     let source = r#"
@@ -331,9 +334,9 @@ fn a_term_that_grows_with_the_total_keeps_exact_addition() {
     assert_eq!(ran.stdout, reference.written);
 }
 
-/// The list lends the sum its number, which needs no claim. The sum consumes
-/// the total, which needs no release where both are small: that is in the
-/// branch the sum takes where one is not, and tests no tag otherwise.
+/// Reading a number from the list doesn't claim it. The old total needs a
+/// release only when it is an object, so the one release is in the branch that
+/// calls `nat.add`.
 #[test]
 fn natural_sum_releases_what_it_consumed_only_where_it_called() {
     let emitted = summed();
@@ -355,9 +358,9 @@ fn natural_sum_releases_what_it_consumed_only_where_it_called() {
     );
 }
 
-/// Where a sum of small naturals overflows, the number added is taken back
-/// from the sum, so nothing reads it past the sum, which a target can then
-/// write in its place.
+/// When adding two small naturals overflows, the code subtracts the added
+/// number again to recover the old sum. Nothing reads the old sum after the
+/// addition, so a target can write the result over it.
 #[test]
 fn natural_sum_overflowing_takes_back_what_was_added() {
     let emitted = summed();
@@ -369,9 +372,11 @@ fn natural_sum_overflowing_takes_back_what_was_added() {
     );
 }
 
-/// The 6502 holds a natural in 16-bit words. Splitting `bits` into them
-/// leaves divisions nothing reads, which are dropped before they become
-/// calls: what is left divides by 256 alone, which it is not passed.
+/// The 6502 holds a natural in 16-bit words. Splitting `bits` into words
+/// creates divisions whose results are never read.
+///
+/// They must be removed before they become calls. The one call left divides by
+/// 256, and the routine takes only the dividend.
 #[test]
 fn natural_split_into_words_leaves_no_division_unread() {
     let emitted = Emitted::of_target(
@@ -506,7 +511,7 @@ fn thumb_keeps_machine_division() {
     assert_eq!(main.count(Pattern::Binary(Binary::Mod)), 1, "{main:?}");
 }
 
-/// Counts the multiples of three from `x`, `left` of them.
+/// Counts the multiples of three among `left` numbers starting at `x`.
 fn multiples_of_three(target: &str) -> Emitted {
     Emitted::of_target(
         Stage::Target,
@@ -526,8 +531,9 @@ fn multiples_of_three(target: &str) -> Emitted {
     )
 }
 
-/// Where a product is cheap, a multiple of an odd constant is a product
-/// with its inverse and a comparison, with no remainder worked out.
+/// `x` is a multiple of an odd constant when its product with the constant's
+/// inverse is small enough. Where multiplication is cheap, that replaces the
+/// remainder.
 #[test]
 fn a_multiple_of_an_odd_constant_is_a_product_where_one_is_cheap() {
     for target in ["x86_64-linux", "aarch64-macos"] {
@@ -591,8 +597,8 @@ fn bounded_natural_division_follows_target_policy() {
     }
 }
 
-/// Whether `quotient` of two `U64`s, `a` and `b`, calls the routines that
-/// multiply and divide naturals.
+/// Returns whether `quotient`, an expression over two `U64`s `a` and `b`, calls
+/// the routines that multiply and divide naturals.
 fn quotient_calls_natural_routines(target: &str, quotient: &str) -> bool {
     let emitted = Emitted::of_target(
         Stage::Target,
@@ -635,8 +641,9 @@ fn high_half_of_a_u64_product_needs_no_natural() {
     }
 }
 
-/// `total` walks a range, which counts what is left down beside the number
-/// it is at; `kept` counts down the same way, and reads what is left.
+/// `total` folds over a range, which keeps the current number and a count of
+/// the steps left. `kept` has the same two counters, but also uses the steps
+/// left in its sum.
 fn counted_down(target: &str) -> Emitted {
     Emitted::of_target(
         Stage::Target,
@@ -657,8 +664,9 @@ fn counted_down(target: &str) -> Emitted {
     )
 }
 
-/// Only the test reads what is left, so the walk asks whether the number
-/// it is at has reached where it ends.
+/// In `total`, only the stopping test reads the number of steps left. The loop
+/// drops that counter and compares the current number with the end of the
+/// range.
 #[test]
 fn walk_counts_once_where_one_count_says_when_to_stop() {
     let emitted = counted_down("x86_64-linux");
@@ -676,8 +684,8 @@ fn walk_counts_once_where_one_count_says_when_to_stop() {
     );
 }
 
-/// A 16-bit machine counts down to zero for less than it compares two
-/// words, so there the walk keeps both counts.
+/// On a 16-bit machine, counting down to zero is cheaper than comparing two
+/// words, so the loop keeps both counters.
 #[test]
 fn walk_on_a_sixteen_bit_machine_counts_down() {
     let emitted = counted_down("mos6502-sim65");
@@ -689,8 +697,8 @@ fn walk_on_a_sixteen_bit_machine_counts_down() {
     );
 }
 
-/// `walk` adds the `term` of each step's elements to its sum, the elements
-/// of a list of `element`.
+/// `walk` takes four elements of a `List(element)` per step and adds `term`, an
+/// expression over them, to its sum.
 fn summed_terms(element: &str, term: &str) -> Emitted {
     Emitted::of(
         Stage::Target,
@@ -710,8 +718,8 @@ fn summed_terms(element: &str, term: &str) -> Emitted {
     )
 }
 
-/// A byte times 256 is below a word, and so is the sum of four such terms,
-/// so the four are added as words and the total to the sum once.
+/// The four terms and their total all fit a word. They are added as machine
+/// words, and only the total is added to the natural.
 #[test]
 fn bounded_products_are_summed_as_words_before_the_natural() {
     let emitted = summed_terms(
@@ -739,7 +747,7 @@ fn product_wider_than_a_word_is_a_natural_product() {
     );
 }
 
-/// `dot` reads `xs` and `ys` at each number of `List.range(count)`.
+/// `dot` reads `xs` and `ys` at each index in `List.range(count)`.
 fn dotted(count: &str) -> Emitted {
     Emitted::of(
         Stage::Target,
@@ -758,8 +766,8 @@ fn dotted(count: &str) -> Emitted {
     )
 }
 
-/// Counted from zero up to `xs.size()`, the number is below it each round,
-/// so only reading `ys`, which may be shorter, asks.
+/// The index counts from zero up to `xs.size()`, so reading `xs` needs no
+/// bounds check. `ys` may be shorter, so reading it does.
 #[test]
 fn read_at_a_number_below_the_length_it_counts_to_is_not_checked() {
     let counted = dotted("xs.size()")
@@ -915,8 +923,8 @@ fn a_replaced_buffer_cannot_use_the_initial_extent() {
     assert_eq!(grid.count(Pattern::Yield(247)), 1);
 }
 
-/// `mixed` folds over `count` numbers, each a remainder by `n`: whether
-/// the walk takes `n` as at least one.
+/// `mixed` folds over `count` numbers and takes a remainder by `n` for each.
+/// Returns whether the compiled loop knows that `n` is at least one.
 fn divides_past_nought(count: &str) -> bool {
     let emitted = Emitted::of(
         Stage::Claims,
@@ -937,20 +945,21 @@ fn divides_past_nought(count: &str) -> bool {
     walk.params().contains(&positive)
 }
 
-/// A walk over `n * 8` numbers is entered only where `n` is past nought,
-/// so a remainder by `n` is below it.
+/// A range of `n * 8` numbers is empty when `n` is zero, so inside the loop `n`
+/// is at least one.
 #[test]
 fn walk_over_multiple_of_divisor_divides_past_nought() {
     assert!(divides_past_nought("n * 8"));
 }
 
-/// A walk over `m` numbers may run where `n` is nought.
+/// A range of `m` numbers may have elements even when `n` is zero.
 #[test]
 fn walk_over_count_apart_from_divisor_may_divide_by_nought() {
     assert!(!divides_past_nought("m"));
 }
 
-/// `mixed` folds over `count` numbers on the 6502, each a remainder by `n`.
+/// Compiles `mixed` for the 6502. It folds over `count` numbers and takes a
+/// remainder by `n` for each.
 fn narrow_walk(count: &str) -> Emitted {
     Emitted::of_target(
         Stage::Claims,
@@ -969,8 +978,9 @@ fn narrow_walk(count: &str) -> Emitted {
     )
 }
 
-/// The count of a walk standing for a list is checked against the longest
-/// list, so on a 16-bit machine `n * 8` bounds `n` to a word.
+/// A range's count is checked against the length of the longest possible list.
+/// On a 16-bit machine, passing that check for `n * 8` proves that `n` fits a
+/// word.
 #[test]
 fn checked_count_bounds_its_factor_on_a_narrow_machine() {
     let emitted = narrow_walk("n * 8");
@@ -980,15 +990,15 @@ fn checked_count_bounds_its_factor_on_a_narrow_machine() {
     assert!(emitted.calls("seq.too_long") > 0);
 }
 
-/// A count already within the longest list is not checked.
 #[test]
 fn count_within_longest_list_is_not_checked() {
     let emitted = narrow_walk("n % 12");
     assert_eq!(emitted.calls("seq.too_long"), 0);
 }
 
-/// `spelled` makes a word of `length` letters on the 6502, each `letter`
-/// of a seed that may take two words and a position that takes one.
+/// `spelled` builds a string of `length` letters on the 6502. `letter` computes
+/// each one from a seed that may need two words and a position that fits in
+/// one.
 fn spelled(stage: Stage, letter: &str) -> Emitted {
     Emitted::of_target(
         stage,
@@ -1014,16 +1024,19 @@ fn spelled(stage: Stage, letter: &str) -> Emitted {
 
 const DIVIDED: &str = "'a' + U8.wrap((seed * 31 + at * 17) % 26)";
 
-/// A term of a sum is worked out at its own width, not the sum's.
+/// In `seed * 31 + at * 17`, the sum may need two words but `at * 17` fits in
+/// one.
 #[test]
 fn term_of_a_wide_sum_is_held_at_its_own_width() {
     let emitted = spelled(Stage::Claims, DIVIDED);
     assert!(emitted.count(Pattern::Bounded(Binary::Mul, 170)) > 0);
 }
 
-/// A loop whose letters are remainders of two words, divided a word at a
-/// time where the high word is clear, makes room for every letter before
-/// it starts, as one writing the same letter each time does.
+/// Each letter is a remainder of a two-word number, which is divided one word
+/// at a time when the high word is zero.
+///
+/// The loop must still reserve room for every letter before it starts, as a
+/// loop that repeats one letter does.
 #[test]
 fn loop_dividing_two_words_makes_room_before_it() {
     let grown = |letter| spelled(Stage::Target, letter).count(Pattern::CallPrefix("seq.after"));
@@ -1066,11 +1079,11 @@ fn repeated_updates_need_both_progress_and_a_limit() {
     assert!(repeated_update("i", "x + 18446744073709551615", "i + 1") > 0);
 }
 
-/// Enough sums that inlining keeps the adder out of line, so its
-/// caller-independent proof is exercised.
+/// Enough calls that the compiler doesn't inline `plus`. The tests can then
+/// check the code of `plus` by itself.
 const SUMS: usize = 16;
 
-/// Prints the sum of a number read from input and `second`.
+/// A program that prints the sum of a number from its arguments and `second`.
 fn signed_sums(second: &str) -> String {
     let prints = "host.println!(plus(a, b).inspect())\n".repeat(SUMS);
     format!(
@@ -1098,8 +1111,8 @@ fn signed_sums(second: &str) -> String {
     )
 }
 
-/// The bits that no natural below 2^58 has: one test of them stands before
-/// a sum in signed words.
+/// The bits that are clear in every natural below 2^58. The code tests them
+/// once before it adds two integers as signed words.
 const NOT_SMALL: Pattern = Pattern::Uses(31 << 59 | 1);
 
 #[test]
@@ -1113,8 +1126,9 @@ fn signed_addition_needs_both_mixed_sign_equations() {
     check_signed_sums(&source);
 }
 
-/// One operand is read and the other grown in a loop, so each is a family
-/// of its own and neither has a bound. The adder is still one definition.
+/// One operand is parsed and the other grows in a loop, so neither has a known
+/// bound and they belong to different families. `plus` is still compiled as one
+/// definition.
 #[test]
 fn signed_addition_keeps_its_word_path_between_families() {
     let source = signed_sums(".fold(0, |sum, word| Int.of_nat(word.size()) - sum * 3)");
@@ -1296,20 +1310,22 @@ fn a_countdown_product_bounds_the_quotient_by_its_invariant_factor() {
     }
 }
 
-/// The body of a walk over `cells` beside their positions that splits each
-/// position by `w`: 246 where the quotient may pass 17, and 247 where the
-/// remainder may reach `w`.
+/// A callback for `cells.with_index()` that divides each position by `w`.
+///
+/// It yields 246 if the quotient is above 17, and 247 if the remainder isn't
+/// below `w`. The compiler removes a branch it can prove is never taken.
 const SPLIT: &str = "|(i, cell)| if i / w <= 17 then (if i % w < w then cell else 247) else 246";
 
-/// How many of each fallback a program keeps.
+/// Counts the branches of [`SPLIT`] that yield 246 and 247 in the compiled
+/// program.
 fn split_fallbacks(source: &str) -> [usize; 2] {
     let emitted = Emitted::of(Stage::Target, source);
     [246, 247].map(|fallback| emitted.count(Pattern::Yield(fallback)))
 }
 
-/// A walk over a list `w * h` long is entered only where `w` is past zero,
-/// and reaches no position whose quotient by `w` is `h` or more. Every
-/// caller must pass such a list.
+/// A list of `w * h` elements is empty when `w` is zero. In any other, each
+/// position divided by `w` is below `h`. The proof needs every caller of
+/// `marks` to pass such a list.
 #[test]
 fn a_list_as_long_as_a_product_bounds_the_split_of_its_positions() {
     for (first, second, kept) in [
@@ -1342,8 +1358,8 @@ fn a_list_as_long_as_a_product_bounds_the_split_of_its_positions() {
     }
 }
 
-/// A list returned beside other state is as long as the count it was built
-/// over.
+/// `map_with_state` returns a list beside the final state. The list is as long
+/// as the range it was built from.
 #[test]
 fn a_list_built_beside_state_keeps_the_product_it_was_counted_over() {
     for (length, kept) in [("w * h", 0), ("w * h + 5", 1)] {
@@ -1369,7 +1385,7 @@ fn plain_subtraction_needs_ordered_operands_that_fit_the_result() {
     for (guard, operation, high) in [
         ("x <= y", Binary::Sub, 16),
         ("x <= y + 1", Binary::Monus, 16),
-        // Both operands can need five bits but their difference fits in four.
+        // Each operand can need five bits, but their difference fits in four.
         ("x >= 1 & x <= y", Binary::Monus, 15),
     ] {
         let emitted = Emitted::of(
@@ -1461,9 +1477,10 @@ fn a_shared_stride_and_height_keep_both_coordinate_guards() {
     }
 }
 
-/// A walk of the inside of a grid divides by the width less its margins,
-/// which its count was made of, so a row is below that and what it starts at
-/// fits a word. Divided by another width, a row can be as large as the count.
+/// The loop counts to `(size - 2) * (size - 2)`, so dividing by `size - 2`
+/// gives a row below `size - 2`, whose first index fits a word.
+///
+/// Dividing by any other width can give a row as large as the count.
 #[test]
 fn a_position_inside_a_grid_fits_a_word() {
     let source = "
@@ -1488,8 +1505,9 @@ fn a_position_inside_a_grid_fits_a_word() {
     }
 }
 
-/// Each number near the largest a natural holds without memory, in 32 bits and
-/// in 64, against constants on both sides of it.
+/// The largest natural stored without an allocation is just below 2^31 on a
+/// 32-bit target and 2^63 on a 64-bit one. This compares numbers near those
+/// limits, and near 2^64, with constants on both sides.
 #[test]
 fn naturals_compare_with_large_constants_without_building_them() {
     let source = r#"

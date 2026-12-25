@@ -1,7 +1,7 @@
-//! Infer conservative numeric ranges for lowering.
+//! Infer ranges for the numbers in a program.
 //!
-//! Ranges describe values independently of word size. Lowering uses them to
-//! choose storage. See docs/ranges.md.
+//! A range describes a value and doesn't depend on the target's word size.
+//! Lowering uses it to choose how the value is stored. See docs/ranges.md.
 
 use super::ExternalValueBounds;
 use super::model::{CtorId, FnId, TypeId};
@@ -20,7 +20,8 @@ pub(super) struct Ranges {
     pub matched: Vec<Bounds>,
     pub arguments: Vec<Vec<Bounds>>,
     pub parameter_bounds: Vec<Vec<Bounds>>,
-    /// An uncalled definition receives unrestricted inputs.
+    /// Whether each definition is called. The parameters of the others can have
+    /// any value.
     pub called: Vec<bool>,
     pub result_bounds: Vec<Bounds>,
     pub fields: Vec<Bounds>,
@@ -47,8 +48,9 @@ pub(super) fn analyze(
     ranges
 }
 
-/// Decide guards using intervals alone. Only the final program needs
-/// relational proofs and the rest of the lowering facts.
+/// Infers the argument ranges that inlining uses to decide tests. This is a
+/// cheaper analysis that doesn't relate values to each other. The full one only
+/// runs on the final program.
 pub(super) fn for_inlining(
     program: &Program,
     recognised: &super::recognised::Recognised,
@@ -77,7 +79,8 @@ fn numeric(
     numeric.limit_sequences(program);
     numeric.read_external_records(program, assumed);
     numeric.slices = super::pieces::analyze(program, &|id| recognised.sequence(id));
-    // The 16-bit emitter spent more cycles on the additional conversions.
+    // On a 16-bit target, these lengths led to more conversions, which cost
+    // more cycles.
     numeric.text_lengths = assumed.word.is_none_or(|word| word >= 32);
     numeric.counts = assumed.word.is_some_and(|word| word >= 64);
     if numeric.text_lengths {
@@ -89,7 +92,8 @@ fn numeric(
     numeric
 }
 
-/// An unvisited term has unrestricted bounds when exported to lowering.
+/// Converts the solver's result for lowering. A term that the solver never
+/// visited gets unrestricted bounds.
 fn mapped(program: &Program, solution: Solution) -> Ranges {
     let known = |bounds: Vec<Bounds>| {
         bounds
@@ -132,8 +136,8 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
 
 fn field_bounds(program: &Program, slots: Vec<Option<Bounds>>) -> Vec<Bounds> {
     let mut fields: Vec<_> = slots.into_iter().map(anything).collect();
-    // The spine's remaining length comes from the count, so it needs no
-    // separate field bound.
+    // The length of a spine's rest follows from its count, so the field needs
+    // no bounds.
     for ty in 0..program.types().len() {
         if let Shape::Spine {
             cons, recursive, ..
@@ -145,8 +149,8 @@ fn field_bounds(program: &Program, slots: Vec<Option<Bounds>>) -> Vec<Bounds> {
     fields
 }
 
-/// An unseen result is the solver's bottom value. Lowering needs an
-/// unrestricted bound for an unvisited term.
+/// Returns unrestricted bounds for a value that the solver never reached. The
+/// solver itself represents it as no value at all.
 const fn anything(bounds: Option<Bounds>) -> Bounds {
     match bounds {
         Some(bounds) if !bounds.is_nothing() => bounds.interval(),
@@ -154,14 +158,16 @@ const fn anything(bounds: Option<Bounds>) -> Bounds {
     }
 }
 
-/// External bounds apply to one target analysis and never modify the program.
+/// The facts about a target that one analysis uses. They are never stored in
+/// the program.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Assumed {
-    /// Routine bounds are indexed by routine name through the declaration.
+    /// A routine is found by the name in its declaration.
     pub routines: Vec<super::RoutineBounds>,
     pub length: Option<Bounds>,
-    /// A target can bound forwarded lengths to retain headroom for arithmetic
-    /// in a word.
+    /// The bounds of a length that is passed on as a number after its list was
+    /// removed. They can be small enough that arithmetic on the length fits in
+    /// a word.
     pub forwarded_length_bound: Option<Bounds>,
     pub word: Option<u16>,
 }

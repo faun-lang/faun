@@ -1,8 +1,10 @@
-//! `AArch64` instruction encoding, and the placement of labels and data.
+//! Encodes `AArch64` instructions, and places the code, the labels and the pool
+//! of 64-bit constants.
 //!
-//! Count the words before each label, expanding out-of-range conditional
-//! branches and literal loads until positions are stable. Write the final
-//! code afterwards.
+//! A conditional branch or a literal load whose target is out of range takes a
+//! longer form, which can push other targets out of range. The layout is
+//! therefore repeated until every short form reaches, and the code is written
+//! after that.
 
 use barb::float::Format;
 use faun_machine::ir::{DataId, FunctionId};
@@ -29,7 +31,7 @@ pub(crate) struct Code {
     pub(crate) words: Vec<u32>,
     /// Each index is the `adrp` word of an `adrp` and `add` pair.
     pub(crate) relocs: Vec<Reloc>,
-    /// Each function with its start word, in order.
+    /// Every function and the index of its first word, in order.
     pub(crate) functions: Vec<FunctionStart>,
 }
 
@@ -50,22 +52,26 @@ fn fits(value: i64, bits: u32) -> bool {
     (-limit..limit).contains(&value)
 }
 
-/// A PC-relative literal load and a branch over eight aligned data
-/// bytes. Reserve one padding word, before or after those bytes, so an
-/// earlier expansion never changes this fragment's length.
+/// The length of an inline literal: a load, a branch over the data, eight bytes
+/// of data that are aligned to eight, and one word of padding.
+///
+/// The padding goes before or after the data. It's always there, so the length
+/// doesn't change when earlier code grows.
 const INLINE_LITERAL_WORDS: usize = 5;
 
 struct Layout {
     starts: Vec<usize>,
     expanded: Vec<bool>,
     inline_literals: Vec<bool>,
-    /// The literal pool's first word, after the code, aligned to eight bytes.
+    /// The index of the literal pool's first word. The pool follows the code
+    /// and is aligned to eight bytes.
     pool: usize,
 }
 
-/// The instructions whose short forms may not reach: conditional branches,
-/// with their target and displacement bits, and literal loads, with their
-/// constant's word in the pool.
+/// The instructions whose short forms may not reach.
+///
+/// A conditional branch is stored with its target and the number of bits in its
+/// displacement. A literal load is stored with its constant's word in the pool.
 struct Reaches {
     branches: Vec<(usize, usize, u32)>,
     loads: Vec<(usize, usize)>,
@@ -90,7 +96,8 @@ impl Reaches {
         Self { branches, loads }
     }
 
-    /// Expand what is out of range at these positions. Whether any was.
+    /// Lengthens each instruction that doesn't reach its target in this layout.
+    /// Returns whether there were any.
     fn widen(&self, layout: &mut Layout) -> bool {
         let starts = &layout.starts;
         let mut changed = false;
@@ -121,11 +128,11 @@ fn layout(allocated: &Allocated, literals: &Literals) -> Layout {
         inline_literals: vec![false; insts.len()],
         pool: 0,
     };
-    // Growing code only increases the magnitude of a displacement, so an
-    // expansion is never undone, even where the pool's alignment would let
-    // a load fit again. A widened branch can move the pool out of an LDR's
-    // reach, and an inline literal a branch out of range: repeat until
-    // every remaining short instruction fits.
+    // A lengthened instruction is never shortened again, even if a change in
+    // the pool's alignment would let its load reach. A longer branch can move
+    // the pool out of reach of an `ldr`, and an inline literal can move a
+    // branch's target out of reach. So this repeats until every short
+    // instruction reaches.
     loop {
         let mut word = 0;
         for (at, &length) in sizes.iter().enumerate() {
@@ -166,13 +173,13 @@ fn conditional_word(inst: Inst, offset: i64) -> Option<u32> {
     })
 }
 
-/// A conditional branch `distance` words from its target: one word in
-/// range, or else the inverse condition skipping an unconditional B.
+/// Encodes a conditional branch to a target `distance` words away. If `expand`
+/// is set, the inverted condition skips an unconditional `b` to the target.
 fn conditional_words(mut inst: Inst, distance: i64, expand: bool, out: &mut Vec<u32>) {
     if expand {
         inst.invert();
         out.extend(conditional_word(inst, 2));
-        // The B's displacement is from its own PC, a word further on.
+        // The `b` is one word further on, so its displacement is one less.
         out.push(0x1400_0000 | field(distance - 1, 26, 0));
     } else {
         out.extend(conditional_word(inst, distance));
@@ -196,8 +203,8 @@ fn literal_data(value: u64) -> [u32; 2] {
 }
 
 fn inline_literal(dst: Reg, value: u64, here: usize) -> [u32; INLINE_LITERAL_WORDS] {
-    // Mach-O's code offset is eight-byte aligned (as is the pool).
-    // The label after this fragment is its first executable word.
+    // The data has to be aligned to eight bytes in the file, not just relative
+    // to the code. That holds because the code starts at a multiple of eight.
     const _: () = assert!(crate::macho::CODE_ALIGNMENT.is_multiple_of(8));
     let data_at = 2 + here % 2;
     let mut words = [0; INLINE_LITERAL_WORDS];
@@ -208,7 +215,8 @@ fn inline_literal(dst: Reg, value: u64, here: usize) -> [u32; INLINE_LITERAL_WOR
     words
 }
 
-/// The 64-bit constants the code loads, each once, in order of first use.
+/// The 64-bit constants that the code loads, without duplicates, in order of
+/// first use.
 #[derive(Default)]
 struct Literals {
     values: Vec<u64>,
@@ -230,7 +238,7 @@ impl Literals {
     }
 }
 
-/// Where everything goes once the layout is fixed.
+/// The final layout, with what's needed to encode each instruction.
 struct Placed<'a> {
     allocated: &'a Allocated,
     layout: Layout,
@@ -321,10 +329,10 @@ fn field(value: i64, bits: u32, shift: u32) -> u32 {
     (u32::try_from(value & i64::from(mask)).expect("masked")) << shift
 }
 
-/// Returns the `adrp` and `add` that put address `to` in `reg`.
+/// Returns the `adrp` and `add` that put the address `to` in `reg`. The address
+/// of the `adrp` itself is `from`.
 ///
-/// The `adrp` encodes the page of `to` less the page of `from`, its own
-/// address.
+/// The `adrp` encodes the distance from the page of `from` to the page of `to`.
 pub(crate) fn address_pair(reg: u32, from: u64, to: u64) -> [u32; 2] {
     let pages = (to >> 12).cast_signed() - (from >> 12).cast_signed();
     let low = u32::try_from(pages & 3).expect("two bits");
@@ -351,8 +359,8 @@ fn rm(reg: Reg) -> u32 {
     reg.code() << 16
 }
 
-/// Returns one placeholder word for a branch, whose encoding depends on
-/// where its label lands.
+/// Encodes `inst`. A branch gives one placeholder word, because its encoding
+/// depends on the address of its label.
 #[expect(clippy::too_many_lines, reason = "one encoding per instruction")]
 pub(crate) fn words(inst: Inst) -> Vec<u32> {
     match inst {
@@ -569,7 +577,7 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
                 FloatOp::Negate => 0x1E21_4000,
                 FloatOp::Absolute => 0x1E20_C000,
                 FloatOp::MulAdd { addend } => 0x1F00_0000 | rm(right) | (addend.code() << 10),
-                // `o1` and `o0` set: `n * m - a`.
+                // With both `o1` and `o0` set, this is `fnmsub`: `n * m - a`.
                 FloatOp::MulSub { subtrahend } => {
                     0x1F20_8000 | rm(right) | (subtrahend.code() << 10)
                 }
@@ -688,8 +696,8 @@ enum Transfer {
 fn memory(transfer: Transfer, width: MemWidth, reg: Reg, address: Address) -> u32 {
     let size = u32::from(width.log2());
     let vector = reg.is_vector();
-    // A vector register is read or written whole: `s` for 32 bits, `d` for
-    // 64.
+    // A 32-bit access uses the `s` form of a vector register, and a 64-bit
+    // access uses the `d` form.
     let (size_bits, v) = if vector {
         assert!(matches!(width, MemWidth::B32 | MemWidth::B64));
         (size << 30, 1 << 26)
@@ -772,7 +780,7 @@ mod tests {
 
     #[test]
     fn test_bit_keeps_both_signed_range_boundaries() {
-        // tbz x3, #35, target. Offsets are measured in instruction words.
+        // tbz x3, #35, target. The offset is in instruction words.
         let forward = encode(&conditional_image(bit, 0, 8191));
         assert_eq!(forward.words[0], 0xB61B_FFE3);
         assert_eq!(forward.words[1], 0xD503_201F);
@@ -790,7 +798,7 @@ mod tests {
         assert_eq!(forward.words[8193], 0xD503_201F);
 
         let backward = encode(&conditional_image(bit, 8193, 0));
-        // The second instruction's PC is now 8194, not 8193.
+        // The second instruction is at 8194, one word after the branch at 8193.
         assert_eq!(&backward.words[8193..8195], &[0xB718_0043, 0x17FF_DFFE]);
     }
 

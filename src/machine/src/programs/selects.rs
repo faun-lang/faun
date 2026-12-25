@@ -1,11 +1,11 @@
-//! Choices of a value without a branch. Each program exits with the status
-//! its name gives.
+//! Programs that select a value without a branch. Each doc comment gives the
+//! exit status.
 
 use crate::ir::Class::Word;
 use crate::ir::{Alignment, Binary, Builder, Class, Offset, Program, Relation, ValueId, Width};
 
-/// Six rounds of a loop, each adding 10 where its count is below 3 and 1
-/// where it is not: 33.
+/// Adds 10 in each round of a loop while the count is below 3, and then 1, for
+/// six rounds. Exits with 33.
 #[must_use]
 pub fn chooses_words() -> Program {
     let (mut program, main) = Program::new("main");
@@ -34,8 +34,8 @@ pub fn chooses_words() -> Program {
     program
 }
 
-/// Of two 64-bit numbers whose low words are equal, the one chosen by a
-/// count, and its high word: 2.
+/// Selects one of two 64-bit numbers with equal low words, and returns its high
+/// word. Exits with 2.
 #[must_use]
 pub fn chooses_wide_numbers() -> Program {
     let (mut program, main) = Program::new("main");
@@ -60,7 +60,7 @@ pub fn chooses_wide_numbers() -> Program {
     program
 }
 
-/// Of two addresses in the data, the one a count chooses, read: 7.
+/// Selects one of two addresses in the data and loads from it. Exits with 7.
 #[must_use]
 pub fn chooses_addresses() -> Program {
     let (mut program, main) = Program::new("main");
@@ -83,8 +83,8 @@ pub fn chooses_addresses() -> Program {
     program
 }
 
-/// Of two frame slots, the one a count chooses, written, and both read:
-/// 1 and 20 as 21.
+/// Selects one of two frame slots, writes 20 to it, and adds up both. The other
+/// slot holds 1, so this exits with 21.
 #[must_use]
 pub fn chooses_frame_slots() -> Program {
     let (mut program, main) = Program::new("main");
@@ -113,13 +113,13 @@ pub fn chooses_frame_slots() -> Program {
     program
 }
 
-/// Whether `left` is below `right`, as a condition a select reads.
+/// Compares two values, in the one-bit class that a select reads.
 fn below(b: &mut Builder, left: ValueId, right: ValueId) -> ValueId {
     let less = b.compare(Relation::Less, left, right);
     b.convert(Class::fixed(1), less)
 }
 
-/// The programs every target runs, with the status each exits with.
+/// The programs that every target runs, with their exit statuses.
 #[must_use]
 pub fn narrow() -> [(&'static str, Program, u8); 2] {
     [
@@ -128,7 +128,8 @@ pub fn narrow() -> [(&'static str, Program, u8); 2] {
     ]
 }
 
-/// [`narrow`], and what only a target that selects runs as written.
+/// All programs. The ones not in [`narrow`] need a target that selects without
+/// a branch.
 #[must_use]
 pub fn all() -> [(&'static str, Program, u8); 4] {
     let [words, addresses] = narrow();

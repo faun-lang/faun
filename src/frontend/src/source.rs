@@ -1,7 +1,7 @@
-//! Own source text for parsed modules and diagnostics.
+//! Source text for parsed modules and diagnostics.
 //!
-//! Each parsed module stores its source identity once. Individual spans are
-//! byte ranges.
+//! A parsed module stores the identity of its source once, so each span in it
+//! is only a range of bytes.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
@@ -9,19 +9,19 @@ use std::sync::Arc;
 
 pub use faun_diagnostics::{Source, SourceId};
 
-/// Store source text for one frontend invocation.
+/// The source files of one run of the frontend.
 ///
-/// Snapshots serialize built-in library sources by name and reload their text
-/// from the library.
+/// A snapshot stores only the names of the library's files. Their text is read
+/// from the built-in library when the snapshot is loaded.
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
-    // Loading an import extends the collection while diagnostics still
-    // need the importing file.
+    // Shared, because loading an import adds files while diagnostics still need
+    // the file with the import.
     files: Vec<Arc<Source>>,
 }
 
 impl Sources {
-    /// Insert a source and return its identity.
+    /// Adds a source and returns its identity.
     ///
     /// # Panics
     /// Panics when the next identity reaches `u32::MAX`, which is reserved for

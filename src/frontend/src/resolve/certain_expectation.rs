@@ -1,4 +1,4 @@
-//! Warn of an expectation that says nothing about the code.
+//! Warns about an expectation that is true whatever the code does.
 
 use super::{ModuleId, ModuleSyntax, Warning, Warnings, s};
 use crate::diagnostic::ModuleSite;
@@ -44,8 +44,9 @@ fn is_true(expression: s::ExprId, syntax: ModuleSyntax<'_>) -> bool {
     }
 }
 
-/// The same text reads the same names, and an expectation has no effects, so
-/// both sides are one value.
+/// Returns whether both sides of `==` have the same text. The same text reads
+/// the same names, and an expectation has no effects, so both sides have the
+/// same value.
 fn compares_itself(expression: s::ExprId, syntax: ModuleSyntax<'_>) -> bool {
     let ModuleSyntax { source, tree } = syntax;
     let s::ExprKind::Binary {

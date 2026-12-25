@@ -1,4 +1,5 @@
-//! Packing what crosses a boundary preserves what a program answers.
+//! Packing the values passed at calls and branches must not change a program's
+//! results.
 use num_bigint::BigUint;
 
 use super::evaluate::RejectHost;
@@ -20,7 +21,8 @@ fn result(program: &Program) -> Vec<BigUint> {
     .to_vec()
 }
 
-/// Every boundary within the budget, which is what a target's limits check.
+/// Returns whether every call, branch and loop is within the limits, except for
+/// the entry's signature.
 fn within(program: &Program, params: usize, results: usize, transfers: usize) -> bool {
     let entry = program.entry();
     program.functions.iter_enumerated().all(|(id, function)| {
@@ -85,7 +87,7 @@ fn preserves_leading_and_first_packed_names() {
         fitted.parameter_names(wide).collect::<Vec<_>>(),
         ["v0", "v1", "v2", "v3"]
     );
-    // The entry is bound by the target and keeps its own signature.
+    // The target fixes the signature of the entry, so it isn't changed.
     assert_eq!(
         fitted.signature(fitted.function(fitted.entry()).returns.classes()),
         [Class::Word]

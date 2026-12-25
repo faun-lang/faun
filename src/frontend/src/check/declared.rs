@@ -10,8 +10,8 @@ use crate::spelling::closest;
 use crate::{ModuleId, Symbol, Symbols};
 use faun_diagnostics::signatures;
 
-/// A name a reader may expect for `inspect`, so a declaration of it is pointed
-/// there.
+/// Some readers expect `inspect` to be called `to_str`, so the error for a
+/// `to_str` without clauses suggests `inspect`.
 const TO_STR: &str = "to_str";
 
 pub(super) fn check(
@@ -24,9 +24,10 @@ pub(super) fn check(
     check_inhabited(&program.data, symbols)
 }
 
-/// Only the target's package can declare external routines. A target resolves an external
-/// by name, so accepting a user declaration would let it invent the routine's
-/// type and bypass capability checks.
+/// Rejects a definition without a body, unless it is in the target's package.
+///
+/// A target finds its routines by name. A user's declaration could therefore
+/// give a routine the wrong type and bypass the capability checks.
 fn externals(
     program: &n::Program,
     target: &[ModuleId],
@@ -120,8 +121,11 @@ fn check_regular_recursion(
     Ok(())
 }
 
-/// Find inhabited types starting at constructors with no recursive
-/// requirements. Check the declaration independently of its type arguments.
+/// Rejects a type that has no values, such as `Loop : [Next(Loop)]`.
+///
+/// This starts from the types with a constructor that needs no recursive value,
+/// and adds types until no more can be built. The arguments of a generic type
+/// are ignored.
 fn check_inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result<(), PassError> {
     let mut built: HashSet<Symbol> = HashSet::default();
     loop {
@@ -160,8 +164,8 @@ fn check_inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result
     Err(signatures::uninhabited_type(name).at(declared.module, declared.span))
 }
 
-/// Treat type variables, functions, and the empty row as inhabited for this
-/// check.
+/// Returns whether a value of `ty` can be built from the types in `built`. Type
+/// variables, functions and the empty row count as types with values here.
 fn can_construct(ty: &h::Type, data: &HashMap<Symbol, n::Data>, built: &HashSet<Symbol>) -> bool {
     match ty {
         h::Type::Named(name, _) => !data.contains_key(name) || built.contains(name),
@@ -183,8 +187,8 @@ fn can_construct(ty: &h::Type, data: &HashMap<Symbol, n::Data>, built: &HashSet<
     }
 }
 
-/// Track where each type parameter is passed and whether an enclosing type
-/// wraps it.
+/// For each type parameter, the parameters of other types that it is passed to,
+/// and whether it is wrapped in another type there.
 type ParameterEdges = HashMap<Parameter, Vec<ParameterEdge>>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

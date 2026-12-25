@@ -1,9 +1,8 @@
-# A payload's closed row, bound by a pattern on a constructor written in
-# place and returned: the result's row took the signature's rest before the
-# constructor was chosen, and the frontend rejected the payload with
-# "expected `[Bad, Worse]`, found `[Bad, Worse, *]`". The same came through
-# a lambda's parameter (`Ok(A0(f16)).try_map(...)`). Seeds 1421 and 4170.
-# The callers here join their own tags, so each row is widened.
+# `h0` returns `f9`, a payload whose row of tags is closed. A pattern binds it
+# from a constructor written in place. The result's row was opened before the
+# constructor was chosen, and the frontend rejected the payload with "expected
+# `[Bad, Worse]`, found `[Bad, Worse, *]`". `h1` binds one inside a lambda. The
+# callers add tags of their own to each result.
 
 package {}
 

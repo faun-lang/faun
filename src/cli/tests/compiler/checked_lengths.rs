@@ -1,6 +1,5 @@
-//! Tests that a count checked to be a list's length is read as that length
-//! afterwards: it is checked once, and what follows holds a number known to
-//! fit, not the unbounded one.
+//! Tests that a count is checked only once against the largest possible length
+//! of a list. After the check, the code uses a number known to fit a word.
 
 use crate::support::{Package, Ran, faun};
 
@@ -21,7 +20,8 @@ fn checks_fused_range_length_once() {
         "#,
     );
     let Ran { status, stdout, .. } = faun(&["run"], &package.entry(), &[], b"");
-    // Three rows of three columns: 27 leaves, and 3 added at each of 13 nodes.
+    // Three rows of three columns give 27 leaves, and each of the 13 nodes adds
+    // 3.
     assert_eq!((status, stdout.trim()), (Some(0), "66"));
 
     let Ran { stdout: barb, .. } = faun(&["emit", "barb"], &package.entry(), &[], b"");
@@ -70,8 +70,8 @@ fn checked_index_reaches_the_replacement_inside_update() {
     }
 }
 
-/// A walk reading a list from its end starts at the list's length, so no
-/// step asks whether it is within the list. One starting further on asks.
+/// A loop that reads a list backwards from its length never leaves the list, so
+/// it needs no bounds check. If it starts one position further on, it does.
 #[test]
 fn a_walk_from_the_end_stays_within_the_list() {
     let tests = [(0, [0, 13]), (1, [1, 1])].map(|(past, expected)| {
@@ -100,9 +100,11 @@ fn a_walk_from_the_end_stays_within_the_list() {
     assert_eq!(tests[0] + 1, tests[1]);
 }
 
-/// Two lists joined where only the length is read: one more than each
-/// target can hold, on a 16-bit, a 32-bit and a 64-bit word, and one that
-/// fits them all.
+/// Joins two lists when only the length of the result is read, so the joined
+/// list isn't built.
+///
+/// The lengths are one that fits every target, one just too large for a 16-bit
+/// target, and one just too large for a 32-bit target.
 #[test]
 fn stops_where_an_unbuilt_join_is_too_long() {
     let joined = |half: &str| {

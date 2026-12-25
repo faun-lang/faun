@@ -10,9 +10,11 @@ use super::{
     numbers_element, peeled, pieces_shaped, tagged, uninhabited, width,
 };
 
-/// The narrowest word that a sum of two numbers is held in as a signed one: a
-/// smaller machine works on a word of its own registers at more than one
-/// instruction.
+/// The narrowest word in which a sum such as `Int`, with a natural in each of
+/// its two constructors, is held as one signed word.
+///
+/// A machine with narrower registers needs several instructions for each
+/// operation on such a word.
 const NARROWEST_SIGNED: u16 = 32;
 
 pub(super) struct Signature {
@@ -20,7 +22,8 @@ pub(super) struct Signature {
     pub(super) returns: Vec<Class>,
 }
 
-/// Demand discovery and emission must follow the same reachable paths.
+/// Finds the functions, types and parameters that a program needs. Lowering
+/// must follow the same reachable paths as this does.
 pub(in crate::ir) struct Demand<'a> {
     pub(in crate::ir) program: &'a barb::Program,
     pub(in crate::ir) facts: &'a barb::Facts,
@@ -28,18 +31,20 @@ pub(in crate::ir) struct Demand<'a> {
     pub(super) reached: Vec<bool>,
     waiting: Vec<barb::FnId>,
     pub(super) takes: Vec<Vec<bool>>,
-    // Every lowered introduction must demand its type before use.
+    // How each type is stored. A type must be demanded before the lowering of
+    // anything that builds it.
     pub(in crate::ir) carries: Vec<Storage>,
     pub(in crate::ir) leaves: Vec<Class>,
     pub(super) dense_tags: DenseTags,
     stored: Option<&'a crate::ir::data_layout::StoredLists>,
     typing: Typing,
-    /// The leaves of the sequences of each type of buffer, one run each.
+    /// The leaves of a sequence, for each type of buffer.
     pub(super) sequences: std::collections::BTreeMap<crate::ir::TypeId, barb::Range>,
-    /// The types of cells and buffers, once every type is demanded.
+    /// The types of cells and buffers. This is filled in after every type has
+    /// been demanded.
     pub(super) types: Vec<Declared>,
-    /// Which types a routine reads as the elements of a sequence, at their
-    /// full width.
+    /// The number types that a routine reads as elements of a sequence, and so
+    /// must be stored at full width.
     exact: Vec<bool>,
     pub(in crate::ir) rejected: Option<Vec<Option<(Aggregate, Cause)>>>,
 }
@@ -200,7 +205,8 @@ impl<'a> Demand<'a> {
         }
     }
 
-    /// Flattening a product creates one machine slot per leaf.
+    /// Returns the machine parameters of a function with their names. A product
+    /// has one for each of its leaves, and unused parameters are left out.
     pub(super) fn named_params(&self, id: barb::FnId) -> Vec<NamedParameter> {
         let mut named = Vec::new();
         for (source, (((name, ty), bounds), _)) in self
@@ -230,7 +236,7 @@ impl<'a> Demand<'a> {
         named
     }
 
-    /// External arguments follow the provider contract.
+    /// Describes the arguments that a routine receives, for an error message.
     fn carried_sentence(&self, carried: &[(&barb::TypeId, &barb::Bounds)]) -> String {
         if carried.is_empty() {
             return "nothing".to_owned();
@@ -274,7 +280,6 @@ impl<'a> Demand<'a> {
     ) -> Result<Vec<HostArgument>, String> {
         let name = required.name.as_str();
         let carried = self.read_by(id);
-        // Validate a converted argument against the provider's accepted class.
         if carried.len() != required.parameters.len() {
             return Err(format!(
                 "`{name}` requires {}, but receives {}",
@@ -289,8 +294,8 @@ impl<'a> Demand<'a> {
             .collect()
     }
 
-    /// What a routine named `name` is passed for a parameter of type `ty`,
-    /// where it takes `takes`.
+    /// Returns how an argument of type `ty` is passed to the routine `name`, or
+    /// an error if the routine's parameter `takes` can't accept it.
     fn host_argument(
         &self,
         name: &str,
@@ -306,8 +311,8 @@ impl<'a> Demand<'a> {
                 type_name()
             )),
             Parameter::Bytes | Parameter::Onto => {
-                // The provider reads a contiguous run of numbers, each as
-                // wide as its type, or a byte where it is a natural.
+                // The routine reads consecutive numbers. Each is as wide as its
+                // type, or one byte if its type is `Nat`.
                 let stored = byte_element(self.program, self.facts, &self.carries, ty).width();
                 let wide = numbers_element(self.program, ty)
                     .and_then(|element| number(self.program, element).flatten())
@@ -345,7 +350,8 @@ impl<'a> Demand<'a> {
             .collect()
     }
 
-    /// Erased and unused parameters take no machine slot.
+    /// Returns the classes of a function's parameters and results. Erased and
+    /// unused parameters are left out.
     pub(super) fn signature(&self, id: barb::FnId) -> Signature {
         let mut params = Vec::new();
         for ((ty, bounds), _) in self
@@ -376,9 +382,10 @@ impl<'a> Demand<'a> {
             Storage::Scalar if self.exact[ty.index()] => Storage::Exact,
             storage => storage,
         };
-        // A representation is assumed boxed until flat storage has been
-        // established. Only a type that refers to itself reads that, and
-        // such a type is never flat, so its type of cells is named later.
+        // Assume that the type is stored in cells until flat storage has been
+        // proved possible. Only a recursive type reads this assumption while it
+        // is being laid out, and it is never flat. The type of the cells is
+        // therefore filled in later.
         self.carries[ty.index()] = storage;
         if let Storage::Cell(_) = storage
             && let Some(aggregate) = aggregate(self.program, ty)
@@ -425,8 +432,9 @@ impl<'a> Demand<'a> {
         }
     }
 
-    /// The leaves a sequence of type `ty` is held as: a buffer of its
-    /// elements' type, where in it the sequence starts, and its length.
+    /// Returns the leaves that a sequence of type `ty` is held as: a buffer for
+    /// its type of element, the start of the sequence in the buffer, and its
+    /// length.
     fn sequence_leaves(&mut self, ty: barb::TypeId) -> barb::Range {
         let barb::TypeShape::Sequence { element, .. } =
             barb::type_shape(self.program, peeled(self.program, ty).unwrap_or(ty))
@@ -441,8 +449,8 @@ impl<'a> Demand<'a> {
             .or_insert_with(|| form.declare(buffer, leaves))
     }
 
-    /// Product layout depends on all field representations having been
-    /// demanded.
+    /// Lays out a product as the leaves of its fields. The types of all the
+    /// fields are demanded first, because the layout depends on them.
     pub(super) fn flatten(
         &mut self,
         ty: barb::TypeId,
@@ -478,8 +486,12 @@ impl<'a> Demand<'a> {
         }))
     }
 
-    /// A sum's layout by value where it is narrow enough: its tag, then a slot
-    /// for each leaf of its widest constructor, class by class.
+    /// Lays out a narrow sum by value, as its tag followed by slots for its
+    /// leaves.
+    ///
+    /// Leaves that hold claims have slots for each kind of claim, and the
+    /// others share the rest. There are enough slots for the constructor that
+    /// needs the most of each kind.
     pub(super) fn tag(
         &mut self,
         ty: barb::TypeId,
@@ -537,7 +549,8 @@ impl<'a> Demand<'a> {
         Ok(Storage::Tagged(append_range(&mut self.leaves, &leaves)))
     }
 
-    /// Whether a sum of `ctors` is held in one word, whose top bit is its tag.
+    /// Returns whether a sum of `ctors` is held in one word with its tag in the
+    /// top bit.
     fn fits_signed(&self, ctors: &[barb::CtorId]) -> bool {
         let word = self.routines.word();
         let magnitude = |&ctor: &barb::CtorId| {
@@ -573,8 +586,6 @@ impl<'a> Demand<'a> {
         layouts: &[Vec<TextSlot>],
     ) -> Result<SumSlots, Cause> {
         let word = crate::ir::WordWidth::new(self.routines.word());
-        // What each constructor holds in each slot of each kind holding a
-        // claim.
         let mut joined = SumSlots::default();
         for (arm, &ctor) in ctors.iter().enumerate() {
             let mut next = ArmSlots {
@@ -617,7 +628,8 @@ impl<'a> Demand<'a> {
         Ok(())
     }
 
-    /// Unreachable reads cannot force a parameter into the signature.
+    /// Marks the parameters that `body` reads, and returns whether the body can
+    /// return. Reads in unreachable code don't count.
     fn demanded_parameters(
         &self,
         body: barb::Body,
@@ -665,7 +677,8 @@ impl<'a> Demand<'a> {
         true
     }
 
-    /// This reachability decision must match body lowering.
+    /// Demands everything that `body` uses, and returns whether the body can
+    /// return. Lowering must make the same decision about what is reachable.
     pub(super) fn body(&mut self, body: barb::Body) -> Result<bool, String> {
         for &expr in self
             .program
@@ -695,7 +708,6 @@ impl<'a> Demand<'a> {
                     for &ty in self.program.fields(arm.ctor) {
                         self.type_(ty)?;
                     }
-                    // Every reachable arm can demand a representation.
                     returns |= self.body(arm.body)?;
                 }
                 return Ok(returns);
@@ -719,8 +731,9 @@ pub(super) fn field_carried(
     at: usize,
 ) -> Option<Carried> {
     let ty = program.fields(ctor)[at];
-    // The ranges can be wider than the type, as for a rotation's sum of its
-    // two halves, and a list of bytes must still be held a byte to an element.
+    // The calculated range can be wider than the type's, as it is for the sum
+    // of the two halves of a rotation. A list of bytes must still be stored
+    // with one byte for each element.
     let bounds = facts
         .field_bounds(program, ctor, at)
         .and(declared_bounds(program, ty));
@@ -741,7 +754,7 @@ pub(super) fn field_carried(
     }
 }
 
-/// Whether `ctor` adds an element to a sequence.
+/// Returns whether `ctor` adds an element to a sequence.
 pub(super) fn pushes(program: &barb::Program, ctor: barb::CtorId) -> bool {
     matches!(
         barb::type_shape(program, program.ctor(ctor).owner),
@@ -749,9 +762,9 @@ pub(super) fn pushes(program: &barb::Program, ctor: barb::CtorId) -> bool {
     )
 }
 
-/// Which types are numbers that a routine reads as the elements of a
-/// sequence, wider than a byte: a list of them is held at their full
-/// width, as the routine reads it.
+/// Marks the types of number wider than a byte that a routine reads as elements
+/// of a sequence. Lists of these are stored at full width, as the routine
+/// expects.
 fn read_by_routines(program: &barb::Program) -> Vec<bool> {
     let mut exact = vec![false; program.types().len()];
     let routines = program
@@ -771,7 +784,9 @@ fn read_by_routines(program: &barb::Program) -> Vec<bool> {
     exact
 }
 
-/// External signatures must be established before walking internal bodies.
+/// Marks every parameter of external and intrinsic functions as read, because
+/// their bodies aren't walked. The parameters that other functions read are
+/// found later.
 fn read_before_walking(
     program: &barb::Program,
     facts: &barb::Facts,

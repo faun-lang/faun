@@ -1,5 +1,6 @@
-//! Claims to what a held cell or buffer lends, and loops borrowing what
-//! another of their places lends.
+//! Tests where claims are placed for values read from a cell or buffer that is
+//! still held. A loop can also borrow such a value from another of its
+//! parameters.
 use super::natural::Heap;
 use super::ownership::owned_parameters;
 use super::test_support::{BUFFERS, CELLS, program, settled};
@@ -16,8 +17,8 @@ fn word(b: &mut Builder, value: u64) -> ValueId {
     b.constant(WORD, value)
 }
 
-/// How many claims and releases `function` writes once claims are placed
-/// in `p`, and how many of them outside every branch.
+/// Places claims in `p`. Returns the numbers of claims and releases in
+/// `function`, and how many of both are outside all branches.
 fn counted(p: &Program, function: FunctionId) -> ((usize, usize), usize) {
     validate(p).unwrap();
     let placed = place(p, 64, Heap::Requested { first_bytes: 1024 });
@@ -38,14 +39,13 @@ fn counted(p: &Program, function: FunctionId) -> ((usize, usize), usize) {
     ((claims, releases), outside)
 }
 
-/// The shapes of a cell holding a word, and of one holding a word and a
-/// cell.
+/// Returns two shapes: a cell with a word, and a cell with a word and a cell.
 fn shapes(p: &mut Program) -> (super::ShapeId, super::ShapeId) {
     (p.shape(&[WORD]), p.shape(&[WORD, CELL]))
 }
 
-/// A pair holding a cell of the word `held`, built where nothing else
-/// holds either.
+/// Builds a pair of the word `held` and a cell that holds the same word. Both
+/// are unshared.
 fn pair(b: &mut Builder, held: u64) -> ValueId {
     let (one, pair) = (b.shape(&[WORD]), b.shape(&[WORD, CELL]));
     let held = word(b, held);
@@ -53,8 +53,8 @@ fn pair(b: &mut Builder, held: u64) -> ValueId {
     b.cell(CELLS, 1, pair, &[held, inner])
 }
 
-/// A program whose entry adds up the tags of the cells `tested` returns,
-/// given a pair holding seven and each of `wanted` in turn.
+/// Builds a program that calls `tested` once for each number in `wanted`, with
+/// a pair that holds seven. Its result combines the tags of the cells returned.
 fn testing(define: impl FnOnce(&mut Program, FunctionId), wanted: &[u64]) -> (Program, FunctionId) {
     let (mut p, main) = program("main");
     let tested = p.declare("tested", &[CELL, WORD], &[CELL]);
@@ -74,11 +74,12 @@ fn testing(define: impl FnOnce(&mut Program, FunctionId), wanted: &[u64]) -> (Pr
     (p, tested)
 }
 
-/// A function reading the cell its pair holds for a test of the word in
-/// it, and returning that cell where the word is the one wanted and the
-/// pair where it is not: the pair lends the cell to the test, so the one
-/// claim is taken in the arm keeping the cell, where the pair is given up,
-/// and the other arm counts nothing.
+/// The function reads a cell from its pair and tests the word in it. It then
+/// returns either the cell or the pair.
+///
+/// The pair keeps the cell alive during the test. Only the arm that returns the
+/// cell needs a claim to it, and that arm also releases the pair. The other arm
+/// needs no counting.
 #[test]
 fn claims_a_tested_field_only_in_the_arm_keeping_it() {
     let (p, tested) = testing(
@@ -104,10 +105,12 @@ fn claims_a_tested_field_only_in_the_arm_keeping_it() {
     assert_eq!(settled(&p, |_| {}), [2u8.into()]);
 }
 
-/// A function building a pair around a cell and then testing the cell's
-/// word: the cell's claim moves into the pair, which lends the cell back,
-/// so nothing is counted where the pair is kept, and the arm keeping the
-/// cell alone claims it and gives the pair up.
+/// The function builds a pair around a cell, and then tests the word in the
+/// cell.
+///
+/// The cell's claim moves into the pair, which keeps the cell alive for the
+/// test. The arm that returns the pair needs no counting. The arm that returns
+/// only the cell claims it and releases the pair.
 #[test]
 fn moves_a_claim_into_a_built_cell_that_lends_it_back() {
     let (p, tested) = testing(
@@ -129,8 +132,9 @@ fn moves_a_claim_into_a_built_cell_that_lends_it_back() {
     assert_eq!(settled(&p, |_| {}), [2u8.into()]);
 }
 
-/// A program whose entry returns what `read` makes of a pair holding five
-/// that it builds itself, and so holds.
+/// Builds a program that returns the result of `read` on a pair that holds
+/// five. The function that calls `read` also builds the pair, so it owns the
+/// pair.
 fn reading(read: impl FnOnce(&mut Builder, ValueId) -> ValueId) -> (Program, FunctionId) {
     let (mut p, main) = program("main");
     let made = p.declare("made", &[], &[WORD]);
@@ -146,16 +150,15 @@ fn reading(read: impl FnOnce(&mut Builder, ValueId) -> ValueId) -> (Program, Fun
     (p, made)
 }
 
-/// The word of the cell the pair `outer` holds, read from it.
+/// Returns the cell in the pair `outer`, and the word in that cell.
 fn held_word(b: &mut Builder, outer: ValueId) -> (ValueId, ValueId) {
     let (one, pair) = (b.shape(&[WORD]), b.shape(&[WORD, CELL]));
     let held = b.cell_field(CELL, pair, outer, 1);
     (held, b.cell_field(WORD, one, held, 0))
 }
 
-/// A cell read from a pair whose last reading that is, and read itself
-/// after: nothing holds it once the pair is given up, so it is claimed
-/// where it is read.
+/// The cell is read after the last use of its pair. The pair is released before
+/// that, so the cell needs a claim as soon as it is read from the pair.
 #[test]
 fn claims_at_the_read_what_is_read_past_its_holder() {
     let (p, made) = reading(|b, outer| {
@@ -167,9 +170,9 @@ fn claims_at_the_read_what_is_read_past_its_holder() {
     assert_eq!(settled(&p, |_| {}), [5u8.into()]);
 }
 
-/// A cell read from a pair and stored in another while the pair is still
-/// held: the store takes a claim, so the claim is taken where the cell is
-/// read and the store moves it.
+/// The cell is stored in a second pair while the first is still held. The store
+/// needs a claim. It is taken where the cell is read, and the store then takes
+/// it over.
 #[test]
 fn claims_at_the_read_what_its_last_use_takes() {
     let (p, made) = reading(|b, outer| {
@@ -192,9 +195,9 @@ fn claims_at_the_read_what_its_last_use_takes() {
     assert_eq!(settled(&p, |_| {}), [7u8.into()]);
 }
 
-/// A cell read from a pair and handed, with the pair, to a function that
-/// gives the pair up before it reads the cell: the call is the last use of
-/// both, so the pair lends nothing past it and the cell is claimed.
+/// The call takes both the cell and its pair, and the callee releases the pair
+/// before it reads the cell. The pair can't keep the cell alive that long, so
+/// the cell gets a claim of its own.
 #[test]
 fn claims_what_is_read_as_its_holder_is_given_away() {
     let (mut p, main) = program("main");
@@ -219,9 +222,8 @@ fn claims_what_is_read_as_its_holder_is_given_away() {
     assert_eq!(settled(&p, |_| {}), [6u8.into()]);
 }
 
-/// A cell stored in a pair that is given away before the cell is read
-/// again: the pair cannot lend it back, so the store takes a claim of its
-/// own as it always did.
+/// The pair that contains the cell is given away before the cell is read again.
+/// The pair can't keep the cell alive, so storing the cell takes a new claim.
 #[test]
 fn claims_what_is_read_after_the_cell_built_from_it_is_given_away() {
     let (mut p, main) = program("main");
@@ -240,9 +242,11 @@ fn claims_what_is_read_after_the_cell_built_from_it_is_given_away() {
     assert_eq!(settled(&p, |_| {}), [6u8.into()]);
 }
 
-/// A function following cells through a table: each cell holds the place
-/// in the table of the next, for `steps` steps, and the words add up. With
-/// `kept` each round stores the table in a cell, which takes a claim to it.
+/// The function follows cells through a table for `steps` steps, adding up
+/// their words.
+///
+/// Each cell holds the position of the next one. With `kept`, each iteration
+/// also stores the table in a cell, which takes a claim to the table.
 fn following(kept: bool) -> (Program, FunctionId) {
     let (mut p, main) = program("main");
     let (one, cells) = (p.shape(&[WORD]), p.shape(&[CELL]));
@@ -275,7 +279,7 @@ fn following(kept: bool) -> (Program, FunctionId) {
         let start = b.cell(CELLS, 0, one, &[zero]);
         let empty = b.buffer_empty(BUFFERS, cells);
         let [table, at] = b.buffer_push(BufferSlice::new(empty, zero, zero), cells, &[second]);
-        // A push goes in front.
+        // A push adds its element at the front.
         let [table, at] = b.buffer_push(BufferSlice::new(table, at, step), cells, &[first]);
         let steps = word(b, 5);
         let total = b.call(follow, &[start, table, at, steps]);
@@ -285,9 +289,8 @@ fn following(kept: bool) -> (Program, FunctionId) {
     (p, follow)
 }
 
-/// A loop going on from a cell of a table it borrows borrows that cell: the
-/// table's holder keeps it for every round, so the walk counts nothing and
-/// borrows both from its caller.
+/// The caller keeps the table alive for the whole loop, and the table keeps its
+/// cells alive. The loop can borrow both and needs no counting.
 #[test]
 fn a_loop_borrows_what_a_place_it_borrows_lends_another() {
     let (p, follow) = following(false);
@@ -296,9 +299,9 @@ fn a_loop_borrows_what_a_place_it_borrows_lends_another() {
     assert_eq!(settled(&p, |_| {}), [2u8.into()]);
 }
 
-/// A loop that takes a claim to its table each round does not borrow it,
-/// and nothing then keeps a cell read from it for the next round: the walk
-/// owns the cell it stands on and claims each it goes on to.
+/// Each iteration takes a claim to the table, so the loop owns the table.
+/// Nothing then keeps a cell alive from one iteration to the next. The loop
+/// owns its current cell and claims each next one.
 #[test]
 fn a_loop_owns_what_a_place_it_owns_hands_another() {
     let (p, follow) = following(true);

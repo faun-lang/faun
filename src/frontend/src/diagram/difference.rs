@@ -1,7 +1,8 @@
-//! Find where two values differ, by the parts that `inspect` wrote.
+//! Finds where two values differ, from the text that `inspect` returns for
+//! them.
 //!
-//! The parts are read from the text. A type whose `inspect` writes something
-//! else has none, so its values are compared whole.
+//! A type's own `inspect` may return text that doesn't look like a Faun value.
+//! Such values are compared whole.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -19,7 +20,7 @@ pub(super) enum Change<'a> {
     OnlyRight(&'a str),
 }
 
-/// Nothing where either text cannot be read as a value.
+/// Returns the differences, or `None` if either text can't be read as a value.
 pub(super) fn differences<'a>(left: &'a str, right: &'a str) -> Option<Vec<Difference<'a>>> {
     let (left, right) = (Reader::read(left)?, Reader::read(right)?);
     let mut found = Vec::new();
@@ -44,7 +45,7 @@ enum Shape<'a> {
     Set(&'a str, Vec<Value<'a>>),
 }
 
-/// A value nested deeper is compared whole.
+/// If a value is nested deeper than this, the two values are compared whole.
 const DEEPEST: usize = 64;
 
 struct Reader<'a> {
@@ -138,7 +139,8 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The standard library writes a map or a set as the call that makes it.
+/// The standard library shows a map or a set as the call that builds it, such
+/// as `Set.of_list([1, 2])`.
 fn positions<'a>(name: &'a str, mut parts: Vec<Value<'a>>) -> Option<Shape<'a>> {
     let is_map = matches!(name, "Map.of_list" | "SortedMap.of_list");
     let is_set = matches!(name, "Set.of_list" | "SortedSet.of_list");
@@ -288,18 +290,20 @@ enum Pair {
     Right(usize),
 }
 
-/// An element that is on one side only costs less than one that changed,
-/// and more than one that changed in part. Two on one side only cost more
-/// than either.
+/// The cost of an element that is on one side only.
+///
+/// This is less than [`CHANGED`], the cost of an element that changed
+/// completely. Two one-sided elements cost more than any change, so a changed
+/// element is paired with its earlier version.
 const ONE_SIDED: u32 = 2;
 const CHANGED: u32 = 3;
 
-/// Longer lists are paired by position, as aligning takes the product of
-/// their lengths.
+/// The largest product of two lengths for which lists are aligned, since
+/// aligning takes that many steps. Longer lists are paired by position.
 const ALIGNED: usize = 250_000;
 
-/// Pairs the elements of two lists so that one inserted or removed does not
-/// make those after it differ.
+/// Pairs the elements of two lists. An inserted or removed element doesn't make
+/// the elements after it differ.
 fn align(left: &[Value<'_>], right: &[Value<'_>]) -> Vec<Pair> {
     let is_same = |(left, right): &(&Value<'_>, &Value<'_>)| left.text == right.text;
     let start = left.iter().zip(right).take_while(is_same).count();
@@ -330,7 +334,8 @@ fn align(left: &[Value<'_>], right: &[Value<'_>]) -> Vec<Pair> {
 
 fn cheapest(left: &[Value<'_>], right: &[Value<'_>]) -> Vec<Pair> {
     let width = right.len() + 1;
-    // The cost of pairing what follows each two places, and the first pair.
+    // For each pair of positions, `costs` has the lowest cost of pairing the
+    // rest of both lists, and `first` has the pair that starts it.
     let mut costs = vec![0_u32; (left.len() + 1) * width];
     let mut first = vec![Pair::Both(0, 0); costs.len()];
     for at in (0..=left.len()).rev() {
@@ -362,7 +367,8 @@ fn cheapest(left: &[Value<'_>], right: &[Value<'_>]) -> Vec<Pair> {
     pairs
 }
 
-/// By how many of their own parts two elements differ, up to [`CHANGED`].
+/// Returns the cost of pairing two elements: 0 if they are equal, 1 or 2 if
+/// only some of their parts differ, and otherwise [`CHANGED`].
 fn cost(left: &Value<'_>, right: &Value<'_>) -> u32 {
     if left.text == right.text {
         return 0;
@@ -440,7 +446,7 @@ mod tests {
             ["[0] 1 > -", "[3] - > 5"]
         );
         assert_eq!(found("[1, 2, 3]", "[1, 7, 3]"), ["[1] 2 > 7"]);
-        // The second is what changed, not the first.
+        // The second element changed and the first was removed.
         assert_eq!(
             found(
                 "[{a: 1, b: 1}, {a: 2, b: 2}, {a: 3, b: 3}]",

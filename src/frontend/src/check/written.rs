@@ -9,7 +9,8 @@ impl Checker<'_> {
         self.cx.source(module).text()
     }
 
-    /// The code at the span, for a help to repeat, or `…` if it is long.
+    /// The code at the span, to quote in a help. Code that is long or has
+    /// several lines becomes `…`.
     pub(super) fn quoted(&self, module: ModuleId, span: Span) -> String {
         const SHORT: usize = 40;
         let code = span.text(self.source_text(module));
@@ -19,8 +20,8 @@ impl Checker<'_> {
         code.to_owned()
     }
 
-    /// `f(x, y)` for a function `f` that values follow on its line, as in
-    /// `f x y`.
+    /// The call to suggest when values follow a function on its line. For
+    /// `f x y`, it is `f(x, y)`.
     pub(super) fn call_without_parentheses(&self, module: ModuleId, head: Span) -> Option<String> {
         let source = self.source_text(module);
         let length = u32::try_from(source.len()).expect("a source has u32 offsets");
@@ -43,8 +44,9 @@ impl Checker<'_> {
         (!arguments.is_empty()).then(|| format!("{function}({})", arguments.join(", ")))
     }
 
-    /// The names of the record that `data` wraps, in the order it declares
-    /// them, which its type does not keep.
+    /// The field names of the record that `data` wraps, in the order it
+    /// declares them. The record's type doesn't keep that order, so this parses
+    /// the source again.
     pub(super) fn declared_fields(&self, data: &n::Data) -> Vec<&str> {
         let source = self.source_text(data.module);
         let (module, _) = faun_syntax::parse_lenient(source);
@@ -70,27 +72,29 @@ impl Checker<'_> {
         }
     }
 
-    /// The code at the span before `end`, if it ends so.
+    /// The part of the span before `end`, if its code ends with `end`.
     pub(super) fn span_before(&self, module: ModuleId, span: Span, end: &str) -> Option<Span> {
         let kept = span.text(self.source_text(module)).strip_suffix(end)?;
         (!kept.is_empty()).then(|| part(span, 0, kept))
     }
 
-    /// Mark `word` alone, if the marked code writes it once.
+    /// Narrows the error to `word`, if the marked code contains the word
+    /// exactly once.
     pub(super) fn mark_word(&self, mut error: PassError, word: &str) -> PassError {
         error.at.span = self.word_within(error.at, word);
         error
     }
 
-    /// The place of `word` in the code at a site, or the whole of that code
-    /// unless it writes the word once.
+    /// The place of `word` in the code at a site. If the code doesn't contain
+    /// the word exactly once, this is the whole span.
     fn word_within(&self, ModuleSite { module, span }: ModuleSite, word: &str) -> Span {
         let code = span.text(self.source_text(module));
         only(words(code, word)).map_or(span, |at| part(span, at, word))
     }
 
-    /// The ends of the range in a pattern, or the whole pattern for each unless
-    /// it has one range of two plain numbers or characters.
+    /// The places of the two ends of a range in a pattern, such as `1..9`. An
+    /// end is the whole pattern if it isn't a plain number or character, or if
+    /// the pattern doesn't have exactly one range.
     pub(super) fn range_ends(&self, ModuleSite { module, span }: ModuleSite) -> [Span; 2] {
         let code = span.text(self.source_text(module));
         let Some(dots) = only(code.match_indices("..").map(|(at, _)| at)) else {
@@ -104,8 +108,8 @@ impl Checker<'_> {
         })
     }
 
-    /// Mark the one field or tag that the marked code writes and the type it
-    /// meets lacks.
+    /// Narrows the error to the field or tag that the marked code has and the
+    /// expected type lacks, if there is only one.
     pub(super) fn mark_missing(&self, error: PassError, reason: &Mismatch) -> PassError {
         let Mismatch::NotAmong { tags, row } = reason else {
             return error;
@@ -117,7 +121,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Mark the name of `field` alone, in a marked record or its pattern.
+    /// Narrows the error to the name of `field`, in a record or the pattern of
+    /// a record.
     fn mark_field(&self, mut error: PassError, field: &str) -> PassError {
         let span = error.at.span;
         let code = span.text(self.source_text(error.at.module));
@@ -168,7 +173,7 @@ fn part(whole: Span, at: usize, word: &str) -> Span {
     Span::new(start, start + word.len())
 }
 
-/// Where `code` writes `word`, and not as a part of a longer one.
+/// The places where `code` contains `word` as a whole word.
 fn words<'a>(code: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
     let is_letter = |letter: char| letter.is_alphanumeric() || letter == '_';
     code.match_indices(word)
@@ -178,8 +183,8 @@ fn words<'a>(code: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
         })
 }
 
-/// Whether the word at `at` stands where a record names a field: `{x: …`,
-/// `{x.y: …`, `{x, …` or `{x}`.
+/// Returns whether the word at `at` is the name of a record's field, as in
+/// `{x: …`, `{x.y: …`, `{x, …` or `{x}`.
 fn names_field(code: &str, at: usize, word: &str) -> bool {
     let before = code[..at].trim_end();
     let after = code[at + word.len()..].trim_start();

@@ -1,31 +1,29 @@
-//! What a definition is, as a number: its body and everything it reaches,
-//! with no name or ID in it.
+//! Computes a hash of a definition and all the code it calls.
 //!
-//! A definition is written out together with every definition it calls and
-//! every type it touches, each numbered in the order it is first met, so
-//! two programs that hold the same code -- however its declarations were
-//! named, numbered or interleaved with others -- write out the same stream.
-//! A type is written as its constructors' fields, a constructor as its type
-//! and tag, a known value as its type and its encoding, which is itself
-//! structural, and a call of something already written as its number, which
-//! is how recursion closes. The stream is hashed with 128-bit FNV-1a, which
-//! is fixed and needs no dependency.
+//! The hash doesn't depend on names, ids or the order of declarations. The
+//! definition is written as a stream of numbers, followed by every definition
+//! it calls and every type it uses. Each one is numbered when it is first
+//! reached, and later uses write that number, so recursive calls need no
+//! special case. A type is written as the fields of its constructors, a
+//! constructor as its type and tag, and a constant as its type and encoding.
+//! The stream is hashed with 128-bit FNV-1a, which is a fixed algorithm and
+//! simple enough to include here.
 //!
-//! Equal code has equal fingerprints. Distinct code sharing one is a 128-bit
-//! accident, and a definition answered by its fingerprint keeps its body,
-//! which a target without the instruction walks.
+//! Equal code always has an equal fingerprint. Different code could share one
+//! only by a 128-bit collision.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::model::TypeDefinition;
 use super::{Atom, Body, CtorId, Expr, FnId, Program, TypeId};
 
-/// The most expressions a definition and what it reaches may hold for a
-/// fingerprint to be taken: more is not a definition worth naming.
+/// The most expressions that a definition and the code it calls may have. A
+/// larger one gets no fingerprint.
 const WORK: usize = 200_000;
 
-/// `id`'s fingerprint, or nothing where it reaches a definition with no
-/// body or a type not yet defined, or holds more than 200,000 expressions.
+/// Returns the fingerprint of `id`. Returns nothing if it reaches a definition
+/// without a body or a type that isn't defined yet, or if it has more than
+/// [`WORK`] expressions.
 #[must_use]
 pub(crate) fn fingerprint(program: &Program, id: FnId) -> Option<u128> {
     let mut writer = Writer {
@@ -175,7 +173,6 @@ impl Writer<'_> {
     }
 }
 
-/// 128-bit FNV-1a.
 struct Fnv(u128);
 
 impl Fnv {
@@ -197,7 +194,8 @@ impl Fnv {
         self.bytes(&number.to_le_bytes());
     }
 
-    /// A count or an index, written as the `u64` it is on every host.
+    /// Adds a count or an index as a `u64`, so that the hash is the same on
+    /// every host.
     fn count(&mut self, count: usize) {
         self.number(u64::try_from(count).expect("a count fits in 64 bits"));
     }

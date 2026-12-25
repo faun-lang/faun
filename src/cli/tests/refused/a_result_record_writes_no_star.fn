@@ -1,3 +1,3 @@
-# Refused where it is written, though the body never returns.
+# The `*` is rejected in the signature, even though the body never returns.
 f : Nat -> {x: Nat, *}
 f(n) -> f(n)

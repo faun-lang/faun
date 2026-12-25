@@ -1,5 +1,5 @@
-//! Arithmetic on numbers wider than a 16-bit or a 32-bit word answers on
-//! every target what it does where a word holds them.
+//! Tests that arithmetic on numbers wider than a 16-bit or 32-bit word gives
+//! the same result on every target.
 
 use crate::support::{MACHINES, Package, Ran, faun, runs_with_baseline};
 
@@ -8,9 +8,11 @@ struct Step {
     rust: fn(u128, u128) -> u128,
 }
 
-/// What a fold over a list of `size` elements does with its `sum` each time:
-/// a product, a sum with a word or a remainder that crosses one, two or
-/// three 16-bit words, by divisors below and above half a word and a word.
+/// The updates to `sum` in a fold over a list of `size` elements. Each has a
+/// product, a sum or a remainder that grows past one, two or three 16-bit
+/// words.
+///
+/// The divisors are above and below half a word and a full word.
 const STEPS: [Step; 11] = [
     Step {
         faun: "(sum * 31 + list.size() + 102) % 65521",
@@ -58,8 +60,8 @@ const STEPS: [Step; 11] = [
     },
 ];
 
-/// A program printing, for a list as long as its argument says, what each
-/// step folds to over it.
+/// A program that takes a list length as its argument and prints the result of
+/// folding each step over a list that long.
 fn folding_program() -> Package {
     let folds: Vec<_> = STEPS
         .iter()
@@ -112,15 +114,16 @@ fn folds_wide_arithmetic_alike_on_every_target() {
     }
 }
 
-/// What a `U64` operation answers of `a`, `b` and a shift `s`, in Faun and
+/// An operation on two `U64`s `a` and `b` and a shift distance `s`, in Faun and
 /// in Rust.
 struct Operation {
     faun: &'static str,
     rust: fn(u64, u64, u32) -> u128,
 }
 
-/// Each `U64` operation once, every operand read at run time, about the
-/// edges of 32 and 64 bits; some keep their operands in a list or a record.
+/// Each `U64` operation once. The operands are read at run time and are near
+/// the limits of 32 and 64 bits. Some operations store them in a list or a
+/// record.
 const OPERATIONS: [Operation; 22] = [
     Operation {
         faun: "a + b",
@@ -232,9 +235,8 @@ const EDGES: [u64; 7] = [
     u64::MAX,
 ];
 
-/// A program printing, for each pair of the numbers after its first
-/// argument, a line of what each operation answers, the first argument the
-/// shift.
+/// A program whose first argument is the shift distance. It prints a line for
+/// each pair of its other arguments, with the result of every operation.
 fn operations_program() -> Package {
     let bound: Vec<_> = OPERATIONS
         .iter()
@@ -268,8 +270,8 @@ fn operations_program() -> Package {
     )
 }
 
-/// The program is too large for the 6502, which splits these numbers into
-/// words as before; wasm32 holds them whole.
+/// The program is too large for the 6502. wasm32 can hold a `U64` in one value,
+/// so it doesn't need to split these numbers.
 #[test]
 fn computes_u64_edges_alike_on_x86_64_and_wasm32() {
     let package = operations_program();

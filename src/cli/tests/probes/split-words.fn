@@ -1,5 +1,5 @@
-# The words of a text of `n` words, split at its spaces: their number and a
-# sum over their lengths and first letters.
+# Splits a text of `n` words at its spaces. Prints the number of words and a sum
+# over their lengths and first letters.
 
 package {}
 

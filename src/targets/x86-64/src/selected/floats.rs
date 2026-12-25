@@ -1,6 +1,9 @@
-//! Keep float patterns in the vector bank: a bitwise operation on one, or a
-//! conversion that clears its sign, is computed there, and a constant only float instructions read is loaded
-//! there from memory.
+//! Keeps floats in vector registers, where the plain selection would move them
+//! to general registers and back.
+//!
+//! This applies to bitwise operations on a float's bits, to choices between
+//! floats, to conversions of whole numbers, and to constants that only float
+//! instructions read.
 
 use barb::float::{Float, Format, Operation};
 use barb::index::Range;
@@ -10,10 +13,11 @@ use faun_regalloc::selection::{Bitwise, Draft, FloatBits, Immediate, Inst, appen
 use super::invariants::is_float;
 use super::{Extra, FloatTest, Opcode, Reg, VReg};
 
-/// `xorps`, `andps` and `orps` give the same bits as their integer forms, so
-/// a negation that float arithmetic feeds stays in its register: one
-/// instruction with the sign mask, in place of a move out, the mask written
-/// to a register, the operation and a move back.
+/// Does a bitwise operation on a float's bits in its vector register. `xorps`,
+/// `andps` and `orps` give the same bits as the integer instructions.
+///
+/// For example, a negation becomes one `xorps` with the sign mask. Otherwise it
+/// would take a move out, a constant, an exclusive or and a move back.
 pub(super) fn select_bits(draft: &mut Draft<Extra, Reg>) {
     for FloatBits {
         inst,
@@ -51,10 +55,15 @@ pub(super) fn select_bits(draft: &mut Draft<Extra, Reg>) {
     }
 }
 
-/// Chooses between two floats by a comparison of floats without leaving the
-/// vector registers: the comparison writes a mask, which clears a float where
-/// the other choice is zero and otherwise blends the two. Flags would need
-/// both floats moved to general registers and the chosen one moved back.
+/// Chooses between two floats in vector registers, if the condition is a
+/// comparison of floats.
+///
+/// The comparison writes a mask of all ones or all zeros. If one of the choices
+/// is zero, the mask clears the other one. If not, a blend picks one by the
+/// mask.
+///
+/// Using the flags would mean moving both floats to general registers and the
+/// chosen one back.
 pub(super) fn choose(draft: &mut Draft<Extra, Reg>) {
     let mut choices = FloatChoices::of(draft);
     let mut chose = false;
@@ -79,11 +88,11 @@ pub(super) fn choose(draft: &mut Draft<Extra, Reg>) {
 struct FloatChoices {
     definitions: Vec<Option<InstId>>,
     constants: Vec<Option<u64>>,
-    /// What float instructions write or read.
+    /// Marks the values that float instructions read or write.
     floats: Vec<bool>,
 }
 
-/// A comparison of two floats, `bits` wide each.
+/// A comparison of two floats, each of `bits` bits.
 struct FloatComparison {
     test: FloatTest,
     compared: [VReg; 2],
@@ -112,8 +121,9 @@ impl FloatChoices {
         }
     }
 
-    /// Rewrites `id` where it chooses between floats by comparing floats, and
-    /// returns what writes the mask it then reads.
+    /// If `id` chooses between two floats by comparing floats, rewrites it to
+    /// use a mask. Returns the new instruction that writes the mask, which has
+    /// to go before `id`.
     fn choose(&mut self, draft: &mut Draft<Extra, Reg>, id: InstId) -> Option<InstId> {
         let inst = draft.instructions[id];
         let (Opcode::Select, &[condition, then, otherwise]) =
@@ -157,7 +167,8 @@ impl FloatChoices {
         }))
     }
 
-    /// The comparison of floats that `condition` is, or is found to fail.
+    /// Returns the comparison of floats that gives `condition`. The condition
+    /// may negate the comparison any number of times by comparing with zero.
     fn comparison(
         &self,
         draft: &Draft<Extra, Reg>,
@@ -185,7 +196,7 @@ impl FloatChoices {
     }
 }
 
-/// Leaves out the comparisons that only a choice read.
+/// Removes the comparisons that nothing reads any more.
 fn drop_unread_tests(draft: &mut Draft<Extra, Reg>) {
     let mut reads = draft.reads();
     for block in &mut draft.blocks {
@@ -205,9 +216,12 @@ fn drop_unread_tests(draft: &mut Draft<Extra, Reg>) {
     }
 }
 
-/// A whole number small enough to sit in a format's fraction becomes a float
-/// by adding the pattern of the power of two that starts there and taking
-/// that power away again. One instruction converts it instead.
+/// Replaces a sum that converts a whole number to a float with one conversion
+/// instruction.
+///
+/// For example, take an integer n below 2^52 and add the bit pattern of the
+/// double 2^52. The result is the bit pattern of 2^52 + n, and subtracting 2^52
+/// from that float gives n. For a binary32 number, the power is 2^23.
 pub(super) fn convert_whole(draft: &mut Draft<Extra, Reg>) {
     let constants = constants(draft);
     let offsets = offsets(draft, &constants);
@@ -238,7 +252,8 @@ pub(super) fn convert_whole(draft: &mut Draft<Extra, Reg>) {
     }
 }
 
-/// A whole number that becomes a float through a sum.
+/// A float subtraction that converts the number `whole`. `sum` is the integer
+/// sum that it reads.
 struct Conversion {
     sum: VReg,
     whole: VReg,
@@ -284,14 +299,15 @@ fn constants(draft: &Draft<Extra, Reg>) -> Vec<Option<u64>> {
     constants
 }
 
-/// A whole number and the constant added to it, if it is one.
+/// An addition of `whole` and a constant. `pattern` is absent if the other
+/// operand isn't a constant.
 #[derive(Clone, Copy)]
 struct Offset {
     whole: VReg,
     pattern: Option<u64>,
 }
 
-/// The sum each value is, if any.
+/// Returns the addition that defines each value, if one does.
 fn offsets(draft: &Draft<Extra, Reg>, constants: &[Option<u64>]) -> Vec<Option<Offset>> {
     let mut offsets = vec![None; draft.widths.len()];
     for inst in &draft.instructions {
@@ -309,9 +325,9 @@ fn offsets(draft: &Draft<Extra, Reg>, constants: &[Option<u64>]) -> Vec<Option<O
     offsets
 }
 
-/// A constant that only float instructions read is loaded into a vector
-/// register, from memory or by zeroing it, rather than written to an integer
-/// register and moved.
+/// Loads each constant that only float instructions read directly into a vector
+/// register, from memory or by zeroing. Otherwise it would be written to a
+/// general register and moved.
 pub(super) fn load_constants(draft: &mut Draft<Extra, Reg>) {
     let mut floats = vec![true; draft.widths.len()];
     for block in &draft.blocks {

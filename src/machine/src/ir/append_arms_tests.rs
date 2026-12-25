@@ -8,14 +8,13 @@ use super::{
     validate,
 };
 
-/// What one arm answers to be appended.
+/// The list that an arm returns to be appended.
 #[derive(Clone, Copy)]
 enum Piece {
-    /// These elements, pushed onto a list with none.
+    /// These elements, pushed onto an empty list.
     Built(&'static [u64]),
-    /// One or two, as another branch in the arm chooses.
+    /// One or two elements, depending on another branch inside the arm.
     Chosen,
-    /// All but the first of three elements.
     View,
 }
 
@@ -58,7 +57,7 @@ fn piece(b: &mut Builder, shape: ShapeId, chosen: ValueId, piece: Piece) {
     b.yield_(&slice.operands());
 }
 
-/// The elements of `list` as the digits of a number.
+/// Returns the elements of `list` as the digits of a decimal number.
 fn digits(b: &mut Builder, shape: ShapeId, list: BufferSlice) -> ValueId {
     let zero = number(b, 0);
     b.loop_(&[zero, zero], &[Class::Word], |b, state| {
@@ -83,8 +82,8 @@ fn digits(b: &mut Builder, shape: ShapeId, list: BufferSlice) -> ValueId {
     })[0]
 }
 
-/// The digits of `[9]` followed by what the arm that runs answers. Where
-/// `reread`, the first element an arm answered is added, read from its list.
+/// Returns the digits of `[9]` followed by the list from the arm that runs. If
+/// `reread`, the program also reads the first element of that list and adds it.
 fn joined(taken: Piece, other: Piece, reread: bool) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
@@ -143,7 +142,8 @@ fn an_arm_appends_its_elements_to_the_list() {
     }
 }
 
-/// A long literal is copied at once, and the arm beside it still builds none.
+/// The arm with the long list still copies it. The other arm appends its
+/// element directly.
 #[test]
 fn an_arm_copies_a_long_list_after_the_list() {
     for (taken, other, digits) in [
@@ -161,8 +161,8 @@ fn an_arm_copies_a_long_list_after_the_list() {
     }
 }
 
-/// A view and a list read again have to be built, and long lists alone gain
-/// nothing.
+/// An arm has to build its list if the list is a view or is read again. If both
+/// lists are long or both are empty, the change would gain nothing.
 #[test]
 fn an_arm_that_must_build_its_list_keeps_the_join() {
     for (taken, other, reread) in [

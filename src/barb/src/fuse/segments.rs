@@ -1,9 +1,13 @@
-//! A walk can append a whole segment at a time: concatenating it to the
-//! output, or reversing each onto an accumulator and that once at the end.
-//! Feed each segment to the same fold, carrying its answer across
-//! boundaries. A segment built by a walk is folded as it is built, and one
-//! that is already a list is folded where it lies. This requires the empty arm to return the state
-//! unchanged and each step to preserve every other fold argument.
+//! Fuses a fold with a walk that builds its list in segments.
+//!
+//! The walk either joins each segment to the end of its output, or reverses
+//! each one onto an accumulator that it reverses once at the end. The fold runs
+//! over each segment in turn, and its state is carried from one to the next. A
+//! segment that another walk builds is fused with the fold. One that is already
+//! a list is folded as it is.
+//!
+//! The fold must return its state unchanged for an empty list, and each step
+//! must pass on all its other arguments unchanged.
 
 use super::{
     Arm, Atom, Body, Deferred, Expr, ExprId, FnId, Fusion, Local, OriginalCall, Pair, Producer,
@@ -18,29 +22,28 @@ pub(super) struct Segments {
     step: Arm,
     segment: Segment,
     prefix: usize,
-    /// Whether the walk keeps what its accumulator starts with, in order.
+    /// Set if the walk keeps what its accumulator starts with, in order.
     forward: bool,
 }
 
-/// Where a walk's next segment comes from.
 #[derive(Clone, Copy)]
 enum Segment {
-    /// A walk of its own, to join to the fold.
+    /// The result of another walk, which is fused with the fold.
     Built {
         inner: FnId,
         args: Range,
         producer: Producer,
     },
-    /// A list this local of the step holds.
+    /// A list in this local of the step.
     Held(Atom),
 }
 
-/// How a walk's next segment, evaluated on its own, joins the output.
+/// How a walk adds a segment to its output.
 #[derive(Clone, Copy)]
 enum Join {
-    /// Put before the accumulator, last first, by this definition.
+    /// This definition reverses the segment onto the front of the accumulator.
     Reversed(FnId),
-    /// Put after the accumulator.
+    /// The segment is joined after the accumulator.
     Concatenated,
 }
 
@@ -53,7 +56,8 @@ impl Fusion<'_> {
         if let Some(&known) = self.segments.get(&id) {
             return known;
         }
-        // Nested segments can call back into a walk being classified.
+        // A nested segment can lead back to a walk that is still being
+        // classified.
         self.segments.insert(id, None);
         let found = self.find_segments(id);
         self.segments.insert(id, found);
@@ -82,7 +86,8 @@ impl Fusion<'_> {
             None => self.forward_segment(id, acc, step),
         };
         let join = reverse.map_or(Join::Concatenated, Join::Reversed);
-        // What the step binds last builds or joins the segment.
+        // The last one or two bindings of the step build the segment and join
+        // it.
         let (segment, joined) = onto_output
             .map(|segment| (segment, 1))
             .or_else(|| self.segment(id, join, acc, step).map(|s| (s, 2)))
@@ -101,9 +106,9 @@ impl Fusion<'_> {
         })
     }
 
-    // After fusing a map into a segmented walk the inner producer may
-    // append directly to the running output. Only append preserves an
-    // existing prefix, even when a prepend would work on an empty seed.
+    // After a map is fused into a segmented walk, the inner producer may append
+    // directly to the output. It must append and not prepend, because the
+    // output may already contain elements.
     fn forward_segment(&mut self, id: FnId, acc: usize, step: Arm) -> Option<Segment> {
         let p = &*self.program;
         let body = step.body;
@@ -132,8 +137,9 @@ impl Fusion<'_> {
         })
     }
 
-    // A nested walk preserves the incoming prefix only if each level
-    // appends. A reversed segment starts afresh and cannot do so.
+    // A nested walk keeps the elements already in the output only if every
+    // level appends. A walk that reverses its segments starts from an empty
+    // list, so it can't.
     fn appending(&mut self, inner: FnId) -> Option<Producer> {
         let Some(producer) = self.producer(inner) else {
             let nested = self.segments(inner)?;
@@ -209,8 +215,8 @@ impl Fusion<'_> {
         let Expr::Call(inner, args) = p.expr(*inner_call) else {
             return None;
         };
-        // A segment may itself concatenate segments. Each level has
-        // to start empty or we would discard its prefix.
+        // The segment may itself be joined from segments. Each level must start
+        // with an empty list, because fusion drops what it starts with.
         let producer = self
             .producer(inner)
             .or_else(|| self.segments(inner).map(|s| s.outer))?;
@@ -228,8 +234,8 @@ impl Fusion<'_> {
         })
     }
 
-    /// A segment that is a list however it came about: one stored, or the
-    /// result of a branch.
+    /// Finds a segment that is already a list, such as a stored one or the
+    /// result of a match.
     fn held(&self, id: FnId, join: Join, acc: usize, step: Arm) -> Option<Segment> {
         let p = &*self.program;
         let base = p.params(id).len() + p.fields(step.ctor).len();
@@ -255,7 +261,8 @@ impl Fusion<'_> {
             .then_some(Segment::Held(*segment))
     }
 
-    /// Whether `expr` joins the segment at one level to the accumulator.
+    /// Returns whether `expr` joins the segment at level `segment` to the
+    /// accumulator.
     fn joins(&self, expr: ExprId, join: Join, acc: usize, segment: usize) -> bool {
         let Expr::Call(joins, operands) = self.program.expr(expr) else {
             return false;

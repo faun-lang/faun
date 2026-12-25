@@ -1,5 +1,5 @@
-# A tree of `n` keys built once and summed in four passes by a fold, which
-# carries the tree round and only reads it.
+# Builds a tree of `n` keys once and sums it four times. The fold over the
+# passes only reads the tree.
 
 package {}
 

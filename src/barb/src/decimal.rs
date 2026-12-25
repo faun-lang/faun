@@ -1,4 +1,5 @@
-//! Recognize the decimal recurrence before sequence operations are lowered.
+//! Recognize functions that write a number in decimal, before list operations
+//! are lowered.
 
 use crate::{Atom, Body, CtorId, Expr, ExprId, Facts, FnId, Operation, Program, TypeShape};
 
@@ -16,7 +17,8 @@ enum Value {
 }
 
 impl Facts {
-    /// Whether this definition prepends the decimal digits of its first argument.
+    /// Returns whether `function` puts the decimal digits of its first argument
+    /// before the list in its second.
     #[must_use]
     pub fn prepends_decimal(&self, program: &Program, function: FnId) -> bool {
         prepends_decimal(program, self, function)

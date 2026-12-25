@@ -1,10 +1,11 @@
-//! Tests that an unshared value is written in place: a cell built in the
-//! block of the one destructured, a list, map or set updated without a
-//! copy, and a loop that reads a buffer's count once.
+//! Tests that a value is changed in place if nothing else holds it.
 //!
-//! A case is one test. Most measure what 100 more steps of a small program
-//! cost, through `StepCost`; the rest read a function of `faun emit target`.
-//! A test named `gap_` checks a behaviour the compiler lacks, through
+//! A new cell uses the block of the one that was just destructured, and a list,
+//! map or set is updated without a copy. A loop reads a buffer's count once.
+//!
+//! Most tests measure what 100 more steps of a small program cost, through
+//! `StepCost`. The rest read a function from `faun emit target`. A test named
+//! `gap_` checks for something that the compiler can't do yet, through
 //! `assert_gap`.
 
 use crate::support::emitted::{Emitted, Pattern, Stage};
@@ -12,7 +13,8 @@ use crate::support::step_cost::{STEPS, StepCost};
 use crate::support::{self, assert_gap};
 use faun_machine::ir::Offset;
 
-/// A tree of 15 nodes, and `rounds`, which maps it with `bump` once a step.
+/// A tree of 15 nodes, and `rounds`, which applies `bump` to the tree on each
+/// step.
 const TREE: &str = "
     Tree : [Leaf, Node(Tree, U32, Tree)]
 
@@ -46,7 +48,8 @@ fn rebuilt_node_reuses_its_block() {
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
-/// The tree of the round before is still to be read.
+/// The next round still reads the tree that `bump` was given, so `bump` can't
+/// reuse the tree's nodes.
 #[test]
 fn shared_node_is_copied() {
     let cost = StepCost::of(
@@ -80,8 +83,8 @@ fn shared_node_is_copied() {
     assert_eq!(cost.allocations(), NODES * STEPS, "{cost:?}");
 }
 
-/// `node` iterates before it builds, so once it is inlined the node is
-/// built inside a loop.
+/// `node` runs a loop before it builds its node. Once `node` is inlined, the
+/// node is built inside that loop.
 #[test]
 fn node_built_in_a_loop_reuses_its_block() {
     let cost = StepCost::of(&format!(
@@ -99,8 +102,6 @@ fn node_built_in_a_loop_reuses_its_block() {
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
-/// A block fits only a cell as large, so a cell of another size is
-/// allocated.
 #[test]
 fn node_of_another_size_is_allocated() {
     let cost = StepCost::of(
@@ -133,8 +134,8 @@ fn node_of_another_size_is_allocated() {
     assert_eq!(cost.allocations(), 16 * STEPS, "{cost:?}");
 }
 
-/// Changing a node's count stores the count, 4 bytes, and neither link,
-/// the key nor the tag, which is in the node's address.
+/// Changing a node's count stores only the count, 4 bytes. It doesn't store the
+/// links or the key again, or the tag, which is part of the node's address.
 #[test]
 fn changed_field_of_node_is_the_only_one_stored() {
     let cost = StepCost::of(
@@ -192,8 +193,10 @@ fn changed_field_of_list_element_is_the_only_one_stored() {
     assert_eq!(cost.stored_bytes(), 4 * STEPS, "{cost:?}");
 }
 
-/// `tally` replaces one of 1000 counts a step. `signature` and `step` say
-/// what else it is passed.
+/// Returns a program in which `tally` replaces one of 1000 counts on each step.
+///
+/// `signature` and `step` are the type and the clauses of `tally`, which say
+/// what else it is passed. `start` is the first call.
 fn tally(signature: &str, step: &str, start: &str) -> String {
     format!(
         "
@@ -247,8 +250,9 @@ fn previous_list_never_read_is_dropped() {
     assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
 }
 
-/// The next step reads one element of the list as it was before this
-/// step, which could be read before the list is written.
+/// The next step reads one element of the list from before this step's change.
+/// If the compiler read that element before it writes to the list, it wouldn't
+/// need a copy.
 #[test]
 fn gap_previous_list_read_next_step_is_not_copied() {
     let cost = StepCost::of(&tally(
@@ -307,8 +311,8 @@ fn previous_map_read_next_step_is_not_copied() {
     assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
 }
 
-/// The set's removed entries are compacted as it fills, which copies it
-/// now and then, but never once a step.
+/// As the set fills up, it is copied now and then to compact the entries that
+/// were removed. It must not be copied on every step.
 #[test]
 fn unshared_set_is_updated_in_place() {
     let cost = StepCost::of(
@@ -369,11 +373,11 @@ fn unshared_sorted_map_updates_its_values_in_place() {
     }
 }
 
-/// A count is the second word of a buffer, `Words(1)`.
+/// The reference count is the second word of a buffer.
 const COUNT: Pattern = Pattern::At(Offset::Words(1));
 
-/// `walk` is called twice, so it stays a function, and passed one list both
-/// times, so it cannot take its list to be unshared.
+/// `walk` is called twice so that it stays a function. Both calls pass the same
+/// list, so `walk` can't assume that nothing else holds it.
 fn emitted_loop(step: &str) -> Emitted {
     Emitted::of(
         Stage::Target,
@@ -402,8 +406,9 @@ fn loop_replacing_elements_reads_the_count_once() {
     );
     let walk = emitted.function("walk");
     assert!(walk.count(COUNT) > 0, "{walk:?}");
-    // The shared path copies directly after the entry test. Calling
-    // seq.own would test the same claim count again and double capacity.
+    // If the list is shared, it is copied right after the test at the entry.
+    // Calling `seq.own` would test the same count again and double the
+    // capacity.
     assert_eq!(walk.count(Pattern::CallPrefix("seq.own")), 0, "{walk:?}");
     assert_eq!(walk.count_in_loops(COUNT), 0, "{walk:?}");
 }
@@ -421,8 +426,8 @@ fn loop_appending_reads_the_count_once() {
     assert_eq!(walk.count_in_loops(COUNT), 0, "{walk:?}");
 }
 
-/// The list is handed on before it is appended to, so another may hold it
-/// every time round.
+/// The list is passed to `keep` before each append. Something else may then
+/// hold it, so its count has to be read on every step.
 #[test]
 fn loop_appending_to_a_list_it_hands_on_reads_the_count_each_time() {
     let emitted = emitted_loop(
@@ -438,8 +443,8 @@ fn loop_appending_to_a_list_it_hands_on_reads_the_count_each_time() {
     assert!(walk.count_in_loops(COUNT) > 0, "{walk:?}");
 }
 
-/// `stamp` calls itself twice, so it stays a function, and every caller
-/// passes it an unshared list.
+/// `stamp` calls itself twice so that it stays a function. Every caller passes
+/// it a list that nothing else holds.
 #[test]
 fn function_every_caller_passes_an_unshared_list_reads_no_count() {
     let emitted = Emitted::of(
@@ -460,8 +465,9 @@ fn function_every_caller_passes_an_unshared_list_reads_no_count() {
     assert_eq!(stamp.count(COUNT), 0, "{stamp:?}");
 }
 
-/// Every caller starts `walk` with the empty list, which has no room, so
-/// its first append makes a buffer nothing else holds and nothing asks.
+/// Every caller starts `walk` with the empty list, which has no room. So the
+/// first append allocates a buffer that nothing else holds, and the count never
+/// has to be read.
 #[test]
 fn loop_every_caller_starts_empty_reads_no_count() {
     let emitted = Emitted::of(
@@ -713,9 +719,9 @@ fn counted_tree_builders_allocate_once_per_nonempty_list() {
     assert_eq!(cost.allocations(), STEPS, "{cost:?}");
 }
 
-/// Records of three bytes packed in a word, each updated in one field of
-/// a list shared or not: only that field's bits are written over what the
-/// element holds, and the rest read back as they were.
+/// Each record is three bytes packed into a word. Updating one field must write
+/// only that field's bits and leave the others as they were, whether the list
+/// is shared or not.
 #[test]
 fn update_writes_only_the_changed_packed_field() {
     let package = support::Package::new(
@@ -750,8 +756,8 @@ fn update_writes_only_the_changed_packed_field() {
     }
 }
 
-/// Records holding three counted fields, `Task`, and `tick`, which counts
-/// a step in one of two each round, leaving its other fields as they were.
+/// Records with three counted fields. On each round, `tick` adds one to the
+/// `count` of one of two tasks and leaves its other fields unchanged.
 const TASKS: &str = "
     Task = {name: Str, notes: List(U8), tags: List(Nat), count: U64}
 
@@ -765,10 +771,11 @@ const TASKS: &str = "
     )
 ";
 
-/// An element updated in a list nothing else holds keeps what its other
-/// counted fields held: no claim is taken to them when they are read, and
-/// none given up when it is written over, so no routine is called to give
-/// the element up.
+/// Nothing else holds the list, so the updated element keeps the claims of its
+/// other counted fields.
+///
+/// Reading those fields takes no claim, and overwriting the element gives none
+/// up. So no routine is called to give up the element.
 #[test]
 fn updated_element_keeps_its_fields_claims() {
     let cost = StepCost::of(&format!(
@@ -787,9 +794,9 @@ fn updated_element_keeps_its_fields_claims() {
     assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
 }
 
-/// A node read from the list of its parent, changed and set back there is
-/// the only holder of its own list on the way down, so no list on the path
-/// is copied, however many nodes it holds.
+/// Each node is read from its parent's list, changed and set back. On the way
+/// down, each node is the only holder of its own list. So no list on the path
+/// is copied, however many nodes it has.
 #[test]
 fn tree_changed_along_a_path_copies_no_list() {
     let cost = StepCost::of(
@@ -820,8 +827,8 @@ fn tree_changed_along_a_path_copies_no_list() {
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
-/// The same where the changed node comes back beside something else, and is
-/// set back only once the two are taken apart.
+/// As in the test above, but `visited` returns the changed node in a pair with
+/// a count. The node is set back only after the pair is taken apart.
 #[test]
 fn tree_changed_beside_a_count_copies_no_list() {
     let cost = StepCost::of(
@@ -859,8 +866,9 @@ fn tree_changed_beside_a_count_copies_no_list() {
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
-/// A list another value still holds is copied, and the copy takes its own
-/// claim to each field the element kept: the list read after is whole.
+/// `kept` still holds the list, so an update copies it. The copy takes its own
+/// claim to each field that the element keeps, so the old list can still be
+/// read afterwards.
 #[test]
 fn updated_element_of_a_shared_list_claims_its_fields_in_the_copy() {
     let cost = StepCost::of(&format!(
@@ -883,11 +891,12 @@ fn updated_element_of_a_shared_list_claims_its_fields_in_the_copy() {
     assert_eq!(cost.printed(), "20044 44");
 }
 
-/// Piles of disks held in a list, as towers holds them, and `rounds`,
-/// which moves the top disk of one pile to the other and back once a
-/// step, so each pile is pushed onto where a disk was just taken. Each
-/// move is made on what a call returns, as in towers, so nothing knows
-/// before the program runs that the list is held once.
+/// Piles of disks in a list, as in the towers program. On each step, `rounds`
+/// moves the top disk of one pile onto the other, so each disk is pushed where
+/// one was just taken.
+///
+/// Each `moved` gets a list that a call returned, so the compiler can't know in
+/// advance that nothing else holds it.
 const PILES: &str = "
     Pile : [Bottom, Disk(Nat, Pile)]
 
@@ -923,9 +932,11 @@ fn piles_cost(sizes: &str) -> StepCost {
     ))
 }
 
-/// A disk pushed onto a pile nothing else holds, where a disk was just
-/// taken, is written in front of it without walking the slot: it held a
-/// size small enough to hold no claim, so nothing is given up.
+/// Nothing else holds the pile, and a disk was just taken from it. The new disk
+/// is written into that slot, in front of the pile.
+///
+/// The slot held a size that is small enough to hold no claim. So the slot
+/// isn't walked to give up what it held.
 #[test]
 fn small_naturals_are_pushed_where_they_lie() {
     let cost = piles_cost("[Disk(n, Disk(n + 1, Bottom)), Disk(n + 2, Bottom)]");
@@ -934,8 +945,9 @@ fn small_naturals_are_pushed_where_they_lie() {
     assert_eq!(cost.calls_to("seq.stale"), 0, "{cost:?}");
 }
 
-/// A size too large for a word lies in its own block, so a slot that held
-/// one is walked and given up, and every size is still there.
+/// A size too large for a word has a block of its own. A slot that held such a
+/// size is walked to give up its claim, and every size must still be right
+/// afterwards.
 #[test]
 fn large_naturals_are_given_up_where_pushed_over() {
     let large = "Disk(n + 36893488147419103232, Disk(n + 1, Bottom))";
@@ -943,8 +955,9 @@ fn large_naturals_are_given_up_where_pushed_over() {
     assert_eq!(cost.printed(), "36893488147443103235");
 }
 
-/// Mapping a list in place writes each item once, so the items stay as
-/// small as one step leaves them. Mapped `n` times, they can grow past that.
+/// Mapping a list in place writes each item once, so the compiler knows that
+/// the items stay within the range that one step gives. If the list is mapped
+/// `n` times, the items can grow past that range.
 #[test]
 fn a_list_mapped_in_place_keeps_its_items_small() {
     let once = "

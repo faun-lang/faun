@@ -1,5 +1,5 @@
-# How often each of `n` keys, the squares modulo 97, occurs: a fold
-# updating each key's count, from 0 where it is missing.
+# Counts how often each of `n` keys occurs. The keys are squares modulo 97. This
+# version updates each key's count with `update_or`, which starts from 0.
 
 package {}
 

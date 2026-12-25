@@ -1,8 +1,9 @@
-//! Sum the part of an address a loop does not change once, before the loop.
+//! Computes the part of an address that a loop doesn't change once, before the
+//! loop.
 //!
-//! An element is read at `buffer + (start + index) * size`. Where only the
-//! index changes in a loop, every round adds the start again, and holds the
-//! buffer and the start apart:
+//! The address of an element is `buffer + (start + index) * size`. If only the
+//! index changes in a loop, every round adds the start again, and the buffer
+//! and the start each need a register:
 //!
 //! ```text
 //! loop(i):                                  base = buffer + start * 4
@@ -10,14 +11,14 @@
 //!                                             load base + i * 4
 //! ```
 //!
-//! Each term of the sum is taken as far out as it is known: one an outer
-//! loop steps joins the base before the loop inside it. A sum is taken apart
-//! only where nothing but such addresses reads it, since otherwise it is
-//! worked out all the same, and only where at least two terms go out, since
-//! one alone leaves as many sums as there were.
+//! Each term is added as far out as its value is known. If an outer loop
+//! changes a term, that term joins the base just before the inner loop. A sum
+//! is only split if nothing but such addresses reads it, because it would
+//! otherwise be computed as well. At least two terms must move out, since
+//! moving one saves no addition.
 //!
 //! Every sum wraps at the word, so adding in another order gives the same
-//! address. It is read only where it was.
+//! address. The loads and stores stay where they were.
 
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
@@ -27,8 +28,8 @@ use crate::ir::definitions::Definitions;
 use crate::ir::rewrite::{self, Pass, Rebuild};
 use crate::ir::{Binary, Builder, Class, Direction, Op, Program, RegionId, ValueId};
 
-/// `source` with each address summed as far out of its loops as its terms
-/// are known, if one can be.
+/// Moves the sum of each address as far out of its loops as its terms allow.
+/// Returns `None` if none can move.
 #[must_use]
 pub(crate) fn hoist_bases(source: &Program) -> Option<Program> {
     if !source.ops.iter().any(|op| matches!(op, Op::Loop { .. })) {
@@ -44,10 +45,10 @@ pub(crate) fn hoist_bases(source: &Program) -> Option<Program> {
     (!pass.sites.is_empty()).then(|| common(rewrite::rebuild(source, &mut pass)))
 }
 
-/// A value and what it is multiplied by.
+/// A value and the constant it is multiplied by.
 type Term = (ValueId, u64);
 
-/// How many bits `value` is, where a word holds it.
+/// Returns the width of `value` in bits, if it fits a word.
 pub(super) fn word_bits(source: &Program, value: ValueId) -> Option<u16> {
     let word = source.word().bits();
     match source.class(value) {
@@ -56,8 +57,8 @@ pub(super) fn word_bits(source: &Program, value: ValueId) -> Option<u16> {
     }
 }
 
-/// The terms `value` is the sum of, where it is one, or is a multiple
-/// of one by a constant.
+/// Returns the terms of `value` if it is a sum, or the one term if it is a
+/// multiple by a constant or a conversion that drops no bits.
 pub(super) fn parts(
     source: &Program,
     definitions: &Definitions<'_>,
@@ -97,17 +98,15 @@ pub(super) fn parts(
         .then_some(parts)
 }
 
-/// Where each value of a program is written among its loops.
+/// The position of each value among the program's loops.
 struct Nest<'a> {
     source: &'a Program,
-    /// The bodies of the loops around each region, the outermost first.
     around: Vec<Vec<RegionId>>,
-    /// How many loops are around each value.
+    /// The number of loops around each value.
     depth: Vec<usize>,
-    /// The sums a load or a store reads as its address, each once, and the
-    /// region each is written in.
+    /// The sums that a load or a store uses as an address, with their regions.
     addresses: Vec<(ValueId, RegionId)>,
-    /// The sums something other than one of `addresses` reads.
+    /// The sums that anything besides those addresses reads.
     shared: Set<ValueId>,
 }
 
@@ -162,7 +161,7 @@ impl<'a> Nest<'a> {
         }
     }
 
-    /// Note each sum of an address that something else reads too.
+    /// Finds the parts of addresses that something else reads too.
     fn keep_shared(&mut self, definitions: &Definitions<'_>) {
         let uses = self.source.use_counts();
         let mut within: Map<ValueId, usize> = Map::default();
@@ -184,8 +183,8 @@ impl<'a> Nest<'a> {
             .collect();
     }
 
-    /// Add to `terms` what `value`, taken `times`, is the sum of, as far as
-    /// sums written `depth` loops deep that nothing else reads go.
+    /// Adds the terms of `value * times` to `terms`. A sum is split only if it
+    /// is `depth` loops deep and nothing else reads it.
     fn flatten(
         &self,
         definitions: &Definitions<'_>,
@@ -201,11 +200,11 @@ impl<'a> Nest<'a> {
                     self.flatten(definitions, (part, times.wrapping_mul(by)), depth, terms);
                 }
             }
-            // A multiple of what is known further out is known there too.
+            // A multiple of a value from further out can be computed there too.
             Some(parts) if matches!(parts[..], [(from, _)] if self.depth[from.index()] < depth) => {
                 terms.push((parts[0].0, times.wrapping_mul(parts[0].1)));
             }
-            // A conversion that keeps every bit is written again for free.
+            // A conversion that keeps every bit costs nothing to repeat.
             Some(parts) if matches!(definitions.op(value), Some(Op::Convert { .. })) => {
                 terms.push((parts[0].0, times));
             }
@@ -213,8 +212,8 @@ impl<'a> Nest<'a> {
         }
     }
 
-    /// Whether `terms` is a sum, or a multiple of one: a multiple of
-    /// anything else is one term.
+    /// Returns whether `terms` is a sum or a multiple of one. A multiple of
+    /// anything else is a single term.
     fn is_sum(&self, definitions: &Definitions<'_>, terms: &[Term]) -> bool {
         match *terms {
             [(multiplied, _)] => {
@@ -227,11 +226,12 @@ impl<'a> Nest<'a> {
     }
 }
 
-/// A sum of terms known outside a loop: those another base sums, and more.
+/// A sum of terms known outside a loop. It extends the base of the loop around,
+/// if that has one.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Base(Vec<Term>);
 
-/// An address: a base, and what is added to it where it is read.
+/// An address, as a base and the terms to add where it is read.
 struct Site {
     base: Base,
     rest: Vec<Term>,
@@ -239,11 +239,11 @@ struct Site {
 
 #[derive(Default)]
 struct Bases {
-    /// What is summed before each loop, by its body, each after those it
-    /// adds to.
+    /// The bases to compute before each loop, by its body. Each comes after the
+    /// one it extends, which is the second of the pair.
     before: Map<RegionId, Vec<(Base, Option<Base>)>>,
     sites: Map<ValueId, Site>,
-    /// The bases written for the loops around what is being written.
+    /// The bases already emitted for the enclosing loops.
     written: Map<Base, ValueId>,
 }
 
@@ -257,8 +257,8 @@ impl Bases {
     ) {
         let around = &nest.around[region.index()];
         let mut terms = Vec::new();
-        // The address is taken apart whatever else reads it: it is written
-        // again where it was.
+        // Split the address itself even if something else reads it, because it
+        // is computed again at the same place.
         for (part, by) in parts(nest.source, definitions, address)
             .into_iter()
             .flatten()
@@ -293,7 +293,8 @@ impl Bases {
     }
 }
 
-/// The sum of `terms` in a word. Terms taken as many times are summed first.
+/// Adds up `terms` in a word. Terms with the same multiplier are added first,
+/// so they share one multiplication.
 fn sum(rebuild: &Rebuild<'_>, b: &mut Builder, terms: &[Term]) -> Option<ValueId> {
     let mut total = None;
     let mut left = terms.to_vec();

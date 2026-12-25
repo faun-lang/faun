@@ -1,5 +1,6 @@
-//! Representation and ownership tests use the scalar memory interpreter, not
-//! only low exit statuses. Runtime inputs are parameters, never folded terms.
+//! Tests of how values are represented and who holds the claims to them. The
+//! interpreter's memory is checked as well as the results. Inputs are
+//! parameters, so that nothing is folded.
 use barb::parameter;
 use num_bigint::BigUint;
 
@@ -9,9 +10,10 @@ use super::test_support::{live_objects, no_live_objects, word};
 use super::*;
 use crate::ir::test_support::{BUFFERS, CELLS};
 
-/// A cell with no fields is the same whatever makes it, so each of a
-/// constructor's is one immortal object laid out before the program runs:
-/// nothing allocates one, counts claims to it, or frees it.
+/// All cells of one constructor without fields are the same, so the program
+/// shares one immortal object for them. It is laid out before the program runs.
+///
+/// Nothing allocates it, counts claims to it or frees it.
 #[test]
 #[expect(
     clippy::redundant_closure_for_method_calls,
@@ -56,8 +58,8 @@ fn encodes_empty_cell_without_allocation() {
     }
 }
 
-/// A buffer of `bytes`, each an element of `shape`, laid out before the
-/// program runs.
+/// Lays out a buffer with one element of `shape` for each of `bytes`, before
+/// the program runs.
 fn known_bytes(b: &mut Builder<'_>, shape: ShapeId, bytes: &[u8]) -> ValueId {
     let numbers: Vec<u64> = bytes.iter().copied().map(u64::from).collect();
     b.known(
@@ -71,9 +73,8 @@ fn known_bytes(b: &mut Builder<'_>, shape: ShapeId, bytes: &[u8]) -> ValueId {
     )
 }
 
-/// A buffer laid out before the program runs is immortal, so a table of
-/// views into it counts no claims to it however many rows it pushes: no row
-/// retains it, and the rows read back what was laid out.
+/// A buffer laid out before the program runs is immortal. A table can hold any
+/// number of views into it without claiming it.
 #[test]
 fn skips_claims_on_immortal_buffer() {
     let (mut source, main) = test_support::program("main");
@@ -110,8 +111,8 @@ fn skips_claims_on_immortal_buffer() {
     no_live_objects(&legalized, &evaluation, config);
 }
 
-/// How many times the bodies of `functions` call the allocator: what the
-/// program itself does, past the runtime it is given.
+/// Counts the calls to the allocator in the bodies of `functions`. Calls inside
+/// the runtime don't count.
 fn allocations_in(program: &Program, functions: &[FunctionId]) -> usize {
     functions
         .iter()
@@ -167,8 +168,8 @@ fn run(p: &Program, f: FunctionId, args: &[BigUint], word_bits: u16) -> Evaluati
 
 fn decoded(p: &Program, evaluation: &Evaluation, bits: u16) -> BigUint {
     let address = word(&evaluation.returned().unwrap()[0].to_bytes_le());
-    // An immediate is twice its number; a handle names its object one past
-    // it.
+    // An immediate is twice its number. For an object, the word is the address
+    // of the object plus one.
     if address.is_multiple_of(2) {
         return BigUint::from(address >> 1);
     }
@@ -182,7 +183,6 @@ fn decoded(p: &Program, evaluation: &Evaluation, bits: u16) -> BigUint {
     };
     let w = usize::from(bits / 8);
     let len = word(&bytes[start + 2 * w..start + 3 * w]);
-    // Each digit is a word, and the last is not zero.
     let digits = &bytes[start + 3 * w..start + 3 * w + len * w];
     assert!(
         digits.is_empty() || digits[digits.len() - w..].iter().any(|&byte| byte != 0),
@@ -198,9 +198,9 @@ fn decoded(p: &Program, evaluation: &Evaluation, bits: u16) -> BigUint {
     BigUint::from_bytes_le(digits)
 }
 
-/// Around half a word, where a natural stops being an immediate and starts
-/// being an object: every operation, on every pair of numbers either side,
-/// answers what the reference answers, at every width.
+/// Tests each operation on numbers around half a word, where naturals change
+/// from immediates to objects. The results must match the reference at every
+/// word width.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -264,8 +264,8 @@ fn matches_arithmetic_across_immediate_boundary() {
                         actual.returned().unwrap()[0].clone()
                     };
                     assert_eq!(result, expected, "{bits} {op:?} {x} {y}");
-                    // A result below half a word is an immediate, and one
-                    // at or past it the one object still claimed.
+                    // A result below half a word is an immediate. Any other is
+                    // an object, and the only one still claimed.
                     let object = op.is_ok() && result >= BigUint::from(half);
                     assert_eq!(
                         live_objects(&scalar, &actual, config),
@@ -278,8 +278,9 @@ fn matches_arithmetic_across_immediate_boundary() {
     }
 }
 
-/// The last immediate and the first boxed word meet at the same boundary
-/// for every layout. Only the guarded arm may decode by shifting the handle.
+/// The boundary between immediates and objects is at half a word for every
+/// width. Only the arm that the guard protects may read the word by shifting
+/// it.
 #[test]
 fn guards_immediate_natural_decoding() {
     for (bits, limit) in [16u16, 32, 64]
@@ -288,7 +289,8 @@ fn guards_immediate_natural_decoding() {
     {
         let (mut p, main) = test_support::program_with_params("main", &[("n", Class::Word)]);
         p.define(main, |b, args| {
-            // Added to, so that reading it as a word is not reading `n`.
+            // Adding zero keeps the conversion to a word from reading `n`
+            // directly.
             let n = b.convert(Class::Natural, args[0]);
             let nothing = b.natural(&BigUint::ZERO);
             let n = b.binary_at(Class::Natural, Binary::Add, n, nothing);
@@ -315,8 +317,8 @@ fn guards_immediate_natural_decoding() {
             let args = [BigUint::from(n)];
             let actual = run(&scalar, main, &args, bits);
             assert_eq!(actual.outcome, run(&p, main, &args, bits).outcome);
-            // Past the guard an immediate is still read where it is; only
-            // an object asks the helper.
+            // An immediate that fails the guard is still read in place. Only an
+            // object needs the helper.
             assert_eq!(
                 actual.counts.calls_to(&scalar, "nat.to_word"),
                 u64::from(n >= natural::half(bits))
@@ -326,8 +328,8 @@ fn guards_immediate_natural_decoding() {
     }
 }
 
-/// The smaller of a natural and `limit`, by `limit < n` where `flipped` and
-/// `n < limit` otherwise, its number read in the arm that found it small.
+/// Returns the smaller of a natural and `limit`. The test is `limit < n` if
+/// `flipped`, and otherwise `n < limit`.
 fn capped(limit: u64, flipped: bool) -> (Program, FunctionId) {
     let (mut p, main) = test_support::program_with_params("main", &[("n", Class::Word)]);
     p.define(main, |b, args| {
@@ -357,7 +359,8 @@ fn capped(limit: u64, flipped: bool) -> (Program, FunctionId) {
     (p, main)
 }
 
-/// An object is above every immediate, in either order.
+/// An object is greater than every immediate, so the comparison needs no call
+/// in either order.
 #[test]
 fn compares_a_natural_with_an_immediate_once() {
     let limit = 256;
@@ -375,8 +378,9 @@ fn compares_a_natural_with_an_immediate_once() {
     }
 }
 
-/// That two naturals are below one power of two is one test of the bits of
-/// both. Below two limits, or one that is no power of two, it is two tests.
+/// One test of the bits of both naturals shows that they are below the same
+/// power of two. Two different limits, or a limit that isn't a power of two,
+/// need two tests.
 #[test]
 fn tests_that_two_naturals_are_small_at_once() {
     for (limits, tests) in [([256, 256], 1), ([256, 128], 2), ([255, 255], 2)] {
@@ -400,7 +404,7 @@ fn tests_that_two_naturals_are_small_at_once() {
         validate(&scalar).unwrap();
         let body = scalar.function(main).body().unwrap();
         let compares = |op: &&Op| matches!(op, Op::Compare { .. });
-        // Each word is tested too as it becomes a natural.
+        // Converting each word to a natural also tests it.
         assert_eq!(scalar.every(body).filter(compares).count(), tests + 2);
         let edges = limits.iter().flat_map(|&limit| [limit - 1, limit]);
         let numbers: Vec<u64> = edges.chain([0, 1 << 62, 1 << 63]).collect();
@@ -415,9 +419,9 @@ fn tests_that_two_naturals_are_small_at_once() {
     }
 }
 
-/// How many claims the legalized entry makes of a natural it passes on in
-/// one arm of `n < 100`, the arm where that holds when `below`, and again
-/// after the branch.
+/// Returns the number of claims that the legalized entry makes. It passes a
+/// natural to a call in one arm of `n < 100` and again after the branch. With
+/// `below`, that is the arm where the test holds.
 fn claimed_in_arm(below: bool) -> usize {
     let (mut p, main) = test_support::program_with_params("main", &[("n", Class::Word)]);
     let keep = p.declare("keep", &[Class::Natural], &[Class::Natural]);
@@ -451,8 +455,8 @@ fn claimed_in_arm(below: bool) -> usize {
     claims_made(&p, main)
 }
 
-/// How many claims of naturals `p`'s legalized `main` makes, checking it
-/// answers as `p` does.
+/// Returns the number of claims to naturals in the legalized `main`, after
+/// checking that it returns the same as `p` does.
 fn claims_made(p: &Program, main: FunctionId) -> usize {
     let scalar = legalize(p, fixed_heap(64, 512)).unwrap();
     for n in [0u64, 5, 99, 100, 1 << 40] {
@@ -472,17 +476,16 @@ fn claims_made(p: &Program, main: FunctionId) -> usize {
         .count()
 }
 
-/// Below a bound under half a word a natural is an immediate, so passing
-/// it on claims nothing; where the bound failed it may be an object, and
-/// passing it claims it.
+/// A natural below a small bound is an immediate, so passing it on needs no
+/// claim. In the other arm it may be an object, which has to be claimed.
 #[test]
 fn claims_nothing_of_a_natural_found_below_a_small_bound() {
     assert_eq!(claimed_in_arm(true), 0);
     assert!(claimed_in_arm(false) > 0);
 }
 
-/// Two immediates below the square root of half a word multiply in place,
-/// and the helper takes any larger operand.
+/// Two immediates below the square root of half a word are multiplied in place.
+/// The helper is called for larger ones.
 #[test]
 fn multiplies_small_immediates_without_the_helper() {
     for bits in [16u16, 32, 64] {
@@ -516,8 +519,9 @@ fn multiplies_small_immediates_without_the_helper() {
     }
 }
 
-/// An immediate times a constant is worked out in place up to the most that
-/// stays an immediate, and the helper takes one more, and any object.
+/// An immediate is multiplied by a constant in place, as long as the product is
+/// still an immediate. The helper is called for greater numbers and for
+/// objects.
 #[test]
 fn multiplies_an_immediate_by_a_constant_while_it_fits() {
     for (bits, factor) in [(16u16, 10), (32, 10), (64, 10), (64, 7)] {
@@ -547,12 +551,12 @@ fn multiplies_an_immediate_by_a_constant_while_it_fits() {
     }
 }
 
-/// A call that does not come back ends its region, so nothing follows it,
-/// and the function it calls owns the cell it reads: the caller's release
-/// after the call would never run, and the cell would still be claimed when
-/// the program leaves. The 6502 hands every argument past its fourth over
-/// in a cell, so a function taking five that never comes back, as md5's
-/// loop over its input does, is called this way.
+/// A call that doesn't return ends its region, so a release after it would
+/// never run. The called function must therefore own the cell that it reads.
+///
+/// This happens on the 6502, which passes every argument after the fourth in a
+/// cell. An example is md5's loop over its input, which takes five and doesn't
+/// return.
 #[test]
 fn releases_what_a_nonreturning_call_reads() {
     let (mut p, main) = test_support::program("main");
@@ -583,9 +587,11 @@ fn releases_what_a_nonreturning_call_reads() {
     }
 }
 
-/// An unused call to a function that only computes goes once claims are
-/// placed, unless it was given one: `wrap` keeps its cell in another, so
-/// the call releases it, and `peek` only reads its cell.
+/// An unused call to a function without effects is removed after claims are
+/// placed, unless the function takes over a claim. `wrap` stores its cell in
+/// another one, so its call has to stay to release it.
+///
+/// `peek` only reads its cell.
 #[test]
 fn keeps_unused_call_given_a_claim() {
     let (mut p, main) = test_support::program("main");
@@ -628,9 +634,8 @@ fn keeps_unused_call_given_a_claim() {
     }
 }
 
-/// The cell's allocation is a call legalizing writes in place of the cell,
-/// so it is at the cell's line, and no other call is at the line of the
-/// call source wrote.
+/// A cell's allocation becomes a call, which gets the line of the cell. The
+/// call in the source keeps its own line, and no other call gets that one.
 #[test]
 fn keeps_the_line_of_a_call_and_writes_an_allocation_at_the_line_of_its_cell() {
     let (mut p, main) = test_support::program("main");
@@ -669,8 +674,8 @@ fn keeps_the_line_of_a_call_and_writes_an_allocation_at_the_line_of_its_cell() {
     assert!(!lines.contains(&(false, Some(3))), "{lines:?}");
 }
 
-/// A loop that gives nothing has no value to keep its place, so what it
-/// carries does. A place the loop holds is still its own.
+/// A loop without results has no value to record its line, so the values it
+/// carries record it. An instruction in the loop keeps its own line.
 #[test]
 fn keeps_the_line_of_a_loop() {
     for results in [&[][..], &[Class::Word]] {
@@ -832,10 +837,12 @@ fn finish_field_read(b: &mut Builder<'_>, usage: FieldUse, shape: ShapeId, field
     b.ret(&[word]);
 }
 
-/// A loop that only reads a buffer borrows it, so the buffer is not made
-/// one nothing else holds on entry: that would take a claim the loop does
-/// not have, leaving the copy claimed and the buffer, which a cell also
-/// holds, with one claim too few for the replacement after the loop.
+/// A loop that only reads a buffer borrows it, so the buffer must not be made
+/// unshared before the loop.
+///
+/// Doing so would use up a claim that the loop doesn't have. The copy would
+/// stay claimed. The original, which a cell also holds, would have one claim
+/// too few for the replacement after the loop.
 #[test]
 fn reads_a_borrowed_buffer_in_place() {
     let (mut p, main) = test_support::program("main");
@@ -870,9 +877,9 @@ fn reads_a_borrowed_buffer_in_place() {
     }
 }
 
-/// A loop that appends to a buffer, even only as it leaves on its first
-/// round, consumes it, so it owns the buffer and never borrows it: made one
-/// nothing else holds on entry, the buffer a cell also holds keeps its claims.
+/// A loop that appends to a buffer owns it, even if it only appends as it
+/// leaves in the first round. The buffer is made unshared before the loop, and
+/// the cell that also holds it keeps its claim.
 #[test]
 fn appends_to_a_held_buffer_as_it_leaves() {
     let (mut p, main) = test_support::program("main");
@@ -908,11 +915,13 @@ fn appends_to_a_held_buffer_as_it_leaves() {
     }
 }
 
-/// A loop that replaces an element of a buffer something else holds copies
-/// the buffer on entry from its own start and length, wherever the loop's
-/// state holds them: here before the buffer, with two other words after it,
-/// as a list in `Ok(l)` is carried. The element's first field, read from
-/// itself, is left where the copy put it.
+/// If a loop replaces an element of a shared buffer, the buffer is copied
+/// before the loop. The copy must use the buffer's own start and length,
+/// wherever they are in the loop's state.
+///
+/// The second order puts them before the buffer, with two other words after it,
+/// as for a list in `Ok(l)`. The first field of the element is written back
+/// unchanged, so it stays where the copy put it.
 #[test]
 fn copies_a_held_buffer_on_entry_from_its_own_start_and_length() {
     let orders: [[usize; 5]; 2] = [[0, 1, 2, 3, 4], [1, 2, 0, 3, 4]];
@@ -956,10 +965,11 @@ fn copies_a_held_buffer_on_entry_from_its_own_start_and_length() {
     }
 }
 
-/// A remainder by zero is the dividend. A natural too large for a word,
-/// taken the remainder of by a divisor of two bits that is zero, is still
-/// that large, and is given up: what is left of it is the remainder by
-/// three, which takes nothing.
+/// A remainder by zero is the dividend. Here the dividend is too large for a
+/// word, and the divisor has two bits and may be zero. The result is then still
+/// an object, and has to be released.
+///
+/// It is released after taking its remainder by three, which only reads it.
 #[test]
 fn gives_up_a_large_remainder_by_a_narrow_divisor_of_zero() {
     let (mut p, main) = test_support::program_with_params("main", &[("divisor", Class::fixed(2))]);
@@ -975,7 +985,6 @@ fn gives_up_a_large_remainder_by_a_narrow_divisor_of_zero() {
     });
     let config = fixed_heap(64, 512);
     let legalized = legalize(&p, config).unwrap();
-    // (2^64 - 1)^2 is 0 modulo 3, and 1 modulo 2 and so modulo 3.
     for (divisor, expected) in [(0u8, 0u8), (2, 1)] {
         let evaluation = run(&legalized, main, &[divisor.into()], 64);
         assert_eq!(
@@ -987,7 +996,7 @@ fn gives_up_a_large_remainder_by_a_narrow_divisor_of_zero() {
     }
 }
 
-/// A heap of `heap_bytes` that exits when it is full.
+/// Returns a configuration with a heap of `heap_bytes` that can't grow.
 const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
     Config {
         word_bits,
@@ -1018,8 +1027,8 @@ fn rejects_unsupported_representations() {
         assert!(legalize(&p, fixed_heap(64, 256)).is_err());
     }
     let (mut p, main) = test_support::program("main");
-    // Wider than the machine's word, which splitting converts as words
-    // first; legalizing it as it stands would read one word of it.
+    // This number is wider than the machine's word. It has to be split into
+    // words first, because legalizing it directly would read only one of them.
     p.define(main, |b, _| {
         let one = b.constant(Class::fixed(17), 1);
         let two = b.binary(Binary::Add, one, one);
@@ -1086,13 +1095,14 @@ fn halts_on_exhaustion_after_prior_effects() {
         let mark = routines.declare(&mut p, "mark");
         p.define(main, |b, _| {
             b.call(mark, &[]);
-            // Past where immediates stop, so each is an object. A sum, because
-            // a constant would be laid out before the program runs.
+            // This number is too large for an immediate, so each conversion
+            // makes an object. It is a sum, because a constant would be laid
+            // out before the program runs.
             let half = b.constant(Class::Word, natural::half(bits));
             let more = b.constant(Class::Word, 100);
             let word = b.binary(Binary::Add, half, more);
-            // Both are read after the second is made, so both are live when
-            // it asks for room: a dead first one would already be released.
+            // Both objects are read after the second one is made. The first is
+            // therefore still live when the second is allocated.
             let first = b.convert(Class::Natural, word);
             let second = b.convert(Class::Natural, word);
             b.compare(Relation::Equal, first, second);
@@ -1135,7 +1145,7 @@ fn halts_on_exhaustion_after_prior_effects() {
 
 #[test]
 fn rejects_implicit_host_argument_truncation() {
-    // A sum of two counts a word holds may not fit a word, and a status must.
+    // The sum of two counts may not fit in a word, but an exit status has to.
     let routines = crate::platform::Routines::builtin().with_word(64);
     let mut library = barb::fixture::Library::new();
     let (nat, add) = (library.nat, library.add);
@@ -1145,8 +1155,7 @@ fn rejects_implicit_host_argument_truncation() {
         &[parameter("host", world.host), parameter("argc", nat)],
         world.never,
     );
-    // The count is a word because the target says so of a parameter named
-    // for it, when lowering.
+    // Lowering gives a parameter named `argc` the range of a word.
     library.program.define(main, |b, args| {
         let n = args[1];
         let doubled = b.call(add, &[n, n]);
@@ -1163,7 +1172,6 @@ fn rejects_implicit_host_argument_truncation() {
         "{error}"
     );
 
-    // A status known to be small fits even a narrow word.
     let routines = crate::platform::Routines::builtin().with_word(16);
     let mut library = barb::fixture::Library::new();
     let one = library.number(1);
@@ -1205,10 +1213,9 @@ fn omits_runtime_sections_for_scalar_code() {
     assert_eq!(format!("{p:?}"), format!("{scalar:?}"));
 }
 
-/// Writing over a natural in a buffer nothing else holds gives up what the
-/// element held where it writes, not through the routine copying a shared
-/// buffer: a natural too large to be immediate is freed by the write, and
-/// nothing is left when the program ends.
+/// Replacing an element of an unshared buffer releases the old natural in
+/// place, without the routine that copies shared buffers. The old natural is an
+/// object here, so it has to be freed.
 #[test]
 fn releases_natural_on_in_place_overwrite() {
     let (mut source, main) = test_support::program("main");
@@ -1245,9 +1252,9 @@ fn releases_natural_on_in_place_overwrite() {
     no_live_objects(&legalized, &evaluation, config);
 }
 
-/// A list of three words with its front two turned round before its rest,
-/// both runs of the one buffer: held once, they are turned where they lie,
-/// a word at a time and with no routine called, and nothing is copied.
+/// Reverses the first two of three words and puts them before the third, all in
+/// the same buffer. The buffer is unshared, so the words are swapped in place,
+/// one at a time and without a call.
 #[test]
 fn reverses_unique_prefix_in_place() {
     let (mut source, main) = test_support::program("main");
@@ -1288,7 +1295,7 @@ fn reverses_unique_prefix_in_place() {
     no_live_objects(&legalized, &evaluation, config);
 }
 
-/// The calls a run of `legalized` made to routines whose names begin
+/// Returns the number of calls that a run made to routines whose names start
 /// with `name`.
 fn calls_to(legalized: &Program, evaluation: &Evaluation, name: &str) -> u64 {
     legalized
@@ -1300,10 +1307,9 @@ fn calls_to(legalized: &Program, evaluation: &Evaluation, name: &str) -> u64 {
         .sum()
 }
 
-/// The same list held twice: its front cannot be turned where it lies, so
-/// a fresh buffer holds the front last first and the rest after it, both
-/// copied a word at a time where the prepend is, with no routine making
-/// room or copying, and the list read afterwards is as it was.
+/// Does the same with a list that is still used afterwards. The reversed front
+/// and the rest are copied to a new buffer, one word at a time and without a
+/// call, and the old list stays as it was.
 #[test]
 fn copies_aliased_prefix_before_reversing() {
     let (mut source, main) = test_support::program("main");
@@ -1348,8 +1354,9 @@ fn copies_aliased_prefix_before_reversing() {
     no_live_objects(&legalized, &evaluation, config);
 }
 
-/// Four words in a list nothing else holds, three moved one place towards
-/// its front, and the list read back as decimal digits: 2344.
+/// Returns a program that moves the last three of the words 1, 2, 3, 4 one
+/// place forward in an unshared list. It returns the list as decimal digits,
+/// 2344.
 fn moved_within() -> (Program, FunctionId) {
     let (mut source, main) = test_support::program("main");
     source.define(main, |b, _| {
@@ -1378,9 +1385,9 @@ fn moved_within() -> (Program, FunctionId) {
     (source, main)
 }
 
-/// The same move, where the target selects block copies, is one block copy
-/// downward and no call to `seq.move`, which the interpreter checks writes
-/// at or below what it reads.
+/// If the target supports block copies, the move is one block copy downward,
+/// without a call to `seq.move`. The interpreter checks that such a copy writes
+/// at or below the address it reads from.
 #[test]
 fn moves_overlapping_words_by_a_block_copy() {
     let (source, main) = moved_within();
@@ -1397,9 +1404,9 @@ fn moves_overlapping_words_by_a_block_copy() {
     assert!(legalized.ops.iter().any(copies));
 }
 
-/// Words moved towards the front of a list nothing else holds are copied
-/// where the move is, front to back, each read before it is written over,
-/// with no routine called; a target short of room for code calls the routine.
+/// Moves words forward in an unshared list. They are copied from front to back
+/// without a call, so each is read before it is overwritten. A target with
+/// little room for code calls the routine.
 #[test]
 fn moves_overlapping_words_within_buffer() {
     let (source, main) = moved_within();
@@ -1419,10 +1426,12 @@ fn moves_overlapping_words_within_buffer() {
     assert_eq!(moves, [0, 1]);
 }
 
-/// Lists of two-byte numbers, as a list of naturals below 65536 is held:
-/// one put last first before another is copied two bytes at a time where
-/// the prepend is, and one put last first before nothing, held once, is
-/// turned where it lies there, with no routine copying or turning either.
+/// These elements are two bytes wide, as in a list of naturals below 65536. The
+/// first prepend reverses a list in front of another, and copies it two bytes
+/// at a time.
+///
+/// The second reverses an unshared list in front of an empty one, which is done
+/// in place. Neither calls a routine to copy or reverse elements.
 #[test]
 fn prepends_two_byte_elements_into_buffer() {
     let (mut source, main) = test_support::program("main");
@@ -1467,9 +1476,9 @@ fn prepends_two_byte_elements_into_buffer() {
     no_live_objects(&legalized, &evaluation, config);
 }
 
-/// On a 16-bit target, a list of bytes put last first before nothing, held
-/// once, is turned where it lies a byte at a time with no routine called,
-/// while one of three-byte elements is turned by the routine.
+/// On a 16-bit target, reversing an unshared list of bytes in front of an empty
+/// list is done in place, without a call. Elements of three bytes need the
+/// routine.
 #[test]
 fn turns_bytes_in_place_without_the_routine() {
     for (bits, calls) in [(8, 0), (24, 1)] {
@@ -1511,8 +1520,8 @@ fn turns_bytes_in_place_without_the_routine() {
     }
 }
 
-/// `made(n)`: a perfect tree `n` deep, each leaf the one object of seven
-/// laid out before the program runs.
+/// Defines `made(n)`, which builds a perfect tree of depth `n`. Every leaf is
+/// the same object, which holds seven and is laid out before the program runs.
 fn define_tree_builder(source: &mut Program, build_tree: FunctionId) {
     source.define(build_tree, |b, args| {
         let zero = b.constant(Class::Word, 0);
@@ -1547,7 +1556,7 @@ fn define_tree_builder(source: &mut Program, build_tree: FunctionId) {
     });
 }
 
-/// `sum(tree)`: what the leaves of a tree `build_tree` builds add to.
+/// Defines `sum(tree)`, which adds up the leaves of a tree.
 fn define_sum(source: &mut Program, sum: FunctionId) {
     source.define(sum, |b, args| {
         let tag = b.cell_tag(args[0]);
@@ -1576,7 +1585,7 @@ fn define_sum(source: &mut Program, sum: FunctionId) {
     });
 }
 
-/// `made` and `sum`, in that order.
+/// Declares and defines `made` and `sum`, and returns them in that order.
 fn define_tree(source: &mut Program) -> (FunctionId, FunctionId) {
     let build_tree = source.declare("made", &[Class::Word], &[Class::Cell(CELLS)]);
     let sum = source.declare("sum", &[Class::Cell(CELLS)], &[Class::Word]);
@@ -1604,7 +1613,7 @@ fn builds_in_a_region(legalized: &Program) -> bool {
         .any(|function| legalized.name(function.name) == "region.bump")
 }
 
-/// What a loop does with the two trees it carries.
+/// The use that a loop makes of the two trees it carries.
 #[derive(Clone, Copy)]
 enum Carried {
     Unchanged,
@@ -1612,8 +1621,9 @@ enum Carried {
     Returned,
 }
 
-/// `main`: build two trees, add what the first parameter's leaves sum to
-/// in each of four iterations, then what the second tree's do.
+/// Returns a `main` that builds two trees and runs a loop for four rounds. Each
+/// round adds the sum of the first tree carried. After the loop, the sum of the
+/// second tree is added.
 fn sums_trees_in_a_loop(carried: Carried) -> (Program, FunctionId) {
     let (mut source, main) = test_support::program("main");
     let (build_tree, sum) = define_tree(&mut source);
@@ -1655,9 +1665,11 @@ fn sums_trees_in_a_loop(carried: Carried) -> (Program, FunctionId) {
     (source, main)
 }
 
-/// A loop that continues with a tree unchanged only reads it, so the tree
-/// is built in a region and freed after the loop. One that continues with
-/// it in another place, or returns it, could keep it past its release.
+/// If a loop passes on a tree unchanged, it only reads the tree. The tree is
+/// then built in a region, which is freed after the loop.
+///
+/// If the loop passes the tree on in another parameter or returns it, the tree
+/// might be used after the region is freed, so it is built in cells.
 #[test]
 fn builds_tree_carried_unchanged_by_a_loop_in_a_region() {
     let cases = [
@@ -1674,9 +1686,10 @@ fn builds_tree_carried_unchanged_by_a_loop_in_a_region() {
     }
 }
 
-/// `made(n)`: a perfect tree `n` deep, each leaf a cell with no fields, so
-/// a region holds its nodes without a tag. `nodes(tree)`: how many cells
-/// it has, leaves among them.
+/// Defines `made(n)`, which builds a perfect tree of depth `n`, and
+/// `nodes(tree)`, which counts its cells including the leaves.
+///
+/// The leaves have no fields, so a region stores the nodes without a tag.
 fn define_bare_tree(source: &mut Program) -> (FunctionId, FunctionId) {
     let made = source.declare("made", &[Class::Word], &[Class::Cell(CELLS)]);
     let nodes = source.declare("nodes", &[Class::Cell(CELLS)], &[Class::Word]);
@@ -1739,8 +1752,9 @@ fn define_node_count(source: &mut Program, nodes: FunctionId) {
     });
 }
 
-/// A tree of 511 nodes takes chunks of a 32-bit word as of a 64-bit one,
-/// with a tag in each node or none. The 6502's word builds counted cells.
+/// A tree of 511 nodes needs several chunks, on 32-bit and 64-bit words and
+/// with or without a tag in each node. On a 16-bit word it is built in counted
+/// cells.
 #[test]
 fn builds_tree_of_several_chunks_in_a_region_whatever_the_word() {
     for (word_bits, in_a_region) in [(16, false), (32, true), (64, true)] {
@@ -1770,7 +1784,8 @@ fn builds_tree_of_several_chunks_in_a_region_whatever_the_word() {
     }
 }
 
-/// A second holder of a root would release its chunks a second time.
+/// A second claim to the root would release its chunks twice, so this tree is
+/// built in cells.
 #[test]
 fn builds_claimed_tree_in_cells() {
     let (mut source, main) = test_support::program("main");
@@ -1814,9 +1829,9 @@ fn rejects_release_of_region_node_by_its_constructor() {
     let _ = legalize(&source, GROWING_HEAP);
 }
 
-/// A tree a region constructor builds may hold objects laid out before the
-/// program runs: each read where it lies, its fields where any object's
-/// are, and freed with nothing when the region is.
+/// A tree in a region may refer to objects laid out before the program runs.
+/// They are read in place, with their fields where any other object has them,
+/// and they aren't freed with the region.
 #[test]
 fn serializes_region_constructor_objects_statically() {
     let (mut source, main) = test_support::program("main");
@@ -1833,16 +1848,16 @@ fn serializes_region_constructor_objects_statically() {
     assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(7u32 << 6)]);
 }
 
-/// Whether the constructor's last branch stores both children it is
-/// passed in each arm, or drops the second in one.
+/// The use that the arms of the constructor's last branch make of the two
+/// children.
 #[derive(Clone, Copy)]
 enum Arms {
     StoreBoth,
     DropOne,
 }
 
-/// `made(n)`: a tree `n` deep whose every node builds its two children and
-/// then branches on its depth to choose what to build of them.
+/// Defines `made(n)`, which builds a tree of depth `n`. Each call builds two
+/// children, and then a branch chooses the node to make from them.
 fn define_branching_builder(source: &mut Program, build_tree: FunctionId, arms: Arms) {
     source.define(build_tree, |b, args| {
         let zero = b.constant(Class::Word, 0);
@@ -1891,9 +1906,9 @@ fn chosen_node(b: &mut Builder, odd: ValueId, [left, right]: [ValueId; 2], arms:
     )[0]
 }
 
-/// A constructor may build cells and then branch on which to store them
-/// in. An arm that drops one would leave it in the region until the whole
-/// tree is freed, so such a tree is built in counted cells.
+/// A constructor may build cells and then choose in a branch how to store them.
+/// If an arm drops one, the region would keep it until the whole tree is freed.
+/// Such a tree is built in counted cells.
 #[test]
 fn builds_tree_whose_branches_store_every_child_in_a_region() {
     for (arms, in_a_region, leaves) in [(Arms::StoreBoth, true, 16_u32), (Arms::DropOne, false, 4)]
@@ -1916,19 +1931,22 @@ fn builds_tree_whose_branches_store_every_child_in_a_region() {
     }
 }
 
-/// What `grown`, a member of a group building one tree, does with the tree
-/// built so far.
+/// The use that `grown` makes of the tree built so far. `grown` is one of a
+/// group of functions that build a tree together.
 #[derive(Clone, Copy)]
 enum Grown {
-    /// Stores it, or drops one node, as `chosen_node`'s arms do.
+    /// Stores it, or drops a node, depending on the arms of `chosen_node`.
     Chooses(Arms),
-    /// Reads its tag to choose, and stores it.
+    /// Reads its tag to choose the arm, and stores it in both.
     ReadsTag,
 }
 
-/// `made(n)`: a leaf of seven where `n` is zero, else `grown(made(n - 1), n)`.
-/// `grown(tree, n)`: a node of `tree` and `made(n - 1)`. Neither is a
-/// constructor alone, since each calls the other.
+/// Defines two functions that call each other, so neither builds the tree
+/// alone.
+///
+/// `made(n)` returns a leaf of seven if `n` is zero, and otherwise
+/// `grown(made(n - 1), n)`. `grown(tree, n)` returns a node of `tree` and
+/// `made(n - 1)`.
 fn define_group(source: &mut Program, grown: Grown) -> FunctionId {
     let made = source.declare("made", &[Class::Word], &[Class::Cell(CELLS)]);
     let grown_by = source.declare(
@@ -1984,9 +2002,8 @@ fn grown_node(b: &mut Builder, grown: Grown, [so_far, right]: [ValueId; 2], n: V
     }
 }
 
-/// Functions that call each other to build one tree share its region. A
-/// member that drops a node while it returns one, or reads a cell, has the
-/// tree built in counted cells.
+/// Functions that call each other to build one tree share its region. If one of
+/// them drops a node or reads a cell, the tree is built in counted cells.
 #[test]
 fn builds_tree_of_a_group_in_a_region() {
     let cases = [
@@ -2012,11 +2029,14 @@ fn builds_tree_of_a_group_in_a_region() {
     }
 }
 
-/// A cell's tag and its variant share word 0 with its size
-/// where they fit, and otherwise lie after the count: a tag of 300 fits
-/// no shared layout of a 16-bit or a 32-bit word, nor one of 70,000 a
-/// 64-bit word's. Either way the cell is read, and frees what it holds
-/// when it is released.
+/// A cell's tag and variant share the first word with its size if they fit
+/// there. Otherwise they are stored after the count.
+///
+/// A tag of 300 is too large to share a word of 16 or 32 bits, and one of
+/// 70,000 is too large for a word of 64 bits.
+///
+/// The cell must be readable in both forms, and must release its fields when it
+/// is freed.
 #[test]
 fn reads_and_frees_cells_whatever_their_header() {
     let cases = [
@@ -2051,8 +2071,9 @@ fn reads_and_frees_cells_whatever_their_header() {
     }
 }
 
-/// Two types whose nodes share a shape: `Number(U64)` or `Add(Expr, Expr)`,
-/// and `Leaf(Nat)` or `Pair(Named, Named)`. Both leaves have tag 0.
+/// The shapes of two types: `Number(U64)` or `Add(Expr, Expr)`, and `Leaf(Nat)`
+/// or `Pair(Named, Named)`. Their inner nodes have the same shape, and both
+/// leaves have tag 0.
 #[derive(Clone, Copy)]
 struct TwoTypes {
     ty: TypeId,
@@ -2076,7 +2097,7 @@ impl TwoTypes {
         b.cell(self.ty, 0, self.number, &[three])
     }
 
-    /// A leaf holding a natural too large to be an immediate.
+    /// Builds a leaf with a natural that is too large to be an immediate.
     fn leaf(self, b: &mut Builder<'_>) -> ValueId {
         self.leaf_tagged(b, 0)
     }
@@ -2088,7 +2109,8 @@ impl TwoTypes {
     }
 }
 
-/// `name(depth)`: a perfect tree `depth` deep of one of [`TwoTypes`].
+/// Defines `name(depth)`, which builds a perfect tree of one of the
+/// [`TwoTypes`].
 fn define_two_type_tree(
     source: &mut Program,
     name: &str,
@@ -2121,7 +2143,7 @@ fn define_two_type_tree(
     tree
 }
 
-/// `name(tree)`: how many leaves a tree of [`TwoTypes`] has.
+/// Defines `name(tree)`, which counts the leaves of a tree of [`TwoTypes`].
 fn define_leaf_count(source: &mut Program, name: &str, ty: TypeId) -> FunctionId {
     let count = source.declare(name, &[Class::Cell(ty)], &[Class::Word]);
     source.define(count, |b, args| {
@@ -2164,10 +2186,11 @@ fn releasing_configs() -> impl Iterator<Item = Config> {
     })
 }
 
-/// Each tree is read twice, so shared, then given up whole by a read of
-/// its root alone. A tree of each type is given up by its own family's
-/// routine, which gives up a natural in one and nothing in the other, and
-/// nothing is left.
+/// Each tree is read twice, so it is shared during the first read. The last
+/// read only needs the root, and then the whole tree is released.
+///
+/// Each type has its own release routine. One releases the natural in each
+/// leaf, and the other releases nothing there.
 #[test]
 fn frees_shared_trees_of_two_types_alike_in_shape() {
     let (mut source, main) = test_support::program_with_params("main", &[("depth", Class::Word)]);
@@ -2202,10 +2225,11 @@ fn frees_shared_trees_of_two_types_alike_in_shape() {
     }
 }
 
-/// A value that is a `Number` on one path and a `Leaf` on the other: one
-/// family whose tag 0 is built of two shapes, which a cell's variant tells
-/// apart. A `Number`'s word is odd, so taken for a natural it would be
-/// given up as one.
+/// This value is a `Number` on one path and a `Leaf` on the other, so one type
+/// has two shapes with tag 0. The cell's variant tells them apart.
+///
+/// The word in the `Number` is odd, so it would be released as an object if it
+/// were taken for a natural.
 #[test]
 fn frees_cells_whose_tag_is_built_of_two_shapes() {
     let (mut source, main) = test_support::program_with_params("main", &[("number", Class::Word)]);
@@ -2236,8 +2260,8 @@ fn frees_cells_whose_tag_is_built_of_two_shapes() {
     }
 }
 
-/// Trees with leaves of two shapes held in one list are one family, given
-/// up by the list as their variants say.
+/// One list holds trees with leaves of two shapes. The trees have the same
+/// type, and releasing the list has to read the variant of each leaf.
 #[test]
 fn frees_cells_a_buffer_holds() {
     let (mut source, main) = test_support::program_with_params("main", &[("depth", Class::Word)]);
@@ -2269,7 +2293,7 @@ fn frees_cells_a_buffer_holds() {
     }
 }
 
-/// The routines of `legalized` whose names start with `prefix`.
+/// Counts the routines of `legalized` whose names start with `prefix`.
 fn routines(legalized: &Program, prefix: &str) -> usize {
     legalized
         .functions()
@@ -2278,9 +2302,8 @@ fn routines(legalized: &Program, prefix: &str) -> usize {
         .count()
 }
 
-/// Trees of each type held in a list of their own: each list is given up
-/// by its own routine, which gives up its trees by their family's, so the
-/// two families stay apart, and nothing is left.
+/// Trees of two types are held in two lists. Each list has its own release
+/// routine, which calls the one for its type of tree.
 #[test]
 fn frees_lists_of_two_types_each_by_its_own_routine() {
     let (mut source, main) = test_support::program_with_params("main", &[("depth", Class::Word)]);
@@ -2322,8 +2345,8 @@ fn frees_lists_of_two_types_each_by_its_own_routine() {
     }
 }
 
-/// A buffer of one element: a byte where `which` is zero, a natural too
-/// large to be an immediate where it is one, and otherwise two.
+/// Returns a buffer with one element: a byte if `which` is 0, a large natural
+/// if it is 1, and otherwise two large naturals.
 fn one_of_three_buffers(b: &mut Builder<'_>, which: ValueId) -> ValueId {
     let byte = b.shape(&[Class::fixed(8)]);
     let natural = b.shape(&[Class::Natural]);
@@ -2366,9 +2389,9 @@ fn one_of_three_buffers(b: &mut Builder<'_>, which: ValueId) -> ValueId {
     )[0]
 }
 
-/// A buffer that is, by the path taken, a list of bytes, of naturals or of
-/// pairs of naturals: one family of three elements. Its release asks the
-/// buffer which it holds, and gives up a natural an element, two, or none.
+/// This buffer holds bytes, naturals or pairs of naturals, depending on the
+/// path taken. Its release tests which, and then releases no naturals, one or
+/// two for each element.
 #[test]
 fn frees_a_buffer_that_is_one_of_three_elements() {
     let (mut source, main) = test_support::program_with_params("main", &[("which", Class::Word)]);
@@ -2397,8 +2420,8 @@ fn frees_a_buffer_that_is_one_of_three_elements() {
     }
 }
 
-/// A cell holding no claim has no release routine: where its last claim
-/// goes, its block is freed.
+/// A cell whose fields hold no claims needs no release routine. Its block is
+/// freed directly when the last claim is released.
 #[test]
 fn frees_cells_holding_no_claim_without_a_routine() {
     let (mut source, main) = test_support::program_with_params("main", &[("value", Class::Word)]);
@@ -2423,7 +2446,8 @@ fn frees_cells_holding_no_claim_without_a_routine() {
             .iter()
             .filter(|function| legalized.name(function.name).starts_with("cell.release"))
             .count();
-        // Kept in runs, a cell is freed by a routine knowing its size.
+        // If cells are kept in runs, a routine that knows the size of the cell
+        // frees it.
         let in_runs = config.word_bits >= 32 && config.reference_counts == ReferenceCounts::Inline;
         assert_eq!(routines, usize::from(in_runs), "{}", legalized.render());
         let evaluation = run(&legalized, main, &[BigUint::from(4u8)], config.word_bits);
@@ -2432,9 +2456,9 @@ fn frees_cells_holding_no_claim_without_a_routine() {
     }
 }
 
-/// Two families whose cells holding claims are alike, but only one of
-/// which also builds a `Number`: they are given up by routines of their
-/// own, as only the second must read a cell's tag.
+/// Two types have the same cells with claims, but only the second also has a
+/// `Number`. They need separate release routines, because only the second one's
+/// has to read the tag.
 #[test]
 fn frees_families_alike_but_for_a_case_holding_nothing() {
     let (mut source, main) = test_support::program_with_params("main", &[("number", Class::Word)]);
@@ -2580,8 +2604,9 @@ fn a_buffer_keeps_only_observed_scalar_fields() {
     }
 }
 
-/// Keep an alias of the original buffer live. Reading an intermediate
-/// buffer also breaks the run, but the following appends may still batch.
+/// The original buffer stays in use, so the first append has to copy it. If an
+/// intermediate buffer is read, the run of appends ends there. The appends
+/// after it can still form a run.
 #[test]
 fn consecutive_appends_reserve_only_an_unobserved_run() {
     for interrupted in [false, true] {
@@ -2623,19 +2648,20 @@ fn consecutive_appends_reserve_only_an_unobserved_run() {
     }
 }
 
-/// What a test does between two appends to a list.
+/// The work that a test does between two appends to a list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Between {
     /// Reads another list, in one arm of a branch.
     Reads,
-    /// Gives up another list.
+    /// Releases another list.
     Releases,
-    /// Calls a function, which could do anything.
+    /// Calls a function.
     Calls,
 }
 
 impl Between {
-    /// The number to append next, given another list that starts with 2.
+    /// Returns the next number to append. `other` is another list, which starts
+    /// with 2.
     fn number(
         self,
         b: &mut Builder<'_>,
@@ -2700,7 +2726,8 @@ fn a_run_of_appends_goes_on_past_what_leaves_its_list_alone() {
         let counts: Vec<_> = found.batches.values().copied().collect();
         assert_eq!(counts, batches, "{between:?}");
         if between == Between::Releases {
-            // Legalization writes the releases itself.
+            // Legalization writes the releases itself, so this program isn't
+            // legalized here.
             continue;
         }
         for bits in [16, 32, 64] {
@@ -2713,9 +2740,9 @@ fn a_run_of_appends_goes_on_past_what_leaves_its_list_alone() {
     }
 }
 
-/// Elements pushed one after another onto the empty list go in one buffer,
-/// asked for once with room for all of them. A push reading the list before
-/// it ends the run there, and what follows grows the list as before.
+/// Consecutive pushes onto an empty list allocate one buffer with room for all
+/// of them. If the list is read between two pushes, the run ends there, and
+/// later pushes grow the list as usual.
 #[test]
 fn consecutive_pushes_onto_an_empty_list_ask_for_one_buffer() {
     for interrupted in [false, true] {
@@ -2759,7 +2786,7 @@ fn consecutive_pushes_onto_an_empty_list_ask_for_one_buffer() {
     }
 }
 
-/// A function that appends seven to its list and reads it back.
+/// Declares a function that appends seven to its list and reads it back.
 fn appending(p: &mut Program, shape: ShapeId) -> FunctionId {
     let word = Class::Word;
     let grown = p.declare("grown", &[Class::Buffer(BUFFERS), word, word], &[word]);
@@ -2774,9 +2801,10 @@ fn appending(p: &mut Program, shape: ShapeId) -> FunctionId {
     grown
 }
 
-/// A list with elements is copied to a larger buffer; one with none only
-/// asks for a buffer, through the routine that copies nothing, unless the
-/// target is short of room for code.
+/// Appending to a list with elements copies it to a larger buffer. An empty
+/// list only needs a new buffer, so a routine that copies nothing is called.
+///
+/// A target with little room for code uses the same routine for both.
 #[test]
 fn growing_an_unknown_empty_list_copies_nothing() {
     for filled in [false, true] {
@@ -2815,10 +2843,12 @@ fn growing_an_unknown_empty_list_copies_nothing() {
     }
 }
 
-/// A list of one element, 4, replaced with 9 where the list is `shared`
-/// with a later read or not. In decimal digits: whether the list begins its
-/// buffer before and whether it does after, whether it begins at the same
-/// place, and the element after and before.
+/// Returns a program that replaces the 4 in a one-element list with 9. If
+/// `shared`, the old list is read afterwards.
+///
+/// The digits of the result are: whether the old list starts at the beginning
+/// of its buffer, whether the new one does, whether both start at the same
+/// offset, the new element and the old one.
 fn replacing(shared: bool) -> (Program, FunctionId) {
     let word = Class::Word;
     let (mut p, main) = test_support::program("main");
@@ -2855,9 +2885,9 @@ fn replacing(shared: bool) -> (Program, FunctionId) {
     (p, main)
 }
 
-/// A list copied to replace an element in begins its buffer, wherever the
-/// list it copies begins, and one replaced where it lies begins where it
-/// did.
+/// A list that is copied so that an element can be replaced starts at the
+/// beginning of its new buffer. A list that is changed in place keeps its
+/// start.
 #[test]
 fn a_list_copied_to_replace_in_begins_its_buffer() {
     for (shared, digits) in [(true, 1094_u16), (false, 194)] {
@@ -2874,9 +2904,9 @@ fn a_list_copied_to_replace_in_begins_its_buffer() {
 enum Rows {
     Fixed,
     Varying,
-    /// Each element but the first is a copy of the first.
+    /// Every element after the first is a copy of the first.
     ReadsOutput,
-    /// Each element but the first is read from a longer copy of the list.
+    /// Every element after the first is read from a longer copy of the list.
     ForksOutput,
 }
 
@@ -2920,7 +2950,7 @@ fn build_row(b: &mut Builder, row: &[ValueId], shape: ShapeId, rows: Rows) -> Ve
     })
 }
 
-/// The last of a list's words, or 0 if it has none.
+/// Returns the last word of a list, or 0 if the list is empty.
 fn last_word(b: &mut Builder, [buffer, start, len]: [ValueId; 3], shape: ShapeId) -> ValueId {
     let w = Class::Word;
     b.if_(
@@ -2940,7 +2970,8 @@ fn last_word(b: &mut Builder, [buffer, start, len]: [ValueId; 3], shape: ShapeId
     )[0]
 }
 
-/// How many elements the rows hold, and 256 times the last of them.
+/// Returns a program that builds rows in nested loops. Its result is the number
+/// of elements plus 256 times the last one.
 fn nested_builder(rows: Rows) -> (Program, FunctionId) {
     let w = Class::Word;
     let (mut p, main) = test_support::program_with_params("main", &[("rows", w), ("cols", w)]);
@@ -2985,7 +3016,8 @@ fn nested_reservation_requires_a_stable_inner_count() {
     for rows in [Rows::Fixed, Rows::Varying, Rows::ReadsOutput] {
         let reads = matches!(rows, Rows::ReadsOutput);
         let varying = matches!(rows, Rows::Varying);
-        // One loop has room for every row, or each row makes its own.
+        // Either the outer loop reserves room for all rows, or each inner loop
+        // reserves its own.
         let at_once = matches!(rows, Rows::Fixed);
         let (p, main) = nested_builder(rows);
         let plans = reserved::reserved(&p, |_| true);
@@ -3005,7 +3037,6 @@ fn nested_reservation_requires_a_stable_inner_count() {
                 } else {
                     rows * cols
                 };
-                // The numbers in a row count down to one.
                 let last = if len == 0 {
                     0
                 } else if reads {
@@ -3034,16 +3065,16 @@ fn nested_reservation_rejects_a_branch_extending_the_output() {
     assert!(plans.written.is_empty());
 }
 
-/// What a loop adding an element for each pair does with its second count.
+/// The use that a loop with two counts makes of the second one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Second {
     /// Counts it down beside the first.
     CountsDown,
-    /// Passes it on unchanged, so it says nothing of how many are to come.
+    /// Passes it on unchanged, so it doesn't limit the number of elements.
     Stays,
 }
 
-/// Append the first count, and go round again with one fewer to come.
+/// Appends the first count, and continues with one less.
 fn append_paired(b: &mut Builder<'_>, state: &[ValueId], shape: ShapeId, second: Second) {
     let one = b.constant(Class::Word, 1);
     let left = b.binary(Binary::Sub, state[0], one);
@@ -3057,8 +3088,8 @@ fn append_paired(b: &mut Builder<'_>, state: &[ValueId], shape: ShapeId, second:
     b.continue_(&[left, right, list, start, len]);
 }
 
-/// How many elements a loop appends that leaves when either of its two
-/// counts is zero, and 256 times the last of them.
+/// Returns a program whose loop appends until one of two counts is zero. Its
+/// result is the number of elements plus 256 times the last one.
 fn paired_builder(second: Second) -> (Program, FunctionId) {
     let w = Class::Word;
     let (mut p, main) = test_support::program_with_params("main", &[("left", w), ("right", w)]);
@@ -3098,8 +3129,8 @@ fn paired_builder(second: Second) -> (Program, FunctionId) {
     (p, main)
 }
 
-/// The shorter of two lists walked together says how much room to make. A
-/// count the loop does not take from each time round says nothing.
+/// A loop over two lists reserves room for the shorter one. If the loop doesn't
+/// lower one of its counts in each round, no room is reserved.
 #[test]
 fn a_loop_counting_two_lists_down_reserves_the_least() {
     for second in [Second::CountsDown, Second::Stays] {
@@ -3130,26 +3161,29 @@ fn a_loop_counting_two_lists_down_reserves_the_least() {
     }
 }
 
-/// How the element `bump` writes back is held and read.
+/// The buffer that `bump` writes an element back to, and the reads after that.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WrittenBack {
-    /// In a buffer nothing else holds.
+    /// The buffer is unshared.
     InPlace,
-    /// In a buffer something else holds.
+    /// The buffer is shared.
     InACopy,
-    /// In a buffer nothing else holds, two of its naturals compared after
-    /// they are written back.
+    /// The buffer is unshared, and two of the naturals are compared after they
+    /// are written back.
     ReadAfter,
 }
 
-/// An element of three naturals too large to be immediate and a word, the
-/// word counted up by `bump` and the naturals written back as read, in a
-/// buffer shared or not. The element's own claims to the naturals are the
-/// new one's: in a buffer nothing else holds no claim is taken or given up
-/// for the replacement, and no routine is called to give up what the
-/// element held; a shared buffer is copied, and the copy claims them
-/// again. A natural read afterwards holds its own claim until then. Either
-/// way nothing is left when the program ends.
+/// Runs `bump`, which reads an element of three large naturals and a word, and
+/// writes it back with the word increased.
+///
+/// In an unshared buffer, the new element takes over the old one's claims to
+/// the naturals. Nothing has to be claimed or released, and no routine is
+/// called. A shared buffer is copied, and the copy claims the naturals again.
+/// If a natural is read after the write, it holds its own claim until then. In
+/// every case, no object is left at the end.
+///
+/// Returns the program's result, and the number of calls to `seq.own` and to
+/// `seq.give`.
 fn keeps_claims_of_fields_written_back(case: WrittenBack) -> (Vec<BigUint>, u64, u64) {
     let (mut source, main) = test_support::program("main");
     let answered = [Class::Buffer(BUFFERS), Class::Word, Class::Word];
@@ -3192,10 +3226,11 @@ fn keeps_claims_of_fields_written_back(case: WrittenBack) -> (Vec<BigUint>, u64,
 
 const NATURALS_AND_WORD: [Class; 4] = [Class::Natural, Class::Natural, Class::Natural, Class::Word];
 
-/// A list of one element of three large naturals and 5, given to `bump`:
-/// ten times the word bumped, plus the third natural less twice the
-/// largest word, plus a hundred times the word as it was where `shared`,
-/// plus a thousand times what `bump` answers last.
+/// Calls `bump` on a list whose one element holds three large naturals and 5.
+///
+/// The result adds up several checks: ten times the new word, the third natural
+/// minus twice the largest word, a hundred times the old word if `shared`, and
+/// a thousand times the last result of `bump`.
 fn bumping(b: &mut Builder, bump: FunctionId, shared: bool) {
     let shape = b.shape(&NATURALS_AND_WORD);
     let max = b.constant(Class::Natural, u64::MAX);
@@ -3238,7 +3273,7 @@ fn bumping(b: &mut Builder, bump: FunctionId, shared: bool) {
 fn keeps_claims_of_fields_written_back_in_place() {
     let (returned, own, gives) = keeps_claims_of_fields_written_back(WrittenBack::InPlace);
     assert_eq!(returned, [BigUint::from(63u8)]);
-    // The one give is the buffer's, given up whole when the program ends.
+    // This one release is of the whole buffer, at the end of the program.
     assert_eq!((own, gives), (0, 1));
 }
 
@@ -3249,8 +3284,8 @@ fn keeps_claims_of_fields_written_back_in_a_copy() {
     assert_eq!(own, 1);
 }
 
-/// A natural read after it is written back holds a claim of its own until
-/// then, and the element's is still the new one's.
+/// A natural that is read after it is written back holds its own claim until
+/// then. The new element still takes over the old one's claims.
 #[test]
 fn keeps_claims_of_fields_read_after_they_are_written_back() {
     let (returned, own, gives) = keeps_claims_of_fields_written_back(WrittenBack::ReadAfter);
@@ -3258,7 +3293,8 @@ fn keeps_claims_of_fields_read_after_they_are_written_back() {
     assert_eq!((own, gives), (0, 1));
 }
 
-/// A natural too large to be immediate: twice the largest word and `n`.
+/// Returns twice the largest word plus `n`, which is too large to be an
+/// immediate.
 fn large(b: &mut Builder, n: u64) -> ValueId {
     let max = b.constant(Class::Natural, u64::MAX);
     let n = b.constant(Class::Natural, n);
@@ -3266,8 +3302,8 @@ fn large(b: &mut Builder, n: u64) -> ValueId {
     b.binary(Binary::Add, sum, n)
 }
 
-/// A function writing back the first natural of a list's one element as
-/// read, and the others afresh.
+/// Declares a function that replaces the only element of a list. It writes the
+/// first natural back as it was read, and new values for the others.
 fn declare_renew(source: &mut Program, classes: &[Class]) -> FunctionId {
     let list = [Class::Buffer(BUFFERS), Class::Word];
     let renew = source.declare("renew", &list, &list);
@@ -3284,10 +3320,12 @@ fn declare_renew(source: &mut Program, classes: &[Class]) -> FunctionId {
     renew
 }
 
-/// How often a routine is called to give up an element of one natural
-/// written back as read and `others` more written afresh, in a buffer
-/// nothing else holds. A call never made passes a shared one, so that the
-/// count is tested.
+/// Counts the calls to a routine for releasing an element, in an unshared
+/// buffer. One natural is written back as it was read, and `others` more are
+/// replaced.
+///
+/// The program also has a call with a shared buffer, which never runs. It keeps
+/// the compiler from leaving out the test of the count.
 fn gives_up_beside_a_kept_claim(others: u64) -> u64 {
     let (mut source, main) = test_support::program("main");
     let classes: Vec<_> = (0..=others).map(|_| Class::Natural).collect();
@@ -3325,16 +3363,17 @@ fn gives_up_beside_a_kept_claim(others: u64) -> u64 {
     calls_to(&legalized, &evaluation, "seq.own")
 }
 
-/// Beside a claim it keeps, a replacement gives up three others where it
-/// stands, and leaves a fourth to the routine.
+/// If one claim is kept, a replacement releases up to three others in place.
+/// With four, it calls a routine.
 #[test]
 fn gives_up_three_claims_in_line_beside_one_kept() {
     assert_eq!(gives_up_beside_a_kept_claim(3), 0);
     assert_eq!(gives_up_beside_a_kept_claim(4), 1);
 }
 
-/// Taking the inner list, appending and putting it back must preserve
-/// a shared outer list. An intervening read must see the temporary slot.
+/// Takes an inner list out of an outer one, appends to it and puts it back.
+/// This must not change a shared outer list, and a read in between must see the
+/// temporary value in the slot.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -3404,8 +3443,8 @@ fn refills_a_cleared_slot_only_when_unobserved() {
             let evaluation = run(&program, main, &[], 64);
             assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
             no_live_objects(&program, &evaluation, config);
-            // Growing the empty outer list carries nothing. Only
-            // copying an already populated shared list needs the walk.
+            // Growing an empty outer list has no elements to carry over. Only
+            // copying a shared list that has some needs `seq.carry`.
             assert_eq!(
                 calls_to(&program, &evaluation, "seq.carry"),
                 u64::from(shared)
@@ -3417,10 +3456,11 @@ fn refills_a_cleared_slot_only_when_unobserved() {
     }
 }
 
-/// Taking one list out of an element, appending to it and putting it back
-/// beside another. The slot holds the other throughout, whether or not the
-/// outer list is shared, unless the refill replaces it: each is given up
-/// once.
+/// Takes one list out of an element, appends to it and puts it back beside
+/// another list. The element holds that other list all the time, unless the
+/// write replaces it.
+///
+/// Each list must be released once, whether or not the outer list is shared.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -3499,8 +3539,11 @@ fn refills_a_cleared_slot_around_what_it_keeps() {
     }
 }
 
-/// Retain a suffix of a full queue. Shared storage and overlapping
-/// ranges still grow, but a private short suffix fits at the front.
+/// Keeps only the end of a full queue and appends to it. A short remainder of
+/// an unshared queue is moved to the front of its buffer.
+///
+/// A shared queue, or a remainder that would overlap its new place, still
+/// grows.
 #[test]
 #[expect(
     clippy::too_many_lines,

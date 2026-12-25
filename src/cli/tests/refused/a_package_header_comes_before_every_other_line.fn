@@ -1,3 +1,3 @@
-# A comment may stand above it.
+# Only a comment can come before the `package` header.
 import faun {max}
 package {faun: "0.1"}

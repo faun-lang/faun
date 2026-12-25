@@ -1,4 +1,5 @@
-//! Eliminate a temporary sequence consumed by a prepend or append.
+//! Removes a temporary sequence that is only built to be prepended or appended
+//! to another.
 
 use super::{
     Binary, Builder, Class, Exit, HashMap, Op, Program, Range, RegionId, ShapeId, Simplify,
@@ -6,7 +7,8 @@ use super::{
 };
 use crate::ir::{BufferSlice, Terminator};
 
-/// The start returned alongside a buffer, and the push that produced it.
+/// A push that built a temporary buffer, and the start it returned with that
+/// buffer.
 #[derive(Clone, Copy)]
 pub(super) struct Pushed {
     start: ValueId,
@@ -15,8 +17,8 @@ pub(super) struct Pushed {
     shape: ShapeId,
 }
 
-/// Both results must have a single use. An escaping buffer may be read
-/// through its address; a separately used start keeps the push live.
+/// Finds the pushes whose buffer and start are each used once. With a second
+/// use of either, the push has to stay.
 pub(super) fn temporary_pushes(source: &Program, uses: &[usize]) -> HashMap<ValueId, Pushed> {
     if !source
         .ops
@@ -27,7 +29,8 @@ pub(super) fn temporary_pushes(source: &Program, uses: &[usize]) -> HashMap<Valu
     }
     let mut pushes = HashMap::default();
     for region in source.regions.ids() {
-        // Only move an append past the pushes that built its source.
+        // An append can only take the place of pushes that directly led to it,
+        // with nothing but scalar code between them.
         let mut next = None;
         for (op, results) in source.walk(region).rev() {
             if let (Op::BufferPush { operands, shape }, &[buffer, start]) = (*op, results)
@@ -72,7 +75,8 @@ struct Piece {
 }
 
 impl Piece {
-    /// A byte pushed onto an empty buffer or two concatenated byte slices.
+    /// Returns the piece that `op` builds, if it pushes a byte onto an empty
+    /// buffer or joins two slices.
     fn of(source: &Program, wrote: &Wrote<'_>, op: Op, results: &[ValueId]) -> Option<Self> {
         let (shape, first, tail) = match op {
             Op::BufferPush { operands, shape } => {
@@ -107,7 +111,8 @@ impl Piece {
         self.result.iter().all(|v| uses[v.index()] == count)
     }
 
-    // A view into the result must keep its original bounds.
+    // Returns whether `args` is all of the piece. A view of only a part has to
+    // keep its own bounds.
     fn whole(self, wrote: &Wrote<'_>, args: &[ValueId]) -> bool {
         if args[..2] != self.result {
             return false;
@@ -122,8 +127,9 @@ impl Piece {
             if [left, right] == [a, b] || [left, right] == [b, a])
     }
 
-    /// Keep the first piece intact. For later pieces, extend the running
-    /// destination with each slice in order, without building their join.
+    /// Writes the piece. Without `onto`, it is built as before. Otherwise its
+    /// two parts are appended to `onto` in order, and the piece itself is never
+    /// built.
     fn write(
         self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -211,9 +217,11 @@ impl Pieces {
         }
     }
 
-    /// The first joined element becomes the accumulator. Later elements
-    /// can go straight after the separator. Both uses must be in disjoint,
-    /// effect-free arms of the same branch.
+    /// Handles text that is joined with a separator.
+    ///
+    /// The first element becomes the accumulator, and each later one is written
+    /// straight after the separator. The two uses of the piece must be in
+    /// different arms of one branch, and the arms must have no other effects.
     fn disjoint(&mut self, source: &Program, wrote: &Wrote<'_>, arms: [RegionId; 2], built: Piece) {
         let reading = |arm| piece_in_arm(source, wrote, arm, built);
         if let [Some(ArmUse::Initial), Some(ArmUse::Appended(result))]
@@ -324,7 +332,9 @@ impl Simplify<'_> {
         true
     }
 
-    /// Pushes build the source backwards. Only a prepend reverses it again.
+    /// Replaces a join with a short sequence by pushing or appending its
+    /// elements one at a time. Pushes build a sequence from back to front, so
+    /// an append needs them in reverse order.
     pub(super) fn join_elements(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -372,16 +382,18 @@ impl Simplify<'_> {
         let source = rebuild.source();
         let (mut from, mut first, count) = (piece.buffer, piece.start, piece.len);
         let count = self.number(count)?;
-        // A byte copied after the list can join the copies beside it.
+        // A single appended byte stays a copy, because a later pass can join it
+        // with the copies next to it.
         let lone_byte = append && count == 1 && super::super::fronts::byte_shape(source, shape);
         if !(1..=4).contains(&count) || lone_byte {
             return None;
         }
-        // Bound the number of inlined pushes. Verify the exact view at
-        // every link before emitting anything, including its tail length.
+        // The limit bounds the code this adds. Nothing is written until every
+        // push is known to give exactly this view, with the right length.
         let mut elements = Vec::new();
         for tail in (0..count).rev() {
-            // A literal suffix may have folded into a static byte before lowering.
+            // The last byte of a literal may already be a constant in the
+            // image.
             if append
                 && tail == 0
                 && self.number(first) == Some(0)

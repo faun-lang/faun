@@ -1,10 +1,10 @@
-//! A natural a branch found below a small number, read as that number in
-//! the arm the branch took.
+//! Reads a natural as a machine number in the arm of a branch that proves it is
+//! small.
 //!
-//! A natural is a number or an object, so each conversion of one to a word
-//! asks which, and each comparison of two asks of both. Under `at < len`,
-//! where `len` is a number below half a word, `at` is below it too, so it
-//! is a number there and never an object:
+//! A natural is either a number or an object. Each conversion to a word has to
+//! test which, and each comparison has to test both sides. If `len` is a number
+//! below half a word, then under `at < len`, `at` is below it too, so it can't
+//! be an object:
 //!
 //! ```text
 //! if at < len then             if at < len then
@@ -13,15 +13,14 @@
 //!                                 y = (convert small to natural) + 1
 //! ```
 //!
-//! In that arm `at` is read as the number the branch proved it is, which a
-//! target holds unboxed: converting it to a word takes nothing off, and
-//! converting it back to a natural only tags it. A conversion there of the
-//! natural to a range as wide as the number is of the number, and a
-//! comparison of two naturals that are both numbers converted is of the
-//! numbers.
+//! In that arm, `at` is replaced by the bounded number `small`, which a target
+//! holds unboxed. Converting `small` to a word drops nothing, and converting it
+//! back to a natural only adds the tag. If the arm converts `at` to a range
+//! that can hold `small`, the conversion reads `small` directly. A comparison
+//! of two naturals that were both converted from numbers compares the numbers.
 //!
-//! Only `less than` holding says the value is small; failing, it says the
-//! value is at least the bound, which may be an object.
+//! Only the arm where `<` holds is changed. In the other arm the value is at
+//! least the bound, and may be an object.
 
 mod caps;
 mod truncate;
@@ -33,9 +32,8 @@ use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
-/// `source` with each natural read as a number in the arms of the branches
-/// that proved it below half a word, for a target whose word is
-/// `word_bits` wide, if any such arm reads one.
+/// Returns `source` with these naturals read as numbers, or `None` if there is
+/// nothing to change. A word of the target has `word_bits` bits.
 #[must_use]
 pub(super) fn guarded_naturals(source: &Program, word_bits: u16) -> Option<Program> {
     let definitions = source.definitions();
@@ -77,16 +75,15 @@ pub(super) fn guarded_naturals(source: &Program, word_bits: u16) -> Option<Progr
     })
 }
 
-/// A natural an arm finds below a number, and the class of what it can be
-/// there.
+/// A natural that an arm proves is small, and the range it has there.
 #[derive(Clone, Copy)]
 struct Guard {
     value: ValueId,
     class: Class,
 }
 
-/// What `condition` proves where it holds, being one test or several that
-/// must all hold.
+/// Returns what `condition` proves if it holds. It can be one test, or several
+/// joined by `And`.
 fn found_small(
     source: &Program,
     definitions: &Definitions<'_>,
@@ -108,8 +105,11 @@ fn found_small(
     found
 }
 
-/// What one test proves where it holds: that a natural is less than a
-/// constant or than a number whose class is bounded, below half a word.
+/// Returns what one test proves if it holds.
+///
+/// The test has to be that a natural is less than a constant, or less than a
+/// number whose class has an upper bound. The natural must then be below half a
+/// word.
 fn guard(
     source: &Program,
     definitions: &Definitions<'_>,
@@ -140,7 +140,8 @@ fn guard(
     })
 }
 
-/// Whether anything in `region`, or in a region inside it, reads `value`.
+/// Returns whether anything in `region`, or in a region inside it, reads
+/// `value`.
 fn reads(source: &Program, region: RegionId, value: ValueId) -> bool {
     let terminator = source.region(region).terminator;
     terminator.is_some_and(|terminator| source.values(terminator.values).contains(&value))
@@ -158,8 +159,9 @@ fn reads(source: &Program, region: RegionId, value: ValueId) -> bool {
         })
 }
 
-/// Each natural an arm finds small, with the arm and each region inside it:
-/// there it is never an object, so a claim of it is nothing.
+/// Returns each natural that an arm proves is small, paired with the arm and
+/// with each region inside it. The natural can't be an object there, so a claim
+/// of it does nothing.
 pub(super) fn small_within(source: &Program, word_bits: u16) -> BTreeSet<(RegionId, ValueId)> {
     let definitions = source.definitions();
     source
@@ -183,7 +185,6 @@ pub(super) fn small_within(source: &Program, word_bits: u16) -> BTreeSet<(Region
         .collect()
 }
 
-/// `region` and every region inside it.
 fn regions_within(p: &Program, region: RegionId) -> impl Iterator<Item = RegionId> + '_ {
     std::iter::once(region).chain(p.walk_within(region).flat_map(|(op, _)| match *op {
         Op::If {
@@ -199,7 +200,6 @@ fn regions_within(p: &Program, region: RegionId) -> impl Iterator<Item = RegionI
 struct Narrow {
     sums: rustc_hash::FxHashSet<ValueId>,
     shortcuts: HashMap<RegionId, truncate::Shortcut>,
-    /// The naturals each arm finds small, by the arm.
     guards: HashMap<RegionId, Vec<Guard>>,
 }
 
@@ -275,8 +275,8 @@ impl Narrow {
         true
     }
 
-    /// The branch, with its guarded naturals read as numbers in the arm
-    /// that proved them so.
+    /// Writes the branch. In the first arm, the naturals that the condition
+    /// proves are small are read as numbers.
     fn branch(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -296,8 +296,8 @@ impl Narrow {
                     .collect();
                 for &Guard { value, class } in &guards {
                     let current = rebuild.value(value);
-                    // A natural an arm around this one already found small is
-                    // that number, narrowed further.
+                    // An arm around this one may already have replaced the
+                    // natural by a number. Narrow that number further.
                     let number = b.converted_from(current).filter(|&number| {
                         matches!(b.class(number), Class::Word | Class::Bounded(_))
                     });
@@ -315,7 +315,8 @@ impl Narrow {
     }
 }
 
-/// The bounded number a natural was converted from, if it was.
+/// Returns the bounded number that a natural was converted from, if there is
+/// one.
 fn bounded(b: &Builder, value: ValueId) -> Option<ValueId> {
     if b.class(value) != Class::Natural {
         return None;
@@ -324,8 +325,8 @@ fn bounded(b: &Builder, value: ValueId) -> Option<ValueId> {
         .filter(|&number| matches!(b.class(number), Class::Bounded(_)))
 }
 
-/// The word a natural is, where it is a constant or a number converted
-/// that a word holds.
+/// Returns a natural as a word, if it is a constant or was converted from a
+/// number that fits in a word.
 fn number(b: &mut Builder, value: ValueId) -> Option<ValueId> {
     if b.class(value) != Class::Natural {
         return None;

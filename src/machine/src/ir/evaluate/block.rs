@@ -1,5 +1,6 @@
-//! What a block operation does, read and written through the memory the
-//! interpreter checks, with the overlap and alignment it states checked too.
+//! Interprets block operations. It accesses memory through the interpreter's
+//! checks, and also checks the alignment and overlap that an operation
+//! promises.
 
 use super::super::block::{Block, BlockKind, Match, Overlap};
 use super::{Error, Host, Machine, Number, ValueId, invalid};

@@ -1,20 +1,21 @@
-//! A comparison that the ranges of its operands decide.
+//! Decides comparisons from the ranges of their operands.
 //!
-//! A class bounds a value wherever it is read, and a shift down or a
-//! conversion of a bounded value is bounded by what it reads. A choice
-//! answers what its arms do, and an arm under `v < c` that answers `v`
-//! answers below `c`. So a float clamped to 255.0 has a pattern at most
-//! that one's, with no sign and no exponent field of all ones.
+//! A class bounds a value everywhere it is read. The result of shifting a
+//! bounded value down, or of converting it, is bounded too. A choice has a
+//! range that covers both of its arms, and an arm under `v < c` that yields `v`
+//! yields less than `c`. For example, a float clamped to 255.0 has a bit
+//! pattern of at most that of 255.0, so its sign bit is clear and its exponent
+//! isn't all ones.
 //!
-//! A number compared with itself is decided whatever it is, and so is one
-//! compared with a sum of the same terms written another way, such as
-//! `(a + 1) + (b - 1)` with `a + (c - (c - b))`.
+//! Comparing a number with itself needs no range. The same goes for a number
+//! compared with a sum of the same terms written differently, such as
+//! `(a + 1) + (b - 1)` and `a + (c - (c - b))`.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{Binary, Choice, Class, Direction, Op, Program, Relation, Simplify, ValueId};
 
-/// The least and greatest a value can be.
+/// The least and the greatest that a value can be.
 #[derive(Clone, Copy)]
 struct Span {
     low: u64,
@@ -34,7 +35,7 @@ impl Span {
         }
     }
 
-    /// What both spans allow.
+    /// Returns the numbers that are in both spans.
     fn within(self, other: Self) -> Self {
         Self {
             low: self.low.max(other.low),
@@ -42,7 +43,7 @@ impl Span {
         }
     }
 
-    /// What either span allows.
+    /// Returns the smallest span that covers both.
     fn or(self, other: Self) -> Self {
         Self {
             low: self.low.min(other.low),
@@ -50,13 +51,13 @@ impl Span {
         }
     }
 
-    /// The span, where it says anything and is not empty.
+    /// Returns the span, unless it is empty or allows every number.
     fn known(self) -> Option<Self> {
         (self.low <= self.high && (self.low, self.high) != (0, u64::MAX)).then_some(self)
     }
 }
 
-/// How many definitions a span or a sum is read back through.
+/// The most definitions to follow back when finding a span or a sum.
 const DEPTH: u8 = 4;
 
 /// A constant plus values each taken some number of times, modulo 2^64.
@@ -67,7 +68,7 @@ struct LinearSum {
 }
 
 impl Simplify<'_> {
-    /// The span of `value`, the sum of `sides`, where no sum of theirs wraps
+    /// Returns the span of `value`, the sum of `sides`, if the sum can't wrap
     /// at its class.
     fn sum_span(
         &self,
@@ -87,7 +88,8 @@ impl Simplify<'_> {
         })
     }
 
-    /// What a comparison answers for every value its operands can be.
+    /// Returns the answer of a comparison, if it is the same for every value
+    /// that its operands can have.
     pub(super) fn decided(
         &self,
         source: &Program,
@@ -110,11 +112,12 @@ impl Simplify<'_> {
         }
     }
 
-    /// Whether `left` and `right` are the same number: each the same
-    /// constant plus the same values taken the same number of times, modulo
-    /// the word. Every sum and difference read is exact or wraps at the
-    /// word, so each number is its terms modulo the word, and both are held
-    /// in a word.
+    /// Returns whether `left` and `right` are the same number. They are if both
+    /// have the same constant and the same values, each added the same number
+    /// of times, modulo the word.
+    ///
+    /// Every sum and difference that is followed is exact or wraps at the word,
+    /// so it equals its terms modulo the word. Both numbers fit in a word.
     fn same_sum(&self, source: &Program, left: ValueId, right: ValueId) -> bool {
         let mut sum = LinearSum::default();
         if !(self.summed(source, left, 1, DEPTH, &mut sum)
@@ -129,8 +132,8 @@ impl Simplify<'_> {
         sum.constant & kept == 0 && sum.terms.values().all(|times| times & kept == 0)
     }
 
-    /// Add `value` taken `times` times to `sum`, reading its sums and
-    /// differences `depth` deep: whether it is a number a word holds.
+    /// Adds `value` to `sum`, `times` times, following its sums and differences
+    /// `depth` deep. Returns false if some part doesn't fit in a word.
     fn summed(
         &self,
         source: &Program,
@@ -186,7 +189,8 @@ impl Simplify<'_> {
         }
     }
 
-    /// The span of `value` by what its definition reads.
+    /// Returns the span of `value` that follows from the instruction that
+    /// writes it.
     fn read_span(&self, source: &Program, value: ValueId, depth: u8) -> Option<Span> {
         let class = source.class(value);
         match self.wrote.op(value)? {
@@ -201,8 +205,8 @@ impl Simplify<'_> {
                     high: high.checked_shr(by.into()).unwrap_or(0),
                 })
             }
-            // A conversion keeps the low bits its class holds, so it takes
-            // nothing off a value its class already holds.
+            // A conversion keeps the low bits that fit its class, so a value
+            // that already fits is unchanged.
             Op::Convert { value } if matches!(class, Class::Bounded(_) | Class::Word) => {
                 let Span { low, high } = self.span(source, value, depth)?;
                 let kept = match class.width() {
@@ -229,8 +233,9 @@ impl Simplify<'_> {
         }
     }
 
-    /// The span of `value` where `test` answered `held`. A comparison
-    /// tested against zero holds where the test does not.
+    /// Returns the span of `value` where `test` has the answer `held`. If
+    /// `test` only compares another comparison with zero, that one has the
+    /// opposite answer.
     fn span_under(
         &self,
         source: &Program,

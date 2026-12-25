@@ -1,5 +1,5 @@
-# Read from its end, a list of one `False` matches no clause, and the
-# witness is written from the end too.
+# No clause matches `[False]`. The clauses read the list from its end, so the
+# message writes the missing case from the end too.
 last_two : List(Bool) -> Nat
 last_two([]) -> 0
 last_two([*_, True]) -> 1

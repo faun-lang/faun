@@ -1,6 +1,7 @@
-//! The operations a fused multiply-add computes, where some processors of a
-//! target have one and others do not, or none does: `fma` and a product's
-//! error.
+//! Lowers `fma` and the error of a product.
+//!
+//! Both use a fused multiply-add instruction. Some targets have it on every
+//! processor, some only on some processors, and some don't have it.
 
 use barb::float::{Float, Operation};
 
@@ -8,16 +9,16 @@ use super::{Binary, Class, FunctionId, Relation, ValueId, met};
 use crate::ir::Builder;
 use crate::ir::model::Direction;
 
-/// How a target without a fused multiply-add computes a recognized
-/// operation that needs one.
+/// The way to compute an operation that needs a fused multiply-add on a target
+/// that may lack one.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Fallback {
-    /// The definition, which runs where nothing faster is exact.
+    /// The library's own definition, used if nothing faster is exact.
     pub(super) body: FunctionId,
-    /// What answers whether the processor has the instruction, where some
-    /// processors of the target do.
+    /// A function that returns whether the processor has the instruction, if
+    /// only some processors of the target do.
     pub(super) available: Option<FunctionId>,
-    /// The target's routines for floats wider than its word, by operation.
+    /// The target's routines for floats wider than its word.
     pub(super) wide: Option<WideRoutines>,
 }
 
@@ -28,17 +29,18 @@ pub(super) struct WideRoutines {
     pub(super) mul: FunctionId,
 }
 
-/// Whether Barb proved a product's factors in the range where Dekker's
-/// product is exact, with the product where the program computed it, or
-/// lowering tests them.
+/// Whether Dekker's product is known to be exact for the factors.
+///
+/// `Proven` means that Barb proved them to be in range, and has the product if
+/// the program computed it. `Tested` means that the range is tested at run
+/// time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Split {
     Proven { product: Option<ValueId> },
     Tested,
 }
 
-/// `float` on `args`: the instruction where the processor has it, and
-/// otherwise `fallback`'s way.
+/// Writes `float` on `args`, with the instruction if the processor has it.
 pub(super) fn fused(
     b: &mut Builder,
     float: Float,
@@ -48,8 +50,8 @@ pub(super) fn fused(
 ) -> ValueId {
     let class = Class::fixed(float.format.bits());
     let operands = Operands::new(b, args);
-    // Asking the processor costs a load, a test and a branch, more than
-    // Dekker's product saves over a fused multiply-subtract.
+    // Testing for the instruction takes a load, a test and a branch. That costs
+    // more than the instruction saves over Dekker's product.
     let Some(available) = fallback.available.filter(|_| split == Split::Tested) else {
         return without(b, float, &operands, fallback, split);
     };
@@ -68,8 +70,8 @@ pub(super) fn fused(
     )[0]
 }
 
-/// `float` without the instruction: a product's error is Dekker's product
-/// where that is exact, and anything else is its definition.
+/// Writes `float` without the instruction. The error of a product uses Dekker's
+/// product where that is exact, and everything else calls the definition.
 fn without(
     b: &mut Builder,
     float: Float,
@@ -100,8 +102,9 @@ fn without(
     )[0]
 }
 
-/// A call's operands, and the patterns of those that are constants, which
-/// are read where the call is: a branch sees only its own constants.
+/// The operands of a call, and the bits of those that are constants. The bits
+/// are looked up before any branch is written, because code inside a branch can
+/// only look up the constants of that branch.
 struct Operands {
     values: Vec<ValueId>,
     patterns: Vec<Option<u64>>,
@@ -138,13 +141,14 @@ fn called(b: &mut Builder, float: Float, args: &[ValueId], body: FunctionId) -> 
     met(b, answer, class)
 }
 
-/// One where the binary64 factors `x` and `y` are outside the range where
-/// Dekker's product is exact, as `F64.product_error`'s definition tests it:
-/// a field less one past 2017, or the sum of the fields less 1076 past
-/// 1991. Each difference wraps below its least value.
+/// Returns one if Dekker's product may not be exact for the binary64 factors
+/// `x` and `y`. The test is the same as in the definition of
+/// `F64.product_error`.
 ///
-/// The fields are reckoned in 32 bits, which hold them and their sum, so a
-/// 32-bit target needs no pairs of words.
+/// The factors are out of range if either exponent field minus 1 is above 2017,
+/// or if the sum of the fields minus 1076 is above 1991. The subtractions wrap,
+/// so a value that is too low fails too. They use 32 bits, which hold the sum,
+/// so a 32-bit target needs no pairs of words.
 fn outside_dekker(b: &mut Builder, x: ValueId, y: ValueId) -> ValueId {
     let narrow = Class::fixed(32);
     let field = |b: &mut Builder, value| {
@@ -169,9 +173,10 @@ fn outside_dekker(b: &mut Builder, x: ValueId, y: ValueId) -> ValueId {
     b.binary(Binary::Or, outside, next)
 }
 
-/// `x * y - x * y` with the second product rounded, exactly, by Veltkamp's
-/// split of each factor and Dekker's product, in the order of
-/// `F64.product_error`'s definition.
+/// Writes `x * y` minus its rounded value, which this computes exactly.
+///
+/// It uses Veltkamp's split of each factor and Dekker's product, in the order
+/// of the definition of `F64.product_error`.
 fn dekker(
     b: &mut Builder,
     float: Float,

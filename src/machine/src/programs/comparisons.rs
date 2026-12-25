@@ -1,10 +1,11 @@
-//! Naturals that only reach comparisons, which preparation may pass as
-//! words, and naturals that must stay arbitrary-precision beside them.
+//! Naturals that are only compared, which can be passed as words, and similar
+//! ones that have to stay naturals.
 
 use crate::ir::{Binary, Class, FunctionId, Program, Relation};
 
-/// Distinct return values make equal, unsigned-less and unsigned-greater
-/// distinguishable at the machine's sign bit and at the largest word.
+/// Returns 1 if the first number is less, 2 if it is greater and 3 if they are
+/// equal. A wrong comparison, for example one that is signed, then changes the
+/// result.
 fn ordering(p: &mut Program) -> FunctionId {
     let order = p.declare("order", &[Class::Natural; 2], &[Class::Word]);
     p.define(order, |b, args| {
@@ -27,8 +28,8 @@ fn ordering(p: &mut Program) -> FunctionId {
     order
 }
 
-/// Every call orders exact 64-bit words, so `order` (the function
-/// answered) can take two words; the program answers 3.
+/// Every call compares numbers of 64 bits, so `order` can take two words.
+/// Returns the program, whose result is 3, and `order`.
 #[must_use]
 pub fn of_words() -> (Program, FunctionId) {
     let (mut p, main) = Program::new("main");
@@ -53,8 +54,8 @@ pub fn of_words() -> (Program, FunctionId) {
     (p, order)
 }
 
-/// One call orders a number past any word, so every call keeps the
-/// natural; the program answers 5.
+/// One call compares a number that doesn't fit in a word, so the parameters
+/// stay naturals. The program returns 5.
 #[must_use]
 pub fn one_past_a_word() -> Program {
     let (mut p, main) = Program::new("main");
@@ -70,8 +71,8 @@ pub fn one_past_a_word() -> Program {
     p
 }
 
-/// A compared parameter is also returned, so it stays natural; the
-/// program answers 1.
+/// One of the compared parameters is also returned, so it stays a natural. The
+/// program returns 1.
 #[must_use]
 pub fn a_compared_peer_escapes() -> Program {
     let (mut p, main) = Program::new("main");
