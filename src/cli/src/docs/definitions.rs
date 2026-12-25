@@ -174,7 +174,7 @@ impl Part {
     }
 
     /// The name of the definition it is part of.
-    fn definition(self) -> Option<Span> {
+    const fn definition(self) -> Option<Span> {
         match self {
             Self::Signature(signature) => Some(signature.name.0),
             Self::Clause(clause) => Some(clause.name.0),
