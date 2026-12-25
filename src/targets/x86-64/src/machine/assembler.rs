@@ -1,7 +1,8 @@
-//! Writes allocated code, one instruction to a method.
+//! Writes instructions, usually one for each method.
 //!
-//! The methods in [`folds`] look back at what was just written, and may write
-//! something shorter in its place.
+//! The methods in [`folds`] can replace the instructions before with shorter
+//! ones. [`Contents`] tracks which registers hold a known constant, so that
+//! [`Assembler::materialize`] can use it again.
 
 mod folds;
 
@@ -42,7 +43,7 @@ impl Assembler {
     ///
     /// If the label is already bound, or was made by another builder.
     pub(crate) fn bind(&mut self, label: Label) {
-        // A jump to the label can come from anywhere.
+        // The registers can hold anything else after a jump to the label.
         self.contents = Contents::default();
         self.code.bind(label);
     }
@@ -85,7 +86,8 @@ impl Assembler {
     }
 
     /// # Errors
-    /// Reports an unbound label or an instruction x86-64 does not have.
+    /// Returns one if a label is not bound, or if x86-64 has no such
+    /// instruction.
     pub(crate) fn finish(self) -> Result<Allocated, String> {
         if let Some((label, _)) = self.code.labels().find(|(_, position)| position.is_none()) {
             return Err(format!("x86 label l{} is not bound", label.index()));
@@ -106,7 +108,7 @@ impl Assembler {
         self.code.push(inst);
     }
 
-    /// Says how often what follows runs.
+    /// Sets how often the code after this runs.
     pub(crate) const fn write_for(&mut self, runs: Runs) {
         self.runs = runs;
     }
@@ -157,7 +159,7 @@ impl Assembler {
         }
     }
 
-    /// Write what follows for what source wrote at `line`.
+    /// Sets the source line of the code after this.
     pub(crate) const fn write_at(&mut self, line: Line) {
         self.code.write_at(line);
     }
@@ -254,8 +256,7 @@ impl Assembler {
         });
     }
 
-    /// Writes directly the instruction that [`Self::fold_store_immediate`]
-    /// leaves.
+    /// Writes the instruction that [`Self::fold_store_immediate`] writes.
     #[cfg(test)]
     pub(crate) fn store_immediate(
         &mut self,
@@ -358,8 +359,8 @@ impl Assembler {
         self.push(Inst::Truncate { dst, src, bits });
     }
 
-    /// Clear the register first: the conversion keeps the lanes above, and
-    /// would wait for whatever wrote them last.
+    /// The conversion keeps the upper lanes of `dst`, so without clearing them
+    /// first it would have to wait for the instruction that wrote them.
     pub(crate) fn float_of_whole(&mut self, bits: u16, dst: Reg, src: Reg) {
         self.float_bits(Bitwise::Xor, dst, dst, dst);
         self.push(Inst::FloatOfWhole { dst, src, bits });
@@ -465,7 +466,6 @@ impl Assembler {
         self.push(Inst::FloatCompareConstant { left, value, bits });
     }
 
-    /// Zero is written by clearing the register, and any other number loaded.
     pub(crate) fn float_constant(&mut self, dst: Reg, value: u64) {
         if value == 0 {
             self.float_bits(Bitwise::Xor, dst, dst, dst);
@@ -550,13 +550,14 @@ impl Assembler {
         });
     }
 
-    /// The flags are unchanged.
+    /// Writes `dst = base + index + plus` without changing the flags.
     pub(crate) fn add3(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32) {
         let (base, index) = match index {
             // `rsp` cannot be an index, so it must be the base.
             Some(Reg::Rsp) => (Reg::Rsp, Some(base)),
-            // `rbp` or `r13` as a base needs a displacement, even of zero.
-            // The other register as the base needs none.
+            // An address with `rbp` or `r13` as its base always has a
+            // displacement, even of zero. With the other register as its base
+            // it is shorter.
             Some(other) if base != Reg::Rsp && plus == 0 && base.low() == 5 && other.low() != 5 => {
                 (other, Some(base))
             }
@@ -586,8 +587,8 @@ impl Assembler {
         });
     }
 
-    /// [`Self::add3`] of numbers of `bits`, which in 32 or fewer clears the
-    /// high half as `add` does.
+    /// Writes `dst = base + index + plus` for numbers of `bits`. For 32 or
+    /// fewer, this clears the high half of `dst`, as `add` does.
     pub(crate) fn sum(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32, bits: u16) {
         self.add3(dst, base, index, plus);
         if bits <= 32 {

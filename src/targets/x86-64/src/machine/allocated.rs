@@ -1,4 +1,4 @@
-//! Code whose registers are allocated, and the constants it reads.
+//! A finished program: its instructions, and the float constants they load.
 
 use faun_machine::ir::{DataId, FunctionId, Line, Program};
 use faun_machine::targets::code::Code;
@@ -7,23 +7,21 @@ use super::{Inst, Label, Memory, SlotOffset as _};
 
 #[derive(Debug)]
 pub(crate) struct Allocated {
-    /// Every label is bound, which the builder checks when it finishes.
+    /// Every label is bound. [`super::Assembler::finish`] checks this.
     pub(super) code: Code<Inst>,
-    /// The functions are in layout order.
+    /// The first label of each function, in the order of the code.
     pub(super) functions: Vec<(FunctionId, Label)>,
-    /// Where each number a [`Inst::LoadConstant`] reads is in the program's
-    /// data, once [`Self::place_constants`] has put them there.
+    /// Empty until [`Self::place_constants`] runs.
     pub(super) constants: Constants,
 }
 
-/// The numbers the code loads, each once in the program's data for each
-/// width it is read at.
+/// Where each float constant is in the program's data.
 #[derive(Debug, Default)]
 pub(crate) struct Constants {
     placed: rustc_hash::FxHashMap<Constant, DataId>,
 }
 
-/// A number and how many bytes of it an instruction reads.
+/// A number, and how many bytes of it an instruction reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Constant {
     pub(crate) value: u64,
@@ -52,14 +50,13 @@ impl Inst {
 }
 
 impl Constants {
-    /// Where the data must start: on a word where it holds constants.
+    /// The alignment that the program's data needs for them.
     pub(crate) fn alignment(&self) -> usize {
         if self.placed.is_empty() { 1 } else { 8 }
     }
 
     /// # Panics
-    /// If the number was not placed, which encoding before
-    /// [`Allocated::place_constants`] would be.
+    /// If [`Allocated::place_constants`] has not run.
     pub(crate) fn data(&self, constant: Constant) -> DataId {
         *self
             .placed
@@ -80,15 +77,14 @@ impl Allocated {
         self.code.insts()
     }
 
-    /// Where source wrote each instruction.
+    /// The source line of each instruction.
     pub(crate) fn lines(&self) -> &[Line] {
         self.code.lines()
     }
 
-    /// Adds the numbers the code loads to the program's data, once each:
-    /// the 8-byte ones, then the 4-byte ones, the first on a word, so that
-    /// none crosses a cache line. A program that loads none keeps its data
-    /// as it was.
+    /// Adds each float constant that the code loads to the program's data. The
+    /// 8-byte ones come first and are aligned, so that none crosses a cache
+    /// line.
     pub(crate) fn place_constants(&mut self, program: &mut Program) {
         let mut constants: Vec<Constant> = Vec::new();
         for constant in self.code.insts().iter().filter_map(Inst::constant) {
@@ -115,8 +111,6 @@ impl Allocated {
         &self.constants
     }
 
-    /// # Panics
-    /// Never: finishing checked that every label is bound.
     pub(crate) fn label_position(&self, label: Label) -> usize {
         self.code
             .position(label)

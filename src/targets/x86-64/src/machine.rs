@@ -1,8 +1,8 @@
-//! The allocated x86-64 instruction sequence between lowering and encoding.
+//! The x86-64 instructions that the encoder can write.
 //!
-//! It is deliberately local to this target. Instructions name allocated
-//! physical registers, while labels, frame slots, and data references remain
-//! symbolic until encoding.
+//! Lowering writes them with [`Assembler`], after register allocation. They
+//! name real registers, but labels, frame slots and data get their addresses
+//! only when [`crate::encode`] writes the bytes.
 
 mod allocated;
 mod assembler;
@@ -22,7 +22,7 @@ pub(crate) enum Reg {
     Rax = 0,
     Rcx = 1,
     Rdx = 2,
-    /// Reserved for the process argument count.
+    /// Holds the number of arguments to the program.
     Rbx = 3,
     Rsp = 4,
     Rbp = 5,
@@ -121,9 +121,9 @@ impl Reg {
 pub(crate) enum Alu {
     Add,
     Subtract,
-    /// This is `adc`, which adds the carry flag and sets it again.
+    /// `adc`, which also adds the carry flag.
     AddCarry,
-    /// This is `sbb`, which subtracts the carry flag and sets it again.
+    /// `sbb`, which also subtracts the carry flag.
     SubtractBorrow,
     And,
     Or,
@@ -211,12 +211,12 @@ pub(crate) enum ScanDirection {
     Reverse,
 }
 
-/// A string instruction repeated `rcx` times, from `rdi` up.
+/// An instruction that writes `rcx` bytes, starting at `rdi`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StringMove {
-    /// `rep movsb`, from `rsi` up.
+    /// `rep movsb`, which copies the bytes from `rsi`.
     Copy,
-    /// `rep stosb`, of `al`.
+    /// `rep stosb`, which writes `al` to each byte.
     Fill,
 }
 
@@ -237,8 +237,9 @@ pub(crate) struct Address {
 }
 
 impl Address {
-    /// Corrects a displacement from this address for constants that were added
-    /// to its registers since. `added` lists each register and its constant.
+    /// Corrects `displacement` after constants were added to registers of this
+    /// address, so that both together still reach the same memory. `added`
+    /// lists each register and its constant.
     fn before(self, added: &[(Reg, i32)], displacement: i32) -> Option<i32> {
         added
             .iter()
@@ -270,8 +271,9 @@ pub(crate) enum Memory {
 }
 
 impl Memory {
-    /// The same memory as this was before the constants in `added` were added
-    /// to registers.
+    /// Returns the memory that this was before `added`, in terms of the
+    /// registers after it. `added` lists registers and the constants added to
+    /// them.
     fn before(self, added: &[(Reg, i32)]) -> Option<Self> {
         match self {
             Self::At(address, displacement) => {
@@ -286,21 +288,20 @@ impl Memory {
     }
 }
 
-/// What a number in memory is compared with.
+/// The other operand of a comparison with a number in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Against {
-    /// A register on the left, with memory on the right.
+    /// The register is the left operand.
     Left(Reg),
-    /// A register on the right, with memory on the left.
+    /// The register is the right operand.
     Right(Reg),
-    /// An immediate on the right.
+    /// The immediate is the right operand.
     Immediate(i32),
 }
 
 pub(crate) use faun_machine::targets::code::Label;
 
-/// A slot is eight bytes, and its byte offset is assigned only when the
-/// instruction is encoded.
+/// A slot has eight bytes.
 pub(crate) use faun_regalloc::FrameSlot;
 
 pub(crate) trait SlotOffset {
@@ -341,46 +342,46 @@ pub(crate) enum Packed {
     ShiftWide(faun_machine::ir::Direction, u8),
     Zero,
     Extend,
-    /// An operation on lanes of 16 bits, over sixteen lanes where wide and
-    /// otherwise eight.
+    /// An operation on 16 lanes of 16 bits if `wide`, and otherwise on 8.
     Words {
         op: Words,
         wide: bool,
     },
-    /// The low 16 bits of a word in each lane.
+    /// Copies the low 16 bits of a general register to each lane.
     BroadcastWords {
         wide: bool,
     },
     Shift(faun_machine::ir::Direction, u8),
     Pack,
-    /// A 256-bit operation of the lanes of the register named and the
-    /// source's, whichever way it divides them.
+    /// An operation on each lane of this register and `src`, 256 bits wide.
     Joined(Joined, Reg),
-    /// The source with each of its lanes of this many bits shifted.
+    /// Shifts each lane of `src`, 256 bits wide.
     ShiftLanes {
         direction: faun_machine::ir::Direction,
         bits: LaneBits,
         by: u8,
     },
-    /// The upper 128 bits of the source, and nothing above them.
+    /// Copies the upper 128 bits of `src` to the lower half of `dst`, and
+    /// clears the upper half.
     UpperHalf,
-    /// The low 128 bits of the source with their two halves exchanged.
+    /// Copies the low 128 bits of `src` with their two 64-bit halves
+    /// exchanged.
     SwapWords,
 }
 
-/// What two vectors of 256 bits are joined into.
+/// An operation on two vectors of 256 bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Joined {
-    /// Sums of lanes of 32 bits.
+    /// Adds 32-bit lanes.
     Add32,
-    /// Sums of lanes of 64 bits.
+    /// Adds 64-bit lanes.
     Add64,
-    /// Products of signed lanes of 16 bits, added to their neighbours' in
-    /// lanes of 32.
+    /// Multiplies signed 16-bit lanes and adds each two neighbouring products
+    /// into a 32-bit lane (`vpmaddwd`).
     PairProducts,
-    /// The least of lanes of 16 bits, unsigned.
+    /// The smaller of each two unsigned 16-bit lanes.
     Least,
-    /// The most of lanes of 16 bits, unsigned.
+    /// The larger of each two unsigned 16-bit lanes.
     Most,
     And,
     Or,
@@ -393,7 +394,7 @@ pub(crate) enum LaneBits {
     SixtyFour,
 }
 
-/// What each lane of 16 bits becomes, of itself and the source's.
+/// An operation on each 16-bit lane of `dst` and `src`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Words {
     Copy,
@@ -403,11 +404,13 @@ pub(crate) enum Words {
     And,
     Or,
     Xor,
-    /// All ones where it is more, as signed numbers, and otherwise zero.
+    /// All ones if the lane of `dst` is greater as a signed number, and
+    /// otherwise zero.
     More,
 }
 
-/// How two floats are compared for a mask. A NaN is above nothing.
+/// A comparison of two floats. A NaN is not above anything, and nothing is
+/// above a NaN.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FloatTest {
     Above,
@@ -423,9 +426,9 @@ impl FloatTest {
     }
 }
 
-/// How many bytes a vector of bytes holds: 16 in an `xmm` register with
-/// SSE2's encodings, which every level has, or 32 in a `ymm` register with
-/// AVX2's.
+/// The number of bytes in a vector. Sixteen fit in an `xmm` register and need
+/// only SSE2, which every level has. Thirty-two fit in a `ymm` register and
+/// need AVX2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lanes {
     Sixteen,
@@ -441,23 +444,22 @@ impl Lanes {
     }
 }
 
-/// An instruction on a vector of bytes. SSE2's forms overwrite their left
-/// operand, so at sixteen lanes `dst` must be `left`.
+/// An instruction on a vector of bytes. With sixteen lanes, `dst` must be the
+/// same register as `left`, because the SSE2 instructions overwrite their left
+/// operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ByteVector {
-    /// Every byte the low byte of the general register `src`.
+    /// Copies the low byte of the general register `src` to every byte.
     Broadcast {
         dst: Reg,
         src: Reg,
     },
-    /// The bytes at `base`, which is a multiple of the vector's width
-    /// where `aligned` says so.
+    /// If `aligned`, `base` must be a multiple of the vector's width.
     Load {
         dst: Reg,
         base: Reg,
         aligned: bool,
     },
-    /// Writes `src` at `base`, which need not be aligned.
     Store {
         src: Reg,
         base: Reg,
@@ -466,19 +468,20 @@ pub(crate) enum ByteVector {
         dst: Reg,
         src: Reg,
     },
-    /// Each byte all ones where `left` and `right` are equal, else zero.
+    /// Sets each byte to all ones if the bytes of `left` and `right` are
+    /// equal, and otherwise to zero.
     Equal {
         dst: Reg,
         left: Reg,
         right: Reg,
     },
-    /// Each byte the larger of `left`'s and `right`'s, unsigned.
+    /// Sets each byte to the larger one, as unsigned numbers.
     Max {
         dst: Reg,
         left: Reg,
         right: Reg,
     },
-    /// Each byte the smaller of `left`'s and `right`'s, unsigned.
+    /// Sets each byte to the smaller one, as unsigned numbers.
     Min {
         dst: Reg,
         left: Reg,
@@ -489,15 +492,14 @@ pub(crate) enum ByteVector {
         left: Reg,
         right: Reg,
     },
-    /// The high bit of each byte of `src`, the first lowest, into the
-    /// general register `dst`.
+    /// Collects the high bit of each byte of `src` in the general register
+    /// `dst`. The first byte gives the lowest bit.
     MoveMask {
         dst: Reg,
         src: Reg,
     },
-    /// `vzeroupper`, which a routine that wrote a `ymm` register runs
-    /// before it leaves, so that SSE code after it does not wait on the
-    /// upper halves.
+    /// `vzeroupper`. A routine that wrote a `ymm` register ends with this,
+    /// because SSE instructions are slow while the upper halves are in use.
     ZeroUpper,
 }
 
@@ -544,7 +546,7 @@ pub(crate) enum Inst {
         src: Reg,
         width: RegisterWidth,
     },
-    /// This is `xchg` at word width, and it leaves the flags unchanged.
+    /// `xchg` of two 64-bit registers.
     Exchange {
         left: Reg,
         right: Reg,
@@ -574,7 +576,6 @@ pub(crate) enum Inst {
         base: Reg,
         displacement: i32,
     },
-    /// A comparison of a number of `width` in memory with another.
     CompareMemory {
         width: MemoryWidth,
         memory: Memory,
@@ -585,7 +586,7 @@ pub(crate) enum Inst {
         dst: Reg,
         base: Reg,
         index: Reg,
-        /// The index is shifted left by this amount, from zero to three.
+        /// The index is shifted left by this many bits, from zero to three.
         scale: u8,
         displacement: i32,
     },
@@ -603,7 +604,7 @@ pub(crate) enum Inst {
         scale: u8,
         displacement: i32,
     },
-    /// The immediate is sign-extended to a word when a word is stored.
+    /// For a word, the processor extends the sign of the immediate to 64 bits.
     StoreImmediate {
         width: MemoryWidth,
         base: Reg,
@@ -616,8 +617,8 @@ pub(crate) enum Inst {
         dst: Reg,
         bits: u16,
     },
-    /// Sets the flags as `Narrow` to at most seven bits would, writing no
-    /// register.
+    /// Sets the flags as a `Narrow` to `bits` would, without writing a
+    /// register. `bits` is at most seven.
     TestLowBits {
         src: Reg,
         bits: u16,
@@ -628,50 +629,47 @@ pub(crate) enum Inst {
         by: u8,
         bits: u16,
     },
-    /// The shift count is in `cl`, and the shift is at word width.
+    /// Shifts 64 bits by the count in `cl`.
     ShiftByCount {
         direction: ShiftDirection,
         dst: Reg,
     },
-    /// BMI2's `shlx` or `shrx`, at word width, which leaves the flags as
-    /// they were.
+    /// `shlx` or `shrx` from BMI2, on 64 bits. These leave the flags alone.
     ShiftAnywhere {
         direction: ShiftDirection,
         dst: Reg,
         src: Reg,
         count: Reg,
     },
-    /// The count is the immediate, or CL when there is none, and for byte
-    /// and halfword rotates the input is already zero-extended to the full
-    /// register.
+    /// Rotates by the count in `cl` if `by` is `None`. A number of 8 or 16
+    /// bits must already have zeros above it.
     RotateLeft {
         dst: Reg,
         src: Reg,
         bits: u16,
         by: Option<u8>,
     },
-    /// When `src` is zero, the zero flag is set and `dst` is undefined, so the
-    /// code that follows tests the flag before it reads `dst`.
+    /// If `src` is zero, this sets the zero flag and `dst` is undefined, so
+    /// the code after it has to test the flag first.
     BitScan {
         direction: ScanDirection,
         dst: Reg,
         src: Reg,
         width: RegisterWidth,
     },
-    /// `popcnt` is past the baseline, so it is emitted only from
-    /// [`crate::features::Level::V2`].
+    /// `popcnt`, which needs [`crate::features::Level::V2`].
     PopCount {
         dst: Reg,
         src: Reg,
         width: RegisterWidth,
     },
-    /// `bswap`, which has no form with a source of its own.
+    /// `bswap`, which reverses the bytes of `dst`.
     SwapBytes {
         dst: Reg,
         width: RegisterWidth,
     },
-    /// Signed and unsigned multiplication agree on the low word, and no
-    /// instruction reads the high half.
+    /// `imul`, which gives the low 64 bits of the product. They are the same
+    /// for signed and unsigned numbers.
     Multiply {
         dst: Reg,
         src: Reg,
@@ -682,9 +680,8 @@ pub(crate) enum Inst {
         immediate: i32,
         bits: u16,
     },
-    /// The multiplier is three, five or nine, and the flags are left
-    /// unchanged because the result is computed as an address that is never
-    /// read.
+    /// `dst = src * times + plus`, as one `lea`, which leaves the flags alone.
+    /// `times` has to be three, five or nine.
     Scale {
         dst: Reg,
         src: Reg,
@@ -692,8 +689,8 @@ pub(crate) enum Inst {
         plus: i32,
         bits: u16,
     },
-    /// The sum is computed as an address that is never read, so the flags are
-    /// left unchanged and neither operand needs to be `dst`.
+    /// `dst = base + index + plus`, as one `lea`, which leaves the flags
+    /// alone.
     Add3 {
         dst: Reg,
         base: Reg,
@@ -701,29 +698,29 @@ pub(crate) enum Inst {
         plus: i32,
         width: RegisterWidth,
     },
-    /// `Add3` with an index that is scaled.
+    /// `Add3` with a scaled index.
     ScaledAdd {
         dst: Reg,
         address: IndexedAddress,
         plus: i32,
         width: RegisterWidth,
     },
-    /// This divides `rdx` and `rax` by `divisor`, with the quotient in `rax`
-    /// and the remainder in `rdx`.
+    /// Divides the number with its high half in `rdx` and its low half in
+    /// `rax`. The quotient goes to `rax` and the remainder to `rdx`.
     Divide {
         divisor: Reg,
         width: RegisterWidth,
     },
-    /// This is `inc`, which sets every flag but the carry, so a loop can count
-    /// without losing the carry between its digits.
+    /// `inc`, which leaves the carry flag alone. A loop over the digits of a
+    /// big number can count with it and still pass a carry to the next digit.
     Increment {
         dst: Reg,
     },
-    /// This multiplies `rax` by `rcx` and puts the high word in `rdx` and the
-    /// low word in `rax`.
+    /// Multiplies `rax` by `rcx`. The high word of the product goes to `rdx`
+    /// and the low word to `rax`.
     MultiplyWide,
-    /// BMI2's `mulx` with both destinations `dst`, which then holds the high
-    /// word of the product of `rdx` and `src`.
+    /// Sets `dst` to the high word of the product of `rdx` and `src`, using
+    /// `mulx` from BMI2.
     HighProduct {
         dst: Reg,
         src: Reg,
@@ -733,39 +730,38 @@ pub(crate) enum Inst {
         right: Reg,
         bits: u16,
     },
-    /// Binary operations before V3 tie their result to the left input, sqrt has
-    /// independent operands, and a fused multiply-add adds the product of
-    /// `left` and `right` to `dst`.
+    /// A fused multiply-add adds the product of `left` and `right` to `dst`.
+    /// Below V3, a binary operation needs `dst` to be the same register as
+    /// `left`.
     Float {
         float: barb::float::Float,
         dst: Reg,
         left: Reg,
         right: Option<Reg>,
     },
-    /// `cvttss2si` or `cvttsd2si` into a whole register: the integer part
-    /// of the float in `src`, rounded toward zero.
+    /// `cvttss2si` or `cvttsd2si`, which rounds a float toward zero and writes
+    /// the 64-bit integer.
     Truncate {
         dst: Reg,
         src: Reg,
         bits: u16,
     },
-    /// `cvtsi2ss` or `cvtsi2sd` from a whole register, into the low lane of
-    /// `dst`.
+    /// `cvtsi2ss` or `cvtsi2sd`, which converts a 64-bit integer to a float.
+    /// It leaves the upper lanes of `dst` alone.
     FloatOfWhole {
         dst: Reg,
         src: Reg,
         bits: u16,
     },
-    /// `andps`, `orps` or `xorps`, which give the bits the integer operation
-    /// would across the whole vector register.
+    /// `andps`, `orps` or `xorps` on the whole vector register.
     FloatBits {
         op: Bitwise,
         dst: Reg,
         left: Reg,
         right: Reg,
     },
-    /// `vcmpss` or `vcmpsd`: all ones in `dst` where the floats compare so,
-    /// else zero.
+    /// `vcmpss` or `vcmpsd`, which sets `dst` to all ones if the test is true,
+    /// and otherwise to zero.
     FloatMask {
         test: FloatTest,
         dst: Reg,
@@ -773,8 +769,8 @@ pub(crate) enum Inst {
         right: Reg,
         bits: u16,
     },
-    /// `vblendvps` or `vblendvpd`: `then` where `mask` is ones, else
-    /// `otherwise`.
+    /// `vblendvps` or `vblendvpd`, which copies `then` if `mask` is all ones,
+    /// and `otherwise` if it is zero.
     FloatBlend {
         dst: Reg,
         mask: Reg,
@@ -782,30 +778,29 @@ pub(crate) enum Inst {
         otherwise: Reg,
         bits: u16,
     },
-    /// The number from the program's constants, zero-extended to the whole
-    /// vector register: `movss` where it fits 32 bits, else `movsd`.
+    /// Loads `value` from the program's data and clears the rest of the vector
+    /// register. This is `movss` if the value fits 32 bits, and otherwise
+    /// `movsd`.
     LoadConstant {
         dst: Reg,
         value: u64,
     },
-    /// A binary operation of `left` with a number from the program's
-    /// constants, read where it is.
+    /// A binary operation whose right operand is `value`, in the program's
+    /// data.
     FloatWithConstant {
         left: Reg,
         float: barb::float::Float,
         dst: Reg,
         value: u64,
     },
-    /// [`Self::FloatCompare`] of `left` with a number from the program's
-    /// constants.
+    /// [`Self::FloatCompare`] of `left` with `value`, in the program's data.
     FloatCompareConstant {
         left: Reg,
         value: u64,
         bits: u16,
     },
-    /// [`Self::Float`] with its last operand read from memory, as wide as
-    /// the format. A square root reads nothing else, and its `left` is
-    /// `dst`.
+    /// [`Self::Float`] with its last operand in memory. That is the only
+    /// operand of a square root, whose `left` has to be `dst`.
     FloatLoad {
         float: barb::float::Float,
         dst: Reg,
@@ -813,7 +808,7 @@ pub(crate) enum Inst {
         address: Address,
         displacement: i32,
     },
-    /// [`Self::FloatCompare`] of `left` with a number read from memory.
+    /// [`Self::FloatCompare`] of `left` with a float in memory.
     FloatCompareLoad {
         left: Reg,
         address: Address,
@@ -821,32 +816,35 @@ pub(crate) enum Inst {
         bits: u16,
     },
     Syscall,
-    /// A word of the thread's own block, which `fs` points at, into `dst`.
+    /// Loads the word at this displacement in the thread's own block, which
+    /// `fs` points to.
     LoadThread {
         dst: Reg,
         displacement: i32,
     },
-    /// The word at `base`, which another thread may write, into `dst`. It is
-    /// not a `Load`, since folding one into a later reader would read this
-    /// word after the words loaded in between.
+    /// Loads the word at `base`, which another thread may write.
+    ///
+    /// A [`Self::Load`] can be folded into a later instruction, and would then
+    /// read the word after any loads in between. This one stays in order.
     LoadShared {
         dst: Reg,
         base: Reg,
     },
-    /// Exchanges `with` and the word at `base`, as one step no other thread
-    /// sees half of, and which every other access keeps its side of.
+    /// Exchanges `with` and the word at `base` in one atomic step. Loads and
+    /// stores before it finish first, and those after it start later.
     ExchangeMemory {
         base: Reg,
         with: Reg,
     },
-    /// Leaf `eax` of the processor's identification, into `eax`, `ebx`,
-    /// `ecx` and `edx`.
+    /// Reads leaf `eax` of the processor information into `eax`, `ebx`, `ecx`
+    /// and `edx`.
     Cpuid,
-    /// The extended control register `ecx`, into `edx:eax`.
+    /// Reads the extended control register numbered `ecx` into `edx` and
+    /// `eax`.
     Xgetbv,
     RepeatString(StringMove),
-    /// A user program may not run `hlt`, so the processor faults and the
-    /// kernel ends the program with `SIGSEGV`.
+    /// `hlt`. A user program is not allowed to run it, so the kernel ends the
+    /// program with `SIGSEGV`.
     Halt,
     LoadFrame {
         dst: Reg,
@@ -878,7 +876,7 @@ pub(crate) enum Inst {
         condition: Condition,
         dst: Reg,
     },
-    /// `cmov`: `src` into `dst` where `condition` holds.
+    /// `cmov`, which copies `src` to `dst` if `condition` holds.
     MoveIf {
         condition: Condition,
         dst: Reg,
@@ -891,8 +889,7 @@ pub(crate) enum Inst {
     Call {
         target: Label,
     },
-    /// The target is code the program did not write, and it follows the C
-    /// calling convention.
+    /// Calls code from outside the program with the C calling convention.
     CallRegister {
         target: Reg,
     },
@@ -904,8 +901,9 @@ pub(crate) enum Inst {
 }
 
 impl Inst {
-    /// Without this check, a wrong-bank operand would silently encode as an
-    /// unrelated physical register with the same instruction bit fields.
+    /// Whether each operand is a general or a vector register as the
+    /// instruction needs. The encoder writes only the low bits of a register
+    /// number, so `xmm1` in place of `rcx` would become `rcx`.
     #[expect(
         clippy::too_many_lines,
         reason = "exhaustive bank contract for the physical instruction vocabulary"
@@ -1090,7 +1088,6 @@ impl Inst {
             Self::ShiftAnywhere {
                 dst, src, count, ..
             } => !dst.is_xmm() && !src.is_xmm() && !count.is_xmm(),
-            // `rsp` cannot be a scaled index register.
             Self::Scale { dst, src, .. } => !dst.is_xmm() && !src.is_xmm() && src != Reg::Rsp,
             Self::ScaledAdd {
                 dst,
@@ -1164,8 +1161,9 @@ impl Transfer for Inst {
     }
 }
 
-/// How a register is narrowed to its low bits. The encoder writes what this
-/// says and a branch asks it whether the flags were set, so the two agree.
+/// The instruction that clears the high bits of a register. The encoder and
+/// the folds both use this, because some of the instructions set the flags and
+/// others do not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Narrowing {
     Clear,
@@ -1179,7 +1177,7 @@ pub(crate) enum Narrowing {
 
 impl Narrowing {
     /// # Panics
-    /// If `bits` is wider than a register, which verification refuses.
+    /// If `bits` is over 64, which [`Allocated`] never contains.
     pub(crate) fn of(bits: u16) -> Self {
         match bits {
             0 => Self::Clear,
@@ -1193,8 +1191,8 @@ impl Narrowing {
         }
     }
 
-    /// Whether the flags then say `NotEqual` where what is left is not zero.
-    /// A zero extension and a move leave the flags as they were.
+    /// Whether the flags are then `NotEqual` if the result is not zero. A zero
+    /// extension and a move leave the flags alone.
     pub(crate) const fn sets_flags(self) -> bool {
         matches!(self, Self::And(_))
     }
