@@ -534,9 +534,12 @@ impl Parser<'_> {
             self.line = start;
             let marks = self.stacks.marks();
             // Lines indented below a failed one are most likely its own, and
-            // what is wrong with them follows from its error.
-            let follows_failure =
-                failed_column.is_some_and(|failed| self.row_column(start) > failed);
+            // what is wrong with them follows from its error. In a file, so
+            // are those indented as much as one that is itself indented.
+            let follows_failure = failed_column.is_some_and(|failed| {
+                let column = self.row_column(start);
+                column > failed || column == failed && column > 0 && enclosing == Enclosing::File
+            });
             match self
                 .line()
                 .and_then(|line| self.line_end(enclosing).map(|()| line))
@@ -556,7 +559,9 @@ impl Parser<'_> {
                         // The lines of an unclosed block are read again as
                         // the file's own.
                         self.errors.retain(|earlier| earlier.span != mistake.span);
-                        self.errors.push(mistake);
+                        if !self.follows_on_row(&mistake) {
+                            self.errors.push(mistake);
+                        }
                     }
                     self.recover(start, marks, failures, enclosing);
                     let span = self.written_since(start);
@@ -564,6 +569,18 @@ impl Parser<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the row of `error` failed before it, and a bracket that no
+    /// longer pairs then ended the item it was in.
+    fn follows_on_row(&self, error: &SyntaxError) -> bool {
+        self.errors.last().is_some_and(|last| {
+            let between = Span {
+                start: last.span.start,
+                end: error.span.start,
+            };
+            between.start < between.end && !between.text(self.source).contains('\n')
+        })
     }
 
     /// Past [`ERRORS_SHOWN`] failures, the parse no longer follows what was
@@ -728,6 +745,13 @@ impl Parser<'_> {
             ..self.unexpected()
         }
         .asserted();
+        // `f(x)) -> …` in a method block, which that bracket ends.
+        if self.peek() == Kind::RParen
+            && !self.breaks_line()
+            && matches!(self.tokens[self.at + 1].kind, Kind::Arrow | Kind::KwIf)
+        {
+            return self.here(token_errors::unopened(")", "("));
+        }
         let message = match kind {
             _ if asserted.is_some() => asserted.unwrap_or_else(definitions::call_defines_nothing),
             _ if is_indented => definitions::indented_line_defines_nothing(),

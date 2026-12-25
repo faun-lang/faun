@@ -74,6 +74,26 @@ pub fn unclosed(open: &str, close: &str) -> Message {
     Message::new(format!("this `{open}` needs a closing `{close}`"))
 }
 
+/// A bracket that ends a block, a list or a record above the last of its lines.
+#[must_use]
+pub fn closes_early(close: &str) -> Message {
+    let ended = match close {
+        "]" => "list",
+        "}" => "record",
+        _ => "block",
+    };
+    Message::new(format!("this `{close}` ends its {ended} too early"))
+        .note(format!("the next line is indented as part of the {ended}"))
+        .help("remove it")
+}
+
+/// `f(x) ->` or `pattern then` above several indented lines and a `)`.
+#[must_use]
+pub fn unopened_body(before: &str) -> Message {
+    Message::new(format!("this `{before}` needs a `(` after it"))
+        .help(format!("write `{before} (`"))
+}
+
 /// `(a, b]`, whose `close` is no partner of its `open`.
 #[must_use]
 pub fn mismatched(open: &str, close: &str, partner: &str) -> Message {
