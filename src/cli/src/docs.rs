@@ -25,7 +25,8 @@ use std::path::{Path, PathBuf};
 
 use faun_diagnostics::Diagnostic;
 use faun_diagnostics::commands::{cannot_create, cannot_write};
-use faun_diagnostics::warnings::undocumented;
+use faun_diagnostics::diagnostic::Message;
+use faun_diagnostics::warnings::{comment_above_header, undocumented};
 use faun_frontend::ast::{Item, Span};
 use faun_frontend::check::written_scheme;
 use faun_frontend::modules::{LoadedModule, LoadedProgram};
@@ -242,6 +243,9 @@ impl Pages<'_> {
     fn module(&self, id: ModuleId, title: &str, directory: &str) -> Vec<Page> {
         let module = self.program().module(id);
         let source = self.program().source(id).text();
+        if let Some(header) = definitions::header_below_comment(source) {
+            self.warn(id, header, comment_above_header());
+        }
         let mut page = Page {
             path: format!("{directory}index.html"),
             title: title.to_owned(),
@@ -327,18 +331,21 @@ impl Pages<'_> {
         ))
     }
 
+    fn warn(&self, id: ModuleId, span: Span, warning: Message) {
+        let mut warnings = self.warnings.borrow_mut();
+        let place = (self.program().module(id).path.clone(), span.start);
+        if warnings.places.insert(place) {
+            let warning = warning.at_source(self.program().source(id), span);
+            warnings.given.push(warning.into_warning());
+        }
+    }
+
     /// `definition` with its link, warned of where it has no comment.
     fn placed(&self, id: ModuleId, prefix: &str, definition: Definition) -> Definition {
         let file = &self.program().module(id).path;
-        if definition.comment.is_empty() {
-            let mut warnings = self.warnings.borrow_mut();
-            let place = (file.clone(), definition.name_span.start);
-            if warnings.places.insert(place) {
-                let warning = undocumented(&format!("{prefix}{}", definition.name))
-                    .at_source(self.program().source(id), definition.name_span)
-                    .into_warning();
-                warnings.given.push(warning);
-            }
+        if definition.comment.is_empty() && !definition.is_derived {
+            let warning = undocumented(&format!("{prefix}{}", definition.name));
+            self.warn(id, definition.name_span, warning);
         }
         let signature =
             (definition.signature.clone()).or_else(|| self.inferred_signature(id, &definition));
