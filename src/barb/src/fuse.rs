@@ -21,7 +21,8 @@ use super::recognised::Recognised;
 use super::sequence::{self, SequenceConstructors};
 use super::walk;
 use super::{
-    Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId, TypeShape,
+    Arm, Atom, Body, Expr, ExprId, FnId, Intrinsic, Local, Program, SequenceOperation, TypeId,
+    TypeShape,
 };
 
 /// Fuses every producer whose list has exactly one reader.
@@ -946,7 +947,7 @@ impl Fusion<'_> {
 
     /// If a producer counts through a number, that number was also bound by the
     /// longest list the target can store. The fused loop must still check it;
-    /// see `AS_LENGTH`.
+    /// see [`Intrinsic::AsLength`].
     fn checked_length(
         &mut self,
         producer: FnId,
@@ -971,7 +972,9 @@ impl Fusion<'_> {
         if let Some(&id) = self.as_lengths.get(&ty) {
             return id;
         }
-        let id = self.program.declare(super::split::AS_LENGTH, &[ty], ty);
+        let id = self
+            .program
+            .declare(Intrinsic::AsLength.symbol(), &[ty], ty);
         self.pure.insert(id);
         self.as_lengths.insert(ty, id);
         id

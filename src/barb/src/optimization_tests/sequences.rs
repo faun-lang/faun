@@ -451,7 +451,7 @@ fn forwards_unbuilt_list_length() {
         .map(|&f| p.name(p.function(f).name).to_owned())
         .collect();
     names.sort();
-    assert_eq!(names, [crate::split::AS_LENGTH, "upto+total"]);
+    assert_eq!(names, [crate::Intrinsic::AsLength.symbol(), "upto+total"]);
 }
 
 #[test]
@@ -2267,7 +2267,7 @@ fn forwards_only_the_length_of_a_walk_that_always_emits() {
         // The interpreter returns zero for an external. Replace the length
         // check with the identity, which is what it does for small numbers.
         if !stop {
-            let check = super::named(&p, crate::split::AS_LENGTH);
+            let check = super::named(&p, crate::Intrinsic::AsLength.symbol());
             p.define(check, |_, args| args[0]);
         }
         for count in [0, 1, 4] {

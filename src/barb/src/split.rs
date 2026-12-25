@@ -9,8 +9,8 @@ use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::{
-    Arm, Atom, Body, ConstId, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
-    Range, SequenceOperation, TypeId, TypeShape, type_shape, walk,
+    Arm, Atom, Body, ConstId, ConstantView, CtorId, Expr, ExprId, FnId, Intrinsic, Local,
+    Operation, Program, Range, SequenceOperation, TypeId, TypeShape, type_shape, walk,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,8 +99,8 @@ fn declared(
     let result = split.function(id).result;
     let copy = split.declare(&name, &params, result);
     let dispatch = split.declare(&format!("{name}.asked"), &params, result);
-    let fails =
-        (found.fallback == Fallback::OutOfMemory).then(|| split.declare(TOO_LONG, &[], result));
+    let fails = (found.fallback == Fallback::OutOfMemory)
+        .then(|| split.declare(Intrinsic::TooLong.symbol(), &[], result));
     Some(Walk {
         id,
         copy,
@@ -211,33 +211,6 @@ struct Walk {
     /// The call to make if the count is too large for a list, when the loop
     /// builds one. Such a loop can't finish.
     fails: Option<FnId>,
-}
-
-/// The external that a loop calls if the list it would build is too long.
-///
-/// Lowering reports it as a failed allocation. It never returns, so the
-/// analysis gives it no result.
-pub const TOO_LONG: &str = "faun.too_long";
-
-/// The external that checks that a number fits as a list length on the target.
-///
-/// Fusion calls it when it removes a list, because building a list that is too
-/// long would have failed. Lowering reports a failed allocation if the number
-/// doesn't fit.
-pub const AS_LENGTH: &str = "faun.as_length";
-
-pub(crate) fn as_length(program: &Program, id: FnId) -> bool {
-    match &program.function(id).definition {
-        super::Definition::External { symbol } => program.name(*symbol) == AS_LENGTH,
-        super::Definition::Body(_) => false,
-    }
-}
-
-pub(crate) fn never_returns(program: &Program, id: FnId) -> bool {
-    match &program.function(id).definition {
-        super::Definition::External { symbol } => program.name(*symbol) == TOO_LONG,
-        super::Definition::Body(_) => false,
-    }
 }
 
 struct Test {
