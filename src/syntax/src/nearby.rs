@@ -517,6 +517,11 @@ impl<'a> Unexpected<'a> {
     }
 }
 
+/// The code at `span`, where a help can show it.
+pub(crate) fn short(span: Span, source: &str) -> Option<&str> {
+    Some(span.text(source)).filter(|code| is_short(code))
+}
+
 /// Whether a help can show `code` in a sentence.
 pub(crate) fn is_short(code: &str) -> bool {
     !code.contains('\n') && code.chars().count() <= LONGEST_SHOWN

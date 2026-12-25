@@ -20,8 +20,9 @@ use super::block_line::{BlockLine, arrow_parameters};
 use super::discarded::discarded;
 use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
-use super::lines::{self, Grouped, Grouping, Line, MethodBlock, Read, Typed, WhereList, Written};
-use super::nearby::is_short;
+use super::lines::{Grouped, Grouping, Line, MethodBlock, Read, Typed, WhereList, Written};
+use super::nearby::{is_short, short};
+use super::patterns::Patterns;
 use super::unexpected::Unexpected;
 use faun_diagnostics::ERRORS_SHOWN;
 use faun_diagnostics::diagnostic::Message;
@@ -1654,7 +1655,14 @@ impl Parser<'_> {
     }
 
     fn short(&self, span: Span) -> Option<&str> {
-        Some(span.text(self.source)).filter(|written| is_short(written))
+        short(span, self.source)
+    }
+
+    const fn patterns(&mut self) -> Patterns<'_> {
+        Patterns {
+            tree: &mut self.tree,
+            source: self.source,
+        }
     }
 
     fn binary(&mut self, looser: u8) -> Parsed<ExprId> {
@@ -1776,7 +1784,7 @@ impl Parser<'_> {
             return Ok(self.add(span, ExprKind::Match(value, arms)));
         }
         let next = self.current;
-        let pattern = lines::pattern(&mut self.tree, written, self.source)?;
+        let pattern = self.patterns().pattern(written)?;
         if next.kind == Kind::KwIs {
             return Err(SyntaxError::late(
                 LateCheck::Unordered,
@@ -2074,7 +2082,7 @@ impl Parser<'_> {
             .items;
         self.expect(Kind::Bar, "`|`")?;
         let body = self.expr()?;
-        let patterns = lines::parameters(&mut self.tree, None, parameters, self.source)?;
+        let patterns = self.patterns().parameters(None, parameters)?;
         let span = open.span().through(self.tree[body].span);
         Ok(self.add(span, ExprKind::Lambda(patterns, body)))
     }
@@ -2297,7 +2305,7 @@ impl Parser<'_> {
                 Results::unguarded(self.guarded_result(Case::Arm)?)
             }
         };
-        let pattern = lines::pattern(&mut self.tree, written, self.source)?;
+        let pattern = self.patterns().pattern(written)?;
         Ok(Arm { pattern, results })
     }
 
@@ -2360,8 +2368,11 @@ impl Parser<'_> {
         self.not_a_definition(open, last)?;
         self.note("a new line");
         let close = self.expect(Kind::RParen, "`)`")?;
-        let lines =
-            lines::statements(&mut self.tree, &self.stacks.statements[mark..], self.source)?;
+        let lines = Patterns {
+            tree: &mut self.tree,
+            source: self.source,
+        }
+        .statements(&self.stacks.statements[mark..])?;
         self.stacks.statements.truncate(mark);
         Ok(self.add(open.span().through(close.span()), ExprKind::Block(lines)))
     }

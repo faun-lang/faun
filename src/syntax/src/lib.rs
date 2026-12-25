@@ -41,6 +41,8 @@ mod likely;
 mod lines;
 pub mod literal;
 mod nearby;
+mod patterns;
+mod placement;
 mod reordered;
 mod unexpected;
 pub mod ungrouped;
@@ -167,7 +169,7 @@ fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> Parse
     }
     let mut discarded = Vec::new();
     if errors.is_empty() {
-        for discard in lines::discarded_values(&module.tree, source) {
+        for discard in placement::discarded_values(&module.tree, source) {
             let mistake = foreign_line(&discard.error, &joints, &tokens, source);
             if mistake.is_some() || discard.is_certain {
                 errors.push(mistake.unwrap_or(discard.error));
@@ -207,7 +209,7 @@ fn validate_module(
     tokens: &[lex::Token],
     source: &str,
 ) -> Result<(), SyntaxError> {
-    lines::validate(&module.items, &module.tree, source)?;
+    placement::validate(&module.items, &module.tree, source)?;
     reordered::validate(tokens, source)?;
     literal::validate(tokens, source)
 }
