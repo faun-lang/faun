@@ -8,6 +8,8 @@ use faun_machine::targets::{SymbolTable, Target, prepare};
 use crate::{X86_64, X86_64_LINUX};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod effects;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod floats;
 
 mod abi;

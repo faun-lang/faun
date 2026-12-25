@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use super::machine::{Alu, Condition, Inst, Reg};
+use super::machine::{Alu, Condition, Inst};
 use faun_machine::targets::code::{Code, Label};
 use faun_machine::targets::jumps::{landings, thread, tidy};
 
@@ -43,8 +43,8 @@ fn loop_test(code: &Code<Inst>, label: Label, at: usize) -> Option<Range<usize>>
     let start = code.position(label)?;
     let insts = code.insts();
     let test = *insts.get(start)?;
-    if !matches!(test, Inst::CompareMemory { .. }) {
-        compared_registers(test)?;
+    if !is_register_compare(test) && !matches!(test, Inst::CompareMemory { .. }) {
+        return None;
     }
     let Inst::Jump {
         condition: Some(_),
@@ -90,6 +90,13 @@ impl Comparison {
         true
     }
 
+    /// Whether the flags still describe the compared registers after `inst`.
+    fn holds_after(&self, inst: Inst) -> bool {
+        let effects = inst.effects();
+        let compared = self.instruction.effects().reads;
+        !effects.changes_flags && !effects.writes.intersects(compared)
+    }
+
     /// Whether the flags answer the compare `inst` too, with `next`, which
     /// reads it, changed where they say it another way.
     ///
@@ -110,11 +117,6 @@ impl Comparison {
     }
 }
 
-struct Registers {
-    left: Reg,
-    right: Option<Reg>,
-}
-
 /// Two shifts by one distance each test whether it is under the word size,
 /// and the two tests are written one after the other, with the first
 /// branch between them. The test that one float is below another is two
@@ -129,7 +131,7 @@ fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
         if labelled[at] != 0 {
             flags = None;
         }
-        if compared_registers(inst).is_some() {
+        if is_register_compare(inst) {
             let next = insts.get_mut(at + 1).filter(|_| labelled[at + 1] == 0);
             match &flags {
                 Some(comparison) if comparison.answers(inst, next) => kept[at] = false,
@@ -140,18 +142,14 @@ fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
         let Some(comparison) = &mut flags else {
             continue;
         };
-        match inst {
-            Inst::Jump {
-                condition: Some(condition),
-                ..
-            } => {
-                kept[at] = comparison.record_jump(condition);
-            }
-            _ => match quiet_write(inst) {
-                Quiet::Nothing => {}
-                Quiet::Writes(reg) if !has_operand(comparison.instruction, reg) => {}
-                Quiet::Writes(_) | Quiet::Loud => flags = None,
-            },
+        if let Inst::Jump {
+            condition: Some(condition),
+            ..
+        } = inst
+        {
+            kept[at] = comparison.record_jump(condition);
+        } else if !comparison.holds_after(inst) {
+            flags = None;
         }
     }
     let dropped = kept.iter().any(|&keep| !keep);
@@ -161,31 +159,18 @@ fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
     dropped
 }
 
-const fn compared_registers(inst: Inst) -> Option<Registers> {
-    match inst {
+/// Whether `inst` only compares registers, and constants with registers.
+const fn is_register_compare(inst: Inst) -> bool {
+    matches!(
+        inst,
         Inst::Alu {
             op: Alu::Compare | Alu::Test,
-            dst,
-            src,
             ..
-        } => Some(Registers {
-            left: dst,
-            right: Some(src),
-        }),
-        Inst::AluImmediate {
+        } | Inst::AluImmediate {
             op: Alu::Compare | Alu::Test,
-            dst,
             ..
-        } => Some(Registers {
-            left: dst,
-            right: None,
-        }),
-        Inst::FloatCompare { left, right, .. } => Some(Registers {
-            left,
-            right: Some(right),
-        }),
-        _ => None,
-    }
+        } | Inst::FloatCompare { .. }
+    )
 }
 
 /// Make a jump where floats are above, or are not, one where they are not
@@ -206,49 +191,10 @@ const fn test_equal(inst: &mut Inst) -> bool {
     true
 }
 
-fn has_operand(inst: Inst, reg: Reg) -> bool {
-    compared_registers(inst)
-        .is_some_and(|Registers { left, right }| left == reg || right == Some(reg))
-}
-
-/// What an instruction writes when it leaves the flags and control flow
-/// alone.
-enum Quiet {
-    /// Memory only, or nothing.
-    Nothing,
-    Writes(Reg),
-    /// It may change the flags or transfer control.
-    Loud,
-}
-
-const fn quiet_write(inst: Inst) -> Quiet {
-    match inst {
-        Inst::Store { .. }
-        | Inst::StoreIndexed { .. }
-        | Inst::StoreImmediate { .. }
-        | Inst::StoreFrame { .. }
-        | Inst::PushImmediate(_)
-        | Inst::PushRegister { .. } => Quiet::Nothing,
-        Inst::Move { dst, .. }
-        | Inst::Pop { dst }
-        | Inst::MoveImmediate32 { dst, .. }
-        | Inst::MoveSignExtendedImmediate32 { dst, .. }
-        | Inst::MoveImmediate64 { dst, .. }
-        | Inst::Load { dst, .. }
-        | Inst::LoadIndexed { dst, .. }
-        | Inst::LoadFrame { dst, .. }
-        | Inst::SetIf { dst, .. }
-        | Inst::LoadDataAddress { dst, .. }
-        | Inst::Scale { dst, .. }
-        | Inst::Add3 { dst, .. } => Quiet::Writes(dst),
-        _ => Quiet::Loud,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::RegisterWidth;
+    use crate::machine::{Reg, RegisterWidth};
 
     fn jump(condition: Option<Condition>, target: Label) -> Inst {
         Inst::Jump { condition, target }

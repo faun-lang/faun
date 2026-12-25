@@ -6,6 +6,7 @@
 
 mod allocated;
 mod assembler;
+mod effects;
 
 pub(crate) use allocated::{Allocated, Constants};
 pub(crate) use assembler::Assembler;
@@ -226,8 +227,8 @@ pub(crate) struct Address {
 }
 
 impl Address {
-    /// The displacement that reaches from this address what `displacement`
-    /// reached before each register in `added` had its constant added.
+    /// Corrects a displacement from this address for constants that were added
+    /// to its registers since. `added` lists each register and its constant.
     fn before(self, added: &[(Reg, i32)], displacement: i32) -> Option<i32> {
         added
             .iter()
@@ -256,6 +257,23 @@ impl Address {
 pub(crate) enum Memory {
     At(Address, i32),
     Frame(FrameSlot),
+}
+
+impl Memory {
+    /// The same memory as this was before the constants in `added` were added
+    /// to registers.
+    fn before(self, added: &[(Reg, i32)]) -> Option<Self> {
+        match self {
+            Self::At(address, displacement) => {
+                let displacement = address.before(added, displacement)?;
+                Some(Self::At(address, displacement))
+            }
+            Self::Frame(_) => {
+                let moved = added.iter().any(|&(reg, _)| reg == Reg::Rsp);
+                (!moved).then_some(self)
+            }
+        }
+    }
 }
 
 /// What a number in memory is compared with.
@@ -876,34 +894,6 @@ pub(crate) enum Inst {
 }
 
 impl Inst {
-    /// Whether this is known to leave the flags and `reg` as they were.
-    fn keeps(self, reg: Reg) -> bool {
-        match self {
-            Self::Store { .. }
-            | Self::StoreIndexed { .. }
-            | Self::StoreImmediate { .. }
-            | Self::StoreFrame { .. } => true,
-            Self::Move { dst, .. }
-            | Self::Load { dst, .. }
-            | Self::LoadIndexed { dst, .. }
-            | Self::LoadFrame { dst, .. }
-            | Self::Scale { dst, .. }
-            | Self::Add3 { dst, .. }
-            | Self::ScaledAdd { dst, .. }
-            | Self::ShiftAnywhere { dst, .. }
-            | Self::MoveIf { dst, .. }
-            | Self::LoadConstant { dst, .. }
-            | Self::Float { dst, .. }
-            | Self::FloatLoad { dst, .. }
-            | Self::FloatWithConstant { dst, .. }
-            | Self::FloatBits { dst, .. }
-            | Self::FloatMask { dst, .. }
-            | Self::FloatBlend { dst, .. }
-            | Self::Truncate { dst, .. } => dst != reg,
-            _ => false,
-        }
-    }
-
     /// Without this check, a wrong-bank operand would silently encode as an
     /// unrelated physical register with the same instruction bit fields.
     #[expect(

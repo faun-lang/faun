@@ -53,7 +53,7 @@ impl Assembler {
         Ok(program)
     }
 
-    fn push(&mut self, inst: Inst) {
+    pub(crate) fn push(&mut self, inst: Inst) {
         self.code.push(inst);
     }
 

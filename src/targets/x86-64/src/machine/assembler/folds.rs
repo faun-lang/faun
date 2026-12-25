@@ -1,5 +1,7 @@
 //! Folds of an instruction into the ones written just before it.
 
+use faun_regalloc::RegSet;
+
 use super::Assembler;
 use crate::machine::{
     Address, Against, Alu, Condition, Inst, Label, Memory, MemoryWidth, Narrowing, Reg,
@@ -156,68 +158,53 @@ impl Assembler {
         src
     }
 
-    /// Reads a constant just loaded into `src` where it is instead, past
-    /// moves and spills of other registers, when `src` is a vector register
-    /// the load wrote for this reader alone.
-    pub(crate) fn fold_float_constant(&mut self, src: Reg) -> Option<u64> {
+    /// Finds the last instruction that reads or writes `reg`, if the code from
+    /// there on has no label, jump or call. That instruction can then move to
+    /// the end, as far as `reg` is concerned.
+    fn last_touch(&self, reg: Reg) -> Option<usize> {
         let insts = self.code.insts();
-        let past = |inst: &Inst| match *inst {
-            Inst::StoreFrame { src: stored, .. } => stored != src,
-            Inst::LoadFrame { dst, .. } => dst != src,
-            Inst::Move {
-                dst, src: moved, ..
-            } => dst != src && moved != src,
-            _ => false,
-        };
-        let end = insts.len() - insts.iter().rev().take_while(|inst| past(inst)).count();
-        let at = end.checked_sub(1)?;
-        if self.code.labelled_from(at) {
-            return None;
-        }
-        let Inst::LoadConstant { dst, value } = insts[at] else {
+        let recent = insts.len().saturating_sub(REACH)..insts.len();
+        let at = recent.rev().find(|&at| insts[at].effects().touches(reg))?;
+        (!self.code.labelled_from(at + 1)).then_some(at)
+    }
+
+    /// Removes the load of a float constant into `src` and returns the
+    /// constant. The caller must be the only reader of `src`.
+    pub(crate) fn fold_float_constant(&mut self, src: Reg) -> Option<u64> {
+        let at = self.last_touch(src)?;
+        let Inst::LoadConstant { value, .. } = self.code.insts()[at] else {
             return None;
         };
-        if dst != src {
-            return None;
-        }
         self.code.remove(at);
         Some(value)
     }
 
-    /// The load that wrote `loaded`, and what it read, where the next
-    /// instruction can read the memory itself. Nothing since the load writes
-    /// memory or `loaded`, or reads `loaded`. A register of the address may
-    /// only have had a constant added, which the displacement takes back.
+    /// Finds the load that wrote `loaded`, if the next instruction can read
+    /// the same memory itself. No instruction since the load may write memory or
+    /// use `loaded`.
+    ///
+    /// Adding a constant to a register of the address is fine. After
+    /// `mov eax, [rcx]` and `add rcx, 8`, the same number is at `[rcx - 8]`.
     fn load_of(&self, loaded: Reg) -> Option<(usize, MemoryWidth, Memory)> {
-        let insts = self.code.insts();
-        let mut written = Vec::new();
+        let at = self.last_touch(loaded)?;
+        let (load, since) = self.code.insts()[at..].split_first()?;
+        let (width, memory) = memory_loaded(load, loaded)?;
         let mut added = Vec::new();
-        for at in (0..insts.len()).rev().take(LOAD_REACH) {
-            if self.code.labelled_from(at + 1) {
+        let mut written = RegSet::EMPTY;
+        for inst in since {
+            let effects = inst.effects();
+            if effects.writes_memory {
                 return None;
             }
-            if let Inst::LoadFrame { dst, slot } = insts[at]
-                && dst == loaded
-            {
-                return Some((at, MemoryWidth::Word, Memory::Frame(slot)));
+            match constant_added(inst) {
+                Some(sum) => added.push(sum),
+                None => written |= effects.writes,
             }
-            let Some((width, address, displacement)) = loaded_from(&insts[at], loaded) else {
-                match constant_added(&insts[at]) {
-                    Some((reg, _)) if reg == loaded => return None,
-                    Some(sum) => added.push(sum),
-                    None => written.push(register_written_only(&insts[at], loaded)?),
-                }
-                continue;
-            };
-            let moved = written.contains(&address.base)
-                || address.index.is_some_and(|index| written.contains(&index));
-            if moved {
-                return None;
-            }
-            let displacement = address.before(&added, displacement)?;
-            return Some((at, width, Memory::At(address, displacement)));
         }
-        None
+        if written.intersects(memory.registers()) {
+            return None;
+        }
+        Some((at, width, memory.before(&added)?))
     }
 
     /// Where the load that wrote `loaded`, for the next instruction alone,
@@ -436,30 +423,23 @@ impl Assembler {
         true
     }
 
-    /// Spills, reloads and moves of other registers may follow the constant,
-    /// because an allocator often spills the register an operation is about
-    /// to overwrite just before the operation.
+    /// Removes the instructions that wrote a constant into `src` and returns
+    /// the constant. The caller must be the only reader of `src`.
+    ///
+    /// The allocator often spills the register that an operation is about to
+    /// overwrite, so there can be a store between the constant and its reader.
     fn remove_written_constant(&mut self, src: Reg, bits: u16) -> Option<i32> {
-        let insts = self.code.insts();
-        let past = |inst: &Inst| match *inst {
-            Inst::StoreFrame { src: stored, .. } => stored != src,
-            Inst::LoadFrame { dst, .. } => dst != src,
-            Inst::Move {
-                dst, src: moved, ..
-            } => dst != src && moved != src,
-            _ => false,
-        };
-        let end = insts.len() - insts.iter().rev().take_while(|inst| past(inst)).count();
+        let last = self.last_touch(src)?;
         let WrittenConstant {
-            instructions: written,
+            instructions,
             immediate,
-        } = written_constant(&insts[..end], src, bits)?;
-        // A jump to the first instruction still enters the replacement.
-        // A jump into or past the materialization could skip the constant.
-        if self.code.labelled_from(end - written + 1) {
+        } = written_constant(&self.code.insts()[..=last], src, bits)?;
+        let first = last + 1 - instructions;
+        // A jump to `first` still works. A jump to `last` would skip the push.
+        if self.code.labelled_from(first + 1) {
             return None;
         }
-        for at in (end - written..end).rev() {
+        for at in (first..=last).rev() {
             self.code.remove(at);
         }
         Some(immediate)
@@ -616,26 +596,13 @@ impl Assembler {
     /// changed the flags.
     fn flags_writer(&self, reg: Reg, end: usize) -> Option<usize> {
         let insts = self.code.insts();
-        let mut at = end;
-        loop {
-            at = at.checked_sub(1)?;
-            if self.code.labelled_from(at + 1) {
-                return None;
-            }
-            match insts[at] {
-                inst if inst.keeps(reg) => {}
-                Inst::SetIf { dst, .. }
-                | Inst::Narrow { dst, .. }
-                | Inst::Alu { dst, .. }
-                | Inst::AluImmediate { dst, .. }
-                | Inst::Shift { dst, .. }
-                    if dst == reg =>
-                {
-                    return Some(at);
-                }
-                _ => return None,
-            }
-        }
+        let recent = end.saturating_sub(REACH)..end;
+        let at = recent.rev().find(|&at| {
+            let effects = insts[at].effects();
+            effects.changes_flags || effects.writes.contains(reg)
+        })?;
+        let written = insts[at].effects().writes == RegSet::just(reg);
+        (written && !self.code.labelled_from(at + 1)).then_some(at)
     }
 }
 
@@ -646,20 +613,29 @@ const fn can_skip_zero_test(op: Alu, wrote: u16, tested: u16) -> bool {
     op.writes_plain_result() && (wrote <= 32 || tested > 32)
 }
 
-/// How far back an operation looks for the load of its operand. A
-/// loop that loads an element and then computes what to multiply it by has
-/// ten instructions between.
-const LOAD_REACH: usize = 16;
+/// How many instructions a fold looks back through. A loop that loads an
+/// element and then computes what to multiply it by can have ten instructions
+/// between the two.
+const REACH: usize = 16;
 
-/// What a load into `loaded` read: how much, and from where.
-fn loaded_from(inst: &Inst, loaded: Reg) -> Option<(MemoryWidth, Address, i32)> {
-    let (width, dst, base, index, scale, displacement) = match *inst {
+/// Returns what a load into `loaded` read, or `None` for any other
+/// instruction.
+fn memory_loaded(inst: &Inst, loaded: Reg) -> Option<(MemoryWidth, Memory)> {
+    let (dst, width, memory) = match *inst {
+        Inst::LoadFrame { dst, slot } => (dst, MemoryWidth::Word, Memory::Frame(slot)),
         Inst::Load {
             width,
             dst,
             base,
             displacement,
-        } => (width, dst, base, None, 0, displacement),
+        } => {
+            let address = Address {
+                base,
+                index: None,
+                scale: 0,
+            };
+            (dst, width, Memory::At(address, displacement))
+        }
         Inst::LoadIndexed {
             width,
             dst,
@@ -667,13 +643,17 @@ fn loaded_from(inst: &Inst, loaded: Reg) -> Option<(MemoryWidth, Address, i32)> 
             index,
             scale,
             displacement,
-        } => (width, dst, base, Some(index), scale, displacement),
+        } => {
+            let address = Address {
+                base,
+                index: Some(index),
+                scale,
+            };
+            (dst, width, Memory::At(address, displacement))
+        }
         _ => return None,
     };
-    if dst != loaded {
-        return None;
-    }
-    Some((width, Address { base, index, scale }, displacement))
+    (dst == loaded).then_some((width, memory))
 }
 
 /// The register an instruction adds a constant to at word width, and the
@@ -702,38 +682,6 @@ fn constant_added(inst: &Inst) -> Option<(Reg, i32)> {
         } if dst == base => Some((dst, plus)),
         _ => None,
     }
-}
-
-/// The one register an instruction writes, where it writes nothing else but
-/// the flags: it writes no memory, goes nowhere, and does not read `kept`.
-fn register_written_only(inst: &Inst, kept: Reg) -> Option<Reg> {
-    let (dst, read) = match *inst {
-        Inst::LoadFrame { dst, .. }
-        | Inst::LoadConstant { dst, .. }
-        | Inst::LoadDataAddress { dst, .. }
-        | Inst::XorSelf { dst }
-        | Inst::MoveImmediate32 { dst, .. }
-        | Inst::MoveSignExtendedImmediate32 { dst, .. }
-        | Inst::MoveImmediate64 { dst, .. }
-        | Inst::AluImmediate { dst, .. } => (dst, [None, None]),
-        Inst::Load { dst, base, .. } => (dst, [Some(base), None]),
-        Inst::LoadIndexed {
-            dst, base, index, ..
-        } => (dst, [Some(base), Some(index)]),
-        Inst::Add3 {
-            dst, base, index, ..
-        } => (dst, [Some(base), index]),
-        Inst::ScaledAdd { dst, address, .. } => (dst, [Some(address.base), Some(address.index)]),
-        Inst::Move { dst, src, .. } => (dst, [Some(src), None]),
-        Inst::Float {
-            dst, left, right, ..
-        } => (dst, [Some(left), right]),
-        Inst::FloatLoad { dst, left, .. } | Inst::FloatWithConstant { dst, left, .. } => {
-            (dst, [Some(left), None])
-        }
-        _ => return None,
-    };
-    (dst != kept && !read.contains(&Some(kept))).then_some(dst)
 }
 
 /// A shift by a constant other than zero sets the zero flag by what it
@@ -1359,7 +1307,7 @@ mod tests {
         narrow.load(MemoryWidth::Bits32, Reg::Xmm1, Reg::Rdi, 0);
         assert_eq!(narrow.fold_float_load(Reg::Xmm1, 64), None);
         let mut far = loaded_then(|b| {
-            for _ in 0..LOAD_REACH {
+            for _ in 0..REACH {
                 b.add3(Reg::Rax, Reg::Rax, None, 1);
             }
         });
