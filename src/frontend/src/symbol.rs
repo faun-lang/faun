@@ -6,6 +6,7 @@
 
 use rustc_hash::{FxBuildHasher, FxHashMap as HashMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::borrow::Cow;
 use std::hash::BuildHasher;
 
 /// An interned spelling owned by one [`Symbols`] collection.
@@ -22,7 +23,7 @@ impl Symbol {
 /// Own interned spellings for one frontend invocation.
 ///
 /// A snapshot writes the spellings alone, in order, since a symbol is its
-/// index, and reading them back interns each again.
+/// index, and reading them back only hashes each again.
 #[derive(Clone, Debug, Default)]
 pub struct Symbols {
     names: Vec<Name>,
@@ -33,26 +34,17 @@ pub struct Symbols {
 
 #[derive(Clone, Debug)]
 struct Name {
-    text: Box<str>,
+    /// One from a snapshot stays in it.
+    text: Cow<'static, str>,
     spelling_start: usize,
     before: Option<Symbol>,
 }
 
-impl Name {
-    fn new(text: Box<str>, before: Option<Symbol>) -> Self {
-        // A module prefix ends at the last separator. Its ASCII bytes
-        // cannot split a UTF-8 character.
-        let spelling_start = text
-            .as_bytes()
-            .windows(2)
-            .rposition(|pair| pair == b"$$")
-            .map_or(0, |at| at + 2);
-        Self {
-            text,
-            spelling_start,
-            before,
-        }
-    }
+/// A module prefix ends at the last separator. Its ASCII bytes cannot split a
+/// UTF-8 character.
+fn spelling_start(text: &str) -> usize {
+    let mut pairs = text.as_bytes().windows(2);
+    pairs.rposition(|pair| pair == b"$$").map_or(0, |at| at + 2)
 }
 
 impl Symbols {
@@ -62,17 +54,20 @@ impl Symbols {
     ///
     /// Panics after more than `u32::MAX` distinct names in one invocation.
     pub fn intern(&mut self, text: &str) -> Symbol {
-        self.intern_text(text)
+        let hash = hash(text);
+        self.lookup(hash, text)
+            .unwrap_or_else(|| self.add(hash, text.to_owned().into(), spelling_start(text)))
     }
 
-    fn intern_text(&mut self, text: impl AsRef<str> + Into<Box<str>>) -> Symbol {
-        let hash = hash(text.as_ref());
-        if let Some(found) = self.lookup(hash, text.as_ref()) {
-            return found;
-        }
+    /// Adds a name that is not here yet, of the hash given.
+    fn add(&mut self, hash: u64, text: Cow<'static, str>, spelling_start: usize) -> Symbol {
         let symbol = Symbol(u32::try_from(self.names.len()).expect("fewer than 2^32 symbols"));
         let before = self.last.insert(hash, symbol);
-        self.names.push(Name::new(text.into(), before));
+        self.names.push(Name {
+            text,
+            spelling_start,
+            before,
+        });
         symbol
     }
 
@@ -128,25 +123,33 @@ impl Symbols {
     }
 }
 
+/// Every spelling in one text, which takes less time to read than each on its
+/// own, then the length of each and where its spelling starts.
+type Written<T> = (T, Vec<(usize, usize)>);
+
 impl Serialize for Symbols {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.names.iter().map(|name| &name.text))
+        let texts: String = self.names.iter().map(|name| &*name.text).collect();
+        let names = self.names.iter();
+        let names = names.map(|name| (name.text.len(), name.spelling_start));
+        let written: Written<_> = (texts, names.collect());
+        written.serialize(serializer)
     }
 }
 
-impl<'de> Deserialize<'de> for Symbols {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let names = Vec::<Box<str>>::deserialize(deserializer)?;
+impl Deserialize<'static> for Symbols {
+    fn deserialize<D: Deserializer<'static>>(deserializer: D) -> Result<Self, D::Error> {
+        let (mut texts, names) = Written::<&'static str>::deserialize(deserializer)?;
         let count = names.len();
         let mut symbols = Self {
-            names: Vec::with_capacity(count),
+            // A program adds names of its own.
+            names: Vec::with_capacity(count * 2),
             last: HashMap::with_capacity_and_hasher(count, FxBuildHasher),
         };
-        for name in names {
-            symbols.intern_text(name);
-        }
-        if symbols.len() != count {
-            return Err(serde::de::Error::custom("a spelling is written twice"));
+        for (length, spelling_start) in names {
+            let (text, rest) = texts.split_at(length);
+            texts = rest;
+            symbols.add(hash(text), text.into(), spelling_start);
         }
         Ok(symbols)
     }
@@ -192,14 +195,12 @@ mod tests {
         let mut symbols = Symbols::default();
         let left = symbols.intern("a$$field");
         let right = symbols.intern("b$$field");
-        let names = vec!["a$$field", "b$$field"];
-        let bytes = postcard::to_stdvec(&names).unwrap();
-        assert_eq!(postcard::to_stdvec(&symbols).unwrap(), bytes);
-        let restored: Symbols = postcard::from_bytes(&bytes).unwrap();
+        let bytes: &'static [u8] = postcard::to_stdvec(&symbols).unwrap().leak();
+        let restored: Symbols = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(restored.find("a$$field"), Some(left));
+        assert_eq!(restored.text(right), "b$$field");
         assert_eq!(restored.spelling(left), restored.spelling(right));
         assert_eq!(restored.order(left, right), std::cmp::Ordering::Less);
-        let duplicate = postcard::to_stdvec(&["x", "x"]).unwrap();
-        assert!(postcard::from_bytes::<Symbols>(&duplicate).is_err());
     }
 
     /// Names are ordered by their spelling, not by when each was first

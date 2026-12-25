@@ -44,9 +44,11 @@ pub(crate) fn host(root: &Path, target: &str) -> PathBuf {
 /// The text of the built-in module at `path`, where it names one.
 pub(crate) fn built_in(path: &Path) -> Option<&'static str> {
     let relative = path.strip_prefix(BUILT_IN).ok()?;
+    // Comparing whole paths takes them apart, so look at how they end first.
+    let last = relative.file_name()?.to_str()?;
     FILES
         .iter()
-        .find(|(name, _)| Path::new(name) == relative)
+        .find(|(name, _)| name.ends_with(last) && Path::new(name) == relative)
         .map(|(_, text)| *text)
 }
 

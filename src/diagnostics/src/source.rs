@@ -1,5 +1,6 @@
 //! Source text, and places in it.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -106,22 +107,22 @@ impl SourceId {
 pub struct Source {
     id: SourceId,
     name: PathBuf,
-    text: String,
+    text: Cow<'static, str>,
 }
 
 impl Source {
     #[must_use]
-    pub const fn new(id: SourceId, name: PathBuf, text: String) -> Self {
+    pub const fn new(id: SourceId, name: PathBuf, text: Cow<'static, str>) -> Self {
         Self { id, name, text }
     }
 
     #[must_use]
     pub fn detached(name: &Path, text: String) -> Self {
-        Self::new(SourceId::DETACHED, name.to_owned(), text)
+        Self::new(SourceId::DETACHED, name.to_owned(), text.into())
     }
 
     #[must_use]
-    pub fn into_text(self) -> String {
+    pub fn into_text(self) -> Cow<'static, str> {
         self.text
     }
 

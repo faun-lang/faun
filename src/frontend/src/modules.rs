@@ -16,6 +16,7 @@ mod similar;
 
 use rustc_hash::FxHashMap as HashMap;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -805,15 +806,19 @@ fn import_paths(syntax: &Module, file: &Source) -> Vec<ImportPath> {
         .collect()
 }
 
-fn read_source(path: &Path, built_in: Option<&str>) -> Result<String, Diagnostic> {
+fn read_source(
+    path: &Path,
+    built_in: Option<&'static str>,
+) -> Result<Cow<'static, str>, Diagnostic> {
     if let Some(text) = built_in {
-        return Ok(text.to_owned());
+        return Ok(text.into());
     }
     // Reading a device or a pipe may block indefinitely.
     if !path.is_file() {
         return Err(not_a_file(path));
     }
-    fs::read_to_string(path).map_err(|error| cannot_read(path, error))
+    let read = fs::read_to_string(path).map(Cow::Owned);
+    read.map_err(|error| cannot_read(path, error))
 }
 
 fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, ModuleFileError> {

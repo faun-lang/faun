@@ -372,7 +372,7 @@ impl Loader {
     fn read_module(
         &mut self,
         path: &Path,
-        built_in: Option<&str>,
+        built_in: Option<&'static str>,
     ) -> Result<ParsedModule, Diagnostic> {
         let name = self.shown(path);
         if let Some(root) = self.fetched.take_root(path) {
@@ -382,7 +382,7 @@ impl Loader {
             return Ok(ParsedModule { file, syntax });
         }
         let text = match self.fetched.open_text(path) {
-            Some(open) => open.to_owned(),
+            Some(open) => open.to_owned().into(),
             None => read_source(path, built_in)?,
         };
         let file = self.sources.insert(name, text);

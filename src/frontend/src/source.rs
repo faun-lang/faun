@@ -4,6 +4,7 @@
 //! byte ranges.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -26,11 +27,15 @@ impl Sources {
     /// # Panics
     /// Panics when the next identity reaches `u32::MAX`, which is reserved for
     /// detached syntax.
-    pub fn add(&mut self, name: impl Into<PathBuf>, text: impl Into<String>) -> SourceId {
+    pub fn add(
+        &mut self,
+        name: impl Into<PathBuf>,
+        text: impl Into<Cow<'static, str>>,
+    ) -> SourceId {
         self.insert(name.into(), text.into()).id()
     }
 
-    pub(crate) fn insert(&mut self, name: PathBuf, text: String) -> Arc<Source> {
+    pub(crate) fn insert(&mut self, name: PathBuf, text: Cow<'static, str>) -> Arc<Source> {
         let raw = u32::try_from(self.files.len()).expect("fewer than 2^32 source files");
         assert_ne!(raw, u32::MAX, "the detached source ID stays reserved");
         let file = Arc::new(Source::new(SourceId::new(raw), name, text));
