@@ -4,7 +4,7 @@
 //! moved into the one calling it and made a loop.
 
 use super::{TARGET, programs, read, status};
-use faun_machine::targets::Target as _;
+use faun_machine::targets::{Target as _, prepare};
 
 /// More steps than the stack has frames for: x86-64's eight megabytes,
 /// wasmtime's half megabyte, the 6502's page.
@@ -19,7 +19,7 @@ fn steps(small: u64) -> u64 {
 /// That `text`'s `main!`, run `steps` deep, exits with `expected`.
 fn ends_with(text: &str, steps: u64, expected: u64) {
     let program = read(&text.replace("STEPS", &steps.to_string())).unwrap();
-    let program = TARGET.prepare(&program).unwrap();
+    let program = prepare(&TARGET, &program).unwrap();
     assert_eq!(u64::try_from(status(&program)).unwrap(), expected % 97);
 }
 
@@ -255,7 +255,7 @@ fn listed(at: usize, n: u64, xs: &[u64]) -> (usize, Vec<u64>) {
 #[test]
 fn machine_functions_hand_each_other_their_words() {
     for (name, program, expected) in programs::tails::all(steps(3_000)) {
-        let program = TARGET.prepare(&program).unwrap();
+        let program = prepare(&TARGET, &program).unwrap();
         let found = status(&program);
         if name == "passes many by turns" && !TARGET.budget().carries(10, 7) {
             assert_ne!(found, 0, "{name}: a gap");

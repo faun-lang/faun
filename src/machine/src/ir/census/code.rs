@@ -7,7 +7,7 @@ use super::super::{
     Binary, Builder, Class, DataId, Exit, FunctionId, Offset, Op, Program, RegionId, Returns,
     Terminator, ValueId, Width,
 };
-use crate::targets::Target;
+use crate::targets::{self, Accepted, Target};
 use Class::{Address as A, Word as W};
 
 #[derive(Debug)]
@@ -33,15 +33,15 @@ pub struct Counters {
 ///
 /// # Errors
 /// Returns target preparation and validation errors.
-pub fn prepare(
+pub fn prepare<'t>(
+    target: &'t dyn Target,
     program: &Program,
-    target: &dyn Target,
     fd: u64,
-) -> Result<(Program, Counters), String> {
+) -> Result<(Accepted<'t>, Counters), String> {
     if target.name() != "x86_64-linux" {
         return Err("code census requires x86_64-linux".into());
     }
-    let mut p = target.prepare(program)?;
+    let mut p = targets::prepare(target, program)?.into_program();
     let words = slots(&p);
     if i32::try_from(words.saturating_mul(8)).is_err() {
         return Err("code census exceeds the addressable counter table".into());
@@ -65,10 +65,8 @@ pub fn prepare(
     if pass.next > words {
         return Err("code census exceeded the counter table".into());
     }
-    super::super::validate(&result).map_err(|e| format!("code census: {e}"))?;
-    target.accepts(&result)?;
     Ok((
-        result,
+        Accepted::by(target, result)?,
         Counters {
             runs: pass.runs,
             words,

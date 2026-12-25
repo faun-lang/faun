@@ -16,7 +16,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use faun_machine::targets::Target;
+use faun_machine::targets::{SymbolTable, compile};
 use faun_mos6502::Mos6502Sim65;
 
 #[path = "../../../machine/tests/support/expressions.rs"]
@@ -83,9 +83,7 @@ fn from_standard_input(source: &str) -> String {
 fn measure(source: &str, case: Option<Case>) -> (usize, Vec<u64>) {
     let program = faun::lower(&from_standard_input(source), &Mos6502Sim65)
         .expect("a guarded source expression");
-    let image = Mos6502Sim65
-        .compile_machine_ir(&program)
-        .expect("scalar compilation");
+    let image = compile(&Mos6502Sim65, &program, SymbolTable::Omitted).expect("scalar compilation");
     let dir = std::env::temp_dir().join(format!(
         "faun-expression-cost-{}-{case:?}-{}",
         std::process::id(),

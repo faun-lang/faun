@@ -9,7 +9,7 @@
 //! lists of `Nat` share Barb's helpers with the program's other lists of
 //! `Nat`, such as a range's, so Barb inlines differently.
 
-use faun_machine::targets::{SymbolTable, Target};
+use faun_machine::targets::{SymbolTable, Target, compile};
 use faun_mos6502::Mos6502Sim65;
 use faun_wasm32::Wasm32Wasi;
 use faun_x86_64::X86_64_LINUX;
@@ -71,7 +71,7 @@ fn image(package: &Package, target: &dyn Target) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("{}", error.message));
     let program = faun_driver::optimize(barb, target);
     faun_machine::lower_to_machine_ir(&program, &target.routines())
-        .and_then(|ir| target.compile_machine_ir_with(&ir, SymbolTable::Omitted))
+        .and_then(|ir| compile(target, &ir, SymbolTable::Omitted))
         .unwrap()
 }
 

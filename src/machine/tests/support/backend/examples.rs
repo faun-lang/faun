@@ -3,7 +3,7 @@ use super::{
     corpus, crates, execute, execute_counts, execute_with_input, faun, fs, programs, read, status,
     written,
 };
-use faun_machine::targets::Target as _;
+use faun_machine::targets::{SymbolTable, Target as _, compile, prepare};
 
 /// Lists of every kind of element, built from a number the program is
 /// passed so nothing is evaluated before it runs, then joined, reversed,
@@ -54,9 +54,7 @@ fn preserves_values_across_list_layouts() {
              {KINDS}"
         );
         let program = read(&text).unwrap_or_else(|e| panic!("{first}: {e}"));
-        let program = TARGET
-            .prepare(&program)
-            .unwrap_or_else(|e| panic!("{first}: {e}"));
+        let program = prepare(&TARGET, &program).unwrap_or_else(|e| panic!("{first}: {e}"));
         assert_eq!(status(&program), 3, "{first} and {second}");
     }
 }
@@ -80,9 +78,7 @@ fn reads_bytes_and_eof_from_stdin() {
     // what goes to standard output.
     let text = fs::read_to_string(written().join("stdin.fn")).expect("the stdin example");
     let source = read(&text).expect("a source program that reads its input");
-    let source = TARGET
-        .prepare(&source)
-        .expect("this target must support the test program");
+    let source = prepare(&TARGET, &source).expect("this target must support the test program");
     assert_eq!(execute_with_input(&source, b"AB"), (6, "AB".to_owned()));
     assert_eq!(execute_with_input(&source, b""), (4, String::new()));
 
@@ -130,9 +126,7 @@ fn preserves_effect_order_in_recursive_walks() {
          )",
     )
     .expect("a program walking by recursion");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     let results = execute_counts(&program, &[1, 2]);
     assert_eq!(results, [(46, "1;3;".to_owned()), (46, "1;3;".to_owned())]);
 }
@@ -150,9 +144,7 @@ fn reads_optional_greeting_argument() {
          )",
     )
     .expect("a program reading its arguments");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     let counts = [1, 2, 3];
     let greeted: Vec<_> = counts
         .iter()
@@ -178,9 +170,7 @@ fn reads_wall_clock_epoch_seconds() {
          )",
     )
     .expect("a program reading the wall clock");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     let seconds = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -211,9 +201,7 @@ fn keeps_argument_strings_distinct_from_number_lists() {
          )",
     )
     .expect("a program reading its arguments");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     assert_eq!(
         execute_counts(&program, &[2]),
         [((2 + 5 + 2) % 8, "Hello, dummy!\n".to_owned())]
@@ -229,9 +217,7 @@ fn runs_tail_recursion_in_constant_stack() {
     let path = crates().join("machine/tests/support/aoc/201501.fn");
     let text = fs::read_to_string(&path).expect("the day one example");
     let program = read(&text).expect("the day one example compiles");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     let input = "(()".repeat(steps);
     assert_eq!(
         execute_with_input(&program, input.as_bytes()),
@@ -274,9 +260,7 @@ fn builds_recursive_lists_in_constant_stack() {
          )"
     );
     let program = read(&text).expect("the walks compile");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     // Every element doubled, the odd half, and the odd ones summed, kept
     // below the statuses WASI rejects.
     let half = length / 2;
@@ -377,9 +361,7 @@ fn runs_nested_walks_in_constant_stack() {
          )"
     );
     let program = read(&text).expect("the walks compile");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     // Every other start marks one node and adds a group, and the last even
     // start is the first past the limit. Three deep, every start counts
     // twice, or, skipping, only every eighth does.
@@ -422,9 +404,7 @@ fn preserves_sums_across_loop_specialization_threshold() {
          )"
     );
     let program = read(&text).expect("the walks compile");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     let counts = [1, 2, 3];
     let expected: Vec<(i32, String)> = counts
         .iter()
@@ -542,9 +522,8 @@ fn indexes_mapped_ranges_and_checks_bounds() {
             calls.join(" ")
         );
         let program = read(&text).expect("the readers compile");
-        let program = TARGET
-            .prepare(&program)
-            .expect("this target must support the test program");
+        let program =
+            prepare(&TARGET, &program).expect("this target must support the test program");
         let counts = [1, 2, 3];
         let expected: Vec<(i32, String)> = counts
             .iter()
@@ -565,10 +544,6 @@ fn indexes_mapped_ranges_and_checks_bounds() {
 /// complete application exceeds sim65's 64 KiB code space; the larger
 /// targets also run its expectations and both hundred-step stdin solvers.
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one example's kernel, expectations and stdin cases, with a smaller fixture for sim65"
-)]
 fn runs_animated_lights_example() {
     let text = include_str!("../aoc/201518.fn");
     let kernel = text.replace(
@@ -584,9 +559,7 @@ fn runs_animated_lights_example() {
     )",
     );
     let program = read(&kernel).expect("the day 18 row kernel compiles");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     assert_eq!(
         execute_counts(&program, &[1, 2, 3, 4]),
         [13, 2, 13, 2].map(|status| (status, String::new()))
@@ -597,15 +570,11 @@ fn runs_animated_lights_example() {
 
     let path = crates().join("machine/tests/support/aoc/201518.fn");
     let program = faun::expectations_at(&path, &TARGET).expect("the day 18 expectations compile");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     assert_eq!(execute(&program), (0, String::new()));
 
     let program = read(text).expect("the day 18 example compiles");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     for (input, expected) in [
         ("##\n##\n", "Ok({part1: 4, part2: 4})\n"),
         ("..\n..\n", "Ok({part1: 0, part2: 4})\n"),
@@ -642,9 +611,7 @@ fn replaces_overlapping_molecule_matches() {
     )",
     );
     let program = read(&kernel).expect("the day 19 replacement kernel compiles");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     assert_eq!(
         execute_counts(&program, &[1, 2, 3, 4]),
         [0, 1, 2, 3].map(|status| (status, String::new()))
@@ -655,15 +622,11 @@ fn replaces_overlapping_molecule_matches() {
 
     let path = crates().join("machine/tests/support/aoc/201519.fn");
     let program = faun::expectations_at(&path, &TARGET).expect("the day 19 expectations compile");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     assert_eq!(execute(&program), (0, String::new()));
 
     let program = read(text).expect("the day 19 example compiles");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     for (input, expected) in [
         (
             "e => H\ne => O\nH => HO\nH => OH\nO => HH\n\nHOH\n",
@@ -723,9 +686,7 @@ fn orders_molecule_search_by_estimated_cost() {
          )",
     );
     let program = read(&text).expect("the medicine queue compiles");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     assert_eq!(
         execute_counts(&program, &[1, 2, 3, 4, 5, 6]),
         std::array::from_fn::<_, 6, _>(|_| (0, String::new()))
@@ -752,9 +713,7 @@ fn reports_failed_package_expectations() {
 
                 main!(host) -> host.exit!(9)";
     let run = |program: &Program| {
-        let program = TARGET
-            .prepare(program)
-            .expect("this target must support the test program");
+        let program = prepare(&TARGET, program).expect("this target must support the test program");
         let (status, printed) = execute(&program);
         assert_eq!(status, 0);
         printed
@@ -801,9 +760,7 @@ fn preserves_distinct_generated_callbacks() {
                     host.exit!(0)
                   )"#;
     let program = read(text).expect("generated callbacks lower to first-order IR");
-    let program = TARGET
-        .prepare(&program)
-        .expect("the target must support the test program");
+    let program = prepare(&TARGET, &program).expect("the target must support the test program");
     assert_eq!(
         execute_counts(&program, &[1, 3]),
         [(0, "5 4 True\n".to_owned()), (0, "11 6 True\n".to_owned())]
@@ -815,9 +772,7 @@ fn preserves_distinct_generated_callbacks() {
 #[test]
 fn passes_standard_library_expectations() {
     let program = faun::standard_expectations(&TARGET).expect("the standard expectations compile");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     assert_eq!(execute(&program), (0, String::new()));
 }
 
@@ -827,9 +782,8 @@ fn runs_written_examples() {
         let path = entry.expect("an example").path();
         let text = fs::read_to_string(&path).expect("an example to read");
         let program = read(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let program = TARGET
-            .prepare(&program)
-            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let program =
+            prepare(&TARGET, &program).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         if path.file_stem().and_then(|name| name.to_str()) == Some("hello") {
             assert_eq!(execute(&program), (0, "Hello, world!\n".to_owned()));
         } else {
@@ -846,8 +800,7 @@ fn ladder_sizes() -> (isize, Vec<(&'static str, isize)>) {
     let compiled = |name: &str, text: &str| {
         let program = read(text).unwrap_or_else(|e| panic!("{name}: {e}"));
         signed(
-            TARGET
-                .compile_machine_ir(&program)
+            compile(&TARGET, &program, SymbolTable::Omitted)
                 .expect("compilation")
                 .len(),
         )

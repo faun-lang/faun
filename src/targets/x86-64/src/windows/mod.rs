@@ -10,24 +10,22 @@ mod tests;
 use crate::features::Level;
 use crate::selected::FramePointers;
 use crate::{Options, generate, select};
-use faun_machine::ir::Program;
+use faun_machine::targets::Accepted;
 pub(crate) use system::ROUTINES;
 use system::Windows;
 
-pub(crate) fn emit(program: &Program, level: Level) -> Vec<u8> {
+pub(crate) fn emit(program: Accepted<'_>, level: Level) -> Result<Vec<u8>, String> {
     let options = Options {
         level,
         // An image has no table of symbols for a profiler to read.
         frame_pointers: FramePointers::Omitted,
     };
-    let selection =
-        select(program, options, ROUTINES).expect("accepted machine IR has an x86 selection");
-    let mut program = program.clone();
+    let mut program = program.into_program();
+    let selection = select(&program, options, ROUTINES)?;
     let padding = program.globals().len().next_multiple_of(8) - program.globals().len();
     program.global(&vec![0; padding]);
     let slots = program.global(&[0; Windows::SLOTS_BYTES]);
     let mut windows = Windows::for_selection(slots, &selection, &mut program);
-    let code = generate(&mut program, &selection, options, &mut windows, 0)
-        .expect("accepted machine IR has a valid x86 selected allocation");
-    pe::image(&code, &program, slots, windows.called())
+    let code = generate(&mut program, &selection, options, &mut windows, 0)?;
+    Ok(pe::image(&code, &program, slots, windows.called()))
 }

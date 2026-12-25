@@ -16,7 +16,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
-use faun_machine::targets::Target;
+use faun_machine::targets::{Target, prepare};
 use faun_x86_64::X86_64_LINUX;
 use num_bigint::BigUint;
 
@@ -663,9 +663,9 @@ impl Executable {
         let optimized = faun_driver::optimize(barb, &X86_64_LINUX);
         let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64_LINUX.routines())
             .unwrap_or_else(|error| panic!("{error}"));
-        let program = X86_64_LINUX
-            .prepare(&machine)
-            .unwrap_or_else(|error| panic!("{error}"));
+        let program = prepare(&X86_64_LINUX, &machine)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .into_program();
         Self { program }
     }
 

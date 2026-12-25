@@ -626,7 +626,7 @@ fn offset_base(
 #[cfg(test)]
 mod division_tests {
     use faun_machine::ir::{Binary, Class, Offset, Program, Width};
-    use faun_machine::targets::Target;
+    use faun_machine::targets::prepare;
 
     use super::select_and_allocate;
     use crate::{Aarch64Macos, machine::Inst};
@@ -644,7 +644,7 @@ mod division_tests {
             let sum = b.binary(Binary::Add, quotient, remainder);
             b.ret(&[sum]);
         });
-        let prepared = Aarch64Macos.prepare(&program).unwrap();
+        let prepared = prepare(&Aarch64Macos, &program).unwrap();
         let selected = select_and_allocate(&prepared).unwrap();
         let instructions = selected.instructions();
         let high_products = instructions
