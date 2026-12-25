@@ -20,7 +20,7 @@ use super::block_line::{BlockLine, arrow_parameters};
 use super::discarded::discarded;
 use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
-use super::lines::{Grouped, Grouping, Line, MethodBlock, Read, Typed, WhereList, Written};
+use super::lines::{Items, Line, MethodBlock, Read, Typed, WhereList, Written};
 use super::nearby::{is_short, short};
 use super::patterns::Patterns;
 use super::unexpected::Unexpected;
@@ -54,11 +54,11 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
         joints: Vec::new(),
         depth: Depth::default(),
     };
-    let mut grouping = Grouping::new(source, None);
-    parser.lines(Enclosing::File, |parser, line, span| {
-        grouping.add_line(&mut parser.tree, line, span);
+    let mut items = Vec::new();
+    let mut built = Items::new(source);
+    parser.lines(Enclosing::File, |parser, read| {
+        items.push(built.item(&mut parser.tree, read));
     });
-    let Grouped { items, first_error } = grouping.finish();
     if parser.errors.len() >= ERRORS_SHOWN {
         parser.errors.truncate(ERRORS_SHOWN);
         token_errors::note_reading_stopped(&mut parser.errors[0].message);
@@ -68,7 +68,7 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
             items,
             tree: parser.tree,
         },
-        first_error,
+        first_error: built.first_error(),
         errors: parser.errors,
         joints: parser.joints,
     }
@@ -512,17 +512,13 @@ impl Parser<'_> {
         }
     }
 
-    fn lines(&mut self, enclosing: Enclosing, each: impl FnMut(&mut Self, Option<Line>, Span)) {
+    fn lines(&mut self, enclosing: Enclosing, each: impl FnMut(&mut Self, Read)) {
         let outer = self.line;
         self.lines_until_end(enclosing, each);
         self.line = outer;
     }
 
-    fn lines_until_end(
-        &mut self,
-        enclosing: Enclosing,
-        mut each: impl FnMut(&mut Self, Option<Line>, Span),
-    ) {
+    fn lines_until_end(&mut self, enclosing: Enclosing, mut each: impl FnMut(&mut Self, Read)) {
         let mut failed_column = None;
         let mut failures = 0;
         loop {
@@ -538,16 +534,15 @@ impl Parser<'_> {
             // what is wrong with them follows from its error.
             let follows_failure =
                 failed_column.is_some_and(|failed| self.row_column(start) > failed);
-            match self
+            let line = self
                 .line()
-                .and_then(|line| self.line_end(enclosing).map(|()| line))
-            {
+                .and_then(|line| self.line_end(enclosing).map(|()| line));
+            let line = match line {
                 Ok(line) => {
                     if !follows_failure {
                         failed_column = None;
                     }
-                    let span = self.written_since(start);
-                    each(self, Some(line), span);
+                    Some(line)
                 }
                 Err(error) => {
                     failures += 1;
@@ -560,10 +555,11 @@ impl Parser<'_> {
                         self.errors.push(mistake);
                     }
                     self.recover(start, marks, failures, enclosing);
-                    let span = self.written_since(start);
-                    each(self, None, span);
+                    None
                 }
-            }
+            };
+            let span = self.written_since(start);
+            each(self, Read { line, span });
         }
     }
 
@@ -1269,9 +1265,7 @@ impl Parser<'_> {
                 let dot = self.bump().span();
                 let open = dot.through(self.expect(Kind::LParen, "`(`")?.span());
                 let mut lines = Vec::new();
-                self.lines(Enclosing::MethodBlock, |_, line, span| {
-                    lines.push(Read { line, span });
-                });
+                self.lines(Enclosing::MethodBlock, |_, read| lines.push(read));
                 let close = self.expect(Kind::RParen, "`)`")?;
                 Some(MethodBlock {
                     lines,

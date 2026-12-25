@@ -3,11 +3,13 @@
 //! The token after a line's name and arguments decides what the line is:
 //! `: type` declares, `= value` names a value, and `-> value` is a clause.
 //! A body of several lines is a block, and commas separate a `where` list's
-//! constraints, so each line is a whole item. A pattern is written as the
-//! expression that would build what it matches, so arguments, parameters and
-//! bindings are parsed as expressions and converted to patterns here. An
-//! expression may contain a pattern-only form, because it is parsed before
-//! its role is known; such a form is an error wherever it stays an expression.
+//! constraints, so each line is a whole item. The parser reads a [`Line`]
+//! with its head still an expression, `f(Some(n))`. [`Items`] finds the name
+//! in the head, and what is a parameter's [pattern](super::patterns) or a
+//! type's variable.
+//!
+//! A line that is no item is an error in its place, and the lines after it
+//! are still read.
 
 use super::ast::{
     AliasDecl, Clause, Constraint, ConstraintAliasDecl, DataDecl, DataRepresentation, ExportsDecl,
@@ -45,7 +47,8 @@ pub(crate) struct WhereList {
     pub(crate) end: Span,
 }
 
-/// `line` is `None` where the line could not be parsed.
+/// What a line was read as, and where. `line` is `None` where the line could
+/// not be parsed, which the parser has reported.
 #[derive(Debug)]
 pub(crate) struct Read {
     pub(crate) line: Option<Line>,
@@ -119,16 +122,16 @@ impl Written {
     }
 }
 
-pub(crate) struct Grouping<'s> {
+/// Builds items from lines, and keeps the first error in one.
+pub(crate) struct Items<'s> {
     source: &'s str,
-    owner: Option<Name>,
-    items: Vec<Item>,
     first_error: Option<SyntaxError>,
 }
 
-pub(crate) struct Grouped {
-    pub(crate) items: Vec<Item>,
-    pub(crate) first_error: Option<SyntaxError>,
+/// What a method block may not contain.
+struct Misplaced {
+    span: Span,
+    item: FileItem,
 }
 
 struct ClauseHead {
@@ -141,87 +144,80 @@ struct TypeHead {
     params: Option<Vec<Name>>,
 }
 
-impl<'s> Grouping<'s> {
-    pub(crate) const fn new(source: &'s str, owner: Option<Name>) -> Self {
+impl<'s> Items<'s> {
+    pub(crate) const fn new(source: &'s str) -> Self {
         Self {
             source,
-            owner,
-            items: Vec::new(),
             first_error: None,
         }
     }
 
-    fn group(mut self, tree: &mut Tree, lines: Vec<Read>) -> Self {
-        self.items.reserve(lines.len());
-        for Read { line, span } in lines {
-            self.add_line(tree, line, span);
-        }
-        self
+    pub(crate) fn first_error(self) -> Option<SyntaxError> {
+        self.first_error
     }
 
-    pub(crate) fn finish(self) -> Grouped {
-        Grouped {
-            items: self.items,
-            first_error: self.first_error,
-        }
+    /// The item that `read` is, or an [`Item::Error`] in its place.
+    pub(crate) fn item(&mut self, tree: &mut Tree, read: Read) -> Item {
+        let item = read.line.map(|line| self.build(tree, line));
+        self.kept(item).unwrap_or(Item::Error(read.span))
     }
 
-    pub(crate) fn add_line(&mut self, tree: &mut Tree, line: Option<Line>, span: Span) {
-        match line.map(|line| self.line(tree, line)) {
-            Some(Ok(())) => {}
-            Some(Err(error)) => {
-                self.error_item(span);
-                self.first_error.get_or_insert(error);
-            }
-            None => self.error_item(span),
-        }
-    }
-
-    fn line(&mut self, tree: &mut Tree, line: Line) -> Result<(), SyntaxError> {
-        match line {
-            Line::Header(header) => self.item(header.span, Item::Header(header)),
-            Line::Import(import) => self.item(import.span, Item::Import(import)),
-            Line::Exports(exports) => self.item(exports.span, Item::Exports(exports)),
-            Line::Expect(keyword, value) => self.expect(tree, keyword, value),
-            Line::Clause { head, results, end } => self.clause(tree, head, results, end),
-            Line::Value { head, value } => self.value(tree, head, value),
-            Line::Typed(head, typed) => self.typed(tree, head, typed),
-            Line::Alias(head, ty) => {
-                let span = tree[head].span.through(tree[ty].span());
-                let TypeHead { name, params } = self.declared_type(tree, head)?;
-                self.item(
+    /// The method that `read` is, or a [`MethodItem::Error`] in its place.
+    fn method(&mut self, tree: &mut Tree, read: Read) -> MethodItem {
+        let item = read.line.map(|line| {
+            let item = self.build(tree, line)?;
+            method_item(item).map_err(|Misplaced { span, item }| {
+                SyntaxError::late(
+                    LateCheck::MethodBlockLine,
                     span,
-                    Item::Alias(AliasDecl {
-                        span,
-                        name,
-                        params: tree.run(&params.unwrap_or_default()),
-                        ty,
-                    }),
+                    definitions::item_in_method_block(item),
                 )
+            })
+        });
+        self.kept(item).unwrap_or(MethodItem::Error(read.span))
+    }
+
+    /// What was built, if a line was read and it could be.
+    fn kept<T>(&mut self, built: Option<Result<T, SyntaxError>>) -> Option<T> {
+        match built? {
+            Ok(item) => Some(item),
+            Err(error) => {
+                self.first_error.get_or_insert(error);
+                None
             }
-            Line::Constraints(head, constraints) => self.constraint_alias(tree, head, constraints),
         }
     }
 
-    fn expect(&mut self, tree: &Tree, keyword: Span, value: ExprId) -> Result<(), SyntaxError> {
-        self.item(
-            keyword,
-            Item::Expect(Clause {
+    fn build(&mut self, tree: &mut Tree, line: Line) -> Result<Item, SyntaxError> {
+        Ok(match line {
+            Line::Header(header) => Item::Header(header),
+            Line::Import(import) => Item::Import(import),
+            Line::Exports(exports) => Item::Exports(exports),
+            Line::Expect(keyword, value) => Item::Expect(Clause {
                 span: keyword.through(tree[value].span),
                 name: Name(keyword),
                 patterns: Run::empty(),
                 results: Results::unguarded(value),
             }),
-        )
+            Line::Clause { head, results, end } => {
+                Item::Clause(self.clause(tree, head, results, end)?)
+            }
+            Line::Value { head, value } => Item::Clause(self.value(tree, head, value)?),
+            Line::Typed(head, typed) => self.typed(tree, head, typed)?,
+            Line::Alias(head, ty) => Item::Alias(self.alias(tree, head, ty)?),
+            Line::Constraints(head, constraints) => {
+                Item::Constraints(self.constraint_alias(tree, head, constraints)?)
+            }
+        })
     }
 
     fn clause(
-        &mut self,
+        &self,
         tree: &mut Tree,
         head: ExprId,
         results: Results,
         end: Span,
-    ) -> Result<(), SyntaxError> {
+    ) -> Result<Clause, SyntaxError> {
         let ClauseHead { name, arguments } = self.clause_head(tree, head, results)?;
         if arguments.is_empty() {
             let text = name.text(self.source);
@@ -238,15 +234,12 @@ impl<'s> Grouping<'s> {
             source: self.source,
         }
         .parameters(Some(name), arguments)?;
-        self.item(
-            name.0,
-            Item::Clause(Clause {
-                span: name.0.through(end),
-                name,
-                patterns,
-                results,
-            }),
-        )
+        Ok(Clause {
+            span: name.0.through(end),
+            name,
+            patterns,
+            results,
+        })
     }
 
     /// The body of a clause with no guards, where it is short.
@@ -259,7 +252,7 @@ impl<'s> Grouping<'s> {
         short(span, self.source)
     }
 
-    fn value(&mut self, tree: &Tree, head: ExprId, value: ExprId) -> Result<(), SyntaxError> {
+    fn value(&self, tree: &Tree, head: ExprId, value: ExprId) -> Result<Clause, SyntaxError> {
         let Expr { span, kind } = tree[head];
         let text = span.text(self.source);
         let ExprKind::Name(name) = kind else {
@@ -276,23 +269,30 @@ impl<'s> Grouping<'s> {
                 definitions::effect_as_value(text, pure, self.short(tree[value].span)),
             ));
         }
-        self.item(
-            name.0,
-            Item::Clause(Clause {
-                span: name.0.through(tree[value].span),
-                name,
-                patterns: Run::empty(),
-                results: Results::unguarded(value),
-            }),
-        )
+        Ok(Clause {
+            span: name.0.through(tree[value].span),
+            name,
+            patterns: Run::empty(),
+            results: Results::unguarded(value),
+        })
+    }
+
+    fn alias(&self, tree: &mut Tree, head: ExprId, ty: TypeId) -> Result<AliasDecl, SyntaxError> {
+        let TypeHead { name, params } = self.declared_type(tree, head)?;
+        Ok(AliasDecl {
+            span: tree[head].span.through(tree[ty].span()),
+            name,
+            params: tree.run(&params.unwrap_or_default()),
+            ty,
+        })
     }
 
     fn constraint_alias(
-        &mut self,
+        &self,
         tree: &mut Tree,
         head: ExprId,
         list: WhereList,
-    ) -> Result<(), SyntaxError> {
+    ) -> Result<ConstraintAliasDecl, SyntaxError> {
         let span = tree[head].span;
         let TypeHead { name, params } = self.type_head(tree, head)?;
         let Some(parameters) = params.filter(|parameters| !parameters.is_empty()) else {
@@ -314,36 +314,12 @@ impl<'s> Grouping<'s> {
                 ),
             ));
         };
-        self.item(
-            span,
-            Item::Constraints(ConstraintAliasDecl {
-                span: span.through(list.end),
-                name,
-                parameters: tree.run(&parameters),
-                constraints: list.constraints,
-            }),
-        )
-    }
-
-    fn item(&mut self, span: Span, item: Item) -> Result<(), SyntaxError> {
-        let misplaced = match item {
-            Item::Signature(_) | Item::Clause(_) | Item::Expect(_) | Item::Error(_) => None,
-            Item::Header(_) => Some(FileItem::PackageHeader),
-            Item::Import(_) => Some(FileItem::Import),
-            Item::Exports(_) => Some(FileItem::Export),
-            Item::Data(_) => Some(FileItem::Type),
-            Item::Alias(_) => Some(FileItem::Alias),
-            Item::Constraints(_) => Some(FileItem::Bounds),
-        };
-        if let Some(misplaced) = misplaced.filter(|_| self.owner.is_some()) {
-            return Err(SyntaxError::late(
-                LateCheck::MethodBlockLine,
-                span,
-                definitions::item_in_method_block(misplaced),
-            ));
-        }
-        self.items.push(item);
-        Ok(())
+        Ok(ConstraintAliasDecl {
+            span: span.through(list.end),
+            name,
+            parameters: tree.run(&parameters),
+            constraints: list.constraints,
+        })
     }
 
     fn clause_head(
@@ -438,7 +414,7 @@ impl<'s> Grouping<'s> {
         }
     }
 
-    fn typed(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
+    fn typed(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<Item, SyntaxError> {
         let Expr { span, kind } = tree[head];
         let callee = match kind {
             ExprKind::Call(callee, _) => Some(tree[callee].kind),
@@ -457,22 +433,19 @@ impl<'s> Grouping<'s> {
                 let constraints = typed
                     .constraints
                     .map_or_else(Run::empty, |constraints| constraints.constraints);
-                self.item(
+                Ok(Item::Signature(SignatureDecl {
                     span,
-                    Item::Signature(SignatureDecl {
-                        span,
-                        name,
-                        parameters: typed.parameters,
-                        arrow: typed.arrow,
-                        result: typed.result,
-                        constraints,
-                    }),
-                )
+                    name,
+                    parameters: typed.parameters,
+                    arrow: typed.arrow,
+                    result: typed.result,
+                    constraints,
+                }))
             }
             (_, Some(ExprKind::Name(name))) if !name.is_capitalised(self.source) => {
                 Err(self.typed_parameters(tree, name, span, &typed))
             }
-            _ => self.data(tree, head, typed),
+            _ => self.data(tree, head, typed).map(Item::Data),
         }
     }
 
@@ -492,7 +465,12 @@ impl<'s> Grouping<'s> {
         )
     }
 
-    fn data(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
+    fn data(
+        &mut self,
+        tree: &mut Tree,
+        head: ExprId,
+        typed: Typed,
+    ) -> Result<DataDecl, SyntaxError> {
         let span = tree[head].span.through(typed.end(tree));
         let TypeHead { name, params } = self.declared_type(tree, head)?;
         if !typed.parameters.is_empty() {
@@ -510,47 +488,43 @@ impl<'s> Grouping<'s> {
                 definitions::type_with_bounds(name.text(self.source)),
             ));
         }
-        let methods = typed.methods.map_or_else(Run::empty, |methods| {
-            self.methods(tree, name, methods.lines)
-        });
+        let methods = typed
+            .methods
+            .map_or_else(Run::empty, |methods| self.methods(tree, methods.lines));
         let representation = representation(tree, typed.result, name.text(self.source))?;
-        self.item(
+        Ok(DataDecl {
             span,
-            Item::Data(DataDecl {
-                span,
-                name,
-                params: tree.run(&params.unwrap_or_default()),
-                representation,
-                methods,
-            }),
-        )
+            name,
+            params: tree.run(&params.unwrap_or_default()),
+            representation,
+            methods,
+        })
     }
 
-    fn methods(&mut self, tree: &mut Tree, owner: Name, lines: Vec<Read>) -> Run<MethodItem> {
-        let Grouped { items, first_error } = Grouping::new(self.source, Some(owner))
-            .group(tree, lines)
-            .finish();
-        if let Some(first_error) = first_error {
-            self.first_error.get_or_insert(first_error);
-        }
-        let methods: Vec<_> = items
+    fn methods(&mut self, tree: &mut Tree, lines: Vec<Read>) -> Run<MethodItem> {
+        let methods: Vec<_> = lines
             .into_iter()
-            .map(|item| match item {
-                Item::Signature(signature) => MethodItem::Signature(signature),
-                Item::Clause(clause) => MethodItem::Clause(clause),
-                Item::Expect(expect) => MethodItem::Expect(expect),
-                Item::Error(span) => MethodItem::Error(span),
-                _ => {
-                    unreachable!("a method block may contain only signatures, clauses and examples")
-                }
-            })
+            .map(|read| self.method(tree, read))
             .collect();
         tree.run(&methods)
     }
+}
 
-    fn error_item(&mut self, span: Span) {
-        self.items.push(Item::Error(span));
-    }
+/// `item` as a method block's, where it may contain it.
+const fn method_item(item: Item) -> Result<MethodItem, Misplaced> {
+    let (span, item) = match item {
+        Item::Signature(signature) => return Ok(MethodItem::Signature(signature)),
+        Item::Clause(clause) => return Ok(MethodItem::Clause(clause)),
+        Item::Expect(example) => return Ok(MethodItem::Expect(example)),
+        Item::Error(span) => return Ok(MethodItem::Error(span)),
+        Item::Header(header) => (header.span, FileItem::PackageHeader),
+        Item::Import(import) => (import.span, FileItem::Import),
+        Item::Exports(exports) => (exports.span, FileItem::Export),
+        Item::Data(data) => (data.span, FileItem::Type),
+        Item::Alias(alias) => (alias.span, FileItem::Alias),
+        Item::Constraints(bounds) => (bounds.span, FileItem::Bounds),
+    };
+    Err(Misplaced { span, item })
 }
 
 fn representation(
