@@ -4,8 +4,8 @@ use super::{
     Signature, Specializer, Symbol, Type, TypeKind, View, defect, match_signature, match_type,
     scheme_result, substitute_type, t,
 };
-use crate::diagnostic::Message;
 use faun_diagnostics::literals::{LiteralElaborationError, NumeralForm, not_numeric};
+use faun_diagnostics::numerals::because_of_call;
 
 impl<'a> Specializer<'a> {
     /// A numeral at its type here: elaborated by checking where that type
@@ -24,7 +24,9 @@ impl<'a> Specializer<'a> {
                 }
                 _ => None,
             }
-            .ok_or_else(|| self.not_numeric(ty, NumeralForm::Decimal).at(module, span))?;
+            .ok_or_else(|| {
+                self.not_numeric(ty, NumeralForm::Decimal, ModuleSite { module, span })
+            })?;
             let literal =
                 crate::blessed::decimal(numeral.magnitude.clone(), scale, numeral.sign, float);
             return self.literal(module, span, &literal, ty);
@@ -53,7 +55,7 @@ impl<'a> Specializer<'a> {
     ) -> Result<Expr, PassError> {
         let kind = self
             .numeral_type(ty)
-            .ok_or_else(|| self.not_numeric(ty, NumeralForm::Whole).at(module, span))?;
+            .ok_or_else(|| self.not_numeric(ty, NumeralForm::Whole, ModuleSite { module, span }))?;
         if numeral.notation == Notation::Character {
             crate::blessed::character(&numeral.magnitude, kind, self.prelude)
                 .map_err(|failure| failure.at(module, span))?;
@@ -78,12 +80,18 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    fn not_numeric(&self, ty: Type, form: NumeralForm) -> Message {
+    fn not_numeric(&self, ty: Type, form: NumeralForm, at: ModuleSite) -> PassError {
         let name = match ty.kind() {
             TypeKind::Named(name, _) => Some(self.symbols.spelling(*name)),
             _ => None,
         };
-        not_numeric(name, form)
+        let error = not_numeric(name, form).at(at.module, at.span);
+        match (self.work.current_call(), name) {
+            (Some((definition, called)), Some(name)) => {
+                because_of_call(error, called, self.symbols.spelling(definition), name)
+            }
+            _ => error,
+        }
     }
 
     /// `low <= high` at `ty`: the `le` view of what `ty`'s `compare` answers.

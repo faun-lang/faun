@@ -67,6 +67,7 @@ pub fn because_of_question_mark(
 pub fn return_result_itself(error: PassError) -> PassError {
     error
         .unrewritten()
+        .retitled("`?` can return an `Error` early, so this body returns a `Result`")
         .help("remove the `?` to return the `Result` itself")
 }
 
