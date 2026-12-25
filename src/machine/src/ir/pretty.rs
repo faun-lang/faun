@@ -523,7 +523,12 @@ impl<'a> Printer<'a> {
             // beside that value already; saying it again here is for whoever
             // reads a conversion and wants to see what it converts to.
             Op::Convert { value } => format!(
-                "convert {} to {}",
+                "{} {} to {}",
+                if program.fitted.contains(&results[0]) {
+                    "fit"
+                } else {
+                    "convert"
+                },
                 self.value(value),
                 class(program.class(results[0]))
             ),
