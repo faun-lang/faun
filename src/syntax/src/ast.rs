@@ -593,9 +593,6 @@ pub struct Tree {
     dependencies: Vec<Dependency>,
     exposures: Vec<Exposure>,
     exports: Vec<Export>,
-    /// Sorted start offsets of the expressions the parser may reject, so
-    /// that a clause containing none of them is not walked.
-    suspects: Vec<u32>,
 }
 
 pub trait Pooled: Copy + Sized {
@@ -653,50 +650,6 @@ impl Tree {
         let id = ExprId(place(self.exprs.len()));
         self.exprs.push(expr);
         id
-    }
-
-    /// The parser may reject a pattern form left in an expression, a
-    /// `return`, arms, a test's `&` or `|`, or a block that discards a value.
-    fn is_suspect(&self, kind: ExprKind) -> bool {
-        match kind {
-            ExprKind::Wild
-            | ExprKind::Equal(_)
-            | ExprKind::Range { .. }
-            | ExprKind::Arms(_)
-            | ExprKind::Match(..)
-            | ExprKind::Return(_)
-            | ExprKind::Binary {
-                op: BinaryOp::And | BinaryOp::Or,
-                ..
-            } => true,
-            // A value before the last line must be an effect.
-            ExprKind::Block(lines) => {
-                let lines = &self[lines];
-                lines.iter().any(|line| line.is_early_return())
-                    || lines.split_last().is_some_and(|(_, before)| {
-                        before
-                            .iter()
-                            .any(|line| matches!(line, Statement::Value(_)))
-                    })
-            }
-            _ => false,
-        }
-    }
-
-    pub(crate) fn find_suspects(&mut self) {
-        let suspects = self
-            .exprs
-            .iter()
-            .filter(|expr| self.is_suspect(expr.kind))
-            .map(|expr| expr.span.start)
-            .collect();
-        self.suspects = suspects;
-        self.suspects.sort_unstable();
-    }
-
-    pub(crate) fn has_suspect_within(&self, span: Span) -> bool {
-        let at = self.suspects.partition_point(|&start| start < span.start);
-        self.suspects.get(at).is_some_and(|&start| start < span.end)
     }
 
     /// The branches in the order they are tried.
@@ -792,11 +745,6 @@ impl Tree {
             ExprKind::Block(lines) => Some(lines),
             _ => None,
         })
-    }
-
-    /// Only the parser needs the suspects.
-    pub(crate) fn forget_suspects(&mut self) {
-        self.suspects = Vec::new();
     }
 
     pub(crate) fn add_type(&mut self, ty: Type) -> TypeId {

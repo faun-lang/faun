@@ -128,21 +128,9 @@ pub(crate) fn is_type_name(name: Name, source: &str) -> bool {
     name.is_capitalised(source)
 }
 
-pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<(), SyntaxError> {
-    tree.find_suspects();
-    // A guard may hold a step that it could skip.
-    let checked = |clause: &Clause| {
-        let guarded = || {
-            tree.branches(clause.results)
-                .any(|branch| branch.guard.is_some())
-        };
-        if tree.has_suspect_within(clause.span) || guarded() {
-            clause_expressions(tree, clause, source)
-        } else {
-            Ok(())
-        }
-    };
-    let result = items.iter().try_for_each(|item| match item {
+pub(crate) fn validate(items: &[Item], tree: &Tree, source: &str) -> Result<(), SyntaxError> {
+    let checked = |clause: &Clause| clause_expressions(tree, clause, source);
+    items.iter().try_for_each(|item| match item {
         Item::Clause(clause) | Item::Expect(clause) => checked(clause),
         // Errors in a type's examples are reported after those in its methods.
         Item::Data(data) => {
@@ -164,9 +152,7 @@ pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<
                 })
         }
         _ => Ok(()),
-    });
-    tree.forget_suspects();
-    result
+    })
 }
 
 pub(crate) struct Grouping<'s> {
