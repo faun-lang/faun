@@ -1,7 +1,6 @@
-# `n` items, item `i` scoring `i * 7919 % 101`, in order of score, then of
-# position, and the positions so ordered hashed:
-# each item a type of its own, whose `compare` compares scores, then
-# positions.
+# Sorts `n` items by score and then by position, and hashes the positions in
+# that order. Item `i` scores `i * 7919 % 101`. This version declares a type
+# whose `compare` compares scores and then positions.
 
 package {}
 

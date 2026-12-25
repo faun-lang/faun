@@ -1,15 +1,18 @@
-//! Tests of how a block is found: one of a size given up before is taken
-//! back from its size's list, and a heap that grows passes out the front
-//! of the free block the search would start at, both by `nat.allocate`
-//! alone, with no search and no claiming routine.
+//! Tests how memory for a block is found. A released block goes on a list for
+//! its size and is reused from there.
 //!
-//! A case is one test, measuring what 100 more steps of a small program
-//! cost through `StepCost`.
+//! When the heap grows, a new block is cut from the front of the free block
+//! where a search would start. `nat.allocate` handles both cases without a
+//! search or a call to the claiming routine.
+//!
+//! Each test uses `StepCost` to measure what 100 more steps of a small program
+//! cost.
 
 use crate::support;
 use crate::support::step_cost::{STEPS, StepCost};
 
-/// `Wide` holds four lists, so it is a cell, built and given up every step.
+/// `Wide` holds four lists, too many to hold by value, so each step builds and
+/// releases a cell.
 const WIDE: &str = "
     Fourths : [Short(Nat), Wide(List(U8), List(U8), List(U8), List(U8))]
 
@@ -43,8 +46,8 @@ fn block_given_up_is_taken_back_from_its_list() {
     assert_eq!(cost.calls_to("nat.claim"), 0, "{cost:?}");
 }
 
-/// Every cell is kept, so no list has a block, and each is split from the
-/// heap's free end.
+/// Every cell is kept, so the lists of released blocks stay empty. Each new
+/// block is cut from the free end of the heap.
 #[test]
 fn block_of_a_growing_heap_is_taken_without_a_search() {
     let cost = StepCost::of(&format!(
@@ -62,10 +65,12 @@ fn block_of_a_growing_heap_is_taken_without_a_search() {
     assert_eq!(cost.calls_to("nat.claim"), 0, "{cost:?}");
 }
 
-/// `simplify` returns a subtree it was given, so the nodes are counted.
-/// Their tags are in their addresses, so a cell is its count and fields,
-/// taken from a run of cells of its size: the heap is asked only for a
-/// run now and then, and never searched.
+/// `simplify` returns subtrees of its argument, so the nodes are counted. A
+/// node's tag is in its address, which leaves only its count and fields to
+/// store.
+///
+/// Nodes come from a run of cells of the same size. The heap is asked only for
+/// an occasional new run, and is never searched.
 #[test]
 fn cell_is_taken_without_a_search() {
     let cost = StepCost::of(&kept_trees("Number(U64), Add(Expr, Expr), Other(U64)"));
@@ -74,9 +79,9 @@ fn cell_is_taken_without_a_search() {
     assert_eq!(cost.calls_to("nat.search"), 0, "{cost:?}");
 }
 
-/// Nine cases are more than the three low bits of an address hold, so a
-/// cell shares its size's word with its tag: its block is asked of
-/// `nat.cell`, which takes the heap's free end too.
+/// Nine cases need more tags than the three low bits of an address can hold, so
+/// the tag shares a word with the cell's size. These cells come from
+/// `nat.cell`, which can also take the free end of the heap.
 #[test]
 fn cell_sharing_its_size_word_is_taken_without_a_search() {
     let cost = StepCost::of(&kept_trees(
@@ -86,7 +91,8 @@ fn cell_sharing_its_size_word_is_taken_without_a_search() {
     assert_eq!(cost.calls_to("nat.search"), 0, "{cost:?}");
 }
 
-/// Trees of `Expr`, whose cases are `cases`, built, simplified and kept.
+/// A program that builds, simplifies and keeps trees of `Expr`, a type with the
+/// constructors in `cases`.
 fn kept_trees(cases: &str) -> String {
     format!(
         "
@@ -118,9 +124,11 @@ fn kept_trees(cases: &str) -> String {
     )
 }
 
-/// Every `Two` is given up before any `Wide` is built, a cell twice as
-/// large. Before the heap grows for the `Wide`s, the runs of `Two`s go
-/// back to it, so it grows no more than for the `Wide`s alone.
+/// Every `Two` is released before the first `Wide` is built, and a `Wide` is
+/// twice as large.
+///
+/// The runs of `Two` cells must return to the heap before it grows, so building
+/// both needs no more growth than building the `Wide`s alone.
 #[test]
 fn runs_given_up_serve_cells_of_another_size() {
     let both = phases("count_two(swap_two(two(15))) + count_wide(swap_wide(wide(14)))");
@@ -135,7 +143,8 @@ fn runs_given_up_serve_cells_of_another_size() {
     );
 }
 
-/// A program building, swapping and counting trees, printing `sum`.
+/// A program that prints `sum`, an expression over trees it can build, swap and
+/// count.
 fn phases(sum: &str) -> support::Called {
     let package = support::Package::new(
         "phases",

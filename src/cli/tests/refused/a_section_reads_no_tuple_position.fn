@@ -1,4 +1,4 @@
-# A section names a field or a method; a tuple is destructured by a
-# pattern, as `pair.0` is no member either.
+# A short lambda reads a field or calls a method, and a tuple has neither. A
+# pattern takes a tuple apart, as in `|(first, _)| first`.
 
 expect [(1, 2)].map(.0) == [1]

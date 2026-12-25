@@ -1,12 +1,11 @@
-//! Float operations, recognized by their code.
+//! Recognizes float operations by a hash of their code.
 //!
-//! A float is a pattern wrapped in one-field products down to a natural,
-//! and an operation on one is a definition walking that pattern bit by bit.
-//! No equation says a walk like that rounds as IEEE 754 does, so Barb does
-//! not try to prove it: it knows the standard's own routines by their
-//! [`fingerprint`]s, written out ahead of time from the standard and checked
-//! against the host's arithmetic. A definition whose code is one of them
-//! is that operation; the frontend says nothing about it.
+//! In Barb, a float is a natural that holds its bits, wrapped in one or more
+//! types with a single field. The standard library implements each operation on
+//! those bits in Faun. Barb has no way to prove that such code rounds as IEEE
+//! 754 requires, so it compares the code with the library's own routines by
+//! their [`fingerprint`]s. The table of fingerprints is generated from the
+//! library, whose results are tested against the host's arithmetic.
 
 use num_bigint::BigUint;
 
@@ -21,18 +20,18 @@ use super::{CtorId, FnId, Program, TypeId, TypeShape, type_shape};
 
 mod known;
 
-/// What a reference routine of the standard computes.
+/// The operation that a routine of the standard library computes.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Known {
-    /// An IEEE 754 operation on patterns of one format.
+    /// An IEEE 754 operation on the bits of one format.
     Float(Float),
-    /// The magnitude of a pattern's integer part, rounded toward zero, and
-    /// zero where the pattern is an infinity or a NaN.
+    /// The integer part of a float's magnitude, rounded toward zero, or zero
+    /// for an infinity or a NaN.
     Truncation(Format),
 }
 
-/// The constructors a pattern of `ty` is wrapped in, outermost first, and
-/// the natural inside them; nothing where `ty` is not a wrapped natural.
+/// Returns the constructors that wrap a natural in `ty`, outermost first, and
+/// the type of the natural. Returns nothing if `ty` isn't a wrapped natural.
 pub(super) fn wrapped(program: &Program, mut ty: TypeId) -> Option<(Vec<CtorId>, TypeId)> {
     let mut wrappers = Vec::new();
     loop {
@@ -45,21 +44,16 @@ pub(super) fn wrapped(program: &Program, mut ty: TypeId) -> Option<(Vec<CtorId>,
     }
 }
 
-/// Record, on each definition whose code is a reference float routine,
-/// the IEEE 754 operation it computes.
+/// Records the float operation that each definition computes.
 ///
-/// A candidate takes one to three values of the type it answers, a natural in
-/// one or more one-field wrappers. Its [`fingerprint`] -- its code and all
-/// the code it reaches, as canonicalizing left it -- is looked up among the
-/// standard's own routines. A match is that routine, so it computes that
-/// operation exactly as the routine does, and nothing the frontend says is
-/// trusted. A definition written any other way is not recognized and
-/// answers by its body.
+/// A definition is recognized if its [`fingerprint`] is in the table. The
+/// fingerprint covers its code and all the code it calls, after
+/// canonicalization. A routine written in any other way isn't recognized and
+/// runs as written.
 ///
-/// The fact stays on the definition from here on. A recognized definition
-/// is neither rewritten nor inlined, and what its helpers become under
-/// rewriting still means what they meant, so the fact still holds where a
-/// later fingerprint would differ.
+/// The fact stays valid after later passes, although the fingerprint may
+/// change. A recognized definition is never rewritten or inlined, and rewriting
+/// its helpers doesn't change what they compute.
 pub(super) fn recognise(program: &mut Program) {
     if program.floats_walked() || known::KNOWN.is_empty() {
         return;
@@ -91,8 +85,8 @@ pub(super) fn recognise(program: &mut Program) {
     }
 }
 
-/// Whether `id` has the shape of a truncation: a body, taking one pattern
-/// in one-field wrappers and answering a natural.
+/// Returns whether `id` could be a truncation. It must have a body, take one
+/// wrapped natural and return a natural.
 fn truncation_candidate(program: &Program, id: FnId) -> bool {
     let function = program.function(id);
     function.body().is_some()
@@ -104,8 +98,8 @@ fn truncation_candidate(program: &Program, id: FnId) -> bool {
             if wrapped(program, param).is_some_and(|(wrappers, _)| !wrappers.is_empty()))
 }
 
-/// Whether `id` has the shape of a float operation: a body, taking one to
-/// three of the type it answers, which is a natural in one-field wrappers.
+/// Returns whether `id` could be a float operation. It must have a body and one
+/// to three parameters of the type it returns, which is a wrapped natural.
 fn candidate(program: &Program, id: FnId) -> bool {
     let function = program.function(id);
     let params = program.params(id);
@@ -115,8 +109,9 @@ fn candidate(program: &Program, id: FnId) -> bool {
         && wrapped(program, function.result).is_some_and(|(wrappers, _)| !wrappers.is_empty())
 }
 
-/// A recognized float call's answer, from its operands' patterns; nothing where an
-/// operand is no pattern of the format, which the body then answers.
+/// Evaluates a call of a recognized float operation. Returns nothing if an
+/// operand isn't a valid pattern of the format, and the body is then evaluated
+/// instead.
 pub(super) fn evaluate(
     program: &Program,
     float: Float,

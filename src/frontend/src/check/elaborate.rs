@@ -1,4 +1,4 @@
-//! Attach inference decisions to typed HIR before releasing resolved syntax.
+//! Builds the typed HIR from the resolved program and the results of inference.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -118,7 +118,7 @@ struct Elaborator<'a> {
     facts: Facts,
     prelude: &'a PreludeIds,
     sites: &'a mut h::Sites,
-    /// Types whose constructors have no fields, and which have an `inspect`.
+    /// The types with an `inspect` whose constructors have no fields.
     printed_enums: HashSet<Symbol>,
     arithmetic: HashMap<h::SiteId, t::Arithmetic>,
     plain_values: HashMap<Symbol, t::Plain>,
@@ -187,8 +187,9 @@ impl Elaborator<'_> {
         }
     }
 
-    /// Distinguish bare member access from a call so specialization can choose
-    /// a field.
+    /// Returns the method or bound member that a site uses. A member read
+    /// without a call is marked, because specialization may find that it's a
+    /// field.
     fn target(&self, site: h::SiteId, access: MemberAccess) -> t::Target {
         if let Some(super::BoundMember { owner, member }) = self.facts.bound_sites.get(&site) {
             t::Target::Bound {
@@ -201,9 +202,11 @@ impl Elaborator<'_> {
         }
     }
 
-    /// Fills the last argument of a `dbg`, a list, with the name and text of
-    /// each small local that the value before it reads. They have the span of
-    /// the whole call, as nothing in it is written for them.
+    /// Fills in the last argument of a `dbg`, which is a list, with the name
+    /// and text of each small local that the value reads.
+    ///
+    /// The generated expressions have the span of the whole call, because the
+    /// source has nothing for them.
     fn fill_locals(&mut self, span: Span, arguments: &mut [t::Expr]) {
         let [_, value, locals] = arguments else {
             return;
@@ -231,8 +234,9 @@ impl Elaborator<'_> {
         }
     }
 
-    /// Whether `ty` is of numbers, strings or constructors without fields,
-    /// which take little room. The host leaves out a long string.
+    /// Returns whether `ty` is a number, a string or a type whose constructors
+    /// have no fields. Their values take little room to print, and the host
+    /// leaves out a long string.
     fn is_small(&self, ty: Ty) -> bool {
         let View::Named(name, []) = ty.view() else {
             return false;
@@ -251,7 +255,7 @@ impl Elaborator<'_> {
             || self.printed_enums.contains(&name)
     }
 
-    /// The plain number that `expression` has the form of.
+    /// Returns `expression` as a plain number, if it has the form of one.
     fn plain(&self, expression: &t::Expr) -> Option<t::Plain> {
         match &expression.kind {
             t::ExprKind::Literal(

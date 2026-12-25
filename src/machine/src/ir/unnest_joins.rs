@@ -1,8 +1,8 @@
-//! Text a loop builds only to add to its own, added a piece at a time.
+//! Adds the pieces of a text directly to a loop's text, without joining them
+//! first.
 //!
-//! A loop that adds a template to the text it carries joins the template's
-//! pieces in a buffer of their own, copies that after the text and throws
-//! it away.
+//! A loop that adds a template to a text would join the template's pieces in a
+//! buffer of their own, copy that to the end of the text, and free it.
 //!
 //! ```text
 //! row = extend "<li>", name               out = extend out, "<li>"
@@ -10,15 +10,17 @@
 //! out = extend out, row                   out = extend out, "</li>"
 //! ```
 //!
-//! A loop that puts a separator between rows hands on the first as it is.
-//! The arm that does so builds that row, and the other adds to the text.
+//! A loop that puts separators between its rows returns the first row without
+//! adding it to anything. In that case, the arm for the first row builds the
+//! row, and the other arm adds the pieces to the text.
 //!
-//! A long row is left whole for the routine that writes many pieces at once.
-//! Where a program has that routine, so is any row with numbers, which the
-//! routine formats in place.
+//! A row with many pieces is left whole, because one routine can write them all
+//! at once. If the program has that routine, rows that contain numbers are left
+//! whole too, because the routine formats a number in place.
 //!
-//! Only a loop's own list is added to so. Another may have to be copied
-//! first, where the join could write it in front of the longer piece.
+//! This is only done for a list that the loop itself extends. Another list may
+//! be shared, and would be copied for the first piece. A join could instead
+//! have written it in front of the longer piece.
 
 use std::cell::OnceCell;
 
@@ -31,8 +33,8 @@ use super::{
     Binary, BufferSlice, Builder, Class, Op, Program, RegionId, ShapeId, Terminator, ValueId,
 };
 
-/// `source` with each piece of such a text added to the loop's own, if there
-/// is one.
+/// Rewrites the joins in `source` whose pieces can be added directly to a
+/// loop's list. Returns `None` if there are none.
 #[must_use]
 pub(super) fn unnest_joins(source: &Program) -> Option<Program> {
     if !source
@@ -64,27 +66,27 @@ pub(super) fn unnest_joins(source: &Program) -> Option<Program> {
     (!plans.pieces.is_empty()).then(|| rewrite::rebuild(source, &mut plans))
 }
 
-/// A list that is another with a piece after it.
+/// A list made by adding `piece` after `onto`.
 struct Join {
     onto: BufferSlice,
     piece: BufferSlice,
     shape: ShapeId,
     start: ValueId,
     region: RegionId,
-    /// How many effects come before it.
+    /// How many effects come before the join.
     effects: usize,
 }
 
-/// Every join of bytes, and which regions hand on what they answer.
+/// Every join of bytes, and the regions that pass on its result.
 #[derive(Default)]
 struct Found {
-    /// By the buffer that answers.
+    /// Keyed by the resulting buffer.
     joins: HashMap<ValueId, Join>,
-    /// The buffers that answer, first to last.
+    /// The resulting buffers, in program order.
     order: Vec<ValueId>,
-    /// The regions that leave with a join's buffer.
+    /// The regions whose terminator passes on a join's buffer.
     exits: HashMap<ValueId, Vec<RegionId>>,
-    /// The region each arm is in.
+    /// The region that contains each arm.
     outer: HashMap<RegionId, RegionId>,
     effects: usize,
 }
@@ -116,7 +118,8 @@ impl Found {
                         self.region(source, arm);
                     }
                 }
-                // What is built before a loop is not built again each round.
+                // Counting an effect on each side of a loop keeps a join before
+                // it from being rebuilt inside it.
                 Op::Loop { body, .. } => {
                     self.effects += 1;
                     self.region(source, body);
@@ -147,10 +150,10 @@ impl Found {
 }
 
 struct Pieces {
-    /// First to last.
+    /// In order.
     kept: Vec<BufferSlice>,
     unbuilt: Vec<ValueId>,
-    /// The arm that hands them on as one text.
+    /// The arm that passes on the pieces as one text.
     handed_on: Option<RegionId>,
 }
 
@@ -159,14 +162,14 @@ struct Reader<'a> {
     definitions: &'a Definitions<'a>,
     uses: &'a [usize],
     accumulators: &'a HashSet<ValueId>,
-    /// Whether some row is long enough for the routine that writes many.
+    /// Whether some row is long enough for the routine that writes many pieces.
     has_routine: OnceCell<bool>,
     found: &'a Found,
 }
 
 impl Reader<'_> {
-    /// The pieces of what `join` adds to a loop's own list, if it is built
-    /// of any.
+    /// Returns the pieces of the text that `join` adds to a loop's own list, or
+    /// `None` if they shouldn't be added one by one.
     fn pieces(&self, join: &Join) -> Option<Pieces> {
         let joins = &self.found.joins;
         let mut list = join.onto.buffer;
@@ -178,12 +181,14 @@ impl Reader<'_> {
         }
         let pieces = self.taken_apart(join.piece, join, self.handed_on(join));
         let is_nested = !pieces.unbuilt.is_empty();
-        // The list would be copied to be read while it grows.
+        // A piece of the list itself would force a copy, because the list grows
+        // while the piece is read.
         let is_read = pieces.kept.iter().any(|piece| piece.buffer == list);
         (is_nested && !is_read && !self.suits_routine(&pieces.kept)).then_some(pieces)
     }
 
-    /// Whether the routine that writes many pieces is best left these.
+    /// Returns whether these pieces are better written by the routine that
+    /// writes many at once.
     fn suits_routine(&self, pieces: &[BufferSlice]) -> bool {
         pieces.len() >= PAYING_PIECES
             || pieces.iter().any(|piece| self.is_number(piece.buffer))
@@ -199,8 +204,8 @@ impl Reader<'_> {
             && matches!(self.definitions.op(starts[0].buffer), Some(Op::Known(_)))
     }
 
-    /// Whether `buffer` is written as the digits of a number, with or without
-    /// a sign.
+    /// Returns whether `buffer` holds the digits of a number, with or without a
+    /// sign.
     fn is_number(&self, buffer: ValueId) -> bool {
         let formats = |op: &Op| {
             matches!(*op, Op::Call { function, .. }
@@ -219,8 +224,9 @@ impl Reader<'_> {
         }
     }
 
-    /// The pieces that `whole` is built of, where only `join` reads it, or
-    /// it and the arm `handed_on`.
+    /// Splits `whole` into its pieces. A join is only taken apart if nothing
+    /// but `join` reads its result. The outermost one may also be read by the
+    /// arm `handed_on`.
     fn taken_apart(&self, whole: BufferSlice, join: &Join, handed_on: Option<RegionId>) -> Pieces {
         let mut pieces = Pieces {
             kept: Vec::new(),
@@ -248,8 +254,8 @@ impl Reader<'_> {
         pieces
     }
 
-    /// The one arm that hands on what `join` adds, which runs only where
-    /// `join` does not or after it.
+    /// Returns the arm that passes on the text that `join` adds, if there is
+    /// exactly one and it doesn't contain `join`.
     fn handed_on(&self, join: &Join) -> Option<RegionId> {
         let &[arm] = &self.found.exits.get(&join.piece.buffer)?[..] else {
             return None;
@@ -264,7 +270,7 @@ impl Reader<'_> {
         None
     }
 
-    /// Whether `piece` is all that `join` answers.
+    /// Returns whether `piece` is the whole result of `join`.
     fn is_whole(&self, join: &Join, piece: BufferSlice) -> bool {
         let lengths = [join.onto.len, join.piece.len];
         let is_sum = match self.definitions.op(piece.len) {
@@ -285,17 +291,17 @@ impl Reader<'_> {
 
 #[derive(Default)]
 struct Plans {
-    /// What is added to a loop's list, by the buffer that answers.
+    /// The pieces to add to a loop's list, keyed by the resulting buffer.
     pieces: HashMap<ValueId, Vec<BufferSlice>>,
-    /// The buffers no longer built where they were.
+    /// The buffers that are no longer built in their old place.
     unbuilt: HashSet<ValueId>,
-    /// What an arm builds to hand on, by where the values it hands on are
-    /// stored.
+    /// The text that an arm builds to pass on, keyed by the position of its
+    /// terminator's values.
     handed_on: HashMap<u32, HandedOn>,
 }
 
 struct HandedOn {
-    /// The buffer and start that stood for it.
+    /// The old buffer and start of the text.
     answers: [ValueId; 2],
     pieces: Vec<BufferSlice>,
     shape: ShapeId,
@@ -307,7 +313,8 @@ impl Plans {
         let Some(pieces) = reader.pieces(join) else {
             return;
         };
-        // What another join took apart, and an arm builds, is not there to read.
+        // A piece may be a buffer that an earlier plan took apart, or that is
+        // now built in another arm. It can't be read here.
         let is_unbuilt = |piece: &BufferSlice| self.unbuilt.contains(&piece.buffer);
         if pieces.kept.iter().any(is_unbuilt) {
             return;
@@ -370,7 +377,7 @@ fn renamed(rebuild: &Rebuild<'_>, slice: BufferSlice) -> BufferSlice {
     BufferSlice::read(&slice.operands().map(|value| rebuild.value(value)))
 }
 
-/// `list` with each of `pieces` after it.
+/// Adds each of `pieces` to the end of `list`.
 fn add(
     rebuild: &Rebuild<'_>,
     b: &mut Builder,

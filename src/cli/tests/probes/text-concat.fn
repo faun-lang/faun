@@ -1,5 +1,5 @@
-# The numbers below `n`, each modulo 1000, written out parted by commas:
-# a fold concatenating a comma and each onto the text so far.
+# Writes the numbers below `n`, each modulo 1000, with commas between them. This
+# version folds over the range and adds each number with `concat`.
 
 package {}
 

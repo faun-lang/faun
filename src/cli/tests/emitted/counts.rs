@@ -1,11 +1,10 @@
-//! Tests of where reference counts are placed, read from `faun emit
-//! claims`: a value without a count has no `claim` or `release`, a
-//! parameter only read is borrowed, and a value is released after its
-//! last use.
+//! Tests of where reference counts are placed, read from `faun emit claims`.
 //!
-//! A case is one test: a small program, the function to read, and the
-//! instructions it must or must not contain. A test named `gap_` checks a
-//! behaviour the compiler lacks, through `assert_gap`.
+//! A value without a count has no `claim` or `release`, a parameter that is
+//! only read is borrowed, and a value is released after its last use.
+//!
+//! Each test is a small program, the function to read, and the instructions
+//! that it must or must not contain.
 
 use crate::support::emitted::{Emitted, Function, Pattern, Stage};
 use faun_machine::ir::Relation;
@@ -72,8 +71,8 @@ fn nat_fitting_a_word_is_not_counted() {
     assert_eq!(counts(&mixed), 0, "{mixed:?}");
 }
 
-/// The position goes on only from inside the list, as the length is zero
-/// anywhere else.
+/// `matches` calls itself only if `at` is inside the list, because `length` is
+/// zero anywhere else. So `at` has a bound.
 const MATCHES: &str = "
     matching : (List(U8), Nat, Nat) -> Nat
     matching(xs, at, count)
@@ -99,7 +98,7 @@ fn nat_added_to_only_below_a_bound_is_not_counted() {
         let emitted = Emitted::of(Stage::Claims, source);
         emitted.function("start main!").count(Pattern::Release)
     };
-    // A length of one past the end lets the position go on from there.
+    // If `length` is one past the end, `at` can keep growing.
     let unbounded = MATCHES.replace("matching(xs, at, 0) else 0", "matching(xs, at, 0) else 1");
     assert!(releases(MATCHES) < releases(&unbounded));
 }
@@ -175,8 +174,8 @@ fn read_only_list_parameter_is_borrowed() {
     }
 }
 
-/// The row is read from a list the function borrows, which outlives the
-/// read, so the row needs no count of its own.
+/// The function borrows `rows`, and `rows` outlives the read. So the row that
+/// is read needs no count of its own.
 #[test]
 fn row_read_from_borrowed_list_is_borrowed() {
     let emitted = Emitted::of(
@@ -198,8 +197,8 @@ fn row_read_from_borrowed_list_is_borrowed() {
     assert_eq!(counts(&sum), 0, "{sum:?}");
 }
 
-/// Read the root separately so the builder and fold cannot fuse.
-/// The key is read from a cell the function borrows.
+/// `main!` reads the root itself, so that `build` and `deepest` can't fuse.
+/// `deepest` borrows each cell and reads the key from it.
 #[test]
 fn nat_read_from_borrowed_cell_is_borrowed() {
     let emitted = Emitted::of(
@@ -227,7 +226,7 @@ fn nat_read_from_borrowed_cell_is_borrowed() {
         ",
     );
     let deepest = emitted.function("deepest");
-    // The key takes a claim only in the arm that yields it as the maximum so far.
+    // The key is claimed only in the arm that returns it as the maximum so far.
     assert_eq!(deepest.count(Pattern::Claim), 1, "{deepest:?}");
     assert!(
         deepest.has_before(Pattern::Compare(Relation::Less), Pattern::Claim),
@@ -235,10 +234,12 @@ fn nat_read_from_borrowed_cell_is_borrowed() {
     );
 }
 
-/// A search down a tree becomes a loop carrying the subtree it is in: each
-/// round hands the next a child of the last, which the tree the caller
-/// holds keeps alive, so the loop borrows it and counts nothing. A walk
-/// that returns the subtree it stops at takes a claim to that one alone.
+/// `found` becomes a loop that carries the subtree it has reached. The caller
+/// holds the whole tree, which keeps every subtree alive. So the loop borrows
+/// them and counts nothing.
+///
+/// `below` returns the subtree where it stops, so it takes a claim to that
+/// subtree only.
 #[test]
 fn walk_down_borrowed_tree_is_borrowed() {
     let emitted = Emitted::of(
@@ -309,9 +310,11 @@ fn value_is_released_after_its_last_use() {
     );
 }
 
-/// Piles moved round by replacing each top with `Bottom`, a constant laid out
-/// before the program runs, and putting it on the next pile; `filler` is
-/// what `replace` leaves, and `kept` whether the top moves or is dropped.
+/// Returns a program that takes the top of each pile in turn and sets the next
+/// pile. `replace` leaves `filler` in the place of the top.
+///
+/// `kept` is what the next pile becomes. It is `top` if the top moves there,
+/// and another pile if the top is dropped.
 fn replaced_piles(filler: &str, kept: &str) -> String {
     format!(
         "
@@ -339,7 +342,7 @@ fn replaced_piles(filler: &str, kept: &str) -> String {
     )
 }
 
-/// The out-of-line releases a run of `moves` moves calls.
+/// Returns how many times a run of `moves` moves calls the release routine.
 fn releases(source: &str, moves: usize) -> u64 {
     let package = crate::support::Package::new("replaced", source);
     let called = crate::support::run_counting_calls(&package.entry(), &vec![b'.'; moves]);
@@ -347,25 +350,26 @@ fn releases(source: &str, moves: usize) -> u64 {
     called.calls_to("nat.release")
 }
 
-/// Giving up a list element that is a constant, the `Bottom` a `replace` left,
-/// leaves its count as it is without a call.
+/// `replace` leaves `Bottom` in the list, which is a constant laid out before
+/// the program runs. Giving up a constant leaves its count unchanged and needs
+/// no call.
 #[test]
 fn constant_released_inline() {
     let source = replaced_piles("Bottom", "top");
     assert_eq!(releases(&source, 20), releases(&source, 10));
 }
 
-/// A last claim still goes to the routine that frees the block.
 #[test]
 fn last_claim_released_by_call() {
     let source = replaced_piles("Disk(at, Bottom)", "Disk(at, Bottom)");
     assert!(releases(&source, 20) >= releases(&source, 10) + 10);
 }
 
-/// Tasks stepped round a list, each step reading one and writing the next
-/// with a queue of numbers that is its own or `fresh`. A task's queue is
-/// read out of the list, so what is known of it where its claim is taken
-/// and given up is only what its count says.
+/// Returns a program that goes round a list of tasks. Each step reads one task
+/// and writes the next, whose queue is either the task's own or `fresh`.
+///
+/// The queue is read out of the list, so the compiler knows nothing about it in
+/// advance. Its count decides how a claim to it is taken and given up.
 fn stepped_tasks(fresh: &str) -> String {
     format!(
         "
@@ -390,7 +394,8 @@ fn stepped_tasks(fresh: &str) -> String {
     )
 }
 
-/// The out-of-line counting a run of `steps` steps calls.
+/// Returns how many times a run of `steps` steps calls the routines that take
+/// or give up a claim.
 fn counted_by_call(source: &str, steps: usize) -> u64 {
     let package = crate::support::Package::new("stepped", source);
     let called = crate::support::run_counting_calls(&package.entry(), &vec![b'.'; steps]);
@@ -398,17 +403,17 @@ fn counted_by_call(source: &str, steps: usize) -> u64 {
     called.calls_to("nat.retain") + called.calls_to("nat.release")
 }
 
-/// An empty list is laid out before the program runs, and a claim to one
-/// read from a record is taken and given up without a call, however many
-/// times.
+/// An empty list is laid out before the program runs. If one is read from a
+/// record, taking and giving up a claim to it needs no call, however often that
+/// happens.
 #[test]
 fn constant_read_from_record_counted_inline() {
     let source = stepped_tasks("[]");
     assert_eq!(counted_by_call(&source, 20), counted_by_call(&source, 10));
 }
 
-/// A list built as the program runs is freed by the routine where the
-/// record holding it goes.
+/// A list that is built while the program runs has to be freed, so the routine
+/// is called when the record that holds it is given up.
 #[test]
 fn built_list_read_from_record_released_by_call() {
     let source = stepped_tasks("[at, n]");

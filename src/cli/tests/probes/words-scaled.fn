@@ -1,5 +1,5 @@
-# The little-endian 32-bit words of `4 * n` bytes, added up: counting words
-# while `w * 4 + 3 < len`, each at `w * 4`.
+# Adds up the little-endian 32-bit words of `4 * n` bytes. This version counts
+# words while `w * 4 + 3 < len` and reads each one at `w * 4`.
 
 package {}
 

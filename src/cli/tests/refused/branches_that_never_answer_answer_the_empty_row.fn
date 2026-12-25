@@ -1,5 +1,5 @@
-# Where every branch never returns, the `if` returns `[]`, which no
-# arithmetic takes.
+# Neither branch returns, so the type of the `if` is `[]`. Arithmetic can't take
+# a value of that type.
 main!(host) -> (
   args = host.args!()
   n = if args.size() > 1 then host.exit!(1) else host.exit!(2)

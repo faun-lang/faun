@@ -1,25 +1,23 @@
-//! A remainder computed from the quotient beside it.
+//! Computes a remainder from the quotient of the same numbers. Enter through
+//! [`remainders`].
 //!
-//! `at % width` and `at / width` are two divisions on every target here:
-//! none hands both results of one division to the program. Where a region
-//! computes both of the same two numbers, the remainder is the dividend
-//! less the quotient times the divisor, a product and a difference in
-//! place of the second division.
+//! `at % width` and `at / width` would be two divisions, because no target here
+//! returns both results of one division to the program. If a region computes
+//! both, the remainder becomes `at - at / width * width`, which replaces the
+//! second division with a product and a subtraction.
 //!
-//! The quotient is computed where the first of the two stood, so nothing
-//! is computed that was not before. Only numbers of one word go, and only
-//! for a target that multiplies faster than it divides: a product in
-//! software costs what the division did, 29% more cycles on the 6502 for
-//! the `walk` probes. Enter through [`remainders`].
+//! The quotient is computed at the first of the two, so no path computes more
+//! than before. This only applies to numbers of one word, and only to targets
+//! that multiply faster than they divide. A product in software costs as much
+//! as the division. On the 6502, the `walk` probes took 29% more cycles.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Op, Program, ValueId};
 
-/// `source` with each remainder that has the quotient of the same numbers
-/// in its region computed from that quotient, on a target whose word is
-/// `word_bits` wide.
+/// Rewrites each remainder whose quotient is computed in the same region.
+/// `word_bits` is the width of the target's word.
 #[must_use]
 pub fn remainders(source: &Program, word_bits: u16) -> Program {
     remainders_if_needed(source, word_bits).unwrap_or_else(|| source.clone())
@@ -37,7 +35,7 @@ pub(crate) fn remainders_if_needed(source: &Program, word_bits: u16) -> Option<P
     Some(rewrite::rebuild(source, &mut pass))
 }
 
-/// The quotient of the same numbers in the same region, by remainder.
+/// Returns the quotient to use for each remainder.
 fn pairs(source: &Program, word_bits: u16) -> HashMap<ValueId, ValueId> {
     let mut pairs = HashMap::default();
     let mut divided = HashMap::default();
@@ -75,8 +73,8 @@ fn pairs(source: &Program, word_bits: u16) -> HashMap<ValueId, ValueId> {
 
 struct Remainders {
     pairs: HashMap<ValueId, ValueId>,
-    /// The quotients written where their remainders stood, ahead of where
-    /// they were, by what they were.
+    /// Quotients that were emitted early, where the remainder was, by their
+    /// value in the source.
     quotients: HashMap<ValueId, ValueId>,
 }
 
@@ -110,15 +108,16 @@ impl Pass for Remainders {
                 let word = source.word();
                 let fits = wide.fits(class, word) && narrow.into_iter().all(|c| c.fits(wide, word));
                 let remainder = if fits {
-                    // At most the dividend, but maybe below its least.
+                    // The product is at most the dividend, but it can be below
+                    // the lower bound of the dividend's class.
                     let whole = b.binary_at(wide.down_to_zero(), Binary::Mul, quotient, divisor);
                     b.binary_at(class, Binary::Sub, dividend, whole)
                 } else {
-                    // A word reads each of them, whatever their classes.
+                    // All three numbers fit a word, whatever their classes.
                     let whole = b.binary_at(Class::Word, Binary::Mul, quotient, divisor);
                     let remainder = b.binary_at(Class::Word, Binary::Sub, dividend, whole);
-                    // The quotient is exact, so the remainder is too, and
-                    // its class holds it.
+                    // The quotient is exact, so this is the remainder and fits
+                    // its class.
                     b.fit_word(class, remainder)
                 };
                 rebuild.stands_for(results[0], remainder);

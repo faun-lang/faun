@@ -1,6 +1,6 @@
-# The reciprocals of the first `n` triangle numbers, added up: a natural
-# product in a loop, `i * (i + 1)`, which no bound on `i` keeps in a word,
-# as spectral-norm's matrix entry over naturals has it.
+# Adds up the reciprocals of the first `n` triangular numbers. `i` has no bound
+# here that would keep the product `i * (i + 1)` within a word. The matrix
+# entries of spectral-norm have the same product if their indices are naturals.
 
 package {}
 

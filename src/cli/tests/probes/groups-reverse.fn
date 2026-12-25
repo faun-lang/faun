@@ -1,6 +1,6 @@
-# The numbers below `n` grouped by their square modulo 97: the number of
-# groups and a sum over each group's key, length and first number. Each
-# number is put before its group, and every group reversed at the end.
+# Groups the numbers below `n` by their square modulo 97. Prints the number of
+# groups and a sum over the key, length and first number of each group. Puts
+# each number at the front of its group, and reverses every group at the end.
 
 package {}
 

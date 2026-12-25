@@ -1,6 +1,6 @@
-# How many bytes from two places agree, up to 258, as deflate's match search
-# compares them, positions naturals; asked at every position of `n` bytes of
-# text against the place 64 bytes back.
+# For every position in `n` bytes of text, counts how many bytes match those 64
+# bytes earlier, up to 258. Deflate's search for matches compares bytes this
+# way. The positions are naturals.
 
 package {}
 

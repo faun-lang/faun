@@ -1,5 +1,6 @@
-# How often each of `n` keys, the squares modulo 97, occurs: a fold
-# asking whether each key is there, and updating its count or inserting 1.
+# Counts how often each of `n` keys occurs. The keys are squares modulo 97. This
+# version checks whether the map contains each key, and then updates its count
+# or inserts 1.
 
 package {}
 

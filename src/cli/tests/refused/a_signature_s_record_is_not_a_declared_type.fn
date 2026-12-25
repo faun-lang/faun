@@ -1,6 +1,6 @@
-# A signature writes a record, which a declared type is not, though the same
-# read without the signature is met by one: a signature has no way yet to
-# ask for a field alone.
+# The signature asks for a record, and a `Point` is a type of its own. Without
+# the signature, `x_of` would accept a `Point`. A signature has no way yet to
+# ask only for a field.
 Point : {x: Nat, y: Nat}.(
   of(x, y) -> Point({x, y})
 )

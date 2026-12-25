@@ -1,6 +1,6 @@
 Tree(a) : [Leaf, Node(Tree(a), a, Tree(a))]
 
-# Two copies, one holding `item` by value and one by reference.
+# Compiled twice, once with `item` by value and once with it by reference.
 spread : (a, Nat) -> Tree(a)
 spread(_, 0) -> Leaf
 spread(item, depth) -> Node(spread(item, depth - 1), item, spread(item, depth / 2))
@@ -13,7 +13,7 @@ mirrored : Tree(a) -> Tree(a)
 mirrored(Leaf) -> Leaf
 mirrored(Node(left, item, right)) -> Node(mirrored(right), item, mirrored(left))
 
-# Only one owner, which the function of the library that writes to it needs.
+# `bytes` has one owner, which the library function that writes to it needs.
 raised : (List(U8), Nat) -> List(U8)
 raised(bytes, 0) -> bytes
 raised(bytes, count) -> raised(bytes.update(count - 1, |byte| byte + 1), count - 1)

@@ -1,33 +1,33 @@
-//! Reading what a call answers unchanged from what the caller passed it.
+//! Reads a call's result from its argument when the function returns that
+//! argument unchanged.
 //!
-//! A function that hands a parameter back unchanged on every path, as a
-//! walk over a record hands back the fields it never touches, answers a
-//! result its caller already holds. Here each call's result of that kind
-//! is read from the argument instead, so the call's result goes unread and
-//! pruning takes it out of the function's signature: the field no longer
-//! crosses the call either way.
+//! A function that walks over a record often returns the fields that it never
+//! changes. The caller already holds those values, so this pass uses the
+//! argument in place of the result. Nothing reads the result any more, and
+//! pruning removes it from the function's signature. The field then no longer
+//! has to be returned.
 //!
-//! A tail call on a cycle of them keeps its results. With one read from an
-//! argument it would no longer be in tail position, and each round of the
-//! cycle would take more stack.
+//! A tail call that is part of a cycle of tail calls keeps its results. If a
+//! result were read from an argument instead, the call would no longer be in
+//! tail position, and each round of the cycle would use more stack.
 //!
-//! Whether a result echoes a parameter is found for every function at once,
-//! through branches, loops and calls, including calls to itself: each is
-//! assumed to echo until some path is found answering something else.
+//! The pass finds these results for all functions together, through branches,
+//! loops and calls, including recursive calls. It assumes that every result
+//! echoes a parameter until it finds a path that returns something else.
 
 use std::collections::{HashMap, HashSet};
 
 use super::rewrite::{self, Rebuild};
 use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
 
-/// What one result is known to answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Echo {
-    /// Nothing found yet: no path to it has been seen.
+    /// No path to the result has been examined yet.
     Open,
-    /// This parameter, unchanged, on every path.
+    /// Every path returns this parameter unchanged.
     Param(usize),
-    /// Something else on some path.
+    /// Some path returns something else, or two paths return different
+    /// parameters.
     Other,
 }
 
@@ -41,14 +41,15 @@ impl Echo {
     }
 }
 
-/// The most values one trace visits before it answers [`Echo::Other`].
+/// The most values that one trace visits before it gives up with
+/// [`Echo::Other`].
 const MOST_STEPS: usize = 512;
 
-/// `source` with each call's result that echoes an argument read from the
-/// argument, or `None` where no call has one.
+/// Replaces each call result that echoes an argument with the argument. Returns
+/// `None` if there is no such result.
 ///
-/// Only before layouts are chosen: claims are placed later on what the
-/// program then reads, so a value held across a call is counted there.
+/// It does nothing once layouts are chosen. Claims are placed after this pass,
+/// so they account for a value that is now held across a call.
 #[must_use]
 pub(crate) fn forward_echoes(source: &Program) -> Option<Program> {
     if source.layout.is_some() {
@@ -64,7 +65,7 @@ pub(crate) fn forward_echoes(source: &Program) -> Option<Program> {
         .then(|| rewrite::rebuild(source, &mut pass))
 }
 
-/// The results of each call in tail position on a cycle of such calls.
+/// Returns the results of each tail call that is part of a cycle of tail calls.
 fn cycle_results(source: &Program) -> HashSet<ValueId> {
     let sites = super::tail::cycles(source).into_values().flatten();
     sites
@@ -80,7 +81,8 @@ struct Forward {
 }
 
 impl Forward {
-    /// The results of `op` that echo an argument, each with the argument.
+    /// Returns the results of `op` that echo an argument, each with that
+    /// argument.
     fn echoed(&self, source: &Program, op: Op, results: &[ValueId]) -> Vec<(ValueId, ValueId)> {
         let Op::Call { function, args, .. } = op else {
             return Vec::new();
@@ -116,8 +118,8 @@ impl rewrite::Pass for Forward {
     }
 }
 
-/// For each function, what each of its results echoes, solved for every
-/// function together from the assumption that each result echoes.
+/// Returns the echo of each result of each function. It repeats until no
+/// function's answer changes.
 fn echoes(source: &Program) -> Vec<Vec<Echo>> {
     let mut echoes: Vec<Vec<Echo>> = source
         .functions
@@ -148,7 +150,8 @@ fn echoes(source: &Program) -> Vec<Vec<Echo>> {
             break;
         }
     }
-    // A result no path answers belongs to a function that never returns.
+    // A result is still open if no path returns it, which means that the
+    // function never returns.
     for echo in echoes.iter_mut().flatten() {
         if *echo == Echo::Open {
             *echo = Echo::Other;
@@ -159,9 +162,10 @@ fn echoes(source: &Program) -> Vec<Vec<Echo>> {
 
 struct Tracer<'a> {
     source: &'a Program,
-    /// The instruction writing each value, and at which position.
+    /// The index of the instruction that writes each value, and the value's
+    /// position among its results.
     writers: Vec<Option<(usize, usize)>>,
-    /// The loop each loop parameter belongs to, and its position.
+    /// The index of each loop parameter's loop, and its position.
     loops: HashMap<ValueId, (usize, usize)>,
 }
 
@@ -188,8 +192,8 @@ impl<'a> Tracer<'a> {
         }
     }
 
-    /// What each result of the function with this body echoes, given what
-    /// the functions it calls are thought to echo.
+    /// Returns the echo of each result of the function with this body, based on
+    /// the current answers for the functions it calls.
     fn function(&self, echoes: &[Vec<Echo>], body: RegionId, count: usize) -> Vec<Echo> {
         let source = self.source;
         let params: HashMap<ValueId, usize> = source
@@ -207,7 +211,7 @@ impl<'a> Tracer<'a> {
             for (result, echo) in found.iter_mut().enumerate() {
                 let answer = match exit {
                     Exit::Return => self.trace(echoes, &params, values[result]),
-                    // A tail call answers what the callee answers.
+                    // A tail call returns the results of the function it calls.
                     Exit::TailCall(callee) => match echoes[callee.index()].get(result) {
                         Some(&Echo::Param(param)) => self.trace(echoes, &params, values[param]),
                         Some(&Echo::Open) => Echo::Open,
@@ -231,9 +235,12 @@ impl<'a> Tracer<'a> {
         self.origin(echoes, params, value, &mut seen)
     }
 
-    /// The parameter `value` is on every path, if one. A trace meets every
-    /// path's answer, so a value it has seen, on another path or around a
-    /// loop, adds nothing.
+    /// Returns the parameter that `value` is equal to on every path, if there
+    /// is one.
+    ///
+    /// Each path's answer is combined with the others. A value that was already
+    /// visited, on another path or in an earlier round of a loop, therefore
+    /// adds nothing and gives [`Echo::Open`].
     fn origin(
         &self,
         echoes: &[Vec<Echo>],
@@ -253,7 +260,8 @@ impl<'a> Tracer<'a> {
         seen.insert(value);
         let source = self.source;
         if let Some(&(at, position)) = self.loops.get(&value) {
-            // A loop's parameter is what starts it and what each turn passes on.
+            // A loop parameter gets its value from the start of the loop and
+            // from each `continue`.
             let Op::Loop { initial, body } = source.ops[at] else {
                 unreachable!("a loop parameter's loop");
             };
@@ -322,7 +330,7 @@ impl<'a> Tracer<'a> {
     }
 }
 
-/// Every region of a body, the body first.
+/// Returns a body and every region inside it, with the body first.
 fn regions(source: &Program, body: RegionId) -> Vec<RegionId> {
     let mut found = vec![body];
     let mut at = 0;
@@ -343,8 +351,9 @@ fn regions(source: &Program, body: RegionId) -> Vec<RegionId> {
     found
 }
 
-/// The regions of one loop's body that a `Break` or `Continue` there
-/// leaves: the body and its branches' arms, not the bodies of loops within.
+/// Returns the regions whose `Break` or `Continue` belongs to this loop. These
+/// are its body and the arms of the branches in it, without the bodies of inner
+/// loops.
 fn loop_regions(source: &Program, body: RegionId) -> Vec<RegionId> {
     let mut found = vec![body];
     let mut at = 0;
@@ -369,11 +378,12 @@ mod tests {
     use super::super::{Binary, Class, validate};
     use super::*;
 
-    /// More branches than a trace could follow one path at a time.
+    /// So many branches that following each path separately would never finish.
     const BRANCHES: usize = 64;
 
-    /// What a function answers whose every branch yields the value before it
-    /// on both arms, with one more added on the last arm where `changes`.
+    /// Returns the echoes of a function with many branches in a row, whose arms
+    /// all yield the value from before the branch. If `changes` is set, one arm
+    /// of the last branch adds one to it.
     fn answered(changes: bool) -> Vec<Echo> {
         let (mut program, main) = Program::new("main");
         let walk = program.declare("walk", &[Class::Word], &[Class::Word]);

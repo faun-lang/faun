@@ -1,4 +1,5 @@
-# `n` operations run on an accumulator, each a tag: a clause for each tag.
+# Runs `n` operations on an accumulator. Each operation is one of four tags.
+# This version has a clause for each tag.
 
 package {}
 

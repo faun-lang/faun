@@ -1,6 +1,8 @@
-//! Tests that a value built from constants alone inside a loop is built once
-//! before it, on every target: each round reads the same value, and a round
-//! that changes it changes its own copy.
+//! Tests that a value made only of constants inside a loop is built once,
+//! before the loop, on every target.
+//!
+//! Every round reads the same value. A round that changes the value changes a
+//! copy of its own.
 
 use crate::support::{MACHINES, Package, Ran, faun};
 
@@ -21,8 +23,8 @@ fn assert_prints_everywhere(package: &Package, expected: &str) {
 
 #[test]
 fn hoists_string_list_from_loop() {
-    // Built once, the list is shared by the rounds, so each append is to a
-    // copy and the next round reads the list as it was.
+    // The list is built once and shared by all the rounds. Each append is made
+    // to a copy, so the next round still reads the original list.
     let package = Package::new(
         "hoisted-words",
         r#"
@@ -59,8 +61,8 @@ fn hoists_string_list_from_loop() {
 
 #[test]
 fn lays_out_natural_list() {
-    // Both lists are known before the program runs, so they are data in the
-    // image, read where they are, not built a push at a time.
+    // Both lists are known before the program runs. So they are stored as data
+    // in the image and are read from there.
     let package = Package::new(
         "laid-out-naturals",
         r#"
@@ -94,9 +96,9 @@ fn lays_out_natural_list() {
 
 #[test]
 fn lays_out_record_table() {
-    // The table is far more than the tier above computes as one value, but
-    // every part is known, so it is laid out in the image whole, and a
-    // record grown from it grows a copy.
+    // Barb doesn't compute a value as large as this table. Every part of it is
+    // known, though, so the whole table is laid out in the image. A record
+    // grown from the table grows a copy.
     let package = Package::new("laid-out-records", &write_records_source());
     assert_prints_everywhere(&package, "row150 t3,u0 3 7 300");
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))

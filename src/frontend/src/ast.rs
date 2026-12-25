@@ -1,5 +1,5 @@
-//! The syntax a module is read into, from [`faun_syntax`], and the module
-//! as the frontend holds it: with the source it was read from.
+//! The syntax tree from [`faun_syntax`], and a parsed module with the source
+//! that it came from.
 
 pub use faun_syntax::ast::*;
 
@@ -11,15 +11,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Module {
     pub source: SourceId,
-    /// Not written into a snapshot, which holds checked modules, whose
-    /// syntax is dropped.
+    /// Left out of a snapshot, which holds checked modules that no longer need
+    /// their syntax.
     #[serde(skip)]
     pub items: Vec<Item>,
     /// The expressions and patterns its items hold, each kind in one vector.
     #[serde(skip)]
     pub tree: Tree,
-    /// Reported once the names and types are right, since most follow from
-    /// one that is wrong.
+    /// Reported once the names and types are right, because most of these
+    /// errors follow from another one.
     #[serde(skip)]
     pub discarded: Vec<DiscardedValue>,
 }

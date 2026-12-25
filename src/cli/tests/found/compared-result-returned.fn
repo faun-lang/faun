@@ -1,9 +1,8 @@
-# A comparison of a value the body returns, in a function whose written
-# result row is closed: `b == Ok(1)` with `b : Result(Nat, [Bad,
-# Worse(Nat)])` was rejected, "`[Bad, Worse(Nat)]` has no method `equals`",
-# since `b` had taken the caller's rest. So was `.contains(Error(x))` on a
-# list of them. The callers here join their own tags, one holding a type
-# with no `equals`, so each row is widened.
+# `h1` compares `b` and returns it. The signature closes the row of `b`, but `b`
+# had taken the caller's other tags. So `b == Ok(1)` was rejected with
+# "`[Bad, Worse(Nat)]` has no method `equals`", and so was `rs.contains(..)` in
+# `h2`. `main!` adds tags of its own to each result. One of them holds a
+# `Level`, which has no `equals`.
 
 package {}
 

@@ -1,6 +1,8 @@
-//! A float rounded to an integer value where a target has the instruction:
-//! the instruction and the definition must return the same bits under each
-//! rule, at every edge of the range.
+//! Tests rounding a float to an integer value, which some targets do with an
+//! instruction.
+//!
+//! The instruction and the definition must return the same bits for each
+//! rounding rule, at every edge of the range.
 
 use std::fmt::Write as _;
 
@@ -8,8 +10,8 @@ use crate::support::{self, Package};
 
 const RULES: [&str; 4] = ["round_even", "floor", "ceil", "truncate"];
 
-/// The pattern `rule` returns for a pattern of `bits` bits, as the host's
-/// floats round it. Every NaN reads as the one pattern `to_bits` gives it.
+/// Returns the pattern that `rule` gives for a pattern of `bits` bits, computed
+/// with Rust's floats. Every NaN becomes the pattern that `to_bits` gives it.
 fn rounded(rule: &str, pattern: u64, bits: u32) -> u64 {
     let wide = |x: f64| match rule {
         "round_even" => x.round_ties_even(),
@@ -40,8 +42,9 @@ fn rounded(rule: &str, pattern: u64, bits: u32) -> u64 {
     }
 }
 
-/// Patterns from a fixed walk, half of them below twice the precision,
-/// where a value still has a fraction.
+/// Returns 400 patterns from a fixed pseudorandom sequence. Half of them can be
+/// any pattern. The other half are values from 1 up to 2^64, and the smaller of
+/// those still have a fraction.
 fn walk(bits: u32, one: u64, unit: u64) -> Vec<u64> {
     let mut found = Vec::new();
     let mut state: u64 = 0x2545_F491_4F6C_DD1D;
@@ -55,10 +58,12 @@ fn walk(bits: u32, one: u64, unit: u64) -> Vec<u64> {
     found
 }
 
-/// Patterns at the edges: zeros, subnormals, the halves around the small
-/// integers, the last values with a fraction, the greatest finite values,
-/// the infinities and NaNs, each of both signs, and a walk of further
-/// patterns.
+/// Returns patterns at the edges, each with both signs, and the patterns of
+/// `walk`.
+///
+/// The edges are zeros, subnormals, the halves around the small integers, the
+/// last values with a fraction, the greatest finite values, the infinities and
+/// NaNs.
 fn patterns(bits: u32) -> Vec<u64> {
     let (one, precision): (u64, u64) = if bits == 32 {
         (0x3F80_0000, 23)
@@ -68,8 +73,8 @@ fn patterns(bits: u32) -> Vec<u64> {
     let unit: u64 = 1 << precision;
     let sign = 1 << (bits - 1);
     let mut found = vec![0, 1, unit - 1, unit];
-    // A half, one and a half, two and a half and three and a half, then
-    // powers of two to past where a fraction ends, and their neighbours.
+    // 0.5, 1.5, 2.5 and 3.5, then powers of two up to past the last value with
+    // a fraction. The patterns on both sides of each are added too.
     let halves = [
         unit.wrapping_neg(),
         unit / 2,
@@ -103,8 +108,9 @@ fn patterns(bits: u32) -> Vec<u64> {
     found
 }
 
-/// A program printing each pattern rounded under each rule, which it reads
-/// offset by its argument count less one so that nothing is folded.
+/// Returns a program that prints each pattern rounded by each rule, and what it
+/// should print. The program adds its argument count less one, which is zero,
+/// to each pattern so that nothing is folded.
 fn program() -> (Package, String) {
     let mut source = String::from(
         "
@@ -160,8 +166,8 @@ fn integral_values_match_the_definition_at_every_edge() {
     );
 }
 
-/// A target without the instruction runs the definition, as x86-64 does
-/// below the level that has it.
+/// A target without the instruction runs the definition. So does x86-64 below
+/// the level that has the instruction.
 #[test]
 fn targets_without_the_instruction_run_the_definition() {
     let (package, _) = program();

@@ -1,7 +1,8 @@
-//! Group related numeric values into packs.
+//! Group the numbers of a function into packs of related values.
 //!
-//! Closing one matrix over an entire body would take cubic time, so unrelated
-//! values use independent intervals.
+//! The solver tracks relations, such as `a <= b`, only within a pack. Doing it
+//! for a whole body would take time cubic in the number of values. Numbers
+//! outside a pack only have their own ranges.
 
 use super::Bounds;
 use super::facts::{Operation, SequenceOperation};
@@ -10,7 +11,7 @@ use super::numeric::{
     Term, Test, Var,
 };
 
-/// Larger packs would make relational closure too expensive.
+/// The maximum number of values in a pack. Relating more would take too long.
 pub(super) const PACK: usize = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,9 +24,9 @@ pub(super) struct PackPosition {
 pub(super) struct Layout {
     places: Vec<Option<PackPosition>>,
     pub sizes: Vec<usize>,
-    /// At least two parameters share a pack.
+    /// Whether at least two parameters share a pack.
     pub relates_parameters: bool,
-    /// The parameters that are lists, and what bounds the length of each.
+    /// The parameters that are lists, with the bounds of their lengths.
     pub lists: Vec<(Var, Bounds)>,
 }
 
@@ -82,13 +83,13 @@ pub(super) fn layout(
 struct Relating<'a> {
     context: LayoutContext<'a>,
     functions: &'a [Function],
-    /// Known constants need no relations.
+    /// The value of each local in scope. Known constants need no relations.
     scope: Vec<Value>,
     sites: usize,
     edges: Vec<Dependency>,
     groups: Vec<Vec<Site>>,
-    /// Events follow lexical order, and an exit drops all values since its
-    /// matching mark.
+    /// The definitions in program order, with a mark where each scope starts
+    /// and a release where it ends.
     events: Vec<Event>,
 }
 
@@ -181,7 +182,8 @@ impl Relating<'_> {
     }
 
     fn branches(&mut self, on: Var, arms: &[Arm], site: Option<Site>) {
-        // Keep a selected minimum or maximum with both operands.
+        // If both arms return a local, as in a minimum or maximum, the result
+        // is related to both.
         if let Some(site) = site
             && let [first, second] = arms
             && let (Kind::Copy(a), Kind::Copy(b)) = (&first.body.tail.kind, &second.body.tail.kind)
@@ -257,7 +259,9 @@ impl Relating<'_> {
             self.edge(site, arg);
         }
         if matches!(sequence, Some(SequenceOperation::Length)) {
-            // A walk called with a list and its length reads within the list.
+            // A list's length may be passed with the list to a function that
+            // reads by index. Relating the two shows that the index is in
+            // range.
             self.groups.push(vec![site]);
         }
         self.direct_call(callee, args, operation, site);
@@ -280,7 +284,8 @@ impl Relating<'_> {
                     self.functions[callee].evaluation,
                     super::numeric::Evaluation::Capped(_)
                 ) {
-                    // Checked lengths can bound counters in a different function.
+                    // This length was checked against a limit, so it can bound
+                    // a counter in another function.
                     self.groups.push(vec![site]);
                 }
             }
@@ -288,8 +293,8 @@ impl Relating<'_> {
         }
     }
 
-    /// Recursive arguments need relations when they are stepped or compared as
-    /// a group.
+    /// Relates the counting arguments of a recursive call, because they may be
+    /// stepped or compared together.
     fn goes_round(&mut self, callee: usize, args: &[Var]) {
         let LayoutContext {
             id,
@@ -316,8 +321,8 @@ impl Relating<'_> {
                 relevant[site] = true;
             }
         }
-        // An operand is defined before its use. Walking the dependencies
-        // backwards reaches every source in a single pass.
+        // A value is bound before it is read, so one backward pass over the
+        // dependencies marks every source.
         for &Dependency { derived, source } in self.edges.iter().rev() {
             relevant[source] |= relevant[derived];
         }
@@ -327,7 +332,8 @@ impl Relating<'_> {
                 packing.union(pair[0], pair[1]);
             }
         }
-        // Group recursive counters so relations can persist between iterations.
+        // Parameters that count share a pack, so their relations are kept
+        // between iterations.
         let related: Vec<Site> = (0..params)
             .filter(|&at| relevant[at] && counts[at])
             .collect();
@@ -343,7 +349,7 @@ impl Relating<'_> {
     }
 }
 
-/// A set contains at most `PACK` values.
+/// Disjoint sets of sites. No set gets more than `PACK` members.
 struct Packing {
     parent: Vec<usize>,
     size: Vec<usize>,
@@ -384,7 +390,8 @@ impl Packing {
         self.size[keep] += self.size[join];
     }
 
-    /// A singleton needs no relational pack.
+    /// Numbers the sets. A site alone in its set gets no pack, because it has
+    /// nothing to relate to.
     fn packs(mut self) -> NumberedPacks {
         let sites = self.parent.len();
         let mut pack_of = vec![None; sites];
@@ -405,7 +412,8 @@ impl Packing {
     }
 }
 
-/// Sites with disjoint scopes can reuse positions.
+/// Assigns each site a position in its pack. Sites that are never in scope
+/// together can share one.
 fn placed(
     NumberedPacks { pack_of, count }: &NumberedPacks,
     params: usize,

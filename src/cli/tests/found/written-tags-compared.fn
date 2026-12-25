@@ -1,7 +1,7 @@
 import faun.host {Host}
 
-# Two tags written out were refused, "`[Worse(_)]` has no tag `Bad`", though
-# neither side says that its value can be no other.
+# Comparing two tags written out, as in `Bad == Worse(n)`, was rejected with
+# "`[Worse(_)]` has no tag `Bad`". Neither side says that it has no other tags.
 show! : (Host, List(Bool)) => {}
 show!(host, equal) -> host.println!("${equal}")
 

@@ -1,5 +1,5 @@
-# The multiples of 3 or 5 below `n`, added up: the recursion with its count
-# and sum `U64`, a counter known to fit a word.
+# Adds up the multiples of 3 or 5 below `n`. This version recurses with a `U64`
+# count and sum, which are known to fit a word.
 
 package {}
 

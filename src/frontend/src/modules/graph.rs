@@ -1,6 +1,7 @@
-//! Discover files in import order, collect their declarations, then link in
-//! dependency order. A public module path can only be resolved after its
-//! package has been linked.
+//! Finds files by following imports, collects their declarations, and then
+//! links the modules in the order of their dependencies.
+//!
+//! A public module path can be resolved only after its package has been linked.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +17,8 @@ use super::{
 
 #[derive(Default)]
 struct ModuleGraph {
-    // Assign IDs on first visit, but link dependencies before their importers.
+    // IDs follow the order of the first visit. Linking uses a different order,
+    // with dependencies before the modules that import them.
     modules: Vec<DiscoveredModule>,
     dependencies: Vec<ModuleImports>,
     visiting: Vec<PathBuf>,
@@ -62,9 +64,11 @@ struct ParsedModule {
     syntax: Module,
 }
 
-/// The file of the package's own module that `parts` names as well as a
-/// module of a dependency. `visiting` contains those importing this one,
-/// which it cannot import.
+/// The file of the package's own module, if `parts` names both that module and
+/// a module of a dependency.
+///
+/// `visiting` contains the modules that are importing this one. The import
+/// can't mean one of those, because that would be a cycle.
 fn module_hidden_by_dependency(
     root: &Root,
     parts: &[String],
@@ -80,7 +84,8 @@ fn module_hidden_by_dependency(
     let shown = shown.display().to_string();
     let module = module.canonicalize().ok()?;
     let dependency = dependency.canonicalize().ok()?;
-    // A dependency in a folder of this package keeps its own modules there.
+    // A dependency can be in a folder of this package. The modules in that
+    // folder then belong to the dependency.
     let folder = dependency.parent()?;
     let directory = existing_folder(&root.directory).canonicalize().ok()?;
     let has_folder = folder != directory && folder.starts_with(directory);
@@ -89,8 +94,8 @@ fn module_hidden_by_dependency(
     is_own.then_some(shown)
 }
 
-/// A module with a header is the root of another package, such as the next
-/// program in a folder of examples.
+/// Returns whether a module has a package header. Such a module is the root of
+/// another package, for example the next program in a folder of examples.
 fn has_header(module: &Path) -> bool {
     let text = std::fs::read_to_string(module).unwrap_or_default();
     lex(&text).is_ok_and(|tokens| tokens[0].kind == Kind::KwPackage)
@@ -118,7 +123,7 @@ impl Loader {
         let built_in = crate::standard::built_in(written);
         let path = match built_in {
             Some(_) => written.to_path_buf(),
-            // A buffer may be of a file not saved yet.
+            // An open buffer may belong to a file that isn't saved yet.
             None if self.fetched.open_text(written).is_some() => written.to_path_buf(),
             None => written
                 .canonicalize()
@@ -342,9 +347,11 @@ impl Loader {
         Ok(scope)
     }
 
-    /// The root module of the package `name` names from inside `root`:
-    /// `faun`, or one of `root`'s dependencies. None where it names neither,
-    /// so the import is a path within `root`'s own package.
+    /// The root module of the package that `name` refers to inside `root`,
+    /// which is `faun` or a dependency of `root`.
+    ///
+    /// Any other name returns `None`, because the import is then a path within
+    /// the package of `root`.
     fn package_root(
         &mut self,
         root: &Root,

@@ -1,5 +1,5 @@
-# How often each of `n` keys, the squares modulo 97, occurs: the
-# keys grouped by themselves, and each group's length.
+# Counts how often each of `n` keys occurs. The keys are squares modulo 97. This
+# version groups the keys by themselves and takes the size of each group.
 
 package {}
 

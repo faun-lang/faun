@@ -3,8 +3,8 @@ use super::{
     Binary, Builder, Class, Op, Program, Relation, Residue, Termination, ValueId, rotate, validate,
 };
 
-/// `value` as a word no pass knows before the program runs: what a loop
-/// iterating no times leaves with.
+/// Hides a constant from the passes. It is the result of a loop that breaks at
+/// once.
 fn opaque(b: &mut Builder, value: u64) -> ValueId {
     let value = b.constant(Class::Word, value);
     b.loop_(&[value], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]
@@ -16,8 +16,7 @@ enum Start {
     Runtime,
 }
 
-/// The numbers from `start` to fifteen added up, the start known before
-/// the program runs or not.
+/// Adds up the numbers from `start` to fifteen.
 fn count(start: u64, source: Start) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -49,8 +48,8 @@ fn count(start: u64, source: Start) -> Program {
     p
 }
 
-/// Where `expected` is among the numbers from `start` to fifteen, or
-/// sixteen: a walk that stops at what it seeks or at the end.
+/// Looks for `expected` among the numbers from `start` to fifteen. Returns
+/// where it stops, which is `expected` or sixteen.
 fn search(start: u64, source: Start, expected: u64) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -90,9 +89,8 @@ fn search(start: u64, source: Start, expected: u64) -> Program {
     p
 }
 
-/// Whether the entry asks anything before its last loop, and whether that
-/// loop asks whether it is done before anything else, as one not written
-/// again does.
+/// Returns whether the entry has a test before its last loop, and whether that
+/// loop starts with its test, as it does if it wasn't rotated.
 fn laid_out(p: &Program) -> (bool, bool) {
     let entry = p.function(p.entry()).body().unwrap();
     let guarded = p.walk(entry).any(|(op, _)| matches!(op, Op::If { .. }));
@@ -126,7 +124,8 @@ fn rotates_guaranteed_loop_without_entry_check() {
     validate(&source).unwrap();
     let value = rotate(&source);
     validate(&value).unwrap();
-    // No question before it, and its own at the bottom.
+    // There is no test before the loop, and the loop's own test is at the
+    // bottom.
     assert_eq!(laid_out(&value), (false, false));
     assert_eq!(returned(&value, value.entry()), [120u8.into()]);
 }
@@ -163,8 +162,8 @@ fn rotates_guaranteed_search_to_latch_check() {
     }
 }
 
-/// Written again it would have its question twice, for the walk that may
-/// be over before it starts: it is left as it was written.
+/// Rotating this loop would need its test twice, because the search may be over
+/// before it starts. It is therefore left as it is.
 #[test]
 fn leaves_optional_search_unrotated() {
     for (start, expected) in [(0, 3), (5, 3), (16, 3), (20, 20), (4, 4)] {
@@ -181,8 +180,7 @@ fn leaves_optional_search_unrotated() {
     }
 }
 
-/// A loop whose step stops the program instead of iterating, started below
-/// its limit or not known to be.
+/// The loop's step stops the program, so there is never a second round.
 #[test]
 fn leaves_loop_whose_step_never_iterates() {
     for source in [Start::Constant, Start::Runtime] {
@@ -217,8 +215,8 @@ fn leaves_loop_whose_step_never_iterates() {
     }
 }
 
-/// The even numbers below sixteen added up, the step a constant the loop
-/// writes before its question and reads only when it iterates.
+/// Adds up the even numbers below sixteen. The step is a constant that the loop
+/// writes before its test but only reads after passing it.
 fn stepped_by_header_constant() -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {

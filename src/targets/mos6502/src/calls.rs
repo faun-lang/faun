@@ -1,13 +1,16 @@
-//! Call depth on the hardware stack.
+//! Limits on how deep calls can go.
 //!
-//! The hardware stack is one page, and every `jsr` pushes two bytes, so it
-//! has room for 128 return addresses. Only a function that can reach itself
-//! through calls can go deeper than a fixed depth, so only those need a
-//! check. Each function in a call cycle checks the stack pointer on entry,
-//! leaving room for what its body pushes before the next function that
-//! checks. In a program without call cycles, the call depth and the frame
-//! bytes are known before it runs, and a program that would not fit is
-//! rejected rather than built.
+//! The hardware stack is one page. Each `jsr` pushes a two-byte return address,
+//! so the stack has room for 128 of them.
+//!
+//! In a program without recursion, the deepest chain of calls and the size of
+//! its frames are known before the program runs. If they don't fit, the program
+//! is rejected.
+//!
+//! A function that can reach itself through calls can go to any depth. Each
+//! function in such a cycle checks the stack pointer on entry. The check leaves
+//! room for everything that the function's calls push before the next function
+//! that checks.
 
 use faun_machine::ir::{FunctionId, Op, Program};
 
@@ -15,13 +18,17 @@ pub(crate) const RETURN_ADDRESS: u32 = 2;
 
 pub(crate) const STACK: u32 = 256;
 
-/// A byte left over where a function checks the stack. Filled to its last
-/// byte, the stack pointer comes round to where an empty stack's is.
+/// An extra byte in the room that a check asks for. If the stack were filled to
+/// its last byte, the stack pointer would wrap to the value it has when the
+/// stack is empty, and the next check would pass.
 const SPARE: u32 = 1;
 
-/// Each function in a call cycle gets the bytes its body may push before a
-/// function it calls checks again. Every other function gets `None`. A
-/// function `routines` marks calls a routine that calls nothing.
+/// Returns the bytes that each function in a call cycle may push before a
+/// function that it calls checks the stack again. The value is `None` for a
+/// function outside every cycle.
+///
+/// `routines` marks the functions that call a routine written by the lowering,
+/// such as a multiplication. Those routines call nothing themselves.
 pub(crate) fn reserves(program: &Program, routines: &[bool]) -> Vec<Option<u16>> {
     let callees = callees(program, routines);
     let cycles = cycles(&callees);
@@ -45,15 +52,17 @@ pub(crate) struct Chain {
 }
 
 pub(crate) struct Depth {
-    /// Excludes the entry's own return address.
+    /// The return addresses pushed, without the entry's own.
     pub(crate) pushed: Chain,
-    /// Includes the entry's own frame.
+    /// The bytes of the frames, including the entry's own.
     pub(crate) framed: Chain,
 }
 
-/// Returns `None` if the program has a call cycle, since then a function in
-/// the cycle checks the stack as it runs. A function `routines` marks calls
-/// a routine that calls nothing and has no frame.
+/// Returns the deepest chain of calls from the entry, or `None` if any function
+/// is in a call cycle. Functions in a cycle check the stack as they run.
+///
+/// `sizes` contains the bytes of each function's frame, and `routines` is the
+/// same as for [`reserves`].
 pub(crate) fn depth(program: &Program, sizes: &[u32], routines: &[bool]) -> Option<Depth> {
     let callees = callees(program, routines);
     let cycles = cycles(&callees);
@@ -67,18 +76,22 @@ pub(crate) fn depth(program: &Program, sizes: &[u32], routines: &[bool]) -> Opti
     Some(Depth { pushed, framed })
 }
 
-/// Where each function that never calls itself may keep its frame at a
-/// fixed offset, given each function's frame size: past every frame that a
-/// chain of calls reaching it holds at once, so no two frames live at the
-/// same time overlap. Only one call of such a function is ever live. A
-/// function in a call cycle gets `None`, and its frame, on the stack, adds
-/// nothing to the offsets of those it calls.
+/// Returns an offset for the frame of each function outside every call cycle,
+/// so that the frame can have a fixed address. `sizes` contains the bytes of
+/// each frame.
+///
+/// A function outside every cycle has at most one call running at a time. Its
+/// frame starts after the fixed frames of every chain of calls that leads to
+/// it, so frames in use at the same time never overlap.
+///
+/// The value is `None` for a function in a cycle. Its frame is on the stack, so
+/// it doesn't move the frames of the functions it calls.
 pub(crate) fn fixed_offsets(program: &Program, sizes: &[u32]) -> Vec<Option<u32>> {
     let callees = callees(program, &[]);
     let cycles = cycles(&callees);
     let mut start = vec![0u32; callees.len()];
-    // Only a function outside every cycle adds to what follows it, so the
-    // offsets stop rising once they cover the longest chain.
+    // This ends because functions in a cycle add nothing, so an offset can't
+    // rise past the length of the longest chain.
     let mut changed = true;
     while changed {
         changed = false;
@@ -100,8 +113,9 @@ pub(crate) fn fixed_offsets(program: &Program, sizes: &[u32]) -> Vec<Option<u32>
         .collect()
 }
 
-/// `None` is a routine the simulator provides, which a `jsr` to one of its
-/// hooks reaches, or one the lowering writes, which `routines` marks.
+/// Returns the functions that each function calls. `None` stands for a routine
+/// that isn't a function with a body in the program, such as a hook of the
+/// simulator, or one that `routines` marks.
 fn callees(program: &Program, routines: &[bool]) -> Vec<Vec<Option<usize>>> {
     program
         .functions()
@@ -111,8 +125,8 @@ fn callees(program: &Program, routines: &[bool]) -> Vec<Vec<Option<usize>>> {
             let Some(body) = function.body() else {
                 return Vec::new();
             };
-            // A tail call holds no frame of its caller, so counting it as a
-            // call overstates what the stack needs, and never understates it.
+            // A tail call reuses its caller's stack space. Counting it as a
+            // call can only overestimate the depth.
             let calls = program.every(body).filter_map(|op| match *op {
                 Op::Call { function, .. } => Some(function),
                 _ => None,
@@ -153,8 +167,9 @@ fn reaches_itself(callees: &[Vec<Option<usize>>], start: usize) -> bool {
     false
 }
 
-/// A chain ends at a function that checks, which is one in a cycle, or at a
-/// routine the simulator provides.
+/// Finds the longest chain of calls from a function. A chain ends at a function
+/// in a cycle, because that function checks the stack, or at a routine without
+/// a body.
 struct ChainMeasure<'a> {
     callees: &'a [Vec<Option<usize>>],
     cycles: &'a [bool],
@@ -179,8 +194,7 @@ impl<'a> ChainMeasure<'a> {
         }
     }
 
-    /// The recursion ends because no function outside every cycle can call
-    /// itself.
+    /// The recursion ends because it only enters functions outside every cycle.
     fn deepest_from(&mut self, function: usize) -> Chain {
         let mut most = Chain {
             bytes: 0,

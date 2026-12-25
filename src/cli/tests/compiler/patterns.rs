@@ -1,15 +1,19 @@
-//! Checks pattern matching against a model, on functions drawn at random.
+//! Checks pattern matching against a model, on random functions.
 //!
-//! Each function takes one or two of `Bool`, `Nat`, `List(Bool)` and `Opt`,
-//! written as clauses, as one `is ( arms )`, or as a chain of `if`s. Clauses
-//! and arms with the same patterns share them, each with its guard. Where
-//! some sampled value is matched by no clause without a guard, checking must
-//! reject the function; otherwise each value must return the clause the model
-//! picks. A clause or arm the model never reaches is dropped first, since
-//! checking rejects one. The coverage check and pattern compilation are each held to the
-//! model rather than to each other: planning trusts that a way checking found
-//! covered is one no value takes, and a disagreement would be a program that
-//! compiles and never returns.
+//! Each function takes one or two parameters of type `Bool`, `Nat`,
+//! `List(Bool)` or `Opt`. It is written as clauses, as one `is ( arms )`, or as
+//! a chain of `if`s. Neighbouring clauses or arms can have the same patterns,
+//! each with a guard of its own.
+//!
+//! If some sampled value is matched by no clause without a guard, checking must
+//! reject the function. Otherwise each value must return the clause that the
+//! model picks. Checking also rejects a clause or arm that can't be reached, so
+//! those that the model never reaches are dropped first.
+//!
+//! The coverage check and the pattern compiler are each compared with the model
+//! instead of with each other. The pattern compiler trusts the coverage check,
+//! so if both missed the same case, the program would compile and never return
+//! for that value.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -181,7 +185,8 @@ impl Binding<'_> {
         }
     }
 
-    /// The alternatives bind nothing, as each must bind what the others do.
+    /// The alternatives bind nothing, because each would have to bind the same
+    /// names as the others.
     fn alternatives(&mut self, ty: Ty, depth: usize) -> Pattern {
         let bound = std::mem::take(&mut self.bound);
         let count = 2 + self.draw.below(2);
@@ -240,7 +245,8 @@ fn draw_function(draw: &mut Draw, name: String) -> Function {
     let mut clauses: Vec<Clause> = (0..=draw.below(6))
         .flat_map(|_| draw_clauses(draw, &parameters))
         .collect();
-    // Half end taking anything, so that half are likely to cover every case.
+    // Half of the functions end with a clause that takes anything, so that
+    // about half are likely to cover every case.
     let ends_taking_anything = draw.below(2) == 0;
     if ends_taking_anything {
         clauses.push(Clause {
@@ -266,7 +272,8 @@ fn draw_function(draw: &mut Draw, name: String) -> Function {
     }
 }
 
-/// After a guarded clause, others may share its patterns.
+/// Returns one clause, or several with the same patterns. Only a guarded clause
+/// can be followed by another.
 fn draw_clauses(draw: &mut Draw, parameters: &[Ty]) -> Vec<Clause> {
     let mut binding = Binding {
         draw,
@@ -357,8 +364,8 @@ fn shares_patterns(clauses: &[Clause], at: usize) -> bool {
     at > 0 && clauses[at - 1].guard.is_some() && clauses[at - 1].patterns == clauses[at].patterns
 }
 
-/// The result of a clause or an arm after its patterns, or after the guard of
-/// the one whose patterns it shares.
+/// Writes the result of a clause or an arm. It comes after the patterns, or
+/// after the guard of the clause before if the two share their patterns.
 fn spell_result(clause: &Clause, at: usize, unguarded: &str) -> String {
     clause.guard.as_ref().map_or_else(
         || format!("{unguarded} {at}"),
@@ -444,9 +451,12 @@ fn spell_value(value: &Value) -> String {
     }
 }
 
-/// Holds at least one value in each part the drawn patterns tell apart: the
-/// numerals they name and those beside them, two successors deep, and every
-/// list as long as a pattern reads into from either end, and one more.
+/// Returns at least one value for each case that the drawn patterns can tell
+/// apart.
+///
+/// For `Nat`, these are the numerals in the patterns, the numbers next to them,
+/// and what two successors reach. For lists, they are all the lists up to one
+/// element longer than a pattern reads from either end.
 fn sample(ty: Ty) -> Vec<Value> {
     const NATURALS: [u32; 9] = [0, 1, 2, 3, 4, 69, 70, 71, 200];
     match ty {
@@ -576,9 +586,11 @@ fn evaluate_model(function: &Function, values: &[Value]) -> Modelled {
     }
 }
 
-/// Drops the clauses and arms no value reaches, which checking rejects. What is
-/// left must be accepted, so a clause wrongly called unreachable is found. An
-/// `if` chain may keep its own.
+/// Drops the clauses and arms that no value reaches, because checking rejects
+/// them. Checking must accept what is left, so a clause that is wrongly called
+/// unreachable is found.
+///
+/// An `if` chain may have unreachable arms, so it keeps them.
 fn without_unreachable(mut function: Function) -> Function {
     if function.form == Form::Chain {
         return function;
@@ -686,8 +698,9 @@ fn contains_pattern(pattern: &Pattern, expected: &dyn Fn(&Pattern) -> bool) -> b
         }
 }
 
-/// Drawn functions hold few clauses, so they seldom hold a run of numerals
-/// that planning searches rather than asks in turn.
+/// Returns a function with a run of numerals, which the compiler searches
+/// instead of testing one at a time. The random functions have few clauses and
+/// seldom contain such a run.
 fn build_numeral_run(name: String, form: Form) -> Function {
     let numbered = [2, 0, 3, 1, 2, 70].map(|number| Clause {
         patterns: vec![Pattern::Num(number)],
@@ -705,8 +718,8 @@ fn build_numeral_run(name: String, form: Form) -> Function {
     }
 }
 
-/// Rejects a draw missing a case, so a change to the weights cannot quietly
-/// stop asking about one.
+/// Fails if a case is missing from the random functions, so that a change to
+/// the weights can't silently stop testing it.
 fn assert_draw_is_complete(functions: &[Function]) {
     let clauses = || functions.iter().flat_map(|function| &function.clauses);
     let is_drawn = |expected: &dyn Fn(&Pattern) -> bool| {
@@ -724,8 +737,8 @@ fn assert_draw_is_complete(functions: &[Function]) {
         "no end drawn"
     );
     assert!(is_drawn(&|p| matches!(p, Pattern::Num(70))), "no 70 drawn");
-    // Four numerals in a row, matched in one place, are searched rather
-    // than asked in turn.
+    // If four numerals in a row are matched in one place, the compiler searches
+    // them instead of testing one at a time.
     let has_numeral_run = functions.iter().any(|function| {
         (0..function.parameters.len()).any(|at| {
             (0..4).all(|number| {

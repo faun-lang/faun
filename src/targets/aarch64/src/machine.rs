@@ -1,7 +1,7 @@
-//! The allocated `AArch64` instruction sequence between lowering and encoding.
+//! The `AArch64` instructions that lowering writes, before they are encoded.
 //!
-//! Instructions name physical registers; labels, frame offsets and data
-//! references stay symbolic until [`crate::encode`] lays the words out.
+//! Registers are physical ones by now. Labels and the addresses of data are
+//! still symbolic until [`crate::encode`] places the code.
 
 use barb::float::Format;
 use faun_machine::ir::{DataId, FunctionId};
@@ -19,7 +19,7 @@ pub(crate) struct Reg(u8);
 impl Reg {
     pub(crate) const SP: Self = Self(31);
     pub(crate) const ZR: Self = Self(64);
-    /// `bl` writes the return address to the link register.
+    /// `bl` writes the return address to this register.
     pub(crate) const LR: Self = Self(30);
 
     pub(crate) const fn x(number: u8) -> Self {
@@ -36,7 +36,8 @@ impl Reg {
         self.0 >= 32 && self.0 < 64
     }
 
-    /// Code 31 is the stack pointer or the zero register, by instruction.
+    /// Returns the register's number in an instruction. Number 31 is the stack
+    /// pointer in some instructions and the zero register in others.
     pub(crate) fn code(self) -> u32 {
         u32::from(match self.0 {
             64 => 31,
@@ -205,16 +206,15 @@ pub(crate) enum FloatOp {
     Mul,
     Div,
     Sqrt,
-    /// `fneg`, which flips the sign bit alone, even a NaN's.
+    /// `fneg`, which flips only the sign bit, even of a NaN.
     Negate,
-    /// `fabs`, which clears the sign bit alone, even a NaN's.
+    /// `fabs`, which clears only the sign bit, even of a NaN.
     Absolute,
-    /// `fmadd`: the product of the operands plus `addend`, rounded once.
+    /// `fmadd`: `left * right + addend`, rounded once.
     MulAdd {
         addend: Reg,
     },
-    /// `fnmsub`: the product of the operands less `subtrahend`, rounded
-    /// once.
+    /// `fnmsub`: `left * right - subtrahend`, rounded once.
     MulSub {
         subtrahend: Reg,
     },
@@ -261,7 +261,7 @@ pub(crate) enum Address {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Inst {
-    /// `dst` and `src` may be in either bank.
+    /// Each register may be a general or a vector register.
     Move {
         dst: Reg,
         src: Reg,
@@ -320,7 +320,7 @@ pub(crate) enum Inst {
         by: Reg,
         width: RegisterWidth,
     },
-    /// `dst = add ± left * right`, so `add` is the addend.
+    /// `dst = add ± left * right`.
     MulAdd {
         dst: Reg,
         left: Reg,
@@ -350,9 +350,8 @@ pub(crate) enum Inst {
         src: Reg,
         width: RegisterWidth,
     },
-    /// Encoded as `csel` or `csinc`.
-    ///
-    /// It computes `dst = cond ? left : right (+1)`.
+    /// `csel`, `csinc` or `csneg`. If `cond` holds, `dst` is `left`. Otherwise
+    /// `dst` is `right`, changed as `op` says.
     Select {
         dst: Reg,
         left: Reg,
@@ -371,7 +370,7 @@ pub(crate) enum Inst {
         src: Reg,
         address: Address,
     },
-    /// Encoded as `ldp`, and `StorePair` as `stp`, at a stack offset.
+    /// `ldp`. As in `StorePair`, `offset` is from the stack pointer.
     LoadPair {
         first: Reg,
         second: Reg,
@@ -407,7 +406,8 @@ pub(crate) enum Inst {
     },
     Svc,
     Raw(u32),
-    /// An `ldr` from a pool after the code; a vector `dst` receives 64 bits.
+    /// Loads 64 bits from a pool that follows the code. `dst` may be a vector
+    /// register.
     LoadLiteral {
         dst: Reg,
         value: u64,
@@ -485,7 +485,8 @@ pub(crate) struct FunctionLabel {
 #[derive(Debug)]
 pub(crate) struct Allocated {
     pub(crate) code: Code<Inst>,
-    /// Each label marks where its function's code starts, for the symbol table.
+    /// Each label is bound to the start of its function's code. The symbol
+    /// table uses these.
     pub(crate) functions: Vec<FunctionLabel>,
 }
 
@@ -505,7 +506,7 @@ pub(crate) struct Builder {
     functions: Vec<FunctionLabel>,
 }
 
-/// The scratch register for addresses that one instruction cannot reach.
+/// The scratch register for an address that one instruction can't reach.
 pub(crate) const ADDRESS_SCRATCH: Reg = Reg::x(17);
 
 impl Builder {
@@ -593,7 +594,7 @@ impl Builder {
     }
 
     #[expect(clippy::too_many_lines, reason = "one form per size of number")]
-    /// A large `value` passes through [`ADDRESS_SCRATCH`].
+    /// Overwrites [`ADDRESS_SCRATCH`] if `value` is too large for immediates.
     pub(crate) fn add_imm(&mut self, dst: Reg, left: Reg, value: i64, width: RegisterWidth) {
         if value == 0 {
             if dst != left {
@@ -749,7 +750,7 @@ impl Builder {
         }
     }
 
-    /// The bits of `dst` above the low `bits` are zero.
+    /// Copies the lowest `bits` bits of `src` to `dst` and clears the others.
     pub(crate) fn narrow(&mut self, dst: Reg, src: Reg, bits: u16) {
         match bits {
             0 => self.mov(dst, Reg::ZR),
@@ -828,24 +829,26 @@ impl Builder {
     }
 }
 
-/// Returns the `fmov` word for `value` without its register field.
+/// Returns the `fmov` instruction that writes `value`, with its register field
+/// left as zero.
 ///
-/// Its eight bits hold a sign, three bits of exponent and four of fraction.
-/// A pattern below 2^32 is a binary32, so the rest of the register is zero.
+/// The immediate has eight bits: a sign, three bits of exponent and four of
+/// fraction. `value` is the bit pattern of a double, or of a single if it's
+/// below 2^32. An `fmov` of a single clears the rest of the register.
 fn float_immediate(value: u64) -> Option<u32> {
     let (double, exponent_bits, fraction_bits) = match u32::try_from(value) {
         Ok(_) => (false, 8, 23),
         Err(_) => (true, 11, 52),
     };
     let total = 1 + exponent_bits + fraction_bits;
-    // Every fraction bit below the top four must be zero.
+    // The immediate can hold only the top four bits of the fraction.
     if value & ((1u64 << (fraction_bits - 4)) - 1) != 0 {
         return None;
     }
     let sign = (value >> (total - 1)) & 1;
     let exponent = (value >> fraction_bits) & ((1 << exponent_bits) - 1);
     let fraction = (value >> (fraction_bits - 4)) & 0xF;
-    // The exponent is NOT(b), then b repeated, then two bits cd.
+    // The exponent has to be NOT(b), then b repeated, then any two bits.
     let b = (exponent >> (exponent_bits - 2)) & 1;
     let top = exponent >> (exponent_bits - 1);
     if top == b {
@@ -865,7 +868,8 @@ fn float_immediate(value: u64) -> Option<u32> {
     Some(0x1E20_1000 | (u32::from(double) << 22) | (imm8 << 13))
 }
 
-/// A copy from memory to memory, or a cycle of moves, passes through `COPY`.
+/// The scratch register for a copy between two places in memory, and for a
+/// cycle of moves.
 pub(crate) const COPY: Reg = Reg::x(16);
 
 pub(crate) const fn mask(width: RegisterWidth) -> u64 {
@@ -881,7 +885,8 @@ pub(crate) struct AddImmediate {
     pub(crate) shift: ImmediateShift,
 }
 
-/// An `add` or `sub` immediate has twelve bits, shifted left by twelve or not.
+/// Returns `value` as the immediate of an `add` or `sub`, if it fits. The
+/// immediate has twelve bits, optionally shifted left by twelve.
 pub(crate) fn add_immediate(value: u64) -> Option<AddImmediate> {
     if value < 1 << 12 {
         Some(AddImmediate {
@@ -898,8 +903,9 @@ pub(crate) fn add_immediate(value: u64) -> Option<AddImmediate> {
     }
 }
 
-/// One load or store reaches an unsigned offset below 4096 times its size,
-/// or any signed nine-bit byte offset.
+/// Returns whether one load or store can encode `offset`. It takes a multiple
+/// of the access's size from zero up to 4095 times the size, or any offset in
+/// bytes from -256 to 255.
 pub(crate) fn is_offset_reachable(width: MemWidth, offset: i64) -> bool {
     let size = width.bytes();
     (offset >= 0 && offset % size == 0 && offset / size < 4096) || (-256..256).contains(&offset)
@@ -912,7 +918,8 @@ pub(crate) struct BitmaskImmediate {
     pub(crate) imms: u32,
 }
 
-/// A bitmask immediate is a rotated run of ones, repeated across the register.
+/// Returns `value` as a bitmask immediate, if it is one. Such a value is a
+/// rotated run of ones that repeats across the register.
 pub(crate) fn logical_immediate(value: u64, width: RegisterWidth) -> Option<BitmaskImmediate> {
     let value = if width == RegisterWidth::Word {
         value
@@ -938,8 +945,8 @@ pub(crate) fn logical_immediate(value: u64, width: RegisterWidth) -> Option<Bitm
             ((element >> rotation) | (element << (size - rotation))) & element_mask
         };
         if rotated == (1u64 << ones) - 1 {
-            // `rotated` is `element` rotated right by `rotation`, so `element`
-            // is `rotated` rotated right by size - rotation.
+            // `rotated` is `element` rotated right by `rotation`. Rotating it
+            // right by a further `size - rotation` gives `element` again.
             let immr = (size - rotation) % size;
             let n = u32::from(size == 64);
             let length = ((!(size * 2 - 1)) & 0x3F) | (ones - 1);

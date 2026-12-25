@@ -4,7 +4,6 @@ use super::{
     validate,
 };
 
-/// How many branches `p`'s entry holds.
 fn branches(p: &Program) -> usize {
     let body = p.function(p.entry()).body().unwrap();
     p.every(body)
@@ -12,9 +11,9 @@ fn branches(p: &Program) -> usize {
         .count()
 }
 
-/// How many branches `p`'s entry, or the function it calls, holds once
-/// merged on a machine with room for code and on a small one. On both it
-/// returns `expected`.
+/// Merges the branches of `p` on a 64-bit and on a 16-bit machine. Checks that
+/// both still return `expected`, and returns the number of branches left in the
+/// program on each.
 fn merged_branches(p: &Program, expected: u8) -> [usize; 2] {
     [64, 16].map(|word_bits| {
         let merged = merge_ifs(p, usize::MAX, word_bits);
@@ -28,8 +27,8 @@ fn merged_branches(p: &Program, expected: u8) -> [usize; 2] {
     })
 }
 
-/// A program returning what `define` does with `argument`, which it cannot
-/// tell beforehand.
+/// Builds a program that applies `define` to `argument` in a function of its
+/// own, so that the argument isn't a constant there.
 fn applied(argument: u64, define: impl FnOnce(&mut Builder, ValueId) -> ValueId) -> Program {
     let (mut p, main) = Program::new("main");
     let applied = p.declare("applied", &[Class::Word], &[Class::Word]);
@@ -46,8 +45,8 @@ fn applied(argument: u64, define: impl FnOnce(&mut Builder, ValueId) -> ValueId)
     p
 }
 
-/// Two branches on one condition, the second reading what the first
-/// answered, are one branch answering the same.
+/// The second branch reads the result of the first, and the merged branch gives
+/// the same result.
 #[test]
 fn merges_adjacent_branches_with_same_condition() {
     let (mut p, main) = Program::new("main");
@@ -88,8 +87,8 @@ fn merges_adjacent_branches_with_same_condition() {
     assert_eq!(returned(&merged, merged.entry()), [23u8.into()]);
 }
 
-/// A target carrying two values out of a branch keeps a run answering
-/// three as two branches: the first two merged, the third as it was.
+/// The target can carry two values out of a branch. Three branches with one
+/// result each become two: the first two are merged and the third stays.
 #[test]
 fn limits_branch_merging_by_carried_values() {
     let (mut p, main) = Program::new("main");
@@ -123,8 +122,8 @@ fn limits_branch_merging_by_carried_values() {
     assert_eq!(returned(&merged, merged.entry()), [111u8.into()]);
 }
 
-/// What the first branch answers that only the second's arms read is not
-/// answered by the merged branch.
+/// The merged branch doesn't return the first branch's result, because only the
+/// arms of the second branch read it.
 #[test]
 fn keeps_branch_local_inputs_inside_merged_branch() {
     let (mut p, main) = Program::new("main");
@@ -161,8 +160,8 @@ fn keeps_branch_local_inputs_inside_merged_branch() {
     assert_eq!(returned(&merged, merged.entry()), [6u8.into()]);
 }
 
-/// Two branches on `below` with `between` written between them, the second
-/// branch reading `between`'s result or not.
+/// Builds two branches on the same condition with a sum between them. The
+/// second branch reads the sum if `second_reads_between` is set.
 fn branches_around_a_sum(second_reads_between: bool) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -207,9 +206,10 @@ fn takes_what_the_second_branch_reads_into_the_arms() {
     assert_eq!(merged_branches(&branches_around_a_sum(true), 17), [1, 2]);
 }
 
-/// Three branches on `below`, a sum after the first, the third reading the
-/// sum or not. The third follows the second straight away, but merged it
-/// would stand before the sum too.
+/// Builds three branches on the same condition, with a sum after the first.
+///
+/// The third directly follows the second, but merging all three would move it
+/// before the sum, which it reads if `third_reads_sum` is set.
 fn branches_past_an_earlier_sum(third_reads_sum: bool) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -252,8 +252,8 @@ fn takes_what_a_third_branch_reads_into_the_arms() {
     );
 }
 
-/// What a call does stays before the second branch, in each arm. A small
-/// machine cannot spare writing it twice.
+/// The call is copied into each arm, before the code of the second branch. On a
+/// small machine a second copy costs too much code.
 #[test]
 fn takes_a_call_between_branches_into_the_arms() {
     let (mut p, main) = Program::new("main");
@@ -287,14 +287,15 @@ fn takes_a_call_between_branches_into_the_arms() {
     assert_eq!(merged_branches(&p, 8), [1, 2]);
 }
 
-/// Two branches on one condition with a natural converted between them,
-/// the second branch reading that natural or not.
+/// Builds two branches on one condition with a natural converted between them.
+/// The second branch reads that natural if `second_reads_natural` is set.
 fn branches_around_a_conversion(second_reads_natural: bool) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
         let four = b.constant(Class::Word, 4);
-        // Not a conversion of `four`, which converting back would only read.
+        // If this were a conversion of `four`, converting it back would just
+        // read `four`.
         let wide = b.natural(&num_bigint::BigUint::from(4u8));
         let below = b.compare(Relation::Less, three, four);
         let first = b.if_(
@@ -341,8 +342,9 @@ fn takes_a_conversion_of_a_natural_the_second_reads_into_the_arms() {
     );
 }
 
-/// A word may be too large for a natural held in place, and making room
-/// for it can stop the program, so it stays between the branches.
+/// The word may need an allocated natural, and an allocation can stop the
+/// program. The conversion therefore can't move before the first branch or
+/// after the second, so it is copied into the arms.
 #[test]
 fn takes_a_natural_that_may_be_allocated_into_the_arms() {
     let (mut p, main) = Program::new("main");
@@ -371,8 +373,8 @@ fn takes_a_natural_that_may_be_allocated_into_the_arms() {
     assert_eq!(merged_branches(&p, 7), [1, 2]);
 }
 
-/// Two branches on `three < four` with what `between` writes between them,
-/// which the second reads.
+/// Builds two branches on `three < four`. `between` writes code between them,
+/// and the second branch reads its result.
 fn branches_around(between: impl FnOnce(&mut Builder, ValueId) -> ValueId) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -407,7 +409,7 @@ fn takes_no_more_into_the_arms_than_a_test_is_worth() {
     assert_eq!(merged_branches(&sums(25), 78), [2, 2]);
 }
 
-/// The third branch counted is the loop's own.
+/// The loop itself contains the third branch.
 #[test]
 fn keeps_branches_apart_around_a_loop() {
     let p = branches_around(|b, first| {
@@ -423,9 +425,11 @@ fn keeps_branches_apart_around_a_loop() {
     assert_eq!(merged_branches(&p, 10), [3, 3]);
 }
 
-/// Whether nothing is left of `limit` less `index` is whether `index` is
-/// no less than it: the second branch asks what the first did, the other
-/// way round. Of `index` less `limit`, it asks something else.
+/// `limit - index`, stopping at zero, is zero exactly if `index` isn't less
+/// than `limit`.
+///
+/// The second branch therefore tests the opposite of the first. `index - limit`
+/// gives a different test, so those branches stay apart.
 #[test]
 fn a_difference_of_nothing_asks_which_is_less() {
     for (index, limit) in [(3, 4), (4, 4), (5, 4)] {
@@ -469,8 +473,8 @@ fn a_difference_of_nothing_asks_which_is_less() {
     }
 }
 
-/// Whether `number` is less than ten, asked again of what converting it to
-/// `kept` bits leaves.
+/// Tests whether `number` is less than ten, and then tests it again after
+/// converting it to `kept` bits.
 fn asked_again_of(number: u64, kept: u16) -> Program {
     applied(number, |b, number| {
         let ten = b.constant(Class::Word, 10);
@@ -497,7 +501,7 @@ fn asked_again_of(number: u64, kept: u16) -> Program {
     })
 }
 
-/// A conversion that may cut a number asks about another number.
+/// A conversion that can cut the number gives a different test.
 #[test]
 fn looks_through_a_conversion_that_keeps_the_number() {
     assert_eq!(merged_branches(&asked_again_of(259, 12), 22), [1; 2]);
@@ -506,7 +510,7 @@ fn looks_through_a_conversion_that_keeps_the_number() {
     assert_eq!(merged_branches(&asked_again_of(3, 8), 11), [2; 2]);
 }
 
-/// A tag is read again for each branch on it.
+/// Each branch reads the tag anew.
 #[test]
 fn merges_branches_on_two_reads_of_one_tag() {
     let p = applied(6, |b, number| {
@@ -529,7 +533,7 @@ fn merges_branches_on_two_reads_of_one_tag() {
     assert_eq!(merged_branches(&p, 6), [1; 2]);
 }
 
-/// How many branches `p`'s entry holds outside any other branch.
+/// Counts the branches in the entry of `p` that aren't inside another branch.
 fn outer_branches(p: &Program) -> usize {
     let body = p.function(p.entry()).body().unwrap();
     p.walk(body)
@@ -537,27 +541,31 @@ fn outer_branches(p: &Program) -> usize {
         .count()
 }
 
-/// What the second branch of [`tag_tested_twice`] tests.
+/// The tests of the two branches of [`tag_tested_twice`].
 #[derive(Clone, Copy)]
 enum Second {
-    /// The low bit of `y` again, converted anew.
+    /// Both test the low bit of `y`, each with its own conversion.
     SameBit,
-    /// The low bit of `y`, the first branch testing the sum of both bits.
+    /// The first tests the sum of the low bits of `x` and `y`, and the second
+    /// tests the low bit of `y`.
     BitOfSum,
-    /// `y` itself, the first branch testing the sum of `x` and `y`.
+    /// The first tests `x + y`, and the second tests `y`.
     WordOfSum,
-    /// The low bit of `y`, the first branch testing whether it is zero.
+    /// The first tests whether the low bit of `y` is zero, and the second tests
+    /// the bit itself.
     BitIsZero,
-    /// The low bit of `y`, the first branch testing whether it is one.
+    /// The first tests whether the low bit of `y` is one, and the second tests
+    /// the bit itself.
     BitIsOne,
 }
 
-/// A branch answering a number, then one answering nothing that stores 1
-/// to memory where its test holds and `otherwise` where it does not;
-/// `main` returns the number and what is stored.
+/// Builds a branch with a number as its result, followed by a branch without
+/// results. The second stores 1 if its test holds, and `otherwise` if it
+/// doesn't. `main` returns the number and the stored value.
 fn tag_tested_twice(second: Second, x: u64, y: u64, otherwise: Option<u64>) -> Program {
     let (mut p, main) = Program::new("main");
-    // Read from memory, so that no conversion of them is a constant.
+    // The numbers are read from memory, so that no conversion of them is a
+    // constant.
     let numbers: Vec<u8> = [x, y].iter().flat_map(|n| n.to_le_bytes()).collect();
     let numbers = p.global(&numbers);
     let data = p.global(&[0; 8]);
@@ -598,14 +606,12 @@ fn tag_tested_twice(second: Second, x: u64, y: u64, otherwise: Option<u64>) -> P
     p
 }
 
-/// An arm storing `value` at `at`.
 fn stored(b: &mut Builder, at: ValueId, value: u64) {
     let value = b.constant(Class::Word, value);
     b.store(Width::Word, at, Offset::Bytes(0), value);
     b.yield_(&[]);
 }
 
-/// What the first branch of [`tag_tested_twice`] tests.
 fn first_test(b: &mut Builder, second: Second, x: ValueId, y: ValueId) -> ValueId {
     let bit = Class::fixed(1);
     let y_bit = b.convert(bit, y);
@@ -625,8 +631,8 @@ fn first_test(b: &mut Builder, second: Second, x: ValueId, y: ValueId) -> ValueI
     }
 }
 
-/// Each case's merged program, after checking it returns what the
-/// program did.
+/// Merges the program for several values of `x` and `y`. Checks that each
+/// returns the same as before, and returns the merged programs.
 fn merged_alike(second: Second, otherwise: Option<u64>) -> Vec<Program> {
     [(0, 0), (0, 1), (1, 0), (2, 3)]
         .into_iter()
@@ -640,7 +646,8 @@ fn merged_alike(second: Second, otherwise: Option<u64>) -> Vec<Program> {
         .collect()
 }
 
-/// A release after a sum tests the tag the sum tested, converted anew.
+/// A release after an addition tests the same tag as the addition did, but
+/// converts it again.
 #[test]
 fn merges_branch_answering_nothing_on_the_same_conversion() {
     for merged in merged_alike(Second::SameBit, None) {
@@ -649,8 +656,8 @@ fn merges_branch_answering_nothing_on_the_same_conversion() {
     }
 }
 
-/// Where a sum of tags is zero each tag is, so the second branch goes in
-/// the first's first arm, still a branch.
+/// If a sum of tags is zero, each tag is zero. The second branch can therefore
+/// move into the arm where the sum isn't zero, and it is still a branch there.
 #[test]
 fn moves_branch_on_a_part_of_the_condition_into_its_first_arm() {
     for merged in merged_alike(Second::BitOfSum, None) {
@@ -659,7 +666,7 @@ fn moves_branch_on_a_part_of_the_condition_into_its_first_arm() {
     }
 }
 
-/// Two words can sum to zero when neither is.
+/// The sum of two nonzero words can wrap to zero.
 #[test]
 fn keeps_branch_on_a_part_of_a_sum_that_can_wrap() {
     for merged in merged_alike(Second::WordOfSum, None) {
@@ -667,7 +674,8 @@ fn keeps_branch_on_a_part_of_a_sum_that_can_wrap() {
     }
 }
 
-/// The second arm would be written in both merged arms.
+/// The code of the second arm would be written in both arms of the merged
+/// branch.
 #[test]
 fn keeps_branch_on_a_part_whose_second_arm_does_something() {
     for merged in merged_alike(Second::BitOfSum, Some(2)) {
@@ -675,9 +683,9 @@ fn keeps_branch_on_a_part_whose_second_arm_does_something() {
     }
 }
 
-/// A division of a natural tests that its tag is zero, and the release
-/// after it that the tag is one: the second branch's arms go the other
-/// way round in the merged branch.
+/// A division of a natural tests whether its tag is zero, and the release after
+/// it tests whether the tag is one. Merging the branches swaps the arms of the
+/// second.
 #[test]
 fn merges_branch_on_the_opposite_of_the_condition() {
     for merged in merged_alike(Second::BitIsZero, Some(2)) {
@@ -686,7 +694,8 @@ fn merges_branch_on_the_opposite_of_the_condition() {
     }
 }
 
-/// A comparison with one is not the opposite of the bit compared.
+/// Comparing a bit with one gives the same answer as the bit, but the pass only
+/// looks for a comparison with zero.
 #[test]
 fn keeps_branch_on_a_comparison_with_another_number() {
     for merged in merged_alike(Second::BitIsOne, Some(2)) {

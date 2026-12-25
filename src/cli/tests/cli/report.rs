@@ -24,7 +24,8 @@ fn report_file(target: &str, source: &Path, flags: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// What is printed without `--facts`: the tags of each definition.
+/// Returns what is printed without `--facts`, which is the tags of each
+/// definition.
 fn tags(name: &str, flags: &[&str]) -> String {
     tags_from(
         Command::new(env!("CARGO_BIN_EXE_faun")).env_remove("FORCE_COLOR"),
@@ -57,15 +58,18 @@ fn tags_from(command: &mut Command, name: &str, flags: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// `item` is held in a different way by each copy of `spread`, and only one
-/// copy of `mirrored` has cells to reuse.
+/// Each copy of `spread` holds `item` in a different way, and only one copy of
+/// `mirrored` has cells to reuse.
 #[test]
 fn tags_every_copy_of_a_definition_together() {
     assert_eq!(tags("tags", &[]), include_str!("../report/tags.txt"));
 }
 
-/// What a callback does is not told again of the call it is passed to, nor
-/// what a function of the package does of the calls to it.
+/// The work of a callback is reported at the callback, and isn't repeated at
+/// the call that it is passed to.
+///
+/// In the same way, the work of one of the package's functions isn't repeated
+/// at the calls to it.
 #[test]
 fn tags_an_operation_where_it_is_written() {
     assert_eq!(tags("calls", &[]), include_str!("../report/calls.txt"));
@@ -94,7 +98,8 @@ fn colours_costs_apart_from_good_news() {
     assert!(!tags("reuse", &[]).contains('\x1b'));
 }
 
-/// A library has no `main!`, so what its expectations compile is shown.
+/// A library has no `main!`, so the report covers the code that its
+/// expectations compile.
 #[test]
 fn tags_a_library() {
     let library = "../../../../examples/libraries/regex/src/regex";
@@ -161,9 +166,10 @@ fn reports_buffer_sources_for_each_returned_field() {
     assert_eq!(pieces, include_str!("../report/returned-pieces.txt"));
 }
 
-/// Reading a line only searches the unread input and reserves room in it,
-/// so the reader keeps a buffer that earlier lines share, though the
-/// program replaces in a list of bytes of its own.
+/// Reading a line only searches the unread input and reserves room in it. So
+/// the reader keeps its buffer, even though earlier lines share it.
+///
+/// The program does replace a byte, but in a list of its own.
 #[test]
 fn reads_lines_without_copying_the_unread_input() {
     let reader = report("x86_64-linux", "reader");

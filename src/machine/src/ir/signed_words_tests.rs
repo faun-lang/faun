@@ -14,7 +14,7 @@ const FLOAT: Class = Class::fixed(64);
 /// A tag and the natural after it.
 type Integer = [ValueId; 2];
 
-/// `value` as a tag and a natural nothing knows.
+/// Writes `value` as a tag and a natural whose values the compiler can't see.
 fn opaque(b: &mut Builder, value: i128) -> Integer {
     let tag = b.constant(TAG, u64::from(value < 0));
     let magnitude = if value < 0 { !value } else { value };
@@ -65,7 +65,6 @@ fn tagged(b: &mut Builder, tag: u64, magnitude: ValueId) -> Integer {
     [b.constant(TAG, tag), magnitude]
 }
 
-/// `more - less`.
 fn difference(b: &mut Builder, more: ValueId, less: ValueId) -> Integer {
     let below = b.binary(Binary::Monus, less, more);
     let is_positive = is_zero(b, below);
@@ -84,7 +83,7 @@ fn difference(b: &mut Builder, more: ValueId, less: ValueId) -> Integer {
     )
 }
 
-/// The sum as `Int.add` writes it.
+/// Writes the sum in the same form as `Int.add`.
 fn sum(b: &mut Builder, [x_tag, x]: Integer, [y_tag, y]: Integer) -> Integer {
     let positive = is_zero(b, x_tag);
     either(
@@ -124,7 +123,6 @@ fn sum(b: &mut Builder, [x_tag, x]: Integer, [y_tag, y]: Integer) -> Integer {
     )
 }
 
-/// The distance of `x` from the number `k`.
 fn distance(b: &mut Builder, [tag, x]: Integer, k: ValueId) -> ValueId {
     let positive = is_zero(b, tag);
     b.if_(
@@ -159,8 +157,8 @@ fn sign_bit(b: &mut Builder, float: ValueId) -> ValueId {
     b.compare(Relation::Equal, sign, one)
 }
 
-/// The integer part of `float` without its sign, and 7 for one too great for
-/// the instruction.
+/// Writes the integer part of `float` without its sign, or 7 if it is too large
+/// for the instruction.
 fn whole_size(b: &mut Builder, float: ValueId) -> ValueId {
     let size = b.convert(Class::fixed(63), float);
     let limit = b.constant(Class::fixed(63), Format::Binary64.power_of_two(63));
@@ -180,7 +178,6 @@ fn whole_size(b: &mut Builder, float: ValueId) -> ValueId {
     )[0]
 }
 
-/// The integer part of `float`.
 fn whole(b: &mut Builder, float: ValueId) -> Integer {
     let field = b.shift(FLOAT, Direction::Down, float, 52);
     let field = b.convert(Class::fixed(12), field);
@@ -232,7 +229,7 @@ fn program(
     (p, function)
 }
 
-/// The program in words, which must return what it did before.
+/// Runs the pass and checks that the program returns the same values.
 fn in_words((p, built): &(Program, FunctionId)) -> Program {
     let written = prune(signed_words(p).expect("every arm is one sum"));
     validate(&written).unwrap();
@@ -280,8 +277,8 @@ fn adds_integers_on_both_sides_of_the_limit() {
     }
 }
 
-/// One test stands before the rounding, the total and the distance, which
-/// read each other.
+/// The rounding, the total and the distance read each other, so they share one
+/// test.
 #[test]
 fn shares_one_test_between_branches_that_read_each_other() {
     let limit = 2.0_f64.powi(58);
@@ -321,7 +318,8 @@ fn shares_one_test_between_branches_that_read_each_other() {
     }
 }
 
-/// The sign of a float between -1 and zero is not that of its integer part.
+/// A float between -1 and 0 is negative, but its integer part is zero. So the
+/// sign of the float must not be used as the sign of the integer.
 #[test]
 fn does_not_take_the_sign_of_a_float_for_that_of_its_integer_part() {
     for float in [-0.5, 0.5, -1.5, 1.5] {
@@ -355,7 +353,8 @@ fn does_not_take_the_sign_of_a_float_for_that_of_its_integer_part() {
     }
 }
 
-/// Subtracting the wrong way round in one arm is no sum of the two.
+/// One arm subtracts the wrong way round, so the arms don't compute the same
+/// sum.
 #[test]
 fn declines_arms_that_disagree() {
     let (p, _) = program(&[TAG, NAT], |b| {
@@ -389,8 +388,8 @@ fn declines_arms_that_disagree() {
     assert!(signed_words(&p).is_none());
 }
 
-/// A negation has one test that data decides and is one subtraction after
-/// it.
+/// A negation has only one test that depends on data, and one subtraction after
+/// it. That is too little to gain from a word.
 #[test]
 fn declines_a_negation_alone() {
     let (p, _) = program(&[TAG, NAT], |b| {
@@ -413,7 +412,7 @@ fn declines_a_negation_alone() {
     assert!(signed_words(&p).is_none());
 }
 
-/// A branch may leave the loop around it, which a sum does not.
+/// A branch that leaves the loop around it can't be replaced with a sum.
 #[test]
 fn declines_a_branch_that_leaves() {
     let p = program(&[TAG, NAT], |b| {
@@ -437,6 +436,6 @@ fn declines_a_branch_that_leaves() {
         });
         vec![held[0], held[1]]
     });
-    // The sums inside are still found.
+    // The sums inside the arms are still found.
     in_words(&p);
 }

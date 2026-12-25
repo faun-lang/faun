@@ -1,6 +1,6 @@
-# A `U64` Barb proves is 0, rotated by a distance not known: the rotation
-# left shifts and a sum no bits wide, and the x86-64 build panicked "x86
-# instruction has unsupported width 0". Seed 820.
+# Barb proves that `z` is 0, and `z` is rotated by an unknown distance. The
+# rotation became shifts and a sum that were zero bits wide, and the x86-64
+# build panicked with "x86 instruction has unsupported width 0".
 
 package {}
 

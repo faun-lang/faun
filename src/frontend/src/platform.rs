@@ -1,6 +1,8 @@
-//! [`Platform`] carries the selected target's name and debug mode.
+//! [`Platform`] holds the name of the selected target and the options that the
+//! frontend needs.
 //!
-//! Target representation and image generation belong below Barb.
+//! The layout of values and the format of images belong to the stages after
+//! Barb.
 
 #[derive(Clone, Debug)]
 pub struct Platform {
@@ -17,7 +19,8 @@ pub enum DebugMode {
 }
 
 impl Platform {
-    /// The target's package is `targets/<name>` beside the standard one.
+    /// Selects a target by name. Its package is `targets/<name>` beside the
+    /// standard one.
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -28,22 +31,23 @@ impl Platform {
         }
     }
 
-    /// `dbg` writes to standard error, as in `faun run` and `faun test`.
+    /// Makes `dbg` write to standard error, as in `faun run` and `faun test`.
     #[must_use]
     pub const fn with_debug(mut self) -> Self {
         self.debug = DebugMode::Enabled;
         self
     }
 
-    /// Preserve source occurrences for diagnostics about optimized layouts.
+    /// Keeps the source location of each expression in Barb. `--symbols` and
+    /// `faun emit storage` need them.
     #[must_use]
     pub const fn with_source_locations(mut self) -> Self {
         self.source_locations = true;
         self
     }
 
-    /// A list literal with more elements than the target's longest list is
-    /// refused where it is written.
+    /// Sets the length of the longest list that the target can store. A longer
+    /// list literal is an error.
     #[must_use]
     pub const fn with_longest_list(mut self, longest: Option<u64>) -> Self {
         self.longest_list = longest;

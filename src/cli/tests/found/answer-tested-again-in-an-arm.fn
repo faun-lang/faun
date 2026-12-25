@@ -1,7 +1,7 @@
-# `small` is tested, and in the arm that finds it false tested again twice,
-# the second time through what the first answered. Jump threading decided
-# the first and also threaded the second through it, which left the second's
-# answer unwritten, and the build panicked.
+# In the arm where `small` is false, it is tested twice more, and the second
+# test reads the result of the first. Jump threading decided the first test and
+# also threaded the second one through it. The second test's result was then
+# never written, and the build panicked.
 
 package {}
 

@@ -1,5 +1,8 @@
-//! Two comparisons rejecting either side of an inclusive range.
-//! Unsigned word subtraction puts values below the first just above the last.
+//! Replaces the two comparisons of `low <= x and x <= high` with one.
+//!
+//! In unsigned word arithmetic, `x - low` wraps if `x` is below `low`. The
+//! result is then larger than for any `x` in the range, so comparing it with
+//! `high - low + 1` tests both ends.
 
 use super::{
     Binary, Builder, Class, Definitions, Op, RegionId, Relation, Simplify, ValueId, rewrite,
@@ -43,8 +46,8 @@ impl Simplify<'_> {
 }
 
 impl Definitions<'_> {
-    /// The value, least and greatest number of a branch that answers whether
-    /// one is within a range.
+    /// Returns the value, lower bound and upper bound of a branch that tests
+    /// whether the value is in an inclusive range.
     pub(in crate::ir) fn interval(
         &self,
         condition: ValueId,

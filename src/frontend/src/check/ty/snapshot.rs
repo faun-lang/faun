@@ -1,6 +1,9 @@
-//! The library writes a compound type once, after its children, and refers
-//! to it by position from then on. Positions belong to one snapshot and
-//! are independent of the order the compiler interned its types.
+//! Reads and writes types in a snapshot of the library. A compound type is
+//! written once, after its children. Later uses refer to it by its position
+//! among the compound types.
+//!
+//! Positions belong to one snapshot. They don't depend on the order in which
+//! the compiler interned its types.
 
 use super::{Arrow, HashMap, Repr, Symbol, Ty, View};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -12,7 +15,8 @@ struct Table {
     read: Vec<Ty>,
 }
 
-// Serde visits nested types through independent trait calls on one thread.
+// Serde reads and writes nested types with separate trait calls on one thread.
+// The calls have no parameter for the table, so it is a thread-local.
 thread_local! {
     static TABLE: RefCell<Option<Table>> = const { RefCell::new(None) };
 }

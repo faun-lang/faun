@@ -25,8 +25,9 @@ struct CallSite {
     location: ModuleSite,
 }
 
-/// Requests stay in discovery order so their indices also identify callers
-/// when reporting an error in a dependency.
+/// The requests, in the order they are discovered. The order never changes,
+/// because the index of a request also identifies it as a caller when an error
+/// in a dependency is reported.
 #[derive(Default)]
 pub(super) struct Worklist {
     requested: HashSet<FunctionKey>,
@@ -61,7 +62,8 @@ impl Worklist {
         Some(origin.key.clone())
     }
 
-    /// A recursive call at a larger type would generate infinitely many instances.
+    /// Rejects a recursive call whose types keep growing, which would need
+    /// infinitely many copies.
     fn add_call(
         &mut self,
         key: FunctionKey,
@@ -71,8 +73,8 @@ impl Worklist {
         if self.requested.contains(&key) {
             return Ok(());
         }
-        // Compare only requests first made at this call site that are ancestors
-        // of the current request.
+        // Compare only with requests that were first made at this call site and
+        // that led to the current request.
         let site = CallSite {
             name: key.name,
             location: at,
@@ -122,7 +124,8 @@ impl Worklist {
 
 impl<'a> Specializer<'a> {
     pub(super) fn new(program: &'a t::Program, cx: &'a Context) -> Self {
-        // The canonical tag order depends on this compilation's symbols.
+        // The cache may have types from another compilation. Their tags are in
+        // an order that depends on that compilation's symbols.
         CONCRETE.with(|cache| cache.borrow_mut().clear());
         Self::within(program, cx, Rc::new(Narrowings::new(program, cx)))
     }
@@ -169,8 +172,8 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// Specialize the entry's reachable definitions first to preserve their
-    /// order.
+    /// Starts with the entry, so that the definitions it reaches come first and
+    /// keep their order.
     pub(super) fn specialize(
         mut self,
         entry: Option<FunctionKey>,
@@ -179,8 +182,9 @@ impl<'a> Specializer<'a> {
         let mut functions = Vec::new();
         for root in entry.iter().cloned().chain(roots) {
             self.work.start_root(root);
-            // Each body can request more callees. The completed prefix is
-            // exactly the set of requests already processed.
+            // Each body can request more definitions. They are processed in
+            // order, so the next request to process is at the index
+            // `functions.len()`.
             while let Some(key) = self.work.next(functions.len()) {
                 let function = self.specialize_instance(&key, functions.len())?;
                 functions.push(function);
@@ -206,8 +210,8 @@ impl<'a> Specializer<'a> {
             .map_err(|error| self.traced_to_package(error, index))
     }
 
-    /// The site of the nearest request that `accept` takes, from `index` up
-    /// through its callers.
+    /// Returns the first site that `accept` takes, starting at the request
+    /// `index` and continuing through its callers.
     fn nearest_site(
         &self,
         index: usize,
@@ -226,7 +230,8 @@ impl<'a> Specializer<'a> {
         None
     }
 
-    /// Names the package's own definition where an error is in a dependency.
+    /// If the error is in a dependency, adds the definition in the package that
+    /// needs that code.
     fn traced_to_package(&self, error: PassError, index: usize) -> PassError {
         if self.package.contains(&error.at.module) {
             return error;
@@ -358,7 +363,8 @@ impl<'a> Specializer<'a> {
     }
 }
 
-/// Only a written type has rigid variables.
+/// Returns whether a signature wrote part of `ty`. Only written types have
+/// rigid variables.
 fn is_signed(ty: Ty) -> bool {
     ty.as_variable().is_some_and(|variable| variable.rigid) || ty.parts().into_iter().any(is_signed)
 }
@@ -368,8 +374,8 @@ mod tests {
     use super::super::monomorphize_from_entry;
     use std::path::Path;
 
-    /// The error for a definition of `utilities.fn` once one it reaches is
-    /// lost.
+    /// Returns the error for the definition `entry` of `utilities.fn` when the
+    /// definition `lost`, which it uses, is removed.
     fn error_without(lost: &str, entry: &str) -> String {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")

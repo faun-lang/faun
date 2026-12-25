@@ -1,11 +1,11 @@
-//! Tests that a division whose dividend the bounds show below its divisor
-//! is not computed: the remainder is the dividend and the quotient zero,
-//! for a divisor read at run time as for a constant one.
+//! Tests that `x % n` becomes `x` and `x / n` becomes zero when the bounds show
+//! that `x` is below `n`. The divisor can be a constant or a number read at run
+//! time.
 
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// The remainders and quotients `source` leaves after lowering, and its
-/// status with `args` on each machine, which must all agree.
+/// Counts the remainders and quotients left in `source` after lowering. Also
+/// runs it on every machine with each `args` and checks the exit status.
 fn divisions(source: &str, runs: &[(&[&str], i32)]) -> usize {
     let package = Package::new("smaller-dividends", source);
     let Ran {
@@ -64,6 +64,6 @@ fn keeps_a_remainder_below_a_larger_constant() {
         )
         ";
     let runs: &[(&[&str], i32)] = &[(&["3"], 9), (&["13"], 15), (&["23"], 21)];
-    // Only `j % 8` is left, as a mask.
+    // `j % 8` becomes a mask, so it isn't counted.
     assert_eq!(divisions(source, runs), 0);
 }

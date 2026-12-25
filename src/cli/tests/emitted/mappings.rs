@@ -1,6 +1,6 @@
-//! Tests of where a large block lies: a buffer of 128 KiB or more is a
-//! mapping of its own, which grows by `remap` rather than by a copy, and a
-//! program with no buffer has no mapped blocks at all.
+//! Tests how large buffers are allocated. A buffer of 128 KiB or more gets its
+//! own mapping, which grows with `remap` and needs no copy. A program without
+//! buffers doesn't include the code for mappings.
 
 use crate::support::emitted::{Emitted, Stage};
 use crate::support::{Package, run_counting_calls};
@@ -20,8 +20,8 @@ fn input_read_whole_is_copied_once_into_a_growing_mapping() {
     let (half, whole) = (run(1 << 19), run(1 << 20));
     assert_eq!(whole.written.trim(), "1048576");
     assert!(whole.calls_to("nat.map") >= 1);
-    // The second half is copied once from where each read put it, and not
-    // again as the list grows past it.
+    // Each byte of the second half is copied once, from the place where it was
+    // read. Growing the list must not copy it again.
     let stored = whole.stored_bytes - half.stored_bytes;
     assert!(stored < (1 << 19) * 5 / 4, "{stored} bytes stored");
 }

@@ -7,9 +7,9 @@ fn validates_target_fixtures() {
     }
 }
 
-/// Laid out for a word, a shift down by a count read at run time must stay
-/// below the width the value is held in, as an instruction takes the count
-/// modulo it.
+/// An instruction may take a shift count modulo the width of the value. Once
+/// the word size is known, a count read at run time must therefore be too
+/// narrow to reach that width.
 #[test]
 fn rejects_a_shift_down_whose_count_may_reach_the_width() {
     for (count, accepted) in [

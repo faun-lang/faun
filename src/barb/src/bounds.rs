@@ -1,20 +1,14 @@
-//! What is known about a value, said once for every tier that reads one.
+//! The range of values that a number can have.
 //!
-//! Barb works these out, machine IR carries them as the class a value is
-//! held at, and a target reads them to decide how many bytes a value takes
-//! and whether anything has to be taken off it. Said once, here where it is
-//! evaluated, and read below in the same words, because a fact said twice
-//! in two vocabularies is two facts that have to agree and nothing checking
-//! that they do.
+//! Barb infers ranges, machine IR stores them with values, and targets use them
+//! to choose sizes. All three use this type so that their facts can't disagree.
 //!
-//! Today this is an interval. What else is worth knowing -- which bits are
-//! certainly zero, whether a value is certainly not zero -- belongs
-//! beside it rather than instead of it: an interval answers what a
-//! comparison decides, and a bit pattern answers what a mask does, and
-//! neither answers the other.
+//! A range answers comparisons. It can't express that some bits are always
+//! zero, which would help with masks. Such a fact would have to be stored next
+//! to the range.
 
-/// The least and greatest a number can be. No greatest is a number counting
-/// up without a last step, which is every `Nat` until something says less.
+/// The smallest and largest values of a number, both inclusive. `high` is
+/// `None` if there is no known maximum, as for a `Nat` that nothing limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Bounds {
     pub low: u64,
@@ -28,13 +22,12 @@ pub enum BitwiseMerge {
 }
 
 impl Bounds {
-    /// Nothing is known, so anything is possible.
+    /// Every number.
     pub const ANY: Self = Self { low: 0, high: None };
 
-    /// And no number at all, which is where a walk starts: a name nothing
-    /// has reached yet holds nothing, rather than holding anything. Starting
-    /// at anything would be sound and would stay there, since what is known
-    /// only ever grows.
+    /// No number. An analysis starts here and adds the values it finds. If it
+    /// started at [`Self::ANY`] it would learn nothing, because bounds only
+    /// grow during the analysis.
     pub const NOTHING: Self = Self {
         low: 1,
         high: Some(0),
@@ -45,7 +38,7 @@ impl Bounds {
         matches!(self.high, Some(high) if high < self.low)
     }
 
-    /// Exactly this.
+    /// Exactly `value`.
     #[must_use]
     pub const fn at(value: u64) -> Self {
         Self {
@@ -54,7 +47,8 @@ impl Bounds {
         }
     }
 
-    /// Either of two, which is what a match holds where its arms disagree.
+    /// Returns bounds that contain both, such as the result of a match whose
+    /// arms have different bounds.
     #[must_use]
     pub fn or(self, other: Self) -> Self {
         if self.is_nothing() {
@@ -69,7 +63,7 @@ impl Bounds {
         }
     }
 
-    /// One more, which is what a constructor of a number answers.
+    /// Returns the bounds of the successor.
     #[must_use]
     pub fn up(self) -> Self {
         if self.is_nothing() {
@@ -81,7 +75,7 @@ impl Bounds {
         }
     }
 
-    /// One less, stopping at zero, which is what taking one apart holds.
+    /// Returns the bounds of the predecessor, where zero stays zero.
     #[must_use]
     pub fn down(self) -> Self {
         if self.is_nothing() {
@@ -93,7 +87,7 @@ impl Bounds {
         }
     }
 
-    /// Both together, which is what adding them answers.
+    /// Returns the bounds of the sum.
     #[must_use]
     pub fn plus(self, other: Self) -> Self {
         if self.is_nothing() || other.is_nothing() {
@@ -108,7 +102,8 @@ impl Bounds {
         }
     }
 
-    /// The intersection is what a branch establishes in addition to its input.
+    /// Returns the numbers in both. A branch uses this to add the fact it
+    /// tested to what was known before.
     #[must_use]
     pub fn and(self, other: Self) -> Self {
         let both = Self {
@@ -190,8 +185,8 @@ impl Bounds {
         Self { low: 0, high }
     }
 
-    /// What a bitwise and of the two can be: no bit either lacks, so no
-    /// more than the smaller.
+    /// Returns the bounds of the bitwise and. The result can't have a bit that
+    /// either operand lacks, so it is at most the smaller one.
     #[must_use]
     pub fn masked(self, other: Self) -> Self {
         if self.is_nothing() || other.is_nothing() {
@@ -206,8 +201,8 @@ impl Bounds {
         }
     }
 
-    /// What a bitwise or, or exclusive or, of the two can be: no bit above
-    /// the wider's highest.
+    /// Returns the bounds of the bitwise or, or exclusive or. The result has no
+    /// bit above the highest bit of the larger operand.
     #[must_use]
     pub fn merged(self, other: Self, operation: BitwiseMerge) -> Self {
         if self.is_nothing() || other.is_nothing() {
@@ -226,16 +221,16 @@ impl Bounds {
         }
     }
 
-    /// Powers are monotone in both operands for positive bases. If the
-    /// base may be zero, the least exponent can give 0^0 even though
-    /// larger exponents give zero.
+    /// Returns the bounds of a power. For a base of at least one, it grows with
+    /// both operands. If the base may be zero, the result can be zero for any
+    /// exponent but zero, and `0^0` is one.
     #[must_use]
     pub fn power(self, exponent: Self) -> Self {
         if self.is_nothing() || exponent.is_nothing() {
             return Self::NOTHING;
         }
         let high = match self.high {
-            // Zero to the zero is one, and to anything else zero.
+            // `0^0` is one, and every other power of zero is zero.
             Some(0 | 1) => Some(1),
             Some(base) => exponent
                 .high
@@ -254,17 +249,17 @@ impl Bounds {
         }
     }
 
-    /// How many bits hold every number this could be, where anything does.
+    /// Returns the number of bits that can store every possible value, or
+    /// `None` if there is no maximum.
     #[must_use]
     pub fn width(self) -> Option<u16> {
-        // A `u64` needs at most sixty-four bits, so the count is one a
-        // `u16` holds however big the number is.
+        // A `u64` has at most 64 bits, so the conversion can't fail.
         let high = self.high?;
         u16::try_from(high.bit_width()).ok()
     }
 
-    /// Whether this says less than `other` does, which is what says a walk
-    /// has settled.
+    /// Returns whether `other` contains every value of `self`. An analysis is
+    /// finished once new bounds are within the old ones.
     #[must_use]
     pub const fn within(self, other: Self) -> bool {
         if self.is_nothing() {

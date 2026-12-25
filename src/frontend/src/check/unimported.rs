@@ -16,8 +16,8 @@ pub(super) struct SuspectTag {
     ty: Ty,
 }
 
-/// A constructor written as its word alone, spelled like a constructor that
-/// its module could import but has not.
+/// A constructor in scope, written without its type. The module could import
+/// another constructor with the same name but hasn't.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SuspectWord {
     at: ModuleSite,
@@ -41,9 +41,9 @@ impl Checker<'_> {
         }
     }
 
-    /// A word written alone, within `span`, that builds one of `types` where
-    /// the other has a constructor of that spelling the module has not
-    /// imported.
+    /// Returns the error for a word in `span` that builds a value of one of
+    /// `types`, if the other type has a constructor of the same name that the
+    /// module hasn't imported.
     pub(super) fn unimported_word(
         &self,
         module: ModuleId,
@@ -128,8 +128,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Say which constructors the type `owner` has, where the module can name
-    /// them.
+    /// Adds the names of the constructors of `owner` to `error`, or says that
+    /// they are private if the module can't name them.
     pub(super) fn name_constructors(
         &self,
         error: Message,
@@ -170,9 +170,12 @@ impl Checker<'_> {
         self.unimported_in_row(error, module, owner, row)
     }
 
-    /// A value of a type whose constructors the module owns, where a row
-    /// holding one of their words is expected: the word was never a tag.
-    /// `types` are the types of the marked code and the one expected.
+    /// Explains a declared type found where a tag row is expected, or the
+    /// reverse, if the row has the name of one of the type's constructors.
+    ///
+    /// The module can name that constructor, so the word was never a tag.
+    ///
+    /// `types` has the type of the marked code, then the expected one.
     pub(super) fn owned_in_mismatch(
         &self,
         error: PassError,
@@ -209,8 +212,9 @@ impl Checker<'_> {
         constructors::owned_word(owned).at(error.at.module, error.at.span)
     }
 
-    /// `f(Succ(n)) -> f(n)` makes a tag contain its own type, which only a
-    /// constructor can.
+    /// Returns the error for an unimported constructor in code such as
+    /// `f(Succ(n)) -> f(n)`. As a tag, `Succ` would contain its own type, which
+    /// only a constructor of a declared type can do.
     fn unimported_recursive(&self, types: [Ty; 2]) -> Option<PassError> {
         self.work.suspect_tags.iter().find_map(|suspect| {
             let row = self.env.infer.resolve(suspect.ty);
@@ -239,7 +243,8 @@ impl Checker<'_> {
         })
     }
 
-    /// Whether `row` has only tags that spell `owner`'s constructors.
+    /// Returns whether every tag in `row` has the name of a constructor of
+    /// `owner`.
     fn spells(&self, owner: Symbol, row: Ty) -> bool {
         let (Some(data), View::Variants(tags, _)) = (self.declaration(owner), row.view()) else {
             return false;
@@ -288,7 +293,8 @@ impl Checker<'_> {
         if let Some((suspect, unimported)) = suspects().find(|(suspect, _)| is_row(suspect)) {
             return Some(self.not_imported(suspect.at, unimported));
         }
-        // A use of a generalized definition has a row of its own.
+        // Each use of a generalized definition has its own copy of the row, so
+        // it can differ from the row of the suspect tag.
         suspects()
             .filter(|(suspect, _)| suspect.at.module == module)
             .find_map(|(_, unimported)| match &unimported.access {
@@ -307,8 +313,9 @@ pub(super) fn constructor_names(data: &n::Data) -> impl Iterator<Item = Symbol> 
     declared.chain(data.wrapper.iter().map(|wrapper| wrapper.constructor))
 }
 
-/// Whether two rows without a rest have the same tags. Each use of a
-/// generalized definition has a copy of the definition's row.
+/// Returns whether two closed rows have the same tags. This also finds rows
+/// that are separate copies, since each use of a generalized definition copies
+/// its row.
 fn is_closed_alike(a: Ty, b: Ty) -> bool {
     match (a.view(), b.view()) {
         (View::Variants(xs, None), View::Variants(ys, None)) => {
@@ -332,7 +339,8 @@ fn contains(ty: Ty, part: Ty) -> bool {
     is_same(ty, part) || ty.parts().into_iter().any(|inner| contains(inner, part))
 }
 
-/// Where two types differ, one contains tags and the other a declared type.
+/// A place where two types differ, with a tag row on one side and a declared
+/// type on the other.
 struct TagsForType {
     owner: Symbol,
     row: Ty,
@@ -347,7 +355,8 @@ impl TagsForType {
         match (a.view(), b.view()) {
             (View::Named(owner, _), View::Variants(..)) => Some(Self { owner, row: b }),
             (View::Variants(..), View::Named(owner, _)) => Some(Self { owner, row: a }),
-            // A constructor passed bare builds its type.
+            // A constructor without its arguments is a function that builds its
+            // type.
             (View::Function(_, built), View::Variants(..)) => Self::find([built, b]),
             (View::Variants(..), View::Function(_, built)) => Self::find([a, built]),
             (View::Named(x, xs), View::Named(y, ys)) if x == y => within(xs, ys),

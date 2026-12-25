@@ -7,10 +7,10 @@ b(text) -> text.parse().ok_or(0)
 c : List(U8) -> Str
 c(bytes) -> bytes.to_str()
 
-# A number is not parsed.
+# A `Nat` is already a number, so the message doesn't suggest parsing it.
 d : Nat -> Int
 d(n) -> n.parse()
 
-# Nothing says what to parse.
+# Nothing shows what `to_money` should return, so there is no suggestion.
 e : Str -> Nat
 e(text) -> text.to_money()

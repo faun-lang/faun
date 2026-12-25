@@ -1,4 +1,5 @@
-# The elements of a list of `n` naturals, added up: a fold.
+# Adds up the elements of a list of `n` naturals. This version folds over the
+# list.
 
 package {}
 

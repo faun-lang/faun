@@ -1,8 +1,8 @@
-# A list built only past a length no list may have: Barb's ranges, for
-# code that never runs, left the count's loop no way out, and the length
-# check's other arm stops the program. Lowering took that arm for one that
-# comes back, so x86-64 and wasm32 rejected the program: "region does not
-# come back but has a terminator". Seed 6522.
+# A list here would be built only if it were longer than any list may be, so
+# that code never runs. Barb's ranges left the counting loop without an exit,
+# and the other arm of the length check stops the program. Lowering treated that
+# arm as one that comes back. x86-64 and wasm32 rejected the program with
+# "region does not come back but has a terminator".
 
 package {}
 

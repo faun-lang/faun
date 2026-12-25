@@ -1,14 +1,14 @@
-# Numbers held at different widths compared as written: zero, a byte
-# and a 32-bit word, each against numbers of 33 and 53 bits whose low 32
-# bits are zero, the byte or the word, with ==, <, > and monus, each way
-# round, as a software float's addition asks whether a mantissa cancelled.
+# Compares numbers that are stored at different widths with ==, <, > and monus,
+# each in both orders. One side is zero, a byte or a 32-bit word. The other has
+# 33 or 53 bits, and its low 32 bits are zero, the byte or the word. The
+# addition of a software float makes such a comparison to find out whether the
+# mantissas cancelled.
 
 package {}
 
 import faun {Succ}
 
-# What `a` and `b` answer to ==, <, > and monus each way round, as one
-# number.
+# Combines the results of all the comparisons of `a` and `b` into one number.
 compared : (Nat, Nat) -> Nat
 compared(a, b) -> (
   equal = (if a == b then 1 else 0) + (if b == a then 2 else 0)
@@ -17,15 +17,14 @@ compared(a, b) -> (
   equal + less + greater + (a - b) % 4096 * 64 + (b - a) % 4096 * 262144
 )
 
-# `a` against the numbers whose high bits are `high` and whose low 32 bits
-# are zero, `byte` and `word`.
+# Compares `a` with three numbers. Their high bits are `high`, and their low 32
+# bits are zero, `byte` and `word`.
 row : (Nat, Nat, Nat, Nat) -> Nat
 row(a, high, byte, word) ->
   compared(a, high) + compared(a, high + byte) + compared(a, high + word)
 
-# Step `i`'s numbers: a word and its low byte, each against itself and the
-# other above the high bits of `carry`, one or zero in bit 32, and of
-# `mantissa`, a float's mantissa with its leading bit, held in 53 bits.
+# `carry` is zero or has only bit 32 set. `mantissa` is like the mantissa of a
+# float with its leading bit, and has 53 bits.
 step : Nat -> Nat
 step(i) -> (
   word = i * 2654435761 % 4294967296

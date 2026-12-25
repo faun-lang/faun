@@ -1,5 +1,5 @@
-# `n` sales, each an id, a name of 3 to 12 letters, a quantity and a price, in
-# a list of records, an eighth of them given another quantity.
+# Builds a list of `n` sales. A sale is a record of an id, a name of 3 to 12
+# letters, a quantity and a price. Changes the quantity of an eighth of them.
 
 package {}
 
@@ -11,7 +11,6 @@ size(i) -> 3 + i * 7 % 10
 
 Sale = {id: Nat, name: Str, quantity: Nat, price: Nat}
 
-# A name of `length` letters.
 spelled : (Nat, Nat) -> Str
 spelled(length, seed) ->
   Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")

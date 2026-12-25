@@ -1,10 +1,12 @@
-//! Tests that the bounds of a program settle where a number is capped to
-//! nothing: a number matched above the longest list, then used as a length.
+//! Tests that the bounds of a program settle if a number is capped to an empty
+//! range. Here a number is matched with a value above the longest list and then
+//! used as a length.
 
 use crate::support::{Exited, MACHINES, Package, Ran, faun, run_file};
 
-/// The program the fuzzer found, cut down: in the arm, `n` as a length is
-/// no number at all, built into `Kept` by the definition that reads it.
+/// A program that the fuzzer found, cut down. In the arm, `n` is larger than
+/// any length, so as a length its range is empty. The definition that reads it
+/// builds it into `Kept`.
 #[test]
 fn builds_record_around_length_capped_to_nothing() {
     let package = Package::new(

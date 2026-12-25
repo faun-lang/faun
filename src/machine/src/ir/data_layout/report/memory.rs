@@ -1,4 +1,4 @@
-//! Direct storage sites explain each function's buffer and cell effects.
+//! The operations on storage that legalization chose for each function.
 
 use std::collections::BTreeSet;
 
@@ -10,7 +10,7 @@ use super::begun::giver;
 use super::effects::Effect;
 use crate::ir::{FunctionId, ValueId};
 
-/// Direct operation chosen by machine legalization.
+/// How legalization implements an operation on storage.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum StorageSite {
     ReuseCell,
@@ -78,17 +78,14 @@ impl StorageSite {
     }
 }
 
-/// A choice of storage for an operation.
 pub(in crate::ir) struct Chosen {
     pub(in crate::ir) site: StorageSite,
-    /// Where source wrote what it is for.
+    /// The place in the source that the operation was written for.
     pub(in crate::ir) at: Option<PlaceId>,
-    /// The list it changes, if any.
     pub(in crate::ir) list: Option<ValueId>,
 }
 
 impl Report {
-    /// Record what legalization chose for `id`, and where source wrote each.
     pub(in crate::ir) fn sites(&mut self, id: FunctionId, sites: impl Iterator<Item = Chosen>) {
         let contract = &mut self.functions[id.index()];
         for Chosen { site, at, list } in sites {

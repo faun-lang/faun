@@ -1,9 +1,8 @@
-//! A list reversed only to be walked front to back, walked from its end.
+//! Reads a list from its end instead of reversing it first.
 //!
-//! `fold_right` and `xs.reverse().fold(..)` reverse a list onto nothing and
-//! pass the copy to a walk that takes it apart one element at a time. The
-//! walk reads the copy's elements in the order the original holds them from
-//! its end, so it can read the original there instead:
+//! `fold_right` and `xs.reverse().fold(..)` reverse a list onto an empty one
+//! and then read the copy from the front. The definition that reads it, called
+//! a walk here, can read the original from its end instead:
 //!
 //! ```text
 //! w(.., reverse(xs, []), ..)       w'(.., xs, len(xs), ..)
@@ -13,10 +12,9 @@
 //!                                    [x, *_] => step, calling w'(.., xs, p, ..)
 //! ```
 //!
-//! The rest `r` must be read only as the list each call of itself walks, and
-//! the walk must read its list nowhere but in the match. Each step then reads
-//! the element one before the last it read, as the copy held them, and no
-//! list is built. Nothing is recognized by name. Enter through [`from_end`].
+//! The walk may read its list only in this match, and may use the rest `r` only
+//! as the list for its recursive calls. The elements then come in the same
+//! order as from the copy, and no copy is built. Enter through [`from_end`].
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -30,8 +28,8 @@ use super::{
     parameter, type_shape,
 };
 
-/// Rewrite every call of a walk passed a list reversed onto nothing, read by
-/// that call alone, to walk the list from its end.
+/// Rewrites each call that passes a list reversed onto an empty one, if nothing
+/// else reads the reversed list.
 pub(crate) fn from_end(program: &mut Program) {
     let recognised = program.recognised();
     let count = program.functions().len();
@@ -62,16 +60,17 @@ pub(crate) fn from_end(program: &mut Program) {
     program.replace_bodies(bodies);
 }
 
-/// A walk written to read its list from its end, and the length of that
-/// list, where the walk starts.
+/// A walk that reads its list from the end, and the definition that returns the
+/// list's length, which is where the walk starts.
 #[derive(Clone, Copy)]
 struct FromEnd {
     walk: FnId,
     length: FnId,
 }
 
-/// The calls of one body to rewrite: each with the list it walks and the
-/// walk from the end, and each reversal it passes with the length.
+/// The changes to one body. `calls` maps a call to the position of its list
+/// argument and to the new walk. `reversals` maps a reversal to the length
+/// definition that replaces it.
 #[derive(Default)]
 struct Rewrites {
     calls: HashMap<ExprId, (usize, FnId)>,
@@ -79,8 +78,8 @@ struct Rewrites {
 }
 
 impl Rewrites {
-    /// The reversal's one reader is the call, so its local takes the
-    /// length, and the call reads the list it reversed.
+    /// Replaces each reversal with the length of the list it reversed. Only the
+    /// call reads that local, and it now passes both the list and the length.
     fn apply(&self, program: &mut Program, id: FnId, body: Body) -> Body {
         let mut reversed: HashMap<usize, Atom> = HashMap::default();
         let mut edit = |program: &mut Program, scope: &mut Scope, at: ExprId, expr: Expr| {
@@ -106,8 +105,8 @@ impl Rewrites {
     }
 }
 
-/// A call of `walk` passed, at `list`, a list `reversal` reverses onto
-/// nothing.
+/// A call of `walk` whose argument `list` is the result of `reversal`, which
+/// reverses a list onto an empty one.
 #[derive(Clone, Copy)]
 struct Site {
     call: ExprId,
@@ -116,9 +115,9 @@ struct Site {
     reversal: ExprId,
 }
 
-/// The calls to rewrite, one site for each. A reversal's readers are counted
-/// by the origin of what they read, since arms beside each other number
-/// their locals alike.
+/// Finds the calls to rewrite. Reads of a reversal are counted by the
+/// expression that bound it, because two arms can use the same local for
+/// different values.
 fn reversed_walks(program: &Program, recognised: &Recognised, id: FnId, body: Body) -> Vec<Site> {
     let mut found = Vec::new();
     let mut reads: HashMap<ExprId, usize> = HashMap::default();
@@ -155,7 +154,8 @@ fn reversed_walks(program: &Program, recognised: &Recognised, id: FnId, body: Bo
     found
 }
 
-/// What binds `atom` where it reverses a list onto nothing.
+/// Returns the expression that binds `atom`, if it reverses a list onto an
+/// empty one.
 fn reversal_onto_nothing(
     program: &Program,
     recognised: &Recognised,
@@ -176,8 +176,8 @@ fn reversal_onto_nothing(
     .then_some(wrote)
 }
 
-/// The walk `walk`, where it takes apart its parameter `list` and nothing
-/// else reads it, written to read that list from its end.
+/// Writes a copy of `walk` that reads its parameter `list` from the end.
+/// Returns nothing if the walk uses its list in any other way.
 fn write_from_end(
     program: &mut Program,
     recognised: &Recognised,
@@ -215,8 +215,8 @@ fn write_from_end(
     })
 }
 
-/// How the walk from the end reads its list: by `drop` at a position of
-/// type `count`.
+/// The definitions and positions used to write the walk from the end. It reads
+/// its list with `drop` at a position of type `count`.
 struct Reading {
     list: usize,
     count: TypeId,
@@ -229,16 +229,16 @@ fn param(at: usize) -> Atom {
     Atom(Local::at(at))
 }
 
-/// Two arms, in the order of their constructors' tags.
+/// Stores two arms in the order of their constructors' tags.
 fn by_tag(program: &mut Program, arms: [(super::CtorId, Body); 2]) -> super::Range {
     let mut arms = arms.map(|(ctor, body)| Arm { ctor, body });
     arms.sort_by_key(|arm| program.tag(arm.ctor));
     program.terms.store_arms(&arms)
 }
 
-/// The arms of a walk that takes its list apart at the top, where the
-/// empty arm never calls the walk and the step reads the rest only as the
-/// list it passes to each call of the walk.
+/// The arms of a walk that starts by matching on its list. The empty arm never
+/// calls the walk. The step uses the rest only as the list of its recursive
+/// calls.
 struct Walk {
     empty: Arm,
     step: Arm,
@@ -283,8 +283,8 @@ impl Walk {
         .then_some(Self { empty, step })
     }
 
-    /// The body of the walk from the end: on a position past nought, the
-    /// walk's arm for the suffix of the list from the position before it.
+    /// Builds the body of the walk from the end. At zero it runs the empty arm.
+    /// At `succ(p)` it runs the arm that matches `drop(list, p)`.
     fn counted_down(&self, program: &mut Program, reading: &Reading) -> Option<Body> {
         let TypeShape::Natural {
             empty: zero,
@@ -295,8 +295,8 @@ impl Walk {
             return None;
         };
         let arity = program.params(reading.walk).len();
-        // Past the position, its predecessor takes `arity + 1` and the
-        // suffix `arity + 2`.
+        // `arity` is the position, `arity + 1` its predecessor and `arity + 2`
+        // the suffix of the list from there.
         let mut scope = Scope::at(arity + 2);
         let dropped = program
             .terms
@@ -311,9 +311,9 @@ impl Walk {
         Some(program.terms.store_body(&[], tail))
     }
 
-    /// The arms on the suffix from the position before the walk's, at
-    /// `arity + 3`, where each call of the walk calls the walk from the end
-    /// at that position.
+    /// Copies both arms for the match on the suffix, whose fields start at
+    /// `arity + 3`. A recursive call becomes a call of the walk from the end at
+    /// the predecessor.
     fn taken(&self, program: &mut Program, reading: &Reading, arity: usize) -> super::Range {
         let &Reading {
             list,
@@ -344,8 +344,7 @@ impl Walk {
         by_tag(program, [(self.empty.ctor, empty), (self.step.ctor, step)])
     }
 
-    /// The empty arm, reading the walk's parameters, with `level` locals
-    /// bound.
+    /// Copies the empty arm to a place where the next free local is `level`.
     fn empty_at(&self, program: &mut Program, arity: usize, level: usize) -> Body {
         let params = (0..arity).map(param).collect();
         copy::body(program, self.empty.body, params, level, None)

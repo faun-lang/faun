@@ -1,4 +1,4 @@
-# `through!` may be a pure function, free to call what it is passed twice.
+# A pure function may call its callback twice, so the callback can't be `say!`.
 
 hand! : ((Str, Str -> {}) => {}, Str => {}) => {}
 hand!(through!, say!) -> through!("a", say!)

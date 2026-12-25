@@ -1,4 +1,4 @@
-//! Read a decision over one natural as intervals before lowering its arms.
+//! Reads a decision over one natural as intervals, before its arms are lowered.
 
 use barb::flow::reachable;
 use barb::{Arm, Atom, Body, CtorId, Expr, ExprId, Operation};
@@ -68,7 +68,7 @@ pub(super) fn search(
     body: Body,
     locals: &Locals,
 ) -> Option<Search> {
-    // The 6502 probes took more cycles and wrote more bytes with this tree.
+    // On the 6502, the probes took more cycles and more bytes with this search.
     if lower.arithmetic().bits() < 32
         || body.bindings.is_empty()
         || !matches!(lower.barb.expr(body.tail), Expr::Match(..))
@@ -145,9 +145,10 @@ impl ReadDecision<'_, '_> {
         Some(())
     }
 
-    // A byte predicate with several disjoint ranges can select either
-    // arm with one load. Only the decision is pure. Keep both arm bodies
-    // behind the branch, including effects and calls back into the loop.
+    // A test of a byte with several separate ranges can choose its arm with one
+    // load from a table. Only the test is known to be pure. Both arm bodies
+    // stay behind the branch, with their effects and their calls back into the
+    // loop.
     fn table(
         &self,
         b: &mut Builder,
@@ -214,7 +215,8 @@ impl ReadDecision<'_, '_> {
         if limit > MAX_TESTS || self.tests > MAX_TESTS {
             return None;
         }
-        // The incoming intervals already exclude every earlier arm that won.
+        // `within` already leaves out what earlier decisions sent to another
+        // arm.
         for arm in arms {
             let reached = intersect(within, choices, arm.ctor);
             if !reached.is_empty() {
@@ -228,8 +230,8 @@ impl ReadDecision<'_, '_> {
         let Expr::Match(on, arms) = self.lower.barb.expr(body.tail) else {
             return None;
         };
-        // Demand skips an arm the facts rule out, so a search, which
-        // lowers every arm it reaches by value, must not take it in.
+        // Other code skips an arm that the facts rule out. A search lowers
+        // every arm it contains, so it must not include such an arm.
         let bounds = self.lower.facts.scrutinee_bounds(body.tail);
         if reachable(self.lower.barb, arms, bounds).count() < 2 {
             return None;
@@ -257,7 +259,8 @@ impl ReadDecision<'_, '_> {
     }
 
     fn leaf(&mut self, leaf: Leaf, within: &[Interval]) -> Option<()> {
-        // A split interval can share a result that needs no arm work.
+        // Several intervals can share this leaf only if lowering it emits no
+        // work.
         if within.len() > 1 && !self.is_trivial(leaf.body) {
             return None;
         }

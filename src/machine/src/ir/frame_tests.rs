@@ -10,8 +10,7 @@ fn align(bytes: u32) -> Alignment {
     Alignment::new(bytes).expect("a power of two")
 }
 
-/// A program whose entry returns zero after `build` writes the rest of it,
-/// with its error, if validation finds one.
+/// Validates a program whose entry runs `build` and then returns zero.
 fn checked(build: impl FnOnce(&mut Builder)) -> Result<(), String> {
     let (mut p, main) = crate::programs::program("main");
     p.define(main, |b, _| {
@@ -22,8 +21,7 @@ fn checked(build: impl FnOnce(&mut Builder)) -> Result<(), String> {
     validate(&p)
 }
 
-/// A program with a function `f` of `params` and `returns` beside an entry
-/// that never calls it.
+/// Validates a program with a function `f` that the entry never calls.
 fn function(
     params: &[Class],
     returns: &[Class],
@@ -324,8 +322,9 @@ fn interprets_every_frame_program() {
     }
 }
 
-/// `leak` writes its slot and returns, and `main` moves its own slot's
-/// address down to where `leak`'s was and reads it.
+/// In the first program, `main` reads the slot of `leak` after it has returned,
+/// through an address below its own slot. The second reads a slot that it never
+/// wrote.
 #[test]
 fn reports_reads_of_slots_that_are_gone_or_unwritten() {
     let stale = {

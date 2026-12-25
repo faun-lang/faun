@@ -1,6 +1,8 @@
-//! Buffer identity on normally returning paths. Recursive calls substitute
-//! the current summaries and each call cycle is solved from no returns.
-//! A path through a back edge only contributes evidence when it can return.
+//! Find results that are slices of an argument.
+//!
+//! The analysis follows only paths that return. In a call cycle, it starts by
+//! assuming that no call returns and repeats until the results stop changing. A
+//! recursive path therefore counts only once the call in it is known to return.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -13,23 +15,24 @@ use super::{TypeId, TypeShape, type_shape};
 #[cfg(test)]
 mod tests;
 
-/// A constructor field on the path from a result to a list it stores.
+/// A step on the path from a result to a list stored in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResultField {
     pub constructor: CtorId,
-    /// Zero-based position within the constructor.
+    /// The position of the field, counted from zero.
     pub index: usize,
 }
 
-/// A list result, or field of a result, that is a slice of an argument.
-/// A slice has at most as many elements as the argument.
+/// A list in a result that is a slice of an argument. It has at most as many
+/// elements as the argument.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReturnedPiece {
-    /// Empty when the result is itself the list.
+    /// The path to the list. Empty if the result itself is the list.
     pub fields: Box<[ResultField]>,
-    /// Zero-based parameter position in Barb, before flattening its arguments.
+    /// The parameter's position in Barb, counted from zero. Lowering may later
+    /// flatten the parameters.
     pub parameter: usize,
-    /// The returned list has the same length as the parameter.
+    /// Whether the list has the same length as the argument.
     pub whole: bool,
 }
 
@@ -57,7 +60,8 @@ enum Origin {
         at: usize,
         whole: bool,
     },
-    // A missing constructor cannot have been returned.
+    // The value was built by one of these constructors. The others were never
+    // returned.
     Constructed(Rc<BTreeMap<CtorId, Vec<Self>>>),
 }
 
@@ -128,8 +132,8 @@ impl Origin {
         }
     }
 
-    // Recursive fields can be unbounded. Retain fields of the first node of
-    // each type on a result path, with recursive subtrees left unknown.
+    // A recursive type could nest without end. If a type occurs again inside
+    // its own fields, the inner value becomes unknown.
     fn limit(&mut self, program: &Program, path: &mut Vec<TypeId>) {
         let Self::Constructed(cases) = self else {
             return;

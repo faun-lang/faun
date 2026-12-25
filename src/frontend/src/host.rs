@@ -1,7 +1,8 @@
-//! What the compiler asks of the selected host.
+//! Finds the definitions of the selected host that the compiler uses. Programs
+//! import the host's module as `faun.host`.
 //!
-//! A program is the host's `start!` of its own `main!`, so what a `main!` takes
-//! is a matter of the host's types. The host's module is mounted at `faun.host`.
+//! A program runs as `start!(main!)`, where `start!` belongs to the host. The
+//! type of `start!` therefore decides what a `main!` takes.
 
 use rustc_hash::FxHashSet as HashSet;
 use serde::{Deserialize, Serialize};
@@ -17,23 +18,24 @@ use crate::{ModuleId, Symbol};
 use faun_diagnostics::programs::{empty_file, main_signature, main_without_clause};
 use faun_diagnostics::standard::{host_without_start, start_without_main};
 
-/// What the compiler calls in the host's module: `start!` for a program, and
-/// the others for `dbg`.
+/// The definitions in the host's module that the compiler calls. `start!` runs
+/// a program, and the others implement `dbg`.
 pub(crate) const CALLED_BY_COMPILER: [&str; 3] = ["start!", "dbg_shown", "dbg_hidden"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostIds {
-    /// This runs a `main!`. A program cannot name it.
+    /// The definition that runs a `main!`. A program can't name it.
     pub start: Option<Symbol>,
     /// The signature of `start!`, once the host is resolved.
     start_signature: Option<h::SignatureDecl>,
-    /// The pure definition that may write: `dbg`, in `faun run` and `faun test`.
+    /// The version of `dbg` that writes, used in `faun run` and `faun test`. It
+    /// is allowed to write although it is a pure definition.
     pub dbg_shown: Option<Symbol>,
     /// The types the host exports without their constructors.
     #[serde(serialize_with = "crate::sorted::set")]
     pub opaque: HashSet<Symbol>,
-    /// What a program may call without looking at the `Result`: `dbg`, which
-    /// returns its argument.
+    /// The definitions whose `Result` a program can ignore. They are the
+    /// versions of `dbg`, which return their argument.
     pub ignorable: Vec<Symbol>,
 }
 
@@ -57,14 +59,15 @@ impl HostIds {
         }
     }
 
-    /// Those of the host `program` was resolved from `loaded` with.
+    /// Finds the definitions of the host that `loaded` selects. `program` is
+    /// `loaded` after name resolution.
     pub(crate) fn resolved_in(loaded: &LoadedProgram, program: &h::Program) -> Self {
         let mut host = Self::find_in(&loaded.view(), loaded.host);
         host.note_start(program);
         host
     }
 
-    /// Keep what the resolved host says of `start!`.
+    /// Stores the signature of `start!` from the resolved host.
     pub(crate) fn note_start(&mut self, host: &h::Program) {
         let mut items = host.modules.iter().flat_map(|module| &module.items);
         self.start_signature = items.find_map(|item| match item {
@@ -75,7 +78,8 @@ impl HostIds {
         });
     }
 
-    /// The type `start!` takes a `main!` at, as a signature of `name`.
+    /// A signature for `name`, with the type that `start!` requires of a
+    /// `main!`.
     pub(crate) fn main_signature(
         &self,
         span: Span,
@@ -99,7 +103,9 @@ impl HostIds {
     }
 }
 
-/// The default signature fixes the receiver type even without a host import.
+/// Gives a `main!` without a signature the type that `start!` requires. The
+/// type of its parameter is then known even if the program doesn't import the
+/// host.
 pub(crate) fn sign_main(mut program: h::Program, cx: &Context, main: Option<&Main>) -> h::Program {
     let Some(main) = main else {
         return program;
@@ -166,14 +172,13 @@ pub(crate) fn start(
         returns,
         typed::ExprKind::Call(Box::new(called), vec![passed]),
     );
-    // A space in the name keeps a program from writing it.
+    // No source code can contain this name, because it has a space.
     let name = format!("{}$$start main!", cx.symbols.text(main.symbol));
     let name = cx.symbols.intern(&name);
     program.functions.push(entry(name, main.module, result));
     Ok(name)
 }
 
-/// A definition of `name` that takes nothing and returns `result`.
 fn entry(name: Symbol, module: ModuleId, result: typed::Expr) -> typed::Function {
     let (span, returns) = (result.span, result.ty);
     let clause = typed::Clause {
@@ -214,7 +219,8 @@ pub struct Main {
 }
 
 impl Main {
-    /// A library has no `main!`, so this returns `None`.
+    /// Finds the `main!` of a program. Returns `None` for a library, which has
+    /// none.
     ///
     /// # Errors
     /// Rejects a `main!` declaration without a clause, and an entry that
@@ -266,7 +272,7 @@ impl Main {
     }
 }
 
-/// The definition that `host`'s own module calls `name`.
+/// Finds the definition called `name` in the scope of the host's module.
 pub(crate) fn find_value(program: &Modules<'_>, host: ModuleId, name: &str) -> Option<Symbol> {
     let name = program.symbols.find(name)?;
     program.module(host).scope.values.get(&name).copied()
@@ -305,8 +311,8 @@ mod tests {
         assert_eq!(Main::find_in(&loaded).unwrap(), None);
     }
 
-    /// Everything a target provides is in one file of its package, which holds
-    /// nothing else: a definition has no body exactly where it is in a `system.fn`.
+    /// The definitions without a body are exactly the ones in a target's
+    /// `system.fn`.
     #[test]
     fn targets_declare_routines_in_system() {
         let fixture = Fixture::new("host");
@@ -343,7 +349,8 @@ mod tests {
         assert_eq!(found, 7);
     }
 
-    /// A program is checked against what `start!` passes, whatever that is.
+    /// `main!` is checked against the type that `start!` passes, which the host
+    /// can choose freely.
     #[test]
     fn start_says_what_main_takes() {
         let fixture = Fixture::new("host");

@@ -1,4 +1,4 @@
-# Each `*` is a rest its caller chooses, so the two would show alike were
-# their rests not numbered.
+# The caller chooses what each `*` stands for, so `a` and `b` have different
+# types. The message numbers the stars to tell the two types apart.
 longer : (List({x: Nat, *}), List({x: Nat, *}), Bool) -> Nat
 longer(a, b, first) -> (if first then a else b).size()

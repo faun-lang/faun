@@ -1,8 +1,8 @@
 use super::test_support::returned;
 use super::{Binary, Class, Op, Program, Relation, unread_params::unread_params, validate};
 
-/// A loop counting down from 4 with a second value it only passes round,
-/// answering the count or, where `answers_passed`, the value passed.
+/// A loop that counts down from 4 and passes a second value on unchanged. It
+/// returns the count, or the second value if `answers_passed`.
 fn counting(answers_passed: bool) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -29,7 +29,6 @@ fn counting(answers_passed: bool) -> Program {
     p
 }
 
-/// How many values the loops in `p`'s entry carry round.
 fn carried(p: &Program) -> usize {
     let body = p.function(p.entry()).body().unwrap();
     p.every(body)
@@ -40,7 +39,6 @@ fn carried(p: &Program) -> usize {
         .sum()
 }
 
-/// What a loop only passes round goes.
 #[test]
 fn takes_out_what_a_loop_only_passes_round() {
     let p = counting(false);
@@ -51,7 +49,6 @@ fn takes_out_what_a_loop_only_passes_round() {
     assert_eq!(returned(&cut, cut.entry()), returned(&p, p.entry()));
 }
 
-/// What a loop answers stays.
 #[test]
 fn keeps_what_a_loop_reads() {
     assert!(unread_params(&counting(true)).is_none());

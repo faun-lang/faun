@@ -1,11 +1,12 @@
-//! Defining instructions belong to one immutable program. A rewrite builds
-//! its own index if it needs one, so IDs never have to survive a rewrite.
+//! Finds the instruction that writes each value of a program. The index is only
+//! valid for the program it was built from, so a rewrite needs a new one.
 
 use std::num::NonZeroU32;
 
 use super::{Class, Op, Program, Range, RegionId, ValueId};
 
-/// One-based so a missing definition (a parameter) also fits in four bytes.
+/// Counts from one, so that an `Option` of it also fits in four bytes. A
+/// parameter has no instruction and uses `None`.
 #[derive(Clone, Copy)]
 pub(super) struct InstructionId(NonZeroU32);
 
@@ -40,10 +41,12 @@ impl Program {
         definitions
     }
 
-    /// Whether `result`, converted from `value`, is the same number. The
-    /// source may have proved it. Otherwise a conversion keeps the low bits
-    /// its class holds, so it is where those are every bit the converted
-    /// class holds. An address read as a word is the same bits.
+    /// Returns whether `result`, converted from `value`, is the same number.
+    ///
+    /// The source program may have proved it. Converting to a natural always
+    /// keeps the number. Otherwise the class of `result` must have at least as
+    /// many bits as the class of `value`, because a conversion keeps the low
+    /// bits that fit. An address read as a word has the same bits.
     pub(super) fn keeps_number(&self, value: ValueId, result: ValueId) -> bool {
         let bits = |class: Class| match class {
             Class::Word | Class::Address => Some(self.word().bits()),
@@ -60,7 +63,8 @@ impl Program {
 }
 
 impl<'a> Definitions<'a> {
-    /// For a pass that already walks the regions it needs.
+    /// Creates an empty index, for a pass that already walks the regions it
+    /// needs and records their instructions itself.
     pub(super) fn empty(source: &'a Program) -> Self {
         Self {
             source,
@@ -81,12 +85,13 @@ impl<'a> Definitions<'a> {
         Some(self.source.ops[id.index()])
     }
 
-    /// Where among the program's instructions `value` is written.
+    /// Returns the position in the program of the instruction that writes
+    /// `value`.
     pub(super) fn place(&self, value: ValueId) -> Option<usize> {
         self.writers[value.index()].map(InstructionId::index)
     }
 
-    /// The number `value` is, where it is written as one or as a natural
+    /// Returns the number that `value` is, if it is a constant or a natural
     /// converted from one.
     pub(super) fn number(&self, value: ValueId) -> Option<u64> {
         self.source
@@ -100,8 +105,9 @@ impl<'a> Definitions<'a> {
             })
     }
 
-    /// Which result of its defining instruction this value is. Pruning leaves
-    /// gaps between their numbers, so it is found by its place among them.
+    /// Returns the instruction that writes `value`, and which of its results
+    /// the value is. Pruning can leave gaps in the IDs of the results, so the
+    /// position has to be searched for.
     pub(super) fn result(&self, value: ValueId) -> Option<(Op, usize)> {
         let id = self.writers[value.index()]?;
         let mut results = self.source.values(self.source.results[id.index()]).iter();

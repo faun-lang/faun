@@ -1,2 +1,2 @@
-# Which `b` would the update keep?
+# The update gives `a.b` two values, and nothing says which one to keep.
 f(c) -> {a.b: 1, a: {b: 2}, *c}

@@ -1,7 +1,8 @@
-//! Every type the checker infers can be written as a signature. Each unsigned
-//! top-level definition of a program is given its inferred type as a
-//! signature, and the program must still check, with each definition's type
-//! as it was.
+//! Tests that every type the checker infers can be written as a signature.
+//!
+//! Each top-level definition without a signature is given its inferred type as
+//! one. The program must still check, and the type of each definition must stay
+//! the same.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -13,8 +14,8 @@ use faun_x86_64::X86_64_LINUX;
 
 use crate::support::{self, Package};
 
-/// The written type of each top-level definition in `entry`'s own file, by
-/// the line its definition starts on.
+/// Returns the written type of each top-level definition in `entry`'s own file,
+/// by the line where the definition starts.
 fn inferred(entry: &Path) -> Result<BTreeMap<usize, (String, String)>, String> {
     let platform = faun_driver::platform(&X86_64_LINUX);
     let resolved = faun_frontend::resolve_package(entry, &platform, support::packages(entry))
@@ -40,7 +41,8 @@ fn inferred(entry: &Path) -> Result<BTreeMap<usize, (String, String)>, String> {
     Ok(types)
 }
 
-/// The result of a written function type, after its outermost arrow.
+/// Returns the result of a written function type, which is the part after its
+/// outermost arrow.
 fn result(written: &str) -> &str {
     let written = written.split(" where ").next().unwrap_or(written);
     let mut depth = 0_i32;
@@ -57,8 +59,8 @@ fn result(written: &str) -> &str {
     &written[after..]
 }
 
-/// A program's imports with `Host` among them, which a signature of `main!`
-/// names.
+/// Adds `Host` to the imports of a program, because a signature of `main!`
+/// names it.
 fn importing_host(source: &str) -> String {
     if source.contains("import faun.host {") {
         if source.contains("import faun.host {Host") {
@@ -70,8 +72,8 @@ fn importing_host(source: &str) -> String {
     format!("{source}\nimport faun.host {{Host}}\n")
 }
 
-/// `source` with each unsigned definition among `types` given its type as a
-/// signature. A value's signature is its result's type.
+/// Returns `source` with a signature for each unsigned definition that is in
+/// `types`. The signature of a value is the type of its result.
 fn signed(source: &str, types: &BTreeMap<usize, (String, String)>) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut output = String::new();
@@ -93,8 +95,8 @@ fn signed(source: &str, types: &BTreeMap<usize, (String, String)>) -> String {
     output
 }
 
-/// Each unsigned definition's inferred type, written as its signature, checks
-/// and gives the definition the same type. Returns how many were signed.
+/// Gives each unsigned definition its inferred type as a signature, and checks
+/// that every type stays the same. Returns how many definitions were signed.
 fn assert_writable(name: &str, source: &str) -> usize {
     let source = &importing_host(source);
     let package = Package::verbatim(name, source);
@@ -163,7 +165,7 @@ fn inferred_types_of_the_examples_are_writable() {
     let mut signed = 0;
     for program in &programs {
         let source = fs::read_to_string(program).unwrap();
-        // A program that imports a module beside it is not one file.
+        // A program that imports a module beside it needs more than one file.
         if source
             .lines()
             .any(|line| line.starts_with("import ") && !line.contains("faun."))

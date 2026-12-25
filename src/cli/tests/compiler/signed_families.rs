@@ -1,9 +1,13 @@
-//! A signed number is a sign and a natural. Each family of signed numbers is
-//! bounded by what is built into it, so a small one is carried as one signed
-//! word while another in the same program grows without limit. A family
-//! that takes a number read from input, or one grown in a loop, stays a
-//! natural, and so does every number kept in one field of a recursive
-//! structure once any of them is.
+//! Tests how signed numbers are carried. A signed number is a sign and a
+//! natural.
+//!
+//! The compiler bounds each family of signed numbers by the values that are
+//! built into it. So a family of small numbers is carried as one signed word,
+//! even if another family in the same program grows without limit.
+//!
+//! A family stays a natural if it takes a number read from input or one grown
+//! in a loop. All the numbers in one field of a recursive structure are in the
+//! same family, so one such number makes all of them naturals.
 
 use std::collections::BTreeSet;
 
@@ -13,9 +17,11 @@ use crate::support::{MACHINES, Package, Ran, faun};
 const READ: &str = "-123456789012345678901234567890";
 const SQUARED: &str = "15241578753238836750495351562536198787501905199875019052099";
 
-/// `tally` starts from `first` and from then on leans by a number in -3..=3.
-/// The number read from input is squared so that the program always holds a
-/// family without a bound.
+/// Returns a program whose `tally` starts with the lean `first`. After that,
+/// the lean is always in -3..=3.
+///
+/// The program also squares a number read from input, so that it always
+/// contains a family without a bound.
 fn leaning(first: &str) -> String {
     format!(
         r"
@@ -38,8 +44,8 @@ main!(host) -> (
     )
 }
 
-/// Two chains of one type. Every number in the first is in -1..=5; the
-/// second's are scaled by `scale`.
+/// Returns a program with two chains of the same type. Every number in the
+/// first is in -1..=5. The numbers in the second are scaled by `scale`.
 fn chained(scale: &str) -> String {
     format!(
         r#"
@@ -81,7 +87,8 @@ fn machine(package: &Package) -> String {
     stdout
 }
 
-/// The classes of the magnitudes that some loop carries after their sign.
+/// Returns the classes of the magnitudes that some loop carries after their
+/// sign.
 fn magnitudes(machine: &str) -> BTreeSet<&str> {
     let mut found = BTreeSet::new();
     let regions = machine.lines().map(str::trim_start);
@@ -96,7 +103,8 @@ fn magnitudes(machine: &str) -> BTreeSet<&str> {
     found
 }
 
-/// What `widest` returns: the square of a number read out of a chain.
+/// Returns the class of the result of `widest`, which is the square of a number
+/// read out of a chain.
 fn widest(machine: &str) -> &str {
     let line = machine
         .lines()

@@ -1,5 +1,5 @@
-//! Modular powers use the ordinary arithmetic spelling without building
-//! the unreduced power.
+//! Tests that `x.pow(n) % m`, written as ordinary arithmetic, doesn't build the
+//! full power.
 
 use crate::support::{Counted, MACHINES, Package, Ran, faun, run_counting_fuel};
 
@@ -72,8 +72,8 @@ fn keeps_other_arithmetic() {
     }
 }
 
-/// A bit moved up within a word is a shift, so however far it goes takes as
-/// long.
+/// Moving a bit within a word is a shift, so the distance doesn't change the
+/// cost.
 #[test]
 fn moves_bit_without_multiplying() {
     let package = Package::new(
@@ -98,13 +98,13 @@ fn moves_bit_without_multiplying() {
     assert!(far.fuel < near.fuel + 100, "{} {}", near.fuel, far.fuel);
 }
 
-/// `base` to the power of `exponent`, modulo two to the power of `bits`.
+/// Returns `base` to the power of `exponent`, modulo 2 to the power of `bits`.
 fn power_modulo(base: u128, exponent: u128, bits: u32) -> u128 {
     let mask = (1 << bits) - 1;
     (0..exponent).fold(1 & mask, |power, _| (power * (base & mask)) & mask)
 }
 
-/// A program printing, for each argument `n`, powers of it and of three
+/// A program that prints powers of each argument `n`, and powers of three,
 /// reduced modulo `m`.
 fn powers_modulo(m: u128) -> Package {
     Package::new(
@@ -125,7 +125,8 @@ fn powers_modulo(m: u128) -> Package {
     )
 }
 
-/// What [`powers_modulo`] prints for `n`, modulo two to the power of `bits`.
+/// The line that [`powers_modulo`] prints for `n` when the modulus is 2 to the
+/// power of `bits`.
 fn expected_powers(n: u128, bits: u32) -> String {
     let e = n % 97;
     let power = power_modulo(n, e, bits);
@@ -138,9 +139,8 @@ fn expected_powers(n: u128, bits: u32) -> String {
     )
 }
 
-/// A power reduced modulo a power of two wider than a 16-bit or a 32-bit
-/// word, where that is not a whole number of words, answers on every target
-/// what it does where a word holds it.
+/// The modulus is a power of two that is wider than a 16-bit or 32-bit word and
+/// isn't a whole number of words. Every target must give the same result.
 #[test]
 fn reduces_powers_modulo_wide_powers_of_two_on_every_target() {
     let arguments: [u128; 4] = [3, 0xffff_ffff, 13_648_691_821_763, u64::MAX.into()];

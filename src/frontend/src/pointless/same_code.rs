@@ -1,5 +1,6 @@
-//! Whether two expressions are the same code: the same definitions, applied
-//! alike to the same values. Names bound inside may be spelled differently.
+//! Tests whether two expressions are the same code. They are if they apply the
+//! same definitions in the same way to the same values. Names bound inside may
+//! be spelled differently.
 
 use crate::hir::LocalId;
 use crate::typed as t;
@@ -9,8 +10,8 @@ pub(super) fn is_same(left: &t::Expr, right: &t::Expr) -> bool {
     Comparison::default().exprs(left, right)
 }
 
-/// Whether `expression` calls or passes an effect, whose result may differ
-/// each time.
+/// Returns whether `expression` calls or passes an effect. Its result may then
+/// differ each time.
 pub(super) fn has_effect(expression: &t::Expr, clause: &t::Clause, symbols: &Symbols) -> bool {
     let is_effect = |name: Symbol| symbols.text(name).ends_with('!');
     let mut found = false;
@@ -28,26 +29,28 @@ pub(super) fn has_effect(expression: &t::Expr, clause: &t::Clause, symbols: &Sym
     found
 }
 
-/// What a local is that neither side binds.
+/// How to compare two locals that neither side binds.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Free {
-    /// Both sides are in one clause, where it is one value.
+    /// Both sides are in one clause, where the same local has the same value.
     #[default]
     Same,
-    /// The sides are in clauses of their own, which number their locals alike.
+    /// The sides are in separate clauses. Each clause numbers its own locals,
+    /// so the same number can mean different values.
     None,
 }
 
 #[derive(Default)]
 pub(super) struct Comparison {
-    /// The locals bound at the same place of each side. A clause binds a
-    /// local once, so none goes out of scope.
+    /// The locals bound at the same place on each side. A clause binds each
+    /// local only once, so a pair never has to be removed.
     bound: Vec<(LocalId, LocalId)>,
     free: Free,
 }
 
 impl Comparison {
-    /// Compares the code after patterns that are written once.
+    /// Prepares to compare two branches that share patterns that are written
+    /// once.
     pub(super) fn of_branches(left: &[t::Pattern], right: &[t::Pattern], free: Free) -> Self {
         let mut comparison = Self {
             free,
@@ -93,7 +96,8 @@ impl Comparison {
         use t::ExprKind as Kind;
         match (&unwrapped(left).kind, &unwrapped(right).kind) {
             (Kind::Local(left), Kind::Local(right)) => self.locals(*left, *right),
-            // Its result's type can select what a generic definition does.
+            // The type of the result can select what a generic definition does,
+            // so the types must match too.
             (Kind::Function(name), Kind::Function(other)) => name == other && left.ty == right.ty,
             (Kind::Constructor(left), Kind::Constructor(right)) => left == right,
             (Kind::Literal(left), Kind::Literal(right)) => left == right,
@@ -173,7 +177,8 @@ impl Comparison {
             && (left.iter().zip(right)).all(|(left, right)| self.patterns(left, right))
     }
 
-    /// Whether two patterns match the same values, and pairs what they bind.
+    /// Returns whether two patterns match the same values, and pairs the locals
+    /// that they bind.
     fn patterns(&mut self, left: &t::Pattern, right: &t::Pattern) -> bool {
         use t::Pattern;
         match (left, right) {
@@ -217,7 +222,7 @@ impl Comparison {
     }
 }
 
-/// The value of a block that is nothing else.
+/// Returns the result of a block that has no other lines.
 fn unwrapped(mut expression: &t::Expr) -> &t::Expr {
     while let t::ExprKind::Block(body) = &expression.kind
         && body.bindings.is_empty()

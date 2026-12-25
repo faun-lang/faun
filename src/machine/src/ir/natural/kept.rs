@@ -1,49 +1,50 @@
-//! The pages of large blocks released, kept for the next large blocks.
+//! Keeps the pages of released large blocks for later ones.
 //!
-//! A loop that builds large values each round, and drops those of the round
-//! before, would otherwise map every page of them, take a fault on it and
-//! unmap it again, every round. So a few runs of pages are kept. A block
-//! takes the run of its own size, where there is one. Otherwise it takes the
-//! front of the longest, since a list being built will grow over the rest. A
-//! block that grows takes the front of a run that follows it, and a block
-//! released beside a run joins it.
+//! Without this, a loop that builds large values in each round and drops those
+//! of the round before would map all their pages, take a page fault on each,
+//! and unmap them again, in every round.
 //!
-//! What is kept is at most what blocks have used at once, less what they use
-//! now. So keeping pages never maps more than the program itself once had in
-//! use.
+//! So a few runs of pages are kept. A new block takes a run of exactly its size
+//! if there is one. Otherwise it takes the front of the longest run, because a
+//! list that is still being built can then grow into the rest. A block that
+//! grows takes the front of a run directly after it, and a released block joins
+//! a run next to it.
+//!
+//! The kept pages and the blocks in use together never exceed the most that
+//! blocks have used at once.
 
 use super::{
     A, Binary, Builder, DataId, FunctionId, Offset, Program, Relation, ValueId, W, Width, add,
     address, declare, lt, number, sub,
 };
 
-/// How many runs of pages are kept at most.
+/// The most runs of pages that are kept.
 pub(super) const SLOTS: u64 = 4;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Kept {
-    /// Two words a slot: where a run is, and how many bytes it holds, which
-    /// is zero in an empty slot.
+    /// Two words for each slot: the address of a run and its size in bytes. The
+    /// size is zero if the slot is empty.
     slots: DataId,
-    /// A word: how many bytes may be kept, which is the most that blocks
-    /// have used at once, less what they use now.
+    /// One word: how many bytes may be kept. This is the most that blocks have
+    /// used at once, less what they use now.
     room: DataId,
     word: u64,
-    /// The greatest word.
+    /// The greatest number a word holds.
     max: u64,
-    /// `nat.keep_pages(at, bytes)`: keep these pages, no longer in use.
+    /// `nat.keep_pages(at, bytes)` keeps the pages of a released block.
     keep: FunctionId,
-    /// `nat.take_pages(bytes)`: where so many bytes of kept pages lie, now in
-    /// use, or zero where no run has them.
+    /// `nat.take_pages(bytes)` takes this many bytes of kept pages into use and
+    /// returns their address, or zero if no run is long enough.
     take: FunctionId,
-    /// `nat.fresh_pages(bytes)`: count so many bytes about to be mapped as
-    /// in use, and unmap what may no longer be kept.
+    /// `nat.fresh_pages(bytes)` counts bytes that are about to be mapped as in
+    /// use, and unmaps kept pages that are now over the limit.
     fresh: FunctionId,
-    /// `nat.unmap_pages()`: unmap every run.
+    /// `nat.unmap_pages()` unmaps every run.
     unmap_all: FunctionId,
 }
 
-/// A slot read: where it lies and what it holds.
+/// A slot's address and its contents.
 struct Run {
     slot: ValueId,
     base: ValueId,
@@ -86,7 +87,6 @@ impl Kept {
         kept
     }
 
-    /// The slots, each a word for where a run is and one for its bytes.
     pub(super) const fn slots(self) -> DataId {
         self.slots
     }
@@ -107,8 +107,9 @@ impl Kept {
         b.call(self.unmap_all, &[]);
     }
 
-    /// Run `step` on each slot in turn, passing what the step before
-    /// returned, `first` at the start, and return what the last did.
+    /// Runs `step` on each slot. The first step gets `first`, each later one
+    /// gets the values that the step before it returned, and the last step's
+    /// values are the result.
     fn each(
         self,
         b: &mut Builder<'_>,
@@ -138,12 +139,12 @@ impl Kept {
         })
     }
 
-    /// Count `bytes` as no longer in use.
+    /// Counts `bytes` as no longer in use.
     pub(super) fn give_up(self, b: &mut Builder<'_>, bytes: ValueId) {
         self.change_room(b, Binary::Add, bytes);
     }
 
-    /// Count `bytes` that were kept as in use.
+    /// Counts `bytes` of kept pages as in use.
     fn put_to_use(self, b: &mut Builder<'_>, bytes: ValueId) {
         self.change_room(b, Binary::Sub, bytes);
     }
@@ -157,7 +158,8 @@ impl Kept {
     }
 
     fn define_fresh(self, b: &mut Builder<'_>, bytes: ValueId, unmap: FunctionId) {
-        // Where more is in use than ever, nothing may be kept.
+        // The subtraction stops at zero: if more is in use than ever before,
+        // nothing may be kept.
         let room = self.change_room(b, Binary::Monus, bytes);
         self.each(b, &[room], |b, run, left| {
             let over = lt(b, left[0], run.bytes);
@@ -206,7 +208,7 @@ impl Kept {
             either(b, less, &[named, run.bytes], least)
         });
         let slot = b.convert(A, least[0]);
-        // Every slot may hold a run that this one does not join.
+        // Every slot may already hold a run. The shortest one is then unmapped.
         b.when(least[1], |b| {
             let at = b.load(Width::Word, slot, Offset::Words(0));
             let at = b.convert(A, at);
@@ -240,8 +242,8 @@ impl Kept {
         b.ret(&[base]);
     }
 
-    /// Take the `more` bytes from `end` where a run starts there and has
-    /// them, and return whether one does.
+    /// Takes `more` bytes at `end` if a run starts there and is long enough.
+    /// Returns whether it did.
     pub(super) fn take_at(self, b: &mut Builder<'_>, end: ValueId, more: ValueId) -> ValueId {
         let no = number(b, 0);
         self.each(b, &[no], |b, run, taken| {
@@ -263,7 +265,7 @@ impl Kept {
     }
 }
 
-/// `then` where `condition` holds, and `otherwise` where it does not.
+/// Returns `then` if `condition` is true, and `otherwise` if not.
 fn either(
     b: &mut Builder<'_>,
     condition: ValueId,

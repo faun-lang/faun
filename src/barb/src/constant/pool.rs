@@ -1,5 +1,8 @@
-//! The constant module owns storage and every insertion path. Only Program
-//! pairs these operations with its declaration metadata; the pool is not public.
+//! Storage for a program's constants.
+//!
+//! Every constant is added through this module, which checks it against its
+//! type or requires a value that was already checked. The pool is private to
+//! the crate, and [`crate::Program`] passes it the matching type declarations.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -23,9 +26,8 @@ struct Entry {
 pub(crate) struct ConstantPool {
     entries: Pool<ConstId, Entry>,
     bytes: Vec<u8>,
-    /// Each constant held, by its type and encoding: one written again is
-    /// the one already held, so a value is one constant however many times
-    /// a program writes it.
+    /// The ID of each constant, by type and encoding, so equal constants are
+    /// stored once.
     interned: HashMap<(TypeId, Box<[u8]>), ConstId>,
 }
 
@@ -84,8 +86,9 @@ impl ConstantPool {
         }))
     }
 
-    /// The constant `id` holds, held as a value of `owner`: a type built
-    /// as its own is, constructor for constructor, so it is encoded alike.
+    /// Returns the constant `id` as a value of the type `owner`. The two types
+    /// must have the same constructors and fields, so that the encoding is
+    /// valid for both.
     pub(crate) fn retyped(&mut self, id: ConstId, owner: TypeId) -> ConstId {
         let bytes = self.bytes(id).to_vec();
         self.intern_with(owner, |out| out.extend_from_slice(&bytes))
@@ -95,7 +98,7 @@ impl ConstantPool {
         self.intern_with(value.owner(), |out| out.extend_from_slice(value.encoded()))
     }
 
-    /// The value's id when it is already in the pool.
+    /// Returns the ID of `value` if it is already in the pool.
     pub(crate) fn find_owned(&self, value: &OwnedConstant) -> Option<ConstId> {
         let key = (value.owner(), Box::from(value.encoded()));
         self.interned.get(&key).copied()
@@ -134,7 +137,8 @@ mod tests {
             definition: TypeDefinition::Declared,
         });
         let mut ctors = Pool::default();
-        // Successor first, empty constructor last. Names are opaque to the codec.
+        // The natural's successor is declared first. The encoding must not
+        // depend on names or order.
         for fields in [Range::of(0, 1), Range::EMPTY] {
             ctors.push(Ctor {
                 name: Symbol::at(0),

@@ -1,5 +1,5 @@
-# The dot product of two lists of `n` numbers: the lists zipped, each pair
-# multiplied, and the products summed.
+# Computes the dot product of two lists of `n` numbers. This version zips the
+# lists, multiplies each pair and sums the products.
 
 package {}
 

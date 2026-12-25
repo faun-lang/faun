@@ -13,7 +13,7 @@ struct RangeArm {
     result: ReturnValue<Carried>,
 }
 
-/// The locals around a match, which its arms take turns to extend.
+/// The locals in scope around a match. Each arm extends them in turn.
 struct Scope<'a>(RefCell<Bound<'a>>);
 
 struct Bound<'a> {
@@ -29,7 +29,7 @@ impl<'a> Scope<'a> {
         Self(RefCell::new(Bound { locals, statics }))
     }
 
-    /// Lower one arm, and take what it bound out of scope.
+    /// Lowers one arm, then removes the locals that it bound.
     fn enter<T>(
         &self,
         lower: impl FnOnce(&mut Vec<Option<LoweredValue>>, &mut Vec<Option<Fact>>) -> T,
@@ -59,8 +59,8 @@ impl Lowering<'_> {
         widest(self.arithmetic(), lowered, other)
     }
 
-    /// Matching a number asks whether it is zero; the other arm counts the
-    /// scrutinee back down to what it wraps.
+    /// Lowers a match. A number is tested against zero, and the other arm binds
+    /// the number one below it.
     #[expect(
         clippy::too_many_lines,
         reason = "shape dispatch keeps natural, scalar-tag, and cell matches visibly distinct"
@@ -117,8 +117,8 @@ impl Lowering<'_> {
                     },
                 )
             };
-            // A cell says which it is where it lies; a tagged union says it
-            // in its first leaf, or that leaf's top bit.
+            // A cell's tag is read from the cell. A tagged union's is its first
+            // leaf, or the top bit of that leaf.
             let tag = match (scrutinee, self.carries[owner.index()]) {
                 (LoweredValue::One(cell), _) => b.cell_tag(*cell),
                 (LoweredValue::Flat { values, .. }, Storage::Signed(_)) => {
@@ -128,15 +128,15 @@ impl Lowering<'_> {
             };
             return self.cell_tags(b, scrutinee, tag, &planned, scope);
         }
-        // More than one arm means the value says which, so it is held, and
-        // held in one value: a product is held flat, and it has one arm.
+        // A type with several constructors carries a value to test. Only a
+        // product is stored flat, and it has one arm.
         let scrutinee = scrutinee.one();
-        // A number is the one thing left that is held as a scalar and still
-        // has two arms: which constructor it is, is whether it is zero.
-        // This asks the classifier representation selection asks, not the
-        // one the constant codec asks, which answers about encodings.
+        // Apart from an enumeration, only a number is still a scalar with two
+        // arms. Its constructor depends on whether it is zero. Use the
+        // classifier that chose its representation. The constant codec has
+        // another, for encodings.
         if let barb::TypeShape::Natural { empty: nil, .. } = barb::type_shape(self.barb, owner) {
-            // A number has exactly these two arms, whatever their tags.
+            // A number has these two arms, whatever their tags are.
             let (empty, counted) = if first.ctor == nil {
                 (first, second)
             } else {
@@ -175,8 +175,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Matching a sequence asks whether it is empty, which its length says;
-    /// the other arm reads the first element where the buffer holds it.
+    /// Lowers a match on a sequence to a test of its length. The arm for a
+    /// sequence that isn't empty reads the first element from the buffer.
     fn sequence_branch(
         &self,
         b: &mut Builder,
@@ -232,10 +232,9 @@ impl Lowering<'_> {
         scope: &Scope<'_>,
     ) -> ReturnValue<LoweredValue> {
         let class = b.class(scrutinee);
-        // Both arms answer alike, so whichever of them comes back says what
-        // the match holds. An arm that leaves says nothing about it.
-        // The counting arm binds what the scrutinee wraps, which holds what
-        // the scrutinee holds.
+        // The match gets the widest class of the arms that return. The counting
+        // arm binds the number below the scrutinee, which fits the scrutinee's
+        // class.
         let result = {
             let mut carried = scope.carried(b);
             let result = self.body_result(empty.body, &mut carried);
@@ -275,13 +274,13 @@ impl Lowering<'_> {
     ) -> ReturnValue<LoweredValue> {
         scope.enter(|locals, statics| {
             let owner = self.barb.ctor(arm.ctor).owner;
-            // Only a step that binds something reads the value it steps into,
-            // and a type carrying nothing has no such step.
+            // Only a constructor with carried fields reads the scrutinee. A
+            // type that carries nothing has no such constructor.
             if let Some(scrutinee) = scrutinee {
-                // Ask transparency first, the way construction does. A wrapper
-                // around a product is held as that product, so its storage
-                // class is the product's -- and taking one apart here would
-                // take the product apart a step early.
+                // Test for a wrapper first, as construction does. A wrapper
+                // around a product is stored as that product. The storage tests
+                // below would bind the product's fields in place of the
+                // wrapper's one.
                 if barb::single_field(self.barb, owner).is_some() {
                     locals.push(Some(scrutinee.clone()));
                     statics.push(None);
@@ -305,9 +304,8 @@ impl Lowering<'_> {
                     statics.push(None);
                 }
             } else {
-                // The arm still binds what its constructor declares, and a
-                // constructor of a type carrying nothing declares nothing that
-                // is carried either.
+                // The arm still binds its constructor's fields. None of them is
+                // carried if the type isn't.
                 for carried in self.fields_carried(arm.ctor) {
                     locals.push(None);
                     statics.push(None);
@@ -319,9 +317,9 @@ impl Lowering<'_> {
         })
     }
 
-    /// A step of a sequence binds its element, read from the buffer, and its
-    /// rest, which is the same buffer from one element on. An empty one binds
-    /// nothing.
+    /// Binds a sequence's first element, read from the buffer, and the rest,
+    /// which is the same buffer from the next element on. An empty sequence has
+    /// no fields.
     fn bind_sequence_fields(
         &self,
         b: &mut Builder,
@@ -344,9 +342,8 @@ impl Lowering<'_> {
                 if at == recursive {
                     let one = b.constant(Class::Word, 1);
                     let later = b.binary(Binary::Add, first, one);
-                    // A length is counted in a word, whatever its class
-                    // says it can be: the host's count of its arguments
-                    // says more.
+                    // Compute the length as a word, whatever its class. The
+                    // host's argument count has a class with a higher bound.
                     let shorter = b.binary_at(Class::Word, Binary::Sub, len, one);
                     let fields = b.list_form(buffer).pack(buffer, later, shorter);
                     return LoweredValue::of(carried, &fields);
@@ -362,8 +359,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Taking a flat product apart reads nothing: each field is the run of
-    /// its leaves, where construction laid them.
+    /// Binds the fields of a flat product. Each is a run of the product's
+    /// leaves, so nothing is read.
     fn bind_flat_fields(
         &self,
         values: &[ValueId],
@@ -384,9 +381,9 @@ impl Lowering<'_> {
         debug_assert!(rest.is_empty(), "every leaf belongs to a field");
     }
 
-    /// Taking a tagged union apart reads each field's leaves from the slots
-    /// its constructor laid them in, at the classes the field says: a slot
-    /// is as wide as the widest leaf any constructor puts in it.
+    /// Binds the fields of a tagged union from the slots of its constructor. A
+    /// slot is as wide as the widest leaf any constructor puts in it, so each
+    /// leaf is narrowed to the class of its field.
     fn bind_tagged_fields(
         &self,
         b: &mut Builder,
@@ -453,8 +450,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Matching a tag tests each arm in turn, and the last needs no test.
-    /// A jump table is left to a target.
+    /// Lowers a match on a tag to one test per arm. The last arm needs no test.
+    /// Targets decide whether to use a jump table.
     fn tags(
         &self,
         b: &mut Builder,
@@ -497,12 +494,13 @@ impl Lowering<'_> {
         result.map(|carried| LoweredValue::of(carried, &results))
     }
 
-    /// Whether `arms` are worth a search: every constructor of the type has
-    /// an arm of its own, in the order of the tags, and there are enough.
+    /// Returns whether to find the arm by binary search. Every constructor must
+    /// have an arm, in the order of the tags, and there must be enough of them.
     ///
-    /// Tested in turn, eight arms cost 4.4 tests on average and a search
-    /// three. Four cost 2.25 against two, which a first test shared with
-    /// the code before it outweighs: the `tag-tags` probe ran 11% longer.
+    /// With eight arms, testing in turn takes 4.4 tests on average and a search
+    /// takes three. With four it is 2.25 against two, but the first test can be
+    /// shared with the code before it. Searching there made the `tag-tags`
+    /// probe run 11% longer.
     fn has_arm_per_tag(&self, arms: &[TagArm]) -> bool {
         const FEWEST_SEARCHED: usize = 8;
         let owner = self.barb.ctor(arms[0].arm.ctor).owner;
@@ -523,8 +521,8 @@ impl Lowering<'_> {
                 .all(|(arm, tag)| self.barb.tag(arm.arm.ctor) == tag)
     }
 
-    /// Finds the arm of `tag` by halving `arms`, which are in the order of
-    /// their tags, and lowers it with `lower`.
+    /// Finds the arm of `tag` by binary search and lowers it with `lower`.
+    /// `arms` must be in the order of their tags.
     fn searched(
         &self,
         b: &mut Builder,
@@ -536,8 +534,8 @@ impl Lowering<'_> {
             return lower(b, &only.arm);
         }
         let (below, rest) = arms.split_at(arms.len() / 2);
-        // Not a suffix, which joins arms after these: where none of these
-        // returns, neither does the search of them.
+        // A `suffix` also covers the arms after these. If none of these
+        // returns, neither does the search of them, so join only their results.
         let result = arms.iter().fold(ReturnValue::Never, |joint, arm| {
             self.widest(joint, arm.result)
         });
@@ -630,8 +628,8 @@ impl Lowering<'_> {
         })
     }
 
-    /// Matching a cell or a tagged union asks which constructor its tag
-    /// says, arm by arm, and each arm takes its fields apart.
+    /// Lowers a match on a cell or a tagged union to a test of its tag for each
+    /// arm. The chosen arm binds the constructor's fields.
     fn cell_tags(
         &self,
         b: &mut Builder,
@@ -675,11 +673,13 @@ impl Lowering<'_> {
         result.map(|carried| LoweredValue::of(carried, &results))
     }
 
-    /// What a body answers, read off its shape: an `if` has to be told what
-    /// its arms leave with before either of them is lowered.
+    /// Finds what a body returns without lowering it. An `if` needs the classes
+    /// of its results before its arms are lowered.
     ///
-    /// Local presence is occurrence-specific, not an `ExprId` cache. Reuse the
-    /// scratch stack across siblings, restoring it even when a binding exits.
+    /// `carried` has an entry for each local in scope. The results can't be
+    /// cached by `ExprId`, because they depend on which locals carry a value.
+    /// The stack is shared with sibling bodies, so it is restored even if a
+    /// binding never returns.
     pub(super) fn body_result(
         &self,
         body: barb::Body,
@@ -700,10 +700,12 @@ impl Lowering<'_> {
         result
     }
 
-    /// Whether a call of `function` at `expr`, not iterating, does not
-    /// come back where it is written: a held loop, its call of the function
-    /// holding it, a call never made, a list too long to build, and a loop
-    /// no path leaves. Lowering the call writes each as coming back nowhere.
+    /// Returns whether a call never returns to the place it is written.
+    ///
+    /// That is true of a nested loop that continues the loop around it, of the
+    /// call by which it does so, of a function that is never called, of a list
+    /// too long to build, and of a loop that no path leaves. The caller handles
+    /// a loop's call of itself.
     fn stays(&self, function: barb::FnId, expr: barb::ExprId) -> bool {
         self.enclosing_loop(function).is_some()
             || self.onward.borrow().contains(&expr)
@@ -730,11 +732,8 @@ impl Lowering<'_> {
                 self.return_kind(ty)
                     .map(|()| self.carried(ty, self.facts.expression_bounds(expr)))
             }
-            // A call of itself in tail position iterates again rather
-            // than answering here.
+            // A loop's call of itself in tail position starts the next round.
             barb::Expr::Call(..) if self.is_loop_back_edge(expr) => ReturnValue::Never,
-            // So does a held loop, and its call of the function holding it;
-            // and a call never made does not come back where it is written.
             barb::Expr::Call(function, _) if self.stays(function, expr) => ReturnValue::Never,
             barb::Expr::Call(function, _) => {
                 let ty = self.barb.function(function).result;
@@ -762,8 +761,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Whether a type answers with a value, nothing where it carries
-    /// nothing, and nothing ever where it has no values at all.
+    /// Returns `Value` if the type carries a value, `Nothing` if it carries
+    /// none, and `Never` if it has no values at all.
     pub(super) fn return_kind(&self, id: barb::TypeId) -> ReturnValue<()> {
         if uninhabited(self.barb, id) {
             return ReturnValue::Never;
@@ -772,7 +771,8 @@ impl Lowering<'_> {
     }
 }
 
-/// One less than `value`, which is not zero: below its least too.
+/// Returns `value` minus one. `value` must not be zero, but its class may
+/// include zero, so the class's lower bound drops by one too.
 fn predecessor(b: &mut Builder, value: ValueId) -> ValueId {
     let class = match b.class(value) {
         Class::Bounded(bounds) => Class::Bounded(barb::Bounds {

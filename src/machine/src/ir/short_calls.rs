@@ -1,19 +1,20 @@
-//! A short function, written out where a loop calls it.
+//! Inlines short functions into the loops that call them.
 //!
-//! A map's probe ends in its first round or two, so a loop that looks up a
-//! key each round spends more on passing a list as three words, saving
-//! registers and restoring them than on the probe. Barb copies helpers but
-//! not loops: a loop with one caller learns there where it starts and how
-//! far it goes, and with two it learns from neither. Lowered, it has learnt
-//! that already.
+//! The probe of a map usually ends in its first round or two. A loop that looks
+//! up a key each round then spends more time on the call than on the probe: it
+//! passes the list as three words, and saves and restores registers. Barb
+//! inlines helpers, but not those with loops. It specializes a loop that has
+//! one caller to its start and end, and a loop with two callers to neither.
+//! After lowering, that has already happened.
 //!
-//! Barb prices a helper by all its arms. Lowering leaves out those that the
-//! ranges of the arguments decide, which of the conversion of a number to a
-//! float is all but one instruction, so more helpers are short here. Two
-//! calls written out side by side also share what they work out alike.
+//! More helpers are short here than in Barb, which prices a helper by all its
+//! arms. Lowering drops the arms that the ranges of the arguments rule out.
+//! Converting a number to a float, for example, can then be a single
+//! instruction. Two calls inlined next to each other can also share their
+//! common work.
 //!
-//! Only a function that calls no other is written out, and only where the
-//! copies together stay small.
+//! A function is inlined only if it calls no other function and its copies
+//! together stay small.
 
 use super::model::Terminator;
 use super::rewrite::{self, Pass, Rebuild};
@@ -21,25 +22,26 @@ use super::unread_params::reshapable;
 use super::{Builder, Class, Exit, FunctionId, Op, Program, RegionId, Returns, ValueId};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-/// The most instructions a function that loops may have to be written out,
-/// without its constants. Past that its rounds cost more than its call.
+/// The most instructions of an inlined function that loops, without constants.
+/// In a longer one, the rounds cost more than the call.
 const MOST_LOOPING: usize = 32;
 
-/// The most instructions one that does not loop may have.
+/// The most instructions of an inlined function that doesn't loop.
 const MOST_WRITTEN: usize = 128;
 
-/// The most instructions the copies of one function may add.
+/// The most instructions that all copies of one function can add.
 const MOST_ADDED: usize = 256;
 
-/// How often calls are written out: what calls only short functions calls
-/// none once they are written out in it.
+/// The number of times to run the pass. Once short functions are inlined into a
+/// caller, it calls nothing and can be inlined itself.
 const DEPTH: usize = 2;
 
-/// About how many instructions one that builds a list or a natural becomes.
+/// The approximate number of instructions that an operation becomes if its
+/// result is a list, a cell or a natural.
 const BUILDING: usize = 8;
 
-/// `source` with short functions written out in the loops that call them, if
-/// any is.
+/// Returns `source` with short functions inlined into the loops that call them,
+/// or `None` if there are none.
 #[must_use]
 pub(super) fn short_calls(source: &Program) -> Option<Program> {
     let mut written = write_out(source)?;
@@ -66,7 +68,7 @@ fn write_out(source: &Program) -> Option<Program> {
         let Some(size) = written(source, id) else {
             continue;
         };
-        // One copy takes the place of a function nothing else calls.
+        // If nothing else calls the function, one copy replaces it.
         let only = called.others == 0;
         if size * (called.repeated.len() - usize::from(only)) <= MOST_ADDED {
             sites.extend(called.repeated);
@@ -81,7 +83,7 @@ fn write_out(source: &Program) -> Option<Program> {
 /// The calls of one function.
 #[derive(Default)]
 struct Called {
-    /// Those made again and again, by the first value each answers.
+    /// The calls made in a loop, by their first result.
     repeated: Vec<ValueId>,
     others: usize,
 }
@@ -89,14 +91,13 @@ struct Called {
 struct Call {
     caller: FunctionId,
     function: FunctionId,
-    /// The first value it answers.
     first: Option<ValueId>,
-    /// Whether it is made again and again.
+    /// Whether the call runs repeatedly, in a loop or in a function called from
+    /// one.
     repeats: bool,
 }
 
-/// `calls`, where one made by a function that is called again and again is
-/// made so too.
+/// Marks the calls in a function that is itself called repeatedly.
 fn repeated(mut calls: Vec<Call>) -> Vec<Call> {
     let mut busy: HashSet<FunctionId> = HashSet::default();
     loop {
@@ -119,7 +120,8 @@ struct Calls<'a> {
     found: Vec<Call>,
 }
 
-/// Whether another round of a loop may follow a region's yield or break.
+/// Whether another round of the enclosing loop can follow when a region yields
+/// or breaks.
 #[derive(Clone, Copy, Default)]
 struct Onward {
     yields: bool,
@@ -151,9 +153,9 @@ impl<'a> Calls<'a> {
         });
     }
 
-    /// Finds the calls in `region`, answering whether it may start another
-    /// round of the loop it is in. One on the way out of a loop is made
-    /// once.
+    /// Finds the calls in `region`, and returns whether it can start another
+    /// round of its loop. A call that only runs on the way out of a loop isn't
+    /// repeated.
     fn region(&mut self, region: RegionId, onward: Onward) -> bool {
         let source = self.source;
         let exit = source.region(region).terminator.map(|end| end.exit);
@@ -193,9 +195,9 @@ impl<'a> Calls<'a> {
     }
 }
 
-/// About how many instructions the function `id` becomes, if it can be
-/// written out: it is short, calls nothing, and returns only where it ends or
-/// from the loop it ends in.
+/// Returns the approximate size of the function `id`, or `None` if it can't be
+/// inlined. It must be short, call nothing, and return only at its end or from
+/// the loop that it ends in.
 fn written(source: &Program, id: FunctionId) -> Option<usize> {
     let function = source.function(id);
     let body = function.body()?;
@@ -224,7 +226,8 @@ const fn builds(class: Class) -> bool {
     matches!(class, Class::Natural | Class::Buffer(_) | Class::Cell(_))
 }
 
-/// Whether `region`, which a function ends in, returns only at its end.
+/// Returns whether `region`, the last of a function, returns only at its end or
+/// from the loop that it ends in.
 fn ends(source: &Program, region: RegionId) -> bool {
     let ops: Vec<_> = source.walk(region).map(|(op, _)| *op).collect();
     let within = |ops: &[Op]| ops.iter().all(|&op| !leaves(source, op, false));
@@ -246,8 +249,8 @@ fn ends(source: &Program, region: RegionId) -> bool {
         }
 }
 
-/// Whether `op` returns from a region within it, but for one of the loop it
-/// is in where that `may` return.
+/// Returns whether a region inside `op` returns. If `may` is true, returns that
+/// belong to the current loop don't count. Tail calls always do.
 fn leaves(source: &Program, op: Op, may: bool) -> bool {
     let region = |region: RegionId, may: bool| {
         source
@@ -272,7 +275,7 @@ fn leaves(source: &Program, op: Op, may: bool) -> bool {
 }
 
 struct WriteOut {
-    /// The first value of each call written out.
+    /// The first result of each call to inline.
     sites: HashSet<ValueId>,
 }
 
@@ -299,7 +302,7 @@ impl Pass for WriteOut {
     }
 }
 
-/// `values` held as `params` are.
+/// Converts `values` to the classes of `params`.
 fn converted(
     rebuild: &Rebuild<'_>,
     b: &mut Builder,
@@ -320,7 +323,7 @@ fn converted(
         .collect()
 }
 
-/// Writes `region`, which a function ends in, answering what it returns.
+/// Copies `region`, the last of a function, and returns the values it returns.
 fn ended(
     rebuild: &Rebuild<'_>,
     b: &mut Builder,
@@ -365,7 +368,7 @@ fn ended(
     }
 }
 
-/// Leaves the loop a function ends in where the function returned from it.
+/// Turns a return from the loop at the end of an inlined function into a break.
 struct Broken;
 
 impl Pass for Broken {
