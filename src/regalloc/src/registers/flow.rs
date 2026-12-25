@@ -48,6 +48,11 @@ impl Flow {
         }
     }
 
+    /// Whether `block` writes `value`, as a parameter or a result.
+    pub(super) fn is_written_in(&self, value: VReg, block: BlockId) -> bool {
+        self.definitions[value.index()] == Some(block)
+    }
+
     /// Walk back from each use outside its defining block. Visiting values
     /// in order keeps each list sorted and makes its last value the visit mark.
     pub(super) fn live_out<R: Register>(&self, code: &Code<R>) -> Vec<Vec<VReg>> {

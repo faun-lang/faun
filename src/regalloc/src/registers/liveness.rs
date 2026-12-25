@@ -144,7 +144,28 @@ impl Liveness {
             }
             liveness.at[layout.entry.index()] = live.save(&mut liveness.live);
         }
+        liveness.verify_written(code, flow)?;
         Ok(liveness)
+    }
+
+    /// Nothing is written before a function's entry. A value that is live as
+    /// a block starts, and written in that block, is written too late unless
+    /// it is a parameter.
+    fn verify_written<R: Register>(&self, code: &Code<R>, flow: &Flow) -> Result<(), String> {
+        let mut is_entry = vec![false; code.blocks.len()];
+        for function in &code.functions {
+            is_entry[function.entry.index()] = true;
+        }
+        for layout in &self.blocks {
+            let early = self.live(layout.entry).iter().find(|value| {
+                (is_entry[layout.block.index()] || flow.is_written_in(*value, layout.block))
+                    && !code.params(layout.block).contains(value)
+            });
+            if let Some(value) = early {
+                return Err(format!("v{} is read before it is written", value.index()));
+            }
+        }
+        Ok(())
     }
 }
 

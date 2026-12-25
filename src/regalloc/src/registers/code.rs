@@ -262,6 +262,7 @@ impl<R: Register> Code<R> {
         for inst in &self.instructions {
             self.verify_instruction(inst, file)?;
         }
+        self.verify_edges()?;
         for block in &self.blocks {
             match block.terminator {
                 Terminator::Branch { allowed, .. } if !allowed.intersects(file) => {
@@ -269,10 +270,42 @@ impl<R: Register> Code<R> {
                 }
                 Terminator::Return {
                     values, registers, ..
-                } if values.len() > registers.len() => {
-                    return Err("a return has more values than registers".to_owned());
-                }
+                } => verify_return(self.args(values), registers)?,
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Edges pass a value for each parameter, two from one block to another
+    /// pass the same values, and none leads to where a function is entered,
+    /// whose parameters are where its callers put them.
+    fn verify_edges(&self) -> Result<(), String> {
+        let mut is_entry = vec![false; self.blocks.len()];
+        for function in &self.functions {
+            is_entry[function.entry.index()] = true;
+        }
+        for (id, block) in self.blocks.iter_enumerated() {
+            let from = id.index();
+            for Edge { target, args } in block.terminator.edges() {
+                if args.len() != self.params(target).len() {
+                    return Err(format!("b{from} passes a wrong number of values"));
+                }
+                if is_entry[target.index()] {
+                    return Err(format!("b{from} leads to a function's entry"));
+                }
+            }
+            if let Terminator::Branch {
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+                ..
+            } = block.terminator
+                && then_target == else_target
+                && self.args(then_args) != self.args(else_args)
+            {
+                return Err(format!("b{from} passes a block different values"));
             }
         }
         Ok(())
@@ -323,4 +356,15 @@ impl<R: Register> Code<R> {
         }
         Ok(())
     }
+}
+
+fn verify_return<R: Register>(values: &[VReg], registers: &[R]) -> Result<(), String> {
+    if values.len() > registers.len() {
+        return Err("a return has more values than registers".to_owned());
+    }
+    // A value is in one register at a time.
+    if (1..values.len()).any(|at| values[..at].contains(&values[at])) {
+        return Err("a return has one value in two registers".to_owned());
+    }
+    Ok(())
 }

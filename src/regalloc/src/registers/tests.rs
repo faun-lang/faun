@@ -142,6 +142,102 @@ pub(super) fn defines_then_reads(count: usize, reads: &[usize]) -> Code<Two> {
     code
 }
 
+/// `v0` passed from block 0 to `v1` in block 1, by both sides of a branch
+/// or by a jump.
+fn passes_v0(branches: bool) -> Code<Two> {
+    let mut code = defines_then_reads(0, &[]);
+    code.values = 3;
+    code.blocks = Pool::default();
+    append(&mut code, &[], Some(VReg::at(0)));
+    append(&mut code, &[], Some(VReg::at(2)));
+    let args = Range::of(code.operands.len(), 1);
+    code.operands.push(VReg::at(0));
+    let target = BlockId::at(1);
+    let terminator = if branches {
+        Terminator::Branch {
+            condition: VReg::at(2),
+            allowed: RegSet::ALL,
+            then_target: target,
+            then_args: args,
+            else_target: target,
+            else_args: args,
+        }
+    } else {
+        Terminator::Jump { target, args }
+    };
+    close(&mut code, 0, terminator);
+    let start = code.order.len();
+    append(&mut code, &[VReg::at(1)], None);
+    close(&mut code, start, Terminator::Halt);
+    code.block_params.push(VReg::at(1));
+    code.block_param_specs.push(ANY);
+    code.blocks[target].params = Range::of(0, 1);
+    code
+}
+
+#[test]
+fn edges_pass_a_value_for_each_parameter() {
+    let mut code = passes_v0(false);
+    allocate(&code).unwrap();
+    code.blocks[BlockId::at(0)].terminator = Terminator::Jump {
+        target: BlockId::at(1),
+        args: Range::EMPTY,
+    };
+    let error = allocate(&code).unwrap_err();
+    assert!(error.contains("wrong number of values"), "{error}");
+}
+
+/// The moves of an edge are found by the blocks it joins.
+#[test]
+fn edges_between_two_blocks_pass_the_same_values() {
+    let mut code = passes_v0(true);
+    allocate(&code).unwrap();
+    let other = Range::of(code.operands.len(), 1);
+    code.operands.push(VReg::at(2));
+    if let Terminator::Branch { else_args, .. } = &mut code.blocks[BlockId::at(0)].terminator {
+        *else_args = other;
+    }
+    let error = allocate(&code).unwrap_err();
+    assert!(error.contains("different values"), "{error}");
+}
+
+#[test]
+fn no_edge_leads_to_a_functions_entry() {
+    let mut code = defines_then_reads(1, &[0]);
+    code.blocks[BlockId::at(0)].terminator = Terminator::Jump {
+        target: BlockId::at(0),
+        args: Range::EMPTY,
+    };
+    let error = allocate(&code).unwrap_err();
+    assert!(error.contains("function's entry"), "{error}");
+}
+
+#[test]
+fn values_are_written_before_they_are_read() {
+    let mut code = defines_then_reads(1, &[0]);
+    code.order.reverse();
+    let error = allocate(&code).unwrap_err();
+    assert!(error.contains("v0 is read before"), "{error}");
+}
+
+#[test]
+fn a_return_has_each_value_once() {
+    let returning = |values: [usize; 2]| {
+        let mut code = defines_then_reads(2, &[]);
+        let start = code.operands.len();
+        code.operands.extend(values.map(VReg::at));
+        code.blocks[BlockId::at(0)].terminator = Terminator::Return {
+            values: Range::of(start, 2),
+            registers: &[Two::A, Two::B],
+            becomes: None,
+        };
+        allocate(&code).map(|_| ())
+    };
+    returning([1, 0]).unwrap();
+    let error = returning([0, 0]).unwrap_err();
+    assert!(error.contains("one value in two registers"), "{error}");
+}
+
 #[test]
 fn every_instruction_needs_a_block() {
     let mut code = defines_then_reads(1, &[0]);
