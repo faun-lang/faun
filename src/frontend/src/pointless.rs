@@ -35,7 +35,7 @@ pub(crate) fn warn(functions: &[t::Function], cx: &mut Context) {
         let t::Definition::Body(clauses) = &function.definition else {
             continue;
         };
-        if !cx.package.contains(&module) || !clauses.iter().all(is_written) {
+        if !cx.package.contains(&module) || !clauses.iter().all(t::Clause::is_written) {
             continue;
         }
         let written = Written {
@@ -55,9 +55,4 @@ pub(crate) fn warn(functions: &[t::Function], cx: &mut Context) {
     for (at, warning) in found {
         cx.warnings.add_unless_warned(at, warning);
     }
-}
-
-/// The compiler writes a derived member's clauses.
-const fn is_written(clause: &t::Clause) -> bool {
-    clause.pattern_spans.len() == clause.patterns.len()
 }

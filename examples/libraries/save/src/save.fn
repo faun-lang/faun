@@ -1,0 +1,54 @@
+# Replacing the contents of a file in one step.
+
+package {}
+
+import faun {close_after!}
+import faun.host {Files, OutputFile, Entropy, OutputMode.*}
+
+export {save!, SaveError}
+
+# A failure to save a file, from any of the steps.
+SaveError = [
+  Missing,
+  Denied,
+  AlreadyExists,
+  NotADirectory,
+  IsADirectory,
+  Escapes,
+  Malformed,
+  BrokenPipe,
+  NoSpace,
+  Stalled,
+  Unsupported,
+  NoEntropy,
+  Other(Nat),
+]
+
+# Makes the bytes the whole contents of the file, which it creates if missing.
+#
+# On an error the file has its old contents, and the call can be tried again.
+save! : (Files, Entropy, Str, List(U8)) => Result({}, SaveError)
+save!(files, entropy, name, bytes) -> (
+  digits = Str.hex(entropy.bytes!(8)?)
+  temporary = "${name}.${digits}.tmp"
+  file = files.open_output!(temporary, CreateNew)?
+  saved = store!(files, file, bytes, temporary, name)
+  if saved.is_error() then (
+    _ = files.remove!(temporary)
+    {}
+  ) else {}
+  saved
+)
+
+# Fills the new file and gives it the name, closing it before the name moves,
+# since closing can still fail.
+store! : (Files, OutputFile, List(U8), Str, Str) => Result({}, SaveError)
+store!(files, file, bytes, temporary, name) -> (
+  close_after!(file, |open| (
+    open.write!(bytes)?
+    open.sync!()?
+    Ok({})
+  ))?
+  files.rename!(temporary, name)?
+  Ok({})
+)

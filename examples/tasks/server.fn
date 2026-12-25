@@ -1,0 +1,65 @@
+# Many connections, each a conversation in order: a line is sent back reversed. Ctrl-C ends
+# the ones that wait for a request at once, and lets each response that is being sent
+# finish for three seconds. It then prints how many requests began and were answered.
+#
+#     faun run examples/tasks/server.fn -- 8080 1
+#
+# The second argument is how many times a line is sent back.
+
+import faun {Ip}
+import faun.host {Host, TcpStream, Shared, first!, each_at_once!, with_shared!}
+
+main!(host) -> (
+  port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
+  host.listeners.open!({ip: Ip.loopback, port}) is Ok(listener)
+    else return host.exit!(1)
+  times = Nat.from_utf8(host.args!().get(2).ok_or([])).ok_or(1)
+  (ended, tally) = with_shared!({begun: 0, answered: 0, cut: 0, open: 0}, |tally|
+    first!(
+      |_| host.stop_requests.wait!(),
+      |_| each_at_once!(10000, |_| listener.accept!(), |client|
+        serve!(host, tally, times, client)
+      ),
+    )
+  )
+  _ = listener.close!()
+  host.println!("${ended} ${tally}")
+  host.exit!(0)
+)
+
+Tally = {begun: Nat, answered: Nat, cut: Nat, open: Nat}
+
+serve! : (Host, Shared(Tally), Nat, TcpStream) => {}
+serve!(host, tally, times, client) -> (
+  tally.change!(|now| ({open: now.open + 1, *now}, {}))
+  _ = converse!(host, tally, times, client, [])
+  _ = client.close!()
+  tally.change!(|now| ({open: now.open - 1, *now}, {}))
+)
+
+converse! : (Host, Shared(Tally), Nat, TcpStream, List(U8)) => Result({}, _)
+converse!(host, tally, times, client, unread) -> (
+  (request, rest) =
+    host.monotonic_clock.within!(Duration.of_seconds(30), |_|
+      read_request!(client, unread)
+    )?
+  tally.change!(|now| ({begun: now.begun + 1, *now}, {}))
+  sent = host.monotonic_clock.finish_within!(Duration.of_seconds(3), |_|
+    client.write_pieces!(List.repeat(request.reverse(), times).append([10]))
+  )
+  if sent.is_ok() then tally.change!(|now| ({answered: now.answered + 1, *now}, {}))
+  else tally.change!(|now| ({cut: now.cut + 1, *now}, {}))
+  sent?
+  converse!(host, tally, times, client, rest)
+)
+
+# Here a request is a line.
+read_request! : (TcpStream, List(U8)) => Result((List(U8), List(U8)), _)
+read_request!(client, unread) -> unread.find_index(|byte| byte == 10) is (
+  Ok(end) then Ok((unread.keep(end), unread.drop(end + 1)))
+  Error(_) if unread.size() > 8192 then Error(TooBig)
+    else client.read_some!(4096)? is (
+      Data(bytes) then read_request!(client, unread.concat(bytes))
+      End then Error(Ended)
+    )
+)

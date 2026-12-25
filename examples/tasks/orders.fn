@@ -1,0 +1,127 @@
+# Tries every order in which things may happen to a program that waits, and finds one in
+# which it is wrong. No connection is made: what a server does is pretended.
+#
+#     faun run examples/tasks/orders.fn
+
+import faun {Ip}
+import faun.host {
+  Host, Address, Shared, both!, first!, with_shared!, try_every_order!, Tried
+}
+
+main!(host) -> (
+  # A server that may refuse, answer, hang up or say nothing, and Ctrl-C.
+  world = {
+    connecting: [Connects, Refuses],
+    reading: [Receives("pong\n".to_utf8()), Receives([]), Resets],
+    typing: [],
+    can_stop: True,
+  }
+  report!(
+    host,
+    "A watch that takes a stop for a failure",
+    try_every_order!(world, |_| watched!(host, |checked| Ok(checked.is_ok())), is_last),
+  )
+  report!(
+    host,
+    "The same, which passes a stop on",
+    try_every_order!(world, |_| watched!(host, |checked| checked is (
+      Error(Stopped) then Error(Stopped)
+      _ then Ok(checked.is_ok())
+    )), is_last),
+  )
+  still = {connecting: [], reading: [], typing: [], can_stop: False}
+  report!(
+    host,
+    "Two that read a count, wait and change it",
+    try_every_order!(still, |_| counted!(host, add_late!), |count| count == 2),
+  )
+  report!(
+    host,
+    "Two that change a count in one step",
+    try_every_order!(still, |_| counted!(host, add_at_once!), |count| count == 2),
+  )
+  host.exit!(0)
+)
+
+report! : (Host, Str, Tried) => {}
+report!(host, name, tried) -> (
+  host.println!("${name}: ${tried.states} states, ${tried.ends} ends")
+  host.println!(tried.outcome is (
+    Ok(_) then "  right in every order"
+    Error(Wrong(steps)) then "  wrong after: ".concat(steps.join(", "))
+    Error(Stuck(steps)) then "  stuck after: ".concat(steps.join(", "))
+    Error(LeftOpen(steps)) then
+      "  left a connection open after: ".concat(steps.join(", "))
+  ))
+)
+
+second : Duration
+second = Duration.of_seconds(1)
+
+# Checks a server twice and says what it found. Returns what was said.
+watched! : (Host, Result({}, _) -> Result(Bool, [Stopped])) => List(Str)
+watched!(host, judged) -> (
+  (_, said) = with_shared!([], |said| first!(
+    |_| (
+      host.stop_requests.wait!()?
+      say!(said, "stopping")
+      Ok({})
+    ),
+    |_| watch!(host, said, 2, judged),
+  ))
+  said
+)
+
+watch! : (Host, Shared(List(Str)), Nat, Result({}, _) -> Result(Bool, [Stopped])) =>
+  Result({}, [Stopped])
+watch!(_, _, 0, _) -> Ok({})
+watch!(host, said, left, judged) -> (
+  is_up = judged(check!(host, {ip: Ip.loopback, port: 9090}))?
+  say!(said, if is_up then "up" else "down")
+  host.monotonic_clock.sleep!(Duration.of_seconds(5))?
+  watch!(host, said, left - 1, judged)
+)
+
+say! : (Shared(List(Str)), Str) => {}
+say!(said, word) -> said.change!(|words| (words.append(word), {}))
+
+# Nothing is said once the program is stopping.
+is_last : List(Str) -> Bool
+is_last(said) -> !said.contains("stopping") | said.last() == Ok("stopping")
+
+check! : (Host, Address) => Result({}, _)
+check!(host, address) -> (
+  server = host.connections.open!(address, second)?
+  heard = host.monotonic_clock.within!(second, |_| (
+    server.write!("ping\n".to_utf8())?
+    server.read_some!(64)? is (
+      Data(_) then Ok({})
+      End then Error(NoAnswer)
+    )
+  ))
+  _ = server.close!()
+  heard
+)
+
+counted! : (Host, (Host, Shared(Nat)) => Result({}, [Stopped])) => Nat
+counted!(host, add!) -> (
+  (_, count) = with_shared!(0, |count|
+    both!(|_| add!(host, count), |_| add!(host, count))
+  )
+  count
+)
+
+add_late! : (Host, Shared(Nat)) => Result({}, [Stopped])
+add_late!(host, count) -> (
+  known = count.read!(|value| value)
+  host.monotonic_clock.sleep!(second)?
+  count.change!(|_| (known + 1, {}))
+  Ok({})
+)
+
+add_at_once! : (Host, Shared(Nat)) => Result({}, [Stopped])
+add_at_once!(host, count) -> (
+  host.monotonic_clock.sleep!(second)?
+  count.change!(|value| (value + 1, {}))
+  Ok({})
+)

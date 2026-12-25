@@ -1,0 +1,67 @@
+# Send what each client says to all the others, until Ctrl-C. In a browser's
+# console:
+#
+#     socket = new WebSocket("ws://127.0.0.1:8080")
+#     socket.onmessage = (event) => console.log(event.data)
+#     socket.send("hello")
+#
+#     faun run chat.fn -- 8080
+
+package {
+  uses: {
+    server: "../server/src/server",
+    websocket: "../src/websocket",
+  },
+}
+
+import faun {Ip}
+import server {serve!, Client, ClientEvent.*, Action}
+import websocket {Message.*, CloseCode}
+
+main!(host) -> (
+  port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
+  serve!(host, {ip: Ip.loopback, port}, Map.empty, chat) is (
+    Ok(_) then host.exit!(0)
+    Error(error) then (
+      host.eprintln!("cannot listen: ${error}")
+      host.exit!(1)
+    )
+  )
+)
+
+# Who is here, and the name each was given.
+Guests = Map(Client, Str)
+
+chat : (Guests, ClientEvent) -> (Guests, List(Action))
+chat(guests, Joined(client, _)) -> (
+  name = "guest ${guests.size() + 1}"
+  (guests.insert(client, name), to_others(guests, client, "${name} is here"))
+)
+chat(guests, Left(client)) ->
+  (guests.remove(client), to_others(guests, client, "${name_of(guests, client)} left"))
+chat(guests, Received(client, Text(text))) ->
+  (guests, to_others(guests, client, "${name_of(guests, client)}: ${text}"))
+chat(guests, Received(client, Binary(_))) ->
+  (guests, [Disconnect(client, CloseCode.unsupported, "only text")])
+expect chat(two_guests, Received(ann, Text("hi")))
+  == (two_guests, [Send(bob, Text("guest 1: hi"))])
+expect chat(two_guests, Left(ann))
+  == (Map.of_list([(bob, "guest 2")]), [Send(bob, Text("guest 1 left"))])
+expect chat(two_guests, Received(ann, Binary([1])))
+  == (two_guests, [Disconnect(ann, CloseCode.unsupported, "only text")])
+
+ann : Client
+ann = Client.new(1)
+
+bob : Client
+bob = Client.new(2)
+
+two_guests : Guests
+two_guests = Map.of_list([(ann, "guest 1"), (bob, "guest 2")])
+
+name_of : (Guests, Client) -> Str
+name_of(guests, client) -> guests.get(client).ok_or("someone")
+
+to_others : (Guests, Client, Str) -> List(Action)
+to_others(guests, client, text) ->
+  guests.keys().drop_if(|other| other == client).map(|other| Send(other, Text(text)))

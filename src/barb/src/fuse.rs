@@ -10,11 +10,14 @@ mod exposed;
 mod segments;
 mod together;
 
+use super::pure::Pure;
+use std::rc::Rc;
+
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope, UNREAD};
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::walk;
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId, TypeShape,
@@ -184,8 +187,8 @@ impl Deferred {
 struct Fusion<'a> {
     runs: Option<&'a [FnId]>,
     program: &'a mut Program,
-    recognised: Recognised,
-    pure: Vec<bool>,
+    recognised: Rc<Recognised>,
+    pure: Pure,
     producers: HashMap<FnId, Option<Producer>>,
     consumers: HashMap<FnId, Option<Consumer>>,
     fused: HashMap<(FnId, FnId), FnId>,
@@ -203,10 +206,10 @@ const REST: Atom = Atom(Local(u32::MAX - 1));
 
 impl<'a> Fusion<'a> {
     fn new(program: &'a mut Program, runs: Option<&'a [FnId]>) -> Self {
-        let recognised = program.recognised().clone();
+        let recognised = program.recognised();
         Self {
             runs,
-            pure: program.graph().pure(program, &recognised),
+            pure: Pure::of(program),
             recognised,
             producers: HashMap::default(),
             consumers: HashMap::default(),
@@ -322,8 +325,7 @@ impl Fusion<'_> {
         let built = super::sequence::sequence(self.program, params[acc])?;
         if let Some((reverse, onto)) = ended {
             let ends = super::sequence::reverses(self.program, reverse)
-                || self.recognised.sequences.get(reverse.index())
-                    == Some(&Some(SequenceOperation::Prepend));
+                || self.recognised.sequence(reverse) == Some(SequenceOperation::Prepend);
             let onto = walk::bound(self.program, nil_arm.body, arity, onto.index())?;
             if !ends || self.program.constructor_of(onto) != Some(built.empty) {
                 return None;
@@ -432,8 +434,7 @@ impl Fusion<'_> {
                 let &[onto, element] = self.program.atoms(args) else {
                     return None;
                 };
-                let appends = self.recognised.sequences.get(callee.index())
-                    == Some(&Some(SequenceOperation::Append));
+                let appends = self.recognised.sequence(callee) == Some(SequenceOperation::Append);
                 (appends && onto.0.index() == acc).then_some(element)
             }
             Expr::Atom(_) | Expr::Static(_) | Expr::Match(..) => None,
@@ -443,18 +444,16 @@ impl Fusion<'_> {
     fn appends(&self, expr: ExprId) -> bool {
         matches!(
             self.program.expr(expr),
-            Expr::Call(callee, _) if self.recognised.sequences.get(callee.index())
-                == Some(&Some(SequenceOperation::Append))
+            Expr::Call(callee, _) if self.recognised.sequence(callee) == Some(SequenceOperation::Append)
         )
     }
 
     fn takes_part(&self, id: FnId) -> bool {
-        self.pure[id.index()] && !self.is_recognised(id)
+        self.pure.contains(id) && !self.is_recognised(id)
     }
 
-    /// Definitions this pass writes come after those recognition has seen.
     fn is_recognised(&self, id: FnId) -> bool {
-        id.index() < self.recognised.operations.len() && self.recognised.is_recognised(id)
+        self.recognised.is_recognised(id)
     }
 
     /// The match must be the list's only reader, and each path may pass the
@@ -696,7 +695,7 @@ impl Fusion<'_> {
         );
         let result = self.program.function(consumer).result;
         let id = self.program.declare(&name, &params, result);
-        self.pure.push(true);
+        self.pure.insert(id);
         let placed = |count: usize, skip: usize, from: usize| -> Vec<Atom> {
             (0..count)
                 .map(|at| match at.cmp(&skip) {
@@ -926,21 +925,21 @@ impl Fusion<'_> {
             return id;
         }
         let id = self.program.declare(super::split::AS_LENGTH, &[ty], ty);
-        self.pure.push(true);
+        self.pure.insert(id);
         self.as_lengths.insert(ty, id);
         id
     }
 
     fn prepends(&self, id: FnId) -> bool {
-        self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Prepend))
+        self.recognised.sequence(id) == Some(SequenceOperation::Prepend)
     }
 
     fn reversal(&self, id: FnId) -> bool {
-        self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::ReverseOnto))
+        self.recognised.sequence(id) == Some(SequenceOperation::ReverseOnto)
     }
 
     fn concatenates(&self, id: FnId) -> bool {
-        self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Prepend))
+        self.recognised.sequence(id) == Some(SequenceOperation::Prepend)
     }
 
     fn reversed_twice(&self, call: &Deferred, body: Body, base: usize, level: usize) -> bool {
@@ -977,7 +976,7 @@ impl Fusion<'_> {
                 .sequence_over(self.program, SequenceOperation::Prepend, &[ty, ty]);
         let id = found.unwrap_or_else(|| {
             let id = super::sequence::write_prepend(self.program, ty, reverse);
-            self.pure.push(true);
+            self.pure.insert(id);
             id
         });
         self.prepends.insert(ty, id);
@@ -1000,7 +999,7 @@ impl Fusion<'_> {
         let Expr::Call(length, args) = self.program.expr(id) else {
             return None;
         };
-        if self.recognised.sequences.get(length.index()) != Some(&Some(SequenceOperation::Length)) {
+        if self.recognised.sequence(length) != Some(SequenceOperation::Length) {
             return None;
         }
         let mut value = self.program.atoms(args)[0];
@@ -1311,7 +1310,7 @@ impl Fusion<'_> {
         let reader = self
             .program
             .declare(&name, &params, typed(self.program, id, types));
-        self.pure.push(true);
+        self.pure.insert(reader);
         self.reading.push(self.within);
         let mut inner = Scope::at(params.len());
         let result = copy::expr(self.program, id, &map, &mut inner, None);

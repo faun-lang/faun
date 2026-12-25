@@ -7,11 +7,14 @@
 
 mod overwrite;
 
+use super::pure::Pure;
+use std::rc::Rc;
+
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::UNREAD;
 use super::copy::{self, Scope};
-use super::facts::Recognised;
+use super::recognised::{Meaning, Recognised};
 use super::split::{RecursiveArgument, scoped, self_calls};
 use super::{
     Arm, Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
@@ -19,8 +22,8 @@ use super::{
 };
 
 pub(crate) fn positions(program: &mut Program) {
-    let recognised = program.recognised().clone();
-    let pure = program.graph().pure(program, &recognised);
+    let recognised = program.recognised();
+    let pure = Pure::of(program);
     let mut indexed = Indexed {
         recognised,
         pure,
@@ -225,8 +228,8 @@ struct Site {
 
 struct Indexed<'a> {
     program: &'a mut Program,
-    recognised: Recognised,
-    pure: Vec<bool>,
+    recognised: Rc<Recognised>,
+    pure: Pure,
     producers: HashMap<FnId, Option<Producer>>,
     readers: HashMap<(FnId, usize), Option<Reader>>,
     elements: HashMap<FnId, Element>,
@@ -353,7 +356,7 @@ impl Indexed<'_> {
 
     fn find_producer(&self, id: FnId) -> Option<Producer> {
         // Row analysis can reach workers created after both fact tables were built.
-        if !self.pure.get(id.index()).copied()? || self.recognised.is_recognised(id) {
+        if !self.pure.contains(id) || self.recognised.is_recognised(id) {
             return None;
         }
         let program = &*self.program;
@@ -396,7 +399,7 @@ impl Indexed<'_> {
         let Expr::Call(append, onto) = program.expr(appended) else {
             return None;
         };
-        if self.recognised.sequences.get(append.index()) != Some(&Some(SequenceOperation::Append))
+        if self.recognised.sequence(append) != Some(SequenceOperation::Append)
             || program.atoms(onto)[0] != Atom(Local::at(acc))
         {
             return None;
@@ -433,7 +436,7 @@ impl Indexed<'_> {
         let Expr::Call(add, operands) = p.expr(bound(arg)?) else {
             return None;
         };
-        if self.recognised.operations.get(add.index()) != Some(&Some(Operation::Add)) {
+        if self.recognised.operation(add) != Some(Operation::Add) {
             return None;
         }
         let delta = match *p.atoms(operands) {
@@ -533,13 +536,7 @@ impl Indexed<'_> {
     )]
     fn list_reads(&self, id: FnId, body: Body, list: usize) -> Option<ListReads> {
         let program = &*self.program;
-        let operation = |callee: FnId| {
-            self.recognised
-                .sequences
-                .get(callee.index())
-                .copied()
-                .flatten()
-        };
+        let operation = |callee: FnId| self.recognised.sequence(callee);
         let (mut length, mut drop) = (None, None);
         let mut drops = Vec::new();
         let mut recursion = Recursion::None;
@@ -683,11 +680,9 @@ impl Indexed<'_> {
     }
 
     fn add(&self) -> Option<FnId> {
-        self.recognised
-            .operations
-            .iter()
-            .position(|operation| *operation == Some(Operation::Add))
-            .map(FnId::at)
+        let mut recognised = self.recognised.iter();
+        let add = Meaning::Arithmetic(Operation::Add);
+        recognised.find_map(|(id, meaning)| (meaning == add).then_some(id))
     }
 
     #[expect(
@@ -762,20 +757,16 @@ impl Indexed<'_> {
     }
 
     fn less_than(&self, ty: super::TypeId) -> Option<Comparison> {
-        (0..self.program.functions().len())
-            .map(FnId::at)
-            .find_map(|id| {
-                let Some(Some(Operation::LessThan { yes, no })) =
-                    self.recognised.operations.get(id.index())
-                else {
-                    return None;
-                };
-                (self.program.params(id) == [ty, ty]).then_some(Comparison {
-                    callee: id,
-                    yes: *yes,
-                    no: *no,
-                })
+        self.recognised.iter().find_map(|(id, meaning)| {
+            let Meaning::Arithmetic(Operation::LessThan { yes, no }) = meaning else {
+                return None;
+            };
+            (self.program.params(id) == [ty, ty]).then_some(Comparison {
+                callee: id,
+                yes,
+                no,
             })
+        })
     }
 }
 

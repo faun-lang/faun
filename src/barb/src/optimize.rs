@@ -165,6 +165,7 @@ impl Schedule {
 const REACHED: &[Pass] = &[
     ("sweep", super::sweep::sweep),
     ("canonical", super::canonical),
+    ("pausing", super::pausing::split),
 ];
 
 const RECOGNITION: &[Pass] = &[

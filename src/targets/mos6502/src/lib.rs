@@ -25,8 +25,10 @@ mod system;
 mod tests;
 
 use faun_machine::ir::natural::Heap;
-use faun_machine::ir::{Budget, Op, Program};
-use faun_machine::targets::{CallAbi, CodeSpace, ImageFile, Target, Tuning, find_routine};
+use faun_machine::ir::{Budget, Program};
+use faun_machine::targets::{
+    Accepted, CallAbi, CodeSpace, ImageFile, SymbolTable, Target, Tuning, find_routine,
+};
 
 pub use machine::Mos6502;
 pub use machine::Mos6502::{Nes as Mos6502Nes, Sim65 as Mos6502Sim65};
@@ -148,45 +150,13 @@ impl Target for Mos6502 {
         }
     }
 
-    fn limits(&self, program: &Program) -> Result<(), String> {
-        let target = self.name();
-        for function in program.functions() {
-            let name = program.name(function.name);
-            if function.params.len() > usize::from(ARG_COUNT) {
-                return Err(format!(
-                    "{target} function `{name}` has {} parameters; at most {ARG_COUNT} are supported",
-                    function.params.len()
-                ));
-            }
-            if function.returns.classes().len() > usize::from(RESULT_COUNT) {
-                return Err(format!(
-                    "{target} function `{name}` has {} results; at most {RESULT_COUNT} are supported",
-                    function.returns.classes().len()
-                ));
-            }
-            let reserves = function.body().is_some_and(|body| {
-                program
-                    .walk_within(body)
-                    .any(|(op, _)| matches!(op, Op::Frame { .. }))
-            });
-            if reserves {
-                return Err(format!(
-                    "{target} function `{name}` reserves a frame slot (`Op::Frame`), and this target has no stack for one"
-                ));
-            }
-        }
-        // Only laying the code out tells how large it is.
-        lower::lower(program, *self).map(|_| ())
-    }
-
-    fn emit(&self, program: &Program) -> Vec<u8> {
-        let code = lower::lower(program, *self)
-            .expect("an accepted program fits the machine")
-            .code();
-        match self {
-            Self::Sim65 => image::image(&code, program),
-            Self::Nes => nes::image(&code, program),
-        }
+    /// Neither kind of image can store symbols.
+    fn emit(&self, program: Accepted<'_>, _symbols: SymbolTable) -> Result<Vec<u8>, String> {
+        let code = lower::lower(&program, *self)?.code();
+        Ok(match self {
+            Self::Sim65 => image::image(&code, &program),
+            Self::Nes => nes::image(&code, &program),
+        })
     }
 
     fn image_file(&self) -> ImageFile {

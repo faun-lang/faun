@@ -1,0 +1,80 @@
+# PulseAudio's native protocol: each packet is five big-endian words, its size,
+# its channel, two for an offset and its flags, then its bytes. A packet on the
+# control channel is a command, whose values each follow a tag of one byte.
+# https://gitlab.freedesktop.org/pulseaudio/pulseaudio/-/blob/master/PROTOCOL
+# and src/pulsecore/tagstruct.c
+
+export {Packet, split, packet, command, control, uint, boolean, bytes, properties, word}
+
+Packet = {channel: Nat, body: List(U8)}
+
+# The channel of commands. Any other is a stream's.
+control : Nat
+control = 0xffffffff
+
+packet : (Nat, List(U8)) -> List(U8)
+packet(channel, body) ->
+  [body.size(), channel, 0, 0, 0].flat_map(big_endian).concat(body)
+
+# A command, the number its reply will have, and its values.
+command : (Nat, Nat, List(List(U8))) -> List(U8)
+command(code, reply, values) ->
+  packet(control, uint(code).concat(uint(reply)).concat(values.flatten()))
+expect command(9, 1, []) == [
+  0, 0, 0, 10, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'L', 0, 0, 0, 9,
+  'L', 0, 0, 0, 1,
+]
+
+uint : Nat -> List(U8)
+uint(value) -> big_endian(value).prepend('L')
+
+boolean : Bool -> List(U8)
+boolean(value) -> if value then ['1'] else ['0']
+
+string : Str -> List(U8)
+string(value) -> value.to_utf8().prepend('t').append(0)
+
+bytes : List(U8) -> List(U8)
+bytes(value) -> big_endian(value.size()).prepend('x').concat(value)
+
+# Names and their text, each ended by a zero.
+properties : List((Str, Str)) -> List(U8)
+properties(entries) -> (
+  written = entries.flat_map(|(name, value)| (
+    text = value.to_utf8().append(0)
+    string(name).concat(uint(text.size())).concat(bytes(text))
+  ))
+  written.prepend('P').append('N')
+)
+expect properties([("a", "b")])
+  == ['P', 't', 'a', 0, 'L', 0, 0, 0, 2, 'x', 0, 0, 0, 2, 'b', 0, 'N']
+
+big_endian : Nat -> List(U8)
+big_endian(value) -> [24, 16, 8, 0].map(|at| U8.wrap(value >> at))
+
+# The whole packets at the start of bytes received, and the bytes of any packet
+# not yet whole after them. The server sends none this large.
+split : List(U8) -> Result((List(Packet), List(U8)), [Malformed])
+split(received) -> split_from(received, [])
+
+split_from : (List(U8), List(Packet)) -> Result((List(Packet), List(U8)), [Malformed])
+split_from(received, found) if received.size() < 20 then Ok((found, received))
+split_from(received, found) -> (
+  size = word(received, 0)
+  if size > 65536 return Error(Malformed)
+  if received.size() < size + 20 return Ok((found, received))
+  split_from(
+    received.drop(size + 20),
+    found.append({channel: word(received, 4), body: received.keep(size + 20).drop(20)}),
+  )
+)
+expect split(packet(3, [7, 8]).concat([0, 0]))
+  == Ok(([{channel: 3, body: [7, 8]}], [0, 0]))
+expect split(packet(3, [7, 8]).keep(21)) == Ok(([], packet(3, [7, 8]).keep(21)))
+expect split(List.repeat(255, 20)) == Error(Malformed)
+
+# The big-endian word at a place, or zero past the end.
+word : (List(U8), Nat) -> Nat
+word(source, at) ->
+  [0, 1, 2, 3].fold(0, |value, k| (value << 8) | source.get(at + k).ok_or(0).to_nat())
+expect word([0, 0, 1, 2], 0) == 258

@@ -10,18 +10,21 @@ import shared.types {
   OpenError,
   ReadError,
   WriteError,
+  SyncError,
   CloseError,
   BindError,
   AcceptError,
   ConnectError,
   ReceiveError,
   SendError,
+  SendDatagramError,
   sockaddr: linux_sockaddr,
   address_at,
 }
 import system {
   Handle.*,
   Stream.*,
+  open!,
   socket!,
   option!,
   accept_from!,
@@ -32,15 +35,17 @@ import system {
   signal_action!,
   clock!,
   wait!,
+  is_tried!: tried!,
+  set_tried!: set_whether_tried!,
 }
 import appkit {Waker}
 
 export {
   Handle,
+  Stream,
   Queue,
   WatchedStopRequests,
   input,
-  read_in_line!,
   output,
   errors,
   number,
@@ -48,32 +53,43 @@ export {
   longest_append,
   sleep!,
   outcome,
-  opened,
+  sized,
+  opened!,
   is_passing,
-  path,
   Access.*,
-  flags,
-  rights,
+  open_file!,
+  sync_file!,
   Transport.*,
   open_socket!,
   connect!,
   reuse!,
   send_at_once!,
   never_wait!,
-  wait_again!,
-  duplicate!,
   sockaddr,
   address_in,
-  accept!,
+  accept_next!,
   open_watcher!,
   register!,
   register_input!,
   changes!,
   watch_stops!,
+  watch_number!,
+  watch_stop_number!,
+  unwatch_stop_number!,
+  wait_for_stop_alone!,
   watch_window!,
   tick!,
   is_waiting,
+  would_wait,
+  was_stopped,
+  still_connecting,
+  was_refused,
+  was_reset,
+  is_tried!,
+  set_tried!,
   accepts_again,
+  open_beneath!,
+  path,
   folder_flags,
   open_error,
   rename_error,
@@ -85,15 +101,11 @@ export {
   connect_error,
   receive_error,
   send_error,
+  send_datagram_error,
 }
 
 input : Stream
 input = Stream(0)
-
-# Reads the next byte onto `bytes`. Reading one byte at a time leaves the bytes
-# after a line's end unread.
-read_in_line! : List(U8) => (List(U8), Nat)
-read_in_line!(bytes) -> input.read!(bytes, 1)
 
 output : Stream
 output = Stream(1)
@@ -109,17 +121,30 @@ number(Handle(number)) -> number.to_nat()
 # The system returns an error as its number negated, and no error is more than
 # 4095. So a result in the last 4095 values of a word is an error.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer)
-  if answer < 18446744073709547521 then Ok(answer)
-  else Error(18446744073709551615 - (answer - 1))
+outcome(result)
+  if result < 18446744073709547521 then Ok(result)
+  else Error(18446744073709551615 - (result - 1))
 
-# Converts the result of a call that opens something to its handle, or an error.
-opened : Nat -> Result(Handle, Nat)
-opened(answer) -> handled(outcome(answer))
+# Converts the result of asking for a size to the size, or an error.
+sized : Nat -> Result(Nat, Nat)
+sized(result) -> outcome(result)
 
-handled : Result(Nat, Nat) -> Result(Handle, Nat)
-handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
-handled(Error(code)) -> Error(code)
+# What the system opened, whose number its result is. Darwin gives the lowest
+# number that is free, which is a standard stream's where the program was started
+# with one closed, and what the program prints would go into what it opened. So
+# that is moved to a number above the streams', closed in any program this one
+# starts (`F_DUPFD_CLOEXEC`).
+opened! : Nat => Result(Handle, Nat)
+opened!(result) -> (
+  handle = outcome(result).map(handle_of)?
+  if number(handle) > 2 return Ok(handle)
+  moved = outcome(control!(handle, 67, 3)).map(handle_of)
+  handle.close!()
+  moved
+)
+
+handle_of : Nat -> Handle
+handle_of(number) -> Handle(U32.wrap(number))
 
 # The most bytes that one read requests.
 longest_read : Nat
@@ -132,9 +157,27 @@ longest_append = 2147479552
 
 # Adds the zero byte that ends a name for the system. The name itself can't
 # contain one.
-path : Str -> Result(List(U8), OpenError)
-path(name) ->
-  if name.to_utf8().contains(0) then Error(Malformed) else Ok(name.to_utf8().append(0))
+# `O_RESOLVE_BENEATH` has the system refuse a name that leaves, but until version
+# 26 with the error of a file it may not read. So a name whose parts alone leave
+# is found here, to be `Escapes` on every version.
+path : Str -> Result(List(U8), [Escapes, Malformed])
+path(name)
+  if name.to_utf8().contains(0) then Error(Malformed)
+  if climbs(name) then Error(Escapes)
+  else Ok(name.to_utf8().append(0))
+
+# Whether a name reaches above where it starts, by its parts alone.
+climbs : Str -> Bool
+climbs(name) -> name.starts_with("/") | climbs_from(name.split("/"), 0)
+
+climbs_from : (List(Str), Nat) -> Bool
+climbs_from([], _) -> False
+climbs_from(["..", *_], 0) -> True
+climbs_from(["..", *rest], depth) -> climbs_from(rest, depth - 1)
+climbs_from(["" | ".", *rest], depth) -> climbs_from(rest, depth)
+climbs_from([_, *rest], depth) -> climbs_from(rest, depth + 1)
+expect !climbs("a/../b") & !climbs("./a..") & !climbs("")
+expect climbs("..") & climbs("/a") & climbs("a/.././../b")
 
 # Returns whether the call can be tried again: a signal interrupted it, or the
 # name was being moved.
@@ -167,6 +210,23 @@ rights : Access -> Nat
 rights(Reading | Editing(Existing)) -> 0
 rights(_) -> 438
 
+# Opens a file beneath where the program runs.
+open_file! : (Str, Access) => Result(Handle, OpenError)
+open_file!(name, access) ->
+  open_beneath!(path(name)?, flags(access), rights(access)).map_error(open_error)
+
+# Opens a path beneath where the program runs. A signal, or a name that moved
+# while it was followed, has it opened again, some times at most.
+open_beneath! : (List(U8), Nat, Nat) => Result(Handle, Nat)
+open_beneath!(path, flags, rights) -> opening!(path, flags, rights, 8)
+
+opening! : (List(U8), Nat, Nat, Nat) => Result(Handle, Nat)
+opening!(path, flags, rights, tries) -> opened!(open!(path, flags, rights)) is (
+  Error(code) if is_passing(code) & tries > 0 then
+    opening!(path, flags, rights, tries - 1)
+  opened then opened
+)
+
 open_error : Nat -> OpenError
 open_error(1) -> Denied
 open_error(2) -> Missing
@@ -178,7 +238,6 @@ open_error(20) -> NotADirectory
 open_error(21) -> IsADirectory
 open_error(28) -> NoSpace
 open_error(45) -> Unsupported
-open_error(62) -> Escapes
 open_error(69) -> NoSpace
 # The manual gives this error for a name that reaches above the directory. macOS
 # 15 returns 13 instead, as for a file without read permission, so the error
@@ -195,6 +254,7 @@ rename_error(code) -> open_error(code)
 
 read_error : Nat -> ReadError
 read_error(21) -> IsADirectory
+read_error(89) -> Stopped
 read_error(code) -> Other(code)
 
 # Writing to a pipe that has no reader returns error 32, because the target
@@ -204,6 +264,18 @@ write_error(28) -> NoSpace
 write_error(32) -> BrokenPipe
 write_error(69) -> NoSpace
 write_error(code) -> Other(code)
+
+# Darwin's `fsync` leaves bytes in the drive's own cache, which a loss of power
+# empties. `F_FULLFSYNC` empties it first, but some file systems lack it.
+sync_file! : Handle => Result({}, SyncError)
+sync_file!(handle) -> outcome(control!(handle, 51, 0)) is (
+  Error(22) | Error(25) | Error(45) then
+    outcome(handle.sync!()).map(|_| {}).map_error(sync_error)
+  synced then synced.map(|_| {}).map_error(sync_error)
+)
+
+sync_error : Nat -> SyncError
+sync_error(code) -> close_error(code)
 
 close_error : Nat -> CloseError
 close_error(28 | 69) -> NoSpace
@@ -216,7 +288,7 @@ Transport : [Connection, Datagrams]
 open_socket! : (Transport, Address) => Result(Handle, Nat)
 open_socket!(transport, address) -> (
   kind = if transport is Connection then 1 else 2
-  kept!(opened(socket!(family(address), kind, 0)))
+  kept!(opened!(socket!(family(address), kind, 0)))
 )
 
 family : Address -> Nat
@@ -271,29 +343,52 @@ never_wait!(socket) -> (
   {}
 )
 
-wait_again! : Handle => {}
-wait_again!(socket) -> (
-  control!(socket, 4, 0)
-  {}
-)
-
 # Returns another descriptor of what `handle` has open. Programs that this one
 # starts don't inherit it.
 duplicate! : Handle => Result(Handle, Nat)
-duplicate!(handle) -> opened(control!(handle, 67, 0))
+duplicate!(handle) -> opened!(control!(handle, 67, 3))
 
-# Accepts the next connection, whose operations wait. On Darwin a connection
-# inherits its listener's flags, which it doesn't on Linux.
-accept! : Handle => Result(Handle, Nat)
-accept!(socket) -> (
-  accepted = kept!(opened(accept_from!(socket, 0, 0, 0)))?
-  wait_again!(accepted)
-  Ok(accepted)
-)
+# The next connection. Darwin gives it its listener's flags, so its operations never wait
+# either.
+accept_next! : Handle => Result(Handle, Nat)
+accept_next!(socket) -> kept!(opened!(accept_from!(socket, 0, 0, 0)))
 
 # Returns whether an error means that the operation would have to wait.
 is_waiting : Nat -> Bool
 is_waiting(code) -> code == 35
+
+# The result of an operation that would wait: `-EAGAIN`.
+would_wait : Nat
+would_wait = 18446744073709551581
+expect outcome(would_wait) is Error(code) & is_waiting(code)
+
+# The result of an operation whose task was told to stop: `-ECANCELED`.
+was_stopped : Nat
+was_stopped = 18446744073709551527
+expect outcome(was_stopped).map_error(read_error) == Error(Stopped)
+
+# What connecting and reading return where a test pretends them: `-EINPROGRESS`,
+# `-ECONNREFUSED` and `-ECONNRESET`.
+still_connecting : Nat
+still_connecting = 18446744073709551580
+
+was_refused : Nat
+was_refused = 18446744073709551555
+expect outcome(was_refused).map_error(connect_error) == Error(Refused)
+
+was_reset : Nat
+was_reset = 18446744073709551562
+expect outcome(was_reset).map_error(receive_error) == Error(Reset)
+
+# Whether a test tries every order of what this does, and so answers in the system's place.
+is_tried! : {} => Bool
+is_tried!(_) -> tried!({}) != 0
+
+set_tried! : Bool => {}
+set_tried!(is_tried) -> (
+  set_whether_tried!(if is_tried then 1 else 0)
+  {}
+)
 
 # Returns whether to accept again: a signal interrupted the call, or a
 # connection was aborted before it was accepted.
@@ -332,6 +427,14 @@ send_error(54) -> Reset
 send_error(60) -> TimedOut
 send_error(code) -> Other(code)
 
+send_datagram_error : Nat -> SendDatagramError
+send_datagram_error(1) -> Denied
+send_datagram_error(13) -> Denied
+send_datagram_error(40) -> TooLong
+send_datagram_error(51) -> Unreachable
+send_datagram_error(65) -> Unreachable
+send_datagram_error(code) -> Other(code)
+
 # Darwin's `kqueue`. Once it watches a window, a wait also covers AppKit's
 # events, and the queue stores the keys of the windows it has watched.
 Queue : [Alone(Handle), BesideWindows(Handle, Waker, List(U64))].(
@@ -345,7 +448,7 @@ Queue : [Alone(Handle), BesideWindows(Handle, Waker, List(U64))].(
 
 # A `kqueue` takes no flags.
 open_watcher! : {} => Result(Queue, Nat)
-open_watcher!(_) -> opened(poller!(0)).map(Alone)
+open_watcher!(_) -> opened!(poller!(0)).map(Alone)
 
 add! : (Queue, List(U8)) => Result({}, Nat)
 add!(Alone(kqueue), changes) -> outcome(watch!(kqueue, 0, 0, changes)).map(|_| {})
@@ -372,6 +475,14 @@ register!(watcher, handle, key) -> add!(
   kevent(number(handle), reading, key).concat(kevent(number(handle), writing, key)),
 )
 
+# Has `watcher` report each change to the descriptor of a number under the number. Some
+# files are only ever ready one way, so what may be read is registered first.
+watch_number! : (Queue, Nat) => Result({}, Nat)
+watch_number!(watcher, number) -> (
+  key = U64.wrap(number)
+  add!(watcher, kevent(number, reading, key).concat(kevent(number, writing, key)))
+)
+
 # Registers standard input. `kqueue` rejects some files and devices with
 # `EINVAL` or `EPERM`, which counts as success here, because those are always
 # ready and have no changes to report.
@@ -392,7 +503,8 @@ changes!(BesideWindows(kqueue, waker, keys), nanoseconds) -> (
 )
 
 window_change : U64 -> Change
-window_change(key) -> {key, is_readable: True, is_writable: False, is_ended: False}
+window_change(key) ->
+  {key, is_readable: True, is_writable: False, is_ended: False, is_urgent: False}
 
 kqueue_changes! : (Handle, Nat) => List(Change)
 kqueue_changes!(kqueue, nanoseconds) -> (
@@ -414,11 +526,16 @@ changes_from(events, at, found)
       U64.wrap(number_at(events, at + 24, 4) + (number_at(events, at + 28, 4) << 32)),
     )),
   )
-expect changes_from(kevent(5, reading, 5).concat(kevent(6, writing, 6 << 40)), 0, [])
-  == [
-    {key: 5, is_readable: True, is_writable: False, is_ended: False},
-    {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False},
-  ]
+expect changes_from(kevent(5, reading, 5).concat(kevent(6, writing, 6 << 40)), 0, []) == [
+  {key: 5, is_readable: True, is_writable: False, is_ended: False, is_urgent: False},
+  {
+    key: 6 << 40,
+    is_readable: False,
+    is_writable: True,
+    is_ended: False,
+    is_urgent: False,
+  },
+]
 expect changes_from(kevent(2, signal, 9), 0, []) == [window_change(9)]
 expect changes_from(timer_kevent(9, 5), 0, []) == [window_change(9)]
 
@@ -433,12 +550,13 @@ change(filter, flags, key) -> (
     is_readable: filter != writing,
     is_writable: filter == writing,
     is_ended: is_over & filter == reading,
+    is_urgent: False,
   }
 )
 expect change(reading, 32768 + 33, 5)
-  == {key: 5, is_readable: True, is_writable: False, is_ended: True}
+  == {key: 5, is_readable: True, is_writable: False, is_ended: True, is_urgent: False}
 expect change(writing, 32768 + 33, 5)
-  == {key: 5, is_readable: False, is_writable: True, is_ended: False}
+  == {key: 5, is_readable: False, is_writable: True, is_ended: False, is_urgent: False}
 
 # Reads `count` little-endian bytes at `at` as a number, four at most.
 number_at : (List(U8), Nat, Nat) -> Nat
@@ -522,6 +640,39 @@ WatchedStopRequests : [WatchedStopRequests].(
     {}
   )
 )
+
+# The same, for a loop that knows it only by a number, which says nothing here.
+watch_stop_number! : (Queue, U64) => Result(Nat, Nat)
+watch_stop_number!(watcher, key) -> watch_stops!(watcher, key) is (
+  Ok(WatchedStopRequests) then Ok(0)
+  Error(code) then Error(code)
+)
+
+unwatch_stop_number! : Nat => {}
+unwatch_stop_number!(_) -> (
+  requests = WatchedStopRequests
+  requests.close!()
+)
+
+# Waits for a request to stop the program where nothing else goes on.
+wait_for_stop_alone! : {} => Result({}, Nat)
+wait_for_stop_alone!(_) -> (
+  watcher = open_watcher!({})?
+  watched = watch_stops!(watcher, 0)
+  watched is (
+    Ok(requests) then (
+      until_changed!(watcher)
+      requests.close!()
+    )
+    Error(_) then {}
+  )
+  watcher.close!()
+  watched.map(|_| {})
+)
+
+until_changed! : Queue => {}
+until_changed!(watcher) ->
+  if changes!(watcher, 86400000000000).is_empty() then until_changed!(watcher) else {}
 
 # Darwin's `struct __sigaction` to ignore a signal, and the one to restore its
 # default action. The fields are a handler, its trampoline, a mask and flags.

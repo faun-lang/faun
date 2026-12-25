@@ -2,7 +2,8 @@
 //! repeats when the loop advances the argument by a constant step.
 //! Fill the window on the original path, then rotate its results.
 
-use crate::facts::Recognised;
+use crate::pure::Pure;
+use crate::recognised::{Meaning, Recognised};
 use crate::{
     Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, TypeId, copy, flow, parameter,
     scoped::{self, Origin},
@@ -10,8 +11,11 @@ use crate::{
 };
 
 pub(crate) fn lift(p: &mut Program) {
-    let known = p.recognised().clone();
-    if !known.operations.contains(&Some(Operation::Mod)) {
+    let known = p.recognised();
+    if !known
+        .iter()
+        .any(|(_, meaning)| meaning == Meaning::Arithmetic(Operation::Mod))
+    {
         return;
     }
     let mut plans = Vec::new();
@@ -27,10 +31,10 @@ pub(crate) fn lift(p: &mut Program) {
         return;
     }
     let graph = p.graph();
-    let pure = graph.pure(p, &known);
+    let pure = Pure::of(p);
     let recursive = graph.recursive();
     for (id, body, plan) in plans {
-        if pure[plan.callee.index()] && costly(p, plan.callee, &known, &recursive) {
+        if pure.contains(plan.callee) && costly(p, plan.callee, &known, &recursive) {
             plan.window
                 .apply(p, id, body, p.function(plan.callee).result);
         }
@@ -98,7 +102,7 @@ impl Plan {
             };
             if let Some(add) = binding(scope, next)
                 && let Expr::Call(step, operands) = p.expr(add)
-                && known.operations[step.index()] == Some(Operation::Add)
+                && known.operation(step) == Some(Operation::Add)
                 && let &[x, k] = p.atoms(operands)
                 && x == counter
                 && binding(scope, k)
@@ -199,7 +203,6 @@ impl Window {
 // at most the modulus many steps, whatever the starting input.
 fn period(p: &Program, id: FnId, known: &Recognised) -> Option<usize> {
     let body = p.function(id).body()?;
-    let ops = &known.operations;
     let mut modulus = None;
     let mut open = vec![true];
     for &e in p.bindings(body.bindings) {
@@ -213,7 +216,7 @@ fn period(p: &Program, id: FnId, known: &Recognised) -> Option<usize> {
                 return None;
             }
             let constant = scoped::literal(p, walk::bound(p, body, 1, k.0.index())?)?;
-            match ops[f.index()]? {
+            match known.operation(f)? {
                 Operation::Mod if (2..=4).contains(&constant) => {
                     if modulus.is_some_and(|n| n != constant) {
                         return None;

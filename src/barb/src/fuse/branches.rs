@@ -19,7 +19,7 @@ pub(crate) fn compact(p: &mut Program) {
 }
 
 fn rewrite(p: &mut Program, expansion: usize) {
-    let known = p.recognised().clone();
+    let known = p.recognised();
     let limits = InlineLimits::for_program(p);
     let builds: Vec<_> = p
         .function_ids()
@@ -407,7 +407,7 @@ fn reads_children(
                 remaining -= 1;
                 continue;
             }
-            Expr::Call(f, _) if known.operations[f.index()].is_none() => return None,
+            Expr::Call(f, _) if known.operation(f).is_none() => return None,
             // A scalar choice can combine the answers. A recursive
             // call under that choice could skip a subtree.
             Expr::Match(_, arms)

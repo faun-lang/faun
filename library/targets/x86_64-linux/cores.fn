@@ -1,0 +1,87 @@
+# Pure functions on other processors. What one returns is what it would return
+# here, so where the system has no thread for it, it is computed here.
+
+import shared.types {WatchError}
+import system {processors!}
+import calls {outcome}
+import network {Watcher.*}
+import calls {is_tried!}
+import tasks {others_go_on!}
+import threads {Running.*, run_apart!}
+
+export {Cores.*, Job}
+
+# The capability to compute on other processors.
+Cores : [Cores].(
+  # Returns how many processors the program may use, at least one.
+  count! : Cores => Nat
+  count!(_) -> (
+    (bits, answer) = processors!(0, 1024)
+    if outcome(answer) is Error(_) return 1
+    bits.map(U8.count_ones).sum().max(1)
+  )
+
+  # Calls the function with the value on another processor, and waits for what it
+  # returns.
+  run! : (Cores, a, a -> r) => r
+  run!(cores, value, f) -> cores.start!(value, f).join!()
+
+  # Starts calling the function with the value on another processor.
+  #
+  # Both the value and what the function captures are copied there, and the result
+  # back.
+  start! : (Cores, a, a -> r) => Job(r)
+  start!(_, value, f) -> if is_tried!({}) then Here(f(value))
+    else run_apart!(value, f) is (
+      Ok(running) then Elsewhere(running)
+      Error(returned) then Here(f(returned))
+    )
+
+  # Returns the result of applying the function to each element, in order, as
+  # `List.map` does.
+  #
+  # Each processor computes an equal part of the list. This one has the last, except in
+  # a task, where the others go on.
+  map! : (Cores, List(a), a -> b) => List(b)
+  map!(cores, items, f) -> (
+    count = cores.count!().min(items.size())
+    if count < 2 return items.map(f)
+    map_parts!(cores, items, count, f).flatten()
+  )
+)
+
+map_parts! : (Cores, List(a), Nat, a -> b) => List(List(b))
+map_parts!(cores, items, 1, f) -> [
+  if others_go_on!({}) then cores.run!(items, |values| values.map(f)) else items.map(f),
+]
+map_parts!(cores, items, count, f) -> (
+  (part, rest) = items.split_at(items.size() / count)
+  job = cores.start!(part, |values| values.map(f))
+  later = map_parts!(cores, rest, count - 1, f)
+  [job.join!(), *later]
+)
+
+# A function being computed on another processor. Call `join!` for its result.
+Job(r) : [Elsewhere(Running(r)), Here(r)].(
+  # Waits for the function to return, and returns what it returned.
+  join! : Job(r) => r
+  join!(Elsewhere(running)) -> running.join!()
+  join!(Here(result)) -> result
+
+  # Whether the function has returned, so that `join!` does not wait.
+  is_done! : Job(r) => Bool
+  is_done!(Elsewhere(running)) -> running.is_done!()
+  is_done!(Here(_)) -> True
+
+  # Has the watcher report under the key when the function has returned, so that
+  # `join!` does not wait. Where this returns an error nothing is reported, as
+  # for a job that was computed as it started.
+  watch_with! : (Job(r), Watcher, U64) => Result({}, WatchError)
+  watch_with!(Elsewhere(running), Watcher(queue), key) ->
+    running.register!(queue, key).map_error(Other)
+  watch_with!(Here(_), _, _) -> Error(Other(no_thread))
+)
+
+# `EAGAIN`, as `clone` returns it where there may be no more threads.
+no_thread : Nat
+no_thread = 11

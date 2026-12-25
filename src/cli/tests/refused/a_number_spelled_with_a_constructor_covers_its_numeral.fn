@@ -1,0 +1,6 @@
+import faun {Succ}
+
+name : Nat -> Str
+name(Succ(2)) -> "three"
+name(3) -> "3"
+name(_) -> "other"

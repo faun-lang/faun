@@ -2,9 +2,15 @@
 # declares.
 
 import shared.types {
-  OutputMode.*, EditMode.*, OpenError, ReadError, WriteError, CloseError
+  OutputMode.*,
+  EditMode.*,
+  OpenError,
+  ReadError,
+  WriteError,
+  SyncError,
+  CloseError,
 }
-import system {Handle.*, Stream.*, sleep!}
+import system {Handle.*, Stream.*, open!, sleep!}
 
 export {
   Handle,
@@ -16,12 +22,12 @@ export {
   longest_append,
   sleep!,
   outcome,
-  opened,
+  sized,
   is_passing,
-  path,
   Access.*,
-  flags,
-  rights,
+  open_file!,
+  sync_file!,
+  path,
   open_error,
   rename_error,
   read_error,
@@ -46,12 +52,19 @@ errors = Stream(2)
 # The system returns an error as its number negated, and no error is more than
 # 4095. So a result in the last 4095 values of a word is an error.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer) ->
-  if answer < 4294963201 then Ok(answer) else Error(4294967295 - (answer - 1))
+outcome(result) ->
+  if result < 4294963201 then Ok(result) else Error(4294967295 - (result - 1))
+
+# Converts the result of asking for a size, which may be larger than a word, to
+# the size or an error.
+sized : U64 -> Result(Nat, Nat)
+sized(result)
+  if result < U64.wrap(9223372036854775808) then Ok(result.to_nat())
+  else Error((U64.zero - result).to_nat())
 
 # Converts the result of a call that opens something to its handle, or an error.
 opened : Nat -> Result(Handle, Nat)
-opened(answer) -> handled(outcome(answer))
+opened(result) -> handled(outcome(result))
 
 handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
@@ -67,7 +80,7 @@ longest_append = 2147479552
 
 # Returns the bytes of a name for WASI, which is also passed their length. The
 # runner may treat a zero byte as the end, so the name can't contain one.
-path : Str -> Result(List(U8), OpenError)
+path : Str -> Result(List(U8), [Malformed])
 path(name) ->
   if name.to_utf8().contains(0) then Error(Malformed) else Ok(name.to_utf8())
 
@@ -96,8 +109,20 @@ rights(Reading) -> 2097190
 rights(Writing(Overwrite | Append | CreateNew)) -> 6291829
 rights(_) -> 6291831
 
+# Opens a file beneath the first directory that the runner passes.
+open_file! : (Str, Access) => Result(Handle, OpenError)
+open_file!(name, access) -> opening!(path(name)?, access, 8).map_error(open_error)
+
+# Opens the path again, up to `tries` times, where the error is passing.
+opening! : (List(U8), Access, Nat) => Result(Handle, Nat)
+opening!(path, access, tries) -> opened(open!(path, flags(access), rights(access))) is (
+  Error(code) if is_passing(code) & tries > 0 then opening!(path, access, tries - 1)
+  opened then opened
+)
+
 open_error : Nat -> OpenError
 open_error(2) -> Denied
+open_error(8) -> Denied
 open_error(19) -> NoSpace
 open_error(20) -> AlreadyExists
 open_error(31) -> IsADirectory
@@ -114,7 +139,10 @@ rename_error(55) -> AlreadyExists
 rename_error(75) -> Unsupported
 rename_error(code) -> open_error(code)
 
+# Wasmtime opens a directory to read, and then says of its descriptor that it
+# cannot be read, which is error 8.
 read_error : Nat -> ReadError
+read_error(8) -> IsADirectory
 read_error(31) -> IsADirectory
 read_error(code) -> Other(code)
 
@@ -122,6 +150,12 @@ write_error : Nat -> WriteError
 write_error(19 | 51) -> NoSpace
 write_error(64) -> BrokenPipe
 write_error(code) -> Other(code)
+
+sync_file! : Handle => Result({}, SyncError)
+sync_file!(handle) -> outcome(handle.sync!()).map(|_| {}).map_error(sync_error)
+
+sync_error : Nat -> SyncError
+sync_error(code) -> close_error(code)
 
 close_error : Nat -> CloseError
 close_error(19 | 51) -> NoSpace

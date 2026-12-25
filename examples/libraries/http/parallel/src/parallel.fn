@@ -1,0 +1,27 @@
+# A server that converses with its clients on every processor.
+#
+# It needs a host with workers, which is x86-64 Linux so far.
+
+package {
+  uses: {
+    http: "../../src/http",
+  },
+}
+
+import faun.host {Host, Address, BindError}
+import http {ServerSettings, Request, Response, serve_client!, with_listener!}
+
+export {serve_in_parallel!}
+
+# Serves as `serve_with!` does, on every processor. `route!` runs on many threads, each
+# with a copy of what it captures, so the requests share nothing.
+serve_in_parallel! :
+  (Host, Address, ServerSettings, Request => Response) => Result({}, BindError)
+serve_in_parallel!(host, address, settings, route!) ->
+  with_listener!(host, address, |listener|
+    host.workers.each_at_once!(
+      settings.clients,
+      |_| listener.accept!(),
+      |client| serve_client!(host, client, settings, route!),
+    )
+  )

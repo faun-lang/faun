@@ -17,6 +17,7 @@ export {
   ReadError,
   LinesError,
   WriteError,
+  SyncError,
   CloseError,
   EntropyError,
   Instant.*,
@@ -27,6 +28,8 @@ export {
   ConnectError,
   ReceiveError,
   SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
   WatchError,
   Change,
   WindowEvent.*,
@@ -65,6 +68,7 @@ Kind = [Regular, Folder, Link, Special]
 Info = {kind: Kind, size: Nat}
 
 # A failure to open a file or directory, or to rename or remove a file.
+# `Malformed` is a name that no file can have on this system.
 OpenError = [
   Missing,
   Denied,
@@ -85,7 +89,7 @@ ListError = [Missing, Denied, NotUtf8, Other(Nat)]
 InspectError = [Missing, Denied, Escapes, Malformed, Other(Nat)]
 
 # A failure to read from a stream.
-ReadError = [IsADirectory, Other(Nat)]
+ReadError = [IsADirectory, Stopped, Other(Nat)]
 
 # A failure to decode a line, read from the input or write to the output.
 LinesError(e, f) = [NotUtf8, Reading(e), Writing(f)]
@@ -98,14 +102,17 @@ LinesError(e, f) = [NotUtf8, Reading(e), Writing(f)]
 # program, so a filter should stop writing and usually exit with status 0.
 WriteError = [BrokenPipe, NoSpace, Stalled, Other(Nat)]
 
+# A failure to store what was written, possibly from an earlier write.
+SyncError = [NoSpace, Other(Nat)]
+
 # A failure reported on close, possibly from an earlier write.
 CloseError = [NoSpace, Other(Nat)]
 
 # A failure to obtain random bytes from the system.
 EntropyError = [NoEntropy]
 
-# A common error type for opening, reading, decoding and writing files
-# and streams. Includes `NotUtf8` for text that cannot be decoded.
+# A common error type for opening, reading, decoding, writing and renaming
+# files and streams. Includes `NotUtf8` for text that cannot be decoded.
 #
 # A function that returns an `IoError` can use `?` on any of those operations.
 # `Other` contains the system's own error number, which can mean different
@@ -122,6 +129,7 @@ IoError = [
   BrokenPipe,
   NoSpace,
   Stalled,
+  Stopped,
   Unsupported,
   Other(Nat),
 ]
@@ -223,16 +231,25 @@ Datagram = {from: Address, bytes: List(U8)}
 BindError = [AddressInUse, AddressUnavailable, Denied, TooManyOpen, Other(Nat)]
 
 # A failure to accept a connection.
-AcceptError = [TooManyOpen, Other(Nat)]
+AcceptError = [TooManyOpen, Stopped, Other(Nat)]
 
 # A failure to connect to an address.
-ConnectError = [Refused, Unreachable, TimedOut, Denied, TooManyOpen, Other(Nat)]
+ConnectError = [
+  Refused, Unreachable, TimedOut, Denied, TooManyOpen, Stopped, Other(Nat)
+]
 
 # A failure to receive bytes.
-ReceiveError = [Reset, TimedOut, Other(Nat)]
+ReceiveError = [Reset, TimedOut, Stopped, Other(Nat)]
 
 # A failure to send bytes.
-SendError = [Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)]
+SendError = [Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)]
+
+# A failure to receive a datagram. `TooLong` is one longer than was asked for,
+# which is lost.
+ReceiveDatagramError = [TooLong, Stopped, Other(Nat)]
+
+# A failure to send a datagram. `TooLong` is one longer than the network takes.
+SendDatagramError = [TooLong, Unreachable, Denied, Other(Nat)]
 
 # A failure to open a watcher, or to have one watch something.
 WatchError = [Other(Nat)]
@@ -241,15 +258,21 @@ WatchError = [Other(Nat)]
 #
 # `is_ended` means that no more bytes will come after those ready to read. A
 # stream that fails is reported as readable, writable and ended, in one change
-# or in two.
-Change = {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool}
+# or in two. `is_urgent` means that a read may return less than is ready, since
+# one stops at what the peer marked as urgent. macOS does not report that. What
+# is not a stream sets only `is_readable`.
+Change = {
+  key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool, is_urgent: Bool
+}
 
 # An input, close request or drawing event from a window.
-# Key numbers are USB HID usage codes for physical keys. `Text` carries
-# typed characters. Pointer coordinates are pixels from the top left,
-# and button zero is the primary button. `CloseRequested` leaves the
-# window open. `Draw` gives the width and height in pixels when the window
-# opens, after it shows a picture and when it changes size.
+# Key numbers are USB HID usage codes for physical keys. A key held when another
+# window takes the keyboard is reported as released. `Text` carries typed
+# characters, and is reported only on macOS. Pointer coordinates are pixels from
+# the top left, and button zero is the primary button. `CloseRequested` leaves
+# the window open. `Draw` gives the width and height in pixels when the window
+# opens, after it shows a picture and when it changes size. A dense screen
+# magnifies the picture, so these are the system's units and not the screen's.
 WindowEvent : [
   KeyDown(Nat),
   KeyUp(Nat),
@@ -264,10 +287,10 @@ WindowEvent : [
   equals : (WindowEvent, WindowEvent) -> Bool
 )
 
-# A failure to show a picture. `NotReady` means there is no pending `Draw`
-# or all buffers are busy. `WrongSize` means the pixel count differs from
-# the latest `Draw`, and contains both counts. `NoSpace` means there is too
-# little memory.
+# A failure to show a picture. `NotReady` means there is no pending `Draw`.
+# `WrongSize` means the pixel count differs from the latest `Draw`, and contains
+# both counts. `NoSpace` means there is too little memory. After the last two, the
+# `Draw` still waits for its picture.
 PresentError = [NotReady, WrongSize({expected: Nat, found: Nat}), NoSpace]
 
 # The version of `dbg(value)` in a program from `faun build`. Returns `value`,

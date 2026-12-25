@@ -220,6 +220,10 @@ impl Specializer<'_> {
             return Ok(Pattern::Constructor(constructor, fields));
         }
         Ok(match (pattern, ty.kind()) {
+            // `[*rest]` matches the whole list.
+            (t::Pattern::List(elements, Some(rest)), _) if elements.is_empty() => {
+                self.tested(site, rest, ty, PatternTests { next, tests })?
+            }
             (t::Pattern::List(elements, rest), TypeKind::Named(_, arguments))
                 if arguments.len() == 1 =>
             {

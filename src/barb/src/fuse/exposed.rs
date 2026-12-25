@@ -165,7 +165,7 @@ impl Fusion<'_> {
         let copy = p.declare(&name, &params, ty);
         let body = returning(p, body, copy, field);
         p.replace_body(copy, body);
-        self.pure.push(true);
+        self.pure.insert(copy);
         self.producer(copy).is_some().then_some(copy)
     }
 
@@ -277,12 +277,12 @@ impl Fusion<'_> {
         };
         let body = matching(p, local(0), &[(list.empty, ended), (list.push, item)]);
         p.replace_body(id, body);
-        self.pure.push(true);
+        self.pure.insert(id);
         Some(counting)
     }
 
     fn takes(&self, id: FnId) -> bool {
-        self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Take))
+        self.recognised.sequence(id) == Some(SequenceOperation::Take)
     }
 }
 

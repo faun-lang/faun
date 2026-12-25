@@ -5,8 +5,8 @@ PCG32.
 
 Pass the returned generator to the next draw. Using the old one again repeats
 the draw. `choice` and `shuffle` take a 32-bit draw modulo the range, so some
-results can be slightly more likely than others. Do not use this generator for
-cryptographic secrets.
+results can be slightly more likely than others. Draw cryptographic secrets
+from `host.entropy` instead.
 
 ## Examples
 

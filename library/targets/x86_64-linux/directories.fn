@@ -1,11 +1,20 @@
 # Directories under the working directory, and their entries. Only the Linux
 # target implements them, so they are a separate capability.
 
-import faun {Succ}
-import shared.types {Entry, Kind, Info, OpenError, ListError, InspectError, CloseError}
-import system {open!}
+import shared.types {
+  Entry, Kind, Info, OpenError, ListError, InspectError, SyncError, CloseError
+}
 import calls {
-  Handle, outcome, opened, path, is_passing, open_error, close_error, directory_error
+  Handle,
+  outcome,
+  opened!,
+  is_passing,
+  path,
+  open_beneath!,
+  sync_file!,
+  open_error,
+  close_error,
+  directory_error,
 }
 
 export {Directories.*, Directory}
@@ -19,10 +28,8 @@ Directories : [Directories].(
   # `..` or a link, `Error(NotADirectory)` for a file and `Error(Malformed)`
   # for a zero byte.
   open! : (Directories, Str) => Result(Directory, OpenError)
-  open!(_, name) -> (
-    path = path(name)?
-    opening!(path, 8)
-  )
+  open!(_, name) ->
+    open_beneath!(path(name)?, directory_flags, 0).map(Directory).map_error(open_error)
 )
 
 # An open directory. Call `close!` when finished.
@@ -54,8 +61,14 @@ Directory : [Directory(Handle)].(
   open_directory! : (Directory, Str) => Result(Directory, OpenError)
   open_directory!(Directory(handle), name) -> (
     path = component(name)?
-    opening_in!(handle, path, 8)
+    opening_in!(handle, path, 8).map(Directory).map_error(open_error)
   )
+
+  # Waits until storage has every change to the directory's entries so far, so
+  # that a file created, renamed or removed in it remains so after a loss of
+  # power. The contents of a file need its own `sync!`.
+  sync! : Directory => Result({}, SyncError)
+  sync!(Directory(handle)) -> sync_file!(handle)
 
   # Closes the directory. The directory cannot be used again, even on
   # failure.
@@ -86,32 +99,15 @@ stat_bytes = 144
 listing_room : Nat
 listing_room = 32768
 
-# Opens `path`. Tries again, up to `tries` times, after an error that
-# `is_passing` accepts.
-opening! : (List(U8), Nat) => Result(Directory, OpenError)
-opening!(path, tries) ->
-  opening_again!(path, tries, opened(open!(path, directory_flags, 0)))
-
-opening_again! : (List(U8), Nat, Result(Handle, Nat)) => Result(Directory, OpenError)
-opening_again!(_, _, Ok(handle)) -> Ok(Directory(handle))
-opening_again!(path, Succ(tries), Error(code)) if is_passing(code) then
-  opening!(path, tries)
-opening_again!(_, _, Error(code)) -> Error(open_error(code))
-
-# Opens `path` in `directory`, as `opening!` does in the working directory.
-opening_in! : (Handle, List(U8), Nat) => Result(Directory, OpenError)
-opening_in!(directory, path, tries) -> (
-  opening_in_again!(
-    directory, path, tries, opened(directory.open_in!(path, entry_flags))
+# Opens a path in the directory, again some times at most where a signal came
+# or the name moved.
+opening_in! : (Handle, List(U8), Nat) => Result(Handle, Nat)
+opening_in!(directory, path, tries) ->
+  opened!(directory.open_in!(path, entry_flags)) is (
+    Error(code) if is_passing(code) & tries > 0 then
+      opening_in!(directory, path, tries - 1)
+    opened then opened
   )
-)
-
-opening_in_again! :
-  (Handle, List(U8), Nat, Result(Handle, Nat)) => Result(Directory, OpenError)
-opening_in_again!(_, _, _, Ok(handle)) -> Ok(Directory(handle))
-opening_in_again!(directory, path, Succ(tries), Error(code)) if is_passing(code) then
-  opening_in!(directory, path, tries)
-opening_in_again!(_, _, _, Error(code)) -> Error(open_error(code))
 
 # Returns `name` as the system reads it, if it is a single part of a path.
 component : Str -> Result(List(U8), [Escapes, Malformed])
@@ -133,8 +129,8 @@ expect component("...") == Ok("...".to_utf8().append(0))
 # last read.
 listed! : (Handle, List(Entry)) => Result(List(Entry), ListError)
 listed!(directory, found) -> (
-  (bytes, answer) = directory.read_directory!([], listing_room)
-  read = outcome(answer).map_error(directory_error)?
+  (bytes, result) = directory.read_directory!([], listing_room)
+  read = outcome(result).map_error(directory_error)?
   if read == 0 then Ok(found)
   else listed!(directory, entries_in!(directory, bytes, 0, found)?)
 )
@@ -212,8 +208,8 @@ listed_kind(_) -> Special
 # Looks up `path` in the directory, without following a link.
 inspected! : (Handle, List(U8)) => Result(Info, [Missing, Denied, Other(Nat)])
 inspected!(directory, path) -> (
-  (stat, answer) = directory.status!(path, not_following, stat_bytes)
-  _ = outcome(answer).map_error(directory_error)?
+  (stat, result) = directory.status!(path, not_following, stat_bytes)
+  _ = outcome(result).map_error(directory_error)?
   Ok(info(stat))
 )
 

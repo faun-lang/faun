@@ -21,13 +21,14 @@
 //!
 //! Skipped work must be unobservable, so only pure definitions take part.
 
+use super::pure::Pure;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::sequence::{SequenceConstructors, sequence};
 use super::walk;
 use super::{
@@ -35,7 +36,7 @@ use super::{
 };
 
 pub(crate) fn heads(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let sites = sites(program, &recognised);
     if sites.is_empty() {
         return;
@@ -128,7 +129,7 @@ fn sites(program: &Program, recognised: &Recognised) -> HashMap<ExprId, Reading>
     let mut finder = Finder {
         program,
         recognised,
-        pure: program.graph().pure(program, recognised),
+        pure: Pure::of(program),
         sites: HashMap::default(),
     };
     for id in (0..program.functions().len()).map(FnId::at) {
@@ -144,7 +145,7 @@ fn sites(program: &Program, recognised: &Recognised) -> HashMap<ExprId, Reading>
 struct Finder<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
-    pure: Vec<bool>,
+    pure: Pure,
     sites: HashMap<ExprId, Reading>,
 }
 
@@ -170,7 +171,7 @@ impl Finder<'_> {
     }
 
     fn takes_part(&self, id: FnId) -> bool {
-        self.pure[id.index()] && !self.recognised.is_recognised(id)
+        self.pure.contains(id) && !self.recognised.is_recognised(id)
     }
 
     /// Whether `id` returns two lists joined on some path.
@@ -363,7 +364,7 @@ impl Steps<'_> {
         let Expr::Call(callee, args) = self.program.expr(binding) else {
             return false;
         };
-        self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append)
+        self.recognised.sequence(callee) == Some(SequenceOperation::Append)
             && self.program.atoms(args)[0].0.index() == built
     }
 }
@@ -373,7 +374,7 @@ fn joined(program: &Program, recognised: &Recognised, id: ExprId) -> Option<[Ato
     let Expr::Call(callee, args) = program.expr(id) else {
         return None;
     };
-    (recognised.sequences.get(callee.index()) == Some(&Some(SequenceOperation::Prepend)))
+    (recognised.sequence(callee) == Some(SequenceOperation::Prepend))
         .then(|| program.atoms(args).try_into().ok())?
 }
 

@@ -10,6 +10,9 @@ mod locals;
 mod matches;
 mod semantic;
 
+use super::pure::Pure;
+use std::rc::Rc;
+
 use self::locals::{Locals, Mark};
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
@@ -18,8 +21,8 @@ use super::Operation::{Add, And, Div, Equals, LessThan, Mod, Monus, Mul, Or, Pow
 use super::budget::{Budget, FoldLimits, outgrows};
 use super::constant::{DecodedConstructor, OwnedConstant};
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
-use super::facts::Recognised;
 use super::inline::{InlineLimits, Inlining};
+use super::recognised::Recognised;
 use super::rules::{self, Step::Again, Step::Done};
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
@@ -149,7 +152,7 @@ pub(super) fn inline_loops(program: &mut Program) {
     const ROUNDS: usize = 3;
     for _ in 0..ROUNDS {
         let limits = InlineLimits::for_program(program);
-        let recognised = program.recognised().clone();
+        let recognised = program.recognised();
         let Some(inlining) = Inlining::for_loops(program, limits, &recognised) else {
             return;
         };
@@ -367,7 +370,7 @@ impl Rewrite<'_> {
 struct Rewrite<'a> {
     program: &'a mut Program,
     /// Preserve recognized equations so later passes can still recognize them.
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     inlining: Option<Inlining>,
     rules: Rules,
     budget: Budget,
@@ -381,7 +384,7 @@ struct Rewrite<'a> {
     /// that repeats one, such as a caller that inlined it, neither pays for
     /// it again nor retries one declined with as much work as it has left.
     evaluations: HashMap<(FnId, Vec<super::ConstId>), Evaluated>,
-    pure: Vec<bool>,
+    pure: Pure,
     /// The matches of the definition being rewritten that are the only
     /// reader of what they take apart, in the passes that read through.
     sole_readers: Vec<ExprId>,
@@ -474,14 +477,14 @@ impl<'a> Rewrite<'a> {
         only: Option<&[FnId]>,
     ) -> (Self, Vec<FnId>) {
         let recognised = if matches!(rules, Rules::Recognition) {
-            Recognised::none(program.functions().len())
+            Rc::default()
         } else {
-            program.recognised().clone()
+            program.recognised()
         };
         let pure = if rules.simplifies() || rules.reads_through() {
-            program.graph().pure(program, &recognised)
+            Pure::of(program)
         } else {
-            Vec::new()
+            Pure::default()
         };
         let order = order(program, rules, only);
         let rewrite = Self {
@@ -838,7 +841,7 @@ impl Rewrite<'_> {
     fn counted(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
         let (Some(SequenceOperation::Length), &[sequence]) =
-            (self.recognised.sequences[called.index()], args)
+            (self.recognised.sequence(called), args)
         else {
             return None;
         };
@@ -956,7 +959,7 @@ impl Rewrite<'_> {
         if super::split::as_length(self.program, called) && self.is_checked_length(args[0]) {
             return Some(Done(args[0]));
         }
-        if let Some(op) = self.recognised.sequences[called.index()] {
+        if let Some(op) = self.recognised.sequence(called) {
             return self.sequence_identity(op, called, args, scope).map(Done);
         }
         let (op, &[a, b]) = (self.op(called)?, args) else {
@@ -1238,7 +1241,7 @@ impl Rewrite<'_> {
         let right = self.program.constant(right).to_owned(budget).ok()?;
         let value = Evaluator {
             program: self.program,
-            operations: &self.recognised.operations,
+            recognised: &self.recognised,
         }
         .arithmetic(
             op,
@@ -1297,7 +1300,7 @@ impl Rewrite<'_> {
         let given = self.budget.remaining;
         let evaluator = Evaluator {
             program: self.program,
-            operations: &self.recognised.operations,
+            recognised: &self.recognised,
         };
         let mut given_bytes = 0;
         let evaluation = self.budget.evaluate(|budget| {
@@ -1358,7 +1361,7 @@ impl Rewrite<'_> {
             .collect();
         let evaluator = Evaluator {
             program: self.program,
-            operations: &self.recognised.operations,
+            recognised: &self.recognised,
         };
         let value = self.budget.evaluate(|budget| {
             let mut env = Vec::with_capacity(known.len());
@@ -1390,7 +1393,7 @@ impl Rewrite<'_> {
             })
             .collect();
         if matches!(
-            self.recognised.operations[called.index()],
+            self.recognised.operation(called),
             Some(Add | Mul | And | Or | Xor | Equals { .. })
         ) {
             operands.sort();
@@ -1407,8 +1410,7 @@ impl Rewrite<'_> {
     /// builders separate so each buffer can still grow in place.
     fn shareable(&self, called: FnId) -> bool {
         let result = self.program.function(called).result;
-        self.pure.get(called.index()) == Some(&true)
-            && (!self.is_recursive(result) || self.program.branches(result))
+        self.pure.contains(called) && (!self.is_recursive(result) || self.program.branches(result))
     }
 
     fn is_recursive(&self, ty: super::TypeId) -> bool {
@@ -1515,7 +1517,7 @@ impl Rewrite<'_> {
     }
 
     fn op(&self, called: FnId) -> Option<Operation> {
-        self.recognised.operations[called.index()]
+        self.recognised.operation(called)
     }
 
     fn op_call(&self, scope: &Scope, atom: Atom) -> Option<BinaryCall> {

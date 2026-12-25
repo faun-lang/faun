@@ -40,6 +40,13 @@ pub struct Data {
     pub wrapper: Option<h::WrapperDecl>,
 }
 
+impl Data {
+    /// Whether nothing says how its values are built.
+    pub(crate) const fn is_opaque(&self) -> bool {
+        self.constructors.is_empty() && self.wrapper.is_none()
+    }
+}
+
 pub(crate) struct BoundName<'a> {
     pub(crate) local: h::LocalId,
     pub(crate) scope: &'a h::Body,

@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 
+use super::recognised::Recognised;
 use crate::{Atom, Body, ByteSet, CtorId, Expr, ExprId, FnId, Local, Operation, Range, TypeShape};
 
 use crate::{Facts, Program, scoped};
@@ -21,7 +22,7 @@ impl Facts {
         };
         let analysis = Ascii {
             program,
-            operations: &self.recognised().operations,
+            recognised: self.recognised(),
         };
         let Some(writer) = Writer::of(&analysis, self, function) else {
             return false;
@@ -42,7 +43,7 @@ impl Facts {
     pub fn search(&self, program: &Program, function: FnId) -> Option<Search> {
         let analysis = Ascii {
             program,
-            operations: &self.recognised().operations,
+            recognised: self.recognised(),
         };
         if let Some(pair) = analysis.search_pair(function) {
             return Some(pair);
@@ -64,7 +65,7 @@ impl Facts {
     pub fn byte_limit(&self, program: &Program, function: FnId) -> Option<u64> {
         let (limit, yes) = Ascii {
             program,
-            operations: &self.recognised().operations,
+            recognised: self.recognised(),
         }
         .test(function)?;
         (program.ctors(program.function(function).result).len() == 2
@@ -88,7 +89,7 @@ impl Facts {
         }
         let (limit, yes) = Ascii {
             program,
-            operations: &self.recognised().operations,
+            recognised: self.recognised(),
         }
         .test(function)?;
         let tag = u64::from(program.tag(yes));
@@ -96,13 +97,10 @@ impl Facts {
     }
 }
 
-pub(super) fn all_below(
-    program: &Program,
-    operations: &[Option<Operation>],
-) -> Vec<Option<(u64, u64)>> {
+pub(super) fn all_below(program: &Program, recognised: &Recognised) -> Vec<Option<(u64, u64)>> {
     let analysis = Ascii {
         program,
-        operations,
+        recognised,
     };
     program
         .function_ids()
@@ -209,7 +207,7 @@ const MOST_CHEAP_STOPS: usize = 4;
 
 struct Ascii<'a> {
     program: &'a Program,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
 }
 
 struct Scan {
@@ -344,7 +342,7 @@ impl Round<'_> {
         };
         let answer = |holds, yes, no| Some(Passed::Constructor(if holds { yes } else { no }));
         match (
-            self.ascii.operations[callee.index()]?,
+            self.ascii.recognised.operation(callee)?,
             known[left.0.index()],
             known[right.0.index()],
         ) {
@@ -526,7 +524,7 @@ impl Ascii<'_> {
         let p = self.program;
         match p.expr(expr) {
             Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => true,
-            Expr::Call(callee, _) => self.operations[callee.index()].is_some(),
+            Expr::Call(callee, _) => self.recognised.operation(callee).is_some(),
             Expr::Match(_, arms) => p.arms(arms).iter().all(|arm| {
                 let bindings = p.bindings(arm.body.bindings);
                 bindings.iter().all(|&expr| self.computes(expr)) && self.computes(arm.body.tail)
@@ -581,7 +579,7 @@ impl Ascii<'_> {
         let Expr::Call(compare, args) = p.expr(test) else {
             return None;
         };
-        let operation = self.operations[compare.index()]?;
+        let operation = self.recognised.operation(compare)?;
         let ordered = [item, local(base)];
         let flipped = [local(base), item];
         let either = matches!(operation, Operation::Equals { .. });

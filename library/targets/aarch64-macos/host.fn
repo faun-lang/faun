@@ -23,6 +23,7 @@ import shared.types {
   ReadError,
   LinesError,
   WriteError,
+  SyncError,
   CloseError,
   EntropyError,
   Instant,
@@ -34,6 +35,8 @@ import shared.types {
   ConnectError,
   ReceiveError,
   SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
   WatchError,
   PresentError,
   dbg_hidden,
@@ -41,10 +44,11 @@ import shared.types {
 import shared.lines {write_every_line!}
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, dbg_shown}
+import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown}
 import files {Files.*, InputFile, OutputFile, EditFile}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
+import environment {Environment, read_environment!}
 import clocks {WallClock.*, MonotonicClock.*}
 import network {
   Listeners.*,
@@ -52,7 +56,7 @@ import network {
   WatchedTcpListener,
   Connections.*,
   TcpStream,
-  NonblockingTcpStream,
+  ConnectingTcpStream,
   WatchedTcpStream,
   Datagrams.*,
   UdpSocket,
@@ -62,12 +66,15 @@ import network {
   StopRequests.*,
   WatchedStopRequests,
 }
+import tasks {both!, all!, first!, each_at_once!, with_shared!, Shared}
+import orders {try_every_order!, World, Tried}
 import windows {Windows.*, Window, WindowError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
 export {
   # The program
   Host.*,
+  Environment,
   # Streams
   Stdin,
   WatchedStdin,
@@ -95,7 +102,7 @@ export {
   WatchedTcpListener,
   Connections,
   TcpStream,
-  NonblockingTcpStream,
+  ConnectingTcpStream,
   WatchedTcpStream,
   Datagrams,
   UdpSocket,
@@ -108,6 +115,16 @@ export {
   Change,
   StopRequests,
   WatchedStopRequests,
+  # Tasks
+  both!,
+  all!,
+  first!,
+  each_at_once!,
+  with_shared!,
+  Shared,
+  try_every_order!,
+  World,
+  Tried,
   # Windows
   Windows,
   Window,
@@ -118,6 +135,7 @@ export {
   ReadError,
   LinesError,
   WriteError,
+  SyncError,
   CloseError,
   EntropyError,
   BindError,
@@ -125,6 +143,8 @@ export {
   ConnectError,
   ReceiveError,
   SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
   WatchError,
   WindowError,
   PresentError,
@@ -192,14 +212,16 @@ Host : {
   args! : Host => List(List(U8))
   args!(_) -> arguments!(argument_count!({}), argument_byte!)
 
+  # Returns the environment variables the program was started with. They often
+  # hold secrets, so pass a library only those it needs.
+  environment! : Host => Environment
+  environment!(_) -> read_environment!({})
+
   # Writes the text to standard output. Exits with status 1 on failure.
   #
   # Use `host.stdout.write!` to handle the error yourself.
   print! : (Host, Str) => {}
-  print!(host, text) -> host.stdout.write!(text.to_utf8()) is (
-    Ok(_) then {}
-    Error(_) then host.exit!(1)
-  )
+  print!(_, text) -> print_from!(text, U64.zero)
 
   # Writes the text followed by a newline to standard output. Exits with
   # status 1 on failure.

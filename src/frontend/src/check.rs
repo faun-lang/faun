@@ -215,7 +215,7 @@ fn appearance(ty: Ty, quantified: &[Ty], seen: &mut Vec<Ty>) {
 }
 
 use private_fields::FieldUse;
-use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, substitute};
+use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, replaced, substitute};
 use unimported::{SuspectTag, SuspectWord};
 
 /// Checks a program and elaborates it into typed HIR.
@@ -285,6 +285,24 @@ impl Environment {
         self.variable_names.retain(|name, _| kept(name));
         self.partial.retain(|name, _| kept(name));
         self.defined.retain(|name, _| kept(name));
+    }
+
+    /// The types of a constructor's fields in its declared type at `arguments`.
+    pub(crate) fn field_types(&self, constructor: Symbol, arguments: &[Ty]) -> Vec<Ty> {
+        let View::Function(fields, result) = self.constructors[&constructor].ty.view() else {
+            return Vec::new();
+        };
+        let View::Named(_, parameters) = result.view() else {
+            unreachable!("a constructor returns its declared type")
+        };
+        let argument = |leaf| {
+            let at = parameters.iter().position(|parameter| *parameter == leaf)?;
+            Some(arguments[at])
+        };
+        fields
+            .iter()
+            .map(|field| replaced(field, &argument))
+            .collect()
     }
 
     /// Snapshots store resolved types.

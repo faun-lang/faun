@@ -141,6 +141,7 @@ mod unroll;
 mod validate;
 mod whole_rounds;
 pub mod word_rotates;
+mod word_sums;
 mod words;
 
 pub use accumulate::accumulate;

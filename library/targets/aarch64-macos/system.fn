@@ -16,6 +16,8 @@ export {
   exit!,
   argument_count!,
   argument_byte!,
+  has_environment_entry!,
+  environment_byte!,
   socket!,
   option!,
   accept_from!,
@@ -24,6 +26,17 @@ export {
   watch!,
   events!,
   signal_action!,
+  is_tried!,
+  set_tried!,
+  Task.*,
+  Step.*,
+  Wrapped,
+  start_task!,
+  pause_task!,
+  resume_task!,
+  wrap,
+  unwrap,
+  key_of,
   class!,
   selector!,
   send!,
@@ -49,6 +62,7 @@ Handle : [Handle(U32)].(
   write_at! : (Handle, List(U8), U64) => Nat
   write_pieces! : (Handle, List(List(U8))) => Nat
   size! : Handle => Nat
+  sync! : Handle => Nat
   close! : Handle => Nat
   # Renames a name in the first directory to a name in the second, or removes a
   # name. Neither follows a link. Each name must have a single part, because a
@@ -61,8 +75,9 @@ Handle : [Handle(U32)].(
   connect! : (Handle, List(U8)) => Nat
   # Returns the number of the error that connecting failed with, or zero.
   connection_error! : Handle => Nat
-  # Returns the socket's own address, as `sockaddr` lays it out.
+  # Returns the socket's own address, as `sockaddr` lays it out, and its peer's.
   address! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  peer_address! : (Handle, List(U8), Nat) => (List(U8), Nat)
   # Sends bytes to an address.
   send_to! : (Handle, List(U8), List(U8)) => Nat
   # Receives a datagram. Returns the sender's address, 28 bytes long, then the
@@ -70,9 +85,15 @@ Handle : [Handle(U32)].(
   receive_from! : (Handle, List(U8), Nat) => (List(U8), Nat)
   # Ends one or both directions of the connection, as `shutdown` numbers them.
   shut! : (Handle, Nat) => Nat
+  # Waits until there may be something to read or room to write. The compiler rejects a
+  # program that may call one of the routines named `wait_…!` twice at once with one
+  # resource, since each of them is told of a change by itself.
+  wait_readable! : Handle => Nat
+  wait_writable! : Handle => Nat
   # Waits, up to a number of milliseconds, for any of the `poll` events in the
-  # mask. Returns one if the handle is ready, or zero if the time ran out.
-  wait_ready! : (Handle, Nat, Nat) => Nat
+  # mask, while no other task runs. Returns one if the handle is ready, or zero
+  # if the time ran out.
+  poll! : (Handle, Nat, Nat) => Nat
 )
 
 # One of the streams a program starts with, which it never closes.
@@ -81,7 +102,9 @@ Stream : [Stream(U32)].(
   write! : (Stream, List(U8)) => Nat
   write_pieces! : (Stream, List(List(U8))) => Nat
   size! : Stream => Nat
-  wait_ready! : (Stream, Nat, Nat) => Nat
+  poll! : (Stream, Nat, Nat) => Nat
+  # Waits for standard input, which everything in the program has.
+  wait_readable! : Stream => Nat
 )
 
 open! : (List(U8), Nat, Nat) => Nat
@@ -101,6 +124,11 @@ exit! : U8 => []
 argument_count! : {} => Nat
 argument_byte! : (Nat, Nat) => U8
 
+# Zero where the environment has no entry at a place, and the byte at a place in
+# an entry, `NAME=value`, which ends with a zero byte. Nothing checks the place.
+has_environment_entry! : Nat => Nat
+environment_byte! : (Nat, Nat) => U8
+
 # Some of these take an address, and others read past the end of a list that is
 # too short. So only `calls` calls them.
 socket! : (Nat, Nat, Nat) => Nat
@@ -112,6 +140,34 @@ watch! : (Handle, Nat, Nat, List(U8)) => Nat
 # Waits for events, up to a number of nanoseconds.
 events! : (Handle, Nat, Nat) => (List(U8), Nat)
 signal_action! : (Nat, List(U8)) => Nat
+
+# A word that starts as zero, and says whether a test answers in the system's place.
+is_tried! : {} => Nat
+set_tried! : Nat => {}
+
+# The compiler writes the bodies of these, for functions that take turns on one thread.
+#
+# `start_task!` calls the function with the value and returns what it returns, or `Paused`
+# at the first call of `pause_task!` in it, with what that was passed and the rest of the
+# work. `resume_task!` goes on with the rest until it pauses again, where that call of
+# `pause_task!` returns the answer. Outside a task `pause_task!` returns its second
+# argument.
+Task(answer) : [Task(answer)]
+Step(ask, answer) : [Done(Bool, Wrapped), Paused(ask, Task(answer))]
+
+start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)
+pause_task! : (ask, answer) => answer
+resume_task! : (Task(answer), answer) => Step(ask, answer)
+
+# A value of any type, so that tasks that return different ones have one type. Unwrap it as
+# what it was.
+Wrapped : [Wrapped]
+wrap : a -> Wrapped
+unwrap : Wrapped -> a
+
+# Puts what a value is made of before the rest of a chain of numbers, for a value of any
+# type and also for a task, so that a test can tell whether two are the same.
+key_of : (a, chain) -> chain
 
 # The address of an AppKit or Core Graphics object, or zero. The program owns
 # the object until it is released.

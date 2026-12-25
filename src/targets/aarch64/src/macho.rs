@@ -488,12 +488,19 @@ fn dylib(out: &mut Bytes, library: Library) {
     out.bytes(&vec![0; size - 24 - path.len()]);
 }
 
+/// macOS 15.4, the first whose `open` has `O_RESOLVE_BENEATH`. An older one
+/// ignores the flag, and this version too: dyld reads it only to explain a
+/// failure to load, and the kernel does not check it.
+///
+/// From an SDK of 26 on, dyld requires an `LC_UUID` as well.
+const VERSION: u32 = 0x000F_0400;
+
 fn build_version(out: &mut Bytes) {
     out.le32(0x32); // LC_BUILD_VERSION
     out.le32(24);
     out.le32(1); // PLATFORM_MACOS
-    out.le32(0x000B_0000); // macOS 11.0, the first Apple Silicon release
-    out.le32(0x000B_0000);
+    out.le32(VERSION); // the oldest that runs it
+    out.le32(VERSION); // the SDK, whose rules dyld holds the image to
     out.le32(0); // no tool records
 }
 
@@ -588,16 +595,20 @@ fn signature(signed: &[u8]) -> Vec<u8> {
 mod tests {
     use faun_machine::ir::{Class, Program, Returns};
     use faun_machine::programs;
-    use faun_machine::targets::Target;
+    use faun_machine::programs::image;
+    use faun_machine::targets::{SymbolTable, compile};
 
     use crate::Aarch64Macos;
 
     /// The 13 load commands include the code signature and the dyld entry point.
     #[test]
     fn emits_arm64_macho_header() {
-        let image = Aarch64Macos
-            .compile_machine_ir(&programs::hello_world())
-            .unwrap();
+        let image = compile(
+            &Aarch64Macos,
+            &programs::hello_world(),
+            SymbolTable::Omitted,
+        )
+        .unwrap();
         assert_eq!(&image[..4], &0xFEED_FACFu32.to_le_bytes());
         assert_eq!(&image[4..8], &0x0100_000Cu32.to_le_bytes());
         assert_eq!(&image[16..20], &13u32.to_le_bytes());
@@ -629,7 +640,7 @@ mod tests {
     fn leaves_zeroed_globals_out_of_the_file() {
         let mut program = programs::branches_on_a_flag_it_read();
         program.global(&vec![0; 100_000]);
-        let image = Aarch64Macos.emit(&program);
+        let image = image(&Aarch64Macos, &program);
         let (segments, [signed, signature]) = commands(&image);
         let names: Vec<&str> = segments.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["__PAGEZERO", "__TEXT", "__DATA", "__LINKEDIT"]);
@@ -679,7 +690,7 @@ mod tests {
             let pushed = b.call_one(pool, &[]);
             b.call(exit, &[pushed]);
         });
-        let image = Aarch64Macos.emit(&program);
+        let image = image(&Aarch64Macos, &program);
         let (libraries, [at, size]) = libraries_and_binds(&image);
         assert_eq!(
             libraries,
@@ -704,7 +715,7 @@ mod tests {
 
     #[test]
     fn binds_nothing_for_a_program_that_calls_no_library() {
-        let image = Aarch64Macos.emit(&programs::hello_world());
+        let image = image(&Aarch64Macos, &programs::hello_world());
         let (libraries, [at, size]) = libraries_and_binds(&image);
         assert_eq!(libraries, ["/usr/lib/libSystem.B.dylib"]);
         assert_eq!([at, size], [0, 0]);
@@ -712,7 +723,7 @@ mod tests {
 
     #[test]
     fn maps_no_file_for_a_program_without_globals() {
-        let image = Aarch64Macos.emit(&programs::hello_world());
+        let image = image(&Aarch64Macos, &programs::hello_world());
         let (segments, [signed, signature]) = commands(&image);
         let [_, text, data, linkedit] = [0, 1, 2, 3].map(|at| segments[at].1);
         assert_eq!((data[1], data[2], data[3]), (0x4000, text[3], 0));

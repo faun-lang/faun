@@ -29,18 +29,20 @@
 //! the definitions putting one element or one list after another are
 //! written here, as recognized sequence operations, where none is found.
 
+use std::rc::Rc;
+
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::{Arm, Atom, Body, CtorId, Expr, FnId, Local, Program, SequenceOperation, TypeId};
 use super::{TypeShape, type_shape};
 
 /// Rewrite every walk building a list on the way out to build it front to
 /// back.
 pub(crate) fn forward(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let count = program.functions().len();
     let mut writer = Writer {
         recognised,
@@ -286,7 +288,7 @@ struct Helpers {
 
 struct Writer<'a> {
     program: &'a mut Program,
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     helpers: HashMap<TypeId, Helpers>,
 }
 

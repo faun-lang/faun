@@ -7,6 +7,7 @@ use super::{
     Program, Scope, SequenceOperation, TypeShape, copy, countdown, scoped, type_shape, walk,
 };
 use crate::inplace::Operations;
+use crate::recognised::Meaning;
 
 struct Map {
     index: usize,
@@ -48,17 +49,12 @@ impl Indexed<'_> {
     }
 
     fn equality(&self, ty: crate::TypeId) -> Option<Comparison> {
-        self.recognised
-            .operations
-            .iter()
-            .enumerate()
-            .find_map(|(i, op)| {
-                let Some(Operation::Equals { yes, no }) = *op else {
-                    return None;
-                };
-                let callee = FnId::at(i);
-                (self.program.params(callee) == [ty, ty]).then_some(Comparison { callee, yes, no })
-            })
+        self.recognised.iter().find_map(|(callee, meaning)| {
+            let Meaning::Arithmetic(Operation::Equals { yes, no }) = meaning else {
+                return None;
+            };
+            (self.program.params(callee) == [ty, ty]).then_some(Comparison { callee, yes, no })
+        })
     }
 
     /// Whether every read of `list` is at `index`.
@@ -135,7 +131,7 @@ fn entries(
             // A slice often shares a larger backing list and is unlikely
             // to match the output length. Avoid cloning the loop for it.
             if let Some(Expr::Call(g, _)) = value(plan.list)
-                && recognised.sequences.get(g.index()) == Some(&Some(SequenceOperation::Drop))
+                && recognised.sequence(g) == Some(SequenceOperation::Drop)
             {
                 return;
             }

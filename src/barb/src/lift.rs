@@ -9,6 +9,7 @@ pub(super) mod invariant;
 pub(super) mod periodic;
 
 use super::program::FunctionBody;
+use super::pure::Pure;
 use std::collections::HashMap;
 
 use super::copy::{self, Scope};
@@ -23,9 +24,9 @@ pub(super) fn lift(program: &mut Program) {
     let entry = program.entry();
     let reached = super::sweep::reached(program, entry).functions;
     let once = super::once::find_single_calls(program, entry, &reached);
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let graph = program.graph();
-    let pure = graph.pure(program, &recognised);
+    let pure = Pure::of(program);
     let recursive = graph.recursive();
     let mut lifter = Lifter {
         pure,
@@ -61,7 +62,7 @@ pub(super) fn lift(program: &mut Program) {
 }
 
 struct Lifter {
-    pure: Vec<bool>,
+    pure: Pure,
     recursive: Vec<bool>,
     recognized: Vec<bool>,
     entry: FnId,
@@ -295,7 +296,7 @@ enum Level {
 }
 
 struct Analysis<'a> {
-    pure: &'a [bool],
+    pure: &'a Pure,
     levels: Vec<Level>,
     roots: Vec<Root>,
     calls: Vec<Closing>,
@@ -308,7 +309,7 @@ struct Root {
 }
 
 impl<'a> Analysis<'a> {
-    fn new(pure: &'a [bool], count: usize, given: impl Fn(usize) -> bool) -> Self {
+    fn new(pure: &'a Pure, count: usize, given: impl Fn(usize) -> bool) -> Self {
         Self {
             pure,
             levels: (0..count)
@@ -423,7 +424,7 @@ impl<'a> Analysis<'a> {
             Expr::Call(callee, args) => {
                 // Calling a constant is already a one-time computation.
                 work = !program.params(callee).is_empty();
-                self.pure[callee.index()]
+                self.pure.contains(callee)
                     && !matches!(
                         super::type_shape(program, program.function(callee).result),
                         super::TypeShape::Uninhabited

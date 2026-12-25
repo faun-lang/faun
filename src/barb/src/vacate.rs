@@ -1,35 +1,42 @@
-//! An element read from a list whose only use after that is having the
-//! element written over: the read takes it out.
+//! Take an element out of a list while it is changed, so that it can be changed
+//! in place.
 //!
 //! ```text
 //! match drop(list, index)               match drop(list, index)
 //!   cons(found, _) =>                     cons(found, _) =>
-//!     changed = f(found)            =>      kept = replace(list, index, other)
+//!     changed = f(found)            =>      kept = replace(list, index, [])
 //!     replace(list, index, changed)         changed = f(found)
 //!                                           replace(kept, index, changed)
 //! ```
 //!
-//! While the list holds the element, `f` is given a second reference to it
-//! and has to copy what it changes, and a walk down a tree of lists copies
-//! one at every level. Whatever the list holds at `index` is written over
-//! before anything reads it, so it may hold a small constant until then.
+//! Suppose `list` is a list of lists and `f` appends to the one it is given. On
+//! the left, `list` still contains `found` during the call, so `f` has to copy it.
+//! On the right, `f` can append in place, as long as nothing else refers to
+//! `list`. In a tree of nested lists, this saves a copy at every level.
 //!
-//! Where only a part of the element is changed, only that part is taken
-//! out: `other` is the element built again without it, so writing the
-//! element over writes what changed and no more.
+//! If only one field of the element changes, the rest of the element can stay in
+//! the list. A constant, such as `[]`, replaces that field, and any other field
+//! that contains a list or tree and is used later.
 //!
-//! It goes just before whatever is first given the element, or a part of it,
-//! that may hand it back changed: taking out what is only looked at writes
-//! the list twice and saves nothing. Every path from there has to write the
-//! element over, or a shared list would be copied for nothing, and nothing
-//! else may read the list, or what follows the element in it.
+//! The element is taken out just before a call that could return it changed, or
+//! before an item is added to its front. If the change is in one arm of a match
+//! and the element is written back after the match, it is taken out before the
+//! match. Three conditions apply:
+//!
+//! - The call must be able to return something of the type it is passed, and that
+//!   type must be able to contain a list or tree. A call that only reads the
+//!   element gains nothing.
+//! - Every path after that must write the element back. On a path that didn't,
+//!   the list would be written, and copied if it is shared, for nothing.
+//! - Only those writes may read the list. Nothing may read the result of the
+//!   `drop`, or the rest of the list after the element.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::constant::Value;
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::scoped::{self, Origin};
 use super::sequence::sequence;
 use super::walk::{nested, operands, reads};
@@ -38,10 +45,8 @@ use super::{
     TypeId, TypeShape, type_shape,
 };
 
-/// Take each element out of the list it is read from, where it is written
-/// back changed.
 pub(crate) fn vacate(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let mut bodies = Vec::new();
     let mut fillers = Fillers::default();
     for id in (0..program.functions().len()).map(FnId::at) {
@@ -76,53 +81,54 @@ pub(crate) fn vacate(program: &mut Program) {
     program.replace_bodies(bodies);
 }
 
-/// An element to take out, before the expression it is kept by.
+/// An element to take out of its list.
 #[derive(Clone)]
 struct Take {
     list: Atom,
     index: Option<Atom>,
     replace: FnId,
-    /// The matches before this that took the element apart, outermost first,
-    /// towards the part that is changed.
+    /// The matches that lead from the element to the field that is taken out,
+    /// outermost first. Empty if the whole element is taken out.
     opened: Vec<Opened>,
-    /// The fields of those matches that something else may change later.
+    /// The fields of those matches that are used later, other than as constructor
+    /// arguments. Those that can contain a list or tree are taken out too.
     given: Vec<Atom>,
-    /// The calls writing the element over.
+    /// The calls that write the element back.
     writes: Vec<ExprId>,
 }
 
-/// One match on the way to a part of an element.
+/// A match on an element, or on one of its fields.
 #[derive(Clone, Copy)]
 struct Opened {
     ctor: CtorId,
     /// The level of its first field.
     level: usize,
-    /// Which field holds the part.
+    /// The index of the field that is taken out, or that contains it.
     at: usize,
 }
 
 /// An element read from a list.
 #[derive(Clone)]
 struct Reading {
-    /// The match that read it.
     matched: ExprId,
     list: Atom,
-    /// None for the first element, read without dropping any.
+    /// `None` for the first element, which is read without a `drop`.
     index: Option<Atom>,
-    /// The local that holds the element.
     element: Atom,
-    /// The list from the element on, which was matched.
+    /// The list that was matched, which starts with the element.
     from: Atom,
-    /// The list past the element, where the element is in its scope.
+    /// The rest of that list. `None` if the match returned the element, since the
+    /// rest is then out of scope.
     after: Option<Atom>,
     opened: Vec<Opened>,
 }
 
-/// A body being read, and the expression reached in it.
+/// A body that is being searched, and the position of the search in it.
 struct Reached {
     exprs: Vec<ExprId>,
     at: usize,
-    /// The level it had come to there: locals from there on are others.
+    /// The number of locals in scope there. Expressions after it in this body use
+    /// the numbers from here on for other locals.
     level: usize,
 }
 
@@ -130,16 +136,16 @@ struct Finder<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
     origins: Vec<Origin>,
-    /// The bodies around the expression being read, outermost first.
+    /// The bodies that contain the current expression, outermost first.
     around: Vec<Reached>,
-    /// The reads whose elements are out where the expression being read is.
+    /// The matches whose elements are already taken out at this point.
     taken: Vec<ExprId>,
     found: Vec<(ExprId, Take)>,
 }
 
 impl<'a> Finder<'a> {
-    /// What to take out in `body`, whose locals start at level `arity`, and
-    /// the expression each goes just before.
+    /// The elements to take out in the body of a function with `arity`
+    /// parameters, each with the expression to take it out before.
     fn found(
         program: &'a Program,
         recognised: &'a Recognised,
@@ -158,8 +164,8 @@ impl<'a> Finder<'a> {
         finder.found
     }
 
-    /// Finds what to take out in `body`, answering the elements it may
-    /// change and leaves for a body around it to write over.
+    /// Search `body`. Returns the changed elements that it couldn't take out,
+    /// because an enclosing body might write them back.
     fn body(&mut self, body: Body) -> Vec<Reading> {
         let program = self.program;
         let (outer, taken) = (self.origins.len(), self.taken.len());
@@ -181,7 +187,7 @@ impl<'a> Finder<'a> {
             let reached = self.around.pop();
             exprs = reached.expect("the body being read").exprs;
             for reading in changed {
-                // An arm may leave an element that only it had in scope.
+                // The element can be a local of an arm that has ended.
                 if reading.element.0.index() >= self.origins.len()
                     || self.taken.contains(&reading.matched)
                 {
@@ -212,15 +218,12 @@ impl<'a> Finder<'a> {
         left
     }
 
-    /// The elements `callee` is given a part of in `args` and may hand back
+    /// The elements in `args`, whole or in part, that `callee` could return
     /// changed.
     fn given(&self, callee: FnId, args: &[Atom]) -> Vec<Reading> {
         use SequenceOperation::{Drop, Length, Take};
-        // A run of a list's elements is that list unchanged.
-        if matches!(
-            self.recognised.sequences[callee.index()],
-            Some(Drop | Length | Take)
-        ) {
+        // These return a part of the list or its length, but never change it.
+        if matches!(self.recognised.sequence(callee), Some(Drop | Length | Take)) {
             return Vec::new();
         }
         let result = self.program.function(callee).result;
@@ -235,7 +238,8 @@ impl<'a> Finder<'a> {
             .collect()
     }
 
-    /// The element whose list `ctor` puts one more in front of.
+    /// The element that `ctor` adds an item to the front of. The list it adds to
+    /// can be the element or one of its fields.
     fn pushed_onto(&self, ctor: CtorId, args: &[Atom]) -> Vec<Reading> {
         sequence(self.program, self.program.ctor(ctor).owner)
             .filter(|list| list.push == ctor)
@@ -244,7 +248,7 @@ impl<'a> Finder<'a> {
             .collect()
     }
 
-    /// The element `part` is, or was matched out of.
+    /// The list element that is `part` or contains it.
     fn reading(&self, part: Atom) -> Option<Reading> {
         let program = self.program;
         let (matched, ctor, at) = match self.origins[part.0.index()] {
@@ -270,8 +274,8 @@ impl<'a> Finder<'a> {
         Some(self.read(matched, on, part, Some(after)))
     }
 
-    /// The element that the match `matched`, bound as `element`, returns
-    /// where the list has one, and otherwise something in its place.
+    /// The element that the match `matched` returns, bound as `element`. This is
+    /// `list.get(index)` with a default for when the list is too short.
     fn returned(&self, matched: ExprId, element: Atom) -> Option<Reading> {
         let program = self.program;
         let Expr::Match(from, arms) = program.expr(matched) else {
@@ -282,7 +286,8 @@ impl<'a> Finder<'a> {
                 .is_some_and(|list| list.push == arm.ctor)
         })?;
         let list = sequence(program, program.ctor(arm.ctor).owner)?;
-        // The fields of the arm take the levels from the match's own on.
+        // The binding and the arm's first field have the same number, because
+        // the binding is not in scope inside the arm.
         let fields = element.0.index()..element.0.index() + program.fields(arm.ctor).len();
         let Expr::Atom(Atom(result)) = program.expr(arm.body.tail) else {
             return None;
@@ -293,7 +298,6 @@ impl<'a> Finder<'a> {
             .then(|| self.read(matched, from, element, None))
     }
 
-    /// The element `element`, read by the match `matched` on `from`.
     fn read(&self, matched: ExprId, from: Atom, element: Atom, after: Option<Atom>) -> Reading {
         let (list, index) = self
             .dropped(from)
@@ -309,7 +313,7 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// The list and count `rest` is what dropping leaves of.
+    /// The arguments of the `drop` that returned `rest`.
     fn dropped(&self, rest: Atom) -> Option<[Atom; 2]> {
         let Origin::Binding(drop) = self.origins[rest.0.index()] else {
             return None;
@@ -317,19 +321,19 @@ impl<'a> Finder<'a> {
         let Expr::Call(callee, args) = self.program.expr(drop) else {
             return None;
         };
-        (self.recognised.sequences[callee.index()] == Some(SequenceOperation::Drop))
+        (self.recognised.sequence(callee) == Some(SequenceOperation::Drop))
             .then(|| self.program.atoms(args).try_into().ok())?
     }
 
-    /// `reading`'s element taken out before the first of `exprs`, which may
-    /// change it, if every path past that writes it over and none reads its
-    /// list otherwise.
+    /// Plan to take the element out before the first of `exprs`, which is or
+    /// contains the change. `None` if [`Self::writes`] finds that it can't be.
     fn take(&mut self, reading: &Reading, exprs: &[ExprId]) -> Option<Take> {
         let writes = self.writes(reading, exprs)?;
         let Expr::Call(replace, _) = self.program.expr(*writes.first()?) else {
             return None;
         };
-        // A match within the first of `exprs` has yet to open its part.
+        // The first of `exprs` can be a match that contains the change. Fields
+        // bound inside that match are not in scope before it.
         let in_scope = |opened: &&Opened| opened.level < self.origins.len();
         let opened: Vec<_> = reading
             .opened
@@ -347,8 +351,9 @@ impl<'a> Finder<'a> {
         })
     }
 
-    /// The calls past the first of `exprs` that write `reading`'s element
-    /// over, if every path makes one and none reads its list otherwise.
+    /// The calls after the first of `exprs` that write the element back. `None`
+    /// if a path has no such call, if anything else reads the list, or if one of
+    /// the calls already writes back another element.
     fn writes(&mut self, reading: &Reading, exprs: &[ExprId]) -> Option<Vec<ExprId>> {
         let program = self.program;
         let mut writes = Vec::new();
@@ -381,8 +386,8 @@ impl<'a> Finder<'a> {
         only_written.then_some(writes)
     }
 
-    /// The fields that matches `opened` and `exprs` do more with than build
-    /// the element again.
+    /// The fields of `opened` that `exprs` use, other than as constructor
+    /// arguments.
     fn given_later(&self, opened: &[Opened], exprs: &[ExprId]) -> Vec<Atom> {
         let program = self.program;
         let used: Vec<_> = nested(program, exprs.iter().copied())
@@ -396,15 +401,15 @@ impl<'a> Finder<'a> {
         fields.filter(|field| used.contains(field)).collect()
     }
 
-    /// Whether every path through `exprs`, which stand at this level, writes
-    /// `reading`'s element over, adding the calls that do to `writes`.
+    /// Whether every path through `exprs` writes the element back. Adds the calls
+    /// that do to `writes`.
     fn written(&mut self, reading: &Reading, exprs: &[ExprId], writes: &mut Vec<ExprId>) -> bool {
         let program = self.program;
         let level = self.origins.len();
         let found = exprs.iter().any(|&expr| {
             let written = match program.expr(expr) {
                 Expr::Call(callee, args) => {
-                    let writes_over = self.recognised.sequences[callee.index()]
+                    let writes_over = self.recognised.sequence(callee)
                         == Some(SequenceOperation::Replace)
                         && matches!(*program.atoms(args), [list, index, value]
                             if list == reading.list && value != list && self.is_at(reading, index));
@@ -437,7 +442,7 @@ impl<'a> Finder<'a> {
         found
     }
 
-    /// Whether `index` counts to the element of `reading`.
+    /// Whether `index` is known to be the index of the element.
     fn is_at(&self, reading: &Reading, index: Atom) -> bool {
         let Some(at) = reading.index else {
             return scoped::is_empty(self.program, &self.origins, index);
@@ -446,13 +451,13 @@ impl<'a> Finder<'a> {
     }
 }
 
-/// The expressions of `body`, in the order they run.
+/// The bindings of `body` and then its tail.
 pub(super) fn exprs(program: &Program, body: Body) -> Vec<ExprId> {
     let bindings = program.bindings(body.bindings).iter().copied();
     bindings.chain([body.tail]).collect()
 }
 
-/// Whether a value of `ty` can hold a `wanted`.
+/// Whether a value of type `ty` can contain one of type `wanted`.
 fn holds(program: &Program, ty: TypeId, wanted: TypeId, seen: &mut Vec<TypeId>) -> bool {
     if ty == wanted {
         return true;
@@ -469,12 +474,12 @@ fn holds(program: &Program, ty: TypeId, wanted: TypeId, seen: &mut Vec<TypeId>) 
     })
 }
 
-/// Copies a body, taking elements out.
+/// Copies a body and takes out the elements in `takes`.
 struct Taking<'a> {
     program: &'a mut Program,
     fillers: &'a mut Fillers,
     takes: HashMap<ExprId, Vec<Take>>,
-    /// The list without its element, for each call to write it over.
+    /// For each call that writes an element back, the list to write it to.
     kept: HashMap<ExprId, Atom>,
 }
 
@@ -490,7 +495,7 @@ impl Taking<'_> {
     }
 
     fn expr(&mut self, id: ExprId, locals: &mut Vec<Atom>, scope: &mut Scope) -> Atom {
-        // Two arms may share an expression, so what goes before it stays.
+        // Two arms can share an expression, so its entry is used again.
         for take in self.takes.get(&id).cloned().into_iter().flatten() {
             let kept = self.take_out(&take, locals, scope);
             self.kept
@@ -529,7 +534,7 @@ impl Taking<'_> {
         self.program.terms.store_arms(&copied)
     }
 
-    /// The list of `take` without what it takes out.
+    /// Write the call that takes the element out, and return the new list.
     fn take_out(&mut self, take: &Take, locals: &[Atom], scope: &mut Scope) -> Atom {
         let index = take.index.map_or_else(
             || {
@@ -547,8 +552,9 @@ impl Taking<'_> {
         )
     }
 
-    /// What stays of the `ty` that `opened` takes apart: itself without the
-    /// part they come to, or without anything where it is the part.
+    /// Build what replaces a value of type `ty` in the list. If `opened` is empty,
+    /// this is a constant. Otherwise it is the same value with constants in the
+    /// field that `opened` leads to and in those of `take.given` that need one.
     fn left(
         &mut self,
         take: &Take,
@@ -590,7 +596,6 @@ impl Taking<'_> {
     }
 }
 
-/// The `count` that counts nothing.
 fn zero(program: &Program, count: TypeId) -> Expr {
     let zero = (0..)
         .take(program.ctors(count).len())
@@ -599,13 +604,13 @@ fn zero(program: &Program, count: TypeId) -> Expr {
     Expr::Con(zero.expect("a count starts at zero"), Range::default())
 }
 
-/// The constants left where something was taken out, by its type.
+/// The constant to leave in place of a value, for each type.
 #[derive(Default)]
 struct Fillers(HashMap<TypeId, Option<ConstId>>);
 
 impl Fillers {
-    /// What to leave where a `ty` was, or none where it holds nothing worth
-    /// taking out.
+    /// `None` if values of this type contain no list or tree, so that taking one
+    /// out saves no copy, or if the type has no finite value.
     fn of(&mut self, program: &mut Program, ty: TypeId) -> Option<ConstId> {
         *self.0.entry(ty).or_insert_with(|| {
             if !holds_storage(program, ty, &mut Vec::new()) {
@@ -617,8 +622,8 @@ impl Fillers {
     }
 }
 
-/// Whether a value of `ty` can hold a list or a tree, which an update
-/// would rather change than copy.
+/// Whether a value of type `ty` can contain a list or a tree, which are worth
+/// changing in place.
 pub(super) fn holds_storage(program: &Program, ty: TypeId, seen: &mut Vec<TypeId>) -> bool {
     if seen.contains(&ty) {
         return true;
@@ -640,8 +645,7 @@ pub(super) fn holds_storage(program: &Program, ty: TypeId, seen: &mut Vec<TypeId
     }
 }
 
-/// The value of `ty` built from its first constructor that ends: an empty
-/// list, a zero, a record of those.
+/// A small value of type `ty`, such as an empty list, zero, or a record of them.
 fn least(program: &Program, ty: TypeId, seen: &mut Vec<TypeId>) -> Option<Value> {
     if seen.contains(&ty) {
         return None;

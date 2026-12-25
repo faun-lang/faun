@@ -7,10 +7,10 @@
 //! breaker, a definition kept whole; folding reads each definition after
 //! what it calls, so a caller meets its callees' answers.
 
-use super::facts::Recognised;
 use super::index::Id;
 use super::model::{Body, Expr, FnId};
 use super::program::Program;
+use super::recognised::Recognised;
 
 /// The definitions expanding a call of must not, so that expanding every
 /// other one ends: in each round of calls, one that calls itself, and
@@ -97,58 +97,6 @@ impl Graph {
         recursive
     }
 
-    /// Which definitions are pure: what they return is all they do, so a call
-    /// may be shared, made later on only the paths that read its result, or left
-    /// out where nothing does. A definition is pure where it is a recognized
-    /// operation, or where it has a body and everything it calls is pure or in
-    /// its own round. An external routine whose name ends in `!`, and anything
-    /// reaching one, is not: the name of any other says that it does nothing
-    /// but return.
-    ///
-    /// A pure call may never return. One that nothing reads is still not
-    /// needed, as no pass over Barb replaces a read of a result by what is
-    /// known of it. A definition named with `!` that reaches a recursion is not
-    /// pure, though it reaches no routine, since a program may call one to stop
-    /// there.
-    pub(super) fn pure(&self, program: &Program, recognised: &Recognised) -> Vec<bool> {
-        let calls = &self.calls;
-        let returns = std::cell::OnceCell::new();
-        let may_stop = |id: FnId| {
-            let function = program.function(id);
-            // Fusion joins with `+` the names of definitions it found pure. A
-            // lambda's name says where it is written: "lambda in main!".
-            let name = program.name(function.name).split('+').next();
-            let name = name.unwrap_or_default();
-            function.body().is_some()
-                && name.contains('!')
-                && !name.starts_with("lambda in ")
-                && !returns.get_or_init(|| self.returns(recognised, |_| false))[id.index()]
-        };
-        let mut pure = vec![false; calls.len()];
-        let mut within = vec![false; calls.len()];
-        // Each round comes after every round it calls into.
-        for round in &self.rounds {
-            for id in round {
-                within[id.index()] = true;
-            }
-            let clean = round.iter().all(|&id| {
-                recognised.is_recognised(id)
-                // A number checked as a list's length does nothing else.
-                || super::split::as_length(program, id)
-                || is_pure_routine(program, id)
-                || (program.function(id).body().is_some()
-                    && calls[id.index()]
-                        .iter()
-                        .all(|callee| within[callee.index()] || pure[callee.index()]))
-            }) && !round.iter().any(|&id| may_stop(id));
-            for id in round {
-                within[id.index()] = false;
-                pure[id.index()] = clean;
-            }
-        }
-        pure
-    }
-
     /// Which definitions are known to return whatever they are passed, given
     /// those that count something down at every call to themselves. One in a
     /// round with others is not known to, however it recurses.
@@ -169,13 +117,6 @@ impl Graph {
         }
         returns
     }
-}
-
-fn is_pure_routine(program: &Program, id: FnId) -> bool {
-    program.function(id).provider().is_some_and(|provider| {
-        let name = program.name(provider);
-        !name.ends_with('!') && name != super::split::TOO_LONG
-    })
 }
 
 /// The rounds that calls make, each after every round it calls into, given

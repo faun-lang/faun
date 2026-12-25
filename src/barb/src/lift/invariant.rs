@@ -4,12 +4,13 @@
 
 use super::periodic::Window;
 use super::{Analysis, Level};
+use crate::pure::Pure;
 use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, inline, walk};
 
 pub(crate) fn lift(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let graph = program.graph();
-    let pure = graph.pure(program, &recognised);
+    let pure = Pure::of(program);
     let mut walks = graph.recursive();
     for id in program.function_ids() {
         walks[id.index()] &= !recognised.is_recognised(id);
@@ -33,13 +34,7 @@ struct Plan {
 }
 
 impl Plan {
-    fn find(
-        program: &Program,
-        id: FnId,
-        body: Body,
-        pure: &[bool],
-        walks: &[bool],
-    ) -> Option<Self> {
+    fn find(program: &Program, id: FnId, body: Body, pure: &Pure, walks: &[bool]) -> Option<Self> {
         let input = walk::top_match(program, body)?;
         let arms = program.arms(input.arms);
         let [back] = *crate::flow::calls_of(program, body, id).as_slice() else {
@@ -140,7 +135,7 @@ fn closed_match(program: &Program, analysis: &Analysis<'_>, expr: ExprId) -> Lev
     let mut work = false;
     for id in walk::nested(program, [expr]) {
         if let Expr::Call(f, _) = program.expr(id)
-            && !analysis.pure[f.index()]
+            && !analysis.pure.contains(f)
         {
             return Level::Open;
         }

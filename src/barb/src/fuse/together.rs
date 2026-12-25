@@ -196,7 +196,7 @@ impl Fusion<'_> {
                 }
             } else {
                 effects |= walk::nested(p, [expr])
-                    .any(|e| matches!(p.expr(e),Expr::Call(id,_) if !self.pure[id.index()]));
+                    .any(|e| matches!(p.expr(e),Expr::Call(id,_) if !self.pure.contains(id)));
                 if readers.is_empty() && effects {
                     return None;
                 }
@@ -221,7 +221,7 @@ impl Fusion<'_> {
     }
 
     pub(super) fn length(&self, id: FnId) -> bool {
-        self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Length))
+        self.recognised.sequence(id) == Some(SequenceOperation::Length)
     }
 
     // Carry all accumulators in one worker. Only its last step may
@@ -272,7 +272,7 @@ impl Fusion<'_> {
             });
         }
         let id = define(self.program, &params, &results, &steps);
-        self.pure.push(true);
+        self.pure.insert(id);
         self.consumer(id)?;
         self.groups.insert(ids, id);
         Some(id)

@@ -128,7 +128,7 @@ impl Types {
     /// Whether an object of type `actual` may be one of type `expected`:
     /// the two are one type, or one is a slot type the other is a member
     /// of, or both are slot types sharing a member.
-    fn overlap(&self, actual: super::TypeId, expected: super::TypeId) -> bool {
+    pub(super) fn overlap(&self, actual: super::TypeId, expected: super::TypeId) -> bool {
         if actual == expected {
             return true;
         }

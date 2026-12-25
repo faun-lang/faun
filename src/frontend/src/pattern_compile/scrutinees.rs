@@ -105,7 +105,7 @@ fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
         .first()
         .map(|branch| bound_last(branch))
         .unwrap_or_default();
-    for branch in &branches[1..] {
+    for branch in branches.iter().skip(1) {
         let bound = bound_last(branch);
         exports.retain(|local, _| bound.contains_key(local));
     }

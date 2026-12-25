@@ -114,6 +114,31 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub(crate) const fn is_name(self) -> bool {
+        matches!(self, Self::Ident | Self::EffectIdent | Self::TypeIdent)
+    }
+
+    pub(crate) const fn begins_expression(self) -> bool {
+        matches!(
+            self,
+            Self::Minus
+                | Self::Bang
+                | Self::EqEq
+                | Self::Number
+                | Self::Char
+                | Self::Decimal
+                | Self::Wild
+                | Self::StrStart
+                | Self::LBracket
+                | Self::LBrace
+                | Self::LParen
+                | Self::TypeIdent
+                | Self::Ident
+                | Self::EffectIdent
+                | Self::KwIf
+        )
+    }
+
     pub(crate) const fn is_opening(self) -> bool {
         matches!(
             self,

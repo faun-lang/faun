@@ -1,0 +1,96 @@
+# HTTP connections: a page, a few answers, and the way to a WebSocket. One connection
+# is one conversation, from its first request to its last.
+
+import http {
+  Request,
+  Response,
+  Method.*,
+  Conversation,
+  default_server_settings,
+  bytes,
+  text,
+  not_found,
+  with_header,
+}
+import websocket {accept}
+import sha1 {sha1}
+import faun {close_after!}
+import faun.host {Host, TcpStream, Shared}
+import room {Room}
+import page {serve_page!}
+import goodbye {close_after_writing!}
+
+export {serve_web!}
+
+serve_web! : (Host, Shared(Room), TcpStream) => {}
+serve_web!(host, room, client) -> (
+  conversation = Conversation.with_settings(default_server_settings)
+  last = converse!(host, room, client, conversation).ok_or([])
+  close_after_writing!(host, client, last)
+)
+
+# Returns what is still to be written once the conversation is over.
+converse! :
+  (Host, Shared(Room), TcpStream, Conversation) => Result(List(List(U8)), _)
+converse!(host, room, client, conversation) -> (
+  (conversation, request) = conversation.next_request!(host, client)?
+  room.change!(|state|
+    (state.count(|counts| {requests: counts.requests + 1, *counts}), {})
+  )
+  if request is {segments: ["live"], headers, *}
+    & accept(headers) is Ok(accepted) return (
+    unread = conversation.switch_protocols!(host, client, accepted)?
+    Ok(serve_page!(host, room, client, unread))
+  )
+  conversation = conversation.respond!(host, client, respond!(host, room, request))?
+  if conversation.is_over() then Ok([]) else converse!(host, room, client, conversation)
+)
+
+respond! : (Host, Shared(Room), Request) => Response
+respond!(host, room, request) -> request is (
+  {method: Get | Head, segments: [], *} then send_file!(host, "index.html")
+  {method: Get | Head, segments: ["health"], *} then text(200, "ok\n")
+  {method: Get | Head, segments: ["files"], *} then list_files!(host)
+  {method: Post, segments: ["say"], body, *} then (
+    said = Str.from_utf8(body).ok_or("?").trim()
+    room.change!(|state| (state.add(Said("someone with curl", said)), {}))
+    text(200, "said\n")
+  )
+  {method: Get | Head, segments: [name], *} then send_file!(host, name)
+  {method: Get | Head, *} then not_found
+  _ then with_header(text(405, "only GET\n"), "Allow", "GET, HEAD")
+)
+
+send_file! : (Host, Str) => Response
+send_file!(host, name) -> read_file!(host, name) is (
+  Ok(contents) then bytes(200, media_type(name), contents)
+  Error(_) then not_found
+)
+
+read_file! : (Host, Str) => Result(List(U8), _)
+read_file!(host, name) ->
+  close_after!(host.files.open!("site/${name}")?, .read_all!())
+
+media_type : Str -> Str
+media_type(name)
+  if name.ends_with(".html") then "text/html; charset=utf-8"
+  if name.ends_with(".css") then "text/css; charset=utf-8"
+  if name.ends_with(".js") then "text/javascript; charset=utf-8"
+  else "application/octet-stream"
+
+# Lists the files of the page with their SHA-1, each computed on another processor.
+list_files! : Host => Response
+list_files!(host) -> (
+  read = read_each!(host, ["index.html", "live.css", "live.js"])
+  lines = host.cores.map!(read, |(name, contents)|
+    "${Str.hex(sha1(contents))}  ${name}\n"
+  )
+  text(200, lines.join(""))
+)
+
+read_each! : (Host, List(Str)) => List((Str, List(U8)))
+read_each!(_, []) -> []
+read_each!(host, [name, *names]) -> (
+  contents = read_file!(host, name).ok_or([])
+  [(name, contents), *read_each!(host, names)]
+)

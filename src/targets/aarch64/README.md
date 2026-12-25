@@ -1,9 +1,9 @@
 # AArch64 macOS target
 
-This crate builds a self-signed Mach-O program for macOS on Apple Silicon. The
-program makes its system calls directly, with `svc #0x80`. It also loads
-libSystem, as every macOS program must. A program that opens a window calls
-functions of the Objective-C runtime, Core Foundation, Core Graphics and
+This crate builds a self-signed Mach-O program for macOS 15.4 or later on Apple
+Silicon. The program makes its system calls directly, with `svc #0x80`. It also
+loads libSystem, as every macOS program must. A program that opens a window
+calls functions of the Objective-C runtime, Core Foundation, Core Graphics and
 libSystem, and uses AppKit's classes through the runtime. dyld writes the
 addresses of these functions to a table in `__DATA` when it loads the
 libraries.

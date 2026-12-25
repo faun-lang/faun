@@ -2,7 +2,7 @@
 use super::ir::{
     Binary, Builder, Class, FunctionId, Offset, Program, Relation, Returns, ValueId, Width,
 };
-use super::targets::Target;
+use super::targets::{SymbolTable, Target, compile};
 
 pub(super) const ITERATIONS: u64 = 384;
 const OUTPUT_BYTES: usize = 20;
@@ -157,9 +157,7 @@ pub(super) fn check(target: &dyn Target, runner: Option<&str>, exit: NestedExit)
         },
     )
     .expect("legalization with a target-matching tiny heap");
-    let image = target
-        .compile_machine_ir(&scalar)
-        .expect("scalar compilation");
+    let image = compile(target, &scalar, SymbolTable::Omitted).expect("scalar compilation");
     let early_return = exit == NestedExit::EarlyReturn;
     let dir = std::env::temp_dir().join(format!(
         "faun-lifetimes-{}-{}-{early_return}",
@@ -167,7 +165,10 @@ pub(super) fn check(target: &dyn Target, runner: Option<&str>, exit: NestedExit)
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = target.write(&image, &dir.join("program")).unwrap();
+    let path = target
+        .image_file()
+        .write(&image, &dir.join("program"))
+        .unwrap();
     for argc in [1, 3] {
         execute(&path, runner, argc);
     }

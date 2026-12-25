@@ -10,6 +10,7 @@
 //! A natural has no such size, and is often bounded or summed across its
 //! rounds.
 
+use super::pure::Pure;
 use crate::{
     Atom, Expr, ExprId, FnId, Local, Program, TypeShape, numeric,
     scoped::{self, Origin},
@@ -20,12 +21,12 @@ use crate::{
 pub const ROUNDS_WRITTEN: usize = 16;
 
 pub(super) fn interchange(program: &mut Program) {
-    let recognised = program.recognised().clone();
-    let pure = program.graph().pure(program, &recognised);
+    let recognised = program.recognised();
+    let pure = Pure::of(program);
     let found: Vec<_> = program
         .function_ids()
         .filter_map(|id| {
-            if recognised.is_recognised(id) || !pure[id.index()] {
+            if recognised.is_recognised(id) || !pure.contains(id) {
                 return None;
             }
             Some((id, repeated_map(program, id)?))
