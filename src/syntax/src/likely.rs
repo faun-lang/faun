@@ -921,6 +921,21 @@ impl Unexpected<'_> {
                 foreign::tuple_position_in_lambda(self.code(last, self.at)?, &lambda),
             ));
         }
+        if self.kind_at(last) == Kind::Ident
+            && let Some(clause) = self.clause_with_members(self.text_at(last))
+        {
+            let written = self.code(last, self.at)?;
+            return Some(SyntaxError::new(
+                self.span(0, 0),
+                foreign::tuple_position_in_clause(written, &clause),
+            ));
+        }
+        if let Some((written, test)) = self.expectation_of_member(last) {
+            return Some(SyntaxError::new(
+                self.span(0, 0),
+                foreign::tuple_position_in_expectation(written, test.as_deref()),
+            ));
+        }
         let tuple = self
             .operand_start(last)
             .and_then(|first| self.code(first, last));
@@ -936,12 +951,73 @@ impl Unexpected<'_> {
     /// `|(_, second)| second` for `|p| p.1`, whose bars are at `bars` and
     /// where `tuple` is read only by position.
     fn lambda_with_members(&self, tuple: &str, bars: (usize, usize)) -> Option<String> {
-        let (open, close) = bars;
-        let last = self.expression_end(close + 1)?;
-        if (open..=last).any(|at| MEMBERS.contains(&self.text_at(at))) {
+        let (_, close) = bars;
+        let (parameters, body) = self.parameters_with_members(tuple, bars, close + 1)?;
+        let written = format!("|{parameters}| {body}");
+        is_short(&written).then_some(written)
+    }
+
+    /// `f((_, second)) -> second` for `f(p) -> p.1`, where the clause is on
+    /// one row and `tuple` is read only by position.
+    fn clause_with_members(&self, tuple: &str) -> Option<String> {
+        let name = self.line;
+        let open = name + 1;
+        let is_clause = self.kind_at(name) == Kind::Ident && self.kind_at(open) == Kind::CallParen;
+        let close = is_clause.then(|| self.closing_of(open)).flatten()?;
+        if self.kind_at(close + 1) != Kind::Arrow || self.kind_at(close + 2) == Kind::LParen {
             return None;
         }
-        let (pattern, body) = self.named_members(tuple, close + 1, last)?;
+        let (parameters, body) = self.parameters_with_members(tuple, (open, close), close + 2)?;
+        let written = format!("{}({parameters}) -> {body}", self.text_at(name));
+        is_short(&written).then_some(written)
+    }
+
+    /// `expect f(x) is (_, 3)` for `expect f(x).1 == 3`, whose tuple ends at
+    /// `last`, and the member as written.
+    fn expectation_of_member(&self, last: usize) -> Option<(&str, Option<String>)> {
+        let first = self.operand_start(last)?;
+        let expect = first.checked_sub(1)?;
+        if self.kind_at(expect) != Kind::KwExpect {
+            return None;
+        }
+        let written = self.code(first, self.at)?;
+        let test = || {
+            let tuple = self.code(first, last)?;
+            let rest = self.at + 1;
+            let end = self.expression_end(rest)?;
+            let compares_number = self.kind_at(rest) == Kind::EqEq
+                && end == rest + 1
+                && matches!(self.kind_at(end), Kind::Number | Kind::Decimal);
+            let test = match (compares_number, self.text(0)) {
+                (true, "0") => format!("expect {tuple} is ({}, _)", self.text_at(end)),
+                (true, "1") => format!("expect {tuple} is (_, {})", self.text_at(end)),
+                (_, position) => {
+                    let (pattern, name) = foreign::position_pattern(position);
+                    let rest = self.code(rest, end)?;
+                    format!("expect {tuple} is {pattern} & {name} {rest}")
+                }
+            };
+            is_short(&test).then_some(test)
+        };
+        Some((written, test()))
+    }
+
+    /// The code between `brackets` and the code from `first`, with each
+    /// member of `tuple` named in the brackets.
+    fn parameters_with_members(
+        &self,
+        tuple: &str,
+        brackets: (usize, usize),
+        first: usize,
+    ) -> Option<(String, String)> {
+        let (open, close) = brackets;
+        let last = self.expression_end(first)?;
+        if (open..=last).any(|at| MEMBERS.contains(&self.text_at(at)))
+            || !(open + 1..close).any(|at| self.text_at(at) == tuple)
+        {
+            return None;
+        }
+        let (pattern, body) = self.named_members(tuple, first, last)?;
         let parameters: Vec<&str> = (open + 1..close)
             .filter(|&at| self.kind_at(at) != Kind::Comma)
             .map(|at| match self.text_at(at) {
@@ -949,8 +1025,7 @@ impl Unexpected<'_> {
                 other => other,
             })
             .collect();
-        let written = format!("|{}| {body}", parameters.join(", "));
-        is_short(&written).then_some(written)
+        Some((parameters.join(", "), body))
     }
 
     /// The pattern `(first, second)` and the code from `first` to `last` with

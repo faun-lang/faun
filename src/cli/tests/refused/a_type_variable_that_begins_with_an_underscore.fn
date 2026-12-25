@@ -1,0 +1,4 @@
+first : (_a, _b) -> _a
+first(a, _) -> a
+
+expect first(1, 2) == 1

@@ -785,6 +785,7 @@ impl Parser<'_> {
             )
         });
         let is_below = self.peek() != Kind::Eof
+            && self.breaks_line()
             && self.unexpected().column(self.at) > self.unexpected().column(self.line);
         (are_parameters && is_below)
             .then(|| foreign::function_without_arrow(self.tree[head].span.text(self.source)))
@@ -929,6 +930,15 @@ impl Parser<'_> {
     fn misplaced_if(&mut self, place: NestedIf) -> SyntaxError {
         let keyword = self.current.span();
         let whole = self.nested(Self::if_).ok();
+        let place = match whole.map(|whole| self.tree[whole].kind) {
+            Some(ExprKind::If { condition, .. })
+                if place == NestedIf::AfterArmThen
+                    && lines::takes_step(&self.tree, condition, self.source) =>
+            {
+                NestedIf::AfterArmThenWithStep
+            }
+            _ => place,
+        };
         let written = whole
             .map(|whole| self.tree[whole].span.text(self.source))
             .filter(|written| is_short(written));

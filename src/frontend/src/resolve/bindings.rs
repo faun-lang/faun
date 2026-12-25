@@ -19,6 +19,18 @@ impl ClauseResolver<'_> {
         }
     }
 
+    /// A line is a test of `pattern`, which names what is tested from
+    /// `first` on.
+    fn tested_on_line(&mut self, pattern: s::PatternId, first: usize) {
+        let place = match self.tree[self.tree.bare_pattern(pattern)] {
+            s::Pattern::Bind(_) => HiddenPlace::LineOfName,
+            _ => HiddenPlace::Line,
+        };
+        for name in &self.tested[first..] {
+            self.hidden.insert(*name, place);
+        }
+    }
+
     /// Whether `name` is that of a test which might not have succeeded here,
     /// and not one bound since.
     pub(super) fn is_untested(&self, name: Symbol) -> bool {
@@ -383,13 +395,23 @@ impl ClauseResolver<'_> {
                 }
             };
             let read_before = std::mem::take(&mut self.read);
+            let tests = self.tested.len();
             let resolved = self.apart(|resolver| resolver.expr(value));
             let read = std::mem::replace(&mut self.read, read_before);
+            if let (None, s::ExprKind::Is(_, tested)) = (pattern, tree[value].kind) {
+                self.tested_on_line(tested, tests);
+            }
             self.read.extend(read.iter().copied());
             let resolved = resolved?;
             let pattern_span = pattern.map_or(tree[value].span, |pattern| tree[pattern].span());
             let first = h::LocalId(self.next_local);
-            self.line = Some(Line { read, first });
+            let binds_whole =
+                pattern.is_some_and(|pattern| matches!(tree[pattern], s::Pattern::Bind(_)));
+            self.line = Some(Line {
+                read,
+                first,
+                binds_whole,
+            });
             let pattern = match pattern {
                 Some(pattern) => {
                     self.within = Alone::Binding {
@@ -529,6 +551,14 @@ impl ClauseResolver<'_> {
         resolved
     }
 
+    /// A branch of an `if`, which `resolve` does.
+    pub(super) fn branch<T>(&mut self, resolve: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.branch.replace(BlockNumber(self.blocks));
+        let resolved = resolve(self);
+        self.branch = outer;
+        resolved
+    }
+
     /// A block written inside an expression.
     pub(super) fn block(&mut self, lines: &[s::Statement]) -> Result<h::Body, PassError> {
         let outer = std::mem::replace(&mut self.block, BlockNumber(self.blocks));
@@ -554,7 +584,11 @@ impl ClauseResolver<'_> {
         if block < self.lambda {
             Some(Again::InLambda)
         } else if block != self.block {
-            Some(Again::InBranch)
+            Some(if line.binds_whole && self.branch == Some(self.block) {
+                Again::InBranch
+            } else {
+                Again::InBlock
+            })
         } else if !line.read.contains(&earlier) {
             Some(Again::Unread)
         } else {

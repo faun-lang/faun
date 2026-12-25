@@ -126,6 +126,8 @@ pub(super) fn unknown_type(
             name: written,
             similar: Some(similar),
         }
+    } else if written.starts_with('_') && written.len() > 1 && !capitalised(&written) {
+        NameError::TypeWithUnderscore { name: written }
     } else {
         NameError::UndeclaredType {
             name: written,

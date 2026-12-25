@@ -49,7 +49,11 @@ fn externals(
             let member = qualified.map_or(name, |(_, member)| member);
             let signature = function.signature.as_ref();
             let parameters = signature.map_or(0, |signature| signature.parameters.len());
-            signatures::needs_clause(name, member, parameters)
+            if parameters == 0 && member.ends_with('!') {
+                signatures::effect_without_parameters(name, member)
+            } else {
+                signatures::needs_clause(name, member, parameters)
+            }
         }
     };
     Err(error.at(function.module, span))

@@ -70,9 +70,30 @@ impl Checker<'_> {
             })
             .copied()
         else {
+            let taken = self.work.current.iter().find_map(|bound| {
+                let is_method =
+                    bound.reach != Reach::Type && bound.member == member && bound.owner == owner;
+                match bound.ty.view() {
+                    View::Function(taken, _) if is_method => Some(taken.len()),
+                    _ => None,
+                }
+            });
             let name = self.symbols.text(variable);
             let member = self.symbols.text(member);
-            return Err(methods::unbounded_member(name, member).at(module, span));
+            return Err(match (taken, arguments) {
+                (Some(_), Some([receiver, rest @ ..])) => {
+                    let rest = rest.first().map(|first| Span {
+                        start: first.span.start,
+                        end: span.end,
+                    });
+                    return Err(methods::method_of_variable_called(name, member)
+                        .at(module, span)
+                        .rewritten(methods::call_on_first(receiver.span, member, rest)));
+                }
+                (Some(taken), _) => methods::method_of_variable_passed(name, member, taken),
+                (None, _) => methods::unbounded_member(name, member),
+            }
+            .at(module, span));
         };
         let View::Function(parameters, result) = bound.ty.view() else {
             unreachable!("a bound's member is a function")
@@ -686,8 +707,15 @@ impl Checker<'_> {
         let actual = self.env.infer.resolve(actual);
         let types = [actual, self.env.infer.resolve(expected)];
         if let Some(counts) = callback_counts(&self.env.infer.resolve(expected), &actual) {
-            let error = calls::miscounted_callback(counts.parameter_count, counts.argument_count);
-            return error.at(module, span);
+            let is_tuple = matches!(types[1].view(), View::Function([only], _)
+                if matches!(self.env.infer.resolve(*only).view(), View::Tuple(members)
+                    if members.len() == counts.parameter_count));
+            return if is_tuple {
+                calls::callback_takes_members(ModuleSite { module, span }, counts.parameter_count)
+            } else {
+                calls::miscounted_callback(counts.parameter_count, counts.argument_count)
+                    .at(module, span)
+            };
         }
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
         let shown = show_mismatch(self.env.infer.resolve(expected), actual, &self.names);

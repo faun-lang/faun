@@ -1,0 +1,8 @@
+error: this literal cannot contain U+202E
+ --> a_character_that_reorders_text.fn:1:9
+  |
+1 | mark = '�'
+  |         ^
+  |
+  = note: it is invisible, and changes the order in which the text around it is shown
+  = help: write `'\u{202e}'`

@@ -1518,6 +1518,11 @@ impl Step {
     }
 }
 
+/// Whether `expr` has a step, which no guard can.
+pub(crate) fn takes_step(tree: &Tree, expr: ExprId, source: &str) -> bool {
+    step_within(tree, expr, source).is_some()
+}
+
 /// The first step that `expr` takes: a lambda's steps are its own, taken
 /// where it is called, so they are not counted.
 fn step_within(tree: &Tree, expr: ExprId, source: &str) -> Option<Step> {

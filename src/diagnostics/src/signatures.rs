@@ -56,6 +56,14 @@ pub fn needs_clause(name: &str, member: &str, parameters: usize) -> Message {
     error.note("the compiler derives only `equals`, `compare`, `inspect` and `hash_into`")
 }
 
+/// The definition `name!` has a signature without parameters.
+#[must_use]
+pub fn effect_without_parameters(name: &str, member: &str) -> Message {
+    Message::new(format!("effect `{name}` needs a parameter"))
+        .note("a value runs nothing, so only a function can be an effect")
+        .help(format!("give it one, and define it: `{member}(host) -> …`"))
+}
+
 /// The definition `name` is `T.to_str`.
 #[must_use]
 pub fn to_str_needs_clause(name: &str) -> Message {

@@ -1369,6 +1369,7 @@ fn resolve_branch(
         locals: HashMap::default(),
         bound_at: HashMap::default(),
         block: BlockNumber(0),
+        branch: None,
         blocks: 1,
         lambda: BlockNumber(0),
         next_local: 0,
@@ -1532,6 +1533,8 @@ struct Line {
     read: HashSet<h::LocalId>,
     /// The first local that its pattern may bind.
     first: h::LocalId,
+    /// Whether its pattern is a name alone.
+    binds_whole: bool,
 }
 
 struct Alternatives {
@@ -1557,6 +1560,8 @@ struct ClauseResolver<'a> {
     locals: HashMap<Symbol, h::LocalId>,
     bound_at: HashMap<h::LocalId, BoundAt>,
     block: BlockNumber,
+    /// The block of the branch of an `if` that is being resolved.
+    branch: Option<BlockNumber>,
     blocks: u32,
     /// The block of the innermost lambda's body.
     lambda: BlockNumber,

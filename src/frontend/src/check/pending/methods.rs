@@ -35,6 +35,13 @@ struct Derivable<'a> {
     data: &'a n::Data,
 }
 
+/// The record at `at` of the `count` values that `constructor` holds.
+struct HeldRecord<'a> {
+    constructor: &'a str,
+    at: usize,
+    count: usize,
+}
+
 /// Parameter `at` of the `count` that `function` takes.
 struct Parameter {
     function: Symbol,
@@ -275,9 +282,12 @@ impl Checker<'_> {
             if let Some(error) = self.uncalled(error.clone(), pending, *receiver) {
                 return error;
             }
-            if let Some(constructor) = self.misnamed_wrapper(pending.name, receiver) {
+            if let Some(held) = self.held_record(pending.name, receiver) {
                 let owner = show(receiver, &self.names);
-                return records::misnamed_wrapper(error, &owner, constructor);
+                return match held.count {
+                    1 => records::misnamed_wrapper(error, &owner, held.constructor),
+                    _ => records::take_record_out(error, held.constructor, held.at, held.count),
+                };
             }
         }
         if let Some(data) = self.record_to_order(pending.name, receiver) {
@@ -769,7 +779,15 @@ impl Checker<'_> {
                 error
             }
         } else if pending.places.is_some() && !names_member(pending) {
-            methods::because_of_operator(error, name)
+            let error = methods::because_of_operator(error, name);
+            let receiver = self.env.infer.resolve(pending.receiver);
+            let is_number = matches!(receiver.view(), View::Named(owner, _)
+                if matches!(self.symbols.spelling(owner), "Int" | "F64" | "F32"));
+            if is_number && matches!(name, "and" | "or") {
+                methods::no_bits(error)
+            } else {
+                error
+            }
         } else {
             error
         }
@@ -795,10 +813,11 @@ impl Checker<'_> {
         (self.prelude.compare == Some(member) && is_wrapper()).then_some(data)
     }
 
-    /// The constructor of a type of one constructor, holding one record
-    /// with the field, that is named otherwise than its type, so the type is
-    /// no wrapper and the field is not read through it.
-    fn misnamed_wrapper(&self, field: Symbol, receiver: &Ty) -> Option<&str> {
+    /// The record with the field that the one constructor of the receiver's
+    /// type holds. The type is no wrapper that the field is read through: the
+    /// constructor holds more than the record, or is named otherwise than its
+    /// type.
+    fn held_record(&self, field: Symbol, receiver: &Ty) -> Option<HeldRecord<'_>> {
         let View::Named(owner, _) = receiver.view() else {
             return None;
         };
@@ -807,16 +826,18 @@ impl Checker<'_> {
             return None;
         };
         let scheme = self.env.constructors.get(&only.name)?;
-        let View::Function([record], _) = scheme.ty.view() else {
+        let View::Function(held, _) = scheme.ty.view() else {
             return None;
         };
-        let View::Record(fields, _) = record.view() else {
-            return None;
+        let has_field = |ty: &Ty| {
+            matches!(ty.view(), View::Record(fields, _)
+                if fields.iter().any(|(name, _)| *name == field))
         };
-        fields
-            .iter()
-            .any(|(name, _)| *name == field)
-            .then(|| self.symbols.spelling(only.name))
+        Some(HeldRecord {
+            constructor: self.symbols.spelling(only.name),
+            at: held.iter().position(has_field)?,
+            count: held.len(),
+        })
     }
 
     /// The member of `receiver`'s type that the compiler would derive, if the

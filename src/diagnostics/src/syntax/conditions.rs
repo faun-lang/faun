@@ -40,6 +40,9 @@ pub enum NestedIf {
     AfterReturn,
     /// After an arm's `then`, where a guard before the `then` says the same.
     AfterArmThen,
+    /// After an arm's `then`, where the condition has an effect's call or a
+    /// `?`, which a guard cannot have.
+    AfterArmThenWithStep,
 }
 
 /// `written` is the whole `if`, where it is short enough to show.
@@ -49,7 +52,9 @@ pub fn if_needs_parentheses(place: NestedIf, written: Option<&str>) -> Message {
     let error = Message::new("this `if` needs parentheses");
     match place {
         NestedIf::Operand => error.help(format!("group it: `({written})`")),
-        NestedIf::AfterThen => error.help(format!("group it: `then ({written})`")),
+        NestedIf::AfterThen | NestedIf::AfterArmThenWithStep => {
+            error.help(format!("group it: `then ({written})`"))
+        }
         NestedIf::AfterReturn => error.help(format!("group it: `return ({written})`")),
         NestedIf::AfterArmThen => Message::new("this `if` cannot follow an arm's `then`")
             .help(format!("remove the `then`: `pattern {written}`")),
@@ -325,7 +330,9 @@ pub enum Skipped {
 impl Skipped {
     const fn why(self) -> &'static str {
         match self {
-            Self::RightSide => "on a `Bool`, this side runs only where the left does not decide",
+            Self::RightSide => {
+                "the rule is one for every type, because a `Bool` on the left can decide alone"
+            }
             Self::ClauseGuard | Self::ArmGuard => {
                 "a guard runs only where the patterns before it match"
             }
@@ -343,7 +350,9 @@ pub fn skipped_try(place: Skipped) -> Message {
     Message::new(message).note(place.why()).help(match place {
         Skipped::RightSide => "bind the value with `?` on the line above, and use its name here",
         Skipped::ClauseGuard => "match the `Result` in the clause's body",
-        Skipped::ArmGuard => "bind the value with `?` above the `is`, and use its name here",
+        Skipped::ArmGuard => {
+            "try the value in the arm's result: `pattern then (if … then … else …)`"
+        }
     })
 }
 
@@ -361,6 +370,6 @@ pub fn skipped_effect(effect: &str, place: Skipped) -> Message {
     Message::new(message).note(place.why()).help(match place {
         Skipped::RightSide => "call it on the line above, and use its result here",
         Skipped::ClauseGuard => "call it in the clause's body, and test its result there",
-        Skipped::ArmGuard => "call it above the `is`, and use its result here",
+        Skipped::ArmGuard => "call it in the arm's result: `pattern then (if … then … else …)`",
     })
 }

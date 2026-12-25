@@ -602,9 +602,25 @@ pub fn tuple_position_in_lambda(written: &str, lambda: &str) -> Message {
         .help(format!("name the member in the parameter: `{lambda}`"))
 }
 
+/// `f(p) -> p.0`, which `clause` is with the member named in its parameter.
+#[must_use]
+pub fn tuple_position_in_clause(written: &str, clause: &str) -> Message {
+    Message::new(format!("`{written}` does not read a member of a tuple"))
+        .help(format!("name the member in the parameter: `{clause}`"))
+}
+
+/// `expect pair.0 == 3`, as `test` with a pattern.
+#[must_use]
+pub fn tuple_position_in_expectation(written: &str, test: Option<&str>) -> Message {
+    let test = test.unwrap_or("expect pair is (first, _) & first == …");
+    Message::new(format!("`{written}` does not read a member of a tuple"))
+        .help(format!("test the tuple with a pattern: `{test}`"))
+}
+
 /// A tuple's pattern that names only the member at `position`, and the name.
 /// The tuple may have more members than that.
-pub(super) fn position_pattern(position: &str) -> (&'static str, &'static str) {
+#[must_use]
+pub fn position_pattern(position: &str) -> (&'static str, &'static str) {
     match position {
         "0" => ("(first, _)", "first"),
         "1" => ("(_, second)", "second"),

@@ -1,0 +1,8 @@
+error: dependency `dep` has no root module
+ --> a_dependency_s_folder_has_a_root_named_main/main.fn:1:17
+  |
+1 | package {uses: {dep: "lib/dep"}}
+  |                 ^^^^^^^^^^^^^^
+  |
+  = note: neither `lib/dep.fn` nor `lib/dep/dep.fn` exists
+  = help: name its root module: `lib/dep/main`

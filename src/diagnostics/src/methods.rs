@@ -162,6 +162,12 @@ pub fn because_of_operator(error: PassError, name: &str) -> PassError {
     error.note(format!("this operator calls `{name}`"))
 }
 
+/// An operator on bits is written for an `Int` or a fraction.
+#[must_use]
+pub fn no_bits(error: PassError) -> PassError {
+    error.help("work on the bits of a `Nat`, or of a word such as `U32`")
+}
+
 /// The member is a method that takes only its receiver.
 #[must_use]
 pub fn call_getter(error: PassError) -> PassError {
@@ -501,6 +507,39 @@ pub fn variable_lacks(variable: Option<&str>, kind: MemberKind, name: &str) -> M
 pub fn unbounded_member(variable: &str, name: &str) -> Message {
     let error = variable_lacks(Some(variable), MemberKind::Member, name);
     add_bound(error, &format!("{variable}.{name} : …"))
+}
+
+/// `variable.name(x)` is written, for a method that a value of the type has.
+#[must_use]
+pub fn method_of_variable_called(variable: &str, name: &str) -> Message {
+    Message::new(format!(
+        "`{variable}.{name}` is a method of a value, not of the type"
+    ))
+}
+
+/// `x.name(y)` for `a.name(x, y)`, whose code after the first argument is
+/// `rest`.
+#[must_use]
+pub fn call_on_first(first: Span, name: &str, rest: Option<Span>) -> Rewrite {
+    let call = format!(".{name}(");
+    let mut code = vec![Piece::Receiver(first), Piece::Text(call)];
+    code.push(rest.map_or_else(|| Piece::text(")"), Piece::Source));
+    Rewrite {
+        help: "call it on the value".to_owned(),
+        code,
+    }
+}
+
+/// `variable.name` is a value that is passed, for a method that takes `count`
+/// values with its own.
+#[must_use]
+pub fn method_of_variable_passed(variable: &str, name: &str, count: usize) -> Message {
+    let error = method_of_variable_called(variable, name);
+    match count {
+        0 | 1 => error.help(format!("pass a lambda that calls it: `|x| x.{name}()`")),
+        2 => error.help(format!("pass a lambda that calls it: `|x, y| x.{name}(y)`")),
+        _ => error.help(format!("pass a lambda that calls it: `|x, …| x.{name}(…)`")),
+    }
 }
 
 /// `variable.name` is written, and `variable` names no value. A value that it

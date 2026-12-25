@@ -227,14 +227,20 @@ pub fn not_a_function(ty: &str) -> Message {
     ))
 }
 
-#[must_use]
-pub fn miscounted_callback(parameters: usize, arguments: usize) -> Message {
-    const NAMES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
-    let error = Message::new(format!(
+/// Names for the parameters of a lambda that a message writes.
+const NAMES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+
+fn callback_takes(parameters: usize, arguments: usize) -> Message {
+    Message::new(format!(
         "this callback takes {}, but the call passes {}",
         counted(parameters, "parameter"),
         counted(arguments, "argument")
-    ));
+    ))
+}
+
+#[must_use]
+pub fn miscounted_callback(parameters: usize, arguments: usize) -> Message {
+    let error = callback_takes(parameters, arguments);
     match NAMES.get(..arguments) {
         None | Some([]) => error,
         Some(names) => error.help(format!(
@@ -243,6 +249,25 @@ pub fn miscounted_callback(parameters: usize, arguments: usize) -> Message {
             names.join(", ")
         )),
     }
+}
+
+/// The callback written at `callback` is passed one tuple of the `parameters`
+/// values it takes.
+#[must_use]
+pub fn callback_takes_members(callback: ModuleSite, parameters: usize) -> PassError {
+    let error = callback_takes(parameters, 1).at(callback.module, callback.span);
+    let Some(names) = NAMES.get(..parameters) else {
+        return error;
+    };
+    let names = names.join(", ");
+    error.rewritten(Rewrite {
+        help: "take the tuple apart".to_owned(),
+        code: vec![
+            Piece::Text(format!("|({names})| ")),
+            Piece::Source(callback.span),
+            Piece::Text(format!("({names})")),
+        ],
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -430,6 +455,18 @@ pub fn miscounted_builder(function: Option<&str>, parameters: usize) -> Message 
 pub fn value_called(name: &str) -> Message {
     Message::new(format!("`{name}` is a value, not a function"))
         .help(format!("remove the parentheses: `{name}`"))
+}
+
+/// `name(x)`, where the module defines `name = …` and the call passes `count`
+/// arguments.
+#[must_use]
+pub fn value_called_with(name: &str, count: usize) -> Message {
+    let parameters = NAMES
+        .get(..count)
+        .map_or_else(|| "…".to_owned(), |names| names.join(", "));
+    Message::new(format!("`{name}` is a value, not a function")).help(format!(
+        "define it with its parameters: `{name}({parameters}) -> …`"
+    ))
 }
 
 /// A member with parameters is used without a call.
