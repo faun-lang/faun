@@ -1187,6 +1187,34 @@ fn loop_parameter_leaves_a_register_that_another_value_is_read_in() {
     }
 }
 
+/// `v0 = call; v1 = result; v2 = result`, once with the results right after
+/// the call and once with another instruction between them. `v1` is in `A` and
+/// `v2` in `B`, so `B` must stay free while `v1` is named, but only if `v2`
+/// comes from the same call.
+#[test]
+fn call_results_wait_in_their_registers() {
+    for is_split in [false, true] {
+        let mut code = defines_then_reads(1, &[]);
+        let mut results = Vec::new();
+        for (at, reg) in [Two::A, Two::B].into_iter().enumerate() {
+            if is_split {
+                append(&mut code, &[], None);
+            }
+            append(&mut code, &[], Some(VReg::at(at + 1)));
+            code.specs.last_mut().unwrap().constraint = Constraint::Fixed(reg);
+            results.push(*code.order.last().unwrap());
+        }
+        code.reserve_call_results(|id| results.contains(&id));
+        let first = if is_split {
+            RegSet::just(Two::A)
+        } else {
+            RegSet::of(&[Two::A, Two::B])
+        };
+        assert_eq!(code.instructions[results[0]].scratch, first);
+        assert_eq!(code.instructions[results[1]].scratch, RegSet::just(Two::B));
+    }
+}
+
 /// One instruction reads `v0` in any register and `v1` in `A`, so `v0` is
 /// defined in `B`.
 #[test]

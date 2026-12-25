@@ -202,6 +202,24 @@ impl<R: Register> Code<R> {
     }
 
     /// The values that an edge passes, one for each parameter of its target.
+    /// Keeps the results of each call in their registers until they are named.
+    ///
+    /// Only the first result of a call is the result of the call instruction.
+    /// The instructions after it name the others. In `v1 = call; v2 =
+    /// result 1; v3 = result 2`, nothing may be put in the registers of
+    /// `v2` and `v3` before the instruction that names each.
+    pub fn reserve_call_results(&mut self, is_call_result: impl Fn(InstId) -> bool) {
+        let mut waiting = RegSet::EMPTY;
+        for &id in self.order.iter().rev() {
+            if !is_call_result(id) {
+                waiting = RegSet::EMPTY;
+                continue;
+            }
+            waiting |= self.fixed_registers(&self.instructions[id]);
+            self.instructions[id].scratch |= waiting;
+        }
+    }
+
     pub(super) fn args(&self, args: Range) -> &[VReg] {
         &self.operands[args.range()]
     }
