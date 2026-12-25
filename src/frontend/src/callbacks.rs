@@ -459,7 +459,23 @@ impl<'a> Callbacks<'a> {
     }
 
     fn exprs(&mut self, frame: &mut Frame, list: &[Expr]) -> Result<Vec<d::Expr>, PassError> {
-        list.iter().map(|each| self.expr(frame, each)).collect()
+        let mut exprs = Vec::with_capacity(list.len());
+        for each in list {
+            exprs.push(self.expr(frame, each)?);
+        }
+        Ok(exprs)
+    }
+
+    fn fields(
+        &mut self,
+        frame: &mut Frame,
+        list: &[(Symbol, Expr)],
+    ) -> Result<Vec<(Symbol, d::Expr)>, PassError> {
+        let mut fields = Vec::with_capacity(list.len());
+        for (name, value) in list {
+            fields.push((*name, self.expr(frame, value)?));
+        }
+        Ok(fields)
     }
 
     fn expr(&mut self, frame: &mut Frame, expression: &Expr) -> Result<d::Expr, PassError> {
@@ -483,18 +499,10 @@ impl<'a> Callbacks<'a> {
                     .map(|rest| self.expr(frame, rest).map(Box::new))
                     .transpose()?,
             ),
-            ExprKind::Record(fields) => d::ExprKind::Record(
-                fields
-                    .iter()
-                    .map(|(name, field)| Ok((*name, self.expr(frame, field)?)))
-                    .collect::<Result<_, PassError>>()?,
-            ),
+            ExprKind::Record(fields) => d::ExprKind::Record(self.fields(frame, fields)?),
             ExprKind::Update(base, fields) => d::ExprKind::Update(
                 Box::new(self.expr(frame, base)?),
-                fields
-                    .iter()
-                    .map(|(name, field)| Ok((*name, self.expr(frame, field)?)))
-                    .collect::<Result<_, PassError>>()?,
+                self.fields(frame, fields)?,
             ),
             ExprKind::Tuple(members) => d::ExprKind::Tuple(self.exprs(frame, members)?),
             ExprKind::Project(receiver, field) => {

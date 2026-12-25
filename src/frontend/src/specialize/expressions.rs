@@ -365,6 +365,35 @@ impl Specializer<'_> {
         self.lines(module, &body.bindings, &body.result, substitution, None)
     }
 
+    /// Collecting results grows a list as it goes and leaves room in it, which
+    /// for a program's expressions adds up, so [`Self::fields`] and this one
+    /// allocate what they need.
+    fn exprs(
+        &mut self,
+        module: ModuleId,
+        list: &[t::Expr],
+        substitution: &HashMap<TypeVariable, Type>,
+    ) -> Result<Vec<Expr>, PassError> {
+        let mut exprs = Vec::with_capacity(list.len());
+        for each in list {
+            exprs.push(self.expr(module, each, substitution)?);
+        }
+        Ok(exprs)
+    }
+
+    fn fields(
+        &mut self,
+        module: ModuleId,
+        list: &[(Symbol, t::Expr)],
+        substitution: &HashMap<TypeVariable, Type>,
+    ) -> Result<Vec<(Symbol, Expr)>, PassError> {
+        let mut fields = Vec::with_capacity(list.len());
+        for (name, value) in list {
+            fields.push((*name, self.expr(module, value, substitution)?));
+        }
+        Ok(fields)
+    }
+
     pub(super) fn expr(
         &mut self,
         module: ModuleId,
@@ -407,51 +436,32 @@ impl Specializer<'_> {
                     ExprKind::Construct(*name, Vec::new())
                 }
             }
-            t::ExprKind::Construct(name, fields) => ExprKind::Construct(
-                *name,
-                fields
-                    .iter()
-                    .map(|e| self.expr(module, e, substitution))
-                    .collect::<Result<_, _>>()?,
-            ),
+            t::ExprKind::Construct(name, fields) => {
+                ExprKind::Construct(*name, self.exprs(module, fields, substitution)?)
+            }
             t::ExprKind::List(elements, rest) => ExprKind::List(
-                elements
-                    .iter()
-                    .map(|e| self.expr(module, e, substitution))
-                    .collect::<Result<_, _>>()?,
+                self.exprs(module, elements, substitution)?,
                 rest.as_deref()
                     .map(|rest| self.expr(module, rest, substitution).map(Box::new))
                     .transpose()?,
             ),
             t::ExprKind::Literal(literal) => return Ok(self.literal(module, span, literal, ty)?),
             t::ExprKind::Numeral(numeral) => return Ok(self.numeral(module, span, numeral, ty)?),
-            t::ExprKind::Record(fields) => ExprKind::Record(
-                fields
-                    .iter()
-                    .map(|(name, value)| Ok((*name, self.expr(module, value, substitution)?)))
-                    .collect::<Result<_, PassError>>()?,
-            ),
+            t::ExprKind::Record(fields) => {
+                ExprKind::Record(self.fields(module, fields, substitution)?)
+            }
             t::ExprKind::Update(base, fields) => ExprKind::Update(
                 Box::new(self.expr(module, base, substitution)?),
-                fields
-                    .iter()
-                    .map(|(name, value)| Ok((*name, self.expr(module, value, substitution)?)))
-                    .collect::<Result<_, PassError>>()?,
+                self.fields(module, fields, substitution)?,
             ),
-            t::ExprKind::Tuple(members) => ExprKind::Tuple(
-                members
-                    .iter()
-                    .map(|e| self.expr(module, e, substitution))
-                    .collect::<Result<_, _>>()?,
-            ),
+            t::ExprKind::Tuple(members) => {
+                ExprKind::Tuple(self.exprs(module, members, substitution)?)
+            }
             t::ExprKind::Lambda(patterns, body) => {
                 self.lambda(module, expression.site, patterns, body, substitution, ty)?
             }
             t::ExprKind::Call(head, arguments) => {
-                let arguments = arguments
-                    .iter()
-                    .map(|e| self.expr(module, e, substitution))
-                    .collect::<Result<_, _>>()?;
+                let arguments = self.exprs(module, arguments, substitution)?;
                 if let t::ExprKind::Function(name) = head.kind {
                     self.direct_call(module, head.span, name, arguments, ty)?
                 } else {
@@ -491,10 +501,7 @@ impl Specializer<'_> {
             t::ExprKind::Method(target, arguments) => {
                 self.exact(expression.site, ty)?;
                 let name = self.target_name(target, substitution)?;
-                let arguments = arguments
-                    .iter()
-                    .map(|e| self.expr(module, e, substitution))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let arguments = self.exprs(module, arguments, substitution)?;
                 self.method_call(module, span, ty, name, arguments)?
             }
             // Only `Bool` gets short circuiting. Other specializations use an
