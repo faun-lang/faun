@@ -2833,6 +2833,7 @@ fn growing_an_unknown_empty_list_copies_nothing() {
             let evaluation = run(&legalized, main, &[], 64);
             assert_eq!(evaluation.returned(), Some(&[BigUint::from(8u8)][..]));
             no_live_objects(&legalized, &evaluation, config);
+            assert_eq!(calls_to(&legalized, &evaluation, "seq.after"), 0);
             let begun = u64::from(inline_small && !filled);
             assert_eq!(calls_to(&legalized, &evaluation, "seq.begin"), begun);
             assert_eq!(calls_to(&legalized, &evaluation, "seq.move"), 1 - begun);

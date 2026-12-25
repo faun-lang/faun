@@ -1228,11 +1228,11 @@ impl Library {
         element: Element<'_>,
         sequence: BufferSlice,
     ) -> [ValueId; 3] {
-        let after = self.routines[&(Growth::Extend, key(element))];
+        let after = || self.routines[&(Growth::Extend, key(element))];
         let one = number(b, 1);
         let managed = element.claims().next().is_some();
         let [room, front] = if managed && self.giving != SmallPaths::Inline {
-            extended_start(b, after, sequence, one)
+            extended_start(b, after(), sequence, one)
         } else {
             let refs = b.load(Width::Word, sequence.buffer, Offset::Words(1));
             let alone = b.compare(Relation::Equal, refs, one);
@@ -1258,18 +1258,44 @@ impl Library {
                         b.yield_(&[sequence.buffer, sequence.start]);
                     },
                     |b| {
-                        let grown = extended_start(b, after, sequence, one);
+                        let grown = extended_start(b, after(), sequence, one);
                         b.yield_(&grown);
                     },
                 );
                 [result[0], result[1]]
             } else {
-                in_place_or_after(b, Growing { after, one }, sequence, room)
+                self.after_scalar(b, element, sequence, room)
             }
         };
         let end = b.binary(Binary::Add, front, sequence.len);
         let into = element.address(b, room, end, self.word_bits);
         [room, front, into]
+    }
+
+    /// A scalar list that fails the inline check must grow. It has no
+    /// claims to release and never slides, so skip the same tests in
+    /// `seq.after`. The sequence starts at zero even if it grows in place.
+    fn after_scalar(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        BufferSlice { buffer, start, len }: BufferSlice,
+        fits: ValueId,
+    ) -> [ValueId; 2] {
+        let grow = self.grows[&(Placed::AtStart, key(element))];
+        let result = b.if_(
+            fits,
+            &[A, W],
+            |b| b.yield_(&[buffer, start]),
+            |b| {
+                let one = number(b, 1);
+                let total = b.binary(Binary::Add, len, one);
+                let room = b.call_one(grow, &[buffer, start, len, total]);
+                let zero = number(b, 0);
+                b.yield_(&[room, zero]);
+            },
+        );
+        [result[0], result[1]]
     }
 
     /// Does what [`Self::after`] does for scalar elements in a buffer known to
@@ -1280,10 +1306,8 @@ impl Library {
         element: Element<'_>,
         sequence: BufferSlice,
     ) -> [ValueId; 3] {
-        let after = self.routines[&(Growth::Extend, key(element))];
-        let one = number(b, 1);
         let room = has_room_after(b, sequence, element.header(), self.word_bits);
-        let [room, front] = in_place_or_after(b, Growing { after, one }, sequence, room);
+        let [room, front] = self.after_scalar(b, element, sequence, room);
         let end = b.binary(Binary::Add, front, sequence.len);
         let into = element.address(b, room, end, self.word_bits);
         [room, front, into]
@@ -1690,33 +1714,6 @@ fn has_room_after(
     let capacity = header.capacity(b, buffer, word_bits);
     let end = b.binary(Binary::Add, start, len);
     b.compare(Relation::Less, end, capacity)
-}
-
-#[derive(Clone, Copy)]
-struct Growing {
-    after: FunctionId,
-    one: ValueId,
-}
-
-/// Returns the buffer and its start if `fits`. Otherwise calls `after` for a
-/// buffer with room for one more element, with the sequence at its start.
-fn in_place_or_after(
-    b: &mut Builder<'_>,
-    Growing { after, one }: Growing,
-    BufferSlice { buffer, start, len }: BufferSlice,
-    fits: ValueId,
-) -> [ValueId; 2] {
-    let result = b.if_(
-        fits,
-        &[A, W],
-        |b| b.yield_(&[buffer, start]),
-        |b| {
-            let room = b.call_one(after, &[buffer, start, len, one]);
-            let zero = number(b, 0);
-            b.yield_(&[room, zero]);
-        },
-    );
-    [result[0], result[1]]
 }
 
 // The routine can move managed elements to the front of their own buffer, so it
