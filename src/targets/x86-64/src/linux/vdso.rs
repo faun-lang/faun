@@ -1,7 +1,7 @@
 //! Finds the vDSO's `clock_gettime`, which reads a clock without entering the
 //! kernel, for the clock routine to call.
 
-use crate::emitter::Emitter;
+use crate::machine::Assembler;
 use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
 use faun_machine::ir::DataId;
 use faun_machine::targets::code::Label;
@@ -26,82 +26,73 @@ const VDSO_CLOCK_GETTIME: &[u8; 20] = b"__vdso_clock_gettime";
 /// The vDSO's `clock_gettime` reads a clock without entering the kernel.
 ///
 /// This runs before anything moves the stack, while nothing is live.
-pub(crate) fn find_vdso_clock(out: &mut Emitter, slot: DataId) {
-    out.forget_all();
-    let done = out.asm.label();
+pub(crate) fn find_vdso_clock(asm: &mut Assembler, slot: DataId) {
+    let done = asm.label();
     // The environment follows the count, the arguments and their zero.
-    out.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 0);
-    out.asm.shift(ShiftDirection::Left, Reg::Rax, 3, 64);
-    out.asm.add3(Reg::Rcx, Reg::Rsp, Some(Reg::Rax), 16);
-    let environment = out.asm.label();
-    out.asm.bind(environment);
-    out.asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
-    out.asm.alu_immediate(Alu::Add, Reg::Rcx, 8, 64);
-    out.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
-    out.asm.jump_if(Condition::NotEqual, environment);
-    let auxiliary = out.asm.label();
-    let found = out.asm.label();
-    out.asm.bind(auxiliary);
-    out.asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
-    out.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
-    out.asm.jump_if(Condition::Equal, done);
-    out.asm
-        .alu_immediate(Alu::Compare, Reg::Rdx, AT_SYSINFO_EHDR, 64);
-    out.asm.jump_if(Condition::Equal, found);
-    out.asm.alu_immediate(Alu::Add, Reg::Rcx, 16, 64);
-    out.asm.jump(auxiliary);
-    out.asm.bind(found);
-    out.asm.load(MemoryWidth::Word, Reg::Rdi, Reg::Rcx, 8);
-    find_vdso_dynamic(out, done);
-    find_vdso_symbol(out, slot, done);
-    out.asm.bind(done);
-    out.forget_all();
+    asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 0);
+    asm.shift(ShiftDirection::Left, Reg::Rax, 3, 64);
+    asm.add3(Reg::Rcx, Reg::Rsp, Some(Reg::Rax), 16);
+    let environment = asm.label();
+    asm.bind(environment);
+    asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
+    asm.alu_immediate(Alu::Add, Reg::Rcx, 8, 64);
+    asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
+    asm.jump_if(Condition::NotEqual, environment);
+    let auxiliary = asm.label();
+    let found = asm.label();
+    asm.bind(auxiliary);
+    asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
+    asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
+    asm.jump_if(Condition::Equal, done);
+    asm.alu_immediate(Alu::Compare, Reg::Rdx, AT_SYSINFO_EHDR, 64);
+    asm.jump_if(Condition::Equal, found);
+    asm.alu_immediate(Alu::Add, Reg::Rcx, 16, 64);
+    asm.jump(auxiliary);
+    asm.bind(found);
+    asm.load(MemoryWidth::Word, Reg::Rdi, Reg::Rcx, 8);
+    find_vdso_dynamic(asm, done);
+    find_vdso_symbol(asm, slot, done);
+    asm.bind(done);
 }
 
 /// This needs the ELF header in `rdi`, leaves the load bias in `r8` and
 /// the dynamic segment in `r9`, and jumps to `done` where there is none.
-fn find_vdso_dynamic(out: &mut Emitter, done: Label) {
-    out.asm
-        .load(MemoryWidth::Word, Reg::Rsi, Reg::Rdi, ELF_PHOFF);
-    out.asm.alu(Alu::Add, Reg::Rsi, Reg::Rdi, 64);
-    out.asm
-        .load(MemoryWidth::Bits16, Reg::Rdx, Reg::Rdi, ELF_PHNUM);
-    out.asm.mov_reg(Reg::R8, Reg::Rdi, RegisterWidth::Word);
-    out.asm.xor_self(Reg::R9);
-    let header = out.asm.label();
-    let next = out.asm.label();
-    let headers_done = out.asm.label();
-    let not_loaded = out.asm.label();
-    out.asm.bind(header);
-    out.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
-    out.asm.jump_if(Condition::Equal, headers_done);
-    out.asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::Rsi, 0);
-    out.asm.alu_immediate(Alu::Compare, Reg::Rax, PT_LOAD, 64);
-    out.asm.jump_if(Condition::NotEqual, not_loaded);
+fn find_vdso_dynamic(asm: &mut Assembler, done: Label) {
+    asm.load(MemoryWidth::Word, Reg::Rsi, Reg::Rdi, ELF_PHOFF);
+    asm.alu(Alu::Add, Reg::Rsi, Reg::Rdi, 64);
+    asm.load(MemoryWidth::Bits16, Reg::Rdx, Reg::Rdi, ELF_PHNUM);
+    asm.mov_reg(Reg::R8, Reg::Rdi, RegisterWidth::Word);
+    asm.xor_self(Reg::R9);
+    let header = asm.label();
+    let next = asm.label();
+    let headers_done = asm.label();
+    let not_loaded = asm.label();
+    asm.bind(header);
+    asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
+    asm.jump_if(Condition::Equal, headers_done);
+    asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::Rsi, 0);
+    asm.alu_immediate(Alu::Compare, Reg::Rax, PT_LOAD, 64);
+    asm.jump_if(Condition::NotEqual, not_loaded);
     // Every loadable segment keeps to the first one's offset less its
     // address.
-    out.asm.mov_reg(Reg::R8, Reg::Rdi, RegisterWidth::Word);
-    out.asm
-        .load(MemoryWidth::Word, Reg::R10, Reg::Rsi, PHDR_OFFSET);
-    out.asm.alu(Alu::Add, Reg::R8, Reg::R10, 64);
-    out.asm
-        .load(MemoryWidth::Word, Reg::R10, Reg::Rsi, PHDR_VADDR);
-    out.asm.alu(Alu::Subtract, Reg::R8, Reg::R10, 64);
-    out.asm.jump(next);
-    out.asm.bind(not_loaded);
-    out.asm
-        .alu_immediate(Alu::Compare, Reg::Rax, PT_DYNAMIC, 64);
-    out.asm.jump_if(Condition::NotEqual, next);
-    out.asm
-        .load(MemoryWidth::Word, Reg::R9, Reg::Rsi, PHDR_VADDR);
-    out.asm.bind(next);
-    out.asm.alu_immediate(Alu::Add, Reg::Rsi, PHDR_BYTES, 64);
-    out.asm.alu_immediate(Alu::Subtract, Reg::Rdx, 1, 64);
-    out.asm.jump(header);
-    out.asm.bind(headers_done);
-    out.asm.alu(Alu::Test, Reg::R9, Reg::R9, 64);
-    out.asm.jump_if(Condition::Equal, done);
-    out.asm.alu(Alu::Add, Reg::R9, Reg::R8, 64);
+    asm.mov_reg(Reg::R8, Reg::Rdi, RegisterWidth::Word);
+    asm.load(MemoryWidth::Word, Reg::R10, Reg::Rsi, PHDR_OFFSET);
+    asm.alu(Alu::Add, Reg::R8, Reg::R10, 64);
+    asm.load(MemoryWidth::Word, Reg::R10, Reg::Rsi, PHDR_VADDR);
+    asm.alu(Alu::Subtract, Reg::R8, Reg::R10, 64);
+    asm.jump(next);
+    asm.bind(not_loaded);
+    asm.alu_immediate(Alu::Compare, Reg::Rax, PT_DYNAMIC, 64);
+    asm.jump_if(Condition::NotEqual, next);
+    asm.load(MemoryWidth::Word, Reg::R9, Reg::Rsi, PHDR_VADDR);
+    asm.bind(next);
+    asm.alu_immediate(Alu::Add, Reg::Rsi, PHDR_BYTES, 64);
+    asm.alu_immediate(Alu::Subtract, Reg::Rdx, 1, 64);
+    asm.jump(header);
+    asm.bind(headers_done);
+    asm.alu(Alu::Test, Reg::R9, Reg::R9, 64);
+    asm.jump_if(Condition::Equal, done);
+    asm.alu(Alu::Add, Reg::R9, Reg::R8, 64);
 }
 
 /// This needs the dynamic segment in `r9` and the load bias in `r8`, and
@@ -110,76 +101,74 @@ fn find_vdso_dynamic(out: &mut Emitter, done: Label) {
     clippy::too_many_lines,
     reason = "the dynamic segment's tables, then the symbols, step by step"
 )]
-fn find_vdso_symbol(out: &mut Emitter, slot: DataId, done: Label) {
+fn find_vdso_symbol(asm: &mut Assembler, slot: DataId, done: Label) {
     for reg in [Reg::R10, Reg::R11, Reg::Rdx] {
-        out.asm.xor_self(reg);
+        asm.xor_self(reg);
     }
-    let entry = out.asm.label();
-    let entries_done = out.asm.label();
-    out.asm.bind(entry);
-    out.asm.load(MemoryWidth::Word, Reg::Rax, Reg::R9, 0);
-    out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-    out.asm.jump_if(Condition::Equal, entries_done);
+    let entry = asm.label();
+    let entries_done = asm.label();
+    asm.bind(entry);
+    asm.load(MemoryWidth::Word, Reg::Rax, Reg::R9, 0);
+    asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+    asm.jump_if(Condition::Equal, entries_done);
     for (tag, reg) in [
         (DT_STRTAB, Reg::R10),
         (DT_SYMTAB, Reg::R11),
         (DT_HASH, Reg::Rdx),
     ] {
-        let other = out.asm.label();
-        out.asm.alu_immediate(Alu::Compare, Reg::Rax, tag, 64);
-        out.asm.jump_if(Condition::NotEqual, other);
-        out.asm.load(MemoryWidth::Word, reg, Reg::R9, 8);
-        out.asm.bind(other);
+        let other = asm.label();
+        asm.alu_immediate(Alu::Compare, Reg::Rax, tag, 64);
+        asm.jump_if(Condition::NotEqual, other);
+        asm.load(MemoryWidth::Word, reg, Reg::R9, 8);
+        asm.bind(other);
     }
-    out.asm.alu_immediate(Alu::Add, Reg::R9, 16, 64);
-    out.asm.jump(entry);
-    out.asm.bind(entries_done);
+    asm.alu_immediate(Alu::Add, Reg::R9, 16, 64);
+    asm.jump(entry);
+    asm.bind(entries_done);
     for reg in [Reg::R10, Reg::R11, Reg::Rdx] {
-        out.asm.alu(Alu::Test, reg, reg, 64);
-        out.asm.jump_if(Condition::Equal, done);
-        out.asm.alu(Alu::Add, reg, Reg::R8, 64);
+        asm.alu(Alu::Test, reg, reg, 64);
+        asm.jump_if(Condition::Equal, done);
+        asm.alu(Alu::Add, reg, Reg::R8, 64);
     }
     // The hash table's count of chains is the number of symbols.
-    out.asm.load(MemoryWidth::Bits32, Reg::Rdx, Reg::Rdx, 4);
+    asm.load(MemoryWidth::Bits32, Reg::Rdx, Reg::Rdx, 4);
     let [first, second, third] = vdso_clock_name();
-    out.asm.mov_imm64(Reg::R12, first);
-    out.asm.mov_imm64(Reg::R13, second);
-    out.asm.mov_imm64(Reg::R14, third);
-    let symbol = out.asm.label();
-    let next = out.asm.label();
-    out.asm.bind(symbol);
-    out.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
-    out.asm.jump_if(Condition::Equal, done);
-    out.asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::R11, 0);
-    out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-    out.asm.jump_if(Condition::Equal, next);
-    out.asm.alu(Alu::Add, Reg::Rax, Reg::R10, 64);
+    asm.mov_imm64(Reg::R12, first);
+    asm.mov_imm64(Reg::R13, second);
+    asm.mov_imm64(Reg::R14, third);
+    let symbol = asm.label();
+    let next = asm.label();
+    asm.bind(symbol);
+    asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
+    asm.jump_if(Condition::Equal, done);
+    asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::R11, 0);
+    asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+    asm.jump_if(Condition::Equal, next);
+    asm.alu(Alu::Add, Reg::Rax, Reg::R10, 64);
     for (width, at, expected) in [
         (MemoryWidth::Word, 0, Reg::R12),
         (MemoryWidth::Word, 8, Reg::R13),
         (MemoryWidth::Bits32, 16, Reg::R14),
     ] {
-        out.asm.load(width, Reg::Rcx, Reg::Rax, at);
-        out.asm.alu(Alu::Compare, Reg::Rcx, expected, 64);
-        out.asm.jump_if(Condition::NotEqual, next);
+        asm.load(width, Reg::Rcx, Reg::Rax, at);
+        asm.alu(Alu::Compare, Reg::Rcx, expected, 64);
+        asm.jump_if(Condition::NotEqual, next);
     }
-    out.asm.load(MemoryWidth::Byte, Reg::Rcx, Reg::Rax, 20);
-    out.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
-    out.asm.jump_if(Condition::NotEqual, next);
-    out.asm
-        .load(MemoryWidth::Bits16, Reg::Rcx, Reg::R11, SYM_SHNDX);
-    out.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
-    out.asm.jump_if(Condition::Equal, next);
-    out.asm
-        .load(MemoryWidth::Word, Reg::Rax, Reg::R11, SYM_VALUE);
-    out.asm.alu(Alu::Add, Reg::Rax, Reg::R8, 64);
-    out.asm.load_data_address(Reg::Rcx, slot);
-    out.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rcx, 0);
-    out.asm.jump(done);
-    out.asm.bind(next);
-    out.asm.alu_immediate(Alu::Add, Reg::R11, SYM_BYTES, 64);
-    out.asm.alu_immediate(Alu::Subtract, Reg::Rdx, 1, 64);
-    out.asm.jump(symbol);
+    asm.load(MemoryWidth::Byte, Reg::Rcx, Reg::Rax, 20);
+    asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
+    asm.jump_if(Condition::NotEqual, next);
+    asm.load(MemoryWidth::Bits16, Reg::Rcx, Reg::R11, SYM_SHNDX);
+    asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
+    asm.jump_if(Condition::Equal, next);
+    asm.load(MemoryWidth::Word, Reg::Rax, Reg::R11, SYM_VALUE);
+    asm.alu(Alu::Add, Reg::Rax, Reg::R8, 64);
+    asm.load_data_address(Reg::Rcx, slot);
+    asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rcx, 0);
+    asm.jump(done);
+    asm.bind(next);
+    asm.alu_immediate(Alu::Add, Reg::R11, SYM_BYTES, 64);
+    asm.alu_immediate(Alu::Subtract, Reg::Rdx, 1, 64);
+    asm.jump(symbol);
 }
 
 fn vdso_clock_name() -> [u64; 3] {

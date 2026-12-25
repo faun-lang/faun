@@ -3,7 +3,7 @@
 
 use faun_machine::ir::DataId;
 
-use crate::emitter::Emitter;
+use crate::machine::Assembler;
 use crate::machine::{Alu, Condition, MemoryWidth, Reg};
 
 /// A microarchitecture level of the x86-64 psABI.
@@ -78,25 +78,20 @@ const XMM_AND_YMM: i32 = 0b110;
 /// Writes one to `slot` where the processor has FMA3 and the system keeps
 /// its registers. This runs before the system's own start, while nothing is
 /// live.
-pub(crate) fn detect_fma(out: &mut Emitter, slot: DataId) {
-    out.forget_all();
-    let done = out.asm.label();
-    out.materialize(Reg::Rax, 1);
-    out.asm.cpuid();
-    out.asm
-        .alu_immediate(Alu::And, Reg::Rcx, FMA_AND_OSXSAVE, 32);
-    out.asm
-        .alu_immediate(Alu::Compare, Reg::Rcx, FMA_AND_OSXSAVE, 32);
-    out.asm.jump_if(Condition::NotEqual, done);
-    out.asm.xor_self(Reg::Rcx);
-    out.asm.xgetbv();
-    out.asm.alu_immediate(Alu::And, Reg::Rax, XMM_AND_YMM, 32);
-    out.asm
-        .alu_immediate(Alu::Compare, Reg::Rax, XMM_AND_YMM, 32);
-    out.asm.jump_if(Condition::NotEqual, done);
-    out.asm.load_data_address(Reg::Rcx, slot);
-    out.asm.mov_imm32(Reg::Rax, 1);
-    out.asm.store(MemoryWidth::Byte, Reg::Rax, Reg::Rcx, 0);
-    out.asm.bind(done);
-    out.forget_all();
+pub(crate) fn detect_fma(asm: &mut Assembler, slot: DataId) {
+    let done = asm.label();
+    asm.materialize(Reg::Rax, 1);
+    asm.cpuid();
+    asm.alu_immediate(Alu::And, Reg::Rcx, FMA_AND_OSXSAVE, 32);
+    asm.alu_immediate(Alu::Compare, Reg::Rcx, FMA_AND_OSXSAVE, 32);
+    asm.jump_if(Condition::NotEqual, done);
+    asm.xor_self(Reg::Rcx);
+    asm.xgetbv();
+    asm.alu_immediate(Alu::And, Reg::Rax, XMM_AND_YMM, 32);
+    asm.alu_immediate(Alu::Compare, Reg::Rax, XMM_AND_YMM, 32);
+    asm.jump_if(Condition::NotEqual, done);
+    asm.load_data_address(Reg::Rcx, slot);
+    asm.mov_imm32(Reg::Rax, 1);
+    asm.store(MemoryWidth::Byte, Reg::Rax, Reg::Rcx, 0);
+    asm.bind(done);
 }

@@ -6,10 +6,11 @@
 
 mod allocated;
 mod assembler;
+mod contents;
 mod effects;
 
 pub(crate) use allocated::{Allocated, Constants};
-pub(crate) use assembler::Assembler;
+pub(crate) use assembler::{Assembler, Runs};
 
 use faun_machine::ir::DataId;
 use faun_machine::targets::jumps::{Flow, Transfer};
@@ -185,6 +186,15 @@ impl RegisterWidth {
     /// The narrower width that holds `bits`.
     pub(crate) const fn of(bits: u16) -> Self {
         if bits > 32 { Self::Word } else { Self::Low32 }
+    }
+
+    /// The narrower width that holds `value`.
+    fn holding(value: u64) -> Self {
+        if u32::try_from(value).is_ok() {
+            Self::Low32
+        } else {
+            Self::Word
+        }
     }
 }
 

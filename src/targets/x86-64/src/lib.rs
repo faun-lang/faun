@@ -8,7 +8,6 @@
 //! image, where they fill those addresses in.
 
 mod blocks;
-mod emitter;
 mod encode;
 mod features;
 mod jumps;

@@ -718,10 +718,10 @@ struct NoSystem;
 
 #[cfg(test)]
 impl System for NoSystem {
-    fn start(&mut self, _: crate::system::ProgramUses, _: &mut crate::emitter::Emitter) {}
+    fn start(&mut self, _: crate::system::ProgramUses, _: &mut crate::machine::Assembler) {}
 
-    fn exit(&mut self, out: &mut crate::emitter::Emitter) {
-        out.asm.halt();
+    fn exit(&mut self, asm: &mut crate::machine::Assembler) {
+        asm.halt();
     }
 
     fn kept(&self, id: u8) -> faun_machine::ir::DataId {

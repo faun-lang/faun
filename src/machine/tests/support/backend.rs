@@ -219,7 +219,7 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("recursion", [302, 255, 141]),
     ("values across a call", [181, 237, 168]),
     ("a global", [224, 109, 132]),
-    ("a computed length", [236, 108, 152]),
+    ("a computed length", [234, 108, 152]),
     ("eight bits", [133, 41, 104]),
     ("a flag", [203, 90, 124]),
     ("a carried total", [149, 75, 152]),

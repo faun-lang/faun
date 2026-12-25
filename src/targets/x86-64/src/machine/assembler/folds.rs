@@ -44,7 +44,7 @@ impl Assembler {
         if copy != dst || !(1..=7).contains(&bits) || src.is_xmm() || self.code.labelled_from(len) {
             return false;
         }
-        self.code.remove(len - 1);
+        self.remove(len - 1);
         self.push(Inst::TestLowBits { src, bits });
         true
     }
@@ -67,7 +67,7 @@ impl Assembler {
         let Some(src) = self.copied_before(dst, self.code.insts().len()) else {
             return false;
         };
-        self.code.remove(self.code.insts().len() - 1);
+        self.remove(self.code.insts().len() - 1);
         self.add3(dst, src, Some(src), 0);
         true
     }
@@ -100,8 +100,8 @@ impl Assembler {
             && let Some(plus) = immediate.checked_neg()
             && let Some(base) = self.copied_before(dst, len - 1)
         {
-            self.code.remove(len - 1);
-            self.code.remove(len - 2);
+            self.remove(len - 1);
+            self.remove(len - 2);
             self.add3(dst, base, None, plus);
         }
     }
@@ -154,7 +154,7 @@ impl Assembler {
         {
             return dst;
         }
-        self.code.remove(at);
+        self.remove(at);
         src
     }
 
@@ -175,7 +175,7 @@ impl Assembler {
         let Inst::LoadConstant { value, .. } = self.code.insts()[at] else {
             return None;
         };
-        self.code.remove(at);
+        self.remove(at);
         Some(value)
     }
 
@@ -219,7 +219,7 @@ impl Assembler {
         if !holds {
             return None;
         }
-        self.code.remove(at);
+        self.remove(at);
         Some((address, displacement))
     }
 
@@ -252,7 +252,7 @@ impl Assembler {
         if !holds {
             return false;
         }
-        self.code.remove(at);
+        self.remove(at);
         self.compare_memory(width, memory, against);
         true
     }
@@ -282,7 +282,7 @@ impl Assembler {
         if self.code.labelled_from(end) {
             return false;
         }
-        self.code.remove(end);
+        self.remove(end);
         let folded = self.fold_compared_load(loaded, Against::Immediate(immediate), bits);
         if !folded {
             self.push(compare);
@@ -309,7 +309,7 @@ impl Assembler {
                     },
                 ],
             ) if narrowed == src && *bits == 8 => {
-                self.code.remove(len - 2);
+                self.remove(len - 2);
                 let Some(Inst::Move { width, .. }) = self.code.insts_mut().last_mut() else {
                     unreachable!("the matched exit transfer remains last");
                 };
@@ -323,7 +323,7 @@ impl Assembler {
                 })
             ) =>
             {
-                self.code.remove(len - 1);
+                self.remove(len - 1);
             }
             _ => {}
         }
@@ -339,7 +339,7 @@ impl Assembler {
         }
         match self.code.insts().last() {
             Some(&Inst::XorSelf { dst }) if dst == zero && zero != right => {
-                self.code.remove(len - 1);
+                self.remove(len - 1);
                 self.alu(Alu::Test, right, right, bits);
                 true
             }
@@ -375,7 +375,7 @@ impl Assembler {
         {
             return false;
         }
-        self.code.remove(len - 1);
+        self.remove(len - 1);
         self.alu(Alu::Test, dst, dst, bits);
         true
     }
@@ -399,7 +399,7 @@ impl Assembler {
             && let Some(&Inst::XorSelf { dst: materialized }) = self.code.insts().last()
             && materialized == src
         {
-            self.code.remove(len - 1);
+            self.remove(len - 1);
             self.push(Inst::Alu {
                 op: Alu::Test,
                 dst,
@@ -440,7 +440,7 @@ impl Assembler {
             return None;
         }
         for at in (first..=last).rev() {
-            self.code.remove(at);
+            self.remove(at);
         }
         Some(immediate)
     }
@@ -464,7 +464,7 @@ impl Assembler {
         };
         let immediate = if matches!(self.code.insts().last(), Some(&Inst::XorSelf { dst }) if dst == src)
         {
-            self.code.remove(len - 1);
+            self.remove(len - 1);
             0
         } else if let Some(immediate) = self.remove_written_constant(src, bits) {
             immediate
@@ -520,7 +520,7 @@ impl Assembler {
     pub(crate) fn remove_last_call(&mut self) {
         let at = self.code.insts().len() - 1;
         debug_assert!(matches!(self.code.insts()[at], Inst::Call { .. }));
-        self.code.remove(at);
+        self.remove(at);
     }
 
     /// The condition the flags already give for the low `bits` of `reg` not
@@ -564,8 +564,8 @@ impl Assembler {
         if dst != reg || left != reg || right != reg || self.code.labelled_from(last) {
             return None;
         }
-        self.code.remove(last);
-        self.code.remove(last - 1);
+        self.remove(last);
+        self.remove(last - 1);
         Some(condition.inverse())
     }
 
@@ -587,7 +587,7 @@ impl Assembler {
         }
         let redundant = self.nonzero_by_flags_at(len - 1, reg, bits) == Some(Condition::NotEqual);
         if redundant {
-            self.code.remove(len - 1);
+            self.remove(len - 1);
         }
         redundant
     }

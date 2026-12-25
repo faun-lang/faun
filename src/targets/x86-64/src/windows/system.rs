@@ -10,7 +10,7 @@
 //! console to UTF-8 where one writes, and the image imports only the
 //! functions called.
 
-use crate::emitter::Emitter;
+use crate::machine::Assembler;
 use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
 use crate::system::{Builder, FMA, ProgramUses, Raw, Routines, Selection, System};
 use crate::windows::import::Import;
@@ -102,15 +102,14 @@ impl Windows {
 
     /// Calls a function of Windows from the start or the end, with the stack
     /// aligned and its arguments where it reads them.
-    fn call_import(&mut self, import: Import, out: &mut Emitter) {
+    fn call_import(&mut self, import: Import, asm: &mut Assembler) {
         if !self.imports.contains(&import) {
             self.imports.push(import);
         }
         let slot = i32::from(import.slot());
-        out.asm.load_data_address(Reg::Rax, self.slots);
-        out.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rax, slot);
-        out.asm.call_register(Reg::Rax);
-        out.forget_all();
+        asm.load_data_address(Reg::Rax, self.slots);
+        asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rax, slot);
+        asm.call_register(Reg::Rax);
     }
 
     /// Where [`Self::slots`] keeps the console's own code page.
@@ -120,132 +119,124 @@ impl Windows {
 
     /// A console shows a program's UTF-8 as text only in this code page. The
     /// end of the program puts back the one it had.
-    fn start_console(&mut self, out: &mut Emitter) {
-        self.call_import(Import::GetConsoleOutputCP, out);
-        out.asm.load_data_address(Reg::Rcx, self.slots);
+    fn start_console(&mut self, asm: &mut Assembler) {
+        self.call_import(Import::GetConsoleOutputCP, asm);
+        asm.load_data_address(Reg::Rcx, self.slots);
         let slot = Self::code_page_slot();
-        out.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rcx, slot);
-        out.materialize(Reg::Rcx, UTF8_CODE_PAGE);
-        self.call_import(Import::SetConsoleOutputCP, out);
+        asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rcx, slot);
+        asm.materialize(Reg::Rcx, UTF8_CODE_PAGE);
+        self.call_import(Import::SetConsoleOutputCP, asm);
     }
 
     /// Windows ends a program whose stack runs out without a word. Its handler
     /// runs on that same stack, in the part `SetThreadStackGuarantee` keeps.
-    fn report_stack_overflow(&mut self, out: &mut Emitter) {
-        out.materialize(Reg::Rax, STACK_GUARANTEE);
-        out.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 32);
-        out.asm.add3(Reg::Rcx, Reg::Rsp, None, 32);
-        self.call_import(Import::SetThreadStackGuarantee, out);
-        let install = out.asm.label();
+    fn report_stack_overflow(&mut self, asm: &mut Assembler) {
+        asm.materialize(Reg::Rax, STACK_GUARANTEE);
+        asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 32);
+        asm.add3(Reg::Rcx, Reg::Rsp, None, 32);
+        self.call_import(Import::SetThreadStackGuarantee, asm);
+        let install = asm.label();
         // The call steps over the handler, so it pushes the handler's address.
-        out.asm.call(install);
-        self.handle_exception(out);
-        out.asm.bind(install);
-        out.forget_all();
-        out.asm.pop(Reg::Rdx);
-        out.materialize(Reg::Rcx, 1);
-        self.call_import(Import::AddVectoredExceptionHandler, out);
+        asm.call(install);
+        self.handle_exception(asm);
+        asm.bind(install);
+        asm.pop(Reg::Rdx);
+        asm.materialize(Reg::Rcx, 1);
+        self.call_import(Import::AddVectoredExceptionHandler, asm);
     }
 
     /// Returns zero for any other exception, which leaves it to Windows.
-    fn handle_exception(&mut self, out: &mut Emitter) {
-        out.forget_all();
-        let overflow = out.asm.label();
-        let other = out.asm.label();
-        out.asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
-        out.asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::Rdx, 0);
-        out.asm
-            .alu_immediate(Alu::Compare, Reg::Rax, EXCEPTION_STACK_OVERFLOW, 32);
-        out.asm.jump_if(Condition::Equal, overflow);
-        out.asm
-            .alu_immediate(Alu::Compare, Reg::Rax, EXCEPTION_ACCESS_VIOLATION, 32);
-        out.asm.jump_if(Condition::NotEqual, other);
-        out.asm
-            .load(MemoryWidth::Word, Reg::Rax, Reg::Rdx, EXCEPTION_ADDRESS);
-        out.asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, 8);
-        out.asm
-            .load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, CONTEXT_RSP);
-        out.asm.alu(Alu::Subtract, Reg::Rax, Reg::Rcx, 64);
-        out.asm.alu_immediate(Alu::Add, Reg::Rax, 8, 64);
-        out.asm
-            .shift(ShiftDirection::Right, Reg::Rax, STACK_FAULT_REACH_BITS, 64);
-        out.asm.jump_if(Condition::Equal, overflow);
-        out.asm.bind(other);
-        out.asm.xor_self(Reg::Rax);
-        out.asm.ret();
-        out.asm.bind(overflow);
-        self.report_overflow(out);
+    fn handle_exception(&mut self, asm: &mut Assembler) {
+        let overflow = asm.label();
+        let other = asm.label();
+        asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
+        asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::Rdx, 0);
+        asm.alu_immediate(Alu::Compare, Reg::Rax, EXCEPTION_STACK_OVERFLOW, 32);
+        asm.jump_if(Condition::Equal, overflow);
+        asm.alu_immediate(Alu::Compare, Reg::Rax, EXCEPTION_ACCESS_VIOLATION, 32);
+        asm.jump_if(Condition::NotEqual, other);
+        asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rdx, EXCEPTION_ADDRESS);
+        asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, 8);
+        asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, CONTEXT_RSP);
+        asm.alu(Alu::Subtract, Reg::Rax, Reg::Rcx, 64);
+        asm.alu_immediate(Alu::Add, Reg::Rax, 8, 64);
+        asm.shift(ShiftDirection::Right, Reg::Rax, STACK_FAULT_REACH_BITS, 64);
+        asm.jump_if(Condition::Equal, overflow);
+        asm.bind(other);
+        asm.xor_self(Reg::Rax);
+        asm.ret();
+        asm.bind(overflow);
+        self.report_overflow(asm);
     }
 
     /// Writes that the stack overflowed and ends the program.
-    fn report_overflow(&mut self, out: &mut Emitter) {
+    fn report_overflow(&mut self, asm: &mut Assembler) {
         let (first, second) = STACK_OVERFLOW_MESSAGE.split_at(8);
         for word in [second, first] {
             let word = u64::from_le_bytes(word.try_into().expect("eight bytes"));
-            out.materialize(Reg::Rax, word);
-            out.asm.push_reg(Reg::Rax);
+            asm.materialize(Reg::Rax, word);
+            asm.push_reg(Reg::Rax);
         }
         // Windows called the handler with the stack aligned, so the return
         // address and the message leave it half aligned, and 56 bytes more
         // hold the room every call needs, a fifth argument and the count.
-        out.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-        out.asm.open_frame(7);
-        out.asm.mov_sext_imm32(Reg::Rcx, STD_ERROR_HANDLE);
-        self.call_import(Import::GetStdHandle, out);
-        out.asm.mov_reg(Reg::Rcx, Reg::Rax, RegisterWidth::Word);
-        out.asm.mov_reg(Reg::Rdx, Reg::Rsi, RegisterWidth::Word);
+        asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
+        asm.open_frame(7);
+        asm.mov_sext_imm32(Reg::Rcx, STD_ERROR_HANDLE);
+        self.call_import(Import::GetStdHandle, asm);
+        asm.mov_reg(Reg::Rcx, Reg::Rax, RegisterWidth::Word);
+        asm.mov_reg(Reg::Rdx, Reg::Rsi, RegisterWidth::Word);
         let length = STACK_OVERFLOW_MESSAGE.len() - 1;
-        out.materialize(Reg::R8, u64::try_from(length).expect("a short message"));
-        out.asm.add3(Reg::R9, Reg::Rsp, None, 40);
-        out.asm.xor_self(Reg::Rax);
-        out.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 32);
-        self.call_import(Import::WriteFile, out);
+        asm.materialize(Reg::R8, u64::try_from(length).expect("a short message"));
+        asm.add3(Reg::R9, Reg::Rsp, None, 40);
+        asm.xor_self(Reg::Rax);
+        asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 32);
+        self.call_import(Import::WriteFile, asm);
         // `ExitProcess` tells every library first, for which the little stack
         // left is not enough. This ends the program at once.
-        out.asm.mov_sext_imm32(Reg::Rcx, CURRENT_PROCESS);
-        out.materialize(Reg::Rdx, STACK_OVERFLOW_STATUS);
-        self.call_import(Import::TerminateProcess, out);
+        asm.mov_sext_imm32(Reg::Rcx, CURRENT_PROCESS);
+        asm.materialize(Reg::Rdx, STACK_OVERFLOW_STATUS);
+        self.call_import(Import::TerminateProcess, asm);
     }
 
     /// Linux keeps the low byte of a status, where Windows keeps 32 bits.
     ///
     /// Nothing returns here, so the stack is aligned for the calls wherever
     /// it was.
-    fn end_process(&mut self, out: &mut Emitter) {
-        out.asm.alu_immediate(Alu::And, Reg::Rdi, 0xFF, 64);
-        out.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
-        out.asm.open_frame(4);
+    fn end_process(&mut self, asm: &mut Assembler) {
+        asm.alu_immediate(Alu::And, Reg::Rdi, 0xFF, 64);
+        asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
+        asm.open_frame(4);
         if self.writes {
-            let unchanged = out.asm.label();
-            out.asm.load_data_address(Reg::Rcx, self.slots);
+            let unchanged = asm.label();
+            asm.load_data_address(Reg::Rcx, self.slots);
             let slot = Self::code_page_slot();
-            out.asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, slot);
-            out.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
-            out.asm.jump_if(Condition::Equal, unchanged);
-            self.call_import(Import::SetConsoleOutputCP, out);
-            out.asm.bind(unchanged);
+            asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, slot);
+            asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
+            asm.jump_if(Condition::Equal, unchanged);
+            self.call_import(Import::SetConsoleOutputCP, asm);
+            asm.bind(unchanged);
         }
-        out.mov_reg(Reg::Rcx, Reg::Rdi, RegisterWidth::Word);
-        self.call_import(Import::ExitProcess, out);
+        asm.mov_reg(Reg::Rcx, Reg::Rdi, RegisterWidth::Word);
+        self.call_import(Import::ExitProcess, asm);
     }
 }
 
 impl System for Windows {
-    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {
+    fn start(&mut self, uses: ProgramUses, asm: &mut Assembler) {
         // Windows calls the program, so a return address leaves the stack
         // half aligned. The rest is the room every call needs.
-        out.asm.open_frame(5);
+        asm.open_frame(5);
         if uses.recursion {
-            self.report_stack_overflow(out);
+            self.report_stack_overflow(asm);
         }
         if self.writes {
-            self.start_console(out);
+            self.start_console(asm);
         }
-        out.forget_all();
     }
 
-    fn exit(&mut self, out: &mut Emitter) {
-        self.end_process(out);
+    fn exit(&mut self, asm: &mut Assembler) {
+        self.end_process(asm);
     }
 
     fn kept(&self, id: u8) -> DataId {

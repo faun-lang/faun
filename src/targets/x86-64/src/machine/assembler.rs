@@ -8,16 +8,29 @@ mod folds;
 use faun_machine::ir::{DataId, FunctionId, Line};
 use faun_machine::targets::code::Code;
 
+use super::contents::{Contents, Known};
 use super::{
     Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, Constants, FloatTest,
     FrameSlot, IndexedAddress, Inst, Label, Lanes, Memory, MemoryWidth, Packed, Reg, RegisterWidth,
     ScanDirection, ShiftDirection, StringMove,
 };
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Assembler {
     code: Code<Inst>,
     functions: Vec<(FunctionId, Label)>,
+    /// What the registers hold after the last instruction.
+    contents: Contents,
+    runs: Runs,
+}
+
+/// How often the code being written runs. A small constant takes fewer bytes
+/// as a push and a pop, which are slower than one move.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Runs {
+    #[default]
+    Once,
+    Repeatedly,
 }
 
 impl Assembler {
@@ -29,7 +42,42 @@ impl Assembler {
     ///
     /// If the label is already bound, or was made by another builder.
     pub(crate) fn bind(&mut self, label: Label) {
+        // A jump to the label can come from anywhere.
+        self.contents = Contents::default();
         self.code.bind(label);
+    }
+
+    /// Writes code that a jump skips if `condition` holds.
+    ///
+    /// Unlike after [`Self::bind`], a register that `skipped` doesn't change
+    /// still has a known value.
+    pub(crate) fn unless(&mut self, condition: Condition, skipped: impl FnOnce(&mut Self)) {
+        let end = self.label();
+        self.jump_if(condition, end);
+        let before = self.contents.clone();
+        skipped(self);
+        self.contents.keep_common(&before);
+        self.code.bind(end);
+    }
+
+    /// Writes code that runs `then` if `condition` holds and `otherwise` if
+    /// not.
+    pub(crate) fn choose(
+        &mut self,
+        condition: Condition,
+        then: impl FnOnce(&mut Self),
+        otherwise: impl FnOnce(&mut Self),
+    ) {
+        let (holds, end) = (self.label(), self.label());
+        self.jump_if(condition, holds);
+        let before = self.contents.clone();
+        otherwise(self);
+        self.jump(end);
+        let after_otherwise = std::mem::replace(&mut self.contents, before);
+        self.code.bind(holds);
+        then(self);
+        self.contents.keep_common(&after_otherwise);
+        self.code.bind(end);
     }
 
     pub(crate) fn starts(&mut self, function: FunctionId, label: Label) {
@@ -54,7 +102,64 @@ impl Assembler {
     }
 
     pub(crate) fn push(&mut self, inst: Inst) {
+        self.contents.run(&inst);
         self.code.push(inst);
+    }
+
+    fn remove(&mut self, at: usize) {
+        let removed = self.code.remove(at);
+        self.contents.forget(removed.effects().writes);
+    }
+
+    /// Says how often what follows runs.
+    pub(crate) const fn write_for(&mut self, runs: Runs) {
+        self.runs = runs;
+    }
+
+    /// Sets `dst` to `value`, by a copy if another register holds it.
+    pub(crate) fn materialize(&mut self, dst: Reg, value: u64) {
+        let known = Known::Integer(value);
+        if self.contents.of(dst) == Some(known) {
+            return;
+        }
+        match self.contents.register_with(known) {
+            Some(source) if value != 0 => {
+                let width = RegisterWidth::holding(value);
+                self.mov_reg(dst, source, width);
+            }
+            _ => self.materialize_afresh(dst, value),
+        }
+    }
+
+    /// Sets `dst` to zero without changing the flags, as `xor` would.
+    pub(crate) fn zero_keeping_flags(&mut self, dst: Reg) {
+        if self.contents.of(dst) != Some(Known::Integer(0)) {
+            self.mov_imm32(dst, 0);
+        }
+    }
+
+    /// Sets `dst` to `value` without a copy, so that a fold can remove the
+    /// instruction and use the value in its place.
+    pub(crate) fn materialize_afresh(&mut self, dst: Reg, value: u64) {
+        let known = Known::Integer(value);
+        if self.contents.of(dst) == Some(known) {
+            return;
+        }
+        if value == 0 {
+            self.xor_self(dst);
+        } else if self.runs == Runs::Once
+            && let Ok(small) = i8::try_from(value.cast_signed())
+        {
+            self.push_imm8(small);
+            self.pop(dst);
+            self.contents.set(dst, Some(known));
+        } else if let Ok(unsigned) = u32::try_from(value) {
+            self.mov_imm32(dst, unsigned);
+        } else if let Ok(signed) = i32::try_from(value.cast_signed()) {
+            self.mov_sext_imm32(dst, signed);
+        } else {
+            self.mov_imm64(dst, value);
+        }
     }
 
     /// Write what follows for what source wrote at `line`.
@@ -507,8 +612,31 @@ impl Assembler {
         });
     }
 
+    /// Sets `dst` to the address of `data`, by a copy if another register
+    /// holds it.
     pub(crate) fn load_data_address(&mut self, dst: Reg, data: DataId) {
-        self.push(Inst::LoadDataAddress { dst, data });
+        let known = Known::Data(data);
+        if self.contents.of(dst) == Some(known) {
+            return;
+        }
+        match self.contents.register_with(known) {
+            Some(source) => self.mov_reg(dst, source, RegisterWidth::Word),
+            None => self.push(Inst::LoadDataAddress { dst, data }),
+        }
+    }
+
+    /// Sets `dst` to the address `offset` bytes into the thread's own copy of
+    /// the globals. The thread's block starts with the address of that copy.
+    pub(crate) fn load_thread_data_address(&mut self, dst: Reg, data: DataId, offset: i32) {
+        let known = Known::Data(data);
+        if self.contents.of(dst) == Some(known) {
+            return;
+        }
+        self.load_thread(dst, 0);
+        if offset != 0 {
+            self.add3(dst, dst, None, offset);
+        }
+        self.contents.set(dst, Some(known));
     }
 
     pub(crate) fn call_register(&mut self, target: Reg) {
