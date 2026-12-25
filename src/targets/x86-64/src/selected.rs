@@ -9,7 +9,7 @@ mod register_allocate;
 use super::machine::{FloatTest, Reg, ShiftDirection};
 use crate::system::{Builder, Raw, Routines, System};
 use crate::{Options, WORD_BITS};
-use faun_machine::ir::block::BlockKind;
+use faun_machine::ir::block::{Block, BlockKind, Match};
 use faun_machine::ir::{Program, ValueId};
 
 use faun_regalloc::RegSet;
@@ -61,9 +61,19 @@ fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
 }
 
 /// A search leaves its operands as they were and writes only its result
-/// and [`crate::blocks::FIND_SCRATCH`].
+/// and [`crate::blocks::find_scratch`].
+const fn searched(immediate: Immediate) -> Option<Match> {
+    match immediate {
+        Immediate::Block(Block {
+            kind: BlockKind::Find(matching),
+            ..
+        }) => Some(matching),
+        _ => None,
+    }
+}
+
 const fn is_search(immediate: Immediate) -> bool {
-    matches!(immediate, Immediate::Block(block) if matches!(block.kind, BlockKind::Find(_)))
+    searched(immediate).is_some()
 }
 
 const VECTORS: [Reg; 10] = [
@@ -447,16 +457,20 @@ impl Placed for Inst {
     }
 
     fn clobbers(self) -> RegSet {
-        if self.opcode == Opcode::Block && is_search(self.immediate) {
-            RegSet::of(&crate::blocks::FIND_SCRATCH)
+        if self.opcode == Opcode::Block
+            && let Some(matching) = searched(self.immediate)
+        {
+            RegSet::of(crate::blocks::find_scratch(matching))
         } else {
             self.opcode.clobbers()
         }
     }
 
     fn scratch(self) -> RegSet {
-        if self.opcode == Opcode::Block && is_search(self.immediate) {
-            RegSet::of(&crate::blocks::FIND_SCRATCH)
+        if self.opcode == Opcode::Block
+            && let Some(matching) = searched(self.immediate)
+        {
+            RegSet::of(crate::blocks::find_scratch(matching))
         } else {
             self.opcode.scratch()
         }
