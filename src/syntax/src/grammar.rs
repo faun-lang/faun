@@ -11,6 +11,8 @@
 //!
 //! Parsing resumes at the line after an error, so one run finds them all.
 
+pub(super) mod operators;
+
 use super::ast::Module;
 use super::ast::{
     Arm, Arrow, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export, ExportsDecl,
@@ -31,9 +33,10 @@ use faun_diagnostics::ERRORS_SHOWN;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::conditions::{self, Case, NestedIf, OnlyBranch};
 use faun_diagnostics::syntax::definitions::{self, MisplacedStar, NamedFunction, RowKind};
-use faun_diagnostics::syntax::expressions::{self, Ordering, RangeEnd, SectionLambda};
+use faun_diagnostics::syntax::expressions::{self, RangeEnd, SectionLambda};
 use faun_diagnostics::syntax::literals::{self, Padding};
 use faun_diagnostics::syntax::{blocks, foreign, tokens as token_errors};
+use operators::{Infix, Level, Right, infix, unordered};
 
 type Parsed<T> = Result<T, SyntaxError>;
 
@@ -163,65 +166,6 @@ struct ReadSignature<P> {
     arrow: Option<WrittenArrow>,
     result: TypeId,
 }
-
-struct Infix {
-    level: u8,
-    op: BinaryOp,
-}
-
-impl Infix {
-    const fn new(level: u8, op: BinaryOp) -> Self {
-        Self { level, op }
-    }
-}
-
-/// Without parentheses, `^` may not appear next to `|` or `&`.
-///
-/// Without parentheses, a shift may not appear next to arithmetic, `&`, `|`,
-/// `^` or another shift. A shift takes one operand on its right.
-const fn infix(kind: Kind) -> Option<Infix> {
-    Some(match kind {
-        Kind::Bar => Infix::new(OR, BinaryOp::Or),
-        Kind::Caret => Infix::new(OR, BinaryOp::Xor),
-        Kind::Amp => Infix::new(AND, BinaryOp::And),
-        Kind::EqEq => Infix::new(5, BinaryOp::Equal),
-        Kind::Ne => Infix::new(5, BinaryOp::NotEqual),
-        Kind::Lt => Infix::new(5, BinaryOp::Less),
-        Kind::Le => Infix::new(5, BinaryOp::LessEqual),
-        Kind::Gt => Infix::new(5, BinaryOp::Greater),
-        Kind::Ge => Infix::new(5, BinaryOp::GreaterEqual),
-        Kind::Shl => Infix::new(SHIFT, BinaryOp::ShiftLeft),
-        Kind::Shr => Infix::new(SHIFT, BinaryOp::ShiftRight),
-        Kind::Plus => Infix::new(7, BinaryOp::Add),
-        Kind::Minus => Infix::new(7, BinaryOp::Subtract),
-        Kind::Slash => Infix::new(8, BinaryOp::Divide),
-        Kind::Percent => Infix::new(8, BinaryOp::Remainder),
-        Kind::Star => Infix::new(8, BinaryOp::Multiply),
-        _ => return None,
-    })
-}
-
-/// How tightly an infix operator binds, `is` among them.
-#[cfg(test)]
-pub(super) const fn precedence(kind: Kind) -> Option<u8> {
-    match (kind, infix(kind)) {
-        (Kind::KwIs, _) => Some(IS),
-        (_, Some(infix)) => Some(infix.level),
-        (_, None) => None,
-    }
-}
-
-/// `^` binds at this strength on its left.
-const OR: u8 = 1;
-
-/// `^` binds at this strength on its right.
-const AND: u8 = 3;
-
-/// A shift binds looser than arithmetic only so that arithmetic on its left
-/// meets it in one loop, which rejects the two together.
-const SHIFT: u8 = 6;
-
-const IS: u8 = 4;
 
 pub(crate) const fn can_begin_expr(kind: Kind) -> bool {
     matches!(
@@ -1743,7 +1687,7 @@ impl Parser<'_> {
         self.nested(|parser| match parser.peek() {
             Kind::KwIf => parser.if_(),
             Kind::KwReturn => Err(parser.unconditional_return()),
-            _ => parser.binary(0),
+            _ => parser.binary(None),
         })
     }
 
@@ -1787,103 +1731,46 @@ impl Parser<'_> {
         }
     }
 
-    fn binary(&mut self, looser: u8) -> Parsed<ExprId> {
+    /// Reads operators tighter than `looser`, or any where it is `None`.
+    fn binary(&mut self, looser: Option<Level>) -> Parsed<ExprId> {
         let left = self.operand()?;
         self.binary_from(left, looser)
     }
 
-    fn binary_from(&mut self, mut left: ExprId, looser: u8) -> Parsed<ExprId> {
+    fn binary_from(&mut self, mut left: ExprId, looser: Option<Level>) -> Parsed<ExprId> {
         loop {
-            if self.peek() == Kind::KwIs && IS > looser {
+            if self.peek() == Kind::KwIs && Some(Level::Is) > looser {
                 left = self.is(left)?;
                 continue;
             }
-            let Some(Infix { level, op }) = infix(self.peek()).filter(|infix| infix.level > looser)
+            let Some(Infix { op, right, .. }) =
+                infix(self.peek()).filter(|infix| Some(infix.level) > looser)
             else {
                 return Ok(left);
             };
             self.wrap()?;
-            let token = self.bump();
-            let right = self.nested(|parser| match op {
-                BinaryOp::Xor => parser.binary(AND),
-                // Anything that would continue from the one operand has no
-                // order with the shift, and this loop meets it.
-                BinaryOp::ShiftLeft | BinaryOp::ShiftRight => parser.operand(),
-                _ => parser.binary(level),
+            self.bump();
+            let right = self.nested(|parser| match right {
+                Right::Above(level) => parser.binary(Some(level)),
+                Right::Operand => parser.operand(),
             })?;
-            self.ordered(left, op, token, right)?;
+            self.ordered(left, op, right)?;
             let span = self.tree[left].span.through(self.tree[right].span);
             left = self.add(span, ExprKind::Binary { op, left, right });
         }
     }
 
-    /// Whether `left`, `op` and `right` may stand together unparenthesized.
-    fn ordered(&self, left: ExprId, op: BinaryOp, token: Token, right: ExprId) -> Parsed<()> {
-        // A comparison has no order with another: `a == b == c` could
-        // compare a `Bool` either way.
-        if let ExprKind::Binary {
-            op: before,
-            left: first,
-            right: second,
-        } = self.tree[left].kind
-            && !combines_values(before)
-            && !combines_values(op)
-        {
-            return Err(self.unordered(before, op, token, [first, second, right]));
-        }
-        if let Some(Unordered {
-            op: before,
-            left: first,
-            right: second,
-        }) = nearest_unordered(&self.tree, left, op)
-        {
-            return Err(self.unordered(before, op, token, [first, second, right]));
-        }
-        if let Some(Unordered {
-            op: after,
-            left: first,
-            right: second,
-        }) = leading_unordered(&self.tree, op, right)
-        {
-            let token = self.token_after(self.tree[first].span.end);
-            return Err(self.unordered(op, after, token, [left, first, second]));
-        }
-        Ok(())
-    }
-
-    /// `^` has no order with `&` and `|`, a shift has none with arithmetic,
-    /// `&`, `|`, `^` or another shift, and a comparison has none with
-    /// another, so they need parentheses.
-    fn unordered(
-        &self,
-        before: BinaryOp,
-        op: BinaryOp,
-        token: Token,
-        operands: [ExprId; 3],
-    ) -> SyntaxError {
-        let (first, second) = (spelled(before), spelled(op));
-        let written = operands.map(|operand| self.tree[operand].span.text(self.source));
-        let short = written.iter().all(|text| !text.contains('\n'))
-            && written.iter().map(|text| text.len()).sum::<usize>() <= 48;
-        let shown = short.then_some(written);
-        let compares = !combines_values(before) && !combines_values(op);
-        let message = if is_ordering(before) && is_ordering(op) {
-            expressions::comparison_of_comparison(first, second, shown)
-        } else if compares && (is_ordering(before) || is_ordering(op)) {
-            let ordering = if is_ordering(before) {
-                Ordering::First
-            } else {
-                Ordering::Second
-            };
-            expressions::ordering_beside_equality(first, second, ordering, shown)
-        } else if compares {
-            expressions::equality_of_equality(first, second, shown)
-        } else if before == op && is_shift(op) {
-            expressions::repeated_shift(first, shown)
-        } else {
-            expressions::operators_need_parentheses(first, second, shown)
+    /// Refuses `left op right` where it needs parentheses.
+    fn ordered(&self, left: ExprId, op: BinaryOp, right: ExprId) -> Parsed<()> {
+        let Some(unordered) = unordered(&self.tree, left, op, right) else {
+            return Ok(());
         };
-        SyntaxError::late(LateCheck::Unordered, token.span(), message)
+        let second = self.token_after(self.tree[unordered.between()].span.end);
+        Err(SyntaxError::late(
+            LateCheck::Unordered,
+            second.span(),
+            unordered.message(&self.tree, self.source),
+        ))
     }
 
     fn token_after(&self, offset: u32) -> Token {
@@ -1956,7 +1843,7 @@ impl Parser<'_> {
     /// long to repeat is shown as the first of `placeholders`.
     fn ends_test(&self, span: Span, placeholders: [&str; 2]) -> Parsed<()> {
         let next = self.current;
-        let is_tighter = infix(next.kind).is_some_and(|infix| infix.level > IS);
+        let is_tighter = infix(next.kind).is_some_and(|infix| infix.level > Level::Is);
         if next.kind != Kind::KwIs && !is_tighter {
             return Ok(());
         }
@@ -2189,7 +2076,7 @@ impl Parser<'_> {
         let body = self.postfix(member)?;
         if infix(self.peek()).is_some() || self.peek() == Kind::KwIs {
             let operator = self.current;
-            let whole = self.binary_from(body, 0).ok();
+            let whole = self.binary_from(body, None).ok();
             return Err(self.operator_after_section(operator, whole));
         }
         let span = dot.span().through(self.tree[body].span);
@@ -2914,13 +2801,6 @@ struct ReadRow<T> {
     span: Span,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Unordered {
-    op: BinaryOp,
-    left: ExprId,
-    right: ExprId,
-}
-
 fn finish<T: Pooled>(tree: &mut Tree, stack: &mut Vec<T>, mark: usize) -> Run<T> {
     let run = tree.run(&stack[mark..]);
     stack.truncate(mark);
@@ -3013,106 +2893,5 @@ const fn numeral(token: Token) -> Numeral {
             Kind::Decimal => NumeralKind::Decimal,
             _ => NumeralKind::Number,
         },
-    }
-}
-
-/// A comparison orders the operators on either side of it.
-fn nearest_unordered(tree: &Tree, expression: ExprId, op: BinaryOp) -> Option<Unordered> {
-    // A parenthesized expression is a group, which orders what it contains.
-    let ExprKind::Binary {
-        op: before,
-        left,
-        right,
-    } = tree[expression].kind
-    else {
-        return None;
-    };
-    if !combines_values(before) {
-        return None;
-    }
-    nearest_unordered(tree, right, op).or_else(|| {
-        is_unordered(before, op).then_some(Unordered {
-            op: before,
-            left,
-            right,
-        })
-    })
-}
-
-/// A shift binds tighter than `&`, `|` and `^`, so a shift on their right
-/// is parsed whole with its operands.
-///
-/// A shift inside a comparison is ordered by the comparison.
-fn leading_unordered(tree: &Tree, op: BinaryOp, expression: ExprId) -> Option<Unordered> {
-    let ExprKind::Binary {
-        op: after,
-        left,
-        right,
-    } = tree[expression].kind
-    else {
-        return None;
-    };
-    is_unordered(op, after).then_some(Unordered {
-        op: after,
-        left,
-        right,
-    })
-}
-
-const fn combines_values(op: BinaryOp) -> bool {
-    !matches!(
-        op,
-        BinaryOp::Equal
-            | BinaryOp::NotEqual
-            | BinaryOp::Less
-            | BinaryOp::LessEqual
-            | BinaryOp::Greater
-            | BinaryOp::GreaterEqual
-    )
-}
-
-const fn is_ordering(op: BinaryOp) -> bool {
-    matches!(
-        op,
-        BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual
-    )
-}
-
-const fn is_bitwise(op: BinaryOp) -> bool {
-    matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Xor)
-}
-
-const fn is_shift(op: BinaryOp) -> bool {
-    matches!(op, BinaryOp::ShiftLeft | BinaryOp::ShiftRight)
-}
-
-/// `^` beside `&` or `|` needs parentheses.
-///
-/// So does a shift beside arithmetic, `&`, `|`, `^` or another shift.
-const fn is_unordered(before: BinaryOp, after: BinaryOp) -> bool {
-    if is_bitwise(before) && is_bitwise(after) {
-        return matches!(before, BinaryOp::Xor) != matches!(after, BinaryOp::Xor);
-    }
-    (is_shift(before) || is_shift(after)) && combines_values(before) && combines_values(after)
-}
-
-const fn spelled(op: BinaryOp) -> &'static str {
-    match op {
-        BinaryOp::Or => "|",
-        BinaryOp::Xor => "^",
-        BinaryOp::And => "&",
-        BinaryOp::Equal => "==",
-        BinaryOp::NotEqual => "!=",
-        BinaryOp::Less => "<",
-        BinaryOp::LessEqual => "<=",
-        BinaryOp::Greater => ">",
-        BinaryOp::GreaterEqual => ">=",
-        BinaryOp::ShiftLeft => "<<",
-        BinaryOp::ShiftRight => ">>",
-        BinaryOp::Add => "+",
-        BinaryOp::Subtract => "-",
-        BinaryOp::Multiply => "*",
-        BinaryOp::Divide => "/",
-        BinaryOp::Remainder => "%",
     }
 }
