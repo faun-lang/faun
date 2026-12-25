@@ -127,8 +127,9 @@ impl<T> Spanned<T> {
     }
 }
 
-struct ReadSignature<P> {
-    parameters: P,
+/// `(Nat, Nat) -> Nat`, or only `Nat`, which has no parameters or arrow.
+struct Signature {
+    parameters: Run<TypeId>,
     arrow: Option<WrittenArrow>,
     result: TypeId,
 }
@@ -1245,7 +1246,7 @@ impl Parser<'_> {
 
     fn typed(&mut self) -> Parsed<Typed> {
         let start = self.current.span();
-        let ReadSignature {
+        let Signature {
             parameters,
             arrow,
             result,
@@ -1276,19 +1277,6 @@ impl Parser<'_> {
             result,
             constraints,
             methods,
-        })
-    }
-
-    fn signature(&mut self) -> Parsed<ReadSignature<Run<TypeId>>> {
-        let ReadSignature {
-            parameters,
-            arrow,
-            result,
-        } = self.function()?;
-        Ok(ReadSignature {
-            parameters: parameters.unwrap_or_default(),
-            arrow,
-            result,
         })
     }
 
@@ -1352,7 +1340,7 @@ impl Parser<'_> {
             }
         };
         self.expect(Kind::Colon, "`:`")?;
-        let ReadSignature {
+        let Signature {
             parameters,
             arrow,
             result,
@@ -1380,22 +1368,23 @@ impl Parser<'_> {
 
     fn ty(&mut self) -> Parsed<TypeId> {
         let start = self.current.span();
-        Ok(match self.nested(Self::function)? {
-            ReadSignature {
-                parameters: Some(parameters),
-                arrow: Some(WrittenArrow { arrow, .. }),
-                result,
-            } => self.tree.add_type(Type::Function {
-                span: start.through(self.tree[result].span()),
-                parameters,
-                arrow,
-                result,
-            }),
-            ReadSignature { result, .. } => result,
-        })
+        let Signature {
+            parameters,
+            arrow,
+            result,
+        } = self.nested(Self::signature)?;
+        let Some(WrittenArrow { arrow, .. }) = arrow else {
+            return Ok(result);
+        };
+        Ok(self.tree.add_type(Type::Function {
+            span: start.through(self.tree[result].span()),
+            parameters,
+            arrow,
+            result,
+        }))
     }
 
-    fn function(&mut self) -> Parsed<ReadSignature<Option<Run<TypeId>>>> {
+    fn signature(&mut self) -> Parsed<Signature> {
         let operand = self.type_operand()?;
         let arrow = match self.peek() {
             Kind::Arrow => Arrow::Pure,
@@ -1403,8 +1392,8 @@ impl Parser<'_> {
             _ => {
                 self.note("`->`");
                 self.note("`=>`");
-                return Ok(ReadSignature {
-                    parameters: None,
+                return Ok(Signature {
+                    parameters: Run::empty(),
                     arrow: None,
                     result: self.alone(operand)?,
                 });
@@ -1419,8 +1408,8 @@ impl Parser<'_> {
             Operand::One(ty) => self.tree.run(&[ty]),
         };
         let result = self.type_operand()?;
-        Ok(ReadSignature {
-            parameters: Some(parameters),
+        Ok(Signature {
+            parameters,
             arrow: Some(arrow),
             result: self.alone(result)?,
         })
