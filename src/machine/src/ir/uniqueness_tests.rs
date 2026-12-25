@@ -425,7 +425,7 @@ fn does_not_copy_on_entry_what_one_case_holds_a_number_in() {
     for is_told in [false, true] {
         let program = either_number_or_list(is_told);
         validate(&program).unwrap();
-        let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        let found = unique(&program, &test_support::owned_parameters(&program), &|_| true);
         assert_eq!(found.owned.is_empty(), is_told);
     }
 }
