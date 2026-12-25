@@ -4,8 +4,8 @@
 //! Only innermost loops are split, where that tradeoff saves work on each step.
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::{
     Arm, Atom, Body, ConstId, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
     Range, SequenceOperation, TypeId, TypeShape, type_shape, walk,
@@ -38,7 +38,7 @@ struct GuardedWalk {
 
 #[must_use]
 pub(crate) fn counted(program: &Program, options: Counted) -> Option<Program> {
-    let recognised = program.recognition();
+    let recognised = program.recognised();
     let found: Vec<_> = (0..program.functions().len())
         .map(FnId::at)
         .filter(|&id| id != program.entry())
@@ -374,7 +374,7 @@ fn less_than(
     ty: TypeId,
 ) -> Option<(FnId, CtorId, CtorId)> {
     (0..program.functions().len()).map(FnId::at).find_map(|id| {
-        let Some(Operation::LessThan { yes, no }) = recognised.operations[id.index()] else {
+        let Some(Operation::LessThan { yes, no }) = recognised.operation(id) else {
             return None;
         };
         (program.params(id) == [ty, ty]).then_some((id, yes, no))
@@ -531,7 +531,7 @@ fn pushes_onto(
             ctor == push && is_param(program.atoms(fields)[recursive])
         }
         Expr::Call(callee, args) => {
-            recognised.sequences.get(callee.index()) == Some(&Some(SequenceOperation::Append))
+            recognised.sequence(callee) == Some(SequenceOperation::Append)
                 && is_param(program.atoms(args)[0])
         }
         Expr::Atom(_) | Expr::Static(_) | Expr::Match(..) => false,
@@ -673,7 +673,7 @@ fn argument_source(
     let Expr::Call(callee, args) = program.expr(*expr) else {
         return RecursiveArgument::Other;
     };
-    if recognised.operations[callee.index()] != Some(Operation::Add) {
+    if recognised.operation(callee) != Some(Operation::Add) {
         return RecursiveArgument::Other;
     }
     let constant = |atom: Atom| {
@@ -706,7 +706,7 @@ fn compared(
             continue;
         };
         if !matches!(
-            recognised.operations[callee.index()],
+            recognised.operation(callee),
             Some(Operation::LessThan { .. })
         ) {
             continue;

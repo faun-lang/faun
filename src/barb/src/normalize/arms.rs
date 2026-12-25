@@ -24,8 +24,8 @@ const MOST_REPEATED: usize = 4;
 const MOST_WAYS: usize = 4;
 
 /// Each definition with a match [`Chosen::arms`] finds.
-pub(super) fn choosing(program: &mut Program) -> Vec<FnId> {
-    let recognised = program.recognised().clone();
+pub(super) fn choosing(program: &Program) -> Vec<FnId> {
+    let recognised = program.recognised();
     program
         .function_ids()
         .filter(|&id| !recognised.is_recognised(id))
@@ -121,7 +121,7 @@ impl Chosen<'_> {
         let Expr::Call(callee, args) = self.program.expr(id) else {
             return false;
         };
-        self.recognised.sequences[callee.index()] == Some(SequenceOperation::Prepend)
+        self.recognised.sequence(callee) == Some(SequenceOperation::Prepend)
             && self.program.atoms(args)[1].0 == last
     }
 
@@ -133,7 +133,7 @@ impl Chosen<'_> {
         self.each_way(choice, |expr| match expr {
             Expr::Call(callee, _) => {
                 appends = true;
-                self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append)
+                self.recognised.sequence(callee) == Some(SequenceOperation::Append)
             }
             Expr::Atom(kept) => kept.0.index() < params,
             _ => false,

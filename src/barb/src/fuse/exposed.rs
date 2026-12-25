@@ -282,7 +282,7 @@ impl Fusion<'_> {
     }
 
     fn takes(&self, id: FnId) -> bool {
-        self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Take))
+        self.recognised.sequence(id) == Some(SequenceOperation::Take)
     }
 }
 
