@@ -27,7 +27,6 @@
 # mode and no status flag, both being state a pure function cannot hold. The
 # contract as a whole is stated in docs/language/numbers.md.
 
-import nat {Succ}
 import float.wide {Wide, add, sub, less, product}
 
 export {
@@ -37,7 +36,6 @@ export {
   bits,
   convert,
   div_unpacked,
-  even,
   exponent,
   fixed,
   fused,
@@ -553,83 +551,177 @@ signed : (Bool, List(U8)) -> List(U8)
 signed(True, bytes) -> bytes.prepend('-')
 signed(False, bytes) -> bytes
 
-# Burger and Dybvig's algorithm keeps the decimal in the interval of
-# values that round back to the input. The endpoints are included for
-# an even mantissa. Powers of two have a smaller gap below.
-shortest : (Format, Nat, Nat) -> (List(Nat), Nat)
-shortest(fmt, mantissa, field)
-  if field >= fmt.offset & mantissa == fmt.hidden then (
-    unit = 2.pow(field - fmt.offset)
-    place(fmt, mantissa * unit * 4, 4, unit * 2, unit, even(mantissa))
-  )
-  if field >= fmt.offset then (
-    unit = 2.pow(field - fmt.offset)
-    place(fmt, mantissa * unit * 2, 2, unit, unit, even(mantissa))
-  )
-  if mantissa == fmt.hidden & field > 1 then
-    place(fmt, mantissa * 4, 2.pow(fmt.offset + 1 - field) * 2, 2, 1, even(mantissa))
-  else place(fmt, mantissa * 2, 2.pow(fmt.offset - field) * 2, 1, 1, even(mantissa))
-
-even : Nat -> Bool
-even(n) -> n % 2 == 0
-
-reaches : (Nat, Nat, Bool) -> Bool
-reaches(x, s, True) -> x >= s
-reaches(x, s, False) -> x > s
-
-within : (Nat, Nat, Bool) -> Bool
-within(x, m, True) -> x <= m
-within(x, m, False) -> x < m
-
-# The scaled upper boundary lies in `[1/10, 1)` of `s`.
-place : (Format, Nat, Nat, Nat, Nat, Bool) -> (List(Nat), Nat)
-place(fmt, r, s, mp, mm, closed) -> raise(r, s, mp, mm, 1000, closed, fmt.precision)
-
-raise : (Nat, Nat, Nat, Nat, Nat, Bool, Nat) -> (List(Nat), Nat)
-raise(r, s, mp, mm, k, closed, digits)
-  if reaches(r + mp, s, closed) then raise(r, s * 10, mp, mm, k + 1, closed, digits)
-  else lower(r, s, mp, mm, k, closed, digits)
-
-lower : (Nat, Nat, Nat, Nat, Nat, Bool, Nat) -> (List(Nat), Nat)
-lower(r, s, mp, mm, k, closed, digits)
-  if !reaches((r + mp) * 10, s, closed) then
-    lower(r * 10, s, mp * 10, mm * 10, k - 1, closed, digits)
-  else (generate(r, s, mp, mm, closed, digits), k)
-
-generate : (Nat, Nat, Nat, Nat, Bool, Nat) -> List(Nat)
-generate(_, _, _, _, _, 0) -> []
-generate(r, s, mp, mm, closed, Succ(left)) -> (
-  digit = r * 10 / s
-  rest = r * 10 % s
-  low = within(rest, mm * 10, closed)
-  high = reaches(rest + mp * 10, s, closed)
-  step(digit, rest, s, mp * 10, mm * 10, closed, left, low, high)
+# The shortest decimal that rounds back to a positive value, and of those the
+# closest, ties to even: its digits, and the place of its point after the
+# first of them, offset by 1000.
+shortest : (Format, Nat, Nat) -> (List(U8), Nat)
+shortest(fmt, mantissa, field) -> (
+  (n, power) = whole_or_shortest(fmt, mantissa, field)
+  digits = Nat.inspect(n).to_utf8()
+  (digits, digits.size() + power + 600)
 )
 
-step : (Nat, Nat, Nat, Nat, Nat, Bool, Nat, Bool, Bool) -> List(Nat)
-step(digit, rest, s, mp, mm, closed, left, False, False) ->
-  [digit, *generate(rest, s, mp, mm, closed, left)]
-step(digit, _, _, _, _, _, _, False, True) -> [digit + 1]
-step(digit, _, _, _, _, _, _, True, False) -> [digit]
-step(digit, rest, s, _, _, _, _, True, True) ->
-  if rest * 2 < s then [digit] else [digit + 1]
+# The decimal as `n * 10^(power - 400)`. A whole number below `2^precision` is
+# its own.
+whole_or_shortest : (Format, Nat, Nat) -> (Nat, Nat)
+whole_or_shortest(fmt, mantissa, field) -> (
+  places = fmt.offset - field
+  if field <= fmt.offset & places < fmt.precision & mantissa % 2.pow(places) == 0 return
+    (mantissa / 2.pow(places), 400)
+  without_zeros(schubfach(fmt, mantissa, field))
+)
+
+without_zeros : ((Nat, Nat)) -> (Nat, Nat)
+without_zeros((n, power)) ->
+  if n % 10 == 0 & n > 0 then without_zeros((n / 10, power + 1)) else (n, power)
+
+# Raffaello Giulietti's Schubfach, "The Schubfach way to render doubles"
+# (2021). The value and the ends of the interval that rounds back to it are
+# scaled by one power of ten, so that the interval is wider than one and
+# narrower than ten. The answer is then a multiple of ten in it, if there is
+# one, or the integer beside the value.
+#
+# The value is lifted to four times its mantissa, so the ends are integers too.
+# An end is in the interval where the mantissa is even. A power of two has a
+# smaller gap below.
+schubfach : (Format, Nat, Nat) -> (Nat, Nat)
+schubfach(fmt, mantissa, field) -> (
+  closer = mantissa == fmt.hidden & field > 1
+  lifted = field + 1075 - fmt.offset
+  # `floor(log10(2^(lifted - 1075)))`, or of three quarters of it, plus 400.
+  power = (lifted * 1262611 + 320414775 - (if closer then 524031 else 0)) / 4194304
+  scale = add(power_of_ten(800 - power), (0, 3))
+  shift = lifted + power_width(800 - power) - 2403
+  value = U64.wrap(mantissa * 4)
+  below = scaled_odd(scale, (value - (if closer then 1 else 2)) << shift)
+  middle = scaled_odd(scale, value << shift)
+  above = scaled_odd(scale, (value + 2) << shift)
+  open = U64.wrap(mantissa % 2)
+  chosen(below + open, middle, above - open, power)
+)
+
+# The decimal beside `middle / 4` that lies in `low / 4` to `high / 4`.
+chosen : (U64, U64, U64, Nat) -> (Nat, Nat)
+chosen(low, middle, high, power) -> (
+  floor = middle / 4
+  tens = floor / 10
+  tens_below = low <= tens * 40
+  tens_above = tens * 40 + 40 <= high
+  if tens_below != tens_above return
+    ((if tens_above then tens + 1 else tens).to_nat(), power + 1)
+  is_below = low <= floor * 4
+  is_above = floor * 4 + 4 <= high
+  half = floor * 4 + 2
+  up =
+    if is_below != is_above then is_above
+    else middle > half | (middle == half & floor % 2 == 1)
+  ((if up then floor + 1 else floor).to_nat(), power)
+)
+
+# `scale * n / 2^128`, its lowest bit set if anything was dropped. `scale` is a
+# little above the power of ten it stands for, and no value of either format
+# comes close enough above an integer for that to matter.
+scaled_odd : (Wide, U64) -> U64
+scaled_odd((high, low), n) -> (
+  (carried, _) = product(low, n)
+  (whole, rest) = add(product(high, n), (0, carried))
+  whole | (if rest > 1 then 1 else 0)
+)
+
+# The top 128 bits of `10^(power - 400)`, or up to three less, for `power`
+# from 49 to 750. The highest bit is set.
+power_of_ten : Nat -> Wide
+power_of_ten(power) -> (
+  place = power - 49
+  step = place / 27 * 2
+  factor = powers_of_five.get(place % 27).ok_or(0)
+  (carried, last) = product(power_steps.get(step + 1).ok_or(0), factor)
+  (high, low) = add(product(power_steps.get(step).ok_or(0), factor), (0, carried))
+  if high >= 0x8000000000000000 then (high, low)
+  else ((high << 1) | (low >> 63), (low << 1) | (last >> 63))
+)
+
+# `floor(log2(10^(power - 400)))`, plus 1329.
+power_width : Nat -> Nat
+power_width(power) -> (power * 1741647 + 119952) / 524288
+
+# The top 128 bits of `10^-351`, `10^-324` and so on to `10^324`, cut short.
+power_steps : List(U64)
+power_steps = [
+  0x8049a4ac0c5811ae, 0x205b896d777d6278,
+  0xcf42894a5dce35ea, 0x52064cac828675b9,
+  0xa76c582338ed2621, 0xaf2af2b80af6f24e,
+  0x873e4f75e2224e68, 0x5a7744a6e804a291,
+  0xda7f5bf590966848, 0xaf39a475506a899e,
+  0xb080392cc4349dec, 0xbd8d794d96aacfb3,
+  0x8e938662882af53e, 0x547eb47b7282ee9c,
+  0xe65829b3046b0afa, 0x0cb4a5a3112a5112,
+  0xba121a4650e4ddeb, 0x92f34d62616ce413,
+  0x964e858c91ba2655, 0x3a6a07f8d510f86f,
+  0xf2d56790ab41c2a2, 0xfae27299423fb9c3,
+  0xc428d05aa4751e4c, 0xaa97e14c3c26b886,
+  0x9e74d1b791e07e48, 0x775ea264cf55347d,
+  0x8000000000000000, 0x0000000000000000,
+  0xcecb8f27f4200f3a, 0x0000000000000000,
+  0xa70c3c40a64e6c51, 0x999090b65f67d924,
+  0x86f0ac99b4e8dafd, 0x69a028bb3ded71a3,
+  0xda01ee641a708de9, 0xe80e6f4820cc9495,
+  0xb01ae745b101e9e4, 0x5ec05dcff72e7f8f,
+  0x8e41ade9fbebc27d, 0x14588f13be847307,
+  0xe5d3ef282a242e81, 0x8f1668c8a86da5fa,
+  0xb9a74a0637ce2ee1, 0x6d953e2bd7173692,
+  0x95f83d0a1fb69cd9, 0x4abdaf101564f98e,
+  0xf24a01a73cf2dccf, 0xbc633b39673c8cec,
+  0xc3b8358109e84f07, 0x0a862f80ec4700c8,
+  0x9e19db92b4e31ba9, 0x6c07a2c26a8346d1,
+]
+
+# `5^0` to `5^26`, each shifted up until its highest bit is set.
+powers_of_five : List(U64)
+powers_of_five = [
+  0x8000000000000000,
+  0xa000000000000000,
+  0xc800000000000000,
+  0xfa00000000000000,
+  0x9c40000000000000,
+  0xc350000000000000,
+  0xf424000000000000,
+  0x9896800000000000,
+  0xbebc200000000000,
+  0xee6b280000000000,
+  0x9502f90000000000,
+  0xba43b74000000000,
+  0xe8d4a51000000000,
+  0x9184e72a00000000,
+  0xb5e620f480000000,
+  0xe35fa931a0000000,
+  0x8e1bc9bf04000000,
+  0xb1a2bc2ec5000000,
+  0xde0b6b3a76400000,
+  0x8ac7230489e80000,
+  0xad78ebc5ac620000,
+  0xd8d726b7177a8000,
+  0x878678326eac9000,
+  0xa968163f0a57b400,
+  0xd3c21bcecceda100,
+  0x84595161401484a0,
+  0xa56fa5b99019a5c8,
+]
 
 # The point position `k` is offset by 1000.
-layout : ((List(Nat), Nat)) -> List(U8)
+layout : ((List(U8), Nat)) -> List(U8)
 layout((digits, k))
   if k >= digits.size() + 1000 & k <= 1016 then
-    digit_bytes(digits).concat(zeros(k - 1000 - digits.size())).concat(".0".to_utf8())
+    digits.concat(zeros(k - 1000 - digits.size())).concat(".0".to_utf8())
   if k > 1000 & k <= 1016 then
-    digit_bytes(digits.keep(k - 1000))
-      .append('.')
-      .concat(digit_bytes(digits.drop(k - 1000)))
+    digits.keep(k - 1000).append('.').concat(digits.drop(k - 1000))
   if k is 997..1000 then
-    "0.".to_utf8().concat(zeros(1000 - k)).concat(digit_bytes(digits))
+    "0.".to_utf8().concat(zeros(1000 - k)).concat(digits)
   else scientific(digits, k)
 
-scientific : (List(Nat), Nat) -> List(U8)
-scientific([first, *rest], k) -> [digit_byte(first), '.']
-  .concat(if rest.is_empty() then "0".to_utf8() else digit_bytes(rest))
+scientific : (List(U8), Nat) -> List(U8)
+scientific([first, *rest], k) -> [first, '.']
+  .concat(if rest.is_empty() then "0".to_utf8() else rest)
   .append('e')
   .concat(exponent_text(k))
 scientific([], _) -> []
@@ -639,14 +731,8 @@ exponent_text(k)
   if k >= 1001 then Nat.inspect(k - 1001).to_utf8()
   else Nat.inspect(1001 - k).to_utf8().prepend('-')
 
-digit_byte : Nat -> U8
-digit_byte(d) -> U8.wrap(d + '0')
-
-digit_bytes : List(Nat) -> List(U8)
-digit_bytes(digits) -> digits.map(digit_byte)
-
 zeros : Nat -> List(U8)
-zeros(n) -> List.repeat(digit_byte(0), n)
+zeros(n) -> List.repeat('0', n)
 
 # --- Text at a chosen precision ---
 #
@@ -838,10 +924,49 @@ nearest(fmt, Over(negative, n, power)) -> from_decimal(fmt, negative, n, 0, True
 # The nearest pattern to `n * 10^(e - after)`, the exponent's sign apart.
 from_decimal : (Format, Bool, Nat, Nat, Bool, Nat) -> Nat
 from_decimal(fmt, negative, 0, _, _, _) -> pack(fmt, negative, 0, 0)
-from_decimal(fmt, negative, n, after, False, e)
-  if e >= after then whole(fmt, negative, n, e - after)
-  else fraction(fmt, negative, n, after - e)
-from_decimal(fmt, negative, n, after, True, e) -> fraction(fmt, negative, n, after + e)
+from_decimal(fmt, negative, n, after, below, e) -> (
+  (up, down) = if below then (0, after + e) else (e, after)
+  if estimate(fmt, negative, n, 400 + up - down) is Ok(bits) return bits
+  if up >= down then whole(fmt, negative, n, up - down)
+  else fraction(fmt, negative, n, down - up)
+)
+
+# The pattern nearest to `n * 10^(power - 400)`, for a normal value whose
+# product with 128 bits of the power decides the rounding. The exact product
+# is at least `floor` and less than four above it.
+estimate : (Format, Bool, Nat, Nat) -> Result(Nat, [Unsure])
+estimate(fmt, negative, n, power) -> (
+  if n >= 0x10000000000000000 | power < 58 | power > 750 return Error(Unsure)
+  shift = U64.wrap(n).leading_zeros()
+  factor = U64.wrap(n) << shift
+  (scale_high, scale_low) = power_of_ten(power)
+  (carried, _) = product(factor, scale_low)
+  floor = add(product(factor, scale_high), (0, carried))
+  (high, _) = floor
+  dropped = (if high >= 0x8000000000000000 then 64 else 63) - fmt.precision
+  kept = cut(sub(floor, (0, 1)), dropped)
+  raised_field = fmt.offset + dropped + 1 + power_width(power)
+  if cut(add(floor, (0, 4)), dropped) != kept | raised_field <= 1329 + shift
+    return Error(Unsure)
+  Ok(carry(fmt, negative, kept.to_nat(), raised_field - 1329 - shift))
+)
+
+# The high word without its lowest `n` bits, rounded to nearest, halves up.
+cut : (Wide, Nat) -> U64
+cut((high, _), n) -> ((high >> (n - 1)) + 1) >> 1
+
+agrees : (Nat, Nat) -> Bool
+agrees(n, power) -> estimate(binary64, False, n, power) == Ok(
+  if power >= 400 then
+    round_pack(binary64, False, n * 10.pow(power - 400), binary64.scale)
+  else divide(binary64, False, n, 10.pow(400 - power))
+)
+expect agrees(123456789012345678, 383) & agrees(1, 377) & agrees(7, 460)
+expect agrees(18446744073709551615, 480) & agrees(3, 400)
+# Halfway between two floats, too small to be normal, and past a word.
+expect estimate(binary64, False, 9007199254740993, 400) == Error(Unsure)
+expect estimate(binary64, False, 5, 76) == Error(Unsure)
+expect estimate(binary64, False, 18446744073709551616, 400) == Error(Unsure)
 
 # When `power` exceeds the offset, the power alone exceeds the largest value.
 whole : (Format, Bool, Nat, Nat) -> Nat

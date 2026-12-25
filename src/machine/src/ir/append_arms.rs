@@ -9,8 +9,8 @@
 //! list = extend list, piece                      else append list, x
 //! ```
 //!
-//! Every arm must answer a literal, so none is left to copy from a buffer
-//! that an arm without one would still have to build.
+//! Every arm must answer a list of a known length. One too long to append an
+//! element at a time is still built and copied, in its own arm.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -51,8 +51,8 @@ pub(super) fn append_arms(source: &Program) -> Option<Program> {
 enum Literal {
     /// The fields of each element, first to last.
     Elements(Vec<Range>),
-    /// A list laid out with the program.
-    Known(BufferSlice),
+    /// A list copied whole: one laid out with the program, or a long one.
+    Whole(BufferSlice),
 }
 
 struct Arm {
@@ -217,11 +217,8 @@ impl Reader<'_> {
 
     fn literal(&self, slice: BufferSlice, shape: ShapeId) -> Option<Literal> {
         let count = usize::try_from(self.source.constant_value(slice.len)?).ok()?;
-        if let Some(Op::Known(_)) = self.definitions.op(slice.buffer) {
-            return Some(Literal::Known(slice));
-        }
-        if count > SHORT {
-            return None;
+        if count > SHORT || matches!(self.definitions.op(slice.buffer), Some(Op::Known(_))) {
+            return Some(Literal::Whole(slice));
         }
         // The last element is pushed first.
         let mut elements = Vec::with_capacity(count);
@@ -259,7 +256,7 @@ impl Arm {
         };
         let mut list = renamed(self.onto);
         match &self.literal {
-            Literal::Known(slice) => b.buffer_extend(list, renamed(*slice), self.shape),
+            Literal::Whole(slice) => b.buffer_extend(list, renamed(*slice), self.shape),
             Literal::Elements(elements) => {
                 for &pushed in elements {
                     let fields = rebuild.args(pushed);

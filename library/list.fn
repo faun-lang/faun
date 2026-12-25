@@ -831,8 +831,13 @@ with_index_from([head, *tail], at) -> [(at, head), *with_index_from(tail, at + 1
 # of short strings keeps them in its own buffer, and a write to it while one
 # of them is held copies the list. Sorting runs of 8 by insertion first ran 9%
 # to 13% fewer instructions on numbers, and copied such a list at every move.
+#
+# The first pass reads and writes the same list, so it makes a copy. It is kept
+# out of the loop, where the list would still count as shared in the second pass
+# and be copied again.
 merge_sort : (List(a), a -> k) -> List(a) where Ordered(k)
-merge_sort(values, key) -> merge_runs(values, values, key, 1)
+merge_sort(values, key) ->
+  merge_runs(merge_pass(values, values, key, 1, 0), values, key, 2)
 
 merge_runs : (List(a), List(a), a -> k, Nat) -> List(a) where Ordered(k)
 merge_runs(values, _, _, width) if width >= values.size() then values

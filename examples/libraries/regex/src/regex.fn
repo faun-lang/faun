@@ -1,107 +1,36 @@
-# This implementation uses Brzozowski derivatives in a lazy DFA,
-# following RE# and roc-regex. Equivalent bytes share a transition.
-# A search visits each byte a bounded number of times without backtracking.
-# Matches are leftmost-longest and do not overlap. A reverse scan finds
-# candidate starts before a forward scan chooses the longest match.
+# Regular expressions whose matches are leftmost-longest, found in time
+# linear in the text.
+#
 # As in RE#, `&` intersects patterns and `~` complements a pattern.
 
 package {}
 
+import node {can_be_empty}
+import tree {Problem, parse, tree_node, between_scalars}
+import search {Search, Match, search, first, fold_matches: fold_matches_of, matches_whole}
+import groups {Groups, groups, group_matches}
+
 export {
-  Regex, Match, Found, matches, is_match, find, find_all, count, replace_all, split
+  Regex, Match, Found, matches, is_match, find, find_all, capture, count, replace_all, split
 }
 
-# Where a match lies in its text, as byte offsets, `end` past its last.
-Match = {start: Nat, end: Nat}
-
-# A match in a `Str`: where it lies, as `Match` has it, and its text.
+# A match in a `Str`: its byte offsets, `end` past its last, and its text.
 Found = {start: Nat, end: Nat, text: Str}
 
-# Why a pattern is not one: the byte offset where reading it stopped, and
-# what was wrong there.
+# The failure of a pattern that cannot be read: the byte offset where reading
+# stopped, and the cause.
 BadPattern = [BadPattern({at: Nat, problem: Problem})]
 
-# A set of bytes, a bit each, low bytes in the first word.
-Bytes = (U64, U64, U64, U64)
-
-# A pattern as derivatives work on it. Every node is built by the
-# functions below, which keep it in one normal form, so two patterns
-# matching alike by the rules they apply are the same value and the same
-# state: a sequence nests to the right, and a choice or an intersection
-# holds its members sorted, each once, its byte sets merged into one.
-Node : [
-  Bottom,
-  Epsilon,
-  Class(Bytes),
-  Concat(Node, Node),
-  Or(List(Node)),
-  And(List(Node)),
-  Not(Node),
-  Star(Node),
-].(
-  # Ordered by constructor, then by what each holds, a list member by
-  # member, so a choice's members sort into one order.
-  compare : (Node, Node) -> Order
-  compare(Class(a), Class(b)) -> a.compare(b)
-  compare(Concat(a, b), Concat(c, d)) -> a.compare(c) | b.compare(d)
-  compare(Or(a), Or(b)) -> listed(a, b)
-  compare(And(a), And(b)) -> listed(a, b)
-  compare(Not(a), Not(b)) -> a.compare(b)
-  compare(Star(a), Star(b)) -> a.compare(b)
-  compare(a, b) -> rank(a).compare(rank(b))
-
-  hash_into : (Node, h) -> h where Hasher(h)
-)
-
-# Two lists of nodes in order, member by member, a shorter first.
-listed : (List(Node), List(Node)) -> Order
-listed([], []) -> Eq
-listed([], _) -> Lt
-listed(_, []) -> Gt
-listed([a, *rest], [b, *others]) -> a.compare(b) | listed(rest, others)
-
-rank : Node -> Nat
-rank(Bottom) -> 0
-rank(Epsilon) -> 1
-rank(Class(_)) -> 2
-rank(Concat(_, _)) -> 3
-rank(Or(_)) -> 4
-rank(And(_)) -> 5
-rank(Not(_)) -> 6
-rank(Star(_)) -> 7
-
-# The states of one automaton: each state's node, the state each node is,
-# and a row of transitions a state, a column a byte. A transition is where
-# its target's row begins, plus one where the target matches the empty
-# text, so a scan learns whether it may stop where it steps and where to
-# look next with no more arithmetic; zero is a transition not yet worked
-# out. State zero is never entered, one is the dead state, and two the
-# start.
-Dfa = {nodes: List(Node), ids: Map(Node, Nat), table: List(U32)}
-
-# The bytes as the pattern tells them apart: each byte's class, a byte of
-# each class to derive by, and the bytes of each class.
-Alphabet = {classes: List(Nat), representatives: List(U8), members: List(List(U8))}
-
-# The transition into the dead state.
-dead : Nat
-dead = 256
-
-# How many states compiling evaluates ahead; a search evaluates any more
-# it meets.
-ahead : Nat
-ahead = 4096
-
-Regex : {
-  source: Str,
-  byte_search: Search,
-  string_search: Result(Search, [Shared]),
-}.(
-  # The pattern `source` compiled, or `BadPattern` with where and why it is
-  # not one, a tag that joins a caller's own failures under `?`. `^` first
-  # and `$` last anchor the whole pattern, and are rejected anywhere else.
+Regex : {source: Str, search: Search, groups: Groups}.(
+  # Compiles the pattern, or returns `Error(BadPattern(_))` with the place and
+  # the cause where the text is not a pattern.
   compile : Str -> Result(Regex, BadPattern)
-  compile(source) -> compiled(source).map_error(BadPattern)
+  compile(source) -> (
+    tree = parse(source.to_utf8()).map_error(BadPattern)?
+    node = tree_node(tree)
+    whole = if can_be_empty(node) then between_scalars(node) else node
+    Ok(Regex({source, search: search(whole), groups: groups(tree)}))
+  )
   expect Regex.compile("a(b|c)*d").is_ok()
   expect Regex.compile("(ab").map(|_| 0)
     == Error(BadPattern({at: 0, problem: Unbalanced}))
@@ -109,38 +38,39 @@ Regex : {
     == Error(BadPattern({at: 2, problem: RepeatedRepeat}))
   expect Regex.compile("[a-").map(|_| 0)
     == Error(BadPattern({at: 0, problem: UnclosedClass}))
-  expect Regex.compile("a|b$").is_error() & Regex.compile("a^b").is_error()
 
-  # The pattern as written.
+  # Returns a pattern that matches only `text`, to put in a larger pattern.
+  escape : Str -> Str
+  escape(text) -> Str.from_utf8(
+    text.to_utf8().flat_map(|byte| if is_special(byte) then ['\\', byte] else [byte])
+  ).ok_or(text)
+  expect Regex.escape("1+1 (é)") == "1\\+1 \\(é\\)"
+
+  # Returns the pattern as written.
   source : Regex -> Str
   source(Regex(regex)) -> regex.source
   expect checked("a+", |regex| regex.source()) == Ok("a+")
 
-  # Whether the whole of `text` matches.
+  # Returns whether the pattern matches the whole of `text`.
   matches : (Regex, Str) -> Bool
-  matches(Regex({byte_search: regex, *}), text) -> (
-    bytes = text.to_utf8()
-    (_, last) = longest(
-      regex.forward, regex.alphabet, bytes, 0, start(regex.forward), none(bytes)
-    )
-    last == bytes.size()
-  )
+  matches(Regex({search, *}), text) -> matches_whole(search, text.to_utf8())
   expect matching("a(b|c)*d", "abcbd") & !matching("a(b|c)*d", "abcb")
   expect matching("[0-9]{3}-[0-9]{4}", "555-0199")
     & !matching("[0-9]{3}-[0-9]{4}", "555-01999")
   expect matching(".*", "") & matching("é.", "éa") & !matching(".", "\n")
 
-  # Whether a match lies anywhere in `text`.
+  # Returns whether the pattern matches anywhere in `text`.
   is_match : (Regex, Str) -> Bool
-  is_match(Regex(regex), text) -> starts_at(text_search(regex), text.to_utf8())
+  is_match(regex, text) -> regex.is_match_in(text.to_utf8())
   expect checked("[0-9]+", |regex| regex.is_match("route 66")) == Ok(True)
   expect checked("^[0-9]+", |regex| regex.is_match("route 66")) == Ok(False)
 
-  # The leftmost-longest match in `text`, with its text.
+  # Returns the leftmost-longest match in `text`, or `Error(Missing)` where
+  # there is none.
   find : (Regex, Str) -> Result(Found, [Missing])
-  find(Regex(regex), text) -> (
+  find(regex, text) -> (
     bytes = text.to_utf8()
-    first(text_search(regex), bytes).map(|place| found(bytes, place))
+    regex.find_in(bytes).map(|place| found(bytes, place))
   )
   expect checked("[a-z]+", |regex| regex.find("42 apples"))
     == Ok(Ok({start: 3, end: 9, text: "apples"}))
@@ -148,91 +78,137 @@ Regex : {
     == Ok(Ok({start: 1, end: 3, text: "ab"}))
   expect checked("z", |regex| regex.find("abc")) == Ok(Error(Missing))
 
-  # Every match in `text`, in order, none overlapping, each with its text.
+  # Returns every match in `text`, from left to right without overlap.
+  #
+  # An empty match counts, except directly after another match.
   find_all : (Regex, Str) -> List(Found)
-  find_all(Regex(regex), text) -> (
+  find_all(regex, text) -> (
     bytes = text.to_utf8()
-    folded(text_search(regex), bytes, [], |all, place| all.append(found(bytes, place)))
+    regex.fold_matches(bytes, [], |all, place| all.append(found(bytes, place)))
   )
   expect checked("o+", |regex| regex.find_all("foo bo"))
     == Ok([{start: 1, end: 3, text: "oo"}, {start: 5, end: 6, text: "o"}])
   expect checked("a*", |regex| regex.find_all("baab").map(.end)) == Ok([0, 3, 4])
 
-  # The text of every match in `text`.
+  # Returns the text of every match that `find_all` finds.
   matched : (Regex, Str) -> List(Str)
-  matched(Regex(regex), text) -> (
+  matched(regex, text) -> (
     bytes = text.to_utf8()
-    folded(text_search(regex), bytes, [], |all, place|
-      all.append(found(bytes, place).text)
-    )
+    regex.fold_matches(bytes, [], |all, place| all.append(text_at(bytes, place)))
   )
   expect checked("[A-Z][a-z]+", |regex| regex.matched("Ada met Grace"))
     == Ok(["Ada", "Grace"])
   expect checked("[^ ]+", |regex| regex.matched("été à Paris"))
     == Ok(["été", "à", "Paris"])
 
-  # How many matches `find_all` finds.
+  # Returns the text that each group matched in the first match, or
+  # `Error(Missing)` when the pattern has no match.
+  #
+  # Groups are in the order they open, without `(?:a)`. Of two parts in
+  # sequence, the first matches as much as it can. A repeated group returns
+  # its last round. A group with no part in the match returns `""`.
+  capture : (Regex, Str) -> Result(List(Str), [Missing])
+  capture(regex, text) -> (
+    bytes = text.to_utf8()
+    regex.find_in(bytes).map(|place| group_texts(regex, bytes, place))
+  )
+  expect checked("(\\w+)@(\\w+)", |regex| regex.capture("to ada@site"))
+    == Ok(Ok(["ada", "site"]))
+  expect checked("(a)|(b)", |regex| regex.capture("b")) == Ok(Ok(["", "b"]))
+  expect checked("(a)", |regex| regex.capture("b")) == Ok(Error(Missing))
+
+  # Returns the text that each group matched, for every match in `text`.
+  capture_all : (Regex, Str) -> List(List(Str))
+  capture_all(regex, text) -> (
+    bytes = text.to_utf8()
+    regex.fold_matches(bytes, [], |all, place|
+      all.append(group_texts(regex, bytes, place))
+    )
+  )
+  expect checked("(\\w+)=(\\d+)", |regex| regex.capture_all("a=1, b=22"))
+    == Ok([["a", "1"], ["b", "22"]])
+
+  # Returns how many matches `find_all` finds.
   count : (Regex, Str) -> Nat
-  count(Regex(regex), text) ->
-    folded(text_search(regex), text.to_utf8(), 0, |count, _| count + 1)
+  count(regex, text) -> regex.count_in(text.to_utf8())
   expect checked("agggtaaa|tttaccct", |regex| regex.count("agggtaaatttaccctagggtaa"))
     == Ok(2)
 
-  # `text` with every match replaced by `with`.
+  # Returns `text` with every match replaced by `with`, in which no character
+  # is special. See also `map_matches`.
   replace_all : (Regex, Str, Str) -> Str
-  replace_all(Regex(regex), text, with) -> Str.from_utf8(replaced(
-    text_search(regex), text.to_utf8(), with.to_utf8()
-  )).ok_or(text)
+  replace_all(regex, text, with) ->
+    Str.from_utf8(regex.replace_all_in(text.to_utf8(), with.to_utf8())).ok_or(text)
   expect checked(" +", |regex| regex.replace_all("a  b   c", " ")) == Ok("a b c")
   expect checked("<[^>]*>", |regex| regex.replace_all("<b>bold</b> text", ""))
     == Ok("bold text")
 
-  # The pieces of `text` between matches, as `Str.split` makes them.
-  split : (Regex, Str) -> List(Str)
-  split(Regex(regex), text) -> (
+  # Returns `text` with every match replaced by what `change` returns for it.
+  #
+  # `change` runs from left to right. It takes the text of the match and of
+  # each group, as `capture` returns them.
+  map_matches : (Regex, Str, (Str, List(Str)) -> Str) -> Str
+  map_matches(regex, text, change) -> (
     bytes = text.to_utf8()
-    (pieces, from) = folded(
-      text_search(regex),
-      bytes,
-      ([], 0),
-      |(pieces, from), {start, end}|
-        (pieces.append(Str.from_utf8(bytes.slice(from, start - from)).ok_or("")), end),
+    changed = replaced(regex, bytes, |place|
+      change(text_at(bytes, place), group_texts(regex, bytes, place)).to_utf8()
     )
-    pieces.append(Str.from_utf8(bytes.drop(from)).ok_or(""))
+    Str.from_utf8(changed).ok_or(text)
+  )
+  expect checked("[a-z]+", |regex| regex.map_matches("ab, c", |word, _| "<${word}>"))
+    == Ok("<ab>, <c>")
+  expect checked("(\\d+)/(\\d+)", |regex| regex.map_matches("on 25/12", |date, groups|
+    if groups is [day, month] then "${month}-${day}" else date
+  )) == Ok("on 12-25")
+
+  # Splits `text` at each match, keeping empty pieces.
+  split : (Regex, Str) -> List(Str)
+  split(regex, text) -> (
+    bytes = text.to_utf8()
+    (pieces, from) = regex.fold_matches(bytes, ([], 0), |(pieces, from), {start, end}|
+      (pieces.append(text_at(bytes, {start: from, end: start})), end)
+    )
+    pieces.append(text_at(bytes, {start: from, end: bytes.size()}))
   )
   expect checked(", *", |regex| regex.split("a,b,  c")) == Ok(["a", "b", "c"])
   expect checked(",", |regex| regex.split("")) == Ok([""])
 
-  # As `find`, over bytes read as UTF-8.
+  # Returns whether the pattern matches anywhere in the UTF-8 `bytes`.
+  is_match_in : (Regex, List(U8)) -> Bool
+  is_match_in(regex, bytes) -> regex.find_in(bytes).is_ok()
+  expect checked("b", |regex| regex.is_match_in("abba".to_utf8())) == Ok(True)
+
+  # Returns the place of the leftmost-longest match in the UTF-8 `bytes`, or
+  # `Error(Missing)` when there is none.
   find_in : (Regex, List(U8)) -> Result(Match, [Missing])
-  find_in(Regex({byte_search: regex, *}), bytes) -> first(regex, bytes)
+  find_in(Regex({search, *}), bytes) -> first(search, bytes)
   expect checked("b+", |regex| regex.find_in("abba".to_utf8()))
     == Ok(Ok({start: 1, end: 3}))
 
-  # As `find_all`, over bytes read as UTF-8.
+  # Returns the place of every match in the UTF-8 `bytes`, as `find_all` finds
+  # them.
   find_all_in : (Regex, List(U8)) -> List(Match)
   find_all_in(regex, bytes) ->
-    regex.fold_matches(bytes, [], |found, found_match| found.append(found_match))
+    regex.fold_matches(bytes, [], |all, place| all.append(place))
   expect checked("b", |regex| regex.find_all_in("abba".to_utf8()).size()) == Ok(2)
 
-  # As `count`, over bytes read as UTF-8.
+  # Returns how many matches the UTF-8 `bytes` have, as `count` counts them.
   count_in : (Regex, List(U8)) -> Nat
   count_in(regex, bytes) -> regex.fold_matches(bytes, 0, |count, _| count + 1)
   expect checked("\\n", |regex| regex.count_in("a\nb\nc".to_utf8())) == Ok(2)
 
-  # As `replace_all`, over bytes read as UTF-8.
+  # Returns the UTF-8 `bytes` with every match replaced by `with`.
   replace_all_in : (Regex, List(U8), List(U8)) -> List(U8)
-  replace_all_in(Regex({byte_search: regex, *}), bytes, with) ->
-    replaced(regex, bytes, with)
+  replace_all_in(regex, bytes, with) -> replaced(regex, bytes, |_| with)
   expect checked(">.*\n|\n", |regex|
     regex.replace_all_in(">ONE\nACG\nTT\n".to_utf8(), [])
   ) == Ok("ACGTT".to_utf8())
 
-  # `state` changed by each match in `bytes` in turn, as `find_all_in`
-  # finds them, with none of them kept: the walk the others are made of.
+  # Returns the state after calling `f` with it and each match in the UTF-8
+  # `bytes`, from left to right.
   fold_matches : (Regex, List(U8), s, (s, Match) -> s) -> s
-  fold_matches(Regex({byte_search: regex, *}), bytes, state, f) ->
-    folded(regex, bytes, state, f)
+  fold_matches(Regex({search, *}), bytes, state, f) ->
+    fold_matches_of(search, bytes, state, f)
   expect checked("[0-9]+", |regex|
     regex.fold_matches("a1b22c333".to_utf8(), 0, |longest, {start, end}|
       longest.max(end - start)
@@ -240,900 +216,89 @@ Regex : {
   ) == Ok(3)
 )
 
-replaced : (Search, List(U8), List(U8)) -> List(U8)
-replaced(regex, bytes, with) -> (
-  (out, from) = folded(regex, bytes, ([], 0), |(out, from), {start, end}|
-    (out.concat(bytes.slice(from, start - from)).concat(with), end)
-  )
+replaced : (Regex, List(U8), Match -> List(U8)) -> List(U8)
+replaced(regex, bytes, change) -> (
+  (out, from) = regex.fold_matches(bytes, ([], 0), |(out, from), {start, end}| (
+    out.concat(bytes.slice(from, start - from)).concat(change({start, end})), end
+  ))
   out.concat(bytes.drop(from))
 )
 
-# The pattern `source` compiled, or where and why it is not one.
-compiled : Str -> Result(Regex, {at: Nat, problem: Problem})
-compiled(source) -> (
-  bytes = source.to_utf8()
-  (starts_anchored, from) = if bytes.first() == Ok('^') then (True, 1) else (False, 0)
-  ends_anchored = bytes.size() > from
-    & bytes.last() == Ok('$')
-    & !escaped(bytes, bytes.size() - 1)
-  until = if ends_anchored then bytes.size() - 1 else bytes.size()
-  (node, at) = alternation(bytes.keep(until), from)?
-  if at < until return Error({at, problem: Unbalanced})
-  if (starts_anchored | ends_anchored) & chooses(bytes.keep(until), from) return
-    Error({at: from, problem: Unsupported})
-  byte_search = search(node, Star(Class(every)), starts_anchored, ends_anchored)
-  # A non-empty match without explicit complement consists of whole
-  # scalars: literals and classes consume scalars and hex escapes are ASCII.
-  # Nullable patterns can also match inside a scalar, and complement can
-  # accept a fragment. A literal or escaped tilde is harmless here.
-  string_search =
-    if nullable(node) | bytes.contains('~') then
-      Ok(scalar_search(node, starts_anchored, ends_anchored))
-    else Error(Shared)
-  Ok(Regex({source, byte_search, string_search}))
-)
-
-# Both the match and the skipped suffix must consist of complete scalars.
-# This search only sees valid UTF-8, so checking multibyte widths suffices.
-scalar_search(node, starts_anchored, ends_anchored) -> (
-  full = star(or([Class(span(0, 0x7f)), multibyte]))
-  search(and([node, full]), backwards(full), starts_anchored, ends_anchored)
-)
-
-search : (Node, Node, Bool, Bool) -> Search
-search(forward, skip, starts_anchored, ends_anchored) -> (
-  reversed = backwards(forward)
-  backward = if ends_anchored then reversed else concat(skip, reversed)
-  alphabet = alphabet_of(partition(sets(skip, sets(forward, []))))
-  {
-    alphabet,
-    forward: explored(automaton(forward), alphabet, 2),
-    reverse: explored(automaton(backward), alphabet, 2),
-    starts_anchored,
-  }
-)
-
-# The match at `place` in `bytes`, with its text: a match of a pattern read
-# from a `Str` starts and ends between scalars, so its text is UTF-8.
 found : (List(U8), Match) -> Found
-found(bytes, {start, end}) ->
-  {start, end, text: Str.from_utf8(bytes.slice(start, end - start)).ok_or("")}
+found(bytes, {start, end}) -> {start, end, text: text_at(bytes, {start, end})}
+
+# The text at `place`, whose ends are between scalars.
+text_at : (List(U8), Match) -> Str
+text_at(bytes, {start, end}) ->
+  Str.from_utf8(bytes.slice(start, end - start)).ok_or("")
+
+group_texts : (Regex, List(U8), Match) -> List(Str)
+group_texts(Regex({groups, *}), bytes, place) -> group_matches(groups, bytes, place)
+  .map(|group| group.map(|part| text_at(bytes, part)).ok_or(""))
+
+is_special : U8 -> Bool
+is_special(byte) -> "\\.+*?()|[]{}^$&~".to_utf8().contains(byte)
 
 # -- With the pattern written where it is used --------------------------
 #
-# Each of these compiles `pattern` and asks what the method of its name
-# asks. Written with the pattern beside the match, in a definition a walk
-# calls for every line, the pattern is compiled once all the same: the
-# compiler copies the call for the pattern written there and works the
-# compiling out once. A pattern that is not one fails with `BadPattern`.
+# Each of these compiles `pattern` and calls the method of its name. A
+# pattern written as a literal is compiled once, however often the call runs.
+# One that is not a pattern fails with `BadPattern`.
 
-# Whether `pattern` matches the whole of `text`.
+# Returns whether `pattern` matches the whole of `text`, or
+# `Error(BadPattern(_))`.
 matches : (Str, Str) -> Result(Bool, BadPattern)
 matches(pattern, text) -> Regex.compile(pattern).map(.matches(text))
 expect matches("[0-9]+", "2026") == Ok(True) & matches("[0-9]+", "x1") == Ok(False)
 
-# Whether `pattern` matches anywhere in `text`.
+# Returns whether `pattern` matches anywhere in `text`, or
+# `Error(BadPattern(_))`.
 is_match : (Str, Str) -> Result(Bool, BadPattern)
 is_match(pattern, text) -> Regex.compile(pattern).map(.is_match(text))
 expect is_match("err(or)?", "an error here") == Ok(True)
 expect is_match("(ab", "ab").map(|_| 0)
   == Error(BadPattern({at: 0, problem: Unbalanced}))
 
-# The leftmost-longest match of `pattern` in `text`.
+# Returns the leftmost-longest match of `pattern` in `text`, or
+# `Error(Missing)` when there is none.
 find : (Str, Str) -> Result(Found, _)
 find(pattern, text) -> Regex.compile(pattern)?.find(text)
 expect find("[0-9]+\\.[0-9]+", "faun 0.4 ok") == Ok({start: 5, end: 8, text: "0.4"})
 expect find("z", "abc") == Error(Missing)
 
-# Every match of `pattern` in `text`.
+# Returns every match of `pattern` in `text`, from left to right.
 find_all : (Str, Str) -> Result(List(Found), BadPattern)
 find_all(pattern, text) -> Regex.compile(pattern).map(.find_all(text))
 expect find_all("o+", "foo bo").map(|all| all.map(.text)) == Ok(["oo", "o"])
 
-# How many matches of `pattern` `text` holds.
+# Returns the text that each group of `pattern` matched in its first match in
+# `text`, or `Error(Missing)` when there is none.
+capture : (Str, Str) -> Result(List(Str), _)
+capture(pattern, text) -> Regex.compile(pattern)?.capture(text)
+expect capture("(\\d+)-(\\d+)", "in 2026-12") == Ok(["2026", "12"])
+
+# Returns how many matches of `pattern` are in `text`.
 count : (Str, Str) -> Result(Nat, BadPattern)
 count(pattern, text) -> Regex.compile(pattern).map(.count(text))
 expect count("a[NSt]|BY", "aNaStBYx") == Ok(3)
 
-# `text` with every match of `pattern` replaced by `with`.
+# Returns `text` with every match of `pattern` replaced by `with`.
 replace_all : (Str, Str, Str) -> Result(Str, BadPattern)
 replace_all(pattern, text, with) -> Regex.compile(pattern).map(.replace_all(text, with))
 expect replace_all(" +", "a  b   c", " ") == Ok("a b c")
 
-# The pieces of `text` between matches of `pattern`.
+# Splits `text` at each match of `pattern`, keeping empty pieces.
 split : (Str, Str) -> Result(List(Str), BadPattern)
 split(pattern, text) -> Regex.compile(pattern).map(.split(text))
 expect split(", *", "a,b,  c") == Ok(["a", "b", "c"])
 
-# The result of `use` on the pattern, or why it is not one: the examples'
-# shorthand.
 checked : (Str, Regex -> a) -> Result(a, BadPattern)
 checked(pattern, use) -> Regex.compile(pattern).map(use)
 
-# Whether `pattern` is one and the whole of `text` matches it.
 matching : (Str, Str) -> Bool
 matching(pattern, text) -> Regex.compile(pattern).map(.matches(text)).ok_or(False)
 
-# Whether `bytes`, from `from`, holds a `|` outside any group or class.
-chooses : (List(U8), Nat) -> Bool
-chooses(bytes, from) ->
-  intersection(bytes, from) is Ok((_, after)) & bytes.get(after) == Ok('|')
-
-# Why a pattern is not one.
-Problem = [
-  Unbalanced,
-  UnclosedClass,
-  NothingToRepeat,
-  RepeatedRepeat,
-  BadRepeat,
-  BadEscape,
-  BadRange,
-  Unsupported,
-]
-
-# -- Searching ---------------------------------------------------------
-
-Search = {alphabet: Alphabet, forward: Dfa, reverse: Dfa, starts_anchored: Bool}
-
-text_search(regex) -> regex.string_search.ok_or(regex.byte_search)
-
-# `state` changed by each match of `regex` in `bytes`, leftmost first.
-folded : (Search, List(U8), s, (s, Match) -> s) -> s
-folded(regex, bytes, state, f)
-  if complete(regex.forward) & complete(regex.reverse) & !regex.starts_anchored then (
-    starts = starts_in(
-      regex.reverse.table, bytes, bytes.size(), U32.wrap(start(regex.reverse)), []
-    )
-    matches_in(
-      regex.forward.table,
-      U32.wrap(start(regex.forward)),
-      bytes,
-      starts,
-      starts.size(),
-      0,
-      none(bytes),
-      state,
-      f,
-    )
-  )
-folded(regex, bytes, state, f) -> (
-  (_, starts) = started(
-    regex.reverse,
-    regex.alphabet,
-    bytes,
-    bytes.size(),
-    start(regex.reverse),
-    [],
-    regex.starts_anchored,
-  )
-  (_, state) = collected(
-    regex.forward,
-    regex.alphabet,
-    start(regex.forward),
-    bytes,
-    starts,
-    starts.size(),
-    0,
-    none(bytes),
-    state,
-    f,
-  )
-  state
-)
-
-# The leftmost-longest match of `regex` in `bytes`: the longest from the
-# earliest start.
-first : (Search, List(U8)) -> Result(Match, [Missing])
-first(regex, bytes) -> (
-  (_, starts) = started(
-    regex.reverse,
-    regex.alphabet,
-    bytes,
-    bytes.size(),
-    start(regex.reverse),
-    [],
-    regex.starts_anchored,
-  )
-  earliest = starts.last().set_error(Missing)?
-  at = position(earliest, bytes)
-  (_, end) = longest(
-    regex.forward, regex.alphabet, bytes, at, start(regex.forward), none(bytes)
-  )
-  Ok({start: at, end})
-)
-
-# Whether a match starts anywhere in `bytes`: the reverse scan, to the
-# first start it meets.
-starts_at : (Search, List(U8)) -> Bool
-starts_at(regex, bytes) -> anywhere(
-  regex.reverse,
-  regex.alphabet,
-  bytes,
-  bytes.size(),
-  start(regex.reverse),
-  regex.starts_anchored,
-)
-
-anywhere : (Dfa, Alphabet, List(U8), Nat, Nat, Bool) -> Bool
-anywhere(dfa, alphabet, bytes, at, entry, anchored) -> (
-  if entry % 2 == 1 & (!anchored | at == 0) return True
-  if at == 0 | entry == dead return False
-  byte = bytes.get(at - 1).ok_or(0)
-  next = dfa.table.get(entry - entry % 2 + byte.to_nat()).ok_or(0).to_nat()
-  if next != 0 return anywhere(dfa, alphabet, bytes, at - 1, next, anchored)
-  (grown, stepped) = step(dfa, entry / 256, byte, alphabet)
-  anywhere(grown, alphabet, bytes, at - 1, stepped, anchored)
-)
-
-# The places a match may start, from `at` down, latest first: where the
-# reverse automaton, having read the text from its end down to `at`,
-# matches. Only the start of the text, where the pattern begins with `^`.
-started : (Dfa, Alphabet, List(U8), Nat, Nat, List(U64), Bool) -> (Dfa, List(U64))
-started(dfa, alphabet, bytes, at, entry, found, anchored) -> (
-  found =
-    if entry % 2 == 1 & (!anchored | at == 0) then found.append(U64.wrap(at)) else found
-  if at == 0 | entry == dead return (dfa, found)
-  byte = bytes.get(at - 1).ok_or(0)
-  next = dfa.table.get(entry - entry % 2 + byte.to_nat()).ok_or(0).to_nat()
-  if next != 0 return started(dfa, alphabet, bytes, at - 1, next, found, anchored)
-  (grown, stepped) = step(dfa, entry / 256, byte, alphabet)
-  started(grown, alphabet, bytes, at - 1, stepped, found, anchored)
-)
-
-# From the starts, `index` of them left, latest first, `state` changed by
-# the longest match at each start at or past `from`, none empty where the
-# last match ended.
-collected : (
-  Dfa, Alphabet, Nat, List(U8), List(U64), Nat, Nat, Nat, s, (s, Match) -> s
-) -> (Dfa, s)
-collected(dfa, _, _, _, _, 0, _, _, state, _) -> (dfa, state)
-collected(dfa, alphabet, entry, bytes, starts, index, from, ended, state, f) -> (
-  at = position(starts.get(index - 1).ok_or(0), bytes)
-  if at < from return
-    collected(dfa, alphabet, entry, bytes, starts, index - 1, from, ended, state, f)
-  (dfa, end) = longest(dfa, alphabet, bytes, at, entry, none(bytes))
-  if end > bytes.size() | (end == at & at == ended) return
-    collected(dfa, alphabet, entry, bytes, starts, index - 1, from, ended, state, f)
-  next = if end > at then end else at + 1
-  collected(
-    dfa,
-    alphabet,
-    entry,
-    bytes,
-    starts,
-    index - 1,
-    next,
-    end,
-    f(state, {start: at, end}),
-    f,
-  )
-)
-
-# The end of the longest match from where the automaton, its transition
-# into its state `entry`, stands at `at`, `last` being the longest found
-# before it; `none` where there is none.
-longest : (Dfa, Alphabet, List(U8), Nat, Nat, Nat) -> (Dfa, Nat)
-longest(dfa, alphabet, bytes, at, entry, last) -> (
-  last = if entry % 2 == 1 then at else last
-  if at >= bytes.size() | entry == dead return (dfa, last)
-  byte = bytes.get(at).ok_or(0)
-  next = dfa.table.get(entry - entry % 2 + byte.to_nat()).ok_or(0).to_nat()
-  if next != 0 return longest(dfa, alphabet, bytes, at + 1, next, last)
-  (grown, stepped) = step(dfa, entry / 256, byte, alphabet)
-  longest(grown, alphabet, bytes, at + 1, stepped, last)
-)
-
-# Whether compiling evaluated every state, and so every transition.
-complete : Dfa -> Bool
-complete(dfa) -> dfa.nodes.size() <= ahead
-
-# `started`, `collected` and `longest` over an automaton with every
-# transition evaluated, which they read and never change: only its table
-# iterates the loop, and a transition is a `U32`, 256 the dead state's.
-# The reverse automaton of an unanchored pattern begins with every text,
-# so never dies, and `starts_in` does not look.
-starts_in : (List(U32), List(U8), Nat, U32, List(U64)) -> List(U64)
-starts_in(table, bytes, at, entry, found) -> (
-  found = if (entry & 1) != 0 then found.append(U64.wrap(at)) else found
-  if at == 0 return found
-  before = at - 1
-  byte = bytes.get(before).ok_or(0)
-  starts_in(
-    table,
-    bytes,
-    before,
-    table.get((entry & 0xfffffffe).to_nat() + byte.to_nat()).ok_or(0),
-    found,
-  )
-)
-
-matches_in :
-  (List(U32), U32, List(U8), List(U64), Nat, Nat, Nat, s, (s, Match) -> s) -> s
-matches_in(_, _, _, _, 0, _, _, state, _) -> state
-matches_in(table, entry, bytes, starts, index, from, ended, state, f) -> (
-  at = position(starts.get(index - 1).ok_or(0), bytes)
-  if at < from return
-    matches_in(table, entry, bytes, starts, index - 1, from, ended, state, f)
-  end = longest_in(table, bytes, at, entry, none(bytes))
-  if end > bytes.size() | (end == at & at == ended) return
-    matches_in(table, entry, bytes, starts, index - 1, from, ended, state, f)
-  next = if end > at then end else at + 1
-  matches_in(
-    table, entry, bytes, starts, index - 1, next, end, f(state, {start: at, end}), f
-  )
-)
-
-longest_in : (List(U32), List(U8), Nat, U32, Nat) -> Nat
-longest_in(table, bytes, at, entry, last) -> (
-  last = if (entry & 1) != 0 then at else last
-  if at >= bytes.size() | entry == 256 return last
-  byte = bytes.get(at).ok_or(0)
-  longest_in(
-    table,
-    bytes,
-    at + 1,
-    table.get((entry & 0xfffffffe).to_nat() + byte.to_nat()).ok_or(0),
-    last,
-  )
-)
-
-# A start read back as a place in `bytes`, which it never passes; kept to
-# the text's length, so it is known to fit a word.
-position : (U64, List(U8)) -> Nat
-position(start, bytes) -> start.to_nat().min(bytes.size())
-
-# Past any end in `bytes`: no match.
-none : List(U8) -> Nat
-none(bytes) -> bytes.size() + 1
-
-# Whether the byte at `at` is escaped: an odd run of backslashes before it.
-escaped : (List(U8), Nat) -> Bool
-escaped(bytes, at) -> (
-  run = bytes.keep(at).reverse().keep_while(|byte| byte == '\\').size()
-  run % 2 == 1
-)
-
-# -- The automaton -----------------------------------------------------
-
-# The automaton of `node` with its start alone.
-automaton : Node -> Dfa
-automaton(node) -> (
-  empty = {nodes: [Bottom], ids: Map.empty, table: List.repeat(0, 256)}
-  (dead_state, _) = interned(empty, Bottom)
-  (started, _) = interned(dead_state, node)
-  started
-)
-
-# The transition into the start state.
-start : Dfa -> Nat
-start(dfa) -> 512 + dfa.nodes.get(2).map(nullable).ok_or(False).to_nat()
-
-# Each state from `id` on with all its transitions evaluated, states found
-# on the way included, until there are `ahead` of them.
-explored : (Dfa, Alphabet, Nat) -> Dfa
-explored(dfa, alphabet, id) -> (
-  if id >= dfa.nodes.size() | dfa.nodes.size() > ahead return dfa
-  filled = alphabet.representatives.fold(dfa, |so_far, byte|
-    (if so_far.table.get(id * 256 + byte.to_nat()).ok_or(0) != 0 then so_far else (
-      (grown, _) = step(so_far, id, byte, alphabet)
-      grown
-    ))
-  )
-  explored(filled, alphabet, id + 1)
-)
-
-# The transition from state `id` by `byte`, evaluated and recorded for
-# every byte of its class.
-step : (Dfa, Nat, U8, Alphabet) -> (Dfa, Nat)
-step(dfa, id, byte, alphabet) -> (
-  class = alphabet.classes.get(byte.to_nat()).ok_or(0)
-  node = dfa.nodes.get(id).ok_or(Bottom)
-  derived = derive(node, alphabet.representatives.get(class).ok_or(0))
-  (grown, target) = interned(dfa, derived)
-  entry = U32.wrap(target * 256 + nullable(derived).to_nat())
-  row = id * 256
-  table = alphabet.members
-    .get(class)
-    .ok_or([])
-    .fold(grown.table, |table, member| table.set(row + member.to_nat(), entry))
-  ({table, *grown}, entry.to_nat())
-)
-
-# The state `node` is, made a new one where it is not yet one.
-interned : (Dfa, Node) -> (Dfa, Nat)
-interned(dfa, node) -> (
-  if dfa.ids.get(node) is Ok(id) return (dfa, id)
-  id = dfa.nodes.size()
-  (
-    {
-      nodes: dfa.nodes.append(node),
-      ids: dfa.ids.insert(node, id),
-      table: dfa.table.concat(List.repeat(0, 256)),
-    },
-    id,
-  )
-)
-
-# -- Derivatives -------------------------------------------------------
-
-# Whether `node` matches the empty text.
-nullable : Node -> Bool
-nullable(Bottom | Class(_)) -> False
-nullable(Epsilon | Star(_)) -> True
-nullable(Concat(a, b)) -> nullable(a) & nullable(b)
-nullable(Or(nodes)) -> nodes.any(nullable)
-nullable(And(nodes)) -> nodes.all(nullable)
-nullable(Not(node)) -> !nullable(node)
-
-# What may follow `byte`.
-derive : (Node, U8) -> Node
-derive(Bottom | Epsilon, _) -> Bottom
-derive(Class(set), byte) -> if holds(set, byte) then Epsilon else Bottom
-derive(Concat(a, b), byte)
-  if nullable(a) then or([concat(derive(a, byte), b), derive(b, byte)])
-  else concat(derive(a, byte), b)
-derive(Or(nodes), byte) -> or(nodes.map(|node| derive(node, byte)))
-derive(And(nodes), byte) -> and(nodes.map(|node| derive(node, byte)))
-derive(Not(node), byte) -> complement(derive(node, byte))
-derive(Star(node), byte) -> concat(derive(node, byte), Star(node))
-
-# The node matching each text `node` matches, read back to front.
-backwards : Node -> Node
-backwards(Concat(a, b)) -> concat(backwards(b), backwards(a))
-backwards(Or(nodes)) -> or(nodes.map(backwards))
-backwards(And(nodes)) -> and(nodes.map(backwards))
-backwards(Not(node)) -> complement(backwards(node))
-backwards(Star(node)) -> star(backwards(node))
-backwards(node) -> node
-
-# Every byte set in `node`, onto `sets`.
-sets : (Node, List(Bytes)) -> List(Bytes)
-sets(Class(set), found) -> found.append(set)
-sets(Concat(a, b), found) -> sets(b, sets(a, found))
-sets(Or(nodes) | And(nodes), found) ->
-  nodes.fold(found, |so_far, node| sets(node, so_far))
-sets(Not(node) | Star(node), found) -> sets(node, found)
-sets(_, found) -> found
-
-# -- Normal forms ------------------------------------------------------
-
-concat : (Node, Node) -> Node
-concat(Bottom, _) -> Bottom
-concat(_, Bottom) -> Bottom
-concat(Epsilon, node) -> node
-concat(node, Epsilon) -> node
-concat(Concat(a, b), c) -> concat(a, concat(b, c))
-concat(a, b) -> Concat(a, b)
-
-star : Node -> Node
-star(Bottom | Epsilon) -> Epsilon
-star(Star(node)) -> Star(node)
-star(node) -> Star(node)
-
-complement : Node -> Node
-complement(Not(node)) -> node
-complement(node) -> Not(node)
-
-# Every text.
-top : Node
-top = Not(Bottom)
-
-# A choice: nested choices spread out, nothing dropped, its byte sets one,
-# its members sorted and each once; every text where it holds `top`.
-or : List(Node) -> Node
-or(nodes) -> (
-  spread = nodes
-    .flat_map(|node| if node is Or(inner) then inner else [node])
-    .keep_if(|node| node != Bottom)
-  if spread.contains(top) return top
-  set = spread.fold(nothing, |set, node|
-    if node is Class(bytes) then union(set, bytes) else set
-  )
-  others = spread.drop_if(|node| node is Class(_))
-  members = deduped(
-    (if set == nothing then others else others.append(Class(set))).sort()
-  )
-  members is (
-    [] then Bottom
-    [one] then one
-    _ then Or(members)
-  )
-)
-
-# An intersection, as a choice is made, every text dropped and a byte set
-# met by the others' intersected; nothing where any member is.
-and : List(Node) -> Node
-and(nodes) -> (
-  spread = nodes
-    .flat_map(|node| if node is And(inner) then inner else [node])
-    .keep_if(|node| node != top)
-  if spread.contains(Bottom) return Bottom
-  (classes, others) = spread.partition(|node| node is Class(_))
-  set = classes.fold(every, |set, node|
-    if node is Class(bytes) then intersect(set, bytes) else set
-  )
-  if !classes.is_empty() & set == nothing return Bottom
-  members = deduped(
-    (if classes.is_empty() then others else others.append(Class(set))).sort()
-  )
-  members is (
-    [] then top
-    [one] then one
-    _ then And(members)
-  )
-)
-
-# A sorted list with each run of equal members one.
-deduped : List(Node) -> List(Node)
-deduped([a, b, *rest]) if a == b then deduped([b, *rest])
-deduped([a, *rest]) -> [a, *deduped(rest)]
-deduped([]) -> []
-
-# -- Byte sets ---------------------------------------------------------
-
-nothing : Bytes
-nothing = (0, 0, 0, 0)
-
-every : Bytes
-every = (!0, !0, !0, !0)
-
-# The bytes from `low` to `high`, both included.
-span : (U8, U8) -> Bytes
-span(low, high) -> List.range(high.to_nat() + 1)
-  .drop(low.to_nat())
-  .fold(nothing, |set, byte| with(set, U8.wrap(byte)))
-
-single : U8 -> Bytes
-single(byte) -> with(nothing, byte)
-
-with : (Bytes, U8) -> Bytes
-with((a, b, c, d), byte) -> (
-  bit = U64.wrap(1).shift_left(byte.to_nat() % 64)
-  byte.to_nat() / 64 is (
-    0 then (a | bit, b, c, d)
-    1 then (a, b | bit, c, d)
-    2 then (a, b, c | bit, d)
-    _ then (a, b, c, d | bit)
-  )
-)
-
-holds : (Bytes, U8) -> Bool
-holds((a, b, c, d), byte) -> (
-  word = byte.to_nat() / 64 is (
-    0 then a
-    1 then b
-    2 then c
-    _ then d
-  )
-  (word.shift_right(byte.to_nat() % 64) & 1) != 0
-)
-
-union : (Bytes, Bytes) -> Bytes
-union((a, b, c, d), (e, f, g, h)) -> (a | e, b | f, c | g, d | h)
-
-intersect : (Bytes, Bytes) -> Bytes
-intersect((a, b, c, d), (e, f, g, h)) -> (a & e, b & f, c & g, d & h)
-
-without : (Bytes, Bytes) -> Bytes
-without((a, b, c, d), (e, f, g, h)) -> (a & !e, b & !f, c & !g, d & !h)
-
-# The bytes as classes: two bytes share a class where every set holds both
-# or neither. Each byte's class, by the byte.
-partition : List(Bytes) -> List(Nat)
-partition(sets) -> (
-  (_, classes) = List.range(256).fold((Map.empty, []), |(seen, classes), byte| (
-    key = sets.map(|set| holds(set, U8.wrap(byte)))
-    seen.get(key) is (
-      Ok(class) then (seen, classes.append(class))
-      Error(_) then (seen.insert(key, seen.size()), classes.append(seen.size()))
-    )
-  ))
-  classes
-)
-
-# The alphabet of each byte's class: a byte of each class, its first, and
-# the bytes of each.
-alphabet_of : List(Nat) -> Alphabet
-alphabet_of(classes) -> (
-  width = classes.fold(0, |most, class| most.max(class + 1))
-  members = List.range(256).fold(List.repeat([], width), |members, byte|
-    members.update(classes.get(byte).ok_or(0), .append(U8.wrap(byte)))
-  )
-  {classes, representatives: members.map(.first().ok_or(0)), members}
-)
-
-# -- Parsing -----------------------------------------------------------
-
-Parsed = Result((Node, Nat), {at: Nat, problem: Problem})
-
-# Alternatives parted by `|`, from `at`.
-alternation : (List(U8), Nat) -> Parsed
-alternation(bytes, at) -> (
-  (first, after) = intersection(bytes, at)?
-  if bytes.get(after) != Ok('|') return Ok((first, after))
-  (rest, end) = alternation(bytes, after + 1)?
-  Ok((or([first, rest]), end))
-)
-
-# Sequences parted by `&`.
-intersection : (List(U8), Nat) -> Parsed
-intersection(bytes, at) -> (
-  (first, after) = sequence(bytes, at, Epsilon)?
-  if bytes.get(after) != Ok('&') return Ok((first, after))
-  (rest, end) = intersection(bytes, after + 1)?
-  Ok((and([first, rest]), end))
-)
-
-# Repeated atoms one after another, up to `|`, `&`, `)` or the end.
-sequence : (List(U8), Nat, Node) -> Parsed
-sequence(bytes, at, built) -> (
-  bytes.get(at) is Ok(byte) else return Ok((built, at))
-  if byte is ('|' | '&' | ')') return Ok((built, at))
-  (one, after) = complemented(bytes, at)?
-  sequence(bytes, after, concat(built, one))
-)
-
-# An atom and its repetitions, complemented where `~` comes first.
-complemented : (List(U8), Nat) -> Parsed
-complemented(bytes, at) if bytes.get(at) == Ok('~') then (
-  (inner, after) = complemented(bytes, at + 1)?
-  Ok((complement(inner), after))
-)
-complemented(bytes, at) -> (
-  (one, after) = atom(bytes, at)?
-  repeated(bytes, after, one, False)
-)
-
-# `node` with the repetitions after it, `*`, `+`, `?` or a count in
-# braces; a second straight after the first is rejected.
-repeated : (List(U8), Nat, Node, Bool) -> Parsed
-repeated(bytes, at, node, once) -> (
-  bytes.get(at) is Ok(byte) else return Ok((node, at))
-  byte is ('*' | '+' | '?' | '{') else return Ok((node, at))
-  if once return Error({at, problem: RepeatedRepeat})
-  if byte == '*' return repeated(bytes, at + 1, star(node), True)
-  if byte == '+' return repeated(bytes, at + 1, concat(node, star(node)), True)
-  if byte == '?' return repeated(bytes, at + 1, or([node, Epsilon]), True)
-  (low, after) = number(bytes, at + 1, Error({}))
-  least = low.set_error({at, problem: BadRepeat})?
-  bytes.get(after) is (
-    Ok('}') then repeated(bytes, after + 1, times(node, least, Ok(least)), True)
-    Ok(',') then (
-      (high, end) = number(bytes, after + 1, Error({}))
-      if bytes.get(end) != Ok('}') return Error({at, problem: BadRepeat})
-      if high is Ok(most) & most < least return Error({at, problem: BadRepeat})
-      repeated(bytes, end + 1, times(node, least, high.set_error(Unbounded)), True)
-    )
-    _ then Error({at, problem: BadRepeat})
-  )
-)
-
-# The decimal number at `at`, up to a thousand, and where it ends.
-number : (List(U8), Nat, Result(Nat, {})) -> (Result(Nat, {}), Nat)
-number(bytes, at, read) -> (
-  bytes.get(at) is Ok(digit) else return (read, at)
-  digit.is_ascii_digit() else return (read, at)
-  value = read.ok_or(0) * 10 + (digit - '0').to_nat()
-  if value > 1000 return (Error({}), at)
-  number(bytes, at + 1, Ok(value))
-)
-
-# `node` at least `low` times and at most `high`.
-times : (Node, Nat, Result(Nat, [Unbounded])) -> Node
-times(node, 0, Error(Unbounded)) -> star(node)
-times(_, 0, Ok(0)) -> Epsilon
-times(node, 0, Ok(high)) -> or([concat(node, times(node, 0, Ok(high - 1))), Epsilon])
-times(node, low, high) -> concat(node, times(node, low - 1, high.map(|most| most - 1)))
-
-# One thing to match: a group, a class, `.`, an escape, or a character.
-atom : (List(U8), Nat) -> Parsed
-atom(bytes, at) -> (
-  byte = bytes.get(at).set_error({at, problem: Unbalanced})?
-  if byte == '(' return
-    group(bytes, if bytes.slice(at, 3) == "(?:".to_utf8() then at + 3 else at + 1, at)
-  if byte == '[' return bracket(bytes, at)
-  if byte == '.' return Ok((dot, at + 1))
-  if byte == '\\' return escape(bytes, at)
-  if byte is ('*' | '+' | '?' | '{') return Error({at, problem: NothingToRepeat})
-  if byte == '^' | byte == '$' return Error({at, problem: Unsupported})
-  length = width_of(byte)
-  scalar = bytes.slice(at, length)
-  Ok((literal(scalar), at + length))
-)
-
-group : (List(U8), Nat, Nat) -> Parsed
-group(bytes, from, opened) -> (
-  (inner, after) = alternation(bytes, from)?
-  if bytes.get(after) != Ok(')') return Error({at: opened, problem: Unbalanced})
-  Ok((inner, after + 1))
-)
-
-# How many bytes the UTF-8 scalar `lead` begins holds.
-width_of : U8 -> Nat
-width_of(lead)
-  if lead < 0xc0 then 1
-  if lead < 0xe0 then 2
-  if lead < 0xf0 then 3
-  else 4
-
-# The bytes in order.
-literal : List(U8) -> Node
-literal(bytes) ->
-  bytes.reverse().fold(Epsilon, |rest, byte| concat(Class(single(byte)), rest))
-
-# An escape: a shorthand class, a control character, a byte in hex, or
-# punctuation meant as itself.
-escape : (List(U8), Nat) -> Parsed
-escape(bytes, at) -> (
-  (spec, after) = escaped_spec(bytes, at + 1)?
-  Ok((node(spec), after))
-)
-
-# The class an escape at `at`, its backslash before it, stands for.
-escaped_spec : (List(U8), Nat) -> Result((Spec, Nat), {at: Nat, problem: Problem})
-escaped_spec(bytes, at) -> (
-  byte = bytes.get(at).set_error({at, problem: BadEscape})?
-  byte is (
-    'd' then held(digits, at)
-    'w' then held(word, at)
-    's' then held(space, at)
-    'D' then Ok((negated({ascii: digits, others: False, listed: []}), at + 1))
-    'W' then Ok((negated({ascii: word, others: False, listed: []}), at + 1))
-    'S' then Ok((negated({ascii: space, others: False, listed: []}), at + 1))
-    'n' then held(single('\n'), at)
-    't' then held(single('\t'), at)
-    'r' then held(single('\r'), at)
-    'f' then held(single(0x0c), at)
-    'v' then held(single(0x0b), at)
-    '0' then held(single(0), at)
-    'x' then (
-      digits = bytes.slice(at + 1, 2)
-      value = digits.try_fold(0, |value, digit| hex(digit).map(|d| value * 16 + d))
-      if digits.size() != 2 return Error({at, problem: BadEscape})
-      code = value.set_error({at, problem: BadEscape})?
-      if code >= 0x80 return Error({at, problem: Unsupported})
-      Ok(({ascii: single(U8.wrap(code)), others: False, listed: []}, at + 3))
-    )
-    _ if byte < 0x80 & !byte.is_ascii_letter() & !byte.is_ascii_digit() then
-      held(single(byte), at)
-    _ then Error({at, problem: BadEscape})
-  )
-)
-
-# A class of the ASCII bytes `set`, read up to `at`.
-held : (Bytes, Nat) -> Result((Spec, Nat), {at: Nat, problem: Problem})
-held(set, at) -> Ok(({ascii: set, others: False, listed: []}, at + 1))
-
-hex : U8 -> Result(Nat, [NotHex])
-hex(digit)
-  if digit.is_ascii_digit() then Ok((digit - '0').to_nat())
-  if digit is 'a'..'f' then Ok((digit - 'a').to_nat() + 10)
-  if digit is 'A'..'F' then Ok((digit - 'A').to_nat() + 10)
-  else Error(NotHex)
-
-# A class as written: the ASCII bytes it holds; whether it holds the
-# other scalars, all but those `listed`, or only those `listed`.
-Spec = {ascii: Bytes, others: Bool, listed: List(List(U8))}
-
-ascii : Bytes
-ascii = span(0, 0x7f)
-
-digits : Bytes
-digits = span('0', '9')
-
-word : Bytes
-word = with(union(union(span('a', 'z'), span('A', 'Z')), digits), '_')
-
-space : Bytes
-space = with(with(with(with(with(single(' '), '\t'), '\n'), '\r'), 0x0b), 0x0c)
-
-# Any scalar but a newline.
-dot : Node
-dot = node(negated({ascii: single('\n'), others: False, listed: []}))
-
-negated : Spec -> Spec
-negated({ascii: set, others, listed}) ->
-  {ascii: without(ascii, set), others: !others, listed}
-
-joined : (Spec, Spec) -> Spec
-joined(a, b) -> {
-  ascii: union(a.ascii, b.ascii),
-  others: a.others | b.others,
-  listed: (a, b) is (
-    ({others: False, *}, {others: False, *}) then a.listed.concat(b.listed)
-    ({others: True, *}, {others: True, *}) then
-      a.listed.keep_if(|scalar| b.listed.contains(scalar))
-    ({others: True, *}, _) then a.listed.drop_if(|scalar| b.listed.contains(scalar))
-    _ then b.listed.drop_if(|scalar| a.listed.contains(scalar))
-  ),
-}
-
-# The node of a class: one byte for its ASCII, and a UTF-8 sequence for
-# each other scalar it holds.
-node : Spec -> Node
-node({ascii: set, others, listed}) -> (
-  scalars = or(listed.map(literal))
-  wide = if others then and([multibyte, complement(scalars)]) else scalars
-  or([Class(set), wide])
-)
-
-# Any scalar of two to four bytes.
-multibyte : Node
-multibyte = (
-  tail = Class(span(0x80, 0xbf))
-  or([
-    concat(Class(span(0xc2, 0xdf)), tail),
-    concat(Class(span(0xe0, 0xef)), concat(tail, tail)),
-    concat(Class(span(0xf0, 0xf4)), concat(tail, concat(tail, tail))),
-  ])
-)
-
-# A bracketed class from its `[` at `at`.
-bracket : (List(U8), Nat) -> Parsed
-bracket(bytes, at) -> (
-  negate = bytes.get(at + 1) == Ok('^')
-  from = if negate then at + 2 else at + 1
-  (spec, after) = members(
-    bytes, from, from, {ascii: nothing, others: False, listed: []}, at
-  )?
-  Ok((node(if negate then negated(spec) else spec), after))
-)
-
-# The members of a class from `at` to its `]`, a `]` first being one.
-members :
-  (List(U8), Nat, Nat, Spec, Nat) -> Result((Spec, Nat), {at: Nat, problem: Problem})
-members(bytes, at, first, spec, opened) -> (
-  byte = bytes.get(at).set_error({at: opened, problem: UnclosedClass})?
-  if byte == ']' & at > first return Ok((spec, at + 1))
-  (low, after) = member(bytes, at)?
-  if bytes.get(after) == Ok('-')
-    & bytes.get(after + 1) != Ok(']')
-    & bytes.get(after + 1).is_ok() then (
-    (high, end) = member(bytes, after + 1)?
-    range = spanned(low, high) is (
-      Ok(range) then range
-      Error(problem) return Error({at, problem})
-    )
-    members(bytes, end, first, joined(spec, range), opened)
-  )
-  else members(bytes, after, first, joined(spec, low), opened)
-)
-
-# One member of a class: an escape or a scalar.
-member : (List(U8), Nat) -> Result((Spec, Nat), {at: Nat, problem: Problem})
-member(bytes, at) -> (
-  byte = bytes.get(at).ok_or(0)
-  if byte == '\\' return escaped_spec(bytes, at + 1)
-  length = width_of(byte)
-  if length == 1 return Ok(({ascii: single(byte), others: False, listed: []}, at + 1))
-  Ok(({ascii: nothing, others: False, listed: [bytes.slice(at, length)]}, at + length))
-)
-
-# The range between two members, each a single ASCII byte; a range of
-# other scalars is not read.
-spanned : (Spec, Spec) -> Result(Spec, [BadRange, Unsupported])
-spanned(
-  {ascii: low, others: False, listed: []}, {ascii: high, others: False, listed: []}
-) -> (
-  from = lone(low)?
-  to = lone(high)?
-  if from > to return Error(BadRange)
-  Ok({ascii: span(from, to), others: False, listed: []})
-)
-spanned({listed: [_, *], *}, _) -> Error(Unsupported)
-spanned(_, {listed: [_, *], *}) -> Error(Unsupported)
-spanned(_, _) -> Error(BadRange)
-
-# The one byte a set holds.
-lone : Bytes -> Result(U8, [BadRange])
-lone(set) -> (
-  held = List.range(128).keep_if(|byte| holds(set, U8.wrap(byte)))
-  held is [byte] else return Error(BadRange)
-  Ok(U8.wrap(byte))
-)
-
-# No backtracking: forty bytes and ten thousand that fail at the end cost
-# what their length does.
+# These would take exponential time with backtracking.
 expect !matching("(a*)*b", "a".repeat(40)) & !matching("(a*)*b", "a".repeat(10000))
 expect !matching("(a|aa)*c", "a".repeat(5000))
 
@@ -1150,8 +315,11 @@ expect matching("\\x41\\t", "A\t") & matching("\\.\\*\\\\", ".*\\")
 expect Regex.compile("a{3,2}").is_error()
   & Regex.compile("[z-a]").is_error()
   & Regex.compile("\\q").is_error()
-expect Regex.compile("[à-é]").map(|_| 0)
-  == Error(BadPattern({at: 1, problem: Unsupported}))
+expect matching("[à-é]+", "àçé")
+  & !matching("[à-é]", "ê")
+  & matching("[^à-é]{2}", "ßê")
+  & matching("[a-\u{1f600}]{3}", "z€😀")
+expect matching("\\x{e9}", "é") & Regex.compile("\\x{110000}").is_error()
 
 # A scalar of several bytes is one character: repeated whole, and one
 # member of a class.
@@ -1163,3 +331,28 @@ expect checked("^ab", |regex| regex.matched("abab")) == Ok(["ab"])
 expect checked("ab$", |regex| regex.find_all("abab"))
   == Ok([{start: 2, end: 4, text: "ab"}])
 expect checked("^a*$", |regex| regex.is_match("aab")) == Ok(False)
+
+# A place inside a pattern, by the bytes around it.
+expect checked("^a|b$", |regex| regex.find_all("ab ab").map(.start)) == Ok([0, 4])
+expect checked("\\bcat\\b", |regex| regex.find_all("cat concat cat").map(.start))
+  == Ok([0, 11])
+expect checked("\\Bcat", |regex| regex.find_all("cat concat cat").map(.start)) == Ok([7])
+expect checked("(?m)^\\w+$", |regex| regex.matched("one\ntwo 2\nthree"))
+  == Ok(["one", "three"])
+expect checked("^", |regex| regex.replace_all("ab", ">")) == Ok(">ab")
+expect checked("(?m)^", |regex| regex.replace_all("a\nb", "> ")) == Ok("> a\n> b")
+expect checked("$", |regex| regex.find_all("aé").map(.start)) == Ok([3])
+
+# Flags.
+expect matching("(?i)[a-c]x\\x41é", "BXaé") & !matching("(?i)[^a]", "A")
+expect matching("(?s).", "\n") & matching("(?is)A.", "a\n")
+expect Regex.compile("a(?i)b").is_error() & Regex.compile("(?)").is_error()
+
+# Groups.
+expect capture("((a)|(b))*", "ab") == Ok(["b", "a", "b"])
+expect capture("(a|ab)(c|bcd)(d*)", "abcd") == Ok(["ab", "c", "d"])
+expect capture("(a+)(a*)", "aaa") == Ok(["aaa", ""])
+expect capture("(a){2,3}(a?)", "aaaa") == Ok(["a", "a"])
+expect capture("(?:(\\w+)=(\\w+),?)+", "a=1,bc=23") == Ok(["bc", "23"])
+expect capture("\\b(\\w)(\\w*)$", "to be") == Ok(["b", "e"])
+expect capture("(a.*&.*b)c", "xaabc") == Ok(["aab"])
