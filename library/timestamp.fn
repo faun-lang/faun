@@ -128,6 +128,14 @@ Timestamp : [Timestamp(Int)].(
 
   # Returns the hasher after writing the moment's nanoseconds from the epoch.
   hash_into : (Timestamp, h) -> h where Hasher(h)
+
+  # Returns the `Timestamp.of_unix_nanoseconds` call that builds the moment.
+  #
+  # See also `to_rfc3339`, which is easier to read.
+  inspect : Timestamp -> Str
+  inspect(Timestamp(count)) -> "Timestamp.of_unix_nanoseconds(${count})"
+  expect Timestamp.of_unix_seconds(-1).inspect()
+    == "Timestamp.of_unix_nanoseconds(-1000000000)"
 )
 
 # The year, month and day of the proleptic Gregorian calendar `days` after
