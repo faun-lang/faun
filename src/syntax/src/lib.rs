@@ -45,6 +45,7 @@ mod mistakes;
 mod patterns;
 mod placement;
 mod reordered;
+mod token;
 pub mod ungrouped;
 pub mod visit;
 
