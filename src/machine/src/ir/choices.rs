@@ -38,10 +38,14 @@ pub(crate) fn choose_if_needed(program: &Program) -> Option<Program> {
 }
 
 fn choose_innermost(program: &Program) -> Option<Program> {
+    // Most programs have few such branches, and most rounds none.
+    let choosable = choosable(program);
+    if choosable.is_empty() {
+        return None;
+    }
     let defined = program.definitions();
     let tested = tested(program, &defined);
-    let looped = looped(program);
-    let chosen = chosen(program, &defined, &looped, &tested);
+    let chosen = chosen(program, &defined, &choosable, &tested);
     if chosen.is_empty() {
         return None;
     }
@@ -63,31 +67,54 @@ fn choose_innermost(program: &Program) -> Option<Program> {
     Some(rewrite::rebuild(program, &mut pass))
 }
 
-/// The conditions of the `If`s to choose: in a loop, testing what was
-/// loaded, and yielding nothing a later branch tests, or a distance, which
-/// says nothing to a branch that tests it.
-fn chosen(
-    program: &Program,
-    defined: &Definitions<'_>,
-    looped: &[RegionId],
-    tested: &HashSet<ValueId>,
-) -> HashSet<ValueId> {
-    looped
-        .iter()
-        .flat_map(|&region| program.walk(region))
-        .filter_map(|(op, results)| match *op {
-            Op::If {
+/// An `If` in a loop whose arms compute little enough to run both.
+struct Choosable<'a> {
+    condition: ValueId,
+    arms: [RegionId; 2],
+    results: &'a [ValueId],
+}
+
+fn choosable(program: &Program) -> Vec<Choosable<'_>> {
+    looped(program)
+        .into_iter()
+        .flat_map(|region| program.walk(region))
+        .filter_map(|(op, results)| {
+            let Op::If {
                 condition,
                 then_region,
                 else_region,
-            } if (!results.iter().any(|result| tested.contains(result))
-                && is_loaded(program, defined, condition))
-                || is_distance(program, defined, condition, [then_region, else_region]) =>
-            {
-                Leaving::of(program, [then_region, else_region], results).map(|_| condition)
-            }
-            _ => None,
+            } = *op
+            else {
+                return None;
+            };
+            let arms = [then_region, else_region];
+            Leaving::of(program, arms, results).map(|_| Choosable {
+                condition,
+                arms,
+                results,
+            })
         })
+        .collect()
+}
+
+/// The conditions of the `If`s to choose: testing what was loaded, and
+/// yielding nothing a later branch tests, or a distance, which says nothing
+/// to a branch that tests it.
+fn chosen(
+    program: &Program,
+    defined: &Definitions<'_>,
+    choosable: &[Choosable<'_>],
+    tested: &HashSet<ValueId>,
+) -> HashSet<ValueId> {
+    let is_chosen = |branch: &&Choosable<'_>| {
+        !branch.results.iter().any(|result| tested.contains(result))
+            && is_loaded(program, defined, branch.condition)
+            || is_distance(program, defined, branch.condition, branch.arms)
+    };
+    choosable
+        .iter()
+        .filter(is_chosen)
+        .map(|branch| branch.condition)
         .collect()
 }
 
