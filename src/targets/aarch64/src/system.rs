@@ -81,6 +81,8 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("connect!", checked::<98>),
     ("shut!", checked::<134>),
     ("poll!", poll),
+    ("wait_readable!", wait_for::<POLLIN>),
+    ("wait_writable!", wait_for::<POLLOUT>),
     ("connection_error!", connection_error),
     ("address!", address::<SYS_GETSOCKNAME>),
     ("peer_address!", address::<SYS_GETPEERNAME>),
@@ -90,6 +92,8 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("watch!", watch),
     ("events!", events),
     ("signal_action!", signal_action),
+    ("is_tried!", is_tried),
+    ("set_tried!", set_tried),
     ("class!", objc::class),
     ("selector!", objc::selector),
     ("send!", objc::send),
@@ -449,6 +453,21 @@ fn environment_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.load_indexed(Width::Byte, entry, args[1], 0)
 }
 
+/// Where, after the words of the arguments, the word is that says whether a test answers in
+/// the system's place.
+const TRIED_AT: i32 = 24;
+
+fn is_tried(builder: &mut Builder, _: &[VReg]) -> VReg {
+    let kept = builder.arguments();
+    builder.load(Width::Word, kept, TRIED_AT)
+}
+
+fn set_tried(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let kept = builder.arguments();
+    builder.store(kept, TRIED_AT, args[0]);
+    args[0]
+}
+
 // Clocks, waiting and random bytes.
 
 const SYS_SELECT: u64 = 93;
@@ -608,6 +627,16 @@ fn poll(builder: &mut Builder, args: &[VReg]) -> VReg {
     let polled = builder.local(8);
     let one = builder.word(1);
     builder.checked_call(SYS_POLL, &[polled, one, args[2]])
+}
+
+const POLLIN: u64 = 1;
+const POLLOUT: u64 = 4;
+
+/// Waits until the descriptor may be ready in one way, however long that takes.
+fn wait_for<const WAY: u64>(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let way = builder.word(WAY);
+    let forever = builder.word(u64::MAX);
+    poll(builder, &[args[0], way, forever])
 }
 
 /// The number of the error a connection met, or zero, which reading clears.

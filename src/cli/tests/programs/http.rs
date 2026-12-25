@@ -1,7 +1,10 @@
 //! The HTTP library's server and client, against sockets that send and return
 //! bytes of a test's choosing.
 
-#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#![cfg(any(
+    all(target_arch = "x86_64", target_os = "linux"),
+    all(target_arch = "aarch64", target_os = "macos")
+))]
 
 use crate::network::{Server, connect, find_free_port};
 use crate::support;
@@ -351,6 +354,7 @@ fn server_outlasts_its_descriptors() {
 
 /// Threads share nothing, and a route in parallel runs on several.
 #[test]
+#[cfg(target_os = "linux")]
 fn route_in_parallel_has_no_shared_state() {
     let http = support::library("http");
     let source = format!(

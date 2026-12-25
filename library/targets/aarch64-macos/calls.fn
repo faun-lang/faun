@@ -37,6 +37,8 @@ import system {
   signal_action!,
   clock!,
   wait!,
+  is_tried!: tried!,
+  set_tried!: set_whether_tried!,
 }
 import appkit {Waker}
 
@@ -46,7 +48,6 @@ export {
   Queue,
   WatchedStopRequests,
   input,
-  read_in_line!,
   output,
   errors,
   number,
@@ -68,20 +69,28 @@ export {
   reuse!,
   send_at_once!,
   never_wait!,
-  wait_again!,
   sockaddr,
   address_in,
-  accept_blocking!,
-  accept_nonblocking!,
+  accept_next!,
   open_watcher!,
   register!,
   register_input!,
   changes!,
   watch_stops!,
+  watch_number!,
+  watch_stop_number!,
+  unwatch_stop_number!,
+  wait_for_stop_alone!,
   watch_window!,
   tick!,
   is_waiting,
   would_wait,
+  was_stopped,
+  still_connecting,
+  was_refused,
+  was_reset,
+  is_tried!,
+  set_tried!,
   accepts_again,
   read_error,
   write_error,
@@ -96,10 +105,6 @@ export {
 
 input : Stream
 input = Stream(0)
-
-# Reads onto `bytes` without passing a line's end, which takes a byte at a time.
-read_in_line! : List(U8) => (List(U8), Nat)
-read_in_line!(bytes) -> input.read!(bytes, 1)
 
 output : Stream
 output = Stream(1)
@@ -317,6 +322,7 @@ open_error(code) -> Other(code)
 
 read_error : Nat -> ReadError
 read_error(21) -> IsADirectory
+read_error(89) -> Stopped
 read_error(code) -> Other(code)
 
 # Writing to a pipe nobody reads returns an error: the target ignores
@@ -396,16 +402,10 @@ connect!(socket, address) -> outcome(socket.connect!(sockaddr(address))) is (
 send_at_once! : Handle => Nat
 send_at_once!(socket) -> option!(socket, 6, 1, [1, 0, 0, 0])
 
-# Makes a socket's operations never wait, or wait again.
+# Makes a socket's operations never wait.
 never_wait! : Handle => {}
 never_wait!(socket) -> (
   control!(socket, 4, 4)
-  {}
-)
-
-wait_again! : Handle => {}
-wait_again!(socket) -> (
-  control!(socket, 4, 0)
   {}
 )
 
@@ -414,14 +414,10 @@ wait_again!(socket) -> (
 duplicate! : Handle => Result(Handle, Nat)
 duplicate!(handle) -> opened!(control!(handle, 67, 3))
 
-# The next connection. Darwin gives it its listener's flags, so its operations
-# wait where the listener's do.
-accept_blocking! : Handle => Result(Handle, Nat)
-accept_blocking!(socket) -> kept!(opened!(accept_from!(socket, 0, 0, 0)))
-
-# The same, of a listener whose operations never wait.
-accept_nonblocking! : Handle => Result(Handle, Nat)
-accept_nonblocking!(socket) -> accept_blocking!(socket)
+# The next connection. Darwin gives it its listener's flags, so its operations never wait
+# either.
+accept_next! : Handle => Result(Handle, Nat)
+accept_next!(socket) -> kept!(opened!(accept_from!(socket, 0, 0, 0)))
 
 # Whether an error says only that an operation would wait.
 is_waiting : Nat -> Bool
@@ -431,6 +427,34 @@ is_waiting(code) -> code == 35
 would_wait : Nat
 would_wait = 18446744073709551581
 expect outcome(would_wait) is Error(code) & is_waiting(code)
+
+# The result of an operation whose task was told to stop: `-ECANCELED`.
+was_stopped : Nat
+was_stopped = 18446744073709551527
+expect outcome(was_stopped).map_error(read_error) == Error(Stopped)
+
+# What connecting and reading return where a test pretends them: `-EINPROGRESS`,
+# `-ECONNREFUSED` and `-ECONNRESET`.
+still_connecting : Nat
+still_connecting = 18446744073709551580
+
+was_refused : Nat
+was_refused = 18446744073709551555
+expect outcome(was_refused).map_error(connect_error) == Error(Refused)
+
+was_reset : Nat
+was_reset = 18446744073709551562
+expect outcome(was_reset).map_error(receive_error) == Error(Reset)
+
+# Whether a test tries every order of what this does, and so answers in the system's place.
+is_tried! : {} => Bool
+is_tried!(_) -> tried!({}) != 0
+
+set_tried! : Bool => {}
+set_tried!(is_tried) -> (
+  set_whether_tried!(if is_tried then 1 else 0)
+  {}
+)
 
 # Whether to accept again: a signal came first, or a client left before it was
 # accepted.
@@ -514,6 +538,14 @@ register! : (Queue, Handle, U64) => Result({}, Nat)
 register!(watcher, handle, key) -> add!(
   watcher,
   kevent(number(handle), reading, key).concat(kevent(number(handle), writing, key)),
+)
+
+# Has `watcher` report each change to the descriptor of a number under the number. Some
+# files are only ever ready one way, so what may be read is registered first.
+watch_number! : (Queue, Nat) => Result({}, Nat)
+watch_number!(watcher, number) -> (
+  key = U64.wrap(number)
+  add!(watcher, kevent(number, reading, key).concat(kevent(number, writing, key)))
 )
 
 # Registers standard input, though a file or device that `kqueue` refuses with
@@ -668,6 +700,39 @@ WatchedStopRequests : [WatchedStopRequests].(
     {}
   )
 )
+
+# The same, for a loop that knows it only by a number, which says nothing here.
+watch_stop_number! : (Queue, U64) => Result(Nat, Nat)
+watch_stop_number!(watcher, key) -> watch_stops!(watcher, key) is (
+  Ok(WatchedStopRequests) then Ok(0)
+  Error(code) then Error(code)
+)
+
+unwatch_stop_number! : Nat => {}
+unwatch_stop_number!(_) -> (
+  requests = WatchedStopRequests
+  requests.close!()
+)
+
+# Waits for a request to stop the program where nothing else goes on.
+wait_for_stop_alone! : {} => Result({}, Nat)
+wait_for_stop_alone!(_) -> (
+  watcher = open_watcher!({})?
+  watched = watch_stops!(watcher, 0)
+  watched is (
+    Ok(requests) then (
+      until_changed!(watcher)
+      requests.close!()
+    )
+    Error(_) then {}
+  )
+  watcher.close!()
+  watched.map(|_| {})
+)
+
+until_changed! : Queue => {}
+until_changed!(watcher) ->
+  if changes!(watcher, 86400000000000).is_empty() then until_changed!(watcher) else {}
 
 # Darwin's `struct __sigaction` for a signal ignored, and for one doing what it
 # would: a handler, its trampoline, a mask and flags.

@@ -8,14 +8,20 @@
 //! ```
 mod support;
 
-// Sockets, the poller and the standard streams, which build for this machine's
-// own target.
+// Sockets, the poller, HTTP, tasks and the standard streams, which build for this
+// machine's own target.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "programs/http.rs"]
+mod http;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "programs/network.rs"]
 mod network;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "programs/streams.rs"]
 mod streams;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "programs/tasks.rs"]
+mod tasks;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

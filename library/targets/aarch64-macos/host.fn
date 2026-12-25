@@ -68,6 +68,8 @@ import network {
   StopRequests.*,
   WatchedStopRequests,
 }
+import tasks {both!, all!, first!, each_at_once!, with_shared!, Shared}
+import orders {try_every_order!, World, Tried}
 import windows {Windows.*, Window, WindowError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
@@ -115,6 +117,16 @@ export {
   Change,
   StopRequests,
   WatchedStopRequests,
+  # Tasks
+  both!,
+  all!,
+  first!,
+  each_at_once!,
+  with_shared!,
+  Shared,
+  try_every_order!,
+  World,
+  Tried,
   # Windows
   Windows,
   Window,

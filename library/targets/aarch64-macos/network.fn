@@ -23,6 +23,22 @@ import shared.types {
   WatchError,
 }
 import shared.streams {filled, write_everything!, write_every_piece!}
+import tasks {
+  take_turn!,
+  may_go_on!,
+  or_alone!,
+  wait_readable!,
+  wait_writable!,
+  wait_unread!,
+  forget_number!,
+  wait_for_stop!,
+  sleep_for!,
+  within!,
+  first_pretended,
+  performed!,
+  returned!,
+  Call.*,
+}
 import shared.lines {
   fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
 }
@@ -31,7 +47,11 @@ import calls {
   Handle,
   Queue,
   WatchedStopRequests,
+  number,
   outcome,
+  opened!,
+  is_tried!,
+  still_connecting,
   is_passing,
   Transport.*,
   open_socket!,
@@ -40,13 +60,11 @@ import calls {
   reuse!,
   send_at_once!,
   never_wait!,
-  wait_again!,
   bind_error,
   sockaddr,
   address_in,
   close_error,
-  accept_blocking!,
-  accept_nonblocking!,
+  accept_next!,
   is_waiting,
   accepts_again,
   accept_error,
@@ -57,6 +75,7 @@ import calls {
   open_watcher!,
   register!,
   watch_stops!,
+  wait_for_stop_alone!,
   changes!,
 }
 
@@ -92,6 +111,7 @@ Listeners : [Listeners].(
       send_at_once!(socket)
       bound = outcome(socket.bind!(sockaddr(address)))
       listening = outcome(socket.listen!(1024))
+      never_wait!(socket)
       opening!(socket, bound.try_map(|_| listening)).map(TcpListener)
     )
   )
@@ -106,7 +126,126 @@ opening!(socket, Error(code)) -> (
 )
 
 closing! : Handle => Result({}, CloseError)
-closing!(handle) -> outcome(handle.close!()).map(|_| {}).map_error(close_error)
+closing!(handle) -> (
+  known = number(handle)
+  result =
+    if is_pretended(handle) then (
+      handle.close!()
+      returned!(CloseCall(known))
+    )
+    else handle.close!()
+  forget_number!(known)
+  outcome(result).map(|_| {}).map_error(close_error)
+)
+
+# How a stream reads and writes. No operation of a socket waits here, so each is tried
+# first, and what would wait waits by `poll`, or in a task while others go on.
+
+receive_in_turn! : (Handle, Nat) => Result(Chunk, ReceiveError)
+# Darwin ends a read early where the peer marked a byte as urgent, and does not say so. So
+# a read of less than was asked for does not mean that there is no more.
+receive_in_turn!(socket, count) -> (
+  (bytes, result) = read_now!(socket, count)
+  outcome(result) is (
+    Error(code) if is_waiting(code) then (
+      wait_readable!(socket)?
+      receive_in_turn!(socket, count)
+    )
+    read then filled(bytes, read.map_error(receive_error))
+  )
+)
+
+read_now! : (Handle, Nat) => (List(U8), Nat)
+read_now!(socket, count) ->
+  if is_pretended(socket) then performed!(ReadCall(number(socket), count))
+  else socket.read!([], count)
+
+send_in_turn! : (Handle, List(U8)) => Result(Nat, SendError)
+send_in_turn!(socket, bytes) -> (
+  result =
+    if is_pretended(socket) then returned!(WriteCall(number(socket), bytes.size()))
+    else socket.write!(bytes)
+  if outcome(result) is Error(code) & is_waiting(code) then (
+    wait_writable!(socket)?
+    may_go_on!({})?
+    send_in_turn!(socket, bytes)
+  ) else outcome(result).map_error(send_error)
+)
+
+send_pieces_in_turn! : (Handle, List(List(U8))) => Result(Nat, SendError)
+send_pieces_in_turn!(socket, pieces) -> (
+  result =
+    if is_pretended(socket) then
+      returned!(WriteCall(number(socket), pieces.map(.size()).sum()))
+    else socket.write_pieces!(pieces)
+  if outcome(result) is Error(code) & is_waiting(code) then (
+    wait_writable!(socket)?
+    may_go_on!({})?
+    send_pieces_in_turn!(socket, pieces)
+  ) else outcome(result).map_error(send_error)
+)
+
+# Whether a test opened it.
+is_pretended : Handle -> Bool
+is_pretended(socket) -> number(socket) >= first_pretended
+
+# The next connection. A signal, and a client that left before it was accepted, only delay
+# it. A task waits out too many open files, as nothing says when there is room again.
+accept_waiting! : Handle => Result(TcpStream, AcceptError)
+accept_waiting!(socket) -> (
+  may_go_on!({})?
+  accept_next!(socket) is (
+    Ok(stream) then Ok(TcpStream(stream))
+    Error(code) if is_waiting(code) then (
+      wait_readable!(socket)?
+      accept_waiting!(socket)
+    )
+    Error(code) if accepts_again(code) then accept_waiting!(socket)
+    Error(code) if accept_error(code) is TooManyOpen then
+      (
+        if sleep_for!(Duration.of_milliseconds(50)) is Error(Alone) then
+          Error(TooManyOpen)
+        else accept_waiting!(socket)
+      )
+    Error(code) then Error(accept_error(code))
+  )
+)
+
+open_in_turn! : (Address, Duration) => Result(TcpStream, ConnectError)
+open_in_turn!(address, limit) -> (
+  socket =
+    if is_tried!({}) then opened!(returned!(OpenCall)).map_error(connect_error)?
+    else connecting!(address)?
+  within!(limit, |_| connected!(socket)) is (
+    Ok(_) then Ok(TcpStream(socket))
+    Error(error) then (
+      _ = closing!(socket)
+      Error(error)
+    )
+  )
+)
+
+# Looks again after each change whether the socket has connected.
+connected! : Handle => Result({}, ConnectError)
+connected!(socket) -> (
+  result =
+    if is_pretended(socket) then connection_pretended!(socket)
+    else connection!(socket, 0)
+  result is (
+    Ok(known) then known
+    Error(_) then (
+      wait_writable!(socket)?
+      connected!(socket)
+    )
+  )
+)
+
+connection_pretended! : Handle => Result(Result({}, ConnectError), [Unknown])
+connection_pretended!(socket) -> (
+  result = returned!(ConnectCall(number(socket)))
+  if result == still_connecting then Error(Unknown)
+  else Ok(outcome(result).map(|_| {}).map_error(connect_error))
+)
 
 # The address a socket is at.
 address_of! : Handle => Result(Address, [Other(Nat)])
@@ -122,12 +261,9 @@ peer_address_of!(socket) -> (
   outcome(result).map(|_| address_in(bytes)).map_error(Other)
 )
 
-# A socket that `watcher` reports under `key` and whose operations never wait.
+# A socket that `watcher` reports under `key`.
 watching! : (Handle, Watcher, U64) => Result(Handle, WatchError)
-watching!(socket, Watcher(queue), key) -> (
-  never_wait!(socket)
-  registering!(socket, queue, key)
-)
+watching!(socket, Watcher(queue), key) -> registering!(socket, queue, key)
 
 registering! : (Handle, Queue, U64) => Result(Handle, WatchError)
 registering!(socket, queue, key) -> register!(queue, socket, key) is (
@@ -168,8 +304,7 @@ registering!(socket, queue, key) -> register!(queue, socket, key) is (
 TcpListener : [TcpListener(Handle)].(
   # Waits for a connection and returns it.
   accept! : TcpListener => Result(TcpStream, AcceptError)
-  accept!(TcpListener(socket)) ->
-    accepted!(socket, accept_blocking!).map(TcpStream).map_error(accept_error)
+  accept!(TcpListener(socket)) -> accept_waiting!(socket)
 
   # Returns the address the listener is at.
   address! : TcpListener => Result(Address, [Other(Nat)])
@@ -193,7 +328,7 @@ WatchedTcpListener : [WatchedTcpListener(Handle)].(
   accept! : (WatchedTcpListener, Watcher, U64) =>
     Result(WatchedTcpStream, [WouldWait, TooManyOpen, Stopped, Other(Nat)])
   accept!(WatchedTcpListener(socket), Watcher(queue), key) ->
-    accepted!(socket, accept_nonblocking!) is (
+    accepted!(socket) is (
       Ok(stream) then registering!(stream, queue, key) is (
         Ok(watched) then Ok(WatchedTcpStream(watched))
         Error(Other(code)) then Error(Other(code))
@@ -211,11 +346,10 @@ WatchedTcpListener : [WatchedTcpListener(Handle)].(
   close!(WatchedTcpListener(socket)) -> closing!(socket)
 )
 
-# The next connection. A signal, and a client that left before it was accepted,
-# only delay it.
-accepted! : (Handle, Handle => Result(Handle, Nat)) => Result(Handle, Nat)
-accepted!(socket, accept!) -> accept!(socket) is (
-  Error(code) if accepts_again(code) then accepted!(socket, accept!) else Error(code)
+# The next connection, whose operations never wait.
+accepted! : Handle => Result(Handle, Nat)
+accepted!(socket) -> accept_next!(socket) is (
+  Error(code) if accepts_again(code) then accepted!(socket) else Error(code)
   taken then taken
 )
 
@@ -224,19 +358,10 @@ Connections : [Connections].(
   # Connects to the address. Returns `Error(TimedOut)` where that takes longer
   # than the duration.
   open! : (Connections, Address, Duration) => Result(TcpStream, ConnectError)
-  open!(_, address, within) -> (
-    deadline = now!({}).shift(within)
-    socket = connecting!(address)?
-    reached!(socket, deadline) is (
-      Ok(_) then (
-        wait_again!(socket)
-        Ok(TcpStream(socket))
-      )
-      Error(error) then (
-        socket.close!()
-        Error(error)
-      )
-    )
+  open!(_, address, within) -> take_turn!({}) is (
+    Error(Alone) then open_waiting!(address, within)
+    Error(Stopped) then Error(Stopped)
+    Ok(_) then open_in_turn!(address, within)
   )
 
   # Starts connecting to the address without waiting. The watcher reports under the
@@ -249,6 +374,19 @@ Connections : [Connections].(
     registering!(socket, queue, key) is (
       Ok(watched) then Ok(ConnectingTcpStream(watched))
       Error(Other(code)) then Error(Other(code))
+    )
+  )
+)
+
+open_waiting! : (Address, Duration) => Result(TcpStream, ConnectError)
+open_waiting!(address, within) -> (
+  deadline = now!({}).shift(within)
+  socket = connecting!(address)?
+  reached!(socket, deadline) is (
+    Ok(_) then Ok(TcpStream(socket))
+    Error(error) then (
+      socket.close!()
+      Error(error)
     )
   )
 )
@@ -297,6 +435,10 @@ connection!(socket, wait) -> outcome(socket.poll!(writable, wait)) is (
 writable : Nat
 writable = 4
 
+# As a number of milliseconds.
+forever : Nat
+forever = 18446744073709551615
+
 now! : {} => Instant
 now!(_) -> Instant(clock!(1))
 
@@ -344,14 +486,16 @@ TcpStream : [TcpStream(Handle)].(
   read_some! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(TcpStream(socket), count) -> (
-    (bytes, result) = socket.read!([], count.min(longest_read))
-    filled(bytes, outcome(result).map_error(receive_error))
+    or_alone!(wait_unread!(socket), |_| {})?
+    receive_in_turn!(socket, count.min(longest_read))
   )
 
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (TcpStream, List(U8)) => Result(Nat, SendError)
-  write_some!(TcpStream(socket), bytes) ->
-    outcome(socket.write!(bytes)).map_error(send_error)
+  write_some!(TcpStream(socket), bytes) -> (
+    may_go_on!({})?
+    send_in_turn!(socket, bytes)
+  )
 
   # Writes all the bytes.
   write! : (TcpStream, List(U8)) => Result({}, SendError)
@@ -360,8 +504,10 @@ TcpStream : [TcpStream(Handle)].(
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (TcpStream, List(List(U8))) => Result(Nat, SendError)
-  write_some_pieces!(TcpStream(socket), pieces) ->
-    outcome(socket.write_pieces!(pieces)).map_error(send_error)
+  write_some_pieces!(TcpStream(socket), pieces) -> (
+    may_go_on!({})?
+    send_pieces_in_turn!(socket, pieces)
+  )
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (TcpStream, List(List(U8))) => Result({}, SendError)
@@ -530,8 +676,10 @@ Datagrams : [Datagrams].(
   open! : (Datagrams, Address) => Result(UdpSocket, BindError)
   open!(_, address) -> open_socket!(Transport.Datagrams, address) is (
     Error(code) then Error(bind_error(code))
-    Ok(socket) then
+    Ok(socket) then (
+      never_wait!(socket)
       opening!(socket, outcome(socket.bind!(sockaddr(address)))).map(UdpSocket)
+    )
   )
 )
 
@@ -541,14 +689,15 @@ UdpSocket : [UdpSocket(Handle)].(
   # Waits for a datagram and returns it whole. One longer than `longest` bytes
   # is lost, as `Error(TooLong)`. None is longer than 65,527.
   receive! : (UdpSocket, Nat) => Result(Datagram, ReceiveDatagramError)
-  receive!(UdpSocket(socket), longest) -> Ok(datagram!(socket, longest)?)
+  receive!(UdpSocket(socket), longest) -> (
+    may_go_on!({})?
+    datagram_in_turn!(socket, longest)
+  )
 
   # Sends the bytes to the address as one datagram.
   send! : (UdpSocket, Address, List(U8)) => Result({}, SendDatagramError)
   send!(UdpSocket(socket), address, bytes) ->
-    outcome(socket.send_to!(bytes, sockaddr(address)))
-      .map(|_| {})
-      .map_error(send_datagram_error)
+    send_datagram!(socket, sockaddr(address), bytes)
 
   # Returns the address the socket is at.
   address! : UdpSocket => Result(Address, [Other(Nat)])
@@ -597,6 +746,26 @@ WatchedUdpSocket : [WatchedUdpSocket(Handle)].(
   close!(WatchedUdpSocket(socket)) -> closing!(socket)
 )
 
+datagram_in_turn! : (Handle, Nat) => Result(Datagram, ReceiveDatagramError)
+datagram_in_turn!(socket, longest) -> datagram!(socket, longest) is (
+  Error(Other(code)) if is_waiting(code) then (
+    wait_readable!(socket)?
+    may_go_on!({})?
+    datagram_in_turn!(socket, longest)
+  )
+  received then Ok(received?)
+)
+
+send_datagram! : (Handle, List(U8), List(U8)) => Result({}, SendDatagramError)
+send_datagram!(socket, address, bytes) ->
+  outcome(socket.send_to!(bytes, address)) is (
+    Error(code) if is_waiting(code) then (
+      socket.poll!(writable, forever)
+      send_datagram!(socket, address, bytes)
+    )
+    sent then sent.map(|_| {}).map_error(send_datagram_error)
+  )
+
 # The next datagram, after the 28 bytes of its sender's address. A byte more
 # than the longest wanted is asked for, since the system cuts off a longer one.
 datagram! : (Handle, Nat) => Result(Datagram, [TooLong, Other(Nat)])
@@ -606,7 +775,8 @@ datagram!(socket, longest) -> (
   outcome(result) is (
     Ok(filled) if filled > room + 28 then Error(TooLong)
       else Ok({from: address_in(received), bytes: received.drop(28)})
-    Error(code) if is_passing(code) & !is_waiting(code) then datagram!(socket, longest)
+    Error(code) if is_passing(code) & !is_waiting(code) then
+      datagram!(socket, longest)
       else Error(Other(code))
   )
 )
@@ -666,6 +836,15 @@ Watcher : [Watcher(Queue)].(
 
 # The capability to hear requests to stop the program, such as Ctrl-C.
 StopRequests : [StopRequests].(
+  # Waits for a request to stop the program. While a task waits for one, none stops the
+  # program. Once every task that waited was told of one, the next does.
+  wait! : StopRequests => Result({}, [Stopped])
+  wait!(_) -> wait_for_stop!({}) is (
+    Ok(_) then Ok({})
+    Error(Stopped) then Error(Stopped)
+    Error(Alone) then wait_for_stop_alone!({}).set_error(Stopped)
+  )
+
   # Has the watcher report the first request under the key. No request stops the
   # program until the returned value is closed. To be told of another, close it
   # and watch again.

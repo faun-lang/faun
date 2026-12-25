@@ -1,8 +1,8 @@
 # Tasks
 
-A prototype, on x86-64 Linux. [examples/live](../examples/live/README.md) is a program
-that uses most of it, and [http](../examples/libraries/http/README.md) is a library made of
-it.
+Tasks run on x86-64 Linux and on macOS, and threads beside them on Linux alone.
+[examples/live](../examples/live/README.md) is a program that uses most of it, and
+[http](../examples/libraries/http/README.md) is a library made of it.
 
 **What waits takes turns. What computes runs at once.**
 
@@ -170,4 +170,5 @@ runs in place there, which means the same.
 - `try_every_order!` does not pretend new connections or writes that are cut short.
 - Values are copied about three times on their way between threads. A job could read its
   caller's memory where it lies, as the caller waits for it.
-- macOS, Windows and WASI.
+- Threads on macOS, so `host.cores` and `host.workers`, and all of this on Windows and
+  WASI.

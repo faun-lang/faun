@@ -92,7 +92,8 @@ impl Target for Aarch64Macos {
             select::select(program).expect("accepted machine IR has an aarch64 selection");
         // dyld passes the arguments' count and address and the environment's
         // address in registers, so the start keeps them in three words of
-        // globals for the program to read.
+        // globals for the program to read. A fourth is the program's own, which
+        // `set_tried!` sets.
         // dyld writes the address of each imported function to a word of
         // globals, which the program calls through.
         let imports = selected.imports();
@@ -100,7 +101,7 @@ impl Target for Aarch64Macos {
         let program = if selected.reads_arguments() || !imports.is_empty() {
             let mut with_slots = program.clone();
             if selected.reads_arguments() {
-                selected.arguments = Some(with_slots.global(&[0; 24]));
+                selected.arguments = Some(with_slots.global(&[0; 32]));
             }
             if !imports.is_empty() {
                 let table = vec![0; imports.functions.len() * 8];

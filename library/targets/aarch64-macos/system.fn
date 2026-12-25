@@ -27,6 +27,17 @@ export {
   watch!,
   events!,
   signal_action!,
+  is_tried!,
+  set_tried!,
+  Task.*,
+  Step.*,
+  Wrapped,
+  start_task!,
+  pause_task!,
+  resume_task!,
+  wrap,
+  unwrap,
+  key_of,
   class!,
   selector!,
   send!,
@@ -73,8 +84,13 @@ Handle : [Handle(U32)].(
   receive_from! : (Handle, List(U8), Nat) => (List(U8), Nat)
   # A connection ended the ways `shutdown` names.
   shut! : (Handle, Nat) => Nat
+  # Waits until there may be something to read or room to write. The compiler rejects a
+  # program that may call one of the routines named `wait_…!` twice at once with one
+  # resource, since each of them is told of a change by itself.
+  wait_readable! : Handle => Nat
+  wait_writable! : Handle => Nat
   # How many of the ways `poll` names it is ready, waiting some milliseconds
-  # at most.
+  # at most, while nothing else goes on.
   poll! : (Handle, Nat, Nat) => Nat
 )
 
@@ -85,6 +101,8 @@ Stream : [Stream(U32)].(
   write_pieces! : (Stream, List(List(U8))) => Nat
   size! : Stream => Nat
   poll! : (Stream, Nat, Nat) => Nat
+  # Waits for standard input, which everything in the program has.
+  wait_readable! : Stream => Nat
 )
 
 open! : (List(U8), Nat, Nat) => Nat
@@ -119,6 +137,34 @@ watch! : (Handle, Nat, Nat, List(U8)) => Nat
 # Waits some nanoseconds at most.
 events! : (Handle, Nat, Nat) => (List(U8), Nat)
 signal_action! : (Nat, List(U8)) => Nat
+
+# A word that starts as zero, and says whether a test answers in the system's place.
+is_tried! : {} => Nat
+set_tried! : Nat => {}
+
+# The compiler writes the bodies of these, for functions that take turns on one thread.
+#
+# `start_task!` calls the function with the value and returns what it returns, or `Paused`
+# at the first call of `pause_task!` in it, with what that was passed and the rest of the
+# work. `resume_task!` goes on with the rest until it pauses again, where that call of
+# `pause_task!` returns the answer. Outside a task `pause_task!` returns its second
+# argument.
+Task(answer) : [Task(answer)]
+Step(ask, answer) : [Done(Bool, Wrapped), Paused(ask, Task(answer))]
+
+start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)
+pause_task! : (ask, answer) => answer
+resume_task! : (Task(answer), answer) => Step(ask, answer)
+
+# A value of any type, so that tasks that return different ones have one type. Unwrap it as
+# what it was.
+Wrapped : [Wrapped]
+wrap : a -> Wrapped
+unwrap : Wrapped -> a
+
+# Puts what a value is made of before the rest of a chain of numbers, for a value of any
+# type and also for a task, so that a test can tell whether two are the same.
+key_of : (a, chain) -> chain
 
 # An object of AppKit or Core Graphics that the program owns, by its address
 # or zero, until it is released.

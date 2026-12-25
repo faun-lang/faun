@@ -4,7 +4,7 @@
 //! them, so each shared method needs one type everywhere. Each file under
 //! `host-surface/` writes out a tier with every method's type: the streams
 //! every host has, what a host with an operating system adds, sockets,
-//! workers and cores. Each target in a tier checks its file and each target
+//! tasks, workers and cores. Each target in a tier checks its file and each target
 //! outside it rejects it, so a method that drifts on one host, or a host that
 //! gains or loses a tier, fails here rather than in a program that ran
 //! elsewhere. What only one host has, such as its own plumbing, is not checked
@@ -30,7 +30,7 @@ fn targets() -> Vec<String> {
     targets
 }
 
-const TIERS: [(&str, &[&str]); 5] = [
+const TIERS: [(&str, &[&str]); 6] = [
     (
         "streams",
         &[
@@ -51,6 +51,7 @@ const TIERS: [(&str, &[&str]); 5] = [
         ],
     ),
     ("network", &["x86_64-linux", "aarch64-macos"]),
+    ("tasks", &["x86_64-linux", "aarch64-macos"]),
     ("workers", &["x86_64-linux"]),
     ("cores", &["x86_64-linux"]),
 ];
@@ -187,14 +188,13 @@ fn copied_target_modules_agree() {
     let targets = targets();
     // sim65 has nothing that reads or writes at a place in a file.
     let hosted = ["x86_64-windows", "wasm32-wasi"];
-    // Only the hosts with a network can watch standard input. Linux's modules that wait
-    // are not among these, as only it has tasks so far.
+    // Only the hosts with a network have tasks, and can watch standard input.
     let networked = ["x86_64-linux", "aarch64-macos"];
     let everywhere: Vec<_> = targets.iter().map(String::as_str).collect();
     let without_tasks: Vec<_> = everywhere
         .iter()
         .copied()
-        .filter(|&target| target != "x86_64-linux")
+        .filter(|target| !networked.contains(target))
         .collect();
     for (module, among) in [
         (
@@ -202,7 +202,11 @@ fn copied_target_modules_agree() {
             &[&hosted[..], &["mos6502-sim65"]].concat()[..],
         ),
         ("files.fn", &[hosted, networked].concat()),
+        ("streams.fn", &networked),
         ("clocks.fn", &without_tasks),
+        ("clocks.fn", &networked),
+        ("tasks.fn", &networked),
+        ("orders.fn", &networked),
         ("entropy.fn", &everywhere),
         ("environment.fn", &networked),
     ] {

@@ -62,8 +62,8 @@ pub(crate) enum Extra {
     Errno,
     /// `mrs` of a system counter register, which a program may read.
     Counter(Counter),
-    /// The address of the two words where the start keeps the argument
-    /// count and vector.
+    /// The address of the words where the start keeps the argument count and
+    /// vector and the environment, before one that the program sets.
     Arguments,
     /// `blr` of a function of a library, through the table dyld fills.
     ForeignCall(Foreign),
@@ -140,7 +140,7 @@ pub(crate) struct Selected {
 }
 
 impl Selected {
-    /// Whether it reads the words the start keeps the arguments in.
+    /// Whether it uses the words the start keeps the arguments in, or the one after.
     pub(crate) fn reads_arguments(&self) -> bool {
         self.instructions
             .iter()

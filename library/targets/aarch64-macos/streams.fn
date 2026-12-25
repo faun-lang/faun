@@ -17,7 +17,6 @@ import system {exit!}
 import calls {
   Stream,
   input,
-  read_in_line!,
   output,
   errors,
   longest_read,
@@ -26,11 +25,14 @@ import calls {
   sized,
   is_waiting,
   would_wait,
+  was_stopped,
+  is_tried!,
   read_error,
   write_error,
   register_input!,
 }
 import network {Watcher.*}
+import tasks {take_turn!, wait_for_input!, performed!, returned!, Call.*}
 
 export {
   Stdin.*,
@@ -85,7 +87,7 @@ Stdin : [Stdin].(
   # `host.stdin.read_line!()` with `Ok(Line(answer))`.
   read_line! :
     Stdin => Result([Line(Str), End], [IsADirectory, Stopped, Other(Nat), NotUtf8])
-  read_line!(_) -> read_one_line!(read_in_line!, read_count)
+  read_line!(_) -> read_one_line!(|bytes| waiting_input.read!(bytes, 1), read_count)
 
   # Reads the remaining text as lines without their endings, as `Str.lines`
   # does. Returns `Error(NotUtf8)` for invalid UTF-8.
@@ -181,16 +183,39 @@ ready(Error(code)) -> Error(read_error(code))?
 # Standard input, as `read_everything!` reads it.
 WaitingInput : [WaitingInput].(
   read! : (WaitingInput, List(U8), Nat) => (List(U8), Nat)
-  read!(_, bytes, count) -> (
-    (read, result) = input.read!(bytes, count)
-    outcome(result) is (
-      Error(code) if is_waiting(code) then (
-        input.poll!(to_read, forever)
-        WaitingInput.read!(WaitingInput, read, count)
+  read!(_, bytes, count) -> take_turn!({}) is (
+    Error(Stopped) then (bytes, was_stopped)
+    Ok(_) then read_in_turn!(bytes, count)
+    Error(Alone) then (
+      (read, result) = input.read!(bytes, count)
+      outcome(result) is (
+        Error(code) if is_waiting(code) then (
+          input.poll!(to_read, forever)
+          WaitingInput.read!(WaitingInput, read, count)
+        )
+        _ then (read, result)
       )
-      _ then (read, result)
     )
   )
+)
+
+# Reads in a task, while others go on. The stream is shared with other programs, so it is
+# asked first rather than never waited for.
+read_in_turn! : (List(U8), Nat) => (List(U8), Nat)
+read_in_turn!(bytes, count) -> (
+  is_pretended = is_tried!({})
+  is_ready =
+    if is_pretended then returned!(InputCall(0)) == 1
+    else outcome(input.poll!(to_read, 0)) != Ok(0)
+  if !is_ready then (
+    if wait_for_input!({}).is_error() then (bytes, was_stopped)
+    else read_in_turn!(bytes, count)
+  )
+  if is_pretended then (
+    (typed, result) = performed!(InputCall(count))
+    (bytes.concat(typed), result)
+  )
+  else input.read!(bytes, count)
 )
 
 waiting_input : WaitingInput
