@@ -7,13 +7,9 @@
 use crate::Symbol;
 use crate::ast::Arrow;
 use crate::check::pending::apply_signature;
+use crate::check::pending::methods::numeral_receivers::NumeralReceivers;
 use crate::check::unify::Scheme;
-use crate::check::{
-    Checker, MethodImpl, MethodSource, NumeralOperation, PendingMethod, Reach, Ty, View,
-};
-
-/// The length of the longest method chain that is followed back to a numeral.
-const NUMERAL_CHAIN: usize = 8;
+use crate::check::{Checker, MethodImpl, MethodSource, PendingMethod, Reach, Ty, View};
 
 impl Checker<'_> {
     /// Returns the methods that `pending` can call. If the type has exactly one
@@ -23,8 +19,9 @@ impl Checker<'_> {
         &mut self,
         pending: &PendingMethod,
         may_misfit: bool,
+        numerals: &mut NumeralReceivers,
     ) -> Vec<MethodImpl> {
-        let mut owned = self.owned_methods(pending);
+        let mut owned = self.owned_methods(pending, numerals);
         if owned.len() != 1 || !may_misfit {
             owned.retain(|implementation| self.fits(pending, implementation));
         }
@@ -101,7 +98,11 @@ impl Checker<'_> {
         }
     }
 
-    fn owned_methods(&self, pending: &PendingMethod) -> Vec<MethodImpl> {
+    fn owned_methods(
+        &self,
+        pending: &PendingMethod,
+        numerals: &mut NumeralReceivers,
+    ) -> Vec<MethodImpl> {
         if pending.reach == Reach::Bare {
             return Vec::new();
         }
@@ -137,7 +138,7 @@ impl Checker<'_> {
             });
         let owners = match receiver.view() {
             View::Named(owner, _) => vec![owner],
-            View::Var(_) => self.numeral_types(receiver),
+            View::Var(_) => numerals.types(self, receiver),
             _ => Vec::new(),
         };
         implementations
@@ -146,83 +147,6 @@ impl Checker<'_> {
             .cloned()
             .chain(bounded)
             .collect()
-    }
-
-    /// Returns the types that the unknown type `ty` can be if a numeral decides
-    /// it. `ty` can be the type of a numeral, as in `2.pow(3)`, or the result of a
-    /// method of one, as in `(-2).abs().pow(3)`. Returns nothing for any other
-    /// type.
-    fn numeral_types(&self, ty: Ty) -> Vec<Symbol> {
-        self.numeral_types_within(ty, NUMERAL_CHAIN)
-    }
-
-    fn numeral_types_within(&self, ty: Ty, depth: usize) -> Vec<Symbol> {
-        let work = &self.work;
-        let written = work
-            .held_numerals
-            .iter()
-            .copied()
-            .chain(work.component_numerals..work.pending_numerals.len())
-            .map(|index| &work.pending_numerals[index])
-            .find(|numeral| !numeral.resolved && self.env.infer.resolve(numeral.ty) == ty)
-            .map(|numeral| numeral.scale.is_some());
-        let methods = || {
-            work.held_methods
-                .iter()
-                .copied()
-                .chain(work.component_methods..work.pending_methods.len())
-                .map(|index| &work.pending_methods[index])
-        };
-        let required = || {
-            methods()
-                .filter(|pending| {
-                    !pending.resolved && self.env.infer.resolve(pending.receiver) == ty
-                })
-                .find_map(|pending| match pending.numeral {
-                    Some(NumeralOperation::Natural) => Some(false),
-                    Some(NumeralOperation::Decimal) => Some(true),
-                    Some(NumeralOperation::Negation) | None => None,
-                })
-        };
-        match written.or_else(required) {
-            Some(true) => return self.prelude.floats.iter().map(|float| float.ty).collect(),
-            Some(false) => {
-                return [self.prelude.nat, self.prelude.int]
-                    .into_iter()
-                    .chain(self.prelude.words.iter().map(|word| word.ty))
-                    .collect();
-            }
-            None => {}
-        }
-        let Some(depth) = depth.checked_sub(1) else {
-            return Vec::new();
-        };
-        let Some(call) = methods().find(|pending| {
-            !pending.resolved
-                && pending.reach == Reach::Called
-                && self.env.infer.resolve(pending.result) == ty
-        }) else {
-            return Vec::new();
-        };
-        let owners = self.numeral_types_within(self.env.infer.resolve(call.receiver), depth);
-        let mut results: Vec<Symbol> = self
-            .env
-            .methods
-            .get(&call.name)
-            .into_iter()
-            .flatten()
-            .filter(|implementation| owners.contains(&implementation.owner))
-            .filter_map(|implementation| match implementation.scheme.ty.view() {
-                View::Function(_, result) => match result.view() {
-                    View::Named(owner, _) => Some(owner),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        results.sort_unstable();
-        results.dedup();
-        results
     }
 
     fn fits(&mut self, pending: &PendingMethod, implementation: &MethodImpl) -> bool {

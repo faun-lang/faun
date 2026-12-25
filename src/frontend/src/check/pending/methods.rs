@@ -21,10 +21,12 @@ mod generic;
 mod lacking;
 mod members;
 mod misfit;
+mod numeral_receivers;
 mod ordering;
 mod origin;
 mod structural;
 
+use numeral_receivers::NumeralReceivers;
 use structural::Structural;
 
 /// The result of trying to resolve one pending method.
@@ -59,9 +61,13 @@ impl Checker<'_> {
             let tried = unresolved.len();
             let added = self.work.pending_methods.len();
             let mut waiting = Vec::new();
+            let mut numerals = NumeralReceivers::default();
             for index in unresolved {
-                match self.settle_method(index, pass, &generic)? {
-                    Attempt::Resolved => self.work.pending_methods[index].resolved = true,
+                match self.settle_method(index, pass, &generic, &mut numerals)? {
+                    Attempt::Resolved => {
+                        self.work.pending_methods[index].resolved = true;
+                        numerals.forget();
+                    }
                     Attempt::Waits => waiting.push(index),
                 }
             }
@@ -84,6 +90,7 @@ impl Checker<'_> {
         index: usize,
         pass: Pass,
         generic: &HashSet<u32>,
+        numerals: &mut NumeralReceivers,
     ) -> Result<Attempt, PassError> {
         let pending = self.work.pending_methods[index].clone();
         match self.field_candidates(&pending).as_slice() {
@@ -109,7 +116,7 @@ impl Checker<'_> {
             Vec::new()
         } else {
             let may_misfit = pass == Pass::Final || variable.is_none();
-            self.method_candidates(&pending, may_misfit)
+            self.method_candidates(&pending, may_misfit, numerals)
         };
         match candidates.as_slice() {
             [] if variable.is_some() => self.settle_unknown(&pending, pass),
