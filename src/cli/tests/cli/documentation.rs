@@ -217,6 +217,25 @@ fn warns_of_public_definitions_without_comments() {
 }
 
 #[test]
+fn warns_of_a_module_comment_without_a_blank_line() {
+    let scratch = Package::empty("header-docs");
+    let source = "# Boxes.\nexport {Box}\n\n# A box.\nBox : [Box(Nat)].(\n  \
+         equals : (Box, Box) -> Bool\n)\n";
+    let entry = scratch.write("boxes.fn", source);
+    let site = scratch.root().join("site");
+    let warned = faun_docs(&entry, &site, &[]);
+    let stderr = String::from_utf8_lossy(&warned.stderr);
+    assert!(
+        stderr.contains("the comment above this line is not in the documentation"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("`Box.equals`"),
+        "a derived method needs none"
+    );
+}
+
+#[test]
 fn shows_the_inferred_type_of_a_definition_without_a_signature() {
     let scratch = Package::empty("inferred-docs");
     let entry = scratch.write(

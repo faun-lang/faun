@@ -31,6 +31,14 @@ pub fn lambda_with_effect(callee: Callee<'_>, effect: &str) -> Message {
     .help(CALLBACK_HELP)
 }
 
+/// The marked lambda uses `effect`, where a pure function is needed.
+#[must_use]
+pub fn lambda_must_be_pure(effect: &str) -> Message {
+    Message::new(format!("this lambda cannot use the effect `{effect}`"))
+        .note(CALLBACK_NOTE)
+        .help(CALLBACK_HELP)
+}
+
 #[must_use]
 pub fn effect_as_argument(callee: Callee<'_>, effect: &str) -> Message {
     Message::new(format!("{callee} cannot take the effect `{effect}`"))

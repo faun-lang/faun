@@ -1,0 +1,9 @@
+error: this number cannot be an `F64`
+ --> a_number_names_the_call_that_gave_it_its_type.fn:2:15
+  |
+2 | inc(x) -> x + 1
+  |               ^
+3 | expect inc(1.5) == 2.5
+  |        --- this uses `inc` with an `F64`
+  |
+  = note: a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`

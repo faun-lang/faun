@@ -330,6 +330,14 @@ fn unused_binding(name: &str, kind: &UnusedBinding) -> Message {
     }
 }
 
+/// A comment at the top of a module describes it only where a blank line
+/// follows.
+#[must_use]
+pub fn comment_above_header() -> Message {
+    Message::new("the comment above this line is not in the documentation")
+        .help("leave a blank line below the comment, which makes it the module's")
+}
+
 /// A public definition of `name` that the documentation has nothing to say of.
 #[must_use]
 pub fn undocumented(name: &str) -> Message {

@@ -36,6 +36,13 @@ pub fn name_defines_nothing(name: &str) -> Message {
     error.help(format!("give it a value: `{name} = …`"))
 }
 
+/// `f`, whose `(x) -> …` is on the next line.
+#[must_use]
+pub fn name_above_parenthesis(name: &str) -> Message {
+    Message::new("this line defines nothing")
+        .help(format!("write the `(` right after the name: `{name}(…)`"))
+}
+
 #[must_use]
 pub fn call_defines_nothing() -> Message {
     Message::new("this line defines nothing").help("call it from a function: `main!(host) -> …`")

@@ -684,6 +684,14 @@ pub enum MissingBound<'a> {
     Member(&'a str),
 }
 
+/// Arithmetic between numbers has a type variable's type only by its `bound`.
+#[must_use]
+pub fn numbers_need_bound(error: PassError, bound: &str) -> PassError {
+    error.note(format!(
+        "this needs a bound in the signature's `where`: `{bound}`"
+    ))
+}
+
 #[must_use]
 pub fn needs_bound(error: PassError, bound: MissingBound<'_>) -> PassError {
     match bound {
