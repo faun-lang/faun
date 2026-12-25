@@ -329,9 +329,14 @@ impl Narrow {
             })
             .collect();
         self.loops.push(narrowed);
-        let fresh = b.loop_(&initial, &rebuild.classes(results), |b, params| {
-            rebuild.region(b, body, params, &mut *self);
-        });
+        let fresh = b.loop_at(
+            &classes,
+            &initial,
+            &rebuild.classes(results),
+            |b, params| {
+                rebuild.region(b, body, params, &mut *self);
+            },
+        );
         self.loops.pop();
         rebuild.stand(results, &fresh);
     }
