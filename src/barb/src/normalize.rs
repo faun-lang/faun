@@ -11,7 +11,6 @@ mod matches;
 mod semantic;
 
 use super::pure::Pure;
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use self::locals::{Locals, Mark};
@@ -133,53 +132,16 @@ pub(crate) fn normalize_with_limits(program: &mut Program, limits: InlineLimits)
     );
 }
 
-/// Copy helpers into the definitions that the entry reaches, and drop those
-/// it reaches no more.
-///
-/// Most helpers are copied everywhere they are called. Copying into them too
-/// would write several times the code that is kept.
-pub(super) fn inline_reached(program: &mut Program, limits: InlineLimits) {
+pub(super) fn inline_with_identities(program: &mut Program, limits: InlineLimits) {
     super::sequence::write_appends(program);
     let inlining = Inlining::new(program, limits);
-    rewrite_reached(program, inlining);
-    super::sweep::sweep(program);
+    let rules = Rules::Inline;
+    rewrite(program, inlining, rules, FoldLimits::default(), None);
     let choosing = arms::choosing(program);
     if !choosing.is_empty() {
         let rules = Rules::Arms;
         rewrite(program, None, rules, FoldLimits::default(), Some(&choosing));
     }
-}
-
-/// Inline into the entry, then into each definition that what is written still
-/// calls.
-fn rewrite_reached(program: &mut Program, inlining: Option<Inlining>) {
-    let entry = program.entry();
-    let (mut rewrite, _) = Rewrite::new(
-        program,
-        inlining,
-        Rules::Inline,
-        FoldLimits::default(),
-        Some(&[entry]),
-    );
-    let mut reached = vec![false; rewrite.program.functions().len()];
-    reached[entry.index()] = true;
-    let mut waiting = BTreeSet::from([entry]);
-    let mut bodies = Vec::new();
-    while let Some(id) = waiting.pop_first() {
-        let rewritten = rewrite.definition(id);
-        bodies.extend(rewritten.map(|body| FunctionBody::new(id, body)));
-        let Some(body) = rewritten.or_else(|| rewrite.program.function(id).body()) else {
-            continue;
-        };
-        for expr in super::walk::within(rewrite.program, body) {
-            if let Expr::Call(called, _) = rewrite.program.expr(expr)
-                && !std::mem::replace(&mut reached[called.index()], true)
-            {
-                waiting.insert(called);
-            }
-        }
-    }
-    rewrite.program.replace_bodies(bodies);
 }
 
 /// Give each loop the helpers [`Inlining::loops`] finds for it, then
@@ -327,9 +289,26 @@ fn rewrite(
     // and depth limits still apply.
     let mut bodies = vec![];
     for id in order {
-        let Some(body) = rewrite.definition(id) else {
+        if rewrite.recognised.is_recognised(id) {
+            continue;
+        }
+        let Some(body) = rewrite.program.function(id).body() else {
             continue;
         };
+        if let Some(inlining) = &mut rewrite.inlining {
+            inlining.begin_function();
+        }
+        rewrite.budget.begin_definition();
+        rewrite.arms_of = matches!(rules, Rules::Arms).then_some(id);
+        let count = rewrite.program.params(id).len();
+        rewrite.written.clear();
+        rewrite.calls.clear();
+        rewrite.shapes.clear();
+        if rewrite.rules.reads_through() {
+            rewrite.sole_readers = super::walk::sole_readers(rewrite.program, body, count);
+            rewrite.sole_readers.sort_unstable();
+        }
+        let body = rewrite.body(body, &mut Locals::themselves(count), count);
         if rewrite.inlining.is_some() {
             bodies.push(FunctionBody::new(id, body));
         } else {
@@ -357,29 +336,6 @@ fn order(program: &Program, rules: Rules, only: Option<&[FnId]>) -> Vec<FnId> {
 // Keep the ordered rules as direct calls. Each group shares its guard,
 // and the driver retries from the first rule whenever a site changes.
 impl Rewrite<'_> {
-    /// The body of `id` rewritten, but for a recognized operation, whose
-    /// body stays as it is.
-    fn definition(&mut self, id: FnId) -> Option<Body> {
-        if self.recognised.is_recognised(id) {
-            return None;
-        }
-        let body = self.program.function(id).body()?;
-        if let Some(inlining) = &mut self.inlining {
-            inlining.begin_function();
-        }
-        self.budget.begin_definition();
-        self.arms_of = matches!(self.rules, Rules::Arms).then_some(id);
-        let count = self.program.params(id).len();
-        self.written.clear();
-        self.calls.clear();
-        self.shapes.clear();
-        if self.rules.reads_through() {
-            self.sole_readers = super::walk::sole_readers(self.program, body, count);
-            self.sole_readers.sort_unstable();
-        }
-        Some(self.body(body, &mut Locals::themselves(count), count))
-    }
-
     fn call_rule(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         if let Some(step) = self
             .evaluated_call(scope, site)
