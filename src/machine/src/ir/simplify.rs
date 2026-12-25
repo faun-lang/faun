@@ -655,20 +655,46 @@ impl Simplify<'_> {
         });
         let (test, [then_region, else_region]) = if let Some(pair) = emitted {
             pair
-        } else if let Some(test) = self.wrote.asks(rebuild.source(), condition, tag) {
+        } else {
+            let decided = self.wrote.asks(rebuild.source(), condition, tag);
+            let is_unchanged = decided.is_none();
+            let test = decided.unwrap_or(BranchTest {
+                condition,
+                order: ArmOrder::Same,
+            });
             let arms = test.order.arms(arms);
             if self.threading(rebuild, b, test.condition, arms, results) {
                 return true;
             }
-            (rebuild.value(test.condition), arms)
-        } else {
-            return self.threading(rebuild, b, condition, arms, results);
+            match self.extracted_bit(test.condition) {
+                Some(bit) => (rebuild.value(bit.condition), bit.order.arms(arms)),
+                None if is_unchanged => return false,
+                None => (rebuild.value(test.condition), arms),
+            }
         };
         let fresh = rebuild.if_(b, test, results, then_region, else_region, self);
         for (&was, now) in results.iter().zip(fresh) {
             rebuild.stands_for(was, now);
         }
         true
+    }
+
+    /// If `condition` compares the lowest bit of a wider value with zero or
+    /// one, returns a test of the bit itself. Targets can branch on the bit
+    /// without an instruction that compares it.
+    ///
+    /// The passes before legalization look for the comparison. One finds the
+    /// order of two floats by the comparison of a sign bit, for example.
+    fn extracted_bit(&self, condition: ValueId) -> Option<BranchTest> {
+        let bit = self
+            .wrote
+            .tested_tag(condition)
+            .filter(|_| self.legalized)?;
+        let Some(Op::Convert { value }) = self.wrote.op(bit.condition) else {
+            return None;
+        };
+        // Branching on a comparison is better than branching on its result.
+        (!matches!(self.wrote.op(value), Some(Op::Compare { .. }))).then_some(bit)
     }
 
     /// Rebuilds a branch whose condition an earlier branch has already tested.

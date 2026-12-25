@@ -5,7 +5,10 @@ use num_bigint::BigUint;
 use barb::Bounds;
 
 use super::test_support::returned;
-use super::{Binary, Class, Op, Program, Relation, Returns, ValueId, evaluate, optimize, validate};
+use super::{
+    Binary, Class, Op, Optimization, Program, Relation, Returns, ValueId, evaluate, optimize,
+    prune, simplify, validate,
+};
 use crate::ir::test_support::{self, CELLS};
 
 const BIT: Class = Class::fixed(1);
@@ -99,6 +102,49 @@ fn branches_directly_on_comparison() {
         "nothing left asking which tag it was"
     );
     assert_eq!(returns(&held), BigUint::from(20u8));
+}
+
+/// Branches on whether `make`'s tag is `expected`.
+fn asking_tag(expected: u64, make: impl Fn(&mut super::Builder) -> ValueId) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let tag = make(b);
+        let expected = b.constant(BIT, expected);
+        let asks = b.compare(Relation::Equal, tag, expected);
+        let answer = arms(b, asks);
+        b.ret(&[answer]);
+    });
+    p
+}
+
+/// After legalization, `if (value & 1) == 1` branches on the bit. Before it,
+/// passes look for the comparison. A tag that a loop returns is always
+/// compared.
+#[test]
+fn branches_on_an_extracted_bit_without_comparing_it() {
+    let compares = |p: &Program| count(p, |op| matches!(*op, Op::Compare { .. }));
+    let legalized = Optimization::Legalized {
+        constant_division_bits: 0,
+        software_division: false,
+    };
+    for (expected, answer) in [(1, 10u8), (0, 20)] {
+        let extracted = settled(&asking_tag(expected, |b| {
+            let three = opaque(b, 3);
+            b.convert(BIT, three)
+        }));
+        assert_eq!(compares(&extracted), 1);
+        let held = prune(simplify(&extracted, legalized));
+        assert_eq!(compares(&held), 0, "{held:?}");
+        assert_eq!(returns(&held), BigUint::from(answer));
+
+        let returned = settled(&asking_tag(expected, |b| {
+            let one = b.constant(BIT, 1);
+            b.loop_(&[one], &[BIT], |b, state| b.break_(&[state[0]]))[0]
+        }));
+        let held = prune(simplify(&returned, legalized));
+        assert_eq!(compares(&held), 1, "{held:?}");
+        assert_eq!(returns(&held), BigUint::from(answer));
+    }
 }
 
 /// Constructor order can differ from the order used by the comparison.
@@ -547,7 +593,7 @@ fn handing_on(changed: bool) -> Program {
 #[test]
 fn reads_what_both_arms_hand_on_from_before_the_branch() {
     for (changed, crossing) in [(false, 1), (true, 2)] {
-        let pruned = super::prune::prune(handing_on(changed));
+        let pruned = prune(handing_on(changed));
         validate(&pruned).expect("a sound program");
         let body = pruned.function(pruned.entry()).body().expect("a body");
         let results = pruned
@@ -581,7 +627,7 @@ fn a_pruned_program_holds_only_what_it_still_writes() {
     });
     validate(&p).expect("a sound program");
     assert!(p.values_count() > 1);
-    let mut pruned = super::prune::prune(p);
+    let mut pruned = prune(p);
     super::drop_unwritten(&mut pruned);
     validate(&pruned).expect("a sound program");
     assert_eq!(pruned.values_count(), 1);
@@ -621,7 +667,7 @@ fn a_call_that_returns_its_arguments_is_those_read() {
         let answer = b.call_one(caller, &args);
         b.ret(&[answer]);
     });
-    let pruned = super::prune::prune(p);
+    let pruned = prune(p);
     validate(&pruned).expect("a sound program");
     assert_eq!(count(&pruned, |op| matches!(op, Op::Call { .. })), 1);
     assert_eq!(returns(&pruned), BigUint::from(2323u16));
@@ -630,9 +676,9 @@ fn a_call_that_returns_its_arguments_is_those_read() {
 #[test]
 fn runs_optimization_stages_independently() {
     let p = tagged([1, 0]);
-    let fused = super::simplify::simplify(&p, super::Optimization::Unspecified);
+    let fused = simplify(&p, Optimization::Unspecified);
     assert_eq!(count(&fused, is_if), 2, "the tag is written and unread");
-    let swept = super::prune::prune(p);
+    let swept = prune(p);
     assert_eq!(count(&swept, is_if), 2, "nothing recognised it");
     for held in [&fused, &swept] {
         validate(held).expect("a sound program");
@@ -658,7 +704,7 @@ fn finds_a_result_by_its_place_after_pruning() {
         let sum = b.binary(Binary::Add, results[0], results[2]);
         b.ret(&[sum]);
     });
-    let pruned = super::prune::prune(p);
+    let pruned = prune(p);
     let definitions = pruned.definitions();
     let body = pruned.function(main).body().expect("a body");
     let (_, results) = pruned
@@ -2120,8 +2166,8 @@ fn index_from_remaining_uses_the_read_guard_for_the_write() {
             )[0];
             b.ret(&[answer]);
         });
-        let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
-        let held = super::prune::prune(held);
+        let held = simplify(&p, Optimization::Unspecified);
+        let held = prune(held);
         validate(&held).expect("a sound program");
         assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
         assert_eq!(returns(&held), BigUint::from(expected));
@@ -2226,7 +2272,7 @@ fn reads_no_guard_through_a_conversion_that_drops_bits() {
         )[0];
         b.ret(&[answer]);
     });
-    let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
+    let simplified = simplify(&p, Optimization::Unspecified);
     validate(&simplified).expect("a sound program");
     assert_eq!(returns(&simplified), BigUint::ZERO);
 }
@@ -2245,7 +2291,7 @@ fn decides_a_comparison_by_what_its_operands_can_be() {
             let below = b.compare(Relation::Less, high, limit);
             b.ret(&[below]);
         });
-        let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
+        let simplified = simplify(&p, Optimization::Unspecified);
         assert_eq!(
             count(&simplified, |op| matches!(*op, Op::Compare { .. })),
             compared,
@@ -2282,8 +2328,8 @@ fn bounds_a_clamp_chosen_by_a_refuted_comparison() {
             let answer = b.binary(Binary::Add, small, clamped);
             b.ret(&[answer]);
         });
-        let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
-        let simplified = super::prune::prune(simplified);
+        let simplified = simplify(&p, Optimization::Unspecified);
+        let simplified = prune(simplified);
         assert_eq!(
             count(&simplified, |op| matches!(
                 *op,
@@ -2326,7 +2372,7 @@ fn reads_a_guard_through_an_address_read_as_a_word() {
         )[0];
         b.ret(&[answer]);
     });
-    let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
+    let simplified = simplify(&p, Optimization::Unspecified);
     validate(&simplified).expect("a sound program");
     assert_eq!(
         count(&simplified, |op| matches!(*op, Op::Compare { .. })),
@@ -2358,7 +2404,7 @@ fn reads_globals(zeroed: &[u8], written: &[u8]) -> (Program, [super::DataId; 3])
 #[test]
 fn moves_zeroed_globals_after_written_ones() {
     let (p, [zeroed, written, constant]) = reads_globals(&[0; 24], &[7, 0, 0, 0, 0, 0, 0, 0]);
-    let packed = super::prune::prune(p.clone());
+    let packed = prune(p.clone());
     validate(&packed).expect("a sound program");
     assert_eq!(packed.datum(written).start, 0);
     assert_eq!(packed.datum(zeroed).start, 16, "aligned as it was");
@@ -2369,7 +2415,7 @@ fn moves_zeroed_globals_after_written_ones() {
 #[test]
 fn keeps_the_order_of_globals_all_written() {
     let (p, [first, second, _]) = reads_globals(&[1; 24], &[7, 0, 0, 0, 0, 0, 0, 0]);
-    let packed = super::prune::prune(p.clone());
+    let packed = prune(p.clone());
     assert_eq!(
         (packed.datum(first).start, packed.datum(second).start),
         (0, 24)
@@ -2399,7 +2445,7 @@ fn dropping_a_call_result_removes_the_store_only_that_result_reads() {
         let words = b.call(pair, &[]);
         b.ret(&words[1..]);
     });
-    let swept = super::prune::prune(p);
+    let swept = prune(p);
     assert_eq!(returns(&swept), BigUint::from(42_u8));
     assert_eq!(count(&swept, |op| matches!(op, Op::Store { .. })), 1);
     assert_eq!(swept.globals().len(), 8);
@@ -2422,7 +2468,7 @@ fn unread_and_unproven(effects: super::Effects, exit: super::Exit) -> [usize; 2]
         });
         b.ret(&[one]);
     });
-    let swept = super::prune::prune(p);
+    let swept = prune(p);
     validate(&swept).unwrap();
     [
         count(&swept, |op| matches!(op, Op::Call { .. })),
@@ -2464,8 +2510,8 @@ fn nonempty_suffix_proves_the_write_index_is_in_bounds() {
             )[0];
             b.ret(&[result]);
         });
-        let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
-        let held = super::prune::prune(held);
+        let held = simplify(&p, Optimization::Unspecified);
+        let held = prune(held);
         assert_eq!(returns(&held), returns(&p));
         assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
     }
@@ -2526,8 +2572,8 @@ fn branches_on_the_new_interval_in_one_pass() {
     for n in [47, 48, 57, 58] {
         for tag in [0, 1] {
             let p = between(n, false, Some(tag));
-            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
-            let held = super::prune::prune(held);
+            let held = simplify(&p, Optimization::Unspecified);
+            let held = prune(held);
             assert_eq!(returns(&held), returns(&p));
             assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
         }
@@ -2587,8 +2633,8 @@ fn compares_two_bits_without_asking_either() {
     ] {
         for (x, y) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             let p = of_two_bits(x, y, answers);
-            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
-            let held = super::prune::prune(held);
+            let held = simplify(&p, Optimization::Unspecified);
+            let held = prune(held);
             assert_eq!(count(&held, is_if) > 0, branches, "{answers:?}");
             if !answers.contains(&Traced) {
                 let answer = match answers[usize::from(x == 0)] {
@@ -2652,8 +2698,8 @@ fn adds_a_bit_that_a_branch_counts() {
     for counts in [Set, Clear, Pairs, Traced, Another] {
         for bit in [0, 1] {
             let p = counting(bit, counts);
-            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
-            let held = super::prune::prune(held);
+            let held = simplify(&p, Optimization::Unspecified);
+            let held = prune(held);
             assert_eq!(count(&held, is_if) > 0, counts != Set, "{counts:?}");
             if counts != Traced {
                 assert_eq!(returns(&held), returns(&p), "{counts:?} {bit}");
@@ -2691,7 +2737,7 @@ fn adds_a_bit_that_a_loop_counts() {
         });
         b.ret(&total);
     });
-    let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+    let held = simplify(&p, Optimization::Unspecified);
     assert_eq!(count(&held, is_if), 1);
     assert_eq!(returns(&held), 3_u8.into());
 }
@@ -2770,7 +2816,7 @@ fn forwards_only_unchanged_scalar_fields() {
             let sum = b.binary(Binary::Add, pair[0], pair[1]);
             b.ret(&[sum]);
         });
-        let result = super::prune::prune(p.clone());
+        let result = prune(p.clone());
         assert_eq!(returns(&result), returns(&p));
         let body = result.function(main).body().unwrap();
         let (_, outputs) = result
@@ -2783,11 +2829,11 @@ fn forwards_only_unchanged_scalar_fields() {
 
 /// What preparation first makes of a program once it is legalized.
 fn legalized(p: &Program, constant_division_bits: u16, software_division: bool) -> Program {
-    let legalized = super::Optimization::Legalized {
+    let legalized = Optimization::Legalized {
         constant_division_bits,
         software_division,
     };
-    super::common(super::simplify(&super::steady(p), legalized))
+    super::common(simplify(&super::steady(p), legalized))
 }
 
 #[test]
@@ -3277,7 +3323,7 @@ fn reads_two_joined_bytes_as_a_word() {
     let p = joined_bytes(None);
     let joined = super::join_loads(&p, little_endian(16)).expect("a joined read");
     assert_eq!(returns(&joined), BigUint::from(0x1234_u32));
-    let joined = super::prune::prune(joined);
+    let joined = prune(joined);
     let reads: Vec<super::Width> = joined
         .walk(joined.function(joined.entry()).body().expect("a body"))
         .filter_map(|(op, _)| match *op {
@@ -3346,10 +3392,10 @@ fn reads_four_adjacent_bytes_as_a_word() {
     assert_eq!(returns(&p), BigUint::from(0x1234_5678_u32));
     let joined = super::join_loads(&p, little_endian(64)).expect("a joined read");
     assert_eq!(returns(&joined), returns(&p));
-    assert_eq!(reads(&super::prune::prune(joined)), [super::Width::Bits32]);
+    assert_eq!(reads(&prune(joined)), [super::Width::Bits32]);
     let halves = super::join_loads(&p, little_endian(16)).expect("a joined read");
     assert_eq!(returns(&halves), returns(&p));
-    assert_eq!(reads(&super::prune::prune(halves)).len(), 3);
+    assert_eq!(reads(&prune(halves)).len(), 3);
 }
 
 /// Bytes joined with the last one lowest are the word at the first with its
@@ -3366,7 +3412,7 @@ fn swaps_a_word_joined_with_its_last_byte_lowest() {
         };
         let joined = super::join_loads(&p, swapped).expect("a joined read");
         assert_eq!(returns(&joined), returns(&p));
-        assert_eq!(reads(&super::prune::prune(joined)).len(), left);
+        assert_eq!(reads(&prune(joined)).len(), left);
     }
 }
 
@@ -3375,7 +3421,7 @@ fn swaps_a_word_joined_with_its_last_byte_lowest() {
 fn keeps_bytes_read_out_of_order() {
     let p = joined_word([0, 1, 3, 2]);
     assert_eq!(returns(&p), BigUint::from(0x3412_5678_u32));
-    let joined = super::join_loads(&p, little_endian(64)).map_or(p, super::prune::prune);
+    let joined = super::join_loads(&p, little_endian(64)).map_or(p, prune);
     assert_eq!(returns(&joined), BigUint::from(0x3412_5678_u32));
     assert!(!reads(&joined).contains(&super::Width::Bits32));
 }
@@ -3613,8 +3659,8 @@ fn a_sum_guarded_by_a_larger_sum_reads_within_the_window() {
     for (len, at) in [(10, 3), (10, 6), (10, 7), (3, 0), (100, 60)] {
         let compares = |read| {
             let source = window(len, at, read);
-            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
-            let held = super::prune::prune(held);
+            let held = simplify(&source, Optimization::Unspecified);
+            let held = prune(held);
             assert_eq!(returns(&held), returns(&source), "{len} {at} {read}");
             count(&held, |op| matches!(op, Op::Compare { .. }))
         };
@@ -3667,8 +3713,8 @@ fn a_guard_of_a_narrowed_length_bounds_the_length() {
     for (len, at) in [(10, 3), (10, 6), (10, 7), (3, 0), (100, 60)] {
         let compares = |read, narrowed| {
             let source = window_of_a_word(len, at, read, narrowed);
-            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
-            let held = super::prune::prune(held);
+            let held = simplify(&source, Optimization::Unspecified);
+            let held = prune(held);
             assert_eq!(returns(&held), returns(&source), "{len} {at} {read}");
             count(&held, |op| matches!(op, Op::Compare { .. }))
         };
@@ -3705,8 +3751,8 @@ fn a_length_less_a_number_is_below_the_length() {
     for (len, taken) in [(10, 1), (10, 7), (3, 3)] {
         for other in [false, true] {
             let source = less_a_number(len, taken, other);
-            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
-            let held = super::prune::prune(held);
+            let held = simplify(&source, Optimization::Unspecified);
+            let held = prune(held);
             assert_eq!(returns(&held), returns(&source), "{len} {taken}");
             let compares = count(&held, |op| matches!(op, Op::Compare { .. }));
             assert_eq!(compares, usize::from(other), "{len} {taken}");
@@ -3745,8 +3791,8 @@ fn sum_worked_out_again(at: u64, by: u64, repeated: bool, again: Class) -> Progr
 /// How many comparisons [`sum_worked_out_again`] is left without.
 fn answered(at: u64, by: u64, repeated: bool, again: Class) -> usize {
     let source = sum_worked_out_again(at, by, repeated, again);
-    let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
-    let held = super::prune::prune(held);
+    let held = simplify(&source, Optimization::Unspecified);
+    let held = prune(held);
     assert_eq!(returns(&held), returns(&source), "{at} {by}");
     count(&source, |op| matches!(op, Op::Compare { .. }))
         - count(&held, |op| matches!(op, Op::Compare { .. }))
