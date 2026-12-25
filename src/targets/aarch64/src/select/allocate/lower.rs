@@ -1,9 +1,11 @@
-//! Lowering an allocation to `AArch64` instructions.
+//! Turns selected instructions and their allocated registers into `AArch64`
+//! instructions.
 //!
-//! A function's frame holds its outgoing call area, its locals, the
-//! allocator's slots and its callee-saved registers. The link register is among them when the
-//! function makes calls. As on x86-64, a function opens its frame only on
-//! the paths that need it.
+//! From the bottom, a function's frame holds the arguments and results of its
+//! calls that go on the stack, its locals, the allocator's slots, and the
+//! callee-saved registers. If the function makes calls, it saves the link
+//! register with these. As on x86-64, a function opens its frame only on the
+//! paths that need it.
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
 use crate::import::Import;
@@ -39,16 +41,17 @@ const BLR_X16: u32 = 0xD63F_0200;
 const STACK_OVERFLOW_MESSAGE: &[u8] = b"stack overflow\n";
 const STACK_OVERFLOW_STATUS: u64 = 3;
 const SIGNAL_STACK_BYTES: u64 = 32 * 1024;
-/// These `sa_flags` run the handler on the `sigaltstack` stack, do not
-/// block the signal while it runs, and pass the handler the fault address.
+/// The `sa_flags` that run the handler on the stack from `sigaltstack`, don't
+/// block the signal while it runs, and pass it the address of the fault.
 const SA_ONSTACK_SIGINFO: u64 = 0x1 | 0x10 | 0x40;
-/// These are the offsets of the fault address in `siginfo_t`, of the machine
-/// context pointer in `ucontext_t`, and of the stack pointer in that context.
+/// The offsets of the fault address in `siginfo_t`, of the pointer to the
+/// machine context in `ucontext_t`, and of the stack pointer in that context.
 const SIGINFO_ADDRESS: i64 = 24;
 const UCONTEXT_MCONTEXT: i64 = 48;
 const MCONTEXT_SP: i64 = 16 + 31 * 8;
-/// A fault less than two to this power above the stack pointer counts as
-/// the stack running out.
+/// A fault counts as running out of stack if its address is in the 64 KiB that
+/// start 256 bytes below the stack pointer. This is the base-2 logarithm of
+/// that size.
 const STACK_FAULT_REACH_BITS: u8 = 16;
 const SYS_GETPID: u64 = 20;
 const SYS_KILL: u64 = 37;
@@ -84,14 +87,14 @@ enum Keeping {
 
 #[derive(Clone, Copy, Default)]
 struct Frame {
-    /// This counts words and lies at the bottom of the frame.
+    /// In words, at the bottom of the frame.
     outgoing: u32,
-    /// This counts words and lies above the outgoing area.
+    /// In words, above the outgoing area.
     locals: u32,
     order: FrameOrder,
-    /// This is a multiple of sixteen.
+    /// A multiple of 16.
     bytes: u32,
-    /// This counts words of arguments in the caller's frame.
+    /// The words of arguments in the caller's frame.
     incoming: u32,
 }
 
@@ -112,20 +115,21 @@ struct Lowering<'a> {
     asm: Builder,
     block_labels: Vec<Label>,
     function_labels: Vec<Option<Label>>,
-    /// This is indexed by value. A folded constant is never written, because
-    /// its only reader takes it into its own instruction.
+    /// Marks the constants, by value, that are never written to a register
+    /// because their only reader takes them as an immediate.
     folded: Vec<bool>,
-    /// This is set only when the comparison was the last instruction of its
-    /// block.
+    /// The comparison that the block's branch reads, if it was the block's last
+    /// instruction.
     pending_comparison: Option<(VReg, Cond)>,
-    /// This is set only when the last instruction written extracted one bit
-    /// of a register.
+    /// The bit that the last instruction written extracted from a register, if
+    /// it did that.
     extracted_bit: Option<ExtractedBit>,
     saved: Vec<Vec<Reg>>,
     frames: Vec<Frame>,
     opened: Vec<bool>,
     tail_calls: Vec<bool>,
-    /// A function that calls anything must keep the link register.
+    /// Marks the functions that make calls and so have to save the link
+    /// register.
     calls: Vec<bool>,
 }
 
@@ -228,7 +232,8 @@ impl<'a> Lowering<'a> {
         self.asm.finish()
     }
 
-    /// Ignoring `SIGPIPE` makes a write to a reader-less pipe return `EPIPE`.
+    /// Makes a write to a pipe without a reader return `EPIPE` instead of
+    /// ending the program with `SIGPIPE`.
     ///
     /// Darwin's `sigaction` reads a handler, a trampoline, a mask and flags.
     fn ignore_broken_pipes(&mut self) {
@@ -251,8 +256,12 @@ impl<'a> Lowering<'a> {
         self.asm.add_imm(Reg::SP, Reg::SP, 32, RegisterWidth::Word);
     }
 
-    /// The handler runs on its own stack at the top of the program's stack,
-    /// because deep calls reach that part last.
+    /// Installs a handler that prints `stack overflow` if the program runs out
+    /// of stack.
+    ///
+    /// The handler has its own stack, which takes up the top of the program's
+    /// stack. The program's frames are below it, so deep calls don't overwrite
+    /// it.
     #[expect(
         clippy::too_many_lines,
         reason = "the handler's stack, its action, then the handler"
@@ -294,11 +303,9 @@ impl<'a> Lowering<'a> {
             self.syscall(SYS_SIGACTION);
         }
         self.asm.jump(start);
-        // The trampoline receives the handler, the style, the signal, the
-        // `siginfo` and the context.
+        // The kernel calls the trampoline with the handler, the style, the
+        // signal, the `siginfo` and the context in x0 to x4.
         self.asm.bind(handler);
-        // A fault within reach above the stack pointer is the stack running
-        // out.
         let other = self.asm.label();
         self.asm
             .load(MemWidth::B64, Reg::x(5), Reg::x(3), SIGINFO_ADDRESS);
@@ -347,9 +354,9 @@ impl<'a> Lowering<'a> {
         self.syscall(SYS_WRITE);
         self.asm.mov_imm(Reg::x(0), STACK_OVERFLOW_STATUS);
         self.syscall(SYS_EXIT);
-        // Restoring the signal's own action and raising it again ends the
-        // program as the fault would have. The flags ask not to defer the
-        // signal, so it arrives at once.
+        // For any other fault, restore the signal's default action and raise it
+        // again, which ends the program as the fault would have. The handler's
+        // flags don't block the signal, so it arrives at once.
         self.asm.bind(other);
         self.asm.mov(Reg::x(19), Reg::x(2));
         self.asm.add_imm(Reg::SP, Reg::SP, -32, RegisterWidth::Word);
@@ -447,7 +454,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// A tail call becomes a jump, so it needs no saved link register.
+    /// Finds the blocks that end in a tail call. Such a call becomes a jump, so
+    /// the function doesn't have to save the link register for it.
     #[expect(clippy::too_many_lines, reason = "each condition a tail call keeps")]
     fn tail_blocks(&self) -> Vec<bool> {
         let mut incoming = vec![false; self.function_labels.len()];
@@ -602,8 +610,8 @@ impl<'a> Lowering<'a> {
             .is_some_and(|function| self.frames[function].incoming == 0)
     }
 
-    /// The offset of a word of the slots and saved registers above the
-    /// locals.
+    /// Returns the offset in the frame of a word in the area above the locals,
+    /// which holds the allocator's slots and the saved registers.
     fn word_offset(&self, owner: FunctionId, word: u32) -> i64 {
         let frame = self.frames[owner.index()];
         i64::from(frame.outgoing + frame.locals + word) * 8
@@ -669,7 +677,8 @@ impl<'a> Lowering<'a> {
         kept
     }
 
-    /// A call needs the frame, because the frame keeps the link register.
+    /// A block with a call needs the frame, because the link register is saved
+    /// there. A tail call doesn't.
     fn needs_frame(&self, layout: &BlockPoints) -> bool {
         let block = self.selected.blocks[layout.block];
         let calls = self.selected.order[block.instructions.range()]
@@ -881,8 +890,8 @@ impl<'a> Lowering<'a> {
                         });
                     }
                 }
-                // Carry set means nothing was borrowed, so the difference is
-                // kept.
+                // A set carry flag means that nothing was borrowed. The
+                // difference is kept then, and otherwise the result is zero.
                 self.asm.push(Inst::Select {
                     dst,
                     left: dst,
@@ -938,8 +947,8 @@ impl<'a> Lowering<'a> {
                         width,
                     });
                 } else {
-                    // A remainder by zero is the dividend, because `udiv`
-                    // returns zero.
+                    // `udiv` returns zero for a zero divisor. The remainder is
+                    // then the dividend, as Faun requires.
                     self.asm.push(Inst::UDiv {
                         dst: ADDRESS_SCRATCH,
                         left: dividend,
@@ -1014,8 +1023,8 @@ impl<'a> Lowering<'a> {
                                 && number.is_power_of_two()
                                 && number > 1 =>
                         {
-                            // A value is below a power of two when no bit
-                            // from that power up is set, so one `tst` decides.
+                            // `x < 8` holds when no bit from bit 3 upwards is
+                            // set, so one `tst` can check it.
                             let mask = !(number - 1) & crate::machine::mask(width);
                             self.asm.push(Inst::LogicImm {
                                 op: Alu::Ands,
@@ -1256,11 +1265,11 @@ impl<'a> Lowering<'a> {
                 ));
             }
         }
-        // A branch may test an extracted bit in its source register
-        // instead: see [`Lowering::emit_terminator`]. An instruction that
-        // writes nothing, such as a folded constant, leaves the bit as the
-        // last one extracted, and so does a comparison that only the branch
-        // reads, which the branch takes in where it compares with zero.
+        // [`Lowering::emit_terminator`] can test an extracted bit in the
+        // register that it came from. The extracted bit remains the last one if
+        // this instruction wrote nothing, as for a folded constant. It also
+        // remains if this is a comparison that only the branch reads, because a
+        // branch on a comparison with zero replaces the comparison.
         let branch_only = inst.result.is_some()
             && self
                 .pending_comparison
@@ -1320,7 +1329,7 @@ impl<'a> Lowering<'a> {
                 }
             }
             Multiplier::PowerLessOne { by, then } => {
-                // x * (2^k - 1) is the negation of x minus x shifted up.
+                // `x * (2^k - 1)` is the negation of `x - (x << k)`.
                 sum(&mut self.asm, Alu::Sub, src, by);
                 self.asm.alu(Alu::Sub, dst, Reg::ZR, dst, width);
                 if then > 0 {
@@ -1330,8 +1339,11 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// One instruction reaches a base and an offset, or a base and an index
-    /// scaled by the access's size or not at all.
+    /// Returns the address for one load or store.
+    ///
+    /// An instruction can add an offset to the base, or an index that is either
+    /// unscaled or multiplied by the access's size. For anything else, this
+    /// first writes instructions that compute the address.
     fn address(
         &mut self,
         width: Width,
@@ -1379,7 +1391,7 @@ impl<'a> Lowering<'a> {
         Address::Offset(address, 0)
     }
 
-    /// A count in a register must be below `bits`.
+    /// If the count is in a register, it must be less than `bits`.
     #[expect(clippy::too_many_lines, reason = "one sequence per width and count")]
     fn rotate(&mut self, dst: Reg, src: Reg, bits: u16, by: Result<u8, Reg>) {
         let width = RegisterWidth::for_bits(bits);
@@ -1390,8 +1402,9 @@ impl<'a> Lowering<'a> {
                     .shift(ShiftKind::Ror, dst, src, (size - by % size) % size, width);
             }
             (32 | 64, Err(count)) => {
-                // Left by n is right by the width minus n, and `rorv`
-                // reduces its count modulo the width.
+                // A rotation left by n is a rotation right by the width minus
+                // n. `rorv` takes its count modulo the width, so the negated
+                // count is enough.
                 self.asm
                     .alu(Alu::Sub, ADDRESS_SCRATCH, Reg::ZR, count, width);
                 self.asm.push(Inst::ShiftReg {
@@ -1459,7 +1472,7 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The bits of `src` above its width must be zero.
+    /// The bits of `src` above the count's width must be zero.
     fn count_bits(&mut self, count: barb::BitCount, dst: Reg, src: Reg) {
         let bits = count.bits;
         let width = RegisterWidth::for_bits(bits);
@@ -1472,8 +1485,8 @@ impl<'a> Lowering<'a> {
                 width,
             }),
             barb::Count::TrailingZeros => {
-                // A bit set just past the width stops the count there when
-                // the value is zero.
+                // If the value is zero, the count has to stop at the width.
+                // Setting the bit just above the width does that.
                 let from = if bits == size {
                     src
                 } else {
@@ -1534,8 +1547,8 @@ impl<'a> Lowering<'a> {
                     }
                     None => return Err("aarch64 branch has no condition".to_owned()),
                 };
-                // A comparison with zero that only a branch reads becomes
-                // `cbz` or `cbnz` on the compared register.
+                // If only the branch reads a comparison with zero, both become
+                // `cbz` or `cbnz` of the compared register.
                 let pending = match (pending, self.asm.last()) {
                     (
                         Some((value, cond @ (Cond::Eq | Cond::Ne))),
@@ -1568,8 +1581,8 @@ impl<'a> Lowering<'a> {
                         test: ZeroTest::Nonzero,
                     },
                 };
-                // A test of one bit extracted only for this branch becomes
-                // `tbz` or `tbnz` on the source register.
+                // If a bit was extracted only for this branch, both become
+                // `tbz` or `tbnz` of the register that it came from.
                 let pending = match (pending, self.extracted_bit) {
                     (
                         BranchTest::Zero { reg, test, .. },
@@ -1740,8 +1753,8 @@ pub(crate) fn multiplier(number: u64) -> Option<Multiplier> {
         let by = u8::try_from((odd - 1).trailing_zeros()).ok()?;
         return Some(Multiplier::PowerPlusOne { by, then });
     }
-    // Three instructions would cost one more than writing the number and
-    // multiplying by it.
+    // If `then` isn't zero, this shape takes three instructions. Writing the
+    // number to a register and multiplying by it takes two.
     if then == 0 && odd.checked_add(1).is_some_and(u64::is_power_of_two) {
         let by = u8::try_from((odd + 1).trailing_zeros()).ok()?;
         return Some(Multiplier::PowerLessOne { by, then });
@@ -1757,7 +1770,7 @@ const fn index_scale(shift: u8, width: MemWidth) -> Option<IndexScale> {
     }
 }
 
-/// Each test describes the true path.
+/// A branch goes to its first target if this holds.
 #[derive(Clone, Copy)]
 enum BranchTest {
     Flags(Cond),

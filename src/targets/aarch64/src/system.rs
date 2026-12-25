@@ -1,14 +1,16 @@
-//! The routines macOS performs for a program.
+//! The system routines for macOS, such as `write!`.
 //!
-//! [`ROUTINES`] is the only list of them: acceptance asks it for a routine by
-//! name, and selection builds each call of one where the program makes it,
-//! from the same instructions it selects for everything else, around the
-//! few that only a routine needs: [`Extra::SystemCall`], [`Extra::Errno`],
-//! [`Extra::Counter`] and [`Extra::Arguments`]. Registers are then allocated
-//! for a routine as for any code, and nothing later knows it was one. The
-//! start learns what the program needs from the instructions selected: it
-//! ignores `SIGPIPE` where one writes, and keeps the arguments where one
-//! reads them.
+//! [`ROUTINES`] is the only list of them, and the compiler checks a program's
+//! routines against it. Selection builds a routine where the program calls it,
+//! from the same instructions as any other code. Only [`Extra::SystemCall`],
+//! [`Extra::Errno`], [`Extra::Counter`], [`Extra::Arguments`],
+//! [`Extra::ForeignCall`] and [`Extra::ForeignAddress`] are specific to
+//! routines. Registers are then allocated for the routine as for the code
+//! around it.
+//!
+//! The start of the program depends on which of these instructions were
+//! selected. It ignores `SIGPIPE` if any of them writes, and saves the
+//! arguments if any of them reads the arguments.
 
 mod objc;
 
@@ -22,11 +24,11 @@ use faun_regalloc::selection::{Immediate, Selector};
 pub(crate) const SYS_EXIT: u64 = 1;
 pub(crate) const SYS_WRITE: u64 = 4;
 pub(crate) const SYS_SIGACTION: u64 = 46;
-/// What `write_pieces!` calls.
+/// The system call that `write_pieces!` makes.
 pub(crate) const SYS_WRITEV: u64 = 121;
 
-/// The registers a system call is passed words in, all of which it is taken
-/// to overwrite, conservatively.
+/// The registers that hold a system call's arguments. The compiler assumes that
+/// a call overwrites all six, even if it has fewer arguments.
 pub(crate) const KERNEL: [Reg; 6] = [
     Reg::x(0),
     Reg::x(1),
@@ -36,20 +38,20 @@ pub(crate) const KERNEL: [Reg; 6] = [
     Reg::x(5),
 ];
 
-/// The register a system call reads its word at `at` in.
+/// Returns the register for a system call's argument at the index `at`.
 ///
 /// # Panics
-/// Past the sixth word, which no routine passes.
+/// Panics if `at` is above five. No routine passes more than six arguments.
 pub(crate) const fn argument(at: usize) -> Reg {
     KERNEL[at]
 }
 
-/// What performs a system routine: it builds the routine where the program
-/// calls it, from the call's operands, and returns what holds its result.
+/// Builds a routine at the place where the program calls it. Takes the operands
+/// of the call and returns the register that holds the result.
 pub(crate) type Body = fn(&mut Builder<'_, '_>, &[VReg]) -> VReg;
 
-/// Each routine's name, in the target's Faun package or as the compiler
-/// calls it, and what builds it.
+/// Every routine by name, with the function that builds it. The names are from
+/// the target's Faun package, or are ones that the compiler itself calls.
 pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("write!", checked::<SYS_WRITE>),
     ("read!", checked::<3>),
@@ -102,14 +104,13 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("invalidate!", objc::invalidate),
 ];
 
-/// Passes the call's words to the system call `NUMBER`, where it reads
-/// them, and returns what it returns, or `-errno`.
+/// Passes the operands to the system call `NUMBER` in the same order. Returns
+/// the call's result or `-errno`.
 fn checked<const NUMBER: u64>(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.checked_call(NUMBER, args)
 }
 
-/// What a routine is built with: selection's own instructions, appended
-/// where the program calls the routine.
+/// Appends a routine's instructions to a block of the program.
 pub(crate) struct Builder<'s, 'a> {
     selector: &'s mut Selector<'a, Arm64>,
     block: BlockId,
@@ -120,7 +121,7 @@ impl<'s, 'a> Builder<'s, 'a> {
         Self { selector, block }
     }
 
-    /// The block the routine ends in, where selection goes on.
+    /// Returns the block that the routine ends in. Selection continues there.
     pub(crate) const fn block(&self) -> BlockId {
         self.block
     }
@@ -132,8 +133,9 @@ impl<'s, 'a> Builder<'s, 'a> {
         result
     }
 
-    /// A word. Each read of a constant is its own, so that each may be
-    /// written where it is read, or folded into its reader.
+    /// Writes a constant to a new register. A caller usually asks for the same
+    /// number again for its next use. Lowering can then write each one just
+    /// before its reader, or make it an immediate.
     fn word(&mut self, value: u64) -> VReg {
         self.emit(Opcode::Constant, &[], Immediate::Integer(value))
     }
@@ -173,7 +175,7 @@ impl<'s, 'a> Builder<'s, 'a> {
         self.binary(Opcode::ShiftDown, value, by)
     }
 
-    /// `then` where `condition` is not zero, and `otherwise` where it is.
+    /// Returns `then` if `condition` isn't zero, and `otherwise` if it is.
     fn select(&mut self, condition: VReg, then: VReg, otherwise: VReg) -> VReg {
         self.emit(
             Opcode::Select,
@@ -203,7 +205,7 @@ impl<'s, 'a> Builder<'s, 'a> {
         result
     }
 
-    /// The `width` at `base` plus `index` shifted up by `scale`.
+    /// Loads from `base` plus `index` shifted left by `scale`.
     fn load_indexed(&mut self, width: Width, base: VReg, index: VReg, scale: u8) -> VReg {
         let bits = match width {
             Width::Bits32 => 32,
@@ -240,17 +242,19 @@ impl<'s, 'a> Builder<'s, 'a> {
         );
     }
 
-    /// The address of `bytes` in the calling function's frame, which the
-    /// routine may use while it runs. Each call gives the same bytes a new
-    /// address, which is one addition to the stack pointer, rather than
-    /// keep one across a system call.
+    /// Returns the address of `bytes` bytes in the calling function's frame,
+    /// for use while the routine runs.
+    ///
+    /// Every call returns the same bytes. A routine calls this again after a
+    /// system call, because adding to the stack pointer is cheaper than keeping
+    /// the address across the call.
     fn local(&mut self, bytes: u32) -> VReg {
         let offset = self.selector.routine_bytes(bytes);
         self.emit(Opcode::FrameAddress, &[], Immediate::Integer(offset.into()))
     }
 
-    /// The system call `number` with `args`, in order, answering in x0, with
-    /// the carry flag set where it fails.
+    /// Makes the system call `number` and returns its result, which is in x0.
+    /// If the call fails, that is the error number and the carry flag is set.
     fn call(&mut self, number: u64, args: &[VReg]) -> VReg {
         self.emit(
             Opcode::Target(Extra::SystemCall),
@@ -259,14 +263,13 @@ impl<'s, 'a> Builder<'s, 'a> {
         )
     }
 
-    /// The system call `number` with `args`, answering what it returns or
-    /// `-errno`.
+    /// Makes the system call `number`. Returns its result or `-errno`.
     fn checked_call(&mut self, number: u64, args: &[VReg]) -> VReg {
         let answer = self.call(number, args);
         self.emit(Opcode::Target(Extra::Errno), &[answer], Immediate::None)
     }
 
-    /// The number `value` is where a constant defines it.
+    /// Returns the number in `value`, if a constant instruction defines it.
     fn constant(&self, value: VReg) -> Option<u64> {
         let &(_, Some(inst)) = self.selector.machine.definitions.get(&value)? else {
             return None;
@@ -281,14 +284,15 @@ impl<'s, 'a> Builder<'s, 'a> {
         }
     }
 
-    /// Calls `import` under the C convention with `integers` in x0 up and
-    /// the patterns of `floats` in d0 up, answering in x0.
+    /// Calls `import` under the C convention. The `integers` are passed in
+    /// registers from x0 and the bit patterns of the `floats` in registers from
+    /// d0. Returns the result in x0.
     fn foreign(&mut self, import: Import, integers: &[VReg], floats: &[VReg]) -> VReg {
         self.foreign_storing(import, integers, floats, None)
     }
 
-    /// Calls `import` as [`Self::foreign`] does, and where `results` is the
-    /// count and an address, stores that many floats from d0 up there.
+    /// Calls `import` as [`Self::foreign`] does. If `results` is a count and an
+    /// address, also stores that many floats from d0 onwards at the address.
     fn foreign_storing(
         &mut self,
         import: Import,
@@ -312,7 +316,7 @@ impl<'s, 'a> Builder<'s, 'a> {
         )
     }
 
-    /// The address of `import`, for a library to call.
+    /// Returns the address of `import`, to pass to a library as a callback.
     fn foreign_address(&mut self, import: Import) -> VReg {
         self.emit(
             Opcode::Target(Extra::ForeignAddress(import)),
@@ -329,14 +333,14 @@ impl<'s, 'a> Builder<'s, 'a> {
         )
     }
 
-    /// The address of the words where the start keeps the argument count
-    /// and vector.
+    /// Returns the address of two words that the program saved as it started:
+    /// the argument count and the argument vector.
     fn arguments(&mut self) -> VReg {
         self.emit(Opcode::Target(Extra::Arguments), &[], Immediate::None)
     }
 
-    /// Ends the routine's block on whether `condition` is not zero, and
-    /// returns the two blocks it goes on in, which the routine then builds.
+    /// Ends the current block with a branch. Returns the block for when
+    /// `condition` isn't zero, then the block for when it is.
     fn branch(&mut self, condition: VReg) -> (BlockId, BlockId) {
         let then_target = self.selector.split(self.block, &[]);
         let else_target = self.selector.split(self.block, &[]);
@@ -354,13 +358,14 @@ impl<'s, 'a> Builder<'s, 'a> {
         (then_target, else_target)
     }
 
-    /// Goes on building in `block`.
+    /// Continues building in `block`.
     const fn enter(&mut self, block: BlockId) {
         self.block = block;
     }
 
-    /// Ends each of `arms`, with the value each computed, in one block where
-    /// the routine goes on with that value, and returns it.
+    /// Ends each of the `arms` with a jump to one new block, and continues
+    /// building there. Returns a register that holds the value of whichever arm
+    /// ran.
     fn join(&mut self, arms: &[(BlockId, VReg)]) -> VReg {
         let value = self.selector.temporary(crate::WORD_BITS);
         let join = self.selector.split(self.block, &[value]);
@@ -375,19 +380,15 @@ impl<'s, 'a> Builder<'s, 'a> {
     }
 }
 
-// How a program ends, asks for memory and reads its arguments.
-
 const SYS_MMAP: u64 = 197;
 const PROT_READ_WRITE: u64 = 3;
 const MAP_PRIVATE_ANONYMOUS: u64 = 0x1002;
 
-/// Ends the program with the status it is passed.
 fn exit(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.call(SYS_EXIT, &[args[0]])
 }
 
-/// Maps the bytes it is passed, anywhere, and returns their address or
-/// `-errno`.
+/// Maps new memory at any address. Returns its address or `-errno`.
 fn grow(builder: &mut Builder, args: &[VReg]) -> VReg {
     let anywhere = builder.word(0);
     let protection = builder.word(PROT_READ_WRITE);
@@ -405,16 +406,14 @@ fn argument_count(builder: &mut Builder, _: &[VReg]) -> VReg {
     builder.load(Width::Word, kept, 0)
 }
 
-/// The byte at the second operand's place in the argument at the first's,
-/// whose addresses are in the vector the start kept after the count.
+/// Returns one byte of an argument, given the argument's index and the byte's.
+/// The argument vector follows the count in what the program saved.
 fn argument_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
     let kept = builder.arguments();
     let array = builder.load(Width::Word, kept, 8);
     let argument = builder.load_indexed(Width::Word, array, args[0], 3);
     builder.load_indexed(Width::Byte, argument, args[1], 0)
 }
-
-// Clocks, waiting and random bytes.
 
 const SYS_SELECT: u64 = 93;
 const SYS_GETTIMEOFDAY: u64 = 116;
@@ -423,11 +422,11 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000;
 /// `getentropy` fills at most this many bytes in one call.
 const ENTROPY_MAX_BYTES: u64 = 256;
 
-/// Fills at most 256 bytes and returns how many, or `-errno`, as
-/// `getentropy` fills all it is asked for and returns zero.
+/// Fills at most 256 bytes and returns how many, or `-errno`. `getentropy`
+/// returns zero after it fills all the bytes that it was asked for.
 fn random(builder: &mut Builder, args: &[VReg]) -> VReg {
-    // What is asked for less what it is past the most, which `subs` and
-    // `csel` find.
+    // This is the smaller of the size and the limit. `Monus` is a subtraction
+    // that stops at zero, which takes `subs` and `csel`.
     let most = builder.word(ENTROPY_MAX_BYTES);
     let past = builder.binary(Opcode::Monus, args[1], most);
     let bytes = builder.subtract(args[1], past);
@@ -435,10 +434,10 @@ fn random(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.select(answer, answer, bytes)
 }
 
-/// The clock its operand names, in nanoseconds: 0 is the wall clock,
-/// counted from the Unix epoch, and any other value the monotonic one.
+/// Returns the time in nanoseconds. Clock 0 is the wall clock, counted from the
+/// Unix epoch. Any other number is the monotonic clock.
 fn clock(builder: &mut Builder, args: &[VReg]) -> VReg {
-    // The host names its clock by a constant, so one is all most calls read.
+    // The host passes a constant here, so most calls need only one clock.
     match builder.constant(args[0]) {
         Some(0) => return wall_clock(builder),
         Some(_) => return monotonic_clock(builder),
@@ -454,16 +453,18 @@ fn clock(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.join(&[(monotonic, ticks), (wall, since_epoch)])
 }
 
-/// The counter, which a program may read on macOS, over its frequency, in
-/// nanoseconds. Whole seconds and the rest are computed apart so that
-/// nothing overflows.
+/// Divides the system counter by its frequency, to get nanoseconds.
+///
+/// Programs on macOS may read the counter without a system call. The whole
+/// seconds and the remainder are converted separately so that no product
+/// overflows.
 fn monotonic_clock(builder: &mut Builder) -> VReg {
     let ticks = builder.counter(Counter::Ticks);
     let frequency = builder.counter(Counter::Frequency);
     let seconds = builder.divide(ticks, frequency);
     let whole = builder.multiply(seconds, frequency);
     let rest = builder.subtract(ticks, whole);
-    // Both products read one register holding a second's nanoseconds.
+    // Both products use the same register for this large constant.
     let billion = builder.word(NANOS_PER_SECOND);
     let rest = builder.multiply(rest, billion);
     let rest = builder.divide(rest, frequency);
@@ -471,8 +472,8 @@ fn monotonic_clock(builder: &mut Builder) -> VReg {
     builder.add(seconds, rest)
 }
 
-/// `gettimeofday`, in nanoseconds: it gives microseconds, which is all the
-/// precision Darwin's realtime clock has.
+/// Returns the time from `gettimeofday`, in nanoseconds. It only gives
+/// microseconds, but Darwin's realtime clock isn't any more precise.
 fn wall_clock(builder: &mut Builder) -> VReg {
     let time = builder.local(16);
     let no_zone = builder.word(0);
@@ -486,8 +487,8 @@ fn wall_clock(builder: &mut Builder) -> VReg {
     builder.add(seconds, micros)
 }
 
-/// Waits the seconds and microseconds it is passed at most, as `select` on
-/// no descriptors does, and returns zero or `-errno`.
+/// Sleeps for at most a number of seconds and microseconds. This is `select`
+/// without any descriptors. Returns zero or `-errno`.
 fn wait(builder: &mut Builder, args: &[VReg]) -> VReg {
     let time = builder.local(16);
     builder.store(time, 0, args[0]);
@@ -502,17 +503,15 @@ fn wait(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.checked_call(SYS_SELECT, &[none[0], none[1], none[2], none[3], time])
 }
 
-// Pollers and signals.
-
 const SYS_KEVENT: u64 = 363;
 /// A `struct kevent` is 32 bytes.
 const KEVENT_SHIFT: u64 = 5;
 
-/// Applies the changes in the bytes it is passed to the poller, and returns
-/// zero or `-errno`.
+/// Applies a list of changes to the poller. Returns zero or `-errno`.
 ///
-/// Linux's call reads an operation and a descriptor, which the changes
-/// carry here: kevent(kq, changes, changes / 32, NULL, 0, NULL).
+/// The call is `kevent(kq, changes, changes / 32, NULL, 0, NULL)`. On Linux,
+/// the routine's operation and descriptor are arguments of the system call.
+/// Here they are ignored, because each change contains its own.
 fn watch(builder: &mut Builder, args: &[VReg]) -> VReg {
     let changes = builder.shift_down(args[4], KEVENT_SHIFT);
     let none = [builder.word(0), builder.word(0), builder.word(0)];
@@ -522,8 +521,8 @@ fn watch(builder: &mut Builder, args: &[VReg]) -> VReg {
     )
 }
 
-/// Waits on the poller at most the nanoseconds it is passed, and returns
-/// the bytes the events it writes to the buffer fill, or `-errno`.
+/// Waits on the poller for at most a number of nanoseconds, and writes the
+/// events to the buffer. Returns the size of the events in bytes, or `-errno`.
 fn events(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (poller, timeout, buffer, bytes) = (args[0], args[1], args[2], args[3]);
     let billion = builder.word(NANOS_PER_SECOND);
@@ -538,22 +537,20 @@ fn events(builder: &mut Builder, args: &[VReg]) -> VReg {
     let none = [builder.word(0), builder.word(0)];
     let time = builder.local(16);
     let answer = builder.checked_call(SYS_KEVENT, &[poller, none[0], none[1], buffer, room, time]);
-    // The sign bit says it failed.
+    // The answer is negative only if the call failed.
     let failed = builder.shift_down(answer, 63);
     let filled = builder.shift_up(answer, KEVENT_SHIFT);
     builder.select(failed, answer, filled)
 }
 
-/// Sets what a signal does, from the bytes it is passed.
+/// Sets the action of a signal from a `sigaction` structure.
 ///
-/// The kernel takes where to write the old action in place of the length
-/// of the new one, and zero says not to write it.
+/// The routine's third operand is the length of the structure. Darwin's call
+/// has a pointer there instead, for the old action. Passing zero skips that.
 fn signal_action(builder: &mut Builder, args: &[VReg]) -> VReg {
     let no_old = builder.word(0);
     builder.checked_call(SYS_SIGACTION, &[args[0], args[1], no_old])
 }
-
-// Sockets.
 
 const SYS_RECVFROM: u64 = 29;
 const SYS_GETSOCKNAME: u64 = 32;
@@ -562,12 +559,13 @@ const SYS_SENDTO: u64 = 133;
 const SYS_POLL: u64 = 230;
 const SOL_SOCKET: u64 = 0xffff;
 const SO_ERROR: u64 = 0x1007;
-/// The bytes of the longest address, a `struct sockaddr_in6`.
+/// The size of the longest address, a `struct sockaddr_in6`.
 const ADDRESS_BYTES: u64 = 28;
 
-/// Waits until the descriptor is ready the ways the second operand says, for
-/// at most the milliseconds of the third. A `struct pollfd` is the descriptor,
-/// then the ways in the half word after it.
+/// Waits until the descriptor is ready, for at most a number of milliseconds.
+///
+/// The second operand is the set of events to wait for. A `struct pollfd` is a
+/// 32-bit descriptor followed by the events in 16 bits.
 fn wait_ready(builder: &mut Builder, args: &[VReg]) -> VReg {
     let ways = builder.shift_up(args[1], 32);
     let word = builder.add(args[0], ways);
@@ -578,7 +576,8 @@ fn wait_ready(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.checked_call(SYS_POLL, &[polled, one, args[2]])
 }
 
-/// The number of the error a connection met, or zero, which reading clears.
+/// Returns the error number of a failed connection, or zero. Reading it clears
+/// it.
 fn connection_error(builder: &mut Builder, args: &[VReg]) -> VReg {
     let length_at: i32 = 8;
     let room = builder.local(16);
@@ -597,8 +596,8 @@ fn connection_error(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.select(answer, answer, error)
 }
 
-/// Fills the room with the socket's own address, and returns the room's size
-/// or `-errno`.
+/// Writes the socket's own address to the buffer. Returns the buffer's size or
+/// `-errno`.
 fn address(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (socket, room, size) = (args[0], args[1], args[2]);
     let length = builder.local(8);
@@ -608,7 +607,7 @@ fn address(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.select(answer, answer, size)
 }
 
-/// Sends the bytes to an address, both passed as an address and a length.
+/// Sends bytes to an address. Both are passed as a pointer and a length.
 fn send_to(builder: &mut Builder, args: &[VReg]) -> VReg {
     let flags = builder.word(0);
     builder.checked_call(
@@ -617,8 +616,8 @@ fn send_to(builder: &mut Builder, args: &[VReg]) -> VReg {
     )
 }
 
-/// Fills the room with the sender's address, `ADDRESS_BYTES` long, then what it
-/// sent, and returns the bytes of both or `-errno`.
+/// Receives a message. The buffer gets the sender's address, padded to
+/// `ADDRESS_BYTES`, and then the message. Returns the size of both or `-errno`.
 fn receive_from(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (socket, room, size) = (args[0], args[1], args[2]);
     let address_bytes = builder.word(ADDRESS_BYTES);
@@ -634,19 +633,20 @@ fn receive_from(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.select(failed, answer, filled)
 }
 
-// Opening files and asking their size.
-
 const SYS_OPENAT: u64 = 463;
 const SYS_FSTAT64: u64 = 339;
-/// Darwin's `struct stat64`, and where in it the size is.
+/// The size of Darwin's `struct stat64`, and the offset of the file's size in
+/// it.
 const STAT64_BYTES: u32 = 144;
 const STAT64_SIZE: i32 = 96;
 /// Darwin uses this descriptor for the current working directory.
 const AT_FDCWD: u64 = (-2i64).cast_unsigned();
 
-/// Opens the path with the flags and the mode, from the working directory.
-/// The path is passed as its address and length, and `openat` reads it to
-/// its zero byte, so the length is not passed on.
+/// Opens a path. A relative path starts from the working directory.
+///
+/// The flags and the mode are the third and fourth operands. The second is the
+/// path's length, which isn't used because `openat` reads the path up to its
+/// zero byte.
 fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (path, flags, mode) = (args[0], args[2], args[3]);
     let directory = builder.word(AT_FDCWD);
@@ -656,12 +656,13 @@ fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
 const SYS_RENAMEAT: u64 = 465;
 const SYS_UNLINKAT: u64 = 472;
 
-/// Darwin reads each name to its zero byte, so no length is passed on.
+/// The lengths of the names aren't passed on, because Darwin reads each name up
+/// to its zero byte.
 fn rename_in(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.checked_call(SYS_RENAMEAT, &[args[0], args[1], args[3], args[4]])
 }
 
-/// No flags removes only what is not a directory.
+/// Without flags, `unlinkat` doesn't remove directories.
 fn remove_in(builder: &mut Builder, args: &[VReg]) -> VReg {
     let flags = builder.word(0);
     builder.checked_call(SYS_UNLINKAT, &[args[0], args[1], flags])
@@ -669,14 +670,14 @@ fn remove_in(builder: &mut Builder, args: &[VReg]) -> VReg {
 
 const SYS_PREAD: u64 = 153;
 
-/// Fills the room with the file's bytes from the place of the second operand.
+/// Reads from a file at the offset in the second operand.
 fn read_at(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (file, place, room, size) = (args[0], args[1], args[2], args[3]);
     builder.checked_call(SYS_PREAD, &[file, room, size, place])
 }
 
-/// `fstat64` fills a `struct stat64` in the frame, and the routine returns
-/// the size it holds, or `-errno`.
+/// Returns the size of a file or `-errno`. `fstat64` writes the whole
+/// `struct stat64` to the frame.
 fn size(builder: &mut Builder, args: &[VReg]) -> VReg {
     let stat = builder.local(STAT64_BYTES);
     let answer = builder.checked_call(SYS_FSTAT64, &[args[0], stat]);
