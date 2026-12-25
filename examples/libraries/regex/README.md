@@ -38,7 +38,7 @@ value first.
 | `(?i)`, `(?m)`, `(?s)`    | see below                                       |
 
 Flags are written before everything else in a pattern, as in `(?im)`, and
-hold for all of it. `i` ignores the case of ASCII letters, `m` lets `^` and
+apply to all of it. `i` ignores the case of ASCII letters, `m` lets `^` and
 `$` match at the start and end of each line, and `s` lets `.` match `\n`.
 
 ## Decisions
@@ -91,6 +91,29 @@ hold for all of it. `i` ignores the case of ASCII letters, `m` lets `^` and
 `longest` is leftmost-longest and `first` is leftmost-first, the first
 alternative that matches.
 
+## Beside Rust's regex crate
+
+The time this library takes as a multiple of the time the
+[regex](https://docs.rs/regex) crate takes, so below 1 is faster. The
+[benchmarks](https://github.com/faun-lang/benchmarks) repository has the
+programs, in `libraries/regex`.
+
+| Case                              | Faun / Rust |
+| --------------------------------- | ----------- |
+| Replacing every number            | 0.5x        |
+| Every word                        | 0.7x        |
+| IP addresses                      | 0.7x        |
+| Words of 8 to 11 letters          | 1.2x        |
+| Words by their ending             | 1.3x        |
+| Failed requests in a log          | 1.5x        |
+| Log lines, a call for each        | 1.9x        |
+| Three groups in every request     | 3.2x        |
+| A capitalized word before another | 3.4x        |
+| Compiling a pattern               | 6.8x        |
+| A common literal                  | 7.4x        |
+| A rare literal                    | 13x         |
+| Any of five rare words            | 23x         |
+
 ## How it works
 
 A pattern is a tree, and its derivative by a byte is the pattern matching
@@ -108,5 +131,5 @@ does reads the rest of the text once from its end with the reversed pattern,
 as RE# and roc-regex do. That marks every place where a match starts.
 
 Captures are found after the match. The parts of the pattern divide it
-from the outside in, and each division reads the match once forward and once
-backward.
+from the outside in. A division reads the match forward and backward, unless
+one side always has the same number of bytes.
