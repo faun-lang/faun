@@ -10,7 +10,8 @@ use super::contract;
 use super::data_layout::{packed, regions};
 use super::inactive::Inactive;
 use super::legalize::immortal;
-use super::ownership::{self, Liveness, managed};
+use super::liveness::{Liveness, Readings};
+use super::ownership::{self, managed};
 use super::region::{Candidates, Plan};
 use super::rewrite::{Declarations, Rebuild, skeleton};
 use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
@@ -83,7 +84,7 @@ fn place_planned(
     let placing = Placing {
         inactive: Inactive::of(source, &unclaimed),
         unclaimed,
-        addresses: ownership::Addresses::of(source),
+        readings: Readings::of(source, &ownership::Addresses::of(source)),
         borrows,
         rebuild: Rebuild::new(source),
         moved: RefCell::default(),
@@ -153,12 +154,12 @@ const fn top(scopes: &mut [Scope]) -> &mut Scope {
 
 #[derive(Clone, Copy)]
 struct Site<'a> {
-    live: &'a Liveness,
+    live: &'a Liveness<'a>,
     index: usize,
 }
 
 impl<'a> Site<'a> {
-    const fn new(live: &'a Liveness, index: usize) -> Self {
+    const fn new(live: &'a Liveness<'a>, index: usize) -> Self {
         Self { live, index }
     }
 }
@@ -182,7 +183,7 @@ struct Placing<'a> {
     unclaimed: ownership::Unclaimed,
     /// Slots of a tagged union holding a filler where a branch knows its tag.
     inactive: Inactive,
-    addresses: ownership::Addresses,
+    readings: Readings,
     /// Borrowed values claimed where read, for a use that moves the claim.
     moved: RefCell<HashSet<ValueId>>,
     constructing: Cell<bool>,
@@ -250,7 +251,7 @@ impl Placing<'_> {
         for (&was, &now) in source.values(old.params).iter().zip(params) {
             self.rebuild.stands_for(was, now);
         }
-        let live = Liveness::of(source, region, &self.addresses);
+        let live = self.readings.liveness(source, region);
         let borrowed = self.borrowed_in_place(region, kind);
         scopes.push(Scope {
             region,
@@ -302,7 +303,7 @@ impl Placing<'_> {
     /// a claim to it: it is claimed where it is read, and that use moves
     /// the claim, so the claim sits beside the read and not between what
     /// is worked out after.
-    fn claim_moved(&self, region: RegionId, live: &Liveness) {
+    fn claim_moved(&self, region: RegionId, live: &Liveness<'_>) {
         let source = self.source();
         let ownership = ownership::Ownership {
             owned: &self.owned,
@@ -333,7 +334,7 @@ impl Placing<'_> {
         &self,
         b: &mut Builder,
         scopes: &mut [Scope],
-        live: &Liveness,
+        live: &Liveness<'_>,
         at: Option<usize>,
     ) {
         let scope = top(scopes);
@@ -350,7 +351,7 @@ impl Placing<'_> {
         &self,
         b: &mut Builder,
         scopes: &mut [Scope],
-        live: &Liveness,
+        live: &Liveness<'_>,
         at: usize,
         old: ValueId,
     ) {
@@ -362,7 +363,7 @@ impl Placing<'_> {
         &self,
         b: &mut Builder,
         scopes: &mut [Scope],
-        live: &Liveness,
+        live: &Liveness<'_>,
         at: usize,
         olds: &[ValueId],
     ) {
@@ -381,7 +382,7 @@ impl Placing<'_> {
         &self,
         b: &mut Builder,
         scopes: &mut [Scope],
-        live: &Liveness,
+        live: &Liveness<'_>,
         at: usize,
         join: JoinKind,
         buffers: [ValueId; 2],
@@ -397,7 +398,7 @@ impl Placing<'_> {
         &self,
         b: &mut Builder,
         scopes: &mut [Scope],
-        live: &Liveness,
+        live: &Liveness<'_>,
         at: usize,
         times: usize,
         old: ValueId,
@@ -621,7 +622,7 @@ impl Placing<'_> {
         if !passed.iter().any(|&value| unused(value)) {
             return passed.to_vec();
         }
-        let live = Liveness::of(source, region, &self.addresses);
+        let live = self.readings.liveness(source, region);
         passed
             .iter()
             .copied()
