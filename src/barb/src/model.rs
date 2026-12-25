@@ -22,12 +22,12 @@ index!(pub ExprId, FnId, TypeId, CtorId, ConstId, Local, Symbol; at pub(crate));
 index!(pub ExprId, FnId, TypeId, CtorId, ConstId, Local, Symbol; at pub);
 
 impl Local {
-    /// The local `count` levels further in.
+    /// The local bound `count` places after this one.
     pub(super) fn offset(self, count: usize) -> Self {
         Self::at(self.index() + count)
     }
 
-    /// How many levels past `base` this is, or `None` where it comes before.
+    /// The number of places after `base`, or `None` if this comes before it.
     pub(super) fn since(self, base: Self) -> Option<usize> {
         self.index().checked_sub(base.index())
     }

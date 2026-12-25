@@ -1,4 +1,4 @@
-//! How a body reads the locals in scope, found from its end.
+//! Track where each local is used, going backwards through a body.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -7,21 +7,20 @@ use super::ArmOf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Read {
-    /// Nowhere but in this arm.
+    /// Only this arm uses the local.
     InArm(ArmOf),
-    /// By an expression of the body itself, or in more than one arm.
+    /// The body uses the local outside any arm, or several arms use it.
     Here,
 }
 
 pub(super) struct Reads {
-    /// A local that nothing reads has no entry.
+    /// An unused local has no entry.
     by_local: HashMap<Local, Read>,
-    /// The level the next local takes.
+    /// The number of locals in scope at this point in the body.
     level: Local,
 }
 
 impl Reads {
-    /// Of a body whose first binding takes `level`.
     pub(super) fn at(level: Local) -> Self {
         Self {
             by_local: HashMap::default(),
@@ -44,7 +43,7 @@ impl Reads {
             .or_insert(read);
     }
 
-    /// Add `read` for each local of this body's scope that `arm` reads.
+    /// Record `read` for the locals that `arm` uses from outside itself.
     pub(super) fn add_arm(&mut self, arm: Self, read: Read) {
         for local in arm.by_local.into_keys() {
             if local < self.level {
@@ -53,12 +52,11 @@ impl Reads {
         }
     }
 
-    /// Bring the next `count` locals into scope.
     pub(super) fn bind(&mut self, count: usize) {
         self.level = self.level.offset(count);
     }
 
-    /// Take the last local out of scope, with how the body reads it.
+    /// Remove the last local from scope and return where it was used.
     pub(super) fn unbind(&mut self) -> Option<Read> {
         self.level = Local::at(self.level.index() - 1);
         self.by_local.remove(&self.level)

@@ -1,4 +1,4 @@
-//! Which bindings of each body stay, where the others go, and in what order.
+//! Choose which bindings to remove, move or keep.
 
 use std::collections::VecDeque;
 
@@ -11,31 +11,32 @@ use super::order::{BodyAt, Lists, Writes};
 use super::reads::{Read, Reads};
 use super::{ArmOf, Fate, Position, Site};
 
-/// A body as it is to be written.
+/// The new contents of a body.
 ///
-/// A plan is of one occurrence of a body, since arms may share expressions and
-/// each reads its own locals.
+/// Two arms of the old program can share an expression and still need different
+/// plans, so each arm gets its own.
 pub(super) struct PlannedBody {
-    /// In the order to write them.
+    /// In their new order.
     pub bindings: VecDeque<PlannedExpr>,
     pub tail: PlannedExpr,
 }
 
 pub(super) struct PlannedExpr {
     pub id: ExprId,
-    /// The level it stands at in the source. A binding is the local of that
-    /// level, and the fields of an arm take the levels from there on.
+    /// The number of locals in scope before this expression in the old program.
+    /// A binding gets this number as its local. The fields of a match's arms are
+    /// numbered from here.
     pub source_level: Local,
     pub arms: Vec<PlannedBody>,
 }
 
-/// What the reads of an expression count as, in the body being planned.
+/// Whether the expression being planned stays in the body or moves into an arm.
 #[derive(Clone, Copy)]
 enum Reader {
-    /// The expression stays in the body.
     Stays(Site),
-    /// The expression sinks, and all it reads is read in that arm, so an
-    /// [`ArmOf`] is always of an expression that stays.
+    /// Suppose a match moves into an arm. Whatever its own arms use is recorded
+    /// as used by the arm it moves to, so an [`ArmOf`] always names a match that
+    /// stays.
     Sinks(ArmOf),
 }
 
@@ -70,7 +71,6 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// Plan the body of a definition of `arity` parameters.
     pub(super) fn definition(&mut self, body: Body, arity: usize) -> PlannedBody {
         self.body(body, &mut Reads::at(Local::at(arity)))
     }
@@ -92,7 +92,7 @@ impl<'a> Planner<'a> {
                         Site::Tail => &mut tail,
                         Site::Binding(at) => bindings[at]
                             .as_mut()
-                            .expect("an arm is of a binding that stays"),
+                            .expect("the match of an arm that takes a binding is kept"),
                     };
                     let sunk = self.expr(id, Reader::Sinks(arm), reads);
                     reader.arms[arm.arm].bindings.push_front(sunk);
@@ -105,15 +105,19 @@ impl<'a> Planner<'a> {
             }
         }
         let order = writes.order(&fates, &mut self.inert);
-        let planned = |at| bindings[at].take().expect("each is kept once");
+        let planned = |at| {
+            bindings[at]
+                .take()
+                .expect("each kept binding is ordered once")
+        };
         PlannedBody {
             bindings: order.into_iter().map(planned).collect(),
             tail,
         }
     }
 
-    /// What becomes of the binding `id`, which the rest of its body reads as
-    /// `read`, and after which it keeps `writes`.
+    /// Choose what to do with the binding `id`. `read` and `writes` describe the
+    /// part of the body after it.
     fn fate(&mut self, id: ExprId, read: Option<Read>, writes: &Writes<'_>) -> Fate {
         if !self.inert.is(id) {
             return Fate::Kept;

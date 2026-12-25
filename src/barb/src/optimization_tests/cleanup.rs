@@ -342,8 +342,8 @@ fn keeps_work_shared_by_arms() {
     );
 }
 
-/// A call of unknown meaning read in one arm may have effects, so it stays
-/// where it was, and happens on every path.
+/// `first!` may have an effect, so it still runs on every path, even though only
+/// one arm uses its result.
 #[test]
 fn keeps_effectful_call_before_match() {
     let (mut program, ty, _, _) = crate::tests::types();
@@ -376,7 +376,8 @@ fn keeps_effectful_call_before_match() {
     }
 }
 
-/// `f(list, x, y)`, and the operations its body may use.
+/// A program that declares `f(list, x, y)` without a body, some list operations,
+/// and `observe!`, which has a visible effect.
 struct Ordered {
     program: Program,
     f: FnId,
@@ -422,15 +423,15 @@ impl Ordered {
         }
     }
 
-    /// A match on `on`, a number, that is `then` where it is zero.
     fn if_zero(&self, b: &mut Builder, on: Atom, then: Atom, otherwise: Atom) -> Atom {
         b.match_(on, self.nat, |_, ctor, _| {
             if ctor == self.zero { then } else { otherwise }
         })
     }
 
-    /// Clean the body `build` gives `f`, and return the order of its calls,
-    /// with the arms of a match in brackets.
+    /// Give `f` a body, run the pass, and check that `f` still returns the same
+    /// results. Return its calls in order: `append [length | ]` is an `append`,
+    /// then a match that calls `length` in its first arm.
     #[track_caller]
     fn cleaned(mut self, build: impl FnOnce(&Self, &mut Builder, [Atom; 3]) -> Atom) -> String {
         let mut program = std::mem::take(&mut self.program);
@@ -479,7 +480,6 @@ fn order(program: &Program, body: Body) -> String {
     shown.collect::<Vec<_>>().join(" ")
 }
 
-/// The append can reuse the list's buffer once nothing after it reads it.
 #[test]
 fn reads_a_list_before_a_write_to_it() {
     let order = Ordered::new().cleaned(|c, b, [list, x, _]| {
@@ -489,7 +489,7 @@ fn reads_a_list_before_a_write_to_it() {
     });
     assert_eq!(order, "length append");
 
-    // A run of the list shares its buffer, whichever side of the write it is on.
+    // `rest` shares memory with `list`, so reading it also has to come first.
     let order = Ordered::new().cleaned(|c, b, [list, x, y]| {
         let rest = b.call(c.drop, &[list, x]);
         let longer = b.call(c.append, &[list, x]);
@@ -500,7 +500,6 @@ fn reads_a_list_before_a_write_to_it() {
     assert_eq!(order, "drop drop length append");
 }
 
-/// Each of these leaves the list in use after the write, or cannot move.
 #[test]
 fn keeps_a_write_before_reads_that_have_to_follow_it() {
     let tail_reads = Ordered::new().cleaned(|c, b, [list, x, _]| {
@@ -534,7 +533,7 @@ fn keeps_a_write_before_reads_that_have_to_follow_it() {
     });
     assert_eq!(observable, "append observe!");
 
-    // `second` sinks into the match, so moving that would move a write.
+    // `second` moves into the match, so the match now changes the list too.
     let writes = Ordered::new().cleaned(|c, b, [list, x, y]| {
         let first = b.call(c.append, &[list, x]);
         let second = b.call(c.append, &[list, y]);
@@ -544,8 +543,9 @@ fn keeps_a_write_before_reads_that_have_to_follow_it() {
     assert_eq!(writes, "append [append | ]");
 }
 
-/// Past the write, the list would still hold what the arm reads. A length is
-/// evaluated only where it is needed all the same.
+/// Reading the first element stays in front of the `append`, so that `append`
+/// can reuse the list. A call such as `length` moves into the arm that needs it,
+/// even though `append` then copies.
 #[test]
 fn keeps_an_element_read_out_of_an_arm_past_a_write() {
     let head = |c: &Ordered, b: &mut Builder, list: Atom, x: Atom| {
@@ -570,17 +570,19 @@ fn keeps_an_element_read_out_of_an_arm_past_a_write() {
     assert_eq!(length, "[length | ] append");
 }
 
-/// What sinks into an arm binds, in its own arms, the levels that the fields of
-/// that arm take. They stand for the arm's fields again after it.
+/// The first match moves into an arm of the second. Its fields are locals 3 and
+/// 4, and the field of that arm is also local 4. The arm must still read its own
+/// field afterwards.
 #[test]
 fn sinks_a_match_ahead_of_what_reads_the_fields_of_its_arm() {
     let order = Ordered::new().cleaned(|c, b, [list, x, y]| {
-        let nat = c.nat;
-        let fewer = b.match_(x, nat, |_, _, fields| fields.first().copied().unwrap_or(x));
-        b.match_(y, nat, |b, _, fields| match fields.first() {
+        let first = b.match_(list, c.list, |_, _, fields| {
+            fields.first().copied().unwrap_or(x)
+        });
+        b.match_(y, c.nat, |b, _, fields| match fields.first() {
             Some(&field) => {
                 let rest = b.call(c.drop, &[list, field]);
-                b.con(c.triple, &[rest, fewer, list])
+                b.con(c.triple, &[rest, first, list])
             }
             None => b.con(c.triple, &[list, x, list]),
         })

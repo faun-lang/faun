@@ -1,4 +1,5 @@
-//! Reads of a list, before the writes to it.
+//! Move reads of a list in front of the call that changes it, so that the call
+//! can reuse the list's memory.
 
 use std::cell::OnceCell;
 
@@ -11,7 +12,7 @@ use super::super::walk::{nested, operands};
 use super::super::{Body, Expr, ExprId, Local, Program};
 use super::{Fate, Position, Site};
 
-/// What expressions do with the buffers of lists.
+/// Finds the list that an operation changes or takes a part of.
 #[derive(Clone, Copy)]
 pub(super) struct Lists<'a> {
     program: &'a Program,
@@ -26,8 +27,7 @@ impl<'a> Lists<'a> {
         }
     }
 
-    /// What the call `id` passes as the parameter that `which` picks for the
-    /// operation called.
+    /// The argument that `which` selects, if `id` calls a list operation.
     fn passed(self, id: ExprId, which: fn(SequenceOperation) -> Option<usize>) -> Option<Local> {
         let Expr::Call(called, args) = self.program.expr(id) else {
             return None;
@@ -36,18 +36,19 @@ impl<'a> Lists<'a> {
         Some(self.program.atoms(args)[at].0)
     }
 
-    /// The list that `id` writes.
+    /// The list that `id` changes, such as `list` in `append(list, x)`.
     fn written(self, id: ExprId) -> Option<Local> {
         self.passed(id, SequenceOperation::written)
     }
 
-    /// The list that the result of `id` is a run of.
+    /// The list that `id` returns a part of, such as `list` in `drop(list, n)`.
+    /// The two share memory.
     fn viewed(self, id: ExprId) -> Option<Local> {
         self.passed(id, SequenceOperation::viewed)
     }
 
-    /// The list that `id` reads an element of, with little other work: it takes
-    /// a run of the list, or it is a match that makes no call.
+    /// The list in a `drop` or `take`, or the value matched by a match that
+    /// makes no calls, which may not be a list.
     fn element_read(self, id: ExprId) -> Option<Local> {
         match self.program.expr(id) {
             Expr::Match(on, _)
@@ -61,7 +62,7 @@ impl<'a> Lists<'a> {
     }
 }
 
-/// A body being planned, and the level its first binding takes.
+/// A body of the old program. `base` is the local of its first binding.
 #[derive(Clone, Copy)]
 pub(super) struct BodyAt<'a> {
     lists: Lists<'a>,
@@ -88,14 +89,16 @@ impl<'a> BodyAt<'a> {
         self.base.offset(position.index())
     }
 
-    /// The binding that `local` is, where it is one of this body's.
+    /// The position of the binding `local`, or `None` if it was bound outside
+    /// this body.
     fn position(self, local: Local) -> Option<Position> {
         let at = local.since(self.base)?;
         (at < self.bindings.len()).then(|| Position::at(at))
     }
 
-    /// The list that `local` is a run of, however many times over, or itself.
-    /// They share one buffer.
+    /// Follow `drop` and `take` back to the list they started from. After
+    /// `rest = drop(list, 1)` and `last = drop(rest, 1)`, this returns `list` for
+    /// all three. It stops at a local bound outside this body.
     fn whole(self, mut local: Local) -> Local {
         while let Some(at) = self.position(local)
             && let Some(list) = self.lists.viewed(self.binding(at))
@@ -106,7 +109,8 @@ impl<'a> BodyAt<'a> {
     }
 }
 
-/// The writes that a body keeps, found from the last to the first.
+/// The kept bindings that call an operation such as `append`, last one first.
+/// Calls inside arms are not included.
 pub(super) struct Writes<'a> {
     body: BodyAt<'a>,
     found: Vec<Write>,
@@ -114,7 +118,7 @@ pub(super) struct Writes<'a> {
 
 struct Write {
     at: Position,
-    /// The [whole](BodyAt::whole) list.
+    /// As returned by [`BodyAt::whole`].
     list: Local,
 }
 
@@ -133,8 +137,9 @@ impl<'a> Writes<'a> {
         }
     }
 
-    /// Whether `id` reads an element of a list that is written after it and
-    /// before `site`.
+    /// Whether `id` is an [element read](Lists::element_read) of a list that a
+    /// call before `site` changes. Moving `id` to `site` would make that call
+    /// copy the list.
     pub(super) fn come_between(&self, id: ExprId, site: Site) -> bool {
         !self.found.is_empty()
             && self.body.lists.element_read(id).is_some_and(|read| {
@@ -145,8 +150,7 @@ impl<'a> Writes<'a> {
             })
     }
 
-    /// The bindings that `fates` keeps, with what reads a list put before a
-    /// write to it, where all of it can go there.
+    /// The kept bindings in their new order.
     pub(super) fn order(
         &self,
         fates: &Pool<Position, Fate>,
@@ -162,12 +166,13 @@ impl<'a> Writes<'a> {
         let mut places = Places::of(&order, fates.len());
         for write in self.found.iter().rev() {
             let at = places.0[write.at];
-            // Most writes have no read to move, which costs only this.
+            // Most calls have nothing to move, and the rest of the loop is slow.
             if !uses.readers(write.list).any(|reader| places.0[reader] > at) {
                 continue;
             }
             if let Some(first) = uses.before_write(write, &order[at + 1..], inert) {
-                // The sort is stable, so each half stays in order.
+                // The sort is stable, so the moved bindings keep their order, and
+                // so do the others.
                 order[at..].sort_by_key(|&position| !first.contains(position));
                 places = Places::of(&order, fates.len());
             }
@@ -176,16 +181,16 @@ impl<'a> Writes<'a> {
     }
 }
 
-/// What a kept binding does with the locals around it, sunk bindings of its
-/// arms included.
+/// What a kept binding or the tail uses, including the bindings that move into
+/// its arms.
 #[derive(Default)]
 struct Use {
     reads: Vec<Local>,
-    /// The [whole](BodyAt::whole) lists it writes.
+    /// The lists it changes, as returned by [`BodyAt::whole`].
     writes: Vec<Local>,
 }
 
-/// Where each kept binding is in the order so far.
+/// The current index of each kept binding in the new order.
 struct Places(Pool<Position, usize>);
 
 impl Places {
@@ -202,9 +207,9 @@ struct Uses<'a> {
     body: BodyAt<'a>,
     fates: &'a Pool<Position, Fate>,
     by_binding: Pool<Position, Use>,
-    /// The bindings that read each [whole](BodyAt::whole) list.
+    /// The bindings that read each list, keyed by [`BodyAt::whole`].
     readers: HashMap<Local, Vec<Position>>,
-    /// Found only where asked for: a tail can hold the rest of a long body.
+    /// Computed on demand, because the tail can contain most of a function.
     by_tail: OnceCell<Use>,
 }
 
@@ -251,14 +256,13 @@ impl<'a> Uses<'a> {
         })
     }
 
-    /// The bindings that read `list`, or a run of it.
     fn readers(&self, list: Local) -> impl Iterator<Item = Position> {
         self.readers.get(&list).into_iter().flatten().copied()
     }
 
-    /// Which bindings to put before `write`, of `later`, those after it: all
-    /// that reads its list, and what those need. `None` where one of them has to
-    /// stay, or where the tail reads the list.
+    /// The readers of the list that `write` changes, and everything they depend
+    /// on. `None` if one in `later` has an effect, changes the list or uses the
+    /// result of `write`, or if the tail uses the list.
     fn before_write(
         &self,
         write: &Write,
@@ -270,7 +274,7 @@ impl<'a> Uses<'a> {
         for reader in readers.filter(|&reader| reader != write.at) {
             moved.insert(reader);
         }
-        // What a binding needs comes before it.
+        // Going backwards reaches a binding after everything that depends on it.
         for &position in later.iter().rev() {
             if !moved.contains(position) {
                 continue;
@@ -291,7 +295,7 @@ impl<'a> Uses<'a> {
         (!tail.any(|&read| self.body.whole(read) == write.list)).then_some(moved)
     }
 
-    /// The kept bindings that the one at `position` reads.
+    /// The kept bindings that the binding at `position` uses.
     fn needed(&self, position: Position) -> impl Iterator<Item = Position> {
         let reads = self.by_binding[position].reads.iter();
         reads
@@ -301,7 +305,7 @@ impl<'a> Uses<'a> {
 }
 
 impl Use {
-    /// Add what `id`, which stands at `level`, does with the locals before it.
+    /// Add the locals before `level` that `id` uses, and the lists it changes.
     fn add(&mut self, body: BodyAt<'_>, id: ExprId, level: Local) {
         let program = body.lists.program;
         for inner in nested(program, [id]) {

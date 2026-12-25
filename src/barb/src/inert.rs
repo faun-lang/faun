@@ -1,15 +1,18 @@
-//! Which expressions may go unevaluated where nothing reads them.
+//! Find expressions that can be removed when their result is unused.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::facts::Recognised;
 use super::{Expr, ExprId, FnId, Program};
 
-/// An expression is inert where returning is all it does: it reaches no
-/// observable routine, in any arm.
+/// Finds inert expressions, which can be removed if nothing uses their result.
+///
+/// `length(list)` is inert. A call that prints is not, and neither is a match
+/// with such a call in any arm. [`super::calls::Graph::pure`] decides which
+/// calls qualify.
 pub(super) struct Inert<'a> {
     program: &'a Program,
-    /// Indexed by definition: see [`super::calls::Graph::pure`].
+    /// Indexed by function.
     pure: Vec<bool>,
     known: HashMap<ExprId, bool>,
 }

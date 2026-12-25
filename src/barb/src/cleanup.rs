@@ -1,8 +1,8 @@
-//! Drop what nothing reads, move what one arm reads into that arm, and read a
-//! list before it is written.
+//! Remove unused work, delay work that only one arm needs, and read lists before
+//! changing them.
 //!
 //! ```text
-//! dead = f(x)                          match on
+//! unused = f(x)                        match on
 //! once = g(x)                            A -> once = g(x); h(once)
 //! match on                       =>      B -> x
 //!   A -> h(once)
@@ -13,31 +13,30 @@
 //! pair(longer, size)                   pair(longer, size)
 //! ```
 //!
-//! A value that two arms read stays outside the match, even where a third does
-//! not read it.
+//! In the first example, `unused` is removed and `g(x)` runs only when the match
+//! takes `A`. If two arms read `once`, it stays where it is.
 //!
-//! A write reuses its list's buffer where it is the last use of the list, and
-//! otherwise copies it. So the reads that follow a write move before it, with
-//! what they need. They stay where one of them is observable, needs the write or
-//! writes the list itself, or where the body's tail reads the list, since the
-//! write would copy anyway. A read may also keep the list in its result, and the
-//! write copies then too. That is not checked, since moving the read costs
-//! nothing.
+//! In the second, `append` would have to copy the list, because `length` still
+//! reads the old one afterwards. With `length` first, `append` can add `x` in
+//! place. This is skipped when a read depends on the new list, or when the
+//! body's result still uses the old one.
 //!
-//! For the same reason a read of an element does not move into an arm past a
-//! write to its list. Other work, such as a length, does: evaluating it on every
-//! path can cost more than the copy.
+//! The two rules can conflict. Suppose the first element of `list` is read before
+//! the `append`, but only one arm after it uses the element. Moving the read into
+//! that arm would make `append` copy the list, so the read stays in front. This
+//! applies to `drop`, `take` and matches without calls. Any other call moves into
+//! the arm, because it might be a loop over the whole list, such as `sum(list)`.
 //!
-//! Only inert expressions are dropped or moved: a call that reaches an
-//! observable routine stays, in its order, even where nothing reads it.
-//! A recognized definition is copied as it is, since its code is what it is
-//! recognized by.
+//! Calls that print or have another visible effect are kept in their original
+//! order. Functions that the compiler recognizes, such as `+` on `Nat`, are
+//! copied unchanged so that it still recognizes them.
 //!
-//! [`plan`] gives each binding of a body a [`Fate`], from the last to the first,
-//! since how a local is read is known only after everything past it. [`order`]
-//! puts the reads that stay before the writes. A write that sinks goes first in
-//! its arm, whose reads are put before it when the pass runs again. [`write`]
-//! builds new terms from the plan, with each alias replaced by what it names.
+//! For each body, [`plan`] chooses a [`Fate`] for every binding, working
+//! backwards so that all uses of a binding are known when it is reached. [`order`]
+//! then moves the reads, and [`mod@write`] builds the new body.
+//!
+//! An `append` that moves into an arm is put before the arm's own reads. The
+//! optimizer runs this pass twice, and the second run moves those reads.
 
 mod order;
 mod plan;
@@ -53,26 +52,24 @@ use super::program::FunctionBody;
 
 index!(Position);
 
-/// Where an expression stands in its body.
+/// The place of an expression in its body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Site {
     Binding(Position),
-    /// After every binding.
+    /// The result of the body, evaluated after all the bindings.
     Tail,
 }
 
-/// An arm of the match at `site`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ArmOf {
     site: Site,
     arm: usize,
 }
 
-/// What becomes of a binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fate {
     Dropped,
-    /// Moved to the start of the one arm that reads it.
+    /// Moved to the start of the only arm that uses it.
     Sunk(ArmOf),
     Kept,
 }
@@ -82,8 +79,8 @@ pub(super) fn cleanup(program: &mut Program) {
     let mut planner = Planner::new(program, &recognised);
     let mut writer = Writer::new(program);
     let mut bodies = vec![];
-    // Definitions that the entry does not reach need new terms too, since the
-    // old ones go.
+    // This includes functions that the program never calls, because
+    // `replace_terms` discards all the old terms.
     for id in program.function_ids() {
         let Some(body) = program.function(id).body() else {
             continue;

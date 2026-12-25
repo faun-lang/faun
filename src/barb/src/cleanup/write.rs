@@ -1,4 +1,4 @@
-//! Writing planned bodies down, in terms of their own.
+//! Build the new terms from a plan.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -9,19 +9,18 @@ use super::plan::{PlannedBody, PlannedExpr};
 pub(super) struct Writer<'a> {
     source: &'a Program,
     terms: TermArena,
-    /// What each expression copied as it is became. Definitions may share them.
+    /// The copy of each expression in a recognized function, so that shared
+    /// expressions stay shared.
     copied: HashMap<ExprId, ExprId>,
 }
 
-/// What stands for each local of the source, by its level.
-///
-/// Bindings are not written in the order of their levels, so there may be one
-/// for a level but not for those before it.
+/// The new local for each old one, indexed by the old one. An entry is `None` if
+/// its binding was dropped or is not written yet.
 struct Renamed(Vec<Option<Atom>>);
 
 impl Renamed {
     fn of(&self, atom: Atom) -> Atom {
-        self.0[atom.0.index()].expect("what a local is bound to is written before it is read")
+        self.0[atom.0.index()].expect("a binding is written before it is read")
     }
 
     fn bind(&mut self, local: Local, to: Atom) {
@@ -31,9 +30,11 @@ impl Renamed {
         self.0[local.index()] = Some(to);
     }
 
-    /// Run `write` with only the locals before `level` in scope, then bring back
-    /// the others. A binding that sinks into an arm stands before that arm's
-    /// fields in the source, so its own arms bind their levels again.
+    /// Hide the locals from `level` on while `write` runs.
+    ///
+    /// A match on a list at local 3 has the fields 3 and 4. If it moves into an
+    /// arm whose own field is local 4, writing it must not change what 4 means
+    /// in the rest of that arm.
     fn within<T>(&mut self, level: Local, write: impl FnOnce(&mut Self) -> T) -> T {
         let later = self.0.split_off(level.index().min(self.0.len()));
         let written = write(self);
@@ -43,10 +44,10 @@ impl Renamed {
     }
 }
 
-/// The bindings written of a body so far.
+/// A body that is partly written.
 struct Scope {
     bindings: Vec<ExprId>,
-    /// The level the next takes.
+    /// The local that the next binding will get.
     level: Local,
 }
 
@@ -63,13 +64,11 @@ impl<'a> Writer<'a> {
         self.terms
     }
 
-    /// Write the body of a definition of `arity` parameters.
     pub(super) fn definition(&mut self, plan: PlannedBody, arity: usize) -> Body {
         let parameters = (0..arity).map(|at| Some(Atom(Local::at(at)))).collect();
         self.body(plan, &mut Renamed(parameters), Local::at(arity))
     }
 
-    /// Write a body whose first binding takes `level`.
     fn body(&mut self, plan: PlannedBody, renamed: &mut Renamed, level: Local) -> Body {
         let mut scope = Scope {
             bindings: vec![],
@@ -82,7 +81,7 @@ impl<'a> Writer<'a> {
         }
         let place = self.source.terms.place(plan.tail.id);
         let tail = self.expr(plan.tail, renamed, scope.level);
-        // A tail that only names the last binding is replaced by it.
+        // `y = f(x); y` becomes `f(x)`.
         let tail = match (tail, scope.bindings.last()) {
             (Expr::Atom(Atom(result)), Some(&last)) if result.offset(1) == scope.level => {
                 scope.bindings.pop();
@@ -93,7 +92,8 @@ impl<'a> Writer<'a> {
         self.terms.store_body(&scope.bindings, tail)
     }
 
-    /// Write a binding in `scope`, and return what stands for it.
+    /// Write a binding and return its new name. For `y = x`, that is the name of
+    /// `x`, and nothing is written.
     fn binding(&mut self, plan: PlannedExpr, renamed: &mut Renamed, scope: &mut Scope) -> Atom {
         if let Expr::Atom(atom) = self.source.expr(plan.id) {
             return renamed.of(atom);
@@ -106,7 +106,7 @@ impl<'a> Writer<'a> {
         Atom(local)
     }
 
-    /// Write an expression that comes to stand at `level`.
+    /// Build an expression that will have `level` locals in scope before it.
     fn expr(&mut self, plan: PlannedExpr, renamed: &mut Renamed, level: Local) -> Expr {
         match self.source.expr(plan.id) {
             Expr::Atom(atom) => Expr::Atom(renamed.of(atom)),
@@ -139,7 +139,6 @@ impl<'a> Writer<'a> {
         self.terms.store_atoms(args.map(|&arg| rename(arg)))
     }
 
-    /// Copy a body as it is.
     pub(super) fn copy(&mut self, body: Body) -> Body {
         let bindings = self.source.bindings(body.bindings).iter();
         let bindings: Vec<_> = bindings.map(|&id| self.copy_expr(id)).collect();
