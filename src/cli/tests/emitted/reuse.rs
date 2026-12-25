@@ -327,23 +327,31 @@ fn unshared_set_is_updated_in_place() {
     assert!(cost.calls_to("seq.grow") < STEPS / 2, "{cost:?}");
 }
 
+/// Eight keys are in one node, and 200 below two levels of branches. A branch
+/// gives up its cell, as splitting a child might build one, and takes another.
 #[test]
 fn unshared_sorted_map_is_updated_in_place() {
-    let cost = StepCost::of(
-        "
-        fill : (SortedMap(U32, U32), Nat) -> SortedMap(U32, U32)
-        fill(map, 0) -> map
-        fill(map, left) -> fill(map.insert(U32.wrap(left % 8), U32.wrap(left)), left - 1)
+    for (keys, sum, branches) in [(8, "36", 0), (200, "20100", 2)] {
+        let cost = StepCost::of(&format!(
+            "
+            fill : (SortedMap(U32, U32), Nat) -> SortedMap(U32, U32)
+            fill(map, 0) -> map
+            fill(map, left) -> fill(map.insert(U32.wrap(left % {keys}), U32.wrap(left)), left - 1)
 
-        app : {stdin: List(U8), *} -> Str
-        app(input) -> (
-          start = List.range(8).fold(SortedMap.empty, |map, key| map.insert(U32.wrap(key), 0))
-          fill(start, input.stdin.size()).to_list().fold(0, |sum, (_, value)| sum + value).inspect()
-        )
-        ",
-    );
-    assert_eq!(cost.printed(), "36");
-    assert_eq!(cost.allocations(), 0, "{cost:?}");
+            app : {{stdin: List(U8), *}} -> Str
+            app(input) -> (
+              start = List.range({keys}).fold(SortedMap.empty, |map, key| map.insert(U32.wrap(key), 0))
+              fill(start, input.stdin.size()).to_list().fold(0, |sum, (_, value)| sum + value).inspect()
+            )
+            "
+        ));
+        assert_eq!(cost.printed(), sum);
+        assert_eq!(
+            cost.allocations(),
+            branches * STEPS,
+            "{keys} keys: {cost:?}"
+        );
+    }
 }
 
 #[test]

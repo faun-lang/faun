@@ -312,6 +312,25 @@ every seed:
   place. Turning the digest by the size of the index instead took 7% more
   instructions over the programs that hash most.
 
+## Sorted maps
+
+`SortedMap` was an AVL tree. As a B+ tree it reads fewer blocks for each key, so
+large maps of small keys take 30% to 55% less time for more instructions. In
+return `concordance`, which has text for keys, takes 10% longer, and images that
+use a map grow by 3 to 9 KB. What was tried within it:
+
+- **16 items to a node.** 24 took 5% less time on `timers` and `sorted-map`, but
+  more memory on both `sorted-map` and `concordance`. 32 took 20% more time and
+  memory on `concordance`.
+- **Splitting a node into two slices of its list.** The buffer keeps the items of
+  both halves until each is written, and an item kept twice is copied when it
+  changes. `concordance` took 46 MB instead of 32.
+- **Binary search in a node.** 6% to 8% fewer instructions, and 5% less time on
+  `concordance`, but 18% more on `timers` and 12% on `sorted-map`, from
+  mispredicted branches.
+- **Filling the root by one more item before it is split,** in place of splitting
+  under a new root at the next insert. It wrote the code of a split twice.
+
 ## Compiling
 
 - **Decide once, not per loop or per site.** Working out which loops borrow

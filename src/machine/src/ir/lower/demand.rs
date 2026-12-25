@@ -34,6 +34,10 @@ pub(in crate::ir) struct Demand<'a> {
     pub(super) dense_tags: DenseTags,
     stored: Option<&'a crate::ir::data_layout::StoredLists>,
     typing: Typing,
+    /// The products being laid out, outermost first.
+    flattening: Vec<barb::TypeId>,
+    /// Products to lay out after those, whose layout they repeat.
+    later: Vec<barb::TypeId>,
     /// The leaves of the sequences of each type of buffer, one run each.
     pub(super) sequences: std::collections::BTreeMap<crate::ir::TypeId, barb::Range>,
     /// The types of cells and buffers, once every type is demanded.
@@ -130,6 +134,8 @@ impl<'a> Demand<'a> {
             dense_tags: DenseTags::new(),
             stored,
             typing: Typing::new(program),
+            flattening: Vec::new(),
+            later: Vec::new(),
             sequences: std::collections::BTreeMap::new(),
             types: Vec::new(),
             exact: read_by_routines(program),
@@ -378,7 +384,8 @@ impl<'a> Demand<'a> {
         };
         // A representation is assumed boxed until flat storage has been
         // established. Only a type that refers to itself reads that, and
-        // such a type is never flat, so its type of cells is named later.
+        // such a type is flat only if it does so through a list or a cell,
+        // where `flatten` waits. So its type of cells is named later.
         self.carries[ty.index()] = storage;
         if let Storage::Cell(_) = storage
             && let Some(aggregate) = aggregate(self.program, ty)
@@ -386,7 +393,7 @@ impl<'a> Demand<'a> {
             match self.aggregate(ty, aggregate)? {
                 Ok(carried) => {
                     self.carries[ty.index()] = carried;
-                    return Ok(());
+                    return self.lay_out_later();
                 }
                 Err(cause) => {
                     if let Some(rejected) = &mut self.rejected {
@@ -410,6 +417,16 @@ impl<'a> Demand<'a> {
         }
     }
 
+    /// Lay out the products that waited, once none is being laid out.
+    fn lay_out_later(&mut self) -> Result<(), String> {
+        while self.flattening.is_empty()
+            && let Some(ty) = self.later.pop()
+        {
+            self.type_(ty)?;
+        }
+        Ok(())
+    }
+
     fn aggregate(
         &mut self,
         ty: barb::TypeId,
@@ -419,10 +436,22 @@ impl<'a> Demand<'a> {
             Ok(inner) => inner,
             Err(cause) => return Ok(Err(cause)),
         };
-        match aggregate {
-            Aggregate::Product(_) => self.flatten(ty, inner),
-            Aggregate::Sum(_) => self.tag(ty, inner),
+        let Aggregate::Product(_) = aggregate else {
+            return self.tag(ty, inner);
+        };
+        self.flattening.push(ty);
+        let storage = self.flatten(ty, inner)?;
+        self.flattening.pop();
+        if storage == Ok(Storage::Undemanded) {
+            self.later.push(ty);
         }
+        Ok(storage)
+    }
+
+    /// Whether the layout of `ty` is still being worked out: a product may
+    /// hold a list of products that hold it.
+    fn is_unsettled(&self, ty: barb::TypeId) -> bool {
+        self.carries[ty.index()] == Storage::Undemanded || self.flattening.contains(&ty)
     }
 
     /// The leaves a sequence of type `ty` is held as: a buffer of its
@@ -442,7 +471,7 @@ impl<'a> Demand<'a> {
     }
 
     /// Product layout depends on all field representations having been
-    /// demanded.
+    /// demanded. The product stays undemanded where one is unsettled.
     pub(super) fn flatten(
         &mut self,
         ty: barb::TypeId,
@@ -450,6 +479,9 @@ impl<'a> Demand<'a> {
     ) -> Result<Result<Storage, Cause>, String> {
         if product != ty {
             self.type_(product)?;
+            if self.is_unsettled(product) {
+                return Ok(Ok(Storage::Undemanded));
+            }
             let inner = self.carries[product.index()];
             return Ok(matches!(inner, Storage::Flat(_) | Storage::Erased)
                 .then_some(inner)
@@ -461,6 +493,9 @@ impl<'a> Demand<'a> {
         let fields = self.program.fields(constructor).to_vec();
         for &field in &fields {
             self.type_(field)?;
+        }
+        if fields.iter().any(|&field| self.is_unsettled(field)) {
+            return Ok(Ok(Storage::Undemanded));
         }
         let mut leaves = Vec::new();
         for at in 0..fields.len() {
