@@ -2,7 +2,6 @@
 //! `Point = {x: Nat, y: Nat}`, and an `expect`.
 
 use super::recovery::Enclosing;
-use super::types::Signature;
 use super::{Parsed, Parser, Spanned, name};
 use crate::ast::{ExprId, ExprKind, Results};
 use crate::code::{Code, is_short, snake_case};
@@ -334,11 +333,7 @@ impl Parser<'_> {
 
     fn typed(&mut self) -> Parsed<Typed> {
         let start = self.current.span();
-        let Signature {
-            parameters,
-            arrow,
-            result,
-        } = self.signature()?;
+        let ty = self.signature()?;
         let constraints = match self.peek() {
             Kind::KwWhere => Some(self.constraints()?),
             _ => None,
@@ -360,9 +355,7 @@ impl Parser<'_> {
         };
         Ok(Typed {
             start,
-            parameters,
-            arrow,
-            result,
+            ty,
             constraints,
             methods,
         })

@@ -13,16 +13,12 @@
 //!
 //! It stops at the first error. It checks an expression before the ones inside
 //! it, from left to right, and a type's methods before its `expect` lines.
-//!
-//! [`discarded_values`] finds lines of a block that do nothing, such as `a + 1`.
-//! A misspelled name can cause one, so the compiler reports unknown names first.
 
 use super::ast::{
     BinaryOp, Bound, Clause, Expr, ExprId, ExprKind, Item, MethodItem, Name, NumeralKind, Results,
     Run, Span, Statement, Tree,
 };
 use super::code::short;
-use super::discarded::{Discard, discarded};
 use super::error::{LateCheck, SyntaxError};
 use super::literal;
 use super::ungrouped::Ungrouped;
@@ -124,25 +120,6 @@ pub(crate) fn takes_step(tree: &Tree, expr: ExprId, source: &str) -> bool {
     Walk { tree, source }.step(expr).is_some() || tree.try_for_each_child(expr, within).is_err()
 }
 
-/// Returns the lines of blocks that compute a value and don't use it, in
-/// source order.
-pub(crate) fn discarded_values(tree: &Tree, source: &str) -> Vec<Discard> {
-    let mut discards: Vec<_> = tree
-        .blocks()
-        // The last line is the block's result.
-        .filter_map(|lines| tree[lines].split_last())
-        .flat_map(|(_, before)| before)
-        .filter_map(|&line| match line {
-            Statement::Value(value) if !tree.may_stand_alone(value, source) => {
-                Some(discarded(tree, value, source))
-            }
-            _ => None,
-        })
-        .collect();
-    discards.sort_by_key(|discard| discard.error.span);
-    discards
-}
-
 #[derive(Clone, Copy)]
 struct Walk<'a> {
     tree: &'a Tree,
@@ -168,9 +145,9 @@ impl<'a> Walk<'a> {
         self.results(clause.results, Skipped::ClauseGuard, Place::BODY)
     }
 
-    /// Checks the guards and results of a clause or an arm. `guard` is the reason
-    /// to give for a `?` or an effect in a guard. Only an arm can have a `return`
-    /// as its result, as in `None return 0`.
+    /// Checks the guards and results of a clause or an arm. `guard` is the
+    /// reason to give for a `?` or an effect in a guard. Only an arm can have a
+    /// `return` as its result, as in `None return 0`.
     fn results(self, results: Results, guard: Skipped, place: Place) -> Checked {
         for branch in self.tree.branches(results) {
             if let Some(condition) = branch.guard {
@@ -335,7 +312,8 @@ impl<'a> Walk<'a> {
         Some(SyntaxError::late(LateCheck::PatternAsValue, at, message))
     }
 
-    /// Returns `List.range(3).map(|x| x + 1)` for `1..3`, to suggest in an error.
+    /// Returns `List.range(3).map(|x| x + 1)` for `1..3`, to suggest in an
+    /// error.
     fn listed_range(self, start: Option<Bound>, end: Option<Bound>) -> Option<String> {
         let natural = |bound: Bound| {
             (!bound.negative && bound.numeral.kind == NumeralKind::Number)
@@ -424,9 +402,9 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// `|A(n) | B(n, _)| n` is read as a lambda with the parameter `A(n)` and the
-    /// body `B(n, _) | n`, where `_` is an error. Returns a better error, which
-    /// suggests `|(A(n) | B(n, _))| n`.
+    /// `|A(n) | B(n, _)| n` is read as a lambda with the parameter `A(n)` and
+    /// the body `B(n, _) | n`, where `_` is an error. Returns a better error,
+    /// which suggests `|(A(n) | B(n, _))| n`.
     fn ungrouped_parameter(self, lambda: ExprId, error: &SyntaxError) -> Option<SyntaxError> {
         if error.late != Some(LateCheck::PatternAsValue) {
             return None;

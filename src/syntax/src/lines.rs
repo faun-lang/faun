@@ -11,7 +11,7 @@
 use super::ast::{
     AliasDecl, Clause, Constraint, ConstraintAliasDecl, DataDecl, DataRepresentation, ExportsDecl,
     Expr, ExprId, ExprKind, HeaderDecl, ImportDecl, Item, MethodItem, Name, Results, Run,
-    SignatureDecl, Span, Tree, Type, TypeId, WrittenArrow,
+    SignatureDecl, SignatureType, Span, Tree, Type, TypeId,
 };
 use super::code::short;
 use super::error::{LateCheck, SyntaxError};
@@ -78,25 +78,25 @@ pub(crate) struct MethodBlock {
 pub(crate) struct Typed {
     /// The first token after the `:`.
     pub(crate) start: Span,
-    pub(crate) parameters: Run<TypeId>,
-    pub(crate) arrow: Option<WrittenArrow>,
-    pub(crate) result: TypeId,
+    pub(crate) ty: SignatureType,
     pub(crate) constraints: Option<WhereList>,
     pub(crate) methods: Option<MethodBlock>,
 }
 
 impl Typed {
-    /// The span of `(Nat, Nat) -> Nat`, without any `where` or methods after it.
+    /// Returns the span of `(Nat, Nat) -> Nat`, without any `where` or methods
+    /// after it.
     fn types(&self, tree: &Tree) -> Span {
-        self.start.through(tree[self.result].span())
+        self.start.through(tree[self.ty.result].span())
     }
 
     fn end(&self, tree: &Tree) -> Span {
         self.methods.as_ref().map_or_else(
             || {
-                self.constraints
-                    .as_ref()
-                    .map_or_else(|| tree[self.result].span(), |constraints| constraints.end)
+                self.constraints.as_ref().map_or_else(
+                    || tree[self.ty.result].span(),
+                    |constraints| constraints.end,
+                )
             },
             |methods| methods.end,
         )
@@ -133,8 +133,8 @@ impl<'s> ItemBuilder<'s> {
         self.kept(item).unwrap_or(Item::Error(read.span))
     }
 
-    /// Returns a [`MethodItem::Error`] if the line has an error or can't be in a
-    /// method block.
+    /// Returns a [`MethodItem::Error`] if the line has an error or can't be in
+    /// a method block.
     fn method(&mut self, tree: &mut Tree, read: Read) -> MethodItem {
         let item = read.line.map(|line| {
             let item = self.build(tree, line)?;
@@ -223,8 +223,8 @@ impl<'s> ItemBuilder<'s> {
         SyntaxError::late(LateCheck::ClauseHead, head.name.0, message)
     }
 
-    /// Returns the body of `f(n) -> n + 1`, to quote in an error, or `None` if it
-    /// is long or has guards.
+    /// Returns the body of `f(n) -> n + 1`, to quote in an error, or `None` if
+    /// it is long or has guards.
     fn only_result(&self, tree: &Tree, results: Results) -> Option<&'s str> {
         let body = results.otherwise.filter(|_| results.guarded.is_empty())?;
         self.short(tree[body].span)
@@ -360,23 +360,21 @@ impl<'s> ItemBuilder<'s> {
         Ok(SignatureDecl {
             span: span.through(typed.end(tree)),
             name,
-            parameters: typed.parameters,
-            arrow: typed.arrow,
-            result: typed.result,
+            ty: typed.ty,
             constraints: typed
                 .constraints
                 .map_or_else(Run::empty, |constraints| constraints.constraints),
         })
     }
 
-    /// Returns the error for `add(x) : Nat -> Nat`, which names a parameter in a
-    /// signature.
+    /// Returns the error for `add(x) : Nat -> Nat`, which names a parameter in
+    /// a signature.
     fn typed_parameters(&self, tree: &Tree, head: Head, typed: &Typed) -> SyntaxError {
         let Head { name, span, .. } = head;
         let whole = self
             .short(typed.types(tree))
-            .filter(|_| typed.arrow.is_some());
-        let result = self.short(tree[typed.result].span());
+            .filter(|_| typed.ty.arrow.is_some());
+        let result = self.short(tree[typed.ty.result].span());
         SyntaxError::late(
             LateCheck::SignatureHead,
             Span {
@@ -391,7 +389,7 @@ impl<'s> ItemBuilder<'s> {
         let Head { name, span, .. } = head;
         let span = span.through(typed.end(tree));
         let params = self.declared_parameters(tree, head)?;
-        if !typed.parameters.is_empty() {
+        if !typed.ty.parameters.is_empty() {
             let function = typed.types(tree);
             return Err(SyntaxError::late(
                 LateCheck::TypeHead,
@@ -406,7 +404,7 @@ impl<'s> ItemBuilder<'s> {
                 definitions::type_with_bounds(name.text(self.source)),
             ));
         }
-        let representation = representation(tree, typed.result, name.text(self.source))?;
+        let representation = representation(tree, typed.ty.result, name.text(self.source))?;
         let methods = typed
             .methods
             .map_or_else(Run::empty, |methods| self.methods(tree, methods.lines));
@@ -450,8 +448,8 @@ fn representation(
     name: &str,
 ) -> Result<DataRepresentation, SyntaxError> {
     match tree[result] {
-        // The `*` in `[A, B, *]` means there can be other tags, but a type has to
-        // declare all of its own.
+        // The `*` in `[A, B, *]` means there can be other tags, but a type has
+        // to declare all of its own.
         Type::Variants {
             span, open: true, ..
         } => Err(SyntaxError::late(

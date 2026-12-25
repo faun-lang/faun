@@ -1,11 +1,11 @@
-//! Divide code into pieces to colour.
+//! Finds the colours of code.
 
 pub use faun_diagnostics::diagnostic::Class;
 
 use crate::lex::{self, Kind};
 
-/// Divides `code` into its pieces, in order. Together they are the whole of
-/// it, and a piece without a class has no colour of its own.
+/// Splits `code` into pieces, which together are all of it. A piece without a
+/// class, such as a space, has no colour of its own.
 #[must_use]
 pub fn highlight(code: &str) -> Vec<(Option<Class>, &str)> {
     let Ok(tokens) = lex::lex(code) else {
@@ -26,7 +26,8 @@ pub fn highlight(code: &str) -> Vec<(Option<Class>, &str)> {
     pieces
 }
 
-/// Space between tokens, where a comment runs from `#` to the line's end.
+/// Adds the text between two tokens: spaces, comments, and what the lexer
+/// skipped after an error.
 fn between<'a>(mut text: &'a str, pieces: &mut Vec<(Option<Class>, &'a str)>) {
     while let Some(hash) = text.find('#') {
         let end = text[hash..]
