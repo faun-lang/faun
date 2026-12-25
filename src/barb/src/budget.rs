@@ -12,9 +12,11 @@ const FOLDED_GROWTH: usize = 256;
 /// Whether a value of `value` bytes, worked out from values of `given`
 /// bytes by code of about `code` bytes, is too large to fold. One such as
 /// a table built by a loop would make the program larger than the code
-/// that computes it, so it is left to be computed.
-pub(crate) const fn outgrows(value: usize, given: usize, code: usize) -> bool {
-    value > given.saturating_add(code).saturating_add(FOLDED_GROWTH)
+/// that computes it, so it is left to be computed. The code is measured only
+/// for a value too large without it.
+pub(crate) fn outgrows(value: usize, given: usize, code: impl FnOnce() -> usize) -> bool {
+    let grown = value.saturating_sub(given.saturating_add(FOLDED_GROWTH));
+    grown > 0 && grown > code()
 }
 
 /// What passing on a shared value costs, however long it is: about what
