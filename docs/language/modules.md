@@ -45,9 +45,9 @@ there is no `pub`.
 
 `expect` and a `Bool` is a test, in the module it tests, so it sees private
 definitions. It is type-checked with the module, and `faun test PATH` runs
-those of the whole package. With `--only=MODULE` it runs one module's, and with
-`--only=MODULE:LINE` the one there, written as a failure shows its place. It is
-pure: a test of effects is a program.
+those of the whole package. With `--only=sub/m.fn` it runs one module's, and
+with `--only=sub/m.fn:3` the one on that line, written as a failure shows its
+place. It is pure: a test of effects is a program.
 
 **A failure shows each value beneath the code it came from,** and which code
 did not run:
@@ -96,18 +96,20 @@ package {
 ```
 
 - **A dependency is a path or a URL.** A path starts from the header's folder
-  and, like an import, leaves out the `.fn`. The name for either is yours,
-  except `faun`, the standard library's. Only the root's exports can be
-  imported. An import that also names a module of your own is an error.
+  and, like an import, leaves out the `.fn`. `"../json"` is `../json.fn` or
+  `../json/json.fn`. The name for either is yours, except `faun`, the standard
+  library's. Only the root's exports can be imported. An import that also names
+  a module of your own is an error.
 - **`faun`** is the language version it is written for. A newer one than the
   compiler's is rejected. No change to the language has needed it yet.
 - A script needs no header.
 
 **A URL names exact bytes.** `faun bundle` writes a package as
-`HASH.tar.zst`, named by the BLAKE3 hash of its contents. The URL ends in
-that name, and the compiler rejects a download that does not match. Every
-command downloads the bundles it needs, which runs nothing in them. Bundles
-are cached and shared.
+`HASH.tar.zst`, named by the BLAKE3 hash of its contents. The URL begins
+with `https://` and ends in that name, and the compiler rejects a download that
+does not match. A bundled package can depend only on URLs, not on paths. Every
+command downloads the bundles it needs, which runs nothing in them. Bundles are
+cached and shared.
 
 **Versions are chosen without a solver or a lock file.** A URL may contain
 `MAJOR.MINOR.PATCH`. Of the versions that share a major, or a minor below

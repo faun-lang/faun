@@ -117,7 +117,7 @@ so keeping pages maps no more than the program once needed. The heap unmaps
 what is kept before it grows.
 
 A program that runs out of memory exits with status 2, and one that runs out
-of stack with status 3.
+of stack with status 3. On WASI the engine ends one that is out of stack.
 
 ## Seeing what a program does
 
