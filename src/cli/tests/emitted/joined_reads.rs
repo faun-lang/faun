@@ -101,8 +101,13 @@ fn backward(join: &str) -> String {
     .replace('x', "b2")
 }
 
+/// The words read on a target that reads one at any byte.
 fn word_reads(source: &str) -> usize {
-    Emitted::of_target(Stage::Target, "x86_64-linux", source).count(Pattern::Load(Width::Bits32))
+    let [x86, arm] = ["x86_64-linux", "aarch64-macos"].map(|target| {
+        Emitted::of_target(Stage::Target, target, source).count(Pattern::Load(Width::Bits32))
+    });
+    assert_eq!(x86, arm);
+    x86
 }
 
 #[test]

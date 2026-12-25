@@ -350,6 +350,13 @@ pub(crate) enum Inst {
         src: Reg,
         width: RegisterWidth,
     },
+    /// Swaps the bytes of the lowest `bits`, and leaves none above them where
+    /// `src` has none.
+    SwapBytes {
+        dst: Reg,
+        src: Reg,
+        bits: u16,
+    },
     /// Encoded as `csel` or `csinc`.
     ///
     /// It computes `dst = cond ? left : right (+1)`.

@@ -500,6 +500,14 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
         } => vec![0x1AC0_0800 | sf(width) | rm(right) | rn(left) | rd(dst)],
         Inst::Clz { dst, src, width } => vec![0x5AC0_1000 | sf(width) | rn(src) | rd(dst)],
         Inst::Rbit { dst, src, width } => vec![0x5AC0_0000 | sf(width) | rn(src) | rd(dst)],
+        Inst::SwapBytes { dst, src, bits } => {
+            let reverse = match bits {
+                16 => 0x5AC0_0400,
+                32 => 0x5AC0_0800,
+                _ => 0xDAC0_0C00,
+            };
+            vec![reverse | rn(src) | rd(dst)]
+        }
         Inst::Select {
             dst,
             left,
@@ -1000,6 +1008,11 @@ mod tests {
             }),
             0xF940_07E0
         );
+        // rev16 w1, w2; rev w1, w2; rev x1, x2
+        for (bits, word) in [(16, 0x5AC0_0441), (32, 0x5AC0_0841), (64, 0xDAC0_0C41)] {
+            let (dst, src) = (x(1), x(2));
+            assert_eq!(single_word(Inst::SwapBytes { dst, src, bits }), word);
+        }
         // ldrb w1, [x2, x3]
         assert_eq!(
             single_word(Inst::Load {
