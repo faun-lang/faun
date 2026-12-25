@@ -1315,6 +1315,7 @@ impl Rewrite<'_> {
             Ok(value)
                 if outgrows(
                     value.encoded_len(),
+                    value.elements(self.program.type_info()),
                     given_bytes,
                     called
                         .and_then(|called| self.program.function(called).body())

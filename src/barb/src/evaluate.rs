@@ -3,7 +3,7 @@
 use super::budget::{Budget, LimitExceeded};
 use super::constant::{ConstantView, ConstructionError, OwnedConstant, natural_size};
 use super::recognised::Recognised;
-use super::{Body, Expr, ExprId, Operation, Program, TypeId};
+use super::{Body, Expr, ExprId, Operation, Program, SequenceOperation, TypeId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CannotFold {
@@ -120,6 +120,10 @@ impl Evaluator<'_> {
             if result.is_some() {
                 return result;
             }
+        }
+        if self.recognised.sequence(called) == Some(SequenceOperation::Append) {
+            let appended = fields[0].appended(&fields[1], budget).transpose()?;
+            return Some(appended.map_err(CannotFold::from));
         }
         let op = self.recognised.operation(called)?;
         Some(self.arithmetic(op, function.result, fields, budget))

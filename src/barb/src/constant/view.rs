@@ -547,6 +547,28 @@ impl OwnedConstant {
         Constant::new(types, self.owner, self.encoded())
     }
 
+    /// Returns this list with `element` added at the end, or `None` if its
+    /// length doesn't fit in a `u64`.
+    pub(crate) fn appended(
+        &self,
+        element: &Self,
+        budget: &mut Budget,
+    ) -> Result<Option<Self>, LimitExceeded> {
+        let (list, element) = (self.encoded(), element.encoded());
+        let (count, took) = read_u64(list);
+        let Some(count) = count.and_then(|count| count.checked_add(1)) else {
+            return Ok(None);
+        };
+        let elements = &list[took..];
+        let len = number_len(count) + elements.len() + element.len();
+        budget.bytes(len)?;
+        let mut bytes = Vec::with_capacity(len);
+        write_number(count, &mut bytes);
+        bytes.extend_from_slice(elements);
+        bytes.extend_from_slice(element);
+        Ok(Some(Self::new(self.owner, bytes)))
+    }
+
     // The caller must know that `owner` is a natural type, for example because
     // arithmetic on the type was recognized.
     pub(crate) fn number(types: TypeInfo<'_>, owner: TypeId, n: &BigUint) -> Self {

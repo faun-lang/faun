@@ -188,6 +188,17 @@ impl OwnedConstant {
         }
     }
 
+    /// Returns the number of elements of a list, or `None` for other values.
+    pub(super) fn elements(&self, types: TypeInfo<'_>) -> Option<u64> {
+        if !matches!(types.shape(self.owner), TypeShape::Sequence { .. }) {
+            return None;
+        }
+        match &self.bytes {
+            Held::Shared(encoding) => encoding.count(),
+            Held::Inline(..) | Held::Short(_) => read_u64(self.encoded()).0,
+        }
+    }
+
     /// Returns the length of the encoding without writing it out.
     pub(super) fn encoded_len(&self) -> usize {
         match &self.bytes {

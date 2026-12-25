@@ -5,17 +5,33 @@ use std::fmt;
 /// Longer values are shared instead of copied, in bytes.
 pub(crate) const SHARED_ABOVE: usize = 64;
 
-/// The number of bytes by which a folded value may exceed the values and the
-/// code it was computed from.
+/// How many bytes a folded value may have beyond the values and code that it
+/// was computed from.
 const FOLDED_GROWTH: usize = 256;
 
+/// The most elements of a folded table, which is enough for one per byte.
+const TABLE_LENGTH: u64 = 256;
+
+/// The most bytes that a folded table may have per element, which is enough for
+/// any 64-bit number.
+const TABLE_ELEMENT: usize = 10;
+
 /// Returns whether a value of `value` bytes is too large to fold. It was
-/// computed from `given` bytes of values by about `code` bytes of code.
+/// computed from values of `given` bytes by code of about `code` bytes, and it
+/// has `elements` elements if it is a list.
 ///
-/// A table built by a loop, for example, can be larger than the loop. Folding
-/// it would make the program larger.
-pub(crate) const fn outgrows(value: usize, given: usize, code: usize) -> bool {
-    value > given.saturating_add(code).saturating_add(FOLDED_GROWTH)
+/// A long list built by a loop would make the program larger than the code that
+/// builds it, so that code is kept. A table that is read by a byte is small
+/// enough, and later passes can use what it contains.
+pub(crate) fn outgrows(value: usize, elements: Option<u64>, given: usize, code: usize) -> bool {
+    let table = elements
+        .filter(|&elements| elements <= TABLE_LENGTH)
+        .and_then(|elements| usize::try_from(elements).ok())
+        .map_or(0, |elements| elements * TABLE_ELEMENT);
+    value
+        > given
+            .saturating_add(code)
+            .saturating_add(FOLDED_GROWTH.max(table))
 }
 
 /// The cost of passing on a shared value of any length. It is close to the cost
