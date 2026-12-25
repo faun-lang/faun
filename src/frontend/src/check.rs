@@ -25,6 +25,7 @@ use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
 use faun_diagnostics::PassErrors;
+use faun_diagnostics::methods::MemberKind;
 use faun_diagnostics::operators::Prefix;
 
 pub(crate) use equations::{Equations, Instance};
@@ -466,6 +467,36 @@ struct PendingMethod {
     /// The numeral's default explains why the receiver lacks a member.
     defaulted: Option<Defaulted>,
     places: Option<Places>,
+}
+
+impl PendingMethod {
+    const fn at(&self) -> ModuleSite {
+        ModuleSite {
+            module: self.module,
+            span: self.span,
+        }
+    }
+
+    /// Whether the program writes the member's name. It does not write the name
+    /// of the method that an operator calls.
+    fn names_member(&self) -> bool {
+        let places = self.places.as_ref();
+        self.reach == Reach::Bare || places.is_some_and(|places| places.member.is_some())
+    }
+
+    fn member_kind(&self) -> MemberKind {
+        match self.reach {
+            Reach::Bare => MemberKind::Field,
+            Reach::Type if self.names_member() => MemberKind::Member,
+            Reach::Called | Reach::Type => MemberKind::Method,
+        }
+    }
+
+    /// The module whose code uses the member. For a bound, this is the module of
+    /// the definition that has the bound, and not the module that calls it.
+    fn reader(&self) -> ModuleId {
+        self.origin.map_or(self.module, |origin| origin.module)
+    }
 }
 
 #[derive(Clone, Debug)]

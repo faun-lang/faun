@@ -11,18 +11,17 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::cause::{Callee, Cause, TypedSpan};
 use super::comparison::Compared;
 use super::joins::is_never;
-use super::render::{TypePair, show, show_pair};
+use super::render::show;
 use super::unify::{Scheme, free_variables, replaced, ty_embeds};
 use super::{
-    Bound, CallMismatch, Checker, ComponentUse, Finish, HeldUse, Marks, MethodImpl, MethodSource,
-    NumeralOperation, PendingMethod, PendingNumeral, Places, Reach, apply_signature,
+    Bound, Checker, ComponentUse, Finish, HeldUse, Marks, NumeralOperation, PendingMethod,
+    PendingNumeral, Places, Reach, apply_signature,
 };
 use super::{
     BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
     Requirement, Ty, View,
 };
 use crate::blessed::{self, NumeralType};
-use crate::declarations as n;
 use crate::diagnostic::{PassError, defect};
 use crate::hir as h;
 use crate::{ModuleId, Symbol};
