@@ -10,7 +10,7 @@ use super::spills::Stores;
 use super::states::States;
 use super::{BlockId, Input};
 use crate::Register;
-use crate::parallel_copy::{self, Distinct, Move, PlanError};
+use crate::parallel_copy::{self, Move, PlanError};
 
 #[derive(Debug)]
 pub struct EdgeMoves<R> {
@@ -58,7 +58,6 @@ fn copies<R: Register>(
             Move::between(slots.place(arg, source), slots.place(param, destination))
         })
         .collect();
-    let mut distinct = Distinct::default();
     for carried in states.carried(input, from, target) {
         // A slot that already contains the value needs no move into it.
         let is_there = carried.from == carried.to
@@ -70,9 +69,7 @@ fn copies<R: Register>(
             slots.place(carried.value, carried.from),
             slots.place(carried.value, carried.to),
         );
-        if distinct.new_copy(&copies, copy) {
-            copies.push(copy);
-        }
+        copies.push(copy);
     }
     copies
 }

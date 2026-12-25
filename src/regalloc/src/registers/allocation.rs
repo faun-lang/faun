@@ -28,8 +28,9 @@ pub const fn place<R: Register>(location: Location<R>) -> Place<R> {
     }
 }
 
-/// A value moves at a point, before the instruction reads its operands or
-/// writes its result there.
+/// A move of a value at one of an instruction's points. Moves at the early
+/// point come before the instruction. At the late point, those that start
+/// from a register come before it and the others after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Transition<R> {
     pub value: VReg,
@@ -152,7 +153,7 @@ pub(super) fn assemble<R: Register>(
         conditions: (code.blocks.iter().zip(&scanned.conditions))
             .map(|(block, &spot)| locate(block.terminator.condition(), spot))
             .collect(),
-        transitions: ByPoint::new(transitions(scanned, stores, slots), points),
+        transitions: ByPoint::new(transitions(stores, slots), points),
         edge_moves,
         stores: ByPoint::new(located_stores(stores, slots), points),
         frames,
@@ -160,14 +161,9 @@ pub(super) fn assemble<R: Register>(
     }
 }
 
-fn transitions<R: Register>(
-    scanned: &Scanned<R>,
-    stores: &Stores<R>,
-    slots: &Slots,
-) -> Vec<Transition<R>> {
-    (scanned.shifts.iter().zip(&stores.redundant))
-        .filter(|&(_, &redundant)| !redundant)
-        .map(|(shift, _)| Transition {
+fn transitions<R: Register>(stores: &Stores<R>, slots: &Slots) -> Vec<Transition<R>> {
+    (stores.shifts.iter())
+        .map(|shift| Transition {
             value: shift.value,
             at: shift.at,
             from: slots.locate(shift.value, shift.from),

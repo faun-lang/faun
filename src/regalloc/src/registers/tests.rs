@@ -4,6 +4,7 @@ use super::called::Called;
 use super::distance::{self, Distances};
 use super::order::allocation_order;
 use super::preferences::{Preferences, find_hazards};
+use super::spills::Write;
 use super::states::{Spot, States};
 use super::*;
 use crate::{FunctionId, RegSet};
@@ -1047,26 +1048,51 @@ fn value_spilled_on_every_path_is_stored_where_defined() {
     }
 }
 
-#[test]
-fn slot_read_without_its_store_is_rejected() {
-    let code = two_calls_on_arms(&[], true);
-    let flow = Flow::new(&code);
-    let liveness = Liveness::build(&code, &flow).unwrap();
+/// What the checker says of an allocation whose stores and edge moves are
+/// changed by `spoil` before its slots are numbered.
+fn checked_without(
+    code: &Code<Two>,
+    spoil: impl FnOnce(&mut Vec<Write<Two>>, &mut Vec<EdgeMoves<Two>>),
+) -> Result<(), String> {
+    let flow = Flow::new(code);
+    let liveness = Liveness::build(code, &flow)?;
     let input = Input {
-        code: &code,
+        code,
         flow: &flow,
         liveness: &liveness,
     };
-    let scanned = scan::scan(input).unwrap();
+    let scanned = scan::scan(input)?;
     let mut stores = spills::place_stores(input, &scanned);
-    assert!(!stores.writes.is_empty());
-    stores.writes.clear();
-    let mut slots = slots::share(input, &scanned.spilled);
-    let mut edges = edges::plan(input, &scanned.states, &stores, &slots).unwrap();
-    let frames = slots::put_busiest_first(input, &scanned, &stores, &mut slots, &mut edges);
+    let shared = slots::share(input, &scanned.spilled);
+    let mut edges = edges::plan(input, &scanned.states, &stores, &shared.slots)?;
+    spoil(&mut stores.writes, &mut edges);
+    let Ordered {
+        slots,
+        edges,
+        frames,
+    } = shared.put_in_order(input, &scanned, &stores, edges);
     let allocation = allocation::assemble(input, &scanned, &stores, &slots, edges, frames);
-    let error = verify::verify(input, &scanned, &slots, &allocation).unwrap_err();
-    assert!(error.contains("did not leave it in"), "{error}");
+    verify::verify(input, &scanned, &slots, &allocation)
+}
+
+#[test]
+fn checker_rejects_a_value_that_nothing_put_in_its_place() {
+    let code = two_calls_on_arms(&[], true);
+    checked_without(&code, |_, _| {}).unwrap();
+    let error = checked_without(&code, |writes, _| {
+        assert!(!writes.is_empty());
+        writes.clear();
+    })
+    .unwrap_err();
+    assert!(error.contains("rather than"), "{error}");
+    let error = checked_without(&code, |_, edges| {
+        assert!(edges.iter().any(|edge| !edge.moves.is_empty()));
+        for edge in edges {
+            edge.moves.clear();
+        }
+    })
+    .unwrap_err();
+    assert!(error.contains("rather than"), "{error}");
 }
 
 fn exit_laid_out_first() -> Code<Two> {
@@ -1317,4 +1343,28 @@ fn tied_operand_leaves_live_value_in_place() {
         "{:?}",
         allocation.transitions()
     );
+}
+
+/// An allocation, and the walk's record of where each value is.
+pub(super) struct Recorded<R> {
+    pub(super) liveness: Liveness,
+    pub(super) allocation: Allocation<R>,
+    pub(super) states: States<R>,
+}
+
+pub(super) fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String> {
+    code.verify()?;
+    let flow = Flow::new(code);
+    let liveness = Liveness::build(code, &flow)?;
+    let input = Input {
+        code,
+        flow: &flow,
+        liveness: &liveness,
+    };
+    let (Scanned { states, .. }, allocation) = run(input)?;
+    Ok(Recorded {
+        liveness,
+        allocation,
+        states,
+    })
 }

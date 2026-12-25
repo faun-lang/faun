@@ -8,7 +8,7 @@ use crate::Register;
 
 pub(super) struct Flow {
     /// The block each value is defined in.
-    pub(super) definitions: Vec<Option<BlockId>>,
+    definitions: Vec<Option<BlockId>>,
     pub(super) incoming: Vec<Vec<Predecessor>>,
     /// Each block comes after every successor it reaches by an edge that does
     /// not close a loop.
@@ -32,6 +32,11 @@ impl Flow {
             entries: function_entries(code),
             incoming,
         }
+    }
+
+    /// The block `value`, which is live somewhere, is defined in.
+    pub(super) fn definition(&self, value: VReg) -> BlockId {
+        self.definitions[value.index()].expect("a live value is defined")
     }
 
     /// Whether `block` writes `value`, as a parameter or a result.

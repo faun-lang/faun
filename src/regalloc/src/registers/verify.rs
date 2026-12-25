@@ -1,28 +1,23 @@
 //! Checks an allocation against the code, in debug builds.
 //!
-//! At each point no two values may share a register, each instruction must
-//! find its operands and leave its result where it accepts them, and nothing
-//! may stay in a register that is overwritten.
-//!
-//! [`spills`](super::spills) leaves out each store another one makes
-//! redundant, and [`slots`](super::slots) gives values never live at once
-//! one slot. Nothing in an allocation says that a slot contains its value.
-//! [`Contents`] follows what each slot contains through the stores, the
-//! moves into slots at each point and on each edge and the parameters that
-//! share their argument's slot. It is wrong for a value to be in its slot at
-//! a point that some path reaches with something else there.
+//! No two values may share a register, each instruction must read its
+//! operands and leave its result where it accepts them, and nothing may stay
+//! in a register that is overwritten. Then [`Replay`] makes every move and
+//! store the allocation asks for and follows what each register and slot
+//! contains, along every path. Where paths meet, a place contains only what
+//! all of them leave there. Each value has to be where the walk says it is,
+//! and each operand where its instruction reads it.
 
 use super::code::Edge;
-use super::edges::EdgeMoves;
 use super::scan::Scanned;
 use super::slots::Slots;
 use super::states::{PointState, Spot, States};
 use super::{
     Allocation, BlockId, BlockPoints, Constraint, Input, Inst, InstPoints, Location, OperandSpec,
-    Point, SpillSlot, Store, Terminator, Transition, VReg,
+    Point, SpillSlot, Terminator, VReg, place,
 };
-use crate::parallel_copy::Place;
-use crate::{RegSet, Register};
+use crate::parallel_copy::{Move, Place};
+use crate::{FrameSlot, RegSet, Register};
 
 pub(super) fn verify<R: Register>(
     input: Input<'_, R>,
@@ -39,7 +34,13 @@ pub(super) fn verify<R: Register>(
         }
         verify_terminator(input, states, block)?;
     }
-    Contents::new(input, states, slots, allocation).verify()
+    let replay = Replay {
+        input,
+        scanned,
+        slots,
+        allocation,
+    };
+    replay.verify()
 }
 
 fn state<'a, R: Register>(
@@ -221,216 +222,244 @@ fn verify_terminator<R: Register>(
     Ok(())
 }
 
-/// What a slot contains where paths meet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Content {
-    Unreached,
-    Value(VReg),
-    Unknown,
+/// The value each register and slot contains, where every path agrees on
+/// one.
+#[derive(Clone, PartialEq, Eq)]
+struct Contents {
+    registers: Vec<Option<VReg>>,
+    slots: Vec<Option<VReg>>,
 }
 
-impl Content {
-    fn meet(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Unreached, content) | (content, Self::Unreached) => content,
-            (left, right) if left == right => left,
-            _ => Self::Unknown,
+impl Contents {
+    fn at<R: Register>(&mut self, place: Place<R>) -> Result<&mut Option<VReg>, String> {
+        match place {
+            Place::Register(reg) => Ok(&mut self.registers[usize::from(reg.number())]),
+            Place::Frame(slot) => (self.slots)
+                .get_mut(usize::try_from(slot.number()).expect("u32 fits usize"))
+                .ok_or_else(|| "a slot is past its function's frame".to_owned()),
         }
     }
-}
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Write {
-    at: usize,
-    slot: usize,
-    value: VReg,
-}
+    fn all(&mut self) -> impl Iterator<Item = &mut Option<VReg>> {
+        self.registers.iter_mut().chain(&mut self.slots)
+    }
 
-struct Incoming<'a, R> {
-    from: BlockId,
-    edge: Edge,
-    moves: &'a EdgeMoves<R>,
-}
-
-/// Follows what each slot contains.
-struct Contents<'a, R: 'static> {
-    input: Input<'a, R>,
-    states: &'a States<R>,
-    slots: &'a Slots,
-    allocation: &'a Allocation<R>,
-    /// The writes at points, in order.
-    writes: Vec<Write>,
-    incoming: Vec<Vec<Incoming<'a, R>>>,
-}
-
-impl<'a, R: Register> Contents<'a, R> {
-    fn new(
-        input: Input<'a, R>,
-        states: &'a States<R>,
-        slots: &'a Slots,
-        allocation: &'a Allocation<R>,
-    ) -> Self {
-        let mut incoming: Vec<_> = input.code.blocks.iter().map(|_| Vec::new()).collect();
-        let mut planned = allocation.edge_moves.iter();
-        for (from, block) in input.code.blocks.iter_enumerated() {
-            for edge in block.terminator.edges() {
-                let moves = planned.next().expect("moves for every edge");
-                incoming[edge.target.index()].push(Incoming { from, edge, moves });
+    /// Keeps what `other` has too, and returns whether that is less.
+    fn meet(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        let other = other.registers.iter().chain(&other.slots);
+        for (content, other) in self.all().zip(other) {
+            if content.is_some() && content != other {
+                *content = None;
+                changed = true;
             }
         }
-        Self {
-            input,
-            states,
-            slots,
-            allocation,
-            writes: slot_writes(allocation),
-            incoming,
-        }
+        changed
     }
 
+    /// Makes `copies` at once.
+    fn copy<R: Register>(&mut self, copies: &[Move<R>]) -> Result<(), String> {
+        let read = (copies.iter().map(|copy| self.at(copy.source).copied()))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (copy, value) in copies.iter().zip(read) {
+            *self.at(copy.destination)? = value;
+        }
+        Ok(())
+    }
+
+    /// Writes a new `value` to `place`. What was left of it from an earlier
+    /// round of a loop is another.
+    fn define<R: Register>(&mut self, value: VReg, place: Place<R>) -> Result<(), String> {
+        for content in self.all().filter(|content| **content == Some(value)) {
+            *content = None;
+        }
+        *self.at(place)? = Some(value);
+        Ok(())
+    }
+
+    fn expect<R: Register>(
+        &mut self,
+        value: VReg,
+        place: Place<R>,
+        at: Point,
+    ) -> Result<(), String> {
+        let found = *self.at(place)?;
+        if found == Some(value) {
+            return Ok(());
+        }
+        Err(format!(
+            "{place:?} contains {found:?} rather than v{} at p{}",
+            value.index(),
+            at.index()
+        ))
+    }
+}
+
+/// Makes the moves of an allocation, to see what is where.
+struct Replay<'a, R: 'static> {
+    input: Input<'a, R>,
+    scanned: &'a Scanned<R>,
+    slots: &'a Slots,
+    allocation: &'a Allocation<R>,
+}
+
+impl<R: Register> Replay<'_, R> {
+    /// Follows every path, starting again from a block where another path
+    /// leaves less in some place, until none does. What is wrong with less
+    /// known is wrong, so each block is checked every time.
     fn verify(&self) -> Result<(), String> {
-        let entering = self.entering()?;
-        for (block, mut contents) in self.input.liveness.blocks.iter().zip(entering) {
-            let mut writes = self.writes_in(block).iter().peekable();
-            for at in block.entry.index()..=block.terminator.index() {
-                while let Some(write) = writes.next_if(|write| write.at == at) {
-                    *slot_in(&mut contents, write.slot)? = Content::Value(write.value);
+        let Input { code, liveness, .. } = self.input;
+        let mut entering: Vec<_> = vec![None; code.blocks.len()];
+        let mut pending = Vec::new();
+        for function in &code.functions {
+            entering[function.entry.index()] = Some(self.arriving(function.entry)?);
+            pending.push(function.entry);
+        }
+        while let Some(from) = pending.pop() {
+            let mut leaving = entering[from.index()].clone().expect("a block reached");
+            self.block(&liveness.blocks[from.index()], &mut leaving)?;
+            let planned = &self.allocation.edge_moves;
+            let first = planned.partition_point(|edge| edge.from < from);
+            for (edge, planned) in code.blocks[from].terminator.edges().zip(&planned[first..]) {
+                let mut along = leaving.clone();
+                for &movement in &planned.moves {
+                    along.copy(&[movement])?;
                 }
-                for (value, spot) in state(self.input, self.states, Point::at(at)?)?.values() {
-                    if spot == Spot::Memory
-                        && *slot_in(&mut contents, index(self.slots.of(value)))?
-                            != Content::Value(value)
-                    {
-                        return Err(format!(
-                            "v{} is in a slot that a path to p{at} did not leave it in",
-                            value.index()
-                        ));
-                    }
+                self.pass(edge, &mut along)?;
+                let entering = &mut entering[edge.target.index()];
+                let changed = if let Some(known) = entering {
+                    known.meet(&along)
+                } else {
+                    *entering = Some(along);
+                    true
+                };
+                if changed && !pending.contains(&edge.target) {
+                    pending.push(edge.target);
                 }
             }
         }
         Ok(())
     }
 
-    fn writes_in(&self, block: &BlockPoints) -> &[Write] {
-        let writes = &self.writes;
-        let start = writes.partition_point(|write| write.at < block.entry.index());
-        let end = writes.partition_point(|write| write.at <= block.terminator.index());
-        &writes[start..end]
-    }
-
-    /// What each slot contains on entry to each block. Paths not yet
-    /// followed are left out of the meet, so a loop's head contains what
-    /// both its entry and the path around the loop leave.
-    fn entering(&self) -> Result<Vec<Vec<Content>>, String> {
-        let slots = |block: BlockId| {
-            let owner = self.input.code.blocks[block].owner;
-            usize::try_from(self.allocation.frames[owner.index()].slots).expect("u32 fits usize")
-        };
-        let blocks = &self.input.liveness.blocks;
-        let mut leaving: Vec<_> = (blocks.iter())
-            .map(|block| vec![Content::Unreached; slots(block.block)])
-            .collect();
-        let mut entering = leaving.clone();
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for block in blocks {
-                let at = block.block.index();
-                let mut contents = if self.incoming[at].is_empty() {
-                    vec![Content::Unknown; slots(block.block)]
-                } else {
-                    vec![Content::Unreached; slots(block.block)]
-                };
-                for incoming in &self.incoming[at] {
-                    let along = self.along(incoming, &leaving[incoming.from.index()])?;
-                    for (content, along) in contents.iter_mut().zip(along) {
-                        *content = content.meet(along);
-                    }
-                }
-                entering[at].clone_from(&contents);
-                for write in self.writes_in(block) {
-                    *slot_in(&mut contents, write.slot)? = Content::Value(write.value);
-                }
-                if contents != leaving[at] {
-                    leaving[at] = contents;
-                    changed = true;
-                }
-            }
-        }
-        Ok(entering)
-    }
-
-    /// What the slots contain at the end of an edge. A parameter in its
-    /// argument's slot takes it over with no move, and each move into a slot
-    /// writes what the target expects there.
-    fn along(
-        &self,
-        incoming: &Incoming<'_, R>,
-        leaving: &[Content],
-    ) -> Result<Vec<Content>, String> {
+    /// A function starts with its parameters where its callers put them.
+    fn arriving(&self, entry: BlockId) -> Result<Contents, String> {
         let Input { code, liveness, .. } = self.input;
-        let &Incoming {
-            from,
-            edge: Edge { target, args },
-            moves,
-        } = incoming;
-        let mut contents = leaving.to_vec();
-        let left = self.states.leaving(liveness, from);
-        let expected = self.states.entering(liveness, target);
-        for (&arg, &param) in code.args(args).iter().zip(code.params(target)) {
-            if left.spot(arg) == Some(Spot::Memory)
-                && expected.spot(param) == Some(Spot::Memory)
-                && self.slots.of(arg) == self.slots.of(param)
-            {
-                let content = slot_in(&mut contents, index(self.slots.of(arg)))?;
-                if *content == Content::Value(arg) {
-                    *content = Content::Value(param);
-                }
-            }
-        }
-        for movement in &moves.moves {
-            if let Place::Frame(slot) = movement.destination {
-                let written = SpillSlot(slot.number());
-                let found = (expected.values())
-                    .find(|&(value, spot)| spot == Spot::Memory && self.slots.of(value) == written);
-                *slot_in(&mut contents, index(written))? =
-                    found.map_or(Content::Unknown, |(value, _)| Content::Value(value));
+        let slots = self.allocation.slots(code.blocks[entry].owner);
+        let mut contents = Contents {
+            registers: vec![None; 64],
+            slots: vec![None; usize::try_from(slots).expect("u32 fits usize")],
+        };
+        let state = self.scanned.states.entering(liveness, entry);
+        for &param in code.params(entry) {
+            if let Some(Spot::Register(reg)) = state.spot(param) {
+                *contents.at(Place::Register(reg))? = Some(param);
             }
         }
         Ok(contents)
     }
-}
 
-fn slot_writes<R: Register>(allocation: &Allocation<R>) -> Vec<Write> {
-    let stored = allocation
-        .stores
-        .all()
-        .iter()
-        .map(|store: &Store<R>| Write {
-            at: store.at.index(),
-            slot: index(store.slot),
-            value: store.value,
-        });
-    let moved = (allocation.transitions.all().iter()).filter_map(|transition: &Transition<R>| {
-        match transition.to {
-            Location::Spill(slot) => Some(Write {
-                at: transition.at.index(),
-                slot: index(slot),
-                value: transition.value,
-            }),
-            Location::Register(_) => None,
+    /// Turns the arguments an edge passes into the parameters they become.
+    fn pass(&self, edge: Edge, contents: &mut Contents) -> Result<(), String> {
+        let Input { code, liveness, .. } = self.input;
+        let entering = self.scanned.states.entering(liveness, edge.target);
+        let mut passed = Vec::new();
+        for (&arg, &param) in code.args(edge.args).iter().zip(code.params(edge.target)) {
+            let spot = entering.spot(param).ok_or("a parameter has no place")?;
+            let place = self.slots.place(param, spot);
+            // Where paths do not agree on the argument, neither do they on
+            // the parameter.
+            if *contents.at(place)? == Some(arg) && arg != param {
+                passed.push((param, place));
+            } else if arg != param {
+                *contents.at(place)? = None;
+            }
         }
-    });
-    let mut writes: Vec<_> = stored.chain(moved).collect();
-    writes.sort_unstable();
-    writes
-}
+        // Another parameter may be passed what one of these held before.
+        for &(param, _) in &passed {
+            for content in contents.all().filter(|content| **content == Some(param)) {
+                *content = None;
+            }
+        }
+        for (param, place) in passed {
+            *contents.at(place)? = Some(param);
+        }
+        Ok(())
+    }
 
-fn slot_in(contents: &mut [Content], slot: usize) -> Result<&mut Content, String> {
-    (contents.get_mut(slot)).ok_or_else(|| "a slot is past its function's frame".to_owned())
-}
+    fn block(&self, block: &BlockPoints, contents: &mut Contents) -> Result<(), String> {
+        self.store(block.entry, contents)?;
+        self.check(contents, block.entry)?;
+        for points in &block.instructions {
+            self.instruction(points, contents)?;
+        }
+        contents.copy(&self.moves(block.terminator, |_| true))?;
+        self.check(contents, block.terminator)?;
+        let condition = self.input.code.blocks[block.block].terminator.condition();
+        if let (Some(value), Some(read)) =
+            (condition, self.allocation.conditions[block.block.index()])
+        {
+            contents.expect(value, place(read), block.terminator)?;
+        }
+        Ok(())
+    }
 
-fn index(SpillSlot(slot): SpillSlot) -> usize {
-    usize::try_from(slot).expect("u32 fits usize")
+    fn instruction(&self, points: &InstPoints, contents: &mut Contents) -> Result<(), String> {
+        let inst = &self.input.code.instructions[points.instruction];
+        let mut copies = self.moves(points.early, |_| true);
+        copies.extend(inst.operands.range().map(|at| {
+            Move::between(
+                place(self.allocation.sources[at]),
+                place(self.allocation.operands[at]),
+            )
+        }));
+        contents.copy(&copies)?;
+        self.check(contents, points.early)?;
+        let is_from_register = |from| matches!(from, Location::Register(_));
+        contents.copy(&self.moves(points.late, is_from_register))?;
+        for at in inst.operands.range() {
+            let read = place(self.allocation.operands[at]);
+            contents.expect(self.input.code.operands[at], read, points.late)?;
+        }
+        let overwritten = self.scanned.clobbers[points.instruction].union(inst.scratch);
+        for &reg in &self.input.code.registers {
+            if overwritten.contains(reg) {
+                *contents.at(Place::Register(reg))? = None;
+            }
+        }
+        if let (Some(result), Some(location)) = (
+            inst.result,
+            self.allocation.results[points.instruction.index()],
+        ) {
+            contents.define(result, place(location))?;
+        }
+        contents.copy(&self.moves(points.late, |from| !is_from_register(from)))?;
+        self.store(points.late, contents)?;
+        self.check(contents, points.late)
+    }
+
+    /// The transitions at `point` whose source is one `chosen`.
+    fn moves(&self, point: Point, chosen: impl Fn(Location<R>) -> bool) -> Vec<Move<R>> {
+        (self.allocation.transitions_at(point).iter())
+            .filter(|transition| chosen(transition.from))
+            .map(|transition| Move::between(place(transition.from), place(transition.to)))
+            .collect()
+    }
+
+    fn store(&self, point: Point, contents: &mut Contents) -> Result<(), String> {
+        for (reg, SpillSlot(slot)) in self.allocation.stores_at(point) {
+            contents.copy(&[Move::between(
+                Place::Register(reg),
+                Place::Frame(FrameSlot::at(slot)),
+            )])?;
+        }
+        Ok(())
+    }
+
+    /// Checks that each live value is where the walk says it is.
+    fn check(&self, contents: &mut Contents, point: Point) -> Result<(), String> {
+        for (value, spot) in state(self.input, &self.scanned.states, point)?.values() {
+            contents.expect(value, self.slots.place(value, spot), point)?;
+        }
+        Ok(())
+    }
 }

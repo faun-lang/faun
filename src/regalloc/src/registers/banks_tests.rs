@@ -1,6 +1,7 @@
 use barb::index::{Pool, Range};
 
 use super::states::Spot;
+use super::tests::{Recorded, allocate_recording};
 use super::*;
 use crate::{FunctionId, RegSet};
 

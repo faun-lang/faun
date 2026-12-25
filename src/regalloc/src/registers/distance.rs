@@ -16,8 +16,10 @@ pub(super) const LOOP_EXIT_COST: u32 = 1 << 16;
 pub(super) const NEVER: u32 = u32::MAX;
 
 pub(super) struct Distances {
-    /// Distances beyond each terminator, in live-value order.
+    /// Where each block's part of `out` starts.
     starts: Vec<usize>,
+    /// How far beyond each block's terminator the values live there are
+    /// read, in the order of its live values.
     out: Vec<u32>,
     /// Absolute next read in the current block, or a point beyond its end.
     /// A point plus a loop penalty can exceed u32 even for a valid distance.

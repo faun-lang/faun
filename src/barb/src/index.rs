@@ -295,6 +295,18 @@ impl<I: Id> BitSet<I> {
         }
     }
 
+    /// Remove every member that is not in a set over the same bound.
+    ///
+    /// # Panics
+    ///
+    /// If `other` was built for a different bound.
+    pub fn intersect_with(&mut self, other: &Self) {
+        assert_eq!(self.words.len(), other.words.len(), "sets over one bound");
+        for (stored, &kept) in self.words.iter_mut().zip(&other.words) {
+            *stored &= kept;
+        }
+    }
+
     /// Remove every member of a set over the same bound.
     ///
     /// # Panics

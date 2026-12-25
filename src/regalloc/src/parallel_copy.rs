@@ -35,12 +35,6 @@ impl<R: Register> Move<R> {
         }
     }
 
-    /// The key differs for every move, so a repeated one is found without a
-    /// search.
-    fn key(self) -> [u64; 2] {
-        [key(self.source), key(self.destination)]
-    }
-
     /// A move from a slot to itself needs no register, so it is not in memory.
     const fn is_in_memory(self) -> bool {
         match (self.source, self.destination) {
@@ -244,24 +238,6 @@ impl<R: Register> Planning<R> {
             .extend(redirected);
         self.reader_counts.insert(key(saved), 0);
         self.ready.insert(first);
-    }
-}
-
-/// Tells copies apart as they are requested.
-#[derive(Debug, Default)]
-pub struct Distinct {
-    numbered: Option<HashSet<[u64; 2]>>,
-}
-
-impl Distinct {
-    /// `copies` must be the list that `copy` is about to join.
-    pub fn new_copy<R: Register>(&mut self, copies: &[Move<R>], copy: Move<R>) -> bool {
-        if self.numbered.is_none() && copies.len() < MAX_SEARCHED_COPIES {
-            return !copies.contains(&copy);
-        }
-        self.numbered
-            .get_or_insert_with(|| copies.iter().map(|earlier| earlier.key()).collect())
-            .insert(copy.key())
     }
 }
 

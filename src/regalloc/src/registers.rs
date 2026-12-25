@@ -37,6 +37,7 @@ mod distance;
 mod edges;
 mod flow;
 mod liveness;
+mod numbers;
 mod order;
 mod preferences;
 #[cfg(test)]
@@ -61,6 +62,7 @@ use barb::index::index;
 use crate::Register;
 use flow::Flow;
 use scan::Scanned;
+use slots::Ordered;
 
 index!(pub VReg, BlockId, InstId);
 
@@ -86,22 +88,6 @@ impl<R> Copy for Input<'_, R> {}
 /// Returns an error when `code` contradicts itself or an instruction needs
 /// more registers than there are.
 pub fn allocate<R: Register>(code: &Code<R>) -> Result<(Liveness, Allocation<R>), String> {
-    let allocated = allocate_recording(code)?;
-    Ok((allocated.liveness, allocated.allocation))
-}
-
-/// An allocation, and the walk's record that the tests look into.
-struct Recorded<R> {
-    liveness: Liveness,
-    allocation: Allocation<R>,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only tests look at every point")
-    )]
-    states: states::States<R>,
-}
-
-fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String> {
     code.verify()?;
     let flow = Flow::new(code);
     let liveness = Liveness::build(code, &flow)?;
@@ -110,19 +96,24 @@ fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String
         flow: &flow,
         liveness: &liveness,
     };
+    let (_, allocation) = run(input)?;
+    Ok((liveness, allocation))
+}
+
+/// Also returns what the walk decided, which tests look into.
+fn run<R: Register>(input: Input<'_, R>) -> Result<(Scanned<R>, Allocation<R>), String> {
     let scanned = scan::scan(input)?;
     let stores = spills::place_stores(input, &scanned);
-    let mut slots = slots::share(input, &scanned.spilled);
-    let mut edges = edges::plan(input, &scanned.states, &stores, &slots)?;
-    let frames = slots::put_busiest_first(input, &scanned, &stores, &mut slots, &mut edges);
+    let shared = slots::share(input, &scanned.spilled);
+    let edges = edges::plan(input, &scanned.states, &stores, &shared.slots)?;
+    let Ordered {
+        slots,
+        edges,
+        frames,
+    } = shared.put_in_order(input, &scanned, &stores, edges);
     let allocation = allocation::assemble(input, &scanned, &stores, &slots, edges, frames);
     if cfg!(debug_assertions) {
         verify::verify(input, &scanned, &slots, &allocation)?;
     }
-    let Scanned { states, .. } = scanned;
-    Ok(Recorded {
-        liveness,
-        allocation,
-        states,
-    })
+    Ok((scanned, allocation))
 }

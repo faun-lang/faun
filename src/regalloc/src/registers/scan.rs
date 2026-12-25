@@ -56,6 +56,12 @@ pub(super) struct Shift<R> {
     pub(super) to: Spot<R>,
 }
 
+impl<R> Shift<R> {
+    pub(super) const fn is_to_memory(&self) -> bool {
+        matches!((&self.from, &self.to), (Spot::Register(_), Spot::Memory))
+    }
+}
+
 /// # Errors
 ///
 /// Returns an error when an instruction needs more registers than there are.
