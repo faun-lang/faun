@@ -52,9 +52,10 @@ apply to all of it. `i` ignores the case of ASCII letters, `m` lets `^` and
   and tighter than `|`, as in RE#. A literal `&` or `~` is escaped.
 - A match starts and ends between Unicode scalars, in a string and in bytes,
   even when the match is empty. Offsets are in bytes.
-- Groups divide the match from left to right. Of two parts in sequence, the
-  first takes as much of the match as it can, so `(a|ab)(c|bcd)` captures `ab`
-  and `c` in `abcd`. A group that is repeated has its last repetition.
+- Groups divide the selected match from left to right. In `abcd`, both
+  `a` + `bcd` + an empty group and `ab` + `c` + `d` match `(a|ab)(c|bcd)(d*)`.
+  The first group takes the longer `ab`, so the captures are `ab`, `c` and `d`.
+  A repeated group captures its last repetition.
 - An invalid pattern is an error value with the byte offset of the problem and
   its cause as a tag, which `?` combines with a caller's own errors.
 - A pattern written as a literal is compiled once, when the program starts and
