@@ -141,13 +141,18 @@ impl Lowering<'_> {
 /// The search counter `count` advanced by the `skip` bytes passed over, in
 /// the counter's own class.
 fn counted(b: &mut Builder, count: ValueId, skip: ValueId) -> ValueId {
+    let class = b.class(count);
+    if class == Class::Natural {
+        let skip = b.convert(class, skip);
+        return b.binary(Binary::Add, count, skip);
+    }
     let value = b.convert(Class::Word, count);
     let total = b.binary(Binary::Add, value, skip);
-    b.convert(b.class(count), total)
+    b.convert(class, total)
 }
 
 /// How a search matches a byte, the byte it compares with, and the count of
-/// misses it adds to, when the byte fits eight bits and the count a word.
+/// misses it adds to, when the byte fits eight bits and the count is a number.
 fn search_operands(
     b: &mut Builder,
     search: &Search,
@@ -155,7 +160,9 @@ fn search_operands(
 ) -> Option<(Match, ValueId, Option<ValueId>)> {
     let count = match search.counter.and_then(|at| locals[at].as_ref()) {
         None => None,
-        Some(&LoweredValue::One(count)) if b.class(count).fits(Class::Word, b.word()) => {
+        Some(&LoweredValue::One(count))
+            if b.class(count) == Class::Natural || b.class(count).fits(Class::Word, b.word()) =>
+        {
             Some(count)
         }
         Some(_) => return None,

@@ -467,6 +467,37 @@ fn finds_pairs(program: &Executable, arms: &str) {
     }
 }
 
+/// A walk may count from a number of any size.
+#[test]
+fn a_search_adds_to_a_count_past_a_word() {
+    let source = r#"
+        find : (List(U8), Nat) -> Nat
+        find([], at) -> at
+        find(['!', *_], at) -> at
+        find([_, *rest], at) -> find(rest, at + 1)
+        main!(host) -> (
+          text = host.stdin.read_all!().ok_or([])
+          host.println!("${find(text, 18446744073709551600 * text.size())}")
+          host.exit!(0)
+        )
+    "#;
+    assert_eq!(
+        Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Equal)),
+        1
+    );
+    let program = Package::new("counted", source).compile();
+    for (input, expected) in [
+        ("", "0"),
+        ("a", "18446744073709551601"),
+        ("ab!", "55340232221128654802"),
+    ] {
+        assert_eq!(
+            program.run(input.as_bytes()).written,
+            format!("{expected}\n")
+        );
+    }
+}
+
 /// `Str.split` searches for the separator's first byte, read from input,
 /// and keeps every piece, an empty one at either end included.
 #[test]
