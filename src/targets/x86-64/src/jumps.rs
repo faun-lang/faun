@@ -18,9 +18,15 @@ pub(crate) fn finish(code: &mut Code<Inst>) {
     crate::vector_loops::schedule(code);
 }
 
-// Several arms can jump to a common loop test. Copy it once per edge so
-// the next iteration needs just the conditional branch. The exit must
-// transfer control too, since the copy has a different successor.
+/// Replaces a jump to the test of a loop with the test itself, so that each
+/// iteration has one jump and not two:
+///
+/// ```text
+/// jump test             if below body
+/// ...                   jump out
+/// test: if below body   ...
+/// jump out
+/// ```
 fn copy_loop_tests(code: &mut Code<Inst>) -> bool {
     let mut runs = Vec::new();
     for (at, &inst) in code.insts().iter().enumerate() {
@@ -39,6 +45,8 @@ fn copy_loop_tests(code: &mut Code<Inst>) -> bool {
     !runs.is_empty()
 }
 
+/// Finds the test at `label`, for a jump at `at`. The jump to the loop's exit
+/// is part of it, because the code after a copy is not the code after the test.
 fn loop_test(code: &Code<Inst>, label: Label, at: usize) -> Option<Range<usize>> {
     let start = code.position(label)?;
     let insts = code.insts();
@@ -69,8 +77,10 @@ fn loop_test(code: &Code<Inst>, label: Label, at: usize) -> Option<Range<usize>>
     Some(start..exit + 1)
 }
 
+/// The comparison that set the flags.
 struct Comparison {
     instruction: Inst,
+    /// Conditions that do not hold, because the code would have jumped.
     untaken: Vec<Condition>,
 }
 
@@ -82,6 +92,8 @@ impl Comparison {
         }
     }
 
+    /// Returns whether the jump is needed. A second one on the same condition
+    /// is never taken.
     fn record_jump(&mut self, condition: Condition) -> bool {
         if self.untaken.contains(&condition) {
             return false;
@@ -97,30 +109,48 @@ impl Comparison {
         !effects.changes_flags && !effects.writes.intersects(compared)
     }
 
-    /// Whether the flags answer the compare `inst` too, with `next`, which
-    /// reads it, changed where they say it another way.
+    /// Whether `inst` is needless because of this comparison. `tested` is the
+    /// condition of the jump after `inst`.
     ///
-    /// Where the first of two floats is not above the second, the second is
-    /// above the first unless the two are equal or unordered, which the flags
-    /// both call equal.
-    fn answers(&self, inst: Inst, next: Option<&mut Inst>) -> bool {
+    /// Say that `a` was compared with `b`, and was not above it. Then `b` is
+    /// above `a` unless the two are equal or one is a NaN, and the flags are
+    /// `Equal` in both of those cases. So a comparison of `b` with `a` is
+    /// needless if the jump tests `NotEqual` in place of `Above`.
+    ///
+    /// Lowering writes a float comparison for each jump, so nothing after that
+    /// jump reads the flags of the comparison removed here.
+    fn repeats(&self, inst: Inst, tested: Option<Condition>) -> Option<Repeat> {
         if self.instruction == inst {
-            return true;
+            return Some(Repeat::Same);
         }
         let Inst::FloatCompare { left, right, bits } = inst else {
-            return false;
+            return None;
         };
-        let (left, right) = (right, left);
-        self.instruction == Inst::FloatCompare { left, right, bits }
-            && self.untaken.contains(&Condition::Above)
-            && next.is_some_and(test_equal)
+        let reversed = Inst::FloatCompare {
+            left: right,
+            right: left,
+            bits,
+        };
+        if self.instruction != reversed || !self.untaken.contains(&Condition::Above) {
+            return None;
+        }
+        match tested? {
+            Condition::Above => Some(Repeat::Reversed(Condition::NotEqual)),
+            Condition::NotAbove => Some(Repeat::Reversed(Condition::Equal)),
+            _ => None,
+        }
     }
 }
 
-/// Two shifts by one distance each test whether it is under the word size,
-/// and the two tests are written one after the other, with the first
-/// branch between them. The test that one float is below another is two
-/// compares, one each way, and the flags of the first answer both.
+enum Repeat {
+    Same,
+    /// The next jump has to test this condition instead.
+    Reversed(Condition),
+}
+
+/// Removes a comparison if the flags already hold its result. For example, two
+/// shifts by the same count each compare it with 64, with only the jump of the
+/// first between them. A test of `a < b` on floats compares them once each way.
 fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
     let labelled = landings(code, &[]);
     let mut kept = vec![true; code.insts().len()];
@@ -131,25 +161,30 @@ fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
         if labelled[at] != 0 {
             flags = None;
         }
-        if is_register_compare(inst) {
-            let next = insts.get_mut(at + 1).filter(|_| labelled[at + 1] == 0);
-            match &flags {
-                Some(comparison) if comparison.answers(inst, next) => kept[at] = false,
-                _ => flags = Some(Comparison::new(inst)),
+        match inst {
+            _ if is_register_compare(inst) => {
+                // A jump that others land on is needed as it is.
+                let next = insts.get_mut(at + 1).filter(|_| labelled[at + 1] == 0);
+                let tested = next.and_then(tested_condition);
+                let repeat = flags
+                    .as_ref()
+                    .and_then(|held| held.repeats(inst, tested.as_deref().copied()));
+                kept[at] = repeat.is_none();
+                match (repeat, tested) {
+                    (Some(Repeat::Reversed(condition)), Some(tested)) => *tested = condition,
+                    (Some(_), _) => {}
+                    (None, _) => flags = Some(Comparison::new(inst)),
+                }
             }
-            continue;
-        }
-        let Some(comparison) = &mut flags else {
-            continue;
-        };
-        if let Inst::Jump {
-            condition: Some(condition),
-            ..
-        } = inst
-        {
-            kept[at] = comparison.record_jump(condition);
-        } else if !comparison.holds_after(inst) {
-            flags = None;
+            Inst::Jump {
+                condition: Some(condition),
+                ..
+            } => {
+                if let Some(held) = &mut flags {
+                    kept[at] = held.record_jump(condition);
+                }
+            }
+            _ => flags = flags.filter(|held| held.holds_after(inst)),
         }
     }
     let dropped = kept.iter().any(|&keep| !keep);
@@ -159,7 +194,15 @@ fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
     dropped
 }
 
-/// Whether `inst` only compares registers, and constants with registers.
+/// The condition that a jump tests.
+const fn tested_condition(jump: &mut Inst) -> Option<&mut Condition> {
+    match jump {
+        Inst::Jump { condition, .. } => condition.as_mut(),
+        _ => None,
+    }
+}
+
+/// Whether `inst` compares a register with a register or a constant.
 const fn is_register_compare(inst: Inst) -> bool {
     matches!(
         inst,
@@ -171,24 +214,6 @@ const fn is_register_compare(inst: Inst) -> bool {
             ..
         } | Inst::FloatCompare { .. }
     )
-}
-
-/// Make a jump where floats are above, or are not, one where they are not
-/// equal, or are.
-const fn test_equal(inst: &mut Inst) -> bool {
-    let Inst::Jump {
-        condition: Some(condition),
-        ..
-    } = inst
-    else {
-        return false;
-    };
-    *condition = match condition {
-        Condition::Above => Condition::NotEqual,
-        Condition::NotAbove => Condition::Equal,
-        _ => return false,
-    };
-    true
 }
 
 #[cfg(test)]
@@ -265,9 +290,10 @@ mod tests {
         }
     }
 
-    /// The jump on `last` after a compare of two floats the other way round
-    /// from one before it, if that one's flags answer it. A jump on `first`
-    /// is between them, and `between`, with a landing before it if `lands`.
+    /// Writes a comparison of two floats, a jump on `first`, `between`, the
+    /// comparison the other way round and a jump on `last`. If the second
+    /// comparison is dropped, returns the condition of the last jump. If
+    /// `lands`, the first jump goes to `between`.
     fn reversed([first, last]: [Condition; 2], between: Inst, lands: bool) -> Option<Condition> {
         let mut code = Code::default();
         let label = code.label();
@@ -310,10 +336,10 @@ mod tests {
         let other = copy(Reg::Xmm4);
         assert_eq!(reversed([Above; 2], other, false), Some(NotEqual));
         assert_eq!(reversed([Above, NotAbove], other, false), Some(Equal));
-        // Above, or not known; an operand written; and a jump on a flag the
-        // first compare gives another meaning.
+        // The first float is above the second, or could be.
         assert_eq!(reversed([NotAbove, Above], other, false), None);
         assert_eq!(reversed([Above; 2], other, true), None);
+        // An operand changes.
         assert_eq!(reversed([Above; 2], copy(Reg::Xmm1), false), None);
         assert_eq!(reversed([Above; 2], copy(Reg::Xmm2), false), None);
         assert_eq!(reversed([Above, Below], other, false), None);
