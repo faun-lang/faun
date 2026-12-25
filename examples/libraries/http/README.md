@@ -76,7 +76,7 @@ and the program passes the stream's bytes to the other library from then on, as
   the threads that `parallel` needs. The protocol itself runs anywhere.
 - On one core the server takes about a quarter fewer requests a second than one over the
   [poller](../poller/README.md), for the reasons in [the notes on
-  tasks](../../../docs/tasks.md#what-is-missing).
+  tasks](../../../docs/tasks.md#limitations).
 
 ## Examples
 
