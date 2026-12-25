@@ -20,6 +20,8 @@ pub(super) enum Known {
 pub(super) struct Contents {
     known: RegSet,
     /// This has an entry for each register, but only those of `known` count.
+    /// Every instruction forgets the registers it writes, and with a set that
+    /// is a single operation.
     values: [Known; 32],
 }
 
@@ -155,6 +157,44 @@ mod tests {
         assert!(!still_known(|b| b.choose(is_zero, other, set)));
     }
 
+    /// Whether setting `rcx` to 7 after `write` needs no instruction.
+    fn holds_seven(write: impl FnOnce(&mut Assembler)) -> bool {
+        let mut b = Assembler::default();
+        write(&mut b);
+        let before = b.clone().finish().unwrap().instructions().len();
+        b.materialize(Reg::Rcx, 7);
+        b.finish().unwrap().instructions().len() == before
+    }
+
+    #[test]
+    fn a_value_written_by_code_that_may_be_skipped_is_not_known() {
+        let set = |b: &mut Assembler| b.materialize(Reg::Rcx, 7);
+        assert!(holds_seven(set));
+        assert!(!holds_seven(|b| b.unless(Condition::Equal, set)));
+        // The second part runs instead of the first, so it needs the value too.
+        assert!(holds_seven(|b| b.choose(Condition::Equal, set, set)));
+        let mut b = Assembler::default();
+        b.choose(Condition::Equal, set, set);
+        let sets = |inst: &&Inst| matches!(inst, Inst::Pop { dst: Reg::Rcx });
+        let program = b.finish().unwrap();
+        assert_eq!(program.instructions().iter().filter(sets).count(), 2);
+    }
+
+    #[test]
+    fn the_low_half_of_an_address_is_not_known() {
+        let mut b = Assembler::default();
+        let data = faun_machine::ir::DataId(0);
+        b.load_data_address(Reg::Rcx, data);
+        b.mov_reg(Reg::Rax, Reg::Rcx, RegisterWidth::Low32);
+        b.load_data_address(Reg::Rax, data);
+        let copy = Inst::Move {
+            dst: Reg::Rax,
+            src: Reg::Rcx,
+            width: RegisterWidth::Word,
+        };
+        assert_eq!(b.finish().unwrap().instructions()[2..], [copy]);
+    }
+
     #[test]
     fn a_folded_constant_is_no_longer_in_its_register() {
         assert!(!still_known(|b| {
@@ -183,17 +223,20 @@ mod tests {
     }
 
     #[test]
-    fn a_value_in_another_register_is_copied() {
-        let mut b = Assembler::default();
-        b.materialize(Reg::Rcx, VALUE);
-        b.materialize(Reg::Rdx, VALUE);
-        assert_eq!(
-            b.finish().unwrap().instructions()[1],
-            Inst::Move {
-                dst: Reg::Rdx,
-                src: Reg::Rcx,
-                width: RegisterWidth::Low32
-            }
-        );
+    fn a_value_in_another_register_is_copied_unless_it_is_zero() {
+        let second = |value| {
+            let mut b = Assembler::default();
+            b.materialize(Reg::Rcx, value);
+            b.materialize(Reg::Rdx, value);
+            b.finish().unwrap().instructions()[1]
+        };
+        let copy = |width| Inst::Move {
+            dst: Reg::Rdx,
+            src: Reg::Rcx,
+            width,
+        };
+        assert_eq!(second(VALUE), copy(RegisterWidth::Low32));
+        assert_eq!(second(1 << 40), copy(RegisterWidth::Word));
+        assert_eq!(second(0), Inst::XorSelf { dst: Reg::Rdx });
     }
 }

@@ -224,7 +224,7 @@ const fn is_register_compare(inst: Inst) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::{Reg, RegisterWidth};
+    use crate::machine::{Against, FrameSlot, Memory, MemoryWidth, Reg, RegisterWidth};
 
     fn jump(condition: Option<Condition>, target: Label) -> Inst {
         Inst::Jump { condition, target }
@@ -267,6 +267,66 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum Part {
+        Body,
+        /// A jump to the test.
+        Jump,
+        Test,
+    }
+
+    /// Whether the jump of a loop with these `parts`, in order, is replaced by
+    /// a copy of the loop's test. The test is `compare`, a jump to the body,
+    /// `after` and a jump out of the loop.
+    fn copies(parts: [Part; 3], compare: Inst, after: Option<Inst>) -> bool {
+        let mut code = Code::default();
+        let [body, test, exit] = [(); 3].map(|()| code.label());
+        for part in parts {
+            match part {
+                Part::Body => {
+                    code.bind(body);
+                    code.push(Inst::XorSelf { dst: Reg::Rcx });
+                }
+                Part::Jump => code.push(jump(None, test)),
+                Part::Test => {
+                    code.bind(test);
+                    code.push(compare);
+                    code.push(jump(Some(Condition::Below), body));
+                    if let Some(inst) = after {
+                        code.push(inst);
+                    }
+                    code.push(jump(None, exit));
+                }
+            }
+        }
+        code.bind(exit);
+        code.push(Inst::Return);
+        copy_loop_tests(&mut code)
+    }
+
+    #[test]
+    fn copies_a_loop_test_to_a_jump_only_after_the_body() {
+        use Part::{Body, Jump, Test};
+        let compare = Inst::CompareMemory {
+            width: MemoryWidth::Word,
+            memory: Memory::Frame(FrameSlot::at(0)),
+            against: Against::Immediate(1),
+        };
+        let result = Inst::Move {
+            dst: Reg::Rax,
+            src: Reg::Rcx,
+            width: RegisterWidth::Word,
+        };
+        let loops = [Body, Jump, Test];
+        assert!(copies(loops, compare, None));
+        assert!(copies(loops, compare, Some(result)));
+        let other = Inst::Increment { dst: Reg::Rax };
+        assert!(!copies(loops, compare, Some(other)));
+        assert!(!copies(loops, other, None));
+        assert!(!copies([Jump, Body, Test], compare, None));
+        assert!(!copies([Test, Body, Jump], compare, None));
+    }
+
     #[test]
     fn drops_repeated_comparison() {
         for written in [Reg::Rcx, Reg::Rax] {
@@ -293,6 +353,26 @@ mod tests {
             let kept = if written == Reg::Rax { 7 } else { 5 };
             assert_eq!(code.insts().len(), kept, "{written:?} written between");
         }
+    }
+
+    #[test]
+    fn keeps_a_reversed_comparison_whose_jump_is_jumped_to() {
+        let mut code = Code::default();
+        let [away, last] = [(); 2].map(|()| code.label());
+        let compare = |left, right| Inst::FloatCompare {
+            left,
+            right,
+            bits: 64,
+        };
+        code.push(jump(Some(Condition::Equal), last));
+        code.push(compare(Reg::Xmm1, Reg::Xmm2));
+        code.push(jump(Some(Condition::Above), away));
+        code.push(compare(Reg::Xmm2, Reg::Xmm1));
+        code.bind(last);
+        code.push(jump(Some(Condition::Above), away));
+        code.bind(away);
+        code.push(Inst::Return);
+        assert!(!drop_repeated_compares(&mut code));
     }
 
     /// Writes a comparison of two floats, a jump on `first`, `between`, the
@@ -344,6 +424,9 @@ mod tests {
         // The first float is above the second, or could be.
         assert_eq!(reversed([NotAbove, Above], other, false), None);
         assert_eq!(reversed([Above; 2], other, true), None);
+        // The flags change.
+        let zero = Inst::XorSelf { dst: Reg::Rax };
+        assert_eq!(reversed([Above; 2], zero, false), None);
         // An operand changes.
         assert_eq!(reversed([Above; 2], copy(Reg::Xmm1), false), None);
         assert_eq!(reversed([Above; 2], copy(Reg::Xmm2), false), None);

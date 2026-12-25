@@ -237,7 +237,7 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("width", [12, 35, 15]),
     ("argc", [14, 41, 28]),
     ("expressions", [14, 39, 21]),
-    ("hello", [308, 201, 311]),
+    ("hello", [306, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
     ("runtime Mul", [166, 209, 142]),

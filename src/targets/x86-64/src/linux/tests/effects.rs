@@ -291,6 +291,14 @@ fn memory() -> Vec<Inst> {
             src: Reg::Rsi,
             slot,
         },
+        Inst::LoadShared {
+            dst: Reg::Rsi,
+            base,
+        },
+        Inst::ExchangeMemory {
+            base,
+            with: Reg::Rsi,
+        },
     ];
     for against in [
         Against::Left(Reg::Rsi),
@@ -709,7 +717,8 @@ impl<'a> Run<'a> {
 /// Each of the two is also compared with a run that leaves the instruction
 /// out. The instruction may only change what the effects list.
 ///
-/// This leaves out the instructions that move `rsp` or go somewhere else.
+/// This leaves out the instructions that move `rsp` or go somewhere else, and
+/// `LoadThread`, since the program has no thread block.
 #[test]
 fn an_instruction_reads_and_changes_only_what_its_effects_list() {
     if !(std::is_x86_feature_detected!("avx2")

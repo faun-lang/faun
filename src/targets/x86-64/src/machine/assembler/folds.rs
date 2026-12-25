@@ -662,7 +662,8 @@ fn nonzero_by_flags(insts: &[Inst], reg: Reg, tested: u16) -> Option<Condition> 
     // are zero.
     let covers = |wrote| wrote <= 32 || tested > 32;
     let shown = match *insts.iter().rev().take(REACH).find(changes)? {
-        Inst::SetIf { condition, dst } if dst == reg => return Some(condition),
+        // It leaves the flags alone, so it was found because it writes `reg`.
+        Inst::SetIf { condition, .. } => return Some(condition),
         Inst::Narrow { dst, bits } => dst == reg && Narrowing::of(bits).sets_flags(),
         Inst::Alu { op, dst, bits, .. } | Inst::AluImmediate { op, dst, bits, .. } => {
             dst == reg && op.writes_plain_result() && covers(bits)
@@ -679,20 +680,166 @@ mod tests {
     use super::*;
     use crate::machine::{FrameSlot, IndexedAddress};
 
-    /// A channel's end reads whether the other is closed and then what it
-    /// wrote. Folding the first read into its comparison would swap the two.
-    #[test]
-    fn shared_load_stays_before_later_loads() {
+    /// The instructions that `write` leaves.
+    fn written(write: impl FnOnce(&mut Assembler)) -> Vec<Inst> {
         let mut builder = Assembler::default();
-        builder.load_shared(Reg::Rax, Reg::Rdi);
-        builder.load_shared(Reg::Rcx, Reg::Rsi);
-        assert!(!builder.fold_compared_load(Reg::Rax, Against::Immediate(0), 64));
-        assert_eq!(builder.finish().unwrap().instructions().len(), 2);
+        write(&mut builder);
+        builder.finish().unwrap().instructions().to_vec()
+    }
 
+    #[test]
+    fn the_flags_show_whether_the_last_result_is_zero() {
+        use Condition::{Above, NotEqual};
+        fn shown(write: impl FnOnce(&mut Assembler)) -> Option<Condition> {
+            let mut builder = Assembler::default();
+            write(&mut builder);
+            builder.nonzero_by_flags(Reg::Rax)
+        }
+        let (rax, rcx) = (Reg::Rax, Reg::Rcx);
+        let right = ShiftDirection::Right;
+        assert_eq!(shown(|b| b.alu(Alu::Add, rax, rcx, 64)), Some(NotEqual));
+        assert_eq!(shown(|b| b.shift(right, rax, 1, 64)), Some(NotEqual));
+        assert_eq!(shown(|b| b.narrow(rax, 5)), Some(NotEqual));
+        assert_eq!(shown(|b| b.set_if(Above, rax)), Some(Above));
+        // The flags describe another register.
+        assert_eq!(shown(|b| b.alu(Alu::Add, rcx, rax, 64)), None);
+        assert_eq!(shown(|b| b.shift(right, rcx, 1, 64)), None);
+        assert_eq!(shown(|b| b.narrow(rcx, 5)), None);
+        // The flags describe a comparison, or are those of before a shift by
+        // zero.
+        assert_eq!(shown(|b| b.alu(Alu::Compare, rax, rcx, 64)), None);
+        assert_eq!(shown(|b| b.shift(right, rax, 0, 64)), None);
+        // Another instruction changes the flags, or the register.
+        let add = |b: &mut Assembler| b.alu(Alu::Add, rax, rcx, 64);
+        let compared = shown(|b| {
+            add(b);
+            b.alu(Alu::Compare, rcx, rcx, 64);
+        });
+        assert_eq!(compared, None);
+        let replaced = shown(|b| {
+            add(b);
+            b.mov_imm32(rax, 1);
+        });
+        assert_eq!(replaced, None);
+    }
+
+    #[test]
+    fn drops_only_a_test_of_whether_a_number_is_zero() {
         let mut builder = Assembler::default();
-        builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 0);
-        builder.load(MemoryWidth::Word, Reg::Rcx, Reg::Rsi, 0);
-        assert!(builder.fold_compared_load(Reg::Rax, Against::Immediate(0), 64));
+        builder.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
+        builder.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
+        assert!(!builder.drop_zero_test(Reg::Rax, 64));
+        // The flags are `Above`, not `NotEqual`, if this sets `rax` to one.
+        builder.set_if(Condition::Above, Reg::Rax);
+        builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+        assert!(!builder.drop_zero_test(Reg::Rax, 64));
+        assert_eq!(builder.finish().unwrap().instructions().len(), 4);
+    }
+
+    #[test]
+    fn a_condition_is_tested_only_through_its_own_register() {
+        let (rax, rcx) = (Reg::Rax, Reg::Rcx);
+        for (dst, left, right) in [(rcx, rax, rax), (rax, rcx, rax), (rax, rax, rcx)] {
+            let mut builder = Assembler::default();
+            builder.set_if(Condition::Above, dst);
+            builder.alu(Alu::Test, left, right, 64);
+            assert_eq!(builder.fold_test_of_condition(rax), None);
+        }
+    }
+
+    #[test]
+    fn zero_folds_into_every_operation() {
+        let folded = |op| {
+            written(|b| {
+                b.xor_self(Reg::Rcx);
+                assert!(b.fold_alu_immediate(op, Reg::Rax, Reg::Rcx, 64));
+            })
+        };
+        let test = Inst::Alu {
+            op: Alu::Test,
+            dst: Reg::Rax,
+            src: Reg::Rax,
+            bits: 64,
+        };
+        assert_eq!(folded(Alu::Compare), [test]);
+        let and = Inst::AluImmediate {
+            op: Alu::And,
+            dst: Reg::Rax,
+            immediate: 0,
+            bits: 64,
+        };
+        assert_eq!(folded(Alu::And), [and]);
+    }
+
+    #[test]
+    fn a_constant_added_to_itself_stays() {
+        let mut builder = Assembler::default();
+        builder.mov_imm32(Reg::Rcx, 5);
+        assert!(!builder.fold_sum(Reg::Rax, Reg::Rcx, Reg::Rcx, 64));
+    }
+
+    #[test]
+    fn a_word_takes_only_an_immediate_whose_sign_extends_to_it() {
+        let stored = |width| {
+            let mut builder = Assembler::default();
+            builder.mov_imm32(Reg::Rdx, u32::MAX);
+            let address = Address {
+                base: Reg::Rcx,
+                index: None,
+                scale: 0,
+            };
+            builder.fold_store_immediate(width, Reg::Rdx, address, 0)
+        };
+        assert!(stored(MemoryWidth::Bits32));
+        assert!(!stored(MemoryWidth::Word));
+    }
+
+    #[test]
+    fn a_constant_joins_only_the_product_it_is_added_to() {
+        let joined = |dst, bits| {
+            let insts = written(|b| {
+                b.mov_imm32(Reg::Rcx, 9);
+                assert!(b.fold_multiply_immediate(Reg::Rax, Reg::Rcx, 32));
+                b.mov_imm32(Reg::Rcx, 100);
+                assert!(b.fold_alu_immediate(Alu::Add, dst, Reg::Rcx, bits));
+            });
+            insts.len() == 1
+        };
+        assert!(joined(Reg::Rax, 32));
+        assert!(!joined(Reg::Rdx, 32));
+        assert!(!joined(Reg::Rax, 64));
+    }
+
+    #[test]
+    fn folds_a_copy_only_from_a_general_register_into_its_own_reader() {
+        let copied_from = |src, fold: fn(&mut Assembler)| {
+            let insts = written(|b| {
+                b.mov_reg(Reg::Rdi, src, RegisterWidth::Word);
+                fold(b);
+            });
+            !insts.iter().any(|inst| matches!(inst, Inst::Move { .. }))
+        };
+        let folds: [fn(&mut Assembler); 3] = [
+            |b| {
+                b.test_low_bits_of_copied(Reg::Rdi, 1);
+            },
+            |b| b.shift(ShiftDirection::Left, Reg::Rdi, 1, 64),
+            |b| {
+                b.alu_immediate(Alu::Subtract, Reg::Rdi, 1, 64);
+                b.subtract_from_copied(Reg::Rdi);
+            },
+        ];
+        for fold in folds {
+            assert!(copied_from(Reg::R13, fold));
+            assert!(!copied_from(Reg::Xmm3, fold));
+        }
+        assert!(!copied_from(Reg::R13, |b| {
+            b.shift(ShiftDirection::Right, Reg::Rdi, 1, 64);
+        }));
+        assert!(!copied_from(Reg::R13, |b| {
+            b.alu_immediate(Alu::Subtract, Reg::Rsi, 1, 64);
+            b.subtract_from_copied(Reg::Rdi);
+        }));
     }
 
     #[test]
@@ -772,6 +919,12 @@ mod tests {
 
     #[test]
     fn omits_redundant_exit_narrow() {
+        let kept = written(|b| {
+            b.narrow(Reg::Rcx, 8);
+            b.mov_reg(Reg::Rdi, Reg::Rax, RegisterWidth::Word);
+            b.omit_redundant_exit_narrow();
+        });
+        assert_eq!(kept.len(), 2);
         for (dst, bits, omitted) in [
             (Reg::Rdi, 8, true),
             (Reg::Rdi, 7, false),
@@ -862,6 +1015,9 @@ mod tests {
             assert_eq!(builder.finish().unwrap().instructions(), [test]);
         }
         // Another number, and another register than the one compared with.
+        let mut builder = Assembler::default();
+        builder.materialize_afresh(Reg::Rcx, 1 << 63);
+        assert!(!builder.fold_below_sign_bit(Reg::Rax, Reg::Rdx, 64));
         for (number, right) in [
             (1 << 30, Reg::Rcx),
             (1 << 31, Reg::Rdx),
@@ -1294,17 +1450,22 @@ mod tests {
     #[test]
     fn word_compare_reads_count_through_the_memory_operand() {
         let mut builder = Assembler::default();
+        builder.load(MemoryWidth::Word, Reg::Rcx, Reg::Rdi, 0);
         builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 8);
         builder.alu_immediate(Alu::Compare, Reg::Rax, 1, 64);
+        assert!(!builder.fold_compared_immediate(Reg::Rcx));
         assert!(builder.fold_compared_immediate(Reg::Rax));
         let program = builder.finish().unwrap();
         assert!(matches!(
             program.instructions(),
-            [Inst::CompareMemory {
-                memory: Memory::At(_, 8),
-                against: Against::Immediate(1),
-                ..
-            }]
+            [
+                Inst::Load { .. },
+                Inst::CompareMemory {
+                    memory: Memory::At(_, 8),
+                    against: Against::Immediate(1),
+                    ..
+                }
+            ]
         ));
     }
 
@@ -1330,13 +1491,18 @@ mod tests {
         };
         let register = Against::Right(Reg::Rcx);
         assert!(against(MemoryWidth::Byte, register, 8));
-        assert!(!against(MemoryWidth::Byte, register, 32));
+        assert!(!against(MemoryWidth::Byte, register, 16));
+        assert!(against(MemoryWidth::Bits16, register, 16));
+        assert!(!against(MemoryWidth::Bits16, register, 32));
+        assert!(against(MemoryWidth::Bits16, Against::Immediate(0x7F), 64));
+        assert!(!against(MemoryWidth::Bits16, Against::Immediate(0x80), 64));
         assert!(against(MemoryWidth::Bits32, register, 32));
         assert!(!against(MemoryWidth::Bits32, register, 64));
         assert!(against(MemoryWidth::Word, register, 32));
         assert!(against(MemoryWidth::Byte, Against::Immediate(255), 64));
         assert!(!against(MemoryWidth::Byte, Against::Immediate(256), 64));
         assert!(!against(MemoryWidth::Byte, Against::Immediate(-1), 64));
+        assert!(against(MemoryWidth::Bits32, Against::Immediate(5), 64));
         assert!(against(MemoryWidth::Bits32, Against::Immediate(-1), 32));
         assert!(!against(MemoryWidth::Bits32, Against::Immediate(-1), 64));
     }
@@ -1354,6 +1520,25 @@ mod tests {
             };
             assert_eq!(builder.finish().unwrap().instructions(), [compare]);
         }
+    }
+
+    /// One thread reads whether a channel is closed, and then what the channel
+    /// holds. The comparison must not read the first word after the second.
+    #[test]
+    fn a_comparison_leaves_a_load_of_a_word_that_another_thread_writes() {
+        let folded = |load: fn(&mut Assembler, Reg, Reg)| {
+            let mut builder = Assembler::default();
+            load(&mut builder, Reg::Rax, Reg::Rdi);
+            load(&mut builder, Reg::Rcx, Reg::Rsi);
+            builder.fold_compared_load(Reg::Rax, Against::Immediate(0), 64)
+        };
+        assert!(folded(|b, dst, base| b.load(
+            MemoryWidth::Word,
+            dst,
+            base,
+            0
+        )));
+        assert!(!folded(Assembler::load_shared));
     }
 
     #[test]
@@ -1524,6 +1709,10 @@ mod tests {
         assert!(!builder.is_carry_of_sum(Reg::Rdi, Reg::R14, 64));
         assert!(!builder.is_carry_of_sum(Reg::R14, Reg::Rsi, 64));
         assert!(!builder.is_carry_of_sum(Reg::R14, Reg::Rdi, 32));
+        builder.alu(Alu::Add, Reg::R14, Reg::R14, 64);
+        // A doubled number can carry, but it is never below itself.
+        assert!(!builder.is_carry_of_sum(Reg::R14, Reg::R14, 64));
+        builder.alu(Alu::Add, Reg::R14, Reg::Rdi, 64);
         let after = builder.label();
         builder.bind(after);
         assert!(!builder.is_carry_of_sum(Reg::R14, Reg::Rdi, 64));
