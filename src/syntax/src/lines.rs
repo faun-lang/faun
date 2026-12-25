@@ -735,7 +735,9 @@ fn short(span: Span, source: &str) -> Option<&str> {
 pub(crate) fn discarded_values(tree: &Tree, source: &str) -> Vec<Discard> {
     let mut discards: Vec<_> = tree
         .blocks()
-        .flat_map(|lines| BlockLines::of(&tree[lines]).before)
+        // The last line's value is the block's.
+        .filter_map(|lines| tree[lines].split_last())
+        .flat_map(|(_, before)| before)
         .filter_map(|&line| match line {
             Statement::Value(value) if !tree.may_stand_alone(value, source) => {
                 Some(discarded(tree, value, source))
