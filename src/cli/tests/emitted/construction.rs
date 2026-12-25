@@ -362,6 +362,80 @@ fn written_by(source: &str) -> String {
     run.written
 }
 
+/// A row built only to add to a loop's text is added a piece at a time, of
+/// which only the digits of a number are copied by the routine.
+#[test]
+fn a_loop_adds_the_pieces_of_a_row_to_its_text() {
+    for (text, joins, written) in [
+        (
+            r#"text.lines().fold("", |out, line| out.concat("<${line}>"))"#,
+            0,
+            "<ab><><cd>",
+        ),
+        (
+            r#"text.lines().fold("", |out, line| if line.is_empty() then out else out.concat("<${line}>"))"#,
+            0,
+            "<ab><cd>",
+        ),
+        (
+            r#"text.lines().fold("", |out, line| out.concat(["<", line, ">"].join("")))"#,
+            0,
+            "<ab><><cd>",
+        ),
+        (
+            r#"text.lines().fold("", |out, line| out.concat("<${line.size()}:").concat("${line}>"))"#,
+            1,
+            "<2:ab><0:><2:cd>",
+        ),
+        (
+            r#"text.lines().map(|line| "<${line}>").join(", ")"#,
+            0,
+            "<ab>, <>, <cd>",
+        ),
+    ] {
+        let source = printed(text);
+        let main = Emitted::of(Stage::Target, &source);
+        assert_eq!(
+            main.count(Pattern::CallPrefix("seq.join.")),
+            joins,
+            "{text}"
+        );
+        assert_eq!(written_by(&source), written, "{text}");
+    }
+}
+
+/// A row is built whole where it is read twice, is of the loop's own text, or
+/// goes inside it, and where the routine writes all of a long one.
+#[test]
+fn a_loop_builds_a_row_that_is_more_than_added() {
+    for (row, extends, written) in [
+        (
+            r#"(
+              row = "<${line}>"
+              out.concat(row).concat(row)
+            )"#,
+            4,
+            "<ab><ab><><><cd><cd>",
+        ),
+        (
+            r#"out.concat("<${out}${line}>")"#,
+            4,
+            "<ab><<ab>><<ab><<ab>>cd>",
+        ),
+        (r#"line.concat("<${out}>")"#, 3, "cd<<ab<>>>"),
+        (
+            r#"out.concat("<${line}|${line}|${line}|${line}>")"#,
+            1,
+            "<ab|ab|ab|ab><|||><cd|cd|cd|cd>",
+        ),
+    ] {
+        let source = folded(row);
+        let main = Emitted::of(Stage::Claims, &source);
+        assert_eq!(main.count(Pattern::BufferExtend), extends, "{row}");
+        assert_eq!(written_by(&source), written, "{row}");
+    }
+}
+
 #[test]
 fn a_join_keeps_a_shortened_piece() {
     let source = MAPPED_SLICES.replace(")).join", ").keep(2)).join");

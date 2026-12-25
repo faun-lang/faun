@@ -135,6 +135,7 @@ mod thread;
 mod types;
 mod unbuilt_joins;
 mod uniqueness;
+mod unnest_joins;
 mod unread_params;
 mod unroll;
 mod validate;
