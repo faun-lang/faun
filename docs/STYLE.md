@@ -306,6 +306,53 @@ sidebar. Each group is in source order.
 - **Finish with general methods** such as `equals`, `hash_into` and
   `inspect`.
 
+## Protocols and runners
+
+A library for a protocol or a file format decides what bytes mean. Whatever moves the
+bytes is another library, so that one protocol serves a blocking client, a server of
+many and a test. [http](../examples/libraries/http/README.md) and
+[websocket](../examples/libraries/websocket/README.md) are examples. What a host
+offers is [the host API](language/host.md)'s.
+
+**A protocol is a pure value.**
+
+- **`receive(connection, bytes)` returns the connection and the events,** and
+  `receive_end(connection)` the events of the input having ended. How the input was
+  split never changes the events.
+- **What is to be sent is returned** as a `List(List(U8))`, for `write_pieces!`. If the
+  peer must be answered, a function of the event returns the answer.
+- **Time and randomness are arguments.** Give a random value a type of its own, so
+  that a constant is not passed by mistake.
+- **The caller sets the limits,** and a declared size is compared with its limit before
+  anything is stored.
+- **An event is a declared type** and says what happened. The last one of a connection
+  that failed has the cause as its tag.
+- **Reject what two programs could read differently,** such as two lengths for one
+  message. Check what is sent as well, and compute lengths rather than accept them.
+- **Work is in proportion to the input,** also when it comes a byte at a time.
+  Remember how far a search got.
+
+**A runner has the effects and decides little.** It is a separate package if it needs
+what the protocol does not.
+
+- **A program is a step** from a state and an event to a state and what to do. The
+  runner does all of that before the next event. What it decides itself is pure too.
+- **Every wait for a peer has a limit,** for a whole request and not for each read, and
+  for the first request and the close as well.
+- **Whatever waits for a peer has a limit in bytes.** Stop reading from a peer that is
+  behind, and drop one that is further behind.
+- **To close, finish writing, read until the peer ends,** and limit that by time.
+  Closing with input unread can lose the end of what was sent.
+- **Return only what changed.** State that a loop rebuilds for each event is most of
+  its cost. In it, count events with `U64`, and keep `Nat` for sizes.
+
+**Test the decisions without the system, and the effects with it.**
+
+- Give each example whole, split at every place, and byte by byte. Give a parser every
+  truncation of a sample, and the sample with each byte changed.
+- Run the public conformance suite if there is one, and compare with another program.
+- Test an effect by everything it did in order, and not only by its last result.
+
 ## Documentation
 
 `faun docs` shows the comment directly above a public definition. Its first

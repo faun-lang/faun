@@ -1,0 +1,20 @@
+export {is_hex_digit, hex_value, hex}
+
+is_hex_digit : U8 -> Bool
+is_hex_digit(byte) ->
+  byte.is_ascii_digit() | (byte.to_ascii_lower() >= 'a' & byte.to_ascii_lower() <= 'f')
+expect "09afAF".to_utf8().all(is_hex_digit) & !"/:`g@G".to_utf8().any(is_hex_digit)
+
+# The number a hexadecimal digit stands for.
+hex_value : U8 -> Nat
+hex_value(digit) ->
+  if digit.is_ascii_digit() then (digit - '0').to_nat()
+  else (digit.to_ascii_lower() - 'a').to_nat() + 10
+expect "09aF".to_utf8().map(hex_value) == [0, 9, 10, 15]
+
+hex : Nat -> Str
+hex(number) -> (
+  digit = Str.hex([U8.wrap(number % 16)]).drop_prefix("0")
+  if number < 16 then digit else "${hex(number / 16)}${digit}"
+)
+expect hex(0) == "0" & hex(26) == "1a" & hex(4096) == "1000"

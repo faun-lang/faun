@@ -1,12 +1,7 @@
-# Serves the files in the directory where it runs, reading each one when it is
-# requested. `/` is `index.html`, `/hello/<name>` returns a greeting that
-# `?greeting=` can change, and `/stats` returns the number of requests for each
-# path as JSON.
+# Serve the files beneath where this runs, until Ctrl-C.
 #
-# `route!` is an effect, and reads files through the `Files` in the site's
-# state. A name that uses `..` to leave the directory fails as `Escapes`, so the
-# response is `404`. Ctrl-C stops the server, which then prints what it served.
-# The functions that count and greet are pure, and are tested here.
+# `/` is `index.html`, `/hello/<name>` greets, by `?greeting=` where there is
+# one, and `/stats` counts the requests for each path, as JSON.
 #
 #     cd examples/site && faun run ../site.fn 8080
 
@@ -25,109 +20,97 @@ import http {
   param,
   request_to,
 }
-import faun {close_after!}
-import faun {Ip}
-import faun.host {Host, Files, IoError}
+import faun {Ip, close_after!}
+import faun.host {Files, IoError, with_shared!}
 
-# The state of the site: its files and the counts of requests.
-Site = {files: Files, counts: Counts}
-
-# The number of requests, in total and for each path.
-Counts = {requests: Nat, paths: Map(Str, Nat)}
+# How many requests there were for each path.
+Counts = {requests: Nat, paths: SortedMap(Str, Nat)}
 
 main!(host) -> (
-  port = U16.from_utf8(host.args!().get(1).ok_or("8080".to_utf8()))
-  host.exit!(started!(host, port))
-)
-
-# Serves on `port`, or prints an error when the argument is not a port.
-started! : (Host, Result(U16, [Malformed, TooBig])) => U8
-started!(host, Ok(port)) -> (
+  port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
   host.println!("serving http://127.0.0.1:${port}")
-  (site, status) = serve!(
-    host,
-    {ip: Ip.loopback, port},
-    {files: host.files, counts: {requests: 0, paths: Map.empty}},
-    route!,
+  (served, counts) = with_shared!({requests: 0, paths: SortedMap.empty}, |counts|
+    serve!(host, {ip: Ip.loopback, port}, |request| (
+      counted = counts.change!(|before| (
+        after = count(before, request)
+        (after, after)
+      ))
+      respond!(host.files, counted, request)
+    ))
   )
-  host.println!("stopped after ${site.counts.requests} requests: ${stats(site.counts)}")
-  status
-)
-started!(host, Error(_)) -> (
-  host.eprintln!("a port is a number below 65536")
-  2
-)
-
-# Counts `request` and returns the new state and the response.
-route! : (Site, Request) => (Site, Response)
-route!(site, request) -> (
-  now = {files: site.files, counts: counted(site.counts, request)}
-  (now, answered!(now, request))
+  served is (
+    Ok(_) then (
+      host.println!("stopped after ${counts.requests} requests: ${stats(counts)}")
+      host.exit!(0)
+    )
+    Error(error) then (
+      host.eprintln!("cannot listen: ${error}")
+      host.exit!(1)
+    )
+  )
 )
 
-answered! : (Site, Request) => Response
-answered!(site, {method: Get, segments: ["stats"], *}) -> json(200, stats(site.counts))
-answered!(_, request is {method: Get, segments: ["hello", name], *}) ->
-  greeted(request, name)
-answered!(site, {method: Get, segments: [], *}) -> served!(site.files, "index.html")
-answered!(site, {method: Get, segments: [name], *}) -> served!(site.files, name)
-answered!(_, {method: Get, *}) -> not_found
-answered!(_, _) -> with_header(text(405, "only GET\n"), "Allow", "GET")
-
-# Reads the file `name` and returns it, or `not_found` when it cannot be read.
-served! : (Files, Str) => Response
-served!(files, name) -> (
-  read = contents!(files, name)
-  found(name, read)
+respond! : (Files, Counts, Request) => Response
+respond!(files, counts, request) -> request is (
+  {method: Get | Head, segments: ["stats"], *} then json(200, stats(counts))
+  {method: Get | Head, segments: ["hello", name], *} then greet(request, name)
+  {method: Get | Head, segments: [], *} then send_file!(files, "index.html")
+  {method: Get | Head, segments: [name], *} then send_file!(files, name)
+  {method: Get | Head, *} then not_found
+  _ then with_header(text(405, "only GET\n"), "Allow", "GET, HEAD")
 )
 
-contents! : (Files, Str) => Result(List(U8), IoError)
-contents!(files, name) -> close_after!(files.open!(name)?, .read_all!())
+send_file! : (Files, Str) => Response
+send_file!(files, name) -> read_file!(files, name) is (
+  Ok(contents) then bytes(200, media_type(name), contents)
+  Error(_) then not_found
+)
 
-found : (Str, Result(List(U8), IoError)) -> Response
-found(name, Ok(body)) -> bytes(200, content_type(name), body)
-found(_, Error(_)) -> not_found
+read_file! : (Files, Str) => Result(List(U8), IoError)
+read_file!(files, name) -> close_after!(files.open!(name)?, .read_all!())
 
-content_type : Str -> Str
-content_type(name)
+media_type : Str -> Str
+media_type(name)
   if name.ends_with(".html") then "text/html; charset=utf-8"
   if name.ends_with(".css") then "text/css; charset=utf-8"
   if name.ends_with(".js") then "text/javascript; charset=utf-8"
   if name.ends_with(".json") then "application/json"
   else "application/octet-stream"
 
-# Returns a greeting for `name`, "Hello" unless the query gives another.
-greeted : (Request, Str) -> Response
-greeted(request, name) -> (
+greet : (Request, Str) -> Response
+greet(request, name) -> (
   greeting = param(request, "greeting").ok_or("Hello")
   text(200, "${greeting}, ${name}!\n")
 )
+expect greet(request_to(Get, "/hello/ada?greeting=Good+day"), "ada").body
+  == "Good day, ada!\n".to_utf8()
 
-# Returns `counts` with `request` added under its path.
-counted : (Counts, Request) -> Counts
-counted(counts, request) -> {
-  requests: counts.requests + 1,
-  paths: counts.paths.update_or(request.path, 0, |n| n + 1),
-}
+count : (Counts, Request) -> Counts
+count({requests, paths}, request) ->
+  {requests: requests + 1, paths: paths.update_or(request.path, 0, |before| before + 1)}
 
-# Returns the counts as JSON, with the paths sorted so that the text does not
-# depend on the map's order.
 stats : Counts -> Str
-stats(counts) -> (
-  paths = counts.paths
-    .to_list()
-    .sort_on(|(path, _)| path)
-    .map(|(path, n)| "\"${path}\": ${n}")
+stats({requests, paths}) -> (
+  entries = paths.to_list()
+    .map(|(path, times)| "${json_string(path)}: ${times}")
     .join(", ")
-  "{\"requests\": ${counts.requests}, \"paths\": {${paths}}}"
+  "{\"requests\": ${requests}, \"paths\": {${entries}}}"
 )
-
 expect (
-  counts = counted(
-    counted({requests: 0, paths: Map.empty}, request_to(Get, "/")),
+  counts = count(
+    count({requests: 0, paths: SortedMap.empty}, request_to(Get, "/")),
     request_to(Get, "/stats?pretty"),
   )
   stats(counts) == "{\"requests\": 2, \"paths\": {\"/\": 1, \"/stats\": 1}}"
 )
-expect greeted(request_to(Get, "/hello/ada?greeting=Good+day"), "ada").body
-  == "Good day, ada!\n".to_utf8()
+
+json_string : Str -> Str
+json_string(text) -> (
+  escaped = text.to_utf8().flat_map(|byte| byte is (
+    ('"' | '\\') then ['\\', byte]
+    0..31 then "\\u00${Str.hex([byte])}".to_utf8()
+    _ then [byte]
+  ))
+  Str.from_utf8(['"', *escaped, '"']).ok_or("")
+)
+expect json_string("é\"\n") == "\"é\\\"\\u000a\""

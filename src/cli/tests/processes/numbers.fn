@@ -1,0 +1,56 @@
+# Opens one of each thing, and writes the numbers of what is open to the file
+# `result` each time, since this program may have no streams of its own.
+
+import faun {Ip}
+import faun.host {Host, OutputMode.*, Watcher, shell}
+
+main!(host) -> (
+  host.directories.open!(".") is (
+    Ok(directory) then (
+      write_numbers!(host)
+      _ = directory.close!()
+    )
+    Error(_) then host.exit!(1)
+  )
+  host.programs.open_pipe!() is (
+    Ok({reader, writer}) then (
+      write_numbers!(host)
+      _ = reader.close!()
+      _ = writer.close!()
+    )
+    Error(_) then host.exit!(2)
+  )
+  host.watchers.open!() is (
+    Ok(watcher) then (
+      watch_stops!(host, watcher)
+      _ = watcher.close!()
+    )
+    Error(_) then host.exit!(3)
+  )
+  host.listeners.open!({ip: Ip.loopback, port: 0}) is (
+    Ok(listener) then (
+      write_numbers!(host)
+      _ = listener.close!()
+    )
+    Error(_) then host.exit!(4)
+  )
+  host.exit!(0)
+)
+
+watch_stops! : (Host, Watcher) => {}
+watch_stops!(host, watcher) -> host.stop_requests.watch_with!(watcher, 0) is (
+  Ok(requests) then (
+    write_numbers!(host)
+    requests.close!()
+  )
+  Error(_) then host.exit!(5)
+)
+
+write_numbers! : Host => {}
+write_numbers!(host) -> (
+  host.programs.run!(shell("ls /proc/$PPID/fd", [], host.environment!())) is Ok(ran)
+    else return host.exit!(6)
+  host.files.open_output!("result", Append) is Ok(output) else return host.exit!(7)
+  _ = output.write!(ran.stdout)
+  _ = output.close!()
+)

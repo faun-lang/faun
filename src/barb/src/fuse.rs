@@ -10,6 +10,7 @@ mod exposed;
 mod segments;
 mod together;
 
+use super::pure::Pure;
 use std::rc::Rc;
 
 use super::program::FunctionBody;
@@ -187,7 +188,7 @@ struct Fusion<'a> {
     runs: Option<&'a [FnId]>,
     program: &'a mut Program,
     recognised: Rc<Recognised>,
-    pure: Vec<bool>,
+    pure: Pure,
     producers: HashMap<FnId, Option<Producer>>,
     consumers: HashMap<FnId, Option<Consumer>>,
     fused: HashMap<(FnId, FnId), FnId>,
@@ -211,7 +212,7 @@ impl<'a> Fusion<'a> {
         let recognised = program.recognised();
         Self {
             runs,
-            pure: program.graph().pure(program, &recognised),
+            pure: Pure::of(program),
             recognised,
             producers: HashMap::default(),
             consumers: HashMap::default(),
@@ -451,7 +452,7 @@ impl Fusion<'_> {
     }
 
     fn takes_part(&self, id: FnId) -> bool {
-        self.pure[id.index()] && !self.is_recognised(id)
+        self.pure.contains(id) && !self.is_recognised(id)
     }
 
     fn is_recognised(&self, id: FnId) -> bool {
@@ -730,7 +731,7 @@ impl Fusion<'_> {
         );
         let result = self.program.function(consumer).result;
         let id = self.program.declare(&name, &params, result);
-        self.pure.push(true);
+        self.pure.insert(id);
         let placed = |count: usize, skip: usize, from: usize| -> Vec<Atom> {
             (0..count)
                 .map(|at| match at.cmp(&skip) {
@@ -960,7 +961,7 @@ impl Fusion<'_> {
             return id;
         }
         let id = self.program.declare(super::split::AS_LENGTH, &[ty], ty);
-        self.pure.push(true);
+        self.pure.insert(id);
         self.as_lengths.insert(ty, id);
         id
     }
@@ -1011,7 +1012,7 @@ impl Fusion<'_> {
                 .sequence_over(self.program, SequenceOperation::Prepend, &[ty, ty]);
         let id = found.unwrap_or_else(|| {
             let id = super::sequence::write_prepend(self.program, ty, reverse);
-            self.pure.push(true);
+            self.pure.insert(id);
             id
         });
         self.prepends.insert(ty, id);
@@ -1345,7 +1346,7 @@ impl Fusion<'_> {
         let reader = self
             .program
             .declare(&name, &params, typed(self.program, id, types));
-        self.pure.push(true);
+        self.pure.insert(reader);
         self.reading.push(self.within);
         let mut inner = Scope::at(params.len());
         let result = copy::expr(self.program, id, &map, &mut inner, None);

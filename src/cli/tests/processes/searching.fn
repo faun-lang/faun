@@ -1,0 +1,13 @@
+# Runs `tool` as found in the directories its argument lists.
+
+import faun.host {command}
+
+main!(host) -> (
+  list = host.args!().get(1).ok_or([])
+  environment = host.environment!().insert("PATH", list)
+  host.programs.run!(command("tool", [], environment)) is (
+    Ok(_) then host.println!("ran")
+    Error(error) then host.println!("${error}")
+  )
+  host.exit!(0)
+)

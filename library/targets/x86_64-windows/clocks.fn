@@ -27,7 +27,7 @@ WallClock : [WallClock].(
 # main!(host) -> (
 #   clock = host.monotonic_clock
 #   start = clock.now!()
-#   clock.sleep!(Duration.of_milliseconds(250))
+#   _ = clock.sleep!(Duration.of_milliseconds(250))
 #   slept = clock.now!().since(start)
 #   host.println!("Slept for ${slept.to_text()}")
 #   host.exit!(0)
@@ -39,14 +39,16 @@ MonotonicClock : [MonotonicClock].(
   now!(_) -> Instant(clock!(monotonic))
 
   # Waits until the deadline. Returns immediately if it has passed and may
-  # wake later than requested.
-  sleep_until! : (MonotonicClock, Instant) => {}
-  sleep_until!(_, Instant(deadline)) -> sleeping!(deadline)
+  # wake later than requested. Nothing here stops a program's wait yet.
+  sleep_until! : (MonotonicClock, Instant) => Result({}, [Stopped])
+  sleep_until!(_, Instant(deadline)) -> (
+    sleeping!(deadline)
+    Ok({})
+  )
 
   # Waits at least the given duration. Returns immediately for zero or a
   # negative duration.
-  sleep! : (MonotonicClock, Duration) => {}
-  sleep!(_, duration) if duration <= Duration.zero then {}
+  sleep! : (MonotonicClock, Duration) => Result({}, [Stopped])
   sleep!(clock, duration) -> clock.sleep_until!(clock.now!().shift(duration))
 )
 

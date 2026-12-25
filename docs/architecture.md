@@ -77,6 +77,9 @@ it's worth doing. Make the decision at the first tier that has them all.
 - If a later pass has to work out from loads and branches that a loop is a
   fold, move the decision to Barb, where you can still see the recursive
   definition.
+- Splitting a task where it waits belongs to Barb, which can see effects,
+  recursion and the locals that are read afterwards. The library implements the
+  rest of [tasks](tasks.md).
 - When a decision needs facts from several tiers, record the proof in Barb and
   lower it once. If it depends on a target's limit, pass the limit as an
   argument.

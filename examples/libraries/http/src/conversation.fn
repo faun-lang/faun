@@ -1,0 +1,294 @@
+# The server's side of a connection, over the stream it is on.
+
+import date {date_of_second}
+import faun.host {Host, TcpStream}
+import header {Header, header}
+import limits {Limits, default_limits}
+import method {Method.*}
+import request {Request, request_to}
+import response {Response, text, with_header}
+import server_connection {ServerConnection, RequestEvent, RequestFailure, rejection}
+
+export {
+  Conversation,
+  RequestError,
+  RespondError,
+  SwitchError,
+  ServerSettings,
+  default_server_settings,
+}
+
+# What a server allows its clients. It converses with `clients` at once, and others wait
+# to connect. A connection is closed after `idle` between requests, once a request has
+# taken longer than `receive` to arrive whole, and once a client has taken nothing of a
+# response for `send`. What computes a response is told to stop after `respond`.
+#
+# A request to stop the program ends the connections that wait for a request at once. It
+# lets a response that was begun finish within the same times.
+ServerSettings = {
+  clients: Nat,
+  limits: Limits,
+  idle: Duration,
+  receive: Duration,
+  respond: Duration,
+  send: Duration,
+}
+
+# 10,000 clients, `default_limits`, ten seconds of idleness, thirty for a request, thirty
+# to compute a response, and ten for a client that takes nothing.
+default_server_settings : ServerSettings
+default_server_settings = {
+  clients: 10000,
+  limits: default_limits,
+  idle: Duration.of_seconds(10),
+  receive: Duration.of_seconds(30),
+  respond: Duration.of_seconds(30),
+  send: Duration.of_seconds(10),
+}
+
+# Why there is no next request. `Ended` is how a client leaves. One that was `Rejected`
+# has had the response that says why.
+RequestError = [
+  Ended,
+  Rejected(RequestFailure),
+  TimedOut,
+  Reset,
+  BrokenPipe,
+  Stalled,
+  Stopped,
+  Other(Nat),
+]
+
+# Why a response was not sent.
+RespondError = [NotRequested, TimedOut, Reset, BrokenPipe, Stalled, Stopped, Other(Nat)]
+
+# Why the client was not switched to another protocol.
+SwitchError = [
+  NotOffered,
+  InvalidHeader(Str),
+  TimedOut,
+  Reset,
+  BrokenPipe,
+  Stalled,
+  Stopped,
+  Other(Nat),
+]
+
+# The requests and responses on one connection, in turns: `next_request!`, `respond!`,
+# and again until `is_over`. Each method is passed the stream, which the caller closes.
+Conversation : {connection: ServerConnection, settings: ServerSettings, stamp: Stamp}.(
+  # Returns a conversation in which nothing was said.
+  with_settings : ServerSettings -> Conversation
+  with_settings(settings) -> Conversation({
+    connection: ServerConnection.with_limits(settings.limits), settings, stamp: no_stamp
+  })
+
+  # Whether the last response ended the connection, so that no request follows.
+  is_over : Conversation -> Bool
+  is_over(conversation) -> conversation.connection.is_over()
+
+  # Waits for a request and returns it with its whole body.
+  next_request! :
+    (Conversation, Host, TcpStream) => Result((Conversation, Request), RequestError)
+  next_request!(conversation, host, stream) -> (
+    begun = {connection: conversation.connection, request: request_to(Get, "/")}
+    received!(host, stream, conversation.settings, begun)? is (
+      Whole({connection, request}) then
+        Ok((Conversation({connection, *conversation}), request))
+      Unreadable(connection, failure) then (
+        reject!(Conversation({connection, *conversation}), host, stream, failure)
+        Error(Rejected(failure))
+      )
+    )
+  )
+
+  # Sends the response, with a `Date` where it has none. One that cannot be sent, such as
+  # one with a line feed in a header, is reported on standard error and sent as `500
+  # Internal Server Error`.
+  respond! :
+    (Conversation, Host, TcpStream, Response) => Result(Conversation, RespondError)
+  respond!(conversation, host, stream, response) -> (
+    stamp = conversation.stamp.read!(host)
+    (connection, pieces) =
+      respond_or_report!(host, conversation.connection, response, stamp)?
+    send!(host, stream, conversation.settings.send, pieces)?
+    Ok(Conversation({connection, stamp, *conversation}))
+  )
+
+  # Leaves HTTP for a protocol that the request offered, which the headers name in
+  # `Upgrade`. Returns the bytes that came after the request, which the other protocol
+  # reads first.
+  switch_protocols! : (Conversation, Host, TcpStream, List(Header)) =>
+    Result(List(U8), SwitchError)
+  switch_protocols!(conversation, host, stream, headers) -> (
+    {pieces, unread} = conversation.connection.switch_protocols(headers)?
+    send!(host, stream, conversation.settings.send, pieces)?
+    Ok(unread)
+  )
+)
+
+# A request with what has come of it.
+Incoming = {connection: ServerConnection, request: Request}
+
+# All of a request, or why what came is not one.
+Received = [Whole(Incoming), Unreadable(ServerConnection, RequestFailure)]
+
+ReceiveFailure = [Ended, TimedOut, Reset, BrokenPipe, Stalled, Stopped, Other(Nat)]
+
+# How many bytes a read asks for: more than most requests are, and then more for a body.
+first_read : Nat
+first_read = 4096
+
+next_read : Nat
+next_read = 65536
+
+# Waits for a request to begin, and then for the rest of it, which has until its deadline
+# however little comes at a time.
+received! :
+  (Host, TcpStream, ServerSettings, Incoming) => Result(Received, ReceiveFailure)
+received!(host, stream, settings, incoming) -> gathered(incoming, []) is (
+  Partial(partial) if partial.connection.is_idle() then (
+    bytes = host.monotonic_clock.within!(settings.idle, |_| read!(stream, first_read))?
+    whole!(host, stream, settings, gathered(partial, bytes))
+  )
+  begun then whole!(host, stream, settings, begun)
+)
+
+whole! : (Host, TcpStream, ServerSettings, Gathered) => Result(Received, ReceiveFailure)
+whole!(host, stream, settings, begun) -> begun is (
+  Whole(incoming) then Ok(Whole(incoming))
+  Unreadable(connection, failure) then Ok(Unreadable(connection, failure))
+  Partial(incoming) then
+    host.monotonic_clock.within!(settings.receive, |_| read_rest!(stream, incoming))
+)
+
+read_rest! : (TcpStream, Incoming) => Result(Received, ReceiveFailure)
+read_rest!(stream, incoming) -> (
+  (connection, pieces) = incoming.connection.accept_body()
+  if !pieces.is_empty() then stream.write_pieces!(pieces)? else {}
+  bytes = read!(stream, next_read)?
+  gathered({connection, *incoming}, bytes) is (
+    Whole(whole) then Ok(Whole(whole))
+    Unreadable(failed, failure) then Ok(Unreadable(failed, failure))
+    Partial(partial) then read_rest!(stream, partial)
+  )
+)
+
+read! : (TcpStream, Nat) => Result(List(U8), ReceiveFailure)
+read!(stream, count) -> stream.read_some!(count)? is (
+  Data(bytes) then Ok(bytes)
+  End then Error(Ended)
+)
+
+Gathered = [
+  Partial(Incoming), Whole(Incoming), Unreadable(ServerConnection, RequestFailure)
+]
+
+# The request with what the bytes add to it.
+gathered : (Incoming, List(U8)) -> Gathered
+gathered({connection, request}, bytes) -> (
+  (connection, events) = connection.receive(bytes)
+  gather(request, events) is (
+    Gathering(partial) then Partial({connection, request: partial})
+    Complete(whole) then Whole({connection, request: whole})
+    Failing(failure) then Unreadable(connection, failure)
+  )
+)
+
+# A request with the pieces of its body that the events add, and whether they end it.
+gather : (Request, List(RequestEvent)) ->
+  [Gathering(Request), Complete(Request), Failing(RequestFailure)]
+gather(request, events) ->
+  events.fold(Gathering(request), |gathered, event| (gathered, event) is (
+    (_, Requested(next)) then Gathering(next)
+    (Gathering(partial), Data(piece)) then
+      Gathering({body: partial.body.concat(piece), *partial})
+    (Gathering(whole), Finished(_)) then Complete(whole)
+    (_, Failed(failure)) then Failing(failure)
+    _ then gathered
+  ))
+expect gather(request_to(Get, "/"), [
+  Requested(request_to(Post, "/a")), Data([1]), Data([2]), Finished([])
+]) == Complete({body: [1, 2], *request_to(Post, "/a")})
+expect gather({body: [1], *request_to(Post, "/a")}, [Data([2])])
+  == Gathering({body: [1, 2], *request_to(Post, "/a")})
+expect gather(request_to(Get, "/"), [Data([1]), Failed(MalformedChunk)])
+  == Failing(MalformedChunk)
+
+drained_for : Duration
+drained_for = Duration.of_seconds(2)
+
+# Says why, and reads what the client still sends for a while, since closing the stream
+# first could lose the response on its way (RFC 9112, 9.6).
+reject! : (Conversation, Host, TcpStream, RequestFailure) => {}
+reject!(conversation, host, stream, failure) -> (
+  if conversation.respond!(host, stream, rejection(failure)).is_error() return {}
+  _ = host.monotonic_clock.within!(drained_for, |_| (
+    stream.finish_writing!()?
+    drain!(stream)
+  ))
+  {}
+)
+
+drain! : TcpStream => Result({}, [Reset, TimedOut, Stopped, Other(Nat)])
+drain!(stream) -> stream.read_some!(next_read)? is (
+  Data(_) then drain!(stream)
+  End then Ok({})
+)
+
+respond_or_report! : (Host, ServerConnection, Response, Stamp) =>
+  Result((ServerConnection, List(List(U8))), [NotRequested])
+respond_or_report!(host, connection, response, stamp) ->
+  connection.respond(stamp.apply(response)) is (
+    Ok(responded) then Ok(responded)
+    Error(NotRequested) then Error(NotRequested)
+    Error(error) then (
+      host.eprintln!("http: a response was not sent: ${error}")
+      failed = stamp.apply(text(500, "internal server error\n"))
+      connection.respond(failed).set_error(NotRequested)
+    )
+  )
+
+# Sends the pieces, though the program is asked to stop, as long as the client takes some
+# of them within each `limit`.
+send! : (Host, TcpStream, Duration, List(List(U8))) => Result({}, SendFailure)
+send!(host, stream, limit, pieces) -> (
+  sent = host.monotonic_clock.finish_within!(limit, |_|
+    stream.write_some_pieces!(pieces)
+  )?
+  left = after(pieces, sent)
+  if left.is_empty() then Ok({})
+  if sent == 0 then Error(Stalled)
+  else send!(host, stream, limit, left)
+)
+
+SendFailure = [TimedOut, Reset, BrokenPipe, Stalled, Stopped, Other(Nat)]
+
+# What is left of the pieces after the first `count` bytes.
+after : (List(List(U8)), Nat) -> List(List(U8))
+after([], _) -> []
+after([piece, *pieces], count)
+  if count >= piece.size() then after(pieces, count - piece.size())
+  else [piece.drop(count), *pieces]
+expect after([[1, 2], [], [3, 4]], 0) == [[1, 2], [], [3, 4]]
+expect after([[1, 2], [], [3, 4]], 3) == [[4]]
+expect after([[1, 2], [3, 4]], 4) == []
+
+# The time of the last response, as a `Date` header writes it, which is the same for
+# every response within a second.
+Stamp : {second: Int, text: Str}.(
+  read! : (Stamp, Host) => Stamp
+  read!(stamp, host) -> (
+    second = host.wall_clock.now!().to_unix_nanoseconds() / 1000000000
+    if second == stamp.second then stamp
+    else Stamp({second, text: date_of_second(second)})
+  )
+
+  apply : (Stamp, Response) -> Response
+  apply(stamp, response) ->
+    if header(response, "Date").is_ok() then response
+    else with_header(response, "Date", stamp.text)
+)
+
+no_stamp : Stamp
+no_stamp = Stamp({second: -1, text: ""})

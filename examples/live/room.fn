@@ -1,0 +1,97 @@
+# What everyone in the room shares: who is there, and what happened lately.
+
+export {Room, Event, Pulse, Counts}
+
+# What happened, for everyone to be told.
+Event = [Said(Str, Str), Joined(Str), Left(Str)]
+
+# How long the server took to respond to its own request.
+Pulse = [Unknown, Silent, After(Duration)]
+
+# How often things were done since the start.
+Counts = {requests: Nat, tiles: Nat, written: Nat}
+
+no_counts : Counts
+no_counts = {requests: 0, tiles: 0, written: 0}
+
+Room : {
+  people: SortedMap(Str, Nat),
+  events: List(Event),
+  # How many events there ever were. `events` contains the last of them.
+  end: Nat,
+  is_over: Bool,
+  counts: Counts,
+  pulse: Pulse,
+}.(
+  empty : Room
+  empty = Room({
+    people: SortedMap.empty,
+    events: [],
+    end: 0,
+    is_over: False,
+    counts: no_counts,
+    pulse: Unknown,
+  })
+
+  # Returns how many people are here.
+  size : Room -> Nat
+  size(room) -> room.people.values().sum()
+
+  # Returns the number that the next event will have.
+  end : Room -> Nat
+  end(room) -> room.end
+
+  # Returns the number of the first event that is kept.
+  start : Room -> Nat
+  start(room) -> room.end - room.events.size()
+
+  counts : Room -> Counts
+  counts(room) -> room.counts
+
+  pulse : Room -> Pulse
+  pulse(room) -> room.pulse
+
+  # Returns the room after the event. It keeps the last hundred.
+  add : (Room, Event) -> Room
+  add(room, event) -> Room({
+    events: room.events.append(event).drop(room.events.size() + 1 - 100),
+    end: room.end + 1,
+    people: event is (
+      Joined(name) then room.people.update_or(name, 0, |count| count + 1)
+      Left(name) then room.people.update(name, |count| count - 1)
+      Said(_, _) then room.people
+    ),
+    *room,
+  })
+  expect Room.empty.add(Joined("Ada")).size() == 1
+  expect Room.empty.add(Joined("Ada")).add(Left("Ada")).size() == 0
+
+  # Returns the room to which nothing more will happen.
+  finish : Room -> Room
+  finish(room) -> Room({is_over: True, *room})
+
+  # Returns the events from the number on, or `Error(NotYet)` where there are none.
+  # Returns `Error(Behind)` where some of them are no longer kept, and `Error(Over)`
+  # after the last.
+  after : (Room, Nat) -> Result(List(Event), [NotYet, Behind, Over])
+  after(room, seen)
+    if seen == room.end then Error(if room.is_over then Over else NotYet)
+    if seen < room.start() then Error(Behind)
+    else Ok(room.events.drop(seen - room.start()))
+  expect Room.empty.add(Joined("Ada")).after(0) == Ok([Joined("Ada")])
+  expect Room.empty.add(Joined("Ada")).after(1) == Error(NotYet)
+  expect Room.empty.finish().after(0) == Error(Over)
+
+  # Returns the room with its counts changed.
+  count : (Room, Counts -> Counts) -> Room
+  count(room, change) -> Room({counts: change(room.counts), *room})
+
+  with_pulse : (Room, Pulse) -> Room
+  with_pulse(room, pulse) -> Room({pulse, *room})
+)
+
+full : Room
+full = List.range(101).fold(Room.empty, |room, n| room.add(Said("Ada", "${n}")))
+
+expect full.after(0) == Error(Behind)
+expect full.after(full.start()).map(.size()) == Ok(100)

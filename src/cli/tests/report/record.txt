@@ -19,12 +19,21 @@ List<{x: U8, y: U8}>: three words (buffer, start, length), 24 bytes
     Skipped bit packing: bit packing leaves the stride unchanged
 Nat: scalar
   Why: scalar width follows the value's bounds
+Result<Nat, [BrokenPipe NoSpace Other(Nat) Stalled]>: tag and shared fields, 11 bytes. Tag comes first
+  Barb: Ok field 1 (Nat): 0..18446744073709547520
+  Barb: Error field 1 ([BrokenPipe NoSpace Other(Nat) Stalled]): tag 0..2
+  Why: acyclic sum fits the slot limit
+  Value fields: 0..1, 0..18446744073709547520, 1..4095
 Stream: scalar
   Barb: Stream field 1 (U32): 1
   Why: scalar width follows the value's bounds
 U8: scalar
   Barb: U8 field 1 (Nat): 0..255
   Why: scalar width follows the value's bounds
+[BrokenPipe NoSpace Other(Nat) Stalled]: tag and shared fields, 3 bytes. Tag comes first
+  Barb: Other field 1 (Nat): 1..4095
+  Why: acyclic sum fits the slot limit
+  Value fields: 0..3, 1..4095
 {x: U8, y: U8}: fields stored together, 2 bytes
   Barb: Record.x (U8): 0..255
   Barb: Record.y (U8): 0..6
@@ -37,6 +46,6 @@ main!
   Faun heap allocation: possible
   Mutation: writes to reserved capacity
   Buffer copies: if reservation needs new storage
-  Host effects: unknown via write!
+  Host effects: unknown via exit!
   Storage: reserve buffer capacity on loop entry, may allocate (1 site)
   Storage: write into reserved buffer (1 site)

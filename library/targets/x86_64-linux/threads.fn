@@ -1,0 +1,317 @@
+# Functions running on other threads, and memory and events that threads share.
+#
+# A thread that has run its function waits for the next one, in one of the words
+# that every thread sees.
+
+import system {
+  control!,
+  Handle.*,
+  Event.*,
+  start_worker!,
+  start_thread!,
+  restart!,
+  end_thread!,
+  desk!,
+  shared_words!,
+  exit!,
+  map_memory!,
+  unmap_memory!,
+  load!,
+  store!,
+  exchange!,
+  copy_out!,
+  copy_in!,
+  event_fd!,
+}
+import tasks {may_go_on!, wait_for_number!, forget_number!}
+import calls {
+  Queue, outcome, opened!, number, is_passing, register_event!, leave_stops_to_others!
+}
+import packing {
+  packed, unpacked, put_number, put_bytes, take_number, take_bytes, remainder
+}
+
+export {
+  Running.*,
+  run_apart!,
+  mapped!,
+  copied!,
+  open_event!,
+  close_event!,
+  signal!,
+  wait!,
+}
+
+# A function running on another thread, or that has run there.
+Running(r) : [Running(Handle, U64)].(
+  # Waits for the function to return, and returns what it returned. A task waits also
+  # where it was told to stop, as the function cannot be.
+  join! : Running(r) => r
+  join!(running) -> joined!(running, |_| {})
+
+  # The same, for a function that ends early once the event with this number was added to,
+  # which a stop does.
+  join_or_stop! : (Running(r), Nat) => r
+  join_or_stop!(running, event) -> (
+    if may_go_on!({}).is_error() then add_to!(event) else {}
+    joined!(running, |_| add_to!(event))
+  )
+
+  # Whether `join!` returns at once.
+  is_done! : Running(r) => Bool
+  is_done!(Running(_, parcel)) -> load!(parcel + is_done) != 0
+
+  # Has the poller report under the key when the function has returned.
+  register! : (Running(r), Queue, U64) => Result({}, Nat)
+  register!(Running(ended, _), queue, key) -> register_event!(queue, number(ended), key)
+)
+
+joined! : (Running(r), {} => {}) => r
+joined!(Running(ended, parcel), on_stop!) -> (
+  known = number(ended)
+  wait_until_done!(parcel, on_stop!)
+  wait!(parcel + ended_event)
+  ended.close!()
+  forget_number!(known)
+  (answer, size) = (load!(parcel + answer_at), load!(parcel + answer_size).to_nat())
+  result = copied!(answer, size)
+  unmap_memory!(answer, size.max(1))
+  unmap_memory!(parcel, (message_at + load!(parcel + message_size)).to_nat())
+  unpacked(result)
+)
+
+# Lets other tasks go on until the function has returned, where there are any.
+wait_until_done! : (U64, {} => {}) => {}
+wait_until_done!(parcel, on_stop!) ->
+  if load!(parcel + is_done) != 0 then {}
+  else wait_for_number!(load!(parcel + ended_event).to_nat()) is (
+    Error(Alone) then {}
+    Error(Stopped) then (
+      on_stop!({})
+      wait_until_done!(parcel, on_stop!)
+    )
+    Ok(_) then wait_until_done!(parcel, on_stop!)
+  )
+
+# Calls the function with the value on another thread, or returns the value where
+# the system has no room for one.
+run_apart! : (a, a => r) => Result(Running(r), a)
+run_apart!(value, run!) -> (
+  message = packed(value)
+  size = message_at.to_nat() + message.size()
+  opened!(event_fd!(0, 524288)) is Ok(ended) else return Error(unpacked(message))
+  outcome(map_memory!(size)) is Ok(address) else return (
+    ended.close!()
+    Error(unpacked(message))
+  )
+  parcel = U64.wrap(address)
+  store!(parcel + message_size, U64.wrap(message.size()))
+  store!(parcel + ended_event, U64.wrap(number(ended)))
+  copy_out!(parcel + message_at, message)
+  outcome(start_worker!(
+    |given| work!(given, run!),
+    parcel,
+    begin!,
+    captured!,
+    put_number,
+    put_bytes,
+    take_number,
+    take_bytes,
+    remainder,
+  )) is (
+    Ok(_) then Ok(Running(ended, parcel))
+    Error(_) then (
+      ended.close!()
+      captured!(parcel)
+      unmap_memory!(parcel, size)
+      Error(unpacked(message))
+    )
+  )
+)
+
+# How a parcel is laid out, which one thread sends another with what a function
+# is called with, and gets back with what it returned.
+message_size : U64
+message_size = 0
+ended_event : U64
+ended_event = 8
+answer_at : U64
+answer_at = 16
+answer_size : U64
+answer_size = 24
+captured_at : U64
+captured_at = 32
+captured_size : U64
+captured_size = 40
+is_done : U64
+is_done = 48
+message_at : U64
+message_at = 56
+
+# Has a thread call the function that the number says, one that waits for a
+# function or else a new one.
+begin! : (Nat, U64, List(U8)) => Nat
+begin!(function, parcel, captured) -> (
+  if captured != [] then (
+    address = mapped!(captured.size())
+    copy_out!(address, captured)
+    store!(parcel + captured_at, address)
+    store!(parcel + captured_size, U64.wrap(captured.size()))
+  ) else {}
+  desk = idle_desk!(shared_words!({}), 0)
+  if desk == 0 return start_thread!(function, parcel)
+  store!(desk + given_function, U64.wrap(function))
+  store!(desk + given_parcel, parcel)
+  signal!(desk + given_event)
+  0
+)
+
+# What the function captured, whose memory this gives back.
+captured! : U64 => List(U8)
+captured!(parcel) -> (
+  (address, size) = (
+    load!(parcel + captured_at), load!(parcel + captured_size).to_nat()
+  )
+  if size == 0 return []
+  bytes = copied!(address, size)
+  unmap_memory!(address, size)
+  bytes
+)
+
+# The thread is found to be idle before its function is known to have returned,
+# so that whoever waits for that and starts another has this thread.
+work! : (U64, a => r) => []
+work!(parcel, run!) -> (
+  leave_stops_to_others!({})
+  message = copied!(parcel + message_at, load!(parcel + message_size).to_nat())
+  result = packed(run!(unpacked(message)))
+  answer = mapped!(result.size().max(1))
+  copy_out!(answer, result)
+  store!(parcel + answer_at, answer)
+  store!(parcel + answer_size, U64.wrap(result.size()))
+  desk = desk!({})
+  is_idle = be_idle!(desk)
+  store!(parcel + is_done, 1)
+  signal!(parcel + ended_event)
+  if is_idle then run_next!(desk) else end!(desk)
+)
+
+# How a thread's desk is laid out: what it runs next, zero for nothing more, and
+# the event that says so, or zero before it was first idle.
+given_function : U64
+given_function = 0
+given_parcel : U64
+given_parcel = 8
+given_event : U64
+given_event = 16
+
+idle_count : U64
+idle_count = 32
+
+# The desk of a thread that was idle, or zero where none is.
+idle_desk! : (U64, U64) => U64
+idle_desk!(_, at) if at == idle_count then 0
+idle_desk!(desks, at) -> (
+  place = desks + at * 8
+  desk = if load!(place) == 0 then 0 else exchange!(place, 0)
+  if desk == 0 then idle_desk!(desks, at + 1) else desk
+)
+
+# Whether the thread is now one of those that wait.
+be_idle! : U64 => Bool
+be_idle!(desk) ->
+  if has_event!(desk) then lay_down!(shared_words!({}), 0, desk) != desk else False
+
+has_event! : U64 => Bool
+has_event!(desk) -> (
+  if load!(desk + given_event) != 0 return True
+  open_event!({}) is Ok(event) else return False
+  store!(desk + given_event, U64.wrap(event))
+  True
+)
+
+# Puts the desk in the first free place, and returns zero, or the desk that no
+# place is left for. Another thread may take the place first, and is then moved.
+lay_down! : (U64, U64, U64) => U64
+lay_down!(_, at, desk) if at == idle_count then desk
+lay_down!(desks, at, desk) -> (
+  place = desks + at * 8
+  if load!(place) != 0 return lay_down!(desks, at + 1, desk)
+  moved = exchange!(place, desk)
+  if moved == 0 then 0 else (
+    left = lay_down!(desks, at + 1, moved)
+    if left == 0 then 0 else (
+      store!(left + given_function, 0)
+      signal!(left + given_event)
+      0
+    )
+  )
+)
+
+run_next! : U64 => []
+run_next!(desk) -> (
+  wait!(desk + given_event)
+  if load!(desk + given_function) == 0 then end!(desk) else restart!({})
+)
+
+end! : U64 => []
+end!(desk) -> (
+  event = load!(desk + given_event)
+  if event == 0 then {} else close_event!(event)
+  end_thread!({})
+)
+
+# Memory for a value on its way to another thread. Without it the program ends
+# as it does when its heap cannot grow.
+mapped! : Nat => U64
+mapped!(size) -> outcome(map_memory!(size)) is (
+  Ok(address) then U64.wrap(address)
+  Error(_) then exit!(2)
+)
+
+# The bytes at the address. A routine fills room that it is given, and there is
+# none for no bytes.
+copied! : (U64, Nat) => List(U8)
+copied!(_, 0) -> []
+copied!(address, size) -> (
+  (bytes, _) = copy_in!(address, size)
+  bytes
+)
+
+# Adds to the event whose number is at the address, and waits until one was added
+# to, which takes what was.
+signal! : U64 => {}
+signal!(event) -> add_to!(load!(event).to_nat())
+
+# Adds to the event with this number.
+add_to! : Nat => {}
+add_to!(event) -> (
+  Event(U32.wrap(event)).write!(one)
+  {}
+)
+
+one : List(U8)
+one = [1, 0, 0, 0, 0, 0, 0, 0]
+
+wait! : U64 => {}
+wait!(event) -> (
+  (_, answer) = Event(U32.wrap(load!(event).to_nat())).read!([], 8)
+  if outcome(answer) is Error(code) & is_passing(code) then wait!(event) else {}
+)
+
+# The number of a new `eventfd`, above those of the standard streams.
+open_event! : {} => Result(Nat, Nat)
+open_event!(_) -> (
+  opened = outcome(event_fd!(0, 524288))?
+  if opened > 2 return Ok(opened)
+  handle = Handle(U32.wrap(opened))
+  moved = control!(handle, 1030, 3)
+  handle.close!()
+  outcome(moved)
+)
+
+close_event! : U64 => {}
+close_event!(number) -> (
+  Handle(U32.wrap(number.to_nat())).close!()
+  {}
+)

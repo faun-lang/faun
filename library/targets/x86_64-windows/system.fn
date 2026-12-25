@@ -5,7 +5,19 @@
 # by their address, without a copy. A read fills the room after the list it is
 # passed, and returns that list beside the number.
 
-export {Opened.*, Stream.*, open!, open_with!, random!, clock!, sleep!, exit!, command_unit!}
+export {
+  Opened.*,
+  Stream.*,
+  open!,
+  open_with!,
+  random!,
+  clock!,
+  sleep!,
+  exit!,
+  command_unit!,
+  EnvironmentCopy.*,
+  copy_environment!,
+}
 
 # An open handle on Windows, which can be used until it is closed.
 Opened : [Opened(U32)].(
@@ -15,6 +27,7 @@ Opened : [Opened(U32)].(
   read_at! : (Opened, U64, List(U8), Nat) => (List(U8), Nat)
   write_at! : (Opened, List(U8), U64) => Nat
   size! : Opened => Nat
+  sync! : Opened => Nat
   close! : Opened => Nat
   # Changes the open file with a structure for `NtSetInformationFile`, of the
   # class with the number. The structure can have at most 65534 bytes.
@@ -42,3 +55,13 @@ exit! : U8 => []
 # ends with a zero unit. The position isn't checked. The command line comes from
 # outside the program, so reading it is an effect.
 command_unit! : Nat => U16
+
+# A copy of the environment, by its address, or zero where there is no memory for
+# one, until it is released. It is entries in UTF-16, `NAME=value`, each ended by
+# a zero, with another zero after the last. Nothing checks the place of a unit.
+EnvironmentCopy : [EnvironmentCopy(U64)].(
+  environment_unit! : (EnvironmentCopy, Nat) => U16
+  release! : EnvironmentCopy => {}
+)
+
+copy_environment! : {} => EnvironmentCopy

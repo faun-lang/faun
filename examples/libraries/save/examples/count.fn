@@ -1,0 +1,37 @@
+# Counts how many times it has run, in `count.txt`. A run that is stopped
+# partway leaves the last count, never an empty file.
+
+package {uses: {save: "../src/save"}}
+
+import faun {close_after!}
+import faun.host {Host, Files}
+import save {save!}
+
+main!(host) -> count!(host) is (
+  Ok(count) then (
+    host.println!("run ${count}")
+    host.exit!(0)
+  )
+  Error(error) then (
+    _ = host.stderr.write!("error: ${error}\n".to_utf8())
+    host.exit!(1)
+  )
+)
+
+count! : Host => Result(Nat, _)
+count!(host) -> (
+  count = last_count!(host.files)? + 1
+  save!(host.files, host.entropy, "count.txt", "${count}\n".to_utf8())?
+  Ok(count)
+)
+
+# The count so far, which is zero before the first run.
+last_count! : Files => Result(Nat, _)
+last_count!(files) -> files.open!("count.txt") is (
+  Ok(file) then (
+    text = close_after!(file, .read_text!())?
+    Ok(Nat.from_str(text.trim())?)
+  )
+  Error(Missing) then Ok(0)
+  Error(error) then Error(error)?
+)

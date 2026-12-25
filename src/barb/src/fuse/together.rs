@@ -196,7 +196,7 @@ impl Fusion<'_> {
                 }
             } else {
                 effects |= walk::nested(p, [expr])
-                    .any(|e| matches!(p.expr(e),Expr::Call(id,_) if !self.pure[id.index()]));
+                    .any(|e| matches!(p.expr(e),Expr::Call(id,_) if !self.pure.contains(id)));
                 if readers.is_empty() && effects {
                     return None;
                 }
@@ -272,7 +272,7 @@ impl Fusion<'_> {
             });
         }
         let id = define(self.program, &params, &results, &steps);
-        self.pure.push(true);
+        self.pure.insert(id);
         self.consumer(id)?;
         self.groups.insert(ids, id);
         Some(id)

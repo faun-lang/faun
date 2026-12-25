@@ -132,6 +132,10 @@ impl ImageFile {
     /// Writes `image` to a file and returns its path. The path is `output` with
     /// this kind's suffix added if it is missing, as in `hello.exe`.
     ///
+    /// If a program is already there, a new file replaces it, because it may be
+    /// running. Linux doesn't let anything write to a running program, and macOS
+    /// stops a program that is started from a file that has changed.
+    ///
     /// # Errors
     /// Returns the error from the file system.
     pub fn write(self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
@@ -144,13 +148,37 @@ impl ImageFile {
             path.push(suffix);
         }
         let path = PathBuf::from(path);
-        std::fs::write(&path, image)?;
+        // A device or a link is written to, and stays what it is.
+        let is_replaced = matches!(self, Self::Executable(_))
+            && std::fs::symlink_metadata(&path).map_or(true, |existing| existing.is_file());
+        if !is_replaced {
+            self.write_to(&path, image)?;
+            return Ok(path);
+        }
+        let mut unfinished = path.as_os_str().to_owned();
+        unfinished.push(format!(".{}.tmp", std::process::id()));
+        let unfinished = PathBuf::from(unfinished);
+        let result = self
+            .write_to(&unfinished, image)
+            .and_then(|()| std::fs::rename(&unfinished, &path));
+        if result.is_err() {
+            // The first error is the one to report.
+            let _ = std::fs::remove_file(&unfinished);
+        }
+        result.map(|()| path)
+    }
+
+    fn write_to(self, path: &Path, image: &[u8]) -> io::Result<()> {
+        std::fs::write(path, image)?;
         #[cfg(unix)]
         if matches!(self, Self::Executable(_)) {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
         }
-        Ok(path)
+        // Only Unix marks a file executable.
+        #[cfg(not(unix))]
+        let _ = self;
+        Ok(())
     }
 }
 
@@ -288,5 +316,37 @@ pub enum SymbolTable {
 impl fmt::Display for dyn Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::ImageFile;
+
+    #[test]
+    fn a_program_that_may_run_is_replaced_and_a_link_is_written_through() {
+        use std::io::Read;
+
+        let write =
+            |image: &[u8], path: &std::path::Path| ImageFile::Executable("").write(image, path);
+        let directory = std::env::temp_dir().join(format!("faun-image-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let program = write(b"old", &directory.join("program")).unwrap();
+        let mut running = std::fs::File::open(&program).unwrap();
+        write(b"new", &program).unwrap();
+        let mut before = String::new();
+        running.read_to_string(&mut before).unwrap();
+        assert_eq!(before, "old");
+        assert_eq!(std::fs::read(&program).unwrap(), b"new");
+
+        let link = directory.join("link");
+        std::os::unix::fs::symlink(&program, &link).unwrap();
+        write(b"through", &link).unwrap();
+        assert_eq!(std::fs::read(&program).unwrap(), b"through");
+
+        // Nothing unfinished is left, even when the program can't be put in place.
+        write(b"new", &directory.join("missing").join("program")).unwrap_err();
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

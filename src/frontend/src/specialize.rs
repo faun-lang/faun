@@ -234,6 +234,16 @@ pub(crate) enum Definition<F: Phase = Callable> {
     Body(Vec<Clause<F>>),
 }
 
+impl<F: Phase> Definition<F> {
+    /// The routine of the target that this is, which has no body.
+    pub(crate) const fn provider(&self) -> Option<Symbol> {
+        match self {
+            Self::External(provider) => Some(*provider),
+            Self::Body(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Clause<F: Phase = Callable> {
     pub(crate) patterns: Vec<Pattern>,

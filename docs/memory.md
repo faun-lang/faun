@@ -53,6 +53,11 @@ follows:
   compiler infers this once for each parameter.
 - A field read from a value that the function holds is borrowed from that
   value. It gets a claim of its own only where it outlives the value.
+- An empty rest of a list gives up its buffer when it is stored in a cell or
+  another list. So a program can keep what is left of each input without keeping
+  the input. The compiler adds the test only for lists that can be an empty rest.
+  A rest in a local keeps the buffer until its last use, and a rest with any
+  element keeps all of it.
 
 The code that releases an object only handles the kinds of field that the
 program has.

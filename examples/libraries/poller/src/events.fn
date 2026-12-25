@@ -1,0 +1,106 @@
+# What a program has a poller wait for, and what it is told of each.
+
+import faun.host {
+  Address, Connections, Datagram, Stdin, StopRequests, TcpListener, TcpStream, UdpSocket
+}
+
+export {Id, Source.*, Event.*}
+
+# A socket that a poller owns, such as an `Id(TcpStream)`. It is a plain value, so
+# it can be copied, compared and used as a key. No other socket of the poller ever
+# has the same one.
+Id(s) : {slot: Nat, generation: Nat}.(
+  # The id of a poller's socket by its slot and how many were in that before it. A
+  # poller returns the ids of its sockets, so only a test needs this.
+  new : (Nat, Nat) -> Id(s)
+  new(slot, generation) -> Id({slot, generation})
+
+  # The slot, which only one open socket has and the poller uses again.
+  slot : Id(s) -> Nat
+  slot(id) -> id.slot
+
+  generation : Id(s) -> Nat
+  generation(id) -> id.generation
+
+  equals : (Id(s), Id(s)) -> Bool
+  hash_into : (Id(s), h) -> h where Hasher(h)
+  inspect : Id(s) -> Str
+)
+
+# What a program has a poller wait for, each with a value of the program's own that
+# its event returns. `within` is how long to wait before giving up with
+# `Error(TimedOut)`.
+Source(c) : [
+  # The listener's next connection.
+  Accept(Id(TcpListener), c),
+  # A connection to an address.
+  Connect({connections: Connections, address: Address, within: Duration}, c),
+  # Some bytes, `most` at a time, read onto the end of the list `onto`.
+  Receive({stream: Id(TcpStream), onto: List(U8), most: Nat, within: Duration}, c),
+  # Room to send all of the pieces, after those of every earlier `Send` on the stream.
+  # It gives up once none could be sent for `within`. Once one fails, those after it
+  # are cancelled, since a part of it may have been sent.
+  Send({stream: Id(TcpStream), pieces: List(List(U8)), within: Duration}, c),
+  # The socket's next datagram, of `longest` bytes at most.
+  ReceiveDatagram({socket: Id(UdpSocket), longest: Nat, within: Duration}, c),
+  # Some of standard input, `most` bytes at a time, read onto the end of the list
+  # `onto`.
+  ReadInput({input: Stdin, onto: List(U8), most: Nat}, c),
+  # Only the duration.
+  After(Duration, c),
+  # The next request to stop the program, which does not stop it. Once no
+  # source waits for one, the next stops the program as usual.
+  StopRequest(StopRequests, c),
+]
+
+# What became of a source, with the program's own value. Every source has one event
+# unless its socket is closed first, though a watched window has one for each
+# change. A socket stays open whatever its event says, until the program closes it.
+#
+# Any source can fail with `Cancelled`. One on a socket fails with `Closed` where the
+# program closed that before, and any but `Send` with `Busy` while another waits for
+# the same.
+Event(c) : [
+  Accepted(
+    Id(TcpListener),
+    Result(Id(TcpStream), [TooManyOpen, Cancelled, Closed, Busy, Stopped, Other(Nat)]),
+    c,
+  ),
+  Connected(
+    Result(Id(TcpStream), [
+      Refused,
+      Unreachable,
+      TimedOut,
+      Denied,
+      TooManyOpen,
+      Cancelled,
+      Stopped,
+      Other(Nat),
+    ]),
+    c,
+  ),
+  Received(
+    Id(TcpStream),
+    List(U8),
+    Result({}, [End, Reset, TimedOut, Cancelled, Closed, Busy, Stopped, Other(Nat)]),
+    c,
+  ),
+  Sent(
+    Id(TcpStream),
+    Result(
+      {}, [Reset, BrokenPipe, TimedOut, Stalled, Cancelled, Closed, Stopped, Other(Nat)]
+    ),
+    c,
+  ),
+  DatagramReceived(
+    Id(UdpSocket),
+    Result(Datagram, [TooLong, TimedOut, Cancelled, Closed, Busy, Other(Nat)]),
+    c,
+  ),
+  InputRead(
+    List(U8), Result({}, [End, IsADirectory, Cancelled, Busy, Stopped, Other(Nat)]), c
+  ),
+  Elapsed(Result({}, [Cancelled]), c),
+  StopRequested(Result({}, [Cancelled, Other(Nat)]), c),
+  WindowChanged(Result({}, [Cancelled]), c),
+]

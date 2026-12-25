@@ -1,0 +1,650 @@
+# Workers, each a thread that shares nothing with the others, and channels between
+# them.
+#
+# Values cross as bytes, so each thread counts and frees only its own. The bytes
+# lie in a ring that both ends map, and an end calls the system only to wait, or
+# to wake an end that waits.
+
+import shared.types {WatchError}
+import system {End.*, unmap_memory!, map_memory!, load!, store!, exchange!, copy_out!}
+import calls {Queue, outcome, register_event!, is_tried!}
+import packing {packed, unpacked}
+import threads {
+  Running.*,
+  run_apart!,
+  mapped!,
+  copied!,
+  open_event!,
+  close_event!,
+  signal!,
+}
+import cores {Cores.*}
+import tasks {
+  may_go_on!,
+  or_alone!,
+  wait_for_number!,
+  forget_number!,
+  others_go_on!,
+  run_until!,
+  pair!,
+  each_at_once!,
+}
+import network {Watcher.*}
+
+export {
+  Workers.*, Worker, Sender, Receiver, WatchedSender, WatchedReceiver, ChannelError
+}
+
+ChannelError : [TooManyOpen, NoMemory]
+
+# The capability to start threads that have effects, and channels to them.
+Workers : [Workers].(
+  # Starts a worker, which calls the function with the value on a thread of its
+  # own. Returns `Error(NoRoom(value))` where the system has no thread for it.
+  #
+  # The worker has memory of its own and copies of the value and of what the
+  # function captures. Pass a resource, such as the end of a channel, as the
+  # value.
+  start! : (Workers, a, a => r) => Result(Worker(r), [NoRoom(a)])
+  start!(_, value, run!) -> run_apart!(value, run!).map(Worker).map_error(NoRoom)
+
+  # Calls the function with the value on another thread, and returns what it returned.
+  # Other tasks go on here meanwhile. A stop of this task stops that one.
+  #
+  # Only where it runs differs from calling the function, so where nothing else goes on
+  # here, or the system has no thread for it, it runs here. It has copies of the value and
+  # of what the function captures, as `start!` says.
+  run! : (Workers, a, a => r) => r
+  run!(_, value, work!) ->
+    if others_go_on!({}) then run_elsewhere!(value, work!) else work!(value)
+
+  # Calls `serve!` with the value and a receiver on another thread while `use!` has the
+  # sender here. The receiver ends once `use!` has returned and everything sent was
+  # received. Returns what `use!` and then `serve!` returned, and what was sent and not
+  # received. Returns the value where there is no room for a channel.
+  with_worker! : (Workers, v, (v, Receiver(m)) => r, Sender(m) => a) =>
+    Result((a, r, List(m)), [NoChannel(v)])
+  with_worker!(workers, value, serve!, use!) -> workers.channel!() is (
+    Error(_) then Error(NoChannel(value))
+    Ok((sender, receiver)) then (
+      (served, used, _) = pair!(
+        (value, receiver),
+        |given| workers.run!(given, |(own, from)| serve!(own, from)),
+        |_| (
+          result = use!(sender)
+          finish!(sender)
+          result
+        ),
+        |_| False,
+        |_| False,
+      )
+      Ok((used, served, sender.close!()))
+    )
+  )
+
+  # Starts `run!(item)` for each item `next!` returns, at most `limit` at once. Ends, once
+  # they all have, with the error `next!` returned, and never with `Ok`.
+  #
+  # Does as `each_at_once!` does, but on every processor: each item goes to the one that
+  # has the fewest. `next!` runs here.
+  each_at_once! : (Workers, Nat, {} => Result(a, e), a => {}) => Result(r, e)
+  each_at_once!(workers, limit, next!, run!) ->
+    on_every_processor!(workers, limit, next!, run!)
+
+  # Opens a channel, and returns its two ends. Give one to a worker.
+  #
+  # A channel has room for about 64 KiB of messages that wait to be received.
+  # A longer message lies outside it and counts as a short one.
+  channel! : Workers => Result((Sender(a), Receiver(a)), ChannelError)
+  channel!(_) -> open_event!({}) is (
+    Error(_) then Error(TooManyOpen)
+    Ok(arrived) then open_event!({}) is (
+      Error(_) then (
+        close_event!(U64.wrap(arrived))
+        Error(TooManyOpen)
+      )
+      Ok(left) then outcome(map_memory!(channel_bytes)) is (
+        Error(_) then (
+          close_event!(U64.wrap(arrived))
+          close_event!(U64.wrap(left))
+          Error(NoMemory)
+        )
+        Ok(address) then (
+          channel = U64.wrap(address)
+          store!(channel + message_event, U64.wrap(arrived))
+          store!(channel + room_event, U64.wrap(left))
+          Ok((Sender(End(channel + released)), Receiver(End(channel + released))))
+        )
+      )
+    )
+  )
+)
+
+# A function running on a thread of its own. Call `join!` for what it returns.
+Worker(r) : [Worker(Running(r))].(
+  # Waits for the worker to end and returns what its function returned.
+  join! : Worker(r) => r
+  join!(Worker(running)) -> running.join!()
+
+  # Whether the worker has ended, so that `join!` does not wait.
+  is_done! : Worker(r) => Bool
+  is_done!(Worker(running)) -> running.is_done!()
+
+  # Has the watcher report under the key when the worker has ended, so that
+  # `join!` does not wait.
+  watch_with! : (Worker(r), Watcher, U64) => Result({}, WatchError)
+  watch_with!(Worker(running), Watcher(queue), key) ->
+    running.register!(queue, key).map_error(Other)
+)
+
+run_elsewhere! : (a, a => r) => r
+run_elsewhere!(value, work!) -> open_event!({}) is (
+  Error(_) then work!(value)
+  Ok(event) then (
+    told = U64.wrap(event)
+    result = run_told!(told, value, work!)
+    close_event!(told)
+    result
+  )
+)
+
+# Runs it on another thread, where adding to the event tells it to stop.
+run_told! : (U64, a, a => r) => r
+run_told!(told, value, work!) -> run_apart!((told, value), |(event, given)|
+  run_until!(event.to_nat(), given, work!)
+) is (
+  Ok(running) then running.join_or_stop!(told.to_nat())
+  Error((_, returned)) then work!(returned)
+)
+
+# ---- Items for every processor
+
+on_every_processor! : (Workers, Nat, {} => Result(a, e), a => {}) => Result(r, e)
+on_every_processor!(workers, limit, next!, run!) -> (
+  count = if is_tried!({}) then 1 else Cores.count!(Cores).min(limit)
+  tally = if count < 2 then Error(0) else open_tally!(count)
+  tally is (
+    Error(_) then each_at_once!(limit, next!, run!)
+    Ok(address) then (
+      crews = {limit, tally: address, crews: []}
+      ended = with_crews!(workers, crews, count, next!, run!)
+      close_tally!(address, count)
+      ended
+    )
+  )
+)
+
+# Threads that run items, each with a channel that the items come from, by where it is.
+Crews = {limit: Nat, tally: U64, crews: List(U64)}
+
+# Starts so many more threads, and hands out the items once they have.
+with_crews! : (Workers, Crews, Nat, {} => Result(a, e), a => {}) => Result(r, e)
+with_crews!(_, crews, 0, next!, run!) ->
+  if crews.crews == [] then each_at_once!(crews.limit, next!, run!)
+  else handed_out!(crews, crews.crews.map(|_| 0), next!)
+with_crews!(workers, crews, more, next!, run!) -> workers.channel!() is (
+  # Those that there are do.
+  Error(_) then with_crews!(workers, crews, 0, next!, run!)
+  Ok((Sender(to_crew), items)) then (
+    at = crews.crews.size()
+    channel = where_is(to_crew)
+    (_, ended, _) = pair!(
+      items,
+      |given| workers.run!(given, |Receiver(from)| crew!(crews, at, from, run!)),
+      |_| (
+        next = {crews: crews.crews.append(channel), *crews}
+        with_crews!(workers, next, more - 1, next!, run!)
+      ),
+      |_| False,
+      |_| False,
+    )
+    close_empty!(Sender(to_crew).close!())
+    ended
+  )
+)
+
+# Runs the items of one thread until there are no more.
+crew! : (Crews, Nat, End, a => {}) => {}
+crew!(crews, at, from, run!) -> (
+  _ = each_at_once!(crews.limit, |_| next_item!(where_is(from)), |message| (
+    run!(unpacked(message))
+    ran!(crews.tally, at)
+  ))
+  close_empty!(Receiver(from).close!())
+)
+
+# A thread ends only once it has every message.
+close_empty! : List(List(U8)) => {}
+close_empty!(_) -> {}
+
+# The next message. A task that was told to stop still has those that were sent, so that
+# each item is run and can give up what it holds.
+next_item! : U64 => Result(List(U8), [Ended])
+next_item!(channel) -> try_receive!(channel) is (
+  Took(message) then Ok(message)
+  Gone then Error(Ended)
+  Empty then (
+    _ = wait_for_number!(load!(channel + message_event).to_nat())
+    next_item!(channel)
+  )
+)
+
+# Sends each item to the thread that has the fewest, given how many each was sent. Returns
+# the error that comes after the last, once each thread knows that there are no more.
+handed_out! : (Crews, List(Nat), {} => Result(a, e)) => Result(r, e)
+handed_out!(crews, sent, next!) -> (
+  at = with_room!(crews, sent)
+  next!({}) is (
+    Ok(item) then (
+      channel = crews.crews.get(at).ok_or(0)
+      hand!(channel, packed(item))
+      handed_out!(crews, sent.update(at, |count| count + 1), next!)
+    )
+    Error(error) then (
+      for_each!(crews.crews, say_closed!)
+      Error(error)
+    )
+  )
+)
+
+for_each! : (List(a), a => {}) => {}
+for_each!([], _) -> {}
+for_each!([item, *rest], run!) -> (
+  run!(item)
+  for_each!(rest, run!)
+)
+
+hand! : (U64, List(U8)) => {}
+hand!(channel, message) -> if try_send!(channel, message) is Full then (
+  _ = wait_for_number!(load!(channel + room_event).to_nat())
+  hand!(channel, message)
+) else {}
+
+# Which thread has the fewest items, once they have fewer than the limit together.
+with_room! : (Crews, List(Nat)) => Nat
+with_room!(crews, sent) -> fewest!(crews, sent) is (
+  Ok(at) then at
+  Error(_) then (
+    exchange!(crews.tally + ran_awaited, 1)
+    fewest!(crews, sent) is (
+      Ok(at) then at
+      Error(_) then (
+        _ = wait_for_number!(load!(crews.tally + ran_event).to_nat())
+        with_room!(crews, sent)
+      )
+    )
+  )
+)
+
+fewest! : (Crews, List(Nat)) => Result(Nat, [Full])
+fewest!(crews, sent) -> (
+  (at, _, running) = fewest_from!(crews.tally, sent, 0)
+  if running < crews.limit then Ok(at) else Error(Full)
+)
+
+# Which of the threads from this one on has the fewest items, how many it has, and how
+# many they have together.
+fewest_from! : (U64, List(Nat), Nat) => (Nat, Nat, Nat)
+fewest_from!(tally, [count], at) -> (
+  running = count - load!(tally + ran_by(at)).to_nat()
+  (at, running, running)
+)
+fewest_from!(tally, [count, *rest], at) -> (
+  running = count - load!(tally + ran_by(at)).to_nat()
+  (other, fewest, others) = fewest_from!(tally, rest, at + 1)
+  if running <= fewest then (at, running, running + others)
+  else (other, fewest, running + others)
+)
+fewest_from!(_, [], at) -> (at, 0, 0)
+
+# How a tally is laid out: whether more room is awaited, the event that says so, and how
+# many items each thread has run, on a line of its own.
+ran_awaited : U64
+ran_awaited = 0
+ran_event : U64
+ran_event = 8
+
+ran_by : Nat -> U64
+ran_by(at) -> U64.wrap(at) * 128 + 128
+
+tally_bytes : Nat -> Nat
+tally_bytes(count) -> count * 128 + 128
+
+open_tally! : Nat => Result(U64, Nat)
+open_tally!(count) -> (
+  event = open_event!({})?
+  outcome(map_memory!(tally_bytes(count))) is (
+    Ok(address) then (
+      store!(U64.wrap(address) + ran_event, U64.wrap(event))
+      Ok(U64.wrap(address))
+    )
+    Error(code) then (
+      close_event!(U64.wrap(event))
+      Error(code)
+    )
+  )
+)
+
+close_tally! : (U64, Nat) => {}
+close_tally!(tally, count) -> (
+  event = load!(tally + ran_event)
+  forget_number!(event.to_nat())
+  close_event!(event)
+  unmap_memory!(tally, tally_bytes(count))
+  {}
+)
+
+# Says that the thread has run another item.
+ran! : (U64, Nat) => {}
+ran!(tally, at) -> (
+  exchange!(tally + ran_by(at), load!(tally + ran_by(at)) + 1)
+  wake!(tally + ran_awaited, tally + ran_event)
+)
+
+# ---- Channels
+
+# How a channel is laid out. What one end writes often is on lines of its own,
+# and `written` and `read` count every byte since the channel opened.
+written : U64
+written = 0
+read : U64
+read = 128
+message_awaited : U64
+message_awaited = 256
+room_awaited : U64
+room_awaited = 384
+closed : U64
+closed = 512
+released : U64
+released = 520
+message_event : U64
+message_event = 528
+room_event : U64
+room_event = 536
+data : U64
+data = 4096
+
+capacity : U64
+capacity = 65536
+channel_bytes : Nat
+channel_bytes = 69632
+
+# A message starts with a word, its size and how it lies: in the ring after that
+# word, in a mapping whose address follows, or not at all, where the ring's end
+# is too near.
+in_ring : U64
+in_ring = 0
+in_mapping : U64
+in_mapping = 1
+elsewhere : U64
+elsewhere = 2
+
+longest_in_ring : Nat
+longest_in_ring = 16384
+
+# Adds the message to the ring, if there is room and someone to read it.
+offer! : (U64, List(U8)) => [Sent, Full, Gone]
+offer!(channel, message) -> if load!(channel + closed) != 0 then Gone else (
+  start = load!(channel + written)
+  room = capacity - (start - load!(channel + read))
+  is_long = message.size() > longest_in_ring
+  taken = if is_long then 16 else in_words(U64.wrap(message.size()))
+  to_end = capacity - start % capacity
+  skipped = if taken > to_end then to_end else 0
+  if skipped + taken > room then Full else (
+    if skipped > 0 then store!(channel + data + start % capacity, elsewhere) else {}
+    put!(channel + data + (start + skipped) % capacity, message, is_long)
+    exchange!(channel + written, start + skipped + taken)
+    wake!(channel + message_awaited, channel + message_event)
+    Sent
+  )
+)
+
+put! : (U64, List(U8), Bool) => {}
+put!(address, message, False) -> (
+  store!(address, U64.wrap(message.size()) * 4 + in_ring)
+  copy_out!(address + 8, message)
+)
+put!(address, message, True) -> (
+  mapping = mapped!(message.size())
+  copy_out!(mapping, message)
+  store!(address, U64.wrap(message.size()) * 4 + in_mapping)
+  store!(address + 8, mapping)
+)
+
+# The next message. Whether the sender is gone is read first, since it may send
+# and then close.
+take! : U64 => [Took(List(U8)), Empty, Gone]
+take!(channel) -> (
+  is_closed = load!(channel + closed) != 0
+  start = load!(channel + read)
+  end = load!(channel + written)
+  if start == end then (if is_closed then Gone else Empty)
+  else Took(taken!(channel, start))
+)
+
+taken! : (U64, U64) => List(U8)
+taken!(channel, start) -> (
+  address = channel + data + start % capacity
+  word = load!(address)
+  size = (word >> 2).to_nat()
+  (word & 3).to_nat() is (
+    0 then (
+      message = copied!(address + 8, size)
+      advance!(channel, start + in_words(word >> 2))
+      message
+    )
+    1 then (
+      mapping = load!(address + 8)
+      message = copied!(mapping, size)
+      unmap_memory!(mapping, size)
+      advance!(channel, start + 16)
+      message
+    )
+    _ then taken!(channel, start + capacity - start % capacity)
+  )
+)
+
+# What a message in the ring takes, with the word before it, in whole words.
+in_words : U64 -> U64
+in_words(size) -> 8 + ((size + 7) & !7)
+
+advance! : (U64, U64) => {}
+advance!(channel, start) -> (
+  exchange!(channel + read, start)
+  wake!(channel + room_awaited, channel + room_event)
+)
+
+# An end that finds nothing to do says that it waits, and looks once more. The
+# other does its part, and then looks whether the first waits. Both exchange
+# before they look, so one of them sees the other.
+wake! : (U64, U64) => {}
+wake!(awaited, event) -> if load!(awaited) == 0 then {} else (
+  if exchange!(awaited, 0) == 0 then {} else signal!(event)
+)
+
+# Sends without waiting. Where there is no room the receiver will say when there
+# is.
+try_send! : (U64, List(U8)) => [Sent, Full, Gone]
+try_send!(channel, message) -> offer!(channel, message) is (
+  Full then (
+    exchange!(channel + room_awaited, 1)
+    offer!(channel, message)
+  )
+  result then result
+)
+
+try_receive! : U64 => [Took(List(U8)), Empty, Gone]
+try_receive!(channel) -> take!(channel) is (
+  Empty then (
+    exchange!(channel + message_awaited, 1)
+    take!(channel)
+  )
+  result then result
+)
+
+# Gives up an end after telling the other, which may free the channel at once.
+# The second to do so frees it, and has the messages nobody received.
+give_up! : (End, U64, U64) => List(a)
+give_up!(end, awaited, event) -> (
+  channel = where_is(end)
+  exchange!(channel + closed, 1)
+  wake!(channel + awaited, channel + event)
+  if end.release!() == 0 then [] else (
+    left = drain!(channel, [])
+    close_event!(load!(channel + message_event))
+    close_event!(load!(channel + room_event))
+    unmap_memory!(channel, channel_bytes)
+    left
+  )
+)
+
+where_is : End -> U64
+where_is(End(channel)) -> channel - released
+
+drain! : (U64, List(a)) => List(a)
+drain!(channel, left) -> take!(channel) is (
+  Took(message) then drain!(channel, left.append(unpacked(message)))
+  _ then left
+)
+
+# The end of a channel that sends. Call `close!` when finished.
+Sender(a) : [Sender(End)].(
+  # Sends the value, after waiting for room. Returns `Error(Closed(value))` where
+  # the receiver is closed, and `Error(Unsent(value))` where the task was told to
+  # stop.
+  send! : (Sender(a), a) => Result({}, [Closed(a), Unsent(a)])
+  send!(Sender(end), value) -> sending!(end, packed(value))
+
+  # Has the watcher report under the key when there may be room, and returns the
+  # sender that never waits. Returns the sender as it was on failure.
+  watch_with! : (Sender(a), Watcher, U64) =>
+    Result(WatchedSender(a), [Unwatched(Sender(a), WatchError)])
+  watch_with!(Sender(end), Watcher(queue), key) ->
+    watch!(queue, where_is(end) + room_event, key) is (
+      Ok(_) then Ok(WatchedSender(end))
+      Error(code) then Error(Unwatched(Sender(end), Other(code)))
+    )
+
+  # Closes the sender. The receiver first receives what was sent. Where the
+  # receiver was closed before, returns the values it did not receive.
+  close! : Sender(a) => List(a)
+  close!(Sender(end)) -> (
+    forget_number!(load!(where_is(end) + room_event).to_nat())
+    give_up!(end, message_awaited, message_event)
+  )
+)
+
+# Tells the receiver that nothing more comes.
+finish! : Sender(a) => {}
+finish!(Sender(end)) -> say_closed!(where_is(end))
+
+say_closed! : U64 => {}
+say_closed!(channel) -> (
+  exchange!(channel + closed, 1)
+  wake!(channel + message_awaited, channel + message_event)
+)
+
+sending! : (End, List(U8)) => Result({}, [Closed(a), Unsent(a)])
+sending!(end, message) -> (
+  if may_go_on!({}).is_error() return Error(Unsent(unpacked(message)))
+  try_send!(where_is(end), message) is (
+    Sent then Ok({})
+    Gone then Error(Closed(unpacked(message)))
+    Full then (
+      event = load!(where_is(end) + room_event).to_nat()
+      _ = or_alone!(wait_for_number!(event), |_| (
+        end.wait_for_room!(event)
+        {}
+      ))
+      sending!(end, message)
+    )
+  )
+)
+
+# A sender that a watcher watches, which never waits.
+WatchedSender(a) : [WatchedSender(End)].(
+  # Sends the value. Returns it in `Error(WouldWait(value))` where there is no
+  # room, and in `Error(Closed(value))` where the receiver is closed.
+  send! : (WatchedSender(a), a) => Result({}, [WouldWait(a), Closed(a)])
+  send!(WatchedSender(end), value) -> (
+    message = packed(value)
+    try_send!(where_is(end), message) is (
+      Sent then Ok({})
+      Full then Error(WouldWait(unpacked(message)))
+      Gone then Error(Closed(unpacked(message)))
+    )
+  )
+
+  # Closes the sender, as `Sender.close!` does.
+  close! : WatchedSender(a) => List(a)
+  close!(WatchedSender(end)) -> give_up!(end, message_awaited, message_event)
+)
+
+# The end of a channel that receives. Call `close!` when finished.
+Receiver(a) : [Receiver(End)].(
+  # Waits for a value and returns it, or `Error(Ended)` where the sender is
+  # closed and every value was received. Returns `Error(Stopped)` where the task
+  # was told to stop.
+  receive! : Receiver(a) => Result(a, [Ended, Stopped])
+  receive!(Receiver(end)) -> receiving!(end)
+
+  # Has the watcher report under the key when there may be a value, and returns
+  # the receiver that never waits. Returns the receiver as it was on failure.
+  watch_with! : (Receiver(a), Watcher, U64) =>
+    Result(WatchedReceiver(a), [Unwatched(Receiver(a), WatchError)])
+  watch_with!(Receiver(end), Watcher(queue), key) ->
+    watch!(queue, where_is(end) + message_event, key) is (
+      Ok(_) then Ok(WatchedReceiver(end))
+      Error(code) then Error(Unwatched(Receiver(end), Other(code)))
+    )
+
+  # Closes the receiver, so that sending fails. Where the sender was closed
+  # before, returns the values not received.
+  close! : Receiver(a) => List(a)
+  close!(Receiver(end)) -> (
+    forget_number!(load!(where_is(end) + message_event).to_nat())
+    give_up!(end, room_awaited, room_event)
+  )
+)
+
+receiving! : End => Result(a, [Ended, Stopped])
+receiving!(end) -> (
+  may_go_on!({})?
+  try_receive!(where_is(end)) is (
+    Took(message) then Ok(unpacked(message))
+    Gone then Error(Ended)
+    Empty then (
+      event = load!(where_is(end) + message_event).to_nat()
+      or_alone!(wait_for_number!(event), |_| (
+        end.wait_for_message!(event)
+        {}
+      ))?
+      receiving!(end)
+    )
+  )
+)
+
+# A receiver that a watcher watches, which never waits.
+WatchedReceiver(a) : [WatchedReceiver(End)].(
+  # Returns the next value, `Error(WouldWait)` where there is none yet, or
+  # `Error(Ended)` where the sender is closed and every value was received.
+  receive! : WatchedReceiver(a) => Result(a, [WouldWait, Ended])
+  receive!(WatchedReceiver(end)) -> try_receive!(where_is(end)) is (
+    Took(message) then Ok(unpacked(message))
+    Empty then Error(WouldWait)
+    Gone then Error(Ended)
+  )
+
+  # Closes the receiver, as `Receiver.close!` does.
+  close! : WatchedReceiver(a) => List(a)
+  close!(WatchedReceiver(end)) -> give_up!(end, room_awaited, room_event)
+)
+
+# The first report comes at once, since what is there may have come before.
+watch! : (Queue, U64, U64) => Result({}, Nat)
+watch!(queue, event, key) -> (
+  register_event!(queue, load!(event).to_nat(), key)?
+  signal!(event)
+  Ok({})
+)

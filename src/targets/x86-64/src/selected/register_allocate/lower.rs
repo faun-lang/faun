@@ -8,6 +8,7 @@ mod totals;
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
 use crate::Options;
 use crate::emitter::{Emitter, Known, Runs, materialize};
+use crate::linux::child;
 use crate::machine::{
     Address, Against, Allocated, Alu, Assembler, Condition, FrameSlot, IndexedAddress, Label,
     MemoryWidth, Packed, Reg, RegisterWidth, ScanDirection, ShiftDirection, Words,
@@ -18,7 +19,7 @@ use crate::selected::{
 use crate::system::ProgramUses;
 use crate::system::{FMA, Raw, System};
 use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
-use faun_machine::ir::{Direction, Line, Offset, Width};
+use faun_machine::ir::{Direction, Line, Offset, Program, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{self, MovePlan};
 use faun_regalloc::registers::SpillSlot;
@@ -98,6 +99,7 @@ struct Compared {
 #[derive(Clone, Copy)]
 pub(super) struct Assignment<'a> {
     pub(super) chunks: &'a [Chunk],
+    pub(super) source: &'a Program,
     /// Whether each division of the source divides by a number that cannot
     /// be zero there, indexed by the value it writes.
     pub(super) nonzero_divisors: &'a [bool],
@@ -113,7 +115,7 @@ pub(super) fn lower(
     options: Options,
     system: &mut dyn System,
 ) -> Result<Allocated, String> {
-    let mut lowering = Lowering::new(assignment, system);
+    let mut lowering = Lowering::new(assignment, entry, system);
     lowering.frame_pointers = options.frame_pointers;
     lowering.level = options.level;
     lowering.run(entry)
@@ -122,6 +124,8 @@ pub(super) fn lower(
 struct Lowering<'a> {
     chunks: &'a [Chunk],
     nonzero_divisors: &'a [bool],
+    source: &'a Program,
+    entry: FunctionId,
     selected: &'a Selected,
     liveness: &'a Liveness,
     allocation: &'a Allocation,
@@ -161,7 +165,7 @@ struct Frame {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(assignment: Assignment<'a>, system: &'a mut dyn System) -> Self {
+    fn new(assignment: Assignment<'a>, entry: FunctionId, system: &'a mut dyn System) -> Self {
         let selected = assignment.selected;
         let mut out = Emitter::default();
         let block_labels: Vec<_> = (0..selected.blocks.len())
@@ -172,6 +176,8 @@ impl<'a> Lowering<'a> {
             selected,
             chunks: assignment.chunks,
             nonzero_divisors: assignment.nonzero_divisors,
+            source: assignment.source,
+            entry,
             liveness: assignment.liveness,
             allocation: assignment.allocation,
             order: assignment.order,
@@ -745,7 +751,11 @@ impl<'a> Lowering<'a> {
                 self.out.materialize(result()?, value);
             }
             (Opcode::DataAddress, Immediate::Data(data)) => {
-                self.out.load_data_address(result()?, data);
+                let dst = result()?;
+                match self.system.own_to_thread(self.source, data) {
+                    Some(offset) => self.out.load_thread_data_address(dst, data, offset),
+                    None => self.out.load_data_address(dst, data),
+                }
             }
             (Opcode::Target(Extra::FloatConstant), Immediate::Integer(value)) => {
                 self.out.asm.float_constant(result()?, value);
@@ -1178,9 +1188,20 @@ impl<'a> Lowering<'a> {
                     self.out.forget(clobbered);
                 }
             }
+            Raw::Child => {
+                self.out.materialize(Reg::Rax, child::SYS_CLONE);
+                self.out.asm.syscall();
+                child::make_child_calls(&mut self.out);
+            }
             Raw::Import { slot } => self.emit_import(slot, operands)?,
             Raw::Call => self.emit_c_call(),
             Raw::Kept(id) => self.out.load_data_address(result()?, self.system.kept(id)),
+            Raw::Thread(_)
+            | Raw::LoadShared
+            | Raw::Exchange
+            | Raw::Clone
+            | Raw::RestartThread
+            | Raw::EndThread => self.emit_for_thread(raw, operands, result())?,
             Raw::Exit => {
                 self.out.asm.omit_redundant_exit_narrow();
                 if let Some(epilogue) = self.exit_epilogue {
@@ -1194,6 +1215,41 @@ impl<'a> Lowering<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Writes what only a program with threads is built with.
+    fn emit_for_thread(
+        &mut self,
+        raw: Raw,
+        operands: &[Reg],
+        result: Result<Reg, String>,
+    ) -> Result<(), String> {
+        match raw {
+            Raw::Clone => {
+                let entry = self.entry_label()?;
+                crate::linux::clone_thread(&mut self.out, entry);
+            }
+            Raw::RestartThread => {
+                let entry = self.entry_label()?;
+                crate::linux::restart_thread(&mut self.out, entry);
+            }
+            Raw::EndThread => crate::linux::end_thread(&mut self.out),
+            _ => {
+                let dst = result?;
+                match raw {
+                    Raw::Thread(offset) => self.out.asm.load_thread(dst, offset.into()),
+                    Raw::LoadShared => self.out.asm.load_shared(dst, operands[0]),
+                    _ => self.out.asm.exchange_memory(Reg::Rdi, Reg::Rax),
+                }
+                self.out.forget(dst);
+            }
+        }
+        Ok(())
+    }
+
+    /// Where a thread starts the program's entry.
+    fn entry_label(&self) -> Result<Label, String> {
+        self.function_labels[self.entry.index()].ok_or_else(|| "the entry has no body".to_owned())
     }
 
     /// Calls the system's function at `slot` in the table of imports under
