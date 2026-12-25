@@ -1,14 +1,14 @@
-# What an NES cartridge without a mapper provides.
-# The system provides each definition here.
+# The routines that the target implements for an NES cartridge without a mapper.
 
 export {exit!, peek!, poke!, frame_shown!}
 
-# Stop with `status`, which is kept where a debugger or a test reads it.
+# Stops with `status`, which is stored where a debugger or a test can read it.
 exit! : U8 => []
 
-# The byte at any address, so the host's module checks what a program asks for.
+# Reads or writes the byte at any address, so the host's module checks the
+# addresses that a program passes.
 peek! : U16 => U8
 poke! : (U16, U8) => {}
 
-# Wait for a frame to be shown.
+# Waits for a frame to be shown.
 frame_shown! : {} => {}

@@ -1,10 +1,9 @@
-# What Linux provides on x86-64: the routines the target performs, each a
-# definition without a body. What their numbers mean, and what is made of
-# them, is Faun, in `calls`.
+# The routines that the target implements for Linux on x86-64, each declared
+# without a body. `calls` interprets their results and builds on them in Faun.
 #
-# Most answer a number: how many bytes moved, a descriptor or an error, as
-# `calls` reads it. Bytes are passed where they lie, and a read fills the
-# room after the list it is passed, returned beside its number.
+# Most return a number: a count of bytes, a descriptor or an error. Bytes are
+# passed by their address, without a copy. A read fills the room after the list
+# it is passed, and returns that list beside the number.
 
 export {
   Handle.*,
@@ -30,57 +29,59 @@ export {
   events_by_milliseconds!,
 }
 
-# Something open, by Linux's number for it, until it is closed.
+# An open descriptor on Linux, which can be used until it is closed.
 Handle : [Handle(U32)].(
   read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   write! : (Handle, List(U8)) => Nat
-  # The same at a place in a file, counted in bytes from its start.
+  # Reads or writes at an offset in the file, in bytes from its start.
   read_at! : (Handle, U64, List(U8), Nat) => (List(U8), Nat)
   write_at! : (Handle, List(U8), U64) => Nat
   write_pieces! : (Handle, List(List(U8))) => Nat
   size! : Handle => Nat
   close! : Handle => Nat
-  # A name in the directory given a name in another, and one removed. Neither
-  # follows a link. A name of several parts could leave the directory.
+  # Renames a name in the first directory to a name in the second, or removes a
+  # name. Neither follows a link. Each name must have a single part, because a
+  # longer one could leave the directory.
   rename_in! : (Handle, List(U8), Handle, List(U8)) => Nat
   remove_in! : (Handle, List(U8)) => Nat
   bind! : (Handle, List(U8)) => Nat
   listen! : (Handle, Nat) => Nat
-  # A directory's entries, as `getdents64` lays them out, from where it
-  # read last.
+  # Reads entries of the directory, as `getdents64` lays them out, from where
+  # the last read ended.
   read_directory! : (Handle, List(U8), Nat) => (List(U8), Nat)
-  # Where the next read starts, from a place `lseek` names.
+  # Sets where the next read starts: an offset from one of the positions that
+  # `lseek` numbers.
   seek! : (Handle, Nat, Nat) => Nat
-  # A `struct stat` of a name in the directory, read with `fstatat` and
-  # its flags. The kernel writes all 144 bytes of one, so the room must be
-  # that.
+  # Fills a `struct stat` for a name in the directory, as `fstatat` does with
+  # its flags. The kernel writes all 144 bytes, so the room must be that size.
   status! : (Handle, List(U8), Nat, Nat) => (List(U8), Nat)
-  # A name opened beneath the directory with the flags, as `open!` opens
-  # one beneath where the program runs.
+  # Opens a name beneath the directory with the flags, as `open!` does beneath
+  # the working directory.
   open_in! : (Handle, List(U8), Nat) => Nat
-  # The numbers written at a place in the file, four bytes each, least
-  # significant first, where the file stays as long as it was or grows:
-  # `pwrite`, which answers how many bytes went.
+  # Writes the numbers at an offset in the file with `pwrite`, each as four
+  # little-endian bytes, and returns how many bytes were written. The file grows
+  # if the numbers go past its end.
   write_words_at! : (Handle, List(U32), Nat) => Nat
-  # The file cut or grown, with zeros, to a length.
+  # Cuts or extends the file to a length. The added part is zeros.
   resize! : (Handle, Nat) => Nat
-  # A socket connected to the address, or asked to be where it does not wait.
+  # Connects the socket to the address, or starts to if the socket never waits.
   connect! : (Handle, List(U8)) => Nat
-  # The number of the error that connecting met, or zero.
+  # Returns the number of the error that connecting failed with, or zero.
   connection_error! : Handle => Nat
-  # The socket's own address, as `sockaddr` lays it out.
+  # Returns the socket's own address, as `sockaddr` lays it out.
   address! : (Handle, List(U8), Nat) => (List(U8), Nat)
-  # Bytes sent to an address.
+  # Sends bytes to an address.
   send_to! : (Handle, List(U8), List(U8)) => Nat
-  # The sender's address, 28 bytes long, then what it sent.
+  # Receives a datagram. Returns the sender's address, 28 bytes long, then the
+  # datagram's bytes.
   receive_from! : (Handle, List(U8), Nat) => (List(U8), Nat)
-  # A connection ended the ways `shutdown` names.
+  # Ends one or both directions of the connection, as `shutdown` numbers them.
   shut! : (Handle, Nat) => Nat
-  # How many of the ways `poll` names it is ready, waiting some milliseconds
-  # at most.
+  # Waits, up to a number of milliseconds, for any of the `poll` events in the
+  # mask. Returns one if the handle is ready, or zero if the time ran out.
   wait_ready! : (Handle, Nat, Nat) => Nat
-  # The bytes sent on a Unix socket, with the second handle passed beside
-  # them, so that the peer opens it too.
+  # Sends the bytes on a Unix socket along with the second handle, so that the
+  # peer has it open too.
   send_handle! : (Handle, List(U8), Handle) => Nat
 )
 
@@ -99,30 +100,31 @@ clock! : Nat => U64
 sleep! : (Nat, U64) => Nat
 exit! : U8 => []
 
-# How many arguments the program was run with, its own name first, and the byte
-# at a place in one, which ends with a zero byte. Nothing checks the place.
-# They come from outside the program, so reading them is an effect.
+# Return the number of arguments, including the program's own name, and the byte
+# at a position in one of them. Each argument ends with a zero byte, and the
+# position isn't checked. The arguments come from outside the program, so
+# reading them is an effect.
 argument_count! : {} => Nat
 argument_byte! : (Nat, Nat) => U8
 
-# The byte at a place in one of the environment's entries, `NAME=value`, which
-# ends with a zero byte. The entry after the last reads as empty, and nothing
-# checks the place.
+# Returns the byte at a position in one of the environment's entries,
+# `NAME=value`. Each entry ends with a zero byte, and the entry after the last
+# one reads as empty. The position isn't checked.
 environment_byte! : (U32, U32) => U8
 
-# What these take is an address, or is read past its end where it is short, so
-# only `calls` and `display` call them.
+# Some of these take an address, and others read past the end of a list that is
+# too short. So only `calls` and `display` call them.
 socket! : (Nat, Nat, Nat) => Nat
 option! : (Handle, Nat, Nat, List(U8)) => Nat
 accept_from! : (Handle, Nat, Nat, Nat) => Nat
 control! : (Handle, Nat, Nat) => Nat
 poller! : Nat => Nat
 watch! : (Handle, Nat, Nat, List(U8)) => Nat
-# Waits some nanoseconds at most, or the same in milliseconds for a kernel
-# before 5.11.
+# Wait for events, up to a number of nanoseconds or of milliseconds. Kernels
+# before 5.11 can only count milliseconds.
 events! : (Handle, Nat, Nat) => (List(U8), Nat)
 events_by_milliseconds! : (Handle, Nat, Nat) => (List(U8), Nat)
 signal_mask! : (Nat, List(U8)) => Nat
 signal_fd! : (Nat, List(U8), Nat) => Nat
-# A file in memory, named by bytes that end with a zero.
+# Creates a file in memory. Its name ends with a zero byte.
 memory_file! : List(U8) => Nat

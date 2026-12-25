@@ -9,11 +9,15 @@ forms build nothing:
 | Form              | Matches                                              |
 | ----------------- | ---------------------------------------------------- |
 | `0..9`, `_..-1`   | a range, both ends included                          |
-| `==name`          | a value equal to a name already bound                |
+| `==name`          | a value equal to a name already bound or defined     |
 | `name is pattern` | what the pattern does, and binds the whole value too |
 
-**A name in a pattern always binds,** whatever is in scope. A list pattern
-has one `*`. Alternatives, `A(n) | B(n)`, bind the same names.
+`==name` compares a part. It cannot be the whole pattern after `is` or in an
+arm, or stand in an alternative.
+
+**A name in a pattern always binds.** It is never compared with a definition
+of that name. A list pattern has one `*`. Alternatives, `A(n) | B(n)`, bind
+the same names.
 
 **A pattern that cannot fail binds, and one that can is tested.** `(x, y) =
 point` defines, so its names come first. `lookup(key) is Ok(v) else return 0`
@@ -60,9 +64,9 @@ would otherwise belong to it.
 ## Tests
 
 `value is pattern` is a `Bool`. The names it binds are in scope wherever the
-test is known to have passed: along `&`, in the `then`, in a clause after its
-guard, and below an `else return` line. Alternatives take parentheses, `x is
-(A | B)`.
+test is known to have passed: along `&`, in the `then` or the `return`, in a
+clause after its guard, and below an `else return` line. After `a | b`, the
+names that both sides bind are. Alternatives take parentheses, `x is (A | B)`.
 
 **A name whose test might have failed is an error,** even where a definition
 has that name. So in `r is Ok(limit) | limit > 8` the second `limit` is never
@@ -92,9 +96,10 @@ expect describe(Ok(3)) == "few"
 ## Blocks
 
 A block is lines in parentheses, and may stand wherever an expression may.
-Its value is its last line, or `{}` after a binding. Any other line is a
-binding, an [effect](effects.md), an early return, or an `is` or `if` whose
-every branch is `{}` or an effect returning it.
+Its value is its last line, or `{}` after a binding or an early return. Any
+other line is a binding, an [effect](effects.md), an early return, a call of
+`dbg`, or an `is` or `if` whose every branch is `{}`, an effect returning it or
+an early return.
 
 **Leaving early** is a line of its own, or an arm's whole result:
 
@@ -118,11 +123,11 @@ expect half("x") == Error(Malformed)
 - **`expr?`** leaves with an `Error`, or is what the `Ok` contains. Alone on
   a line, `checked(order)?` continues where that is `{}`.
 
-They return from the clause or the lambda, not from the block. A `return`
-cannot hide inside an expression: a block, a branch or an arm may have one
-where its value is a body's, a line's or a binding's, and not where it is an
-operand, an argument, an element, a condition or a guard. `1 + ( … )` always
-adds.
+They return from the clause, the lambda, the value definition or the `expect`,
+not from the block. A `return` cannot hide inside an expression: a block, a
+branch or an arm may have one where its value is a body's, a line's, a
+binding's or a `return`'s, and not where it is an operand, an argument, an
+element, a condition or a guard. `1 + ( … )` always adds.
 
 ## Binding again
 
@@ -142,8 +147,9 @@ r is Ok(n) & m is Ok(==n)       # `==n` compares with the `n` before it
   body, and what a test binds belongs to the block where it holds. A block
   inside cannot change what is outside it, so bind what it answers:
   `total = if c then total + x else total`.
-- **A pattern or a parameter never binds a name in scope.** Scopes side by
-  side may share one: two arms, two lambdas or two clauses.
+- **A pattern or a parameter never binds a name that is bound around it.** It
+  may have the name of a definition. Scopes side by side may share one: two
+  arms, two lambdas or two clauses.
 - **A binding or a parameter nothing reads is a warning,** which also catches a
   misspelled one. A name in a test or in a lambda's parameters may go unread.
 
@@ -157,7 +163,8 @@ error too.
   The recourse is an `else` or a last `_`.
 - **A number, a string or a range is held against one pattern above it at a
   time.** `5` or `3..7` below `0..9` cannot run. `3..7` below `0..4` and `5..9`
-  is accepted, and so is a repeated `==name` or alternative.
+  is accepted, and so is a number below `Succ(n)`, and a repeated `==name` or
+  alternative.
 - **A tag row destructured with no catch-all is closed,** so a caller cannot
   pass a tag nothing matches.
 - **A case with no values is never missing:** `Ok(v) = r` is a binding where
