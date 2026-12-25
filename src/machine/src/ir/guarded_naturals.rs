@@ -329,7 +329,7 @@ fn bounded(b: &Builder, value: ValueId) -> Option<ValueId> {
 
 /// The word a natural is, where it is a constant or a number converted
 /// that a word holds.
-fn number(b: &mut Builder, value: ValueId) -> Option<ValueId> {
+pub(super) fn number(b: &mut Builder, value: ValueId) -> Option<ValueId> {
     if b.class(value) != Class::Natural {
         return None;
     }

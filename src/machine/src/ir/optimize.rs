@@ -171,6 +171,12 @@ const REDUCTION: &[Pass<Lowered>] = &[
             super::guarded_naturals::guarded_naturals(p, machine.word?)
         })
     }),
+    // A natural only a loop's first round can have large is a number.
+    ("capped-naturals", |program, machine| {
+        swept(program, |p| {
+            super::capped_naturals::capped_naturals(p, machine.ample()?)
+        })
+    }),
     // A branch's results are held as narrow as what its arms answer.
     ("branch-bounds", |program, machine| {
         swept(program, |p| {

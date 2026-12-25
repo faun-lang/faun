@@ -69,6 +69,7 @@ mod bounds;
 mod branch_bounds;
 mod builder;
 pub mod byte_lanes;
+mod capped_naturals;
 mod cell;
 pub mod census;
 mod chain;
@@ -225,6 +226,8 @@ mod block_tests;
 mod bounds_tests;
 #[cfg(test)]
 mod builder_tests;
+#[cfg(test)]
+mod capped_naturals_tests;
 #[cfg(test)]
 mod choices_tests;
 #[cfg(test)]
