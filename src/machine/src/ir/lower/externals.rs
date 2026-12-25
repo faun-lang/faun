@@ -159,10 +159,7 @@ fn returned(program: &barb::Program, routines: &Routines, ty: barb::TypeId) -> O
 /// finds.
 pub(super) fn declared_bounds(program: &barb::Program, ty: barb::TypeId) -> barb::Bounds {
     match number(program, ty) {
-        Some(Some(bits)) => barb::Bounds {
-            low: 0,
-            high: Some(u64::MAX >> (u64::BITS - u32::from(bits))),
-        },
+        Some(Some(bits)) => barb::Bounds::new(0, Some(u64::MAX >> (u64::BITS - u32::from(bits)))),
         _ => barb::Bounds::ANY,
     }
 }

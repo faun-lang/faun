@@ -66,7 +66,7 @@ impl Target for Aarch64Macos {
             counts: barb::Counts::NONE
                 .with(barb::Count::TrailingZeros)
                 .with(barb::Count::LeadingZeros),
-            swaps_bytes: false,
+            swaps_bytes: true, // rev
             blocks: faun_machine::ir::block::Native::Nothing,
             truncates: false,
             integral: false,
@@ -79,7 +79,7 @@ impl Target for Aarch64Macos {
             prefer_select: false,
             constant_division_bits: WORD_BITS,
             software_division: false,
-            joined_reads: 0,
+            joined_reads: WORD_BITS,
             written_products: None,
         }
     }

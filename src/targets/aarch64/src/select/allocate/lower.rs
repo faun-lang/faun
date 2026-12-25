@@ -1003,6 +1003,10 @@ impl<'a> Lowering<'a> {
             (Opcode::CountBits, Immediate::Count(count)) => {
                 self.count_bits(count, result()?, reg(0)?);
             }
+            (Opcode::SwapBytes, Immediate::Bits(bits)) => {
+                let (dst, src) = (result()?, reg(0)?);
+                self.asm.push(Inst::SwapBytes { dst, src, bits });
+            }
             (Opcode::Equal | Opcode::Below | Opcode::FloatNotAbove, Immediate::Bits(bits)) => {
                 let mut below_by_bits = false;
                 let cond = if inst.opcode == Opcode::FloatNotAbove {

@@ -941,10 +941,7 @@ fn divides_past_nought(count: &str) -> bool {
         ),
     );
     let walk = emitted.function("range_from.forward+List.fold.counted.asked");
-    let positive = Class::Bounded(barb::Bounds {
-        low: 1,
-        high: Some(49),
-    });
+    let positive = Class::Bounded(barb::Bounds::new(1, Some(49)));
     walk.params().contains(&positive)
 }
 
@@ -987,10 +984,7 @@ fn narrow_walk(count: &str) -> Emitted {
 #[test]
 fn checked_count_bounds_its_factor_on_a_narrow_machine() {
     let emitted = narrow_walk("n * 8");
-    let bounded = Class::Bounded(barb::Bounds {
-        low: 1,
-        high: Some(8191),
-    });
+    let bounded = Class::Bounded(barb::Bounds::new(1, Some(8191)));
     let walk = emitted.function("range_from.forward+List.fold.counted.asked");
     assert!(walk.params().contains(&bounded), "{walk:?}");
     assert!(emitted.calls("seq.too_long") > 0);
@@ -1073,15 +1067,15 @@ fn repeated_update(index: &str, item: &str, next: &str) -> usize {
 
 #[test]
 fn each_pass_raises_each_element_at_most_once() {
-    assert_eq!(repeated_update("i", "x + 3", "i + 1"), 0);
-    assert_eq!(repeated_update("i", "(i * i).min(x + 3)", "i + 1"), 0);
+    assert_eq!(repeated_update("i", "x + 9", "i + 1"), 0);
+    assert_eq!(repeated_update("i", "(i * i).min(x + 9)", "i + 1"), 0);
 }
 
 #[test]
 fn repeated_updates_need_both_progress_and_a_limit() {
-    assert!(repeated_update("i + 1", "x + 3", "i + 1") > 0);
-    assert!(repeated_update("i", "x + 3", "i") > 0);
-    assert!(repeated_update("i", "(i * i).max(x + 3)", "i + 1") > 0);
+    assert!(repeated_update("i + 1", "x + 9", "i + 1") > 0);
+    assert!(repeated_update("i", "x + 9", "i") > 0);
+    assert!(repeated_update("i", "(i * i).max(x + 9)", "i + 1") > 0);
     assert!(repeated_update("i", "x + 18446744073709551615", "i + 1") > 0);
 }
 

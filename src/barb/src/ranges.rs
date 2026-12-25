@@ -82,6 +82,7 @@ fn numeric(
     // On a 16-bit target, these lengths led to more conversions, which cost
     // more cycles.
     numeric.text_lengths = assumed.word.is_none_or(|word| word >= 32);
+    numeric.counts = assumed.word.is_some_and(|word| word >= 64);
     if numeric.text_lengths {
         numeric.returned_lengths =
             super::returned_lengths::infer(program, &numeric.slices, recognised);
@@ -152,7 +153,7 @@ fn field_bounds(program: &Program, slots: Vec<Option<Bounds>>) -> Vec<Bounds> {
 /// solver itself represents it as no value at all.
 const fn anything(bounds: Option<Bounds>) -> Bounds {
     match bounds {
-        Some(bounds) if !bounds.is_nothing() => bounds,
+        Some(bounds) if !bounds.is_nothing() => bounds.interval(),
         _ => Bounds::ANY,
     }
 }

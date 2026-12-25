@@ -775,10 +775,9 @@ impl Lowering<'_> {
 /// include zero, so the class's lower bound drops by one too.
 fn predecessor(b: &mut Builder, value: ValueId) -> ValueId {
     let class = match b.class(value) {
-        Class::Bounded(bounds) => Class::Bounded(barb::Bounds {
-            low: bounds.low.saturating_sub(1),
-            ..bounds
-        }),
+        Class::Bounded(bounds) => {
+            Class::Bounded(barb::Bounds::new(bounds.low.saturating_sub(1), bounds.high))
+        }
         class => class,
     };
     let one = b.constant(class.down_to_zero(), 1);

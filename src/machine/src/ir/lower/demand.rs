@@ -533,10 +533,7 @@ impl<'a> Demand<'a> {
             self.sum_slots(ctors, if text == 0 { &[] } else { &layouts })?;
         by_value_sum(1 + scalars.len() + slots.iter().map(Vec::len).sum::<usize>() + 3 * text)?;
         let most = u64::try_from(ctors.len() - 1).expect("a sane constructor count");
-        let mut leaves = vec![Class::Bounded(barb::Bounds {
-            low: 0,
-            high: Some(most),
-        })];
+        let mut leaves = vec![Class::Bounded(barb::Bounds::new(0, Some(most)))];
         leaves.extend(scalars);
         for carried in slots.iter().flatten() {
             leaves.push(match carried[0] {

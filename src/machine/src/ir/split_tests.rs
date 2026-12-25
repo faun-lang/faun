@@ -287,12 +287,7 @@ fn divides_across_word_boundaries_after_word_splitting() {
 /// division starts at the next word and needs no division instruction.
 #[test]
 fn starts_below_top_word_smaller_than_divisor() {
-    let bounded = |low, high| {
-        Class::Bounded(barb::Bounds {
-            low,
-            high: Some(high),
-        })
-    };
+    let bounded = |low, high| Class::Bounded(barb::Bounds::new(low, Some(high)));
     let (a, divisor) = (bounded(0, 2_096_756), bounded(65521, 65535));
     let cases: Vec<_> = [0u32, 1, 65520, 65521, 65535, 65536, 131_042, 2_096_756]
         .into_iter()
@@ -419,10 +414,7 @@ fn divides_low_word_alone_by_a_word_where_high_words_are_clear() {
 #[test]
 fn divides_through_natural_by_divisor_past_a_word() {
     let a = Class::fixed(64);
-    let divisor = Class::Bounded(barb::Bounds {
-        low: 100_000,
-        high: Some(100_000),
-    });
+    let divisor = Class::Bounded(barb::Bounds::new(100_000, Some(100_000)));
     let cases: Vec<_> = [0u64, 99_999, 100_000, 1 << 40, u64::MAX]
         .into_iter()
         .map(|x| vec![BigUint::from(x), BigUint::from(100_000u32)])

@@ -23,6 +23,7 @@
 //! - A length built one larger is capped as building caps it.
 
 use crate::Bounds;
+use crate::bounds::COUNTED_STEP;
 use crate::domain::{Bound, INFINITE};
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
@@ -43,6 +44,8 @@ pub(super) struct Loop {
     stepped: Vec<Option<Step>>,
     counters: Vec<Counter>,
     pub(super) pairs: Vec<Pair>,
+    /// Whether a word holds a [counted](Bounds::widened) number.
+    counts: bool,
 }
 
 /// How far the calls to itself move one parameter, and where a call
@@ -78,6 +81,8 @@ impl Counter {
 pub(super) struct Caps {
     pub pushed: Option<Bounds>,
     pub length: Option<Bounds>,
+    /// Whether a word holds a [counted](Bounds::widened) number.
+    pub counts: bool,
 }
 
 /// How `body`, the body of definition `at` with `params` parameters, steps
@@ -153,6 +158,7 @@ impl Loop {
             stepped,
             counters,
             pairs,
+            counts: caps.counts,
         })
     }
 
@@ -231,7 +237,11 @@ impl Loop {
         } else {
             found.high
         };
-        Bounds { low, high }
+        if self.counts && step.most <= Bound::from(COUNTED_STEP) {
+            found.widened(low, high)
+        } else {
+            Bounds::new(low, high)
+        }
     }
 
     /// What bounds a relation `x - y <= bound` between two parameters
@@ -664,10 +674,7 @@ mod tests {
     }
 
     fn bounds(low: u64, high: u64) -> Bounds {
-        Bounds {
-            low,
-            high: Some(high),
-        }
+        Bounds::new(low, Some(high))
     }
 
     /// How each call to itself moves each parameter, and each parameter's
@@ -685,6 +692,7 @@ mod tests {
         let caps = Caps {
             pushed: Some(bounds(0, 100)),
             length: None,
+            counts: false,
         };
         let cases = [
             // A countdown reaches zero.
@@ -755,7 +763,7 @@ mod tests {
 
     #[test]
     fn paired_steps_require_every_back_edge() {
-        let variable = Bounds { low: 0, high: None };
+        let variable = Bounds::new(0, None);
         let stepped = moves(&[&[Some(-2), Some(3)], &[Some(-4), Some(6)]], None);
         let plan = Loop::new(&stepped, 2, Caps::default()).unwrap();
         let pair = &plan.pairs[0];

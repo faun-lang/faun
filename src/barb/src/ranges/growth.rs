@@ -29,10 +29,7 @@ impl Growth {
             Some(at) => inputs[at].and(limit?).high?,
         };
         let high = seed.high?.checked_add(self.by.checked_mul(n)?)?;
-        Some(Bounds {
-            low: 0,
-            high: Some(high),
-        })
+        Some(Bounds::new(0, Some(high)))
     }
 }
 

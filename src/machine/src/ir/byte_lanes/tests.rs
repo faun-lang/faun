@@ -711,13 +711,9 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                             b.shift(W, Direction::Down, column, 1)
                         }
                         Stencil::Column => b.convert(Class::fixed(3), column),
-                        Stencil::Narrow(high) => b.convert(
-                            Class::Bounded(barb::Bounds {
-                                low: 0,
-                                high: Some(high),
-                            }),
-                            index,
-                        ),
+                        Stencil::Narrow(high) => {
+                            b.convert(Class::Bounded(barb::Bounds::new(0, Some(high))), index)
+                        }
                         _ => index,
                     };
                     let bound = matches!(kind, Stencil::Narrow(_)).then(|| b.constant(W, 12));
@@ -797,10 +793,7 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                             // Add in a class that holds the sum, then truncate
                             // explicitly when the neighbor crosses the edge.
                             let unit = b.constant(Class::fixed(5), 1);
-                            let range = Class::Bounded(barb::Bounds {
-                                low: 0,
-                                high: Some(17),
-                            });
+                            let range = Class::Bounded(barb::Bounds::new(0, Some(17)));
                             let sum = b.binary_at(range, Binary::Add, at, unit);
                             if matches!(kind, Stencil::Narrow(7)) {
                                 b.convert(Class::fixed(3), sum)

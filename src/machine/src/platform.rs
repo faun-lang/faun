@@ -178,7 +178,7 @@ fn natural_bounds(class: Class) -> barb::Bounds {
         // Other classes, and numbers of unknown width, have no useful bound.
         _ => None,
     };
-    barb::Bounds { low: 0, high }
+    barb::Bounds::new(0, high)
 }
 
 /// The way that a target computes a recognized `fma`.
@@ -457,10 +457,7 @@ impl Routines {
     /// the greatest word, so a length plus one always fits in a word.
     #[must_use]
     pub fn length(&self) -> barb::Bounds {
-        barb::Bounds {
-            low: 0,
-            high: Some(self.longest_list()),
-        }
+        barb::Bounds::new(0, Some(self.longest_list()))
     }
 
     /// The most elements a list can have: one less than a word holds, and no

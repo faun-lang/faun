@@ -810,10 +810,7 @@ mod tests {
         for (least, displacement) in [(1, -1), (0, 0)] {
             let (mut program, main) = Program::new("main");
             let bits = Class::fixed(32);
-            let index = Class::Bounded(barb::Bounds {
-                low: least,
-                high: Some(1000),
-            });
+            let index = Class::Bounded(barb::Bounds::new(least, Some(1000)));
             let before = program.declare("before", &[Class::Address, index], &[Class::fixed(8)]);
             program.define(before, |b, params| {
                 let one = b.constant(Class::Word, 1);

@@ -587,6 +587,7 @@ const fn range(class: Class, word: WordWidth) -> Option<(u64, u64)> {
         Class::Bounded(Bounds {
             low,
             high: Some(high),
+            ..
         }) => Some((low, high)),
         _ => None,
     }

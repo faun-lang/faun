@@ -323,10 +323,7 @@ fn clipped(b: &mut Builder, value: ValueId, clip: u64) -> ValueId {
 }
 
 const fn up_to(high: u64) -> Class {
-    Class::Bounded(barb::Bounds {
-        low: 0,
-        high: Some(high),
-    })
+    Class::Bounded(barb::Bounds::new(0, Some(high)))
 }
 
 impl Pass for IndexSums {

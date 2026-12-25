@@ -8,10 +8,7 @@ const W: Class = Class::Word;
 
 /// The class of a magnitude. It is much narrower than a word, so a sum of a few
 /// magnitudes can't wrap.
-const MAGNITUDE: Class = Class::Bounded(Bounds {
-    low: 0,
-    high: Some(1 << 40),
-});
+const MAGNITUDE: Class = Class::Bounded(Bounds::new(0, Some(1 << 40)));
 
 fn complement(b: &mut Builder, value: ValueId) -> ValueId {
     let ones = b.constant(W, u64::MAX);

@@ -307,10 +307,7 @@ enum Remainder {
     ByASum,
 }
 
-const SMALL: Class = Class::Bounded(Bounds {
-    low: 0,
-    high: Some(1 << 20),
-});
+const SMALL: Class = Class::Bounded(Bounds::new(0, Some(1 << 20)));
 
 /// Writes a round that takes a remainder and adds it to the result as a decimal
 /// digit.

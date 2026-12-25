@@ -153,10 +153,7 @@ fn shift_down(b: &mut Builder, value: ValueId, by: u16) -> ValueId {
         return value;
     }
     let class = match b.class(value) {
-        Class::Bounded(Bounds { low, high }) => Class::Bounded(Bounds {
-            low: low >> by,
-            high,
-        }),
+        Class::Bounded(Bounds { low, high, .. }) => Class::Bounded(Bounds::new(low >> by, high)),
         class => class,
     };
     b.shift(class, Direction::Down, value, by)
@@ -182,10 +179,7 @@ fn high_product(b: &mut Builder, value: ValueId, multiplier: u64, bits: u16) -> 
 }
 
 const fn upto(high: u64) -> Class {
-    Class::Bounded(Bounds {
-        low: 0,
-        high: Some(high),
-    })
+    Class::Bounded(Bounds::new(0, Some(high)))
 }
 
 fn number(b: &mut Builder, number: u64) -> ValueId {
@@ -681,10 +675,7 @@ mod tests {
     /// becomes zero.
     #[test]
     fn halving_a_dividend_lowers_its_least() {
-        let class = Class::Bounded(Bounds {
-            low: 1,
-            high: Some(u64::MAX),
-        });
+        let class = Class::Bounded(Bounds::new(1, Some(u64::MAX)));
         let p = legalized(class, |b, x| {
             let divisor = number(b, 14);
             let quotient = b.binary_at(upto(u64::MAX), Binary::Div, x, divisor);

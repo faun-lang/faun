@@ -24,10 +24,10 @@ impl Radix {
         if number.is_nothing() {
             return Bounds::NOTHING;
         }
-        let digits = Bounds {
-            low: self.digits(number.low),
-            high: number.high.map(|high| self.digits(high)),
-        };
+        let digits = Bounds::new(
+            self.digits(number.low),
+            number.high.map(|high| self.digits(high)),
+        );
         digits.plus(*suffix)
     }
 
@@ -163,21 +163,9 @@ mod tests {
         let bound = |number, suffix| Radix(10).length(&[number, suffix]);
         assert_eq!(bound(Bounds::at(0), Bounds::at(0)), Bounds::at(1));
         assert_eq!(
-            bound(
-                Bounds {
-                    low: 99,
-                    high: Some(100)
-                },
-                Bounds::at(2)
-            ),
-            Bounds {
-                low: 4,
-                high: Some(5)
-            }
+            bound(Bounds::new(99, Some(100)), Bounds::at(2)),
+            Bounds::new(4, Some(5))
         );
-        assert_eq!(
-            bound(Bounds::ANY, Bounds::at(0)),
-            Bounds { low: 1, high: None }
-        );
+        assert_eq!(bound(Bounds::ANY, Bounds::at(0)), Bounds::new(1, None));
     }
 }

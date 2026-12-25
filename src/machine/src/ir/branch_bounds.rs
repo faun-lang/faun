@@ -166,7 +166,7 @@ fn answer_constants(
 const fn less_one(class: Class) -> Option<Class> {
     match class {
         Class::Bounded(barb::Bounds { high, .. }) => {
-            Some(Class::Bounded(barb::Bounds { low: 0, high }))
+            Some(Class::Bounded(barb::Bounds::new(0, high)))
         }
         _ => None,
     }
@@ -180,17 +180,11 @@ fn narrower(class: Class, high: Option<u64>, most: u64) -> Class {
         return class;
     };
     match class {
-        Class::Word if high <= most => Class::Bounded(barb::Bounds {
-            low: 0,
-            high: Some(high),
-        }),
+        Class::Word if high <= most => Class::Bounded(barb::Bounds::new(0, Some(high))),
         Class::Bounded(bounds)
             if bounds.high.is_none_or(|was| high < was) && bounds.low <= high =>
         {
-            Class::Bounded(barb::Bounds {
-                high: Some(high),
-                ..bounds
-            })
+            Class::Bounded(barb::Bounds::new(bounds.low, Some(high)))
         }
         class => class,
     }

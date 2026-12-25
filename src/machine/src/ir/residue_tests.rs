@@ -12,10 +12,7 @@ fn counted(build: impl FnOnce(&mut Builder) -> ValueId) -> Residue {
 
 #[test]
 fn counts_range_restated_at_one_width() {
-    let digit = Class::Bounded(barb::Bounds {
-        low: 0,
-        high: Some(9),
-    });
+    let digit = Class::Bounded(barb::Bounds::new(0, Some(9)));
     let (mut program, main) = Program::new_with_params("main", &[("value", Class::Word)]);
     program.define(main, |b, params| {
         let low = b.convert(Class::fixed(4), params[0]);
@@ -81,10 +78,7 @@ fn counts_work_a_region_repeats() {
 #[test]
 fn counts_constant_outside_its_class() {
     let residue = counted(|b| {
-        let low = barb::Bounds {
-            low: 3,
-            high: Some(7),
-        };
+        let low = barb::Bounds::new(3, Some(7));
         let placeholder = b.constant(Class::Bounded(low), 0);
         b.convert(Class::Word, placeholder)
     });

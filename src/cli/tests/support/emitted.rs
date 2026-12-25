@@ -77,10 +77,7 @@ impl Pattern {
 }
 
 pub(crate) const fn bounded(high: u64) -> Class {
-    Class::Bounded(barb::Bounds {
-        low: 0,
-        high: Some(high),
-    })
+    Class::Bounded(barb::Bounds::new(0, Some(high)))
 }
 
 impl Emitted {

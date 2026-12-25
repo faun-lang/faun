@@ -75,7 +75,7 @@ impl Piece {
         let bounds = inputs[self.argument];
         match self.length {
             Length::Plus(count) | Length::PlusForwarded(count) => bounds.plus(inputs[count]),
-            Length::Slice if !bounds.is_nothing() => Bounds { low: 0, ..bounds },
+            Length::Slice if !bounds.is_nothing() => Bounds::new(0, bounds.high),
             _ => bounds,
         }
     }

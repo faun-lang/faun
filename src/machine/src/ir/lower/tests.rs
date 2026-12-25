@@ -733,10 +733,7 @@ fn keeps_nested_products_flat_across_calls() {
     );
     let rotate = named(&machine, "rotate");
     // Both counts are between five and seven, and the flag is always `On`.
-    let count = Class::Bounded(barb::Bounds {
-        low: 5,
-        high: Some(7),
-    });
+    let count = Class::Bounded(barb::Bounds::new(5, Some(7)));
     let leaves = [count, Class::Bounded(barb::Bounds::at(1)), count];
     assert_eq!(machine.signature(machine.function(rotate).params), leaves);
     assert_eq!(
@@ -857,10 +854,7 @@ fn includes_constant_products_in_field_bounds() {
     let facts = barb::test_support::analyze(&source);
     assert_eq!(
         facts.field_bounds(&source, pair_ctor, 0),
-        barb::Bounds {
-            low: 0,
-            high: Some(200)
-        }
+        barb::Bounds::new(0, Some(200))
     );
     let machine = lower_built(&source, &Routines::builtin().with_word(64)).unwrap();
     assert_eq!(
@@ -1111,10 +1105,7 @@ fn logs_list_of(name: &str, known: Option<u64>) -> barb::Program {
 fn holds_list_of_standard_bytes_a_byte_to_an_element() {
     let routines = Routines::builtin().with_word(64);
     let machine = lower_built(&logs_list_of_unbounded("U8"), &routines).unwrap();
-    let byte = Class::Bounded(barb::Bounds {
-        low: 0,
-        high: Some(255),
-    });
+    let byte = Class::Bounded(barb::Bounds::new(0, Some(255)));
     assert!(
         machine
             .shape_ids()
@@ -1130,10 +1121,7 @@ fn holds_list_of_standard_bytes_a_byte_to_an_element() {
 #[test]
 fn holds_list_a_routine_reads_at_its_elements_width() {
     let routines = Routines::builtin().with_word(64);
-    let word = Class::Bounded(barb::Bounds {
-        low: 0,
-        high: Some(u64::from(u32::MAX)),
-    });
+    let word = Class::Bounded(barb::Bounds::new(0, Some(u64::from(u32::MAX))));
     let holds = |machine: &Program, class| {
         machine
             .shape_ids()

@@ -1425,10 +1425,7 @@ fn asks_of_a_difference_something_else_reads() {
 fn counted_to(high: u64, count: u64) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let class = Class::Bounded(Bounds {
-            low: 0,
-            high: Some(high),
-        });
+        let class = Class::Bounded(Bounds::new(0, Some(high)));
         let count = unknown(b, Class::Word, count);
         let count = b.convert(class, count);
         let answer = asked_from(b, count, 0);
@@ -1903,10 +1900,7 @@ fn folds_constant_address_offset() {
 
 #[test]
 fn folds_an_offset_beside_a_bounded_index_at_a_word() {
-    let index = Class::Bounded(Bounds {
-        low: 0,
-        high: Some(286),
-    });
+    let index = Class::Bounded(Bounds::new(0, Some(286)));
     let (mut p, main) =
         test_support::program_with_params("main", &[("start", Class::Word), ("index", index)]);
     p.bind_layout(super::Layout { word_bits: 64 })
@@ -2150,10 +2144,7 @@ fn a_difference_can_exceed_an_independent_limit() {
 
 #[test]
 fn a_positive_difference_keeps_its_bounded_subtraction() {
-    let class = Class::Bounded(Bounds {
-        low: 1,
-        high: Some(16),
-    });
+    let class = Class::Bounded(Bounds::new(1, Some(16)));
     let (mut p, main) = test_support::program("main");
     let sides = p.declare("sides", &[], &[Class::Word; 2]);
     p.define(sides, |b, _| {
@@ -2839,10 +2830,7 @@ fn divides_below_twice_the_divisor_by_comparing() {
     ] {
         for op in [Binary::Div, Binary::Mod] {
             for x in [0, 254, 255, 300, most].into_iter().filter(|&x| x <= most) {
-                let class = Class::Bounded(Bounds {
-                    low: 0,
-                    high: Some(most),
-                });
+                let class = Class::Bounded(Bounds::new(0, Some(most)));
                 let (mut p, main) = test_support::program("main");
                 p.define(main, |b, _| {
                     let value = unknown(b, class, x);
@@ -2876,10 +2864,7 @@ fn products_share_across_lower_bounds_but_keep_different_widths() {
             let x = b.constant(Class::fixed(4), 3);
             let y = b.constant(Class::fixed(4), 5);
             let first = b.binary_at(Class::fixed(8), Binary::Mul, x, y);
-            let range = Class::Bounded(Bounds {
-                low: 2,
-                high: Some(high),
-            });
+            let range = Class::Bounded(Bounds::new(2, Some(high)));
             let second = b.binary_at(range, Binary::Mul, x, y);
             let sum = b.binary_at(Class::Word, Binary::Add, first, second);
             b.ret(&[sum]);
@@ -2909,10 +2894,7 @@ fn sums_share_across_ranges_of_one_width_but_keep_different_widths() {
             let x = b.constant(Class::fixed(4), 3);
             let y = b.constant(Class::fixed(4), 5);
             let first = b.binary_at(Class::fixed(8), Binary::Add, x, y);
-            let range = Class::Bounded(Bounds {
-                low: 2,
-                high: Some(high),
-            });
+            let range = Class::Bounded(Bounds::new(2, Some(high)));
             let second = b.binary_at(range, Binary::Add, x, y);
             let sum = b.binary_at(Class::Word, Binary::Add, first, second);
             b.ret(&[sum]);
@@ -2997,10 +2979,7 @@ fn narrows_a_branch_result_to_what_its_arms_answer() {
     let p = held_under(|b, _| b.constant(Class::Word, 3));
     let narrowed = super::branch_bounds::narrow_branches(&p, 16).expect("a narrower result");
     assert_eq!(returns(&narrowed), returns(&p));
-    let bounds = Bounds {
-        low: 0,
-        high: Some(9),
-    };
+    let bounds = Bounds::new(0, Some(9));
     assert_eq!(branch_classes(&narrowed), [Class::Bounded(bounds)]);
 }
 
@@ -3123,10 +3102,7 @@ fn narrowed_loop(p: &Program) -> Vec<Class> {
 }
 
 const fn up_to(high: u64) -> Class {
-    Class::Bounded(Bounds {
-        low: 0,
-        high: Some(high),
-    })
+    Class::Bounded(Bounds::new(0, Some(high)))
 }
 
 /// A count down from at most 200 by one, going on only while it is not
@@ -3251,15 +3227,9 @@ fn joined_bytes(stored: Option<u64>) -> Program {
             b.store(Width::Byte, at, Offset::Bytes(1), value);
         }
         let high = b.load_as(Width::Byte, at, Offset::Bytes(1), byte);
-        let wide = Class::Bounded(Bounds {
-            low: 0,
-            high: Some(0xFF00),
-        });
+        let wide = Class::Bounded(Bounds::new(0, Some(0xFF00)));
         let shifted = b.shift(wide, super::Direction::Up, high, 8);
-        let word = Class::Bounded(Bounds {
-            low: 0,
-            high: Some(0xFFFF),
-        });
+        let word = Class::Bounded(Bounds::new(0, Some(0xFFFF)));
         let joined = b.binary_at(word, Binary::Or, low, shifted);
         b.ret(&[joined]);
     });
@@ -3442,10 +3412,7 @@ fn releases_after_a_difference_and_what_follows_it() {
         let right = b.load_as(Width::Byte, at, Offset::Bytes(1), byte);
         let other = b.load_as(Width::Byte, at, Offset::Bytes(2), byte);
         b.call(release, &[at]);
-        let above = Class::Bounded(Bounds {
-            low: 256,
-            high: Some(511),
-        });
+        let above = Class::Bounded(Bounds::new(256, Some(511)));
         let high = b.constant(Class::fixed(9), 256);
         let whole = b.binary_at(above, Binary::Add, left, high);
         let difference = b.binary_at(Class::fixed(9), Binary::Monus, whole, right);
@@ -3468,10 +3435,7 @@ fn clamped(count: u64, asked: u64, also: bool) -> Program {
         let count = unknown(b, Class::Word, count);
         let four = b.constant(Class::Word, 4);
         let over = b.compare(Relation::Less, four, count);
-        let range = Class::Bounded(Bounds {
-            low: 0,
-            high: Some(4),
-        });
+        let range = Class::Bounded(Bounds::new(0, Some(4)));
         let clamp = b.if_(
             over,
             &[range],
@@ -3553,15 +3517,9 @@ fn both(b: &mut super::Builder, first: [ValueId; 2], second: [ValueId; 2]) -> Va
     )[0]
 }
 
-const SMALL: Class = Class::Bounded(Bounds {
-    low: 0,
-    high: Some(1000),
-});
+const SMALL: Class = Class::Bounded(Bounds::new(0, Some(1000)));
 
-const SUMMED: Class = Class::Bounded(Bounds {
-    low: 0,
-    high: Some(1010),
-});
+const SUMMED: Class = Class::Bounded(Bounds::new(0, Some(1010)));
 
 /// Reads `at + read` of `len` where `at < 50 & at + 4 <= len` held: the
 /// test of the read is answered for every read within the four.

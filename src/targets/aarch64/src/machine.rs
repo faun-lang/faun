@@ -350,6 +350,13 @@ pub(crate) enum Inst {
         src: Reg,
         width: RegisterWidth,
     },
+    /// Reverses the bytes in the lowest `bits` of `src`, which has no bits set
+    /// above them.
+    SwapBytes {
+        dst: Reg,
+        src: Reg,
+        bits: u16,
+    },
     /// `csel`, `csinc` or `csneg`. If `cond` holds, `dst` is `left`. Otherwise
     /// `dst` is `right`, changed as `op` says.
     Select {
