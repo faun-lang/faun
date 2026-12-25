@@ -2,6 +2,7 @@
 //! repeats when the loop advances the argument by a constant step.
 //! Fill the window on the original path, then rotate its results.
 
+use crate::pure::Pure;
 use crate::recognised::{Meaning, Recognised};
 use crate::{
     Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, TypeId, copy, flow, parameter,
@@ -30,10 +31,10 @@ pub(crate) fn lift(p: &mut Program) {
         return;
     }
     let graph = p.graph();
-    let pure = graph.pure(p, &known);
+    let pure = Pure::of(p);
     let recursive = graph.recursive();
     for (id, body, plan) in plans {
-        if pure[plan.callee.index()] && costly(p, plan.callee, &known, &recursive) {
+        if pure.contains(plan.callee) && costly(p, plan.callee, &known, &recursive) {
             plan.window
                 .apply(p, id, body, p.function(plan.callee).result);
         }
