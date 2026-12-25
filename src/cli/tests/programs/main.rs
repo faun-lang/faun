@@ -2,7 +2,6 @@
 mod support;
 
 mod chess;
-mod crc;
 mod directories;
 mod examples;
 mod lines;
