@@ -67,12 +67,7 @@ impl Assembler {
         let Some(immediate) = self.take_constant(src, bits) else {
             return false;
         };
-        let copied = if bits > 32 {
-            self.take_copied(dst)
-        } else {
-            None
-        };
-        let src = copied.unwrap_or(dst);
+        let src = self.take_copied(dst).unwrap_or(dst);
         self.push(match immediate {
             3 | 5 | 9 => Inst::Scale {
                 dst,
@@ -316,10 +311,9 @@ impl Assembler {
     pub(crate) fn shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
         if direction == ShiftDirection::Left
             && by == 1
-            && bits > 32
             && let Some(src) = self.take_copied(dst)
         {
-            self.add3(dst, src, Some(src), 0);
+            self.sum(dst, src, Some(src), 0, bits);
             return;
         }
         self.push(Inst::Shift {
@@ -566,8 +560,9 @@ impl Load {
     /// `against` must have no bits there either.
     fn width_compared(&self, against: Against, bits: u16) -> Option<MemoryWidth> {
         let compared = RegisterWidth::of(bits);
-        let width = match (self.memory, compared) {
-            (Memory::Frame(_), RegisterWidth::Low32) => MemoryWidth::Bits32,
+        // The low 32 bits of a word come first in memory.
+        let width = match (self.width, compared) {
+            (MemoryWidth::Word, RegisterWidth::Low32) => MemoryWidth::Bits32,
             _ => self.width,
         };
         let same = match (width, against) {
@@ -1338,7 +1333,7 @@ mod tests {
         assert!(!against(MemoryWidth::Byte, register, 32));
         assert!(against(MemoryWidth::Bits32, register, 32));
         assert!(!against(MemoryWidth::Bits32, register, 64));
-        assert!(!against(MemoryWidth::Word, register, 32));
+        assert!(against(MemoryWidth::Word, register, 32));
         assert!(against(MemoryWidth::Byte, Against::Immediate(255), 64));
         assert!(!against(MemoryWidth::Byte, Against::Immediate(256), 64));
         assert!(!against(MemoryWidth::Byte, Against::Immediate(-1), 64));
