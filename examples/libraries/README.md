@@ -13,8 +13,8 @@ in its source are its examples and tests.
   elements, and sorts), [strings](strings/README.md) (searching)
 - **Formats:** [crc](crc/README.md), [flate](flate/README.md) (DEFLATE),
   [gzip](gzip/README.md), [png](png/README.md), [roman](roman/README.md)
-- **Text:** [html](html/README.md), [parser](parser/README.md),
-  [regex](regex/README.md), [template](template/README.md)
+- **Text:** [html](html/README.md), [regex](regex/README.md),
+  [template](template/README.md)
 - **Programs:** [ansi](ansi/README.md), [clap](clap/README.md) (command
   lines), [http](http/README.md) and [poller](poller/README.md) (servers),
   [proptest](proptest/README.md)
@@ -22,9 +22,10 @@ in its source are its examples and tests.
 - **Windows:** [pixels](pixels/README.md) (a pure program in any window),
   [wayland](wayland/README.md) (a window on Linux)
 
-Libraries that other repositories use have repositories of their own:
+Some libraries have repositories of their own:
 [base64](https://github.com/faun-lang/base64),
 [datetime](https://github.com/faun-lang/datetime),
 [json](https://github.com/faun-lang/json),
-[md5](https://github.com/faun-lang/md5) and
+[md5](https://github.com/faun-lang/md5),
+[parser](https://github.com/faun-lang/parser) and
 [sha256](https://github.com/faun-lang/sha256). Nothing here depends on them.
