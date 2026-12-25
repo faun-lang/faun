@@ -70,6 +70,12 @@ chain.
   of a tree, but only where one path makes two of the calls or a loop makes
   them. A walk that returns the type it takes apart must keep its calls, or a
   sorted map copies each node it updates.
+- **Do once what both arms of an unpredictable branch do,** choosing what they
+  read first. union-find, merge-sort and sort-shapes took 18% to 20% less
+  time, though their merges run 26% to 41% more instructions. Where the branch
+  is predictable the choice costs time instead: sorting nearly ordered numbers
+  took twice as long, and nearly ordered records 57% longer, since each round
+  then waits for the last one's comparison.
 - **Look at the rare path when a hot function counts references.** A function
   owns a list that any of its paths consumes, so every call claims and releases
   it. A `fold_right` that copied the list, run 21 times in 166,526 calls, cost
@@ -206,6 +212,13 @@ before trying again.
   words per 100 instructions, and 1.7 in parser-combinators, the most. The
   length cannot be read back from the buffer, which lists of different lengths
   share.
+
+- **Merging the runs already in order when sorting.** Nearly ordered lists,
+  with 1% of their elements moved, took 32% fewer instructions. But the
+  code that finds the runs and stores where they end added 4% to 17% to the
+  instructions that compile each program that sorts, and up to 7 KB to its
+  image, and no benchmark sorts such a list. Asking only whether the whole
+  list rises or falls adds about half of that.
 
 ### Memory
 

@@ -617,3 +617,162 @@ fn chooses_between_floats_computed_from_what_was_loaded() {
     });
     assert_chosen(&p, 1);
 }
+
+/// What one arm of a merge writes, and what the other does differently.
+#[derive(Clone, Copy)]
+enum Arms {
+    Alike,
+    /// The second arm stores its byte twice.
+    OneStoresMore,
+    /// The second arm stores a word where the first stores a byte.
+    Widths,
+}
+
+/// Store `value` at the place in `into` where `fits`.
+fn store_where(
+    b: &mut Builder,
+    fits: ValueId,
+    (width, into, place): (Width, DataId, ValueId),
+    value: ValueId,
+) {
+    b.if_(
+        fits,
+        &[],
+        |b| {
+            let start = b.address_of(into);
+            let start = b.convert(Class::Word, start);
+            let address = b.binary(Binary::Add, start, place);
+            let address = b.convert(Class::Address, address);
+            let value = b.convert(Class::Word, value);
+            b.store(width, address, Offset::Bytes(0), value);
+            b.yield_(&[]);
+        },
+        |b| b.yield_(&[]),
+    );
+}
+
+/// The bytes 3, 5, 9 and 2, 4, 8 merged into a buffer of six, then the byte at
+/// `at` of it. An arm checks its place in the buffer, stores there, and
+/// continues with the run it took from one shorter.
+#[expect(clippy::too_many_lines, reason = "one loop, written whole")]
+fn merge(arms: Arms) -> Program {
+    let word = Class::Word;
+    let (mut p, main) = Program::new_with_params("main", &[("at", word)]);
+    let from = p.global(&[3, 5, 9, 255, 2, 4, 8, 255]);
+    let into = p.global(&[0; 16]);
+    p.define(main, |b, args| {
+        let [zero, one, four, six] = [0, 1, 4, 6].map(|n| b.constant(word, n));
+        b.loop_(&[zero, four], &[], |b, state| {
+            let (left, right) = (state[0], state[1]);
+            let sum = b.binary(Binary::Add, left, right);
+            let place = b.binary(Binary::Sub, sum, four);
+            let done = b.compare(Relation::Equal, place, six);
+            b.exit_if(done, |b| b.break_(&[]));
+            let lower = loaded(b, from, left);
+            let upper = loaded(b, from, right);
+            let takes_right = b.compare(Relation::Less, upper, lower);
+            let store = |b: &mut Builder, width, value| {
+                let fits = b.compare(Relation::Less, place, six);
+                store_where(b, fits, (width, into, place), value);
+            };
+            b.if_(
+                takes_right,
+                &[],
+                |b| {
+                    store(b, Width::Byte, upper);
+                    let next = b.binary(Binary::Add, right, one);
+                    b.continue_(&[left, next]);
+                },
+                |b| {
+                    match arms {
+                        Arms::Alike => store(b, Width::Byte, lower),
+                        Arms::Widths => store(b, Width::Bits16, lower),
+                        Arms::OneStoresMore => {
+                            store(b, Width::Byte, lower);
+                            store(b, Width::Byte, lower);
+                        }
+                    }
+                    let next = b.binary(Binary::Add, left, one);
+                    b.continue_(&[next, right]);
+                },
+            );
+        });
+        let merged = loaded(b, into, args[0]);
+        let merged = b.convert(word, merged);
+        b.ret(&[merged]);
+    });
+    validate(&p).unwrap_or_else(|error| panic!("{error}"));
+    p
+}
+
+fn stores(p: &Program) -> usize {
+    let is_store = |op: &&Op| matches!(op, Op::Store { .. });
+    p.ops.iter().filter(is_store).count()
+}
+
+#[test]
+fn writes_once_what_both_arms_of_a_merge_do() {
+    let p = merge(Arms::Alike);
+    let chosen = choose(&p);
+    validate(&chosen).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!((stores(&p), stores(&chosen)), (2, 1));
+    assert_eq!(selects(&chosen), 3);
+    for (at, byte) in (0..).zip([2_u8, 3, 4, 5, 8, 9]) {
+        assert_eq!(returned(&chosen, &[at]), [byte.into()], "{at}");
+    }
+}
+
+#[test]
+fn keeps_the_branch_between_arms_that_store_differently() {
+    for arms in [Arms::OneStoresMore, Arms::Widths] {
+        assert!(choose_if_needed(&merge(arms)).is_none());
+    }
+}
+
+/// The least of two loaded bytes, in a function that `calls` itself first.
+fn least_of_two(calls: bool) -> Program {
+    let word = Class::Word;
+    let (mut p, main) = Program::new_with_params("main", &[("at", word)]);
+    let table = p.global(&every_byte());
+    let walk = p.declare("walk", &[word], &[word]);
+    p.define(walk, |b, args| {
+        let done = b.compare(Relation::Less, args[0], args[0]);
+        b.exit_if(done, |b| {
+            let answer = b.constant(word, 0);
+            if calls {
+                let answer = b.call(walk, &[answer]);
+                b.ret(&answer);
+            } else {
+                b.ret(&[answer]);
+            }
+        });
+        let one = b.constant(word, 1);
+        let next = b.binary(Binary::Add, args[0], one);
+        let [left, right] = [args[0], next].map(|at| loaded(b, table, at));
+        let is_less = b.compare(Relation::Less, left, right);
+        let least = b.if_(
+            is_less,
+            &[Class::fixed(8)],
+            |b| b.yield_(&[left]),
+            |b| b.yield_(&[right]),
+        );
+        let least = b.convert(word, least[0]);
+        b.ret(&[least]);
+    });
+    p.define(main, |b, args| {
+        let answer = b.call(walk, &[args[0]]);
+        b.ret(&answer);
+    });
+    validate(&p).unwrap_or_else(|error| panic!("{error}"));
+    p
+}
+
+#[test]
+fn chooses_in_a_function_that_calls_itself() {
+    let p = least_of_two(true);
+    let chosen = choose(&p);
+    validate(&chosen).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(selects(&chosen), 1);
+    assert_eq!(returned(&chosen, &[7]), returned(&p, &[7]));
+    assert!(choose_if_needed(&least_of_two(false)).is_none());
+}

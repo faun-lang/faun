@@ -191,7 +191,7 @@ pub(super) fn owned_with_maps(source: &Program, maps: &super::reuse::Maps) -> Ve
 
 /// The functions `function` calls, in tail position or not, as often as it
 /// calls them.
-fn callees(source: &Program, function: &Function) -> Vec<FunctionId> {
+pub(super) fn callees(source: &Program, function: &Function) -> Vec<FunctionId> {
     let Some(body) = function.body() else {
         return Vec::new();
     };
