@@ -9,6 +9,7 @@
 
 use crate::ir::block::{Block, BlockKind, Match, Overlap};
 use crate::ir::{Binary, Builder, Class, DataId, Offset, Program, Relation, ValueId, Width};
+use barb::ByteSet;
 
 /// What a case does, and where in its run.
 #[derive(Clone, Copy, Debug)]
@@ -110,9 +111,26 @@ pub fn searches() -> Vec<Case> {
                     .map(|byte| find(start, bytes, byte, Match::Equal)),
             );
             cases.extend([0, 120, 127].map(|byte| find(start, bytes, byte, Match::Above)));
+            let ends = [at(bytes), initial(usize::from(start - 1))];
+            cases.extend(sets(ends).map(|set| find(start, bytes, 0, Match::Among(set))));
         }
     }
     cases
+}
+
+/// Sets of one to four runs: single bytes, runs of ASCII with and without
+/// its ends, and every byte past ASCII. The last is `ends`, the bytes
+/// either side of a run.
+fn sets(ends: [u8; 2]) -> impl Iterator<Item = ByteSet> {
+    let tests: [fn(u8) -> bool; 5] = [
+        |byte| byte < 32,
+        |byte| (48..=57).contains(&byte),
+        |byte| byte == 0 || byte == 201,
+        |byte| (9..=13).contains(&byte) || byte == 34 || byte > 127,
+        |byte| byte < 9 || (60..=62).contains(&byte) || byte == 90 || byte >= 100,
+    ];
+    let around = ByteSet::of(move |byte| ends.contains(&byte));
+    tests.into_iter().filter_map(ByteSet::of).chain(around)
 }
 
 const fn find(start: u16, bytes: u16, byte: u8, matching: Match) -> Case {
@@ -183,6 +201,7 @@ pub fn expected(case: Case) -> (u64, u64) {
             let hit = (0..bytes).find(|&i| match matching {
                 Match::Equal => run[at(start + i)] == byte,
                 Match::Above => run[at(start + i)] > byte,
+                Match::Among(set) => set.contains(run[at(start + i)]),
             });
             u64::from(hit.unwrap_or(bytes))
         }
@@ -255,7 +274,8 @@ impl PageEnd {
     /// Searches from 1, 16, 17, 31, 32 and 33 bytes before a page, of one
     /// byte, up to the page, a byte into it and 64 bytes, each with a hit
     /// at its first byte, the last before the page, the first in it, its
-    /// last, or nowhere, for an equal byte and for one above the filler.
+    /// last, or nowhere, for an equal byte, one above the filler and
+    /// one of a set.
     fn all() -> Vec<Self> {
         let mut searches = Vec::new();
         for before in [1_u16, 16, 17, 31, 32, 33] {
@@ -268,7 +288,11 @@ impl PageEnd {
                     None,
                 ];
                 for hit in hits {
-                    for (matching, key) in [(Match::Equal, PLACED), (Match::Above, FILLER)] {
+                    let set = ByteSet::of(|byte| byte == PLACED || byte < 32);
+                    let among = Match::Among(set.expect("two runs"));
+                    for (matching, key) in
+                        [(Match::Equal, PLACED), (Match::Above, FILLER), (among, 0)]
+                    {
                         searches.push(Self {
                             before,
                             bytes,

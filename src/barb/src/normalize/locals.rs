@@ -4,6 +4,7 @@ use crate::{Atom, Local};
 
 /// The atom each local stands for, by its level. Bodies within one another
 /// take turns to extend it, each leaving it as it was.
+#[derive(Clone)]
 pub(super) struct Locals {
     /// The locals below this level stand for themselves, and are not held.
     itself: usize,

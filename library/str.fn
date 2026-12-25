@@ -238,6 +238,8 @@ Str : List(U8).(
   is_utf8 : List(U8) -> Bool
   is_utf8(bytes) -> utf8(bytes, 0, 128, 191)
   expect Str.is_utf8([0xc3, 0xa9])
+  expect Str.is_utf8("a café, naïvely".to_utf8())
+  expect !Str.is_utf8("a café".to_utf8().append(0xc3).append('a'))
   expect !Str.is_utf8([0xc3])
   expect !Str.is_utf8([0xc0, 0x80]) & !Str.is_utf8([0xed, 0xa0, 0x80])
 
@@ -343,7 +345,8 @@ Str : List(U8).(
 # and code points above U+10FFFF.
 utf8 : (List(U8), Nat, Nat, Nat) -> Bool
 utf8([], 0, _, _) -> True
-utf8([0x00..0x7f, *rest], 0, _, _) -> utf8(rest, 0, 128, 191)
+utf8([0x00..0x7f, *rest], 0, _, _) ->
+  utf8(rest.drop_while(|byte| byte < 0x80), 0, 128, 191)
 utf8([0xc2..0xdf, *rest], 0, _, _) -> utf8(rest, 1, 128, 191)
 utf8([0xe0, *rest], 0, _, _) -> utf8(rest, 2, 160, 191)
 utf8([0xe1..0xec, *rest], 0, _, _) -> utf8(rest, 2, 128, 191)

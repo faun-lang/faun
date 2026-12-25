@@ -14,7 +14,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{Exit, FunctionId, Op, Program, RegionId, ShapeId, ValueId};
+use super::{Exit, FunctionId, Op, Program, Range, RegionId, ShapeId, ValueId};
 
 mod map;
 pub(in crate::ir) use map::{Map, is_step, maps, tail_loop};
@@ -33,14 +33,28 @@ pub(super) struct Reuse {
     pub(super) built: HashMap<ValueId, Site>,
     /// The blocks given up on entering a region.
     pub(super) unused: HashMap<RegionId, Vec<Site>>,
+    /// Where a cell something else holds is copied whole as it is given
+    /// up, and a cell built in the copy.
+    pub(super) copied: Vec<(Site, BuiltCell)>,
+}
+
+/// Whether something holds of a field, by its index.
+pub(super) type OfField<'a> = dyn Fn(usize) -> bool + 'a;
+
+/// What a target's layouts say of building a cell in another's block.
+pub(super) struct Rules<'a> {
+    /// Whether a cell of the second shape can lie in a block of the first.
+    pub(super) fits: &'a dyn Fn(ShapeId, ShapeId) -> bool,
+    /// Whether to copy a cell of a shape whole and write over the copy,
+    /// where the fields a test names are left as they were.
+    pub(super) copies: &'a dyn Fn(ShapeId, &OfField<'_>) -> bool,
 }
 
 impl Reuse {
-    /// Pair the cells `source` gives up with those it builds. `fits` says
-    /// whether a cell of the second shape can lie in a block of the first.
+    /// Pair the cells `source` gives up with those it builds.
     pub(super) fn of(
         source: &Program,
-        fits: &dyn Fn(ShapeId, ShapeId) -> bool,
+        rules: &Rules<'_>,
         skipped: &dyn Fn(FunctionId) -> bool,
     ) -> Self {
         let mut reuse = Self::default();
@@ -48,7 +62,7 @@ impl Reuse {
             if let Some(body) = function.body()
                 && !skipped(id)
             {
-                reuse.region(source, body, fits, &mut Shapes::default());
+                reuse.region(source, body, rules, &mut Shapes::default());
             }
         }
         reuse
@@ -58,16 +72,24 @@ impl Reuse {
         &mut self,
         source: &Program,
         region: RegionId,
-        fits: &dyn Fn(ShapeId, ShapeId) -> bool,
+        rules: &Rules<'_>,
         shapes: &mut Shapes,
     ) {
         let outside = shapes.read.len();
-        for (at, (op, _)) in source.walk(region).enumerate() {
+        for (at, (op, results)) in source.walk(region).enumerate() {
             match *op {
-                Op::CellField { cell, shape, .. } => shapes.read.push((cell, shape)),
+                Op::CellField { cell, index, shape } => {
+                    shapes.read.push((cell, shape));
+                    shapes.fields.insert(results[0], (cell, index));
+                }
                 Op::Release { value } => {
                     if let Some(shape) = shapes.of(value) {
-                        self.pair(source, (region, at), shape, fits);
+                        let given = Given {
+                            site: (region, at),
+                            cell: value,
+                            shape,
+                        };
+                        self.pair(source, given, rules, shapes);
                     }
                 }
                 Op::If {
@@ -75,37 +97,53 @@ impl Reuse {
                     else_region,
                     ..
                 } => {
-                    self.region(source, then_region, fits, shapes);
-                    self.region(source, else_region, fits, shapes);
+                    self.region(source, then_region, rules, shapes);
+                    self.region(source, else_region, rules, shapes);
                 }
-                Op::Loop { body, .. } => self.region(source, body, fits, shapes),
+                Op::Loop { body, .. } => self.region(source, body, rules, shapes),
                 _ => {}
             }
         }
         shapes.read.truncate(outside);
     }
 
-    fn pair(
-        &mut self,
-        source: &Program,
-        site: Site,
-        shape: ShapeId,
-        fits: &dyn Fn(ShapeId, ShapeId) -> bool,
-    ) {
+    fn pair(&mut self, source: &Program, given: Given, rules: &Rules<'_>, shapes: &Shapes) {
+        let Given { site, cell, shape } = given;
         let search = Search {
             source,
-            accepts: &|built, at| fits(shape, at) && !self.built.contains_key(&built),
+            accepts: &|built, at| (rules.fits)(shape, at) && !self.built.contains_key(&built),
         };
         let Some(found) = search.after(site.0, site.1 + 1) else {
             return;
         };
         self.kept.insert(site, shape);
+        let copies = |built: &BuiltCell| {
+            let fields = source.values(built.fields);
+            let left = |at: usize| {
+                shapes
+                    .fields
+                    .get(&fields[at])
+                    .is_some_and(|&(of, index)| of == cell && usize::try_from(index) == Ok(at))
+            };
+            built.shape == shape && (rules.copies)(shape, &left)
+        };
+        if found.unused.is_empty() && found.built.iter().all(copies) {
+            self.copied.push((site, found.built[0]));
+        }
         self.built
-            .extend(found.built.into_iter().map(|cell| (cell, site)));
+            .extend(found.built.into_iter().map(|built| (built.cell, site)));
         for region in found.unused {
             self.unused.entry(region).or_default().push(site);
         }
     }
+}
+
+/// A cell given up.
+#[derive(Clone, Copy)]
+struct Given {
+    site: Site,
+    cell: ValueId,
+    shape: ShapeId,
 }
 
 /// The shape each cell is known to have: reading a field of one says which
@@ -113,6 +151,8 @@ impl Reuse {
 #[derive(Default)]
 struct Shapes {
     read: Vec<(ValueId, ShapeId)>,
+    /// The cell each value was read from, and which field it was.
+    fields: HashMap<ValueId, (ValueId, u32)>,
 }
 
 impl Shapes {
@@ -126,8 +166,16 @@ impl Shapes {
 /// regions entered by the other ways.
 #[derive(Default)]
 struct Found {
-    built: Vec<ValueId>,
+    built: Vec<BuiltCell>,
     unused: Vec<RegionId>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BuiltCell {
+    pub(super) cell: ValueId,
+    pub(super) tag: u32,
+    pub(super) shape: ShapeId,
+    fields: Range,
 }
 
 impl Found {
@@ -148,13 +196,11 @@ impl Search<'_> {
     fn after(&self, region: RegionId, from: usize) -> Option<Found> {
         let mut found = Found::default();
         for (op, results) in self.source.walk(region).skip(from) {
+            if let Some(built) = self.accepted(op, results) {
+                found.built.push(built);
+                return Some(found);
+            }
             match *op {
-                Op::Cell { fields, shape, .. }
-                    if !fields.is_empty() && (self.accepts)(results[0], shape) =>
-                {
-                    found.built.push(results[0]);
-                    return Some(found);
-                }
                 Op::If {
                     then_region,
                     else_region,
@@ -187,7 +233,21 @@ impl Search<'_> {
         None
     }
 
-    fn built_at_break(&self, body: RegionId) -> Option<Vec<ValueId>> {
+    fn accepted(&self, op: &Op, results: &[ValueId]) -> Option<BuiltCell> {
+        let Op::Cell { tag, fields, shape } = *op else {
+            return None;
+        };
+        let cell = results[0];
+        let accepted = !fields.is_empty() && (self.accepts)(cell, shape);
+        accepted.then_some(BuiltCell {
+            cell,
+            tag,
+            shape,
+            fields,
+        })
+    }
+
+    fn built_at_break(&self, body: RegionId) -> Option<Vec<BuiltCell>> {
         if self.source.word().bits() < 32 {
             return None;
         }
@@ -223,14 +283,12 @@ impl Search<'_> {
         })
     }
 
-    fn builds_result(&self, region: RegionId, value: ValueId, built: &mut Vec<ValueId>) -> bool {
+    fn builds_result(&self, region: RegionId, value: ValueId, built: &mut Vec<BuiltCell>) -> bool {
         for (op, results) in self.source.walk(region).rev() {
             let at = results.iter().position(|&result| result == value);
             match (*op, at) {
-                (Op::Cell { fields, shape, .. }, Some(_))
-                    if !fields.is_empty() && (self.accepts)(value, shape) =>
-                {
-                    built.push(value);
+                (Op::Cell { .. }, Some(_)) if let Some(cell) = self.accepted(op, results) => {
+                    built.push(cell);
                     return true;
                 }
                 (
