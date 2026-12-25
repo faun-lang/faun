@@ -170,7 +170,8 @@ impl Model<'_> {
             _ => self.types.prelude.int,
         };
         let mut names = self.types.data[&owner]
-            .constructors
+            .representation
+            .sum()
             .iter()
             .map(|it| it.name);
         let found = names.find(|name| self.types.symbols.spelling(*name) == spelling);

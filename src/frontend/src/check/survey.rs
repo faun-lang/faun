@@ -349,7 +349,7 @@ impl Surveyed {
 
     fn fields_of(&self, owner: Symbol, reader: ModuleId) -> Vec<Member> {
         let is_sealed = self.data.get(&owner).is_some_and(|data| {
-            let wrapper = data.wrapper.as_ref();
+            let wrapper = data.representation.wrapper();
             data.module != reader && wrapper.is_some_and(|it| it.fields == h::Fields::Private)
         });
         if is_sealed {

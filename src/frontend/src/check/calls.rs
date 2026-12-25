@@ -301,7 +301,11 @@ impl Checker<'_> {
 
     /// Returns the fields of the record that a wrapper type contains.
     fn wrapper_fields(&self, owner: Symbol) -> Option<Vec<Symbol>> {
-        let constructor = self.declaration(owner)?.wrapper.as_ref()?.constructor;
+        let constructor = self
+            .declaration(owner)?
+            .representation
+            .wrapper()?
+            .constructor;
         let View::Function(fields, _) = self.env.constructors.get(&constructor)?.ty.view() else {
             return None;
         };
@@ -548,7 +552,7 @@ impl Checker<'_> {
         };
         let owner = self.constructor_owner(constructor)?;
         let data = self.declaration(owner)?;
-        let h::Type::Record(fields, false) = &data.wrapper.as_ref()?.field else {
+        let h::Type::Record(fields, false) = &data.representation.wrapper()?.field else {
             return None;
         };
         let mut fields: Vec<_> = fields
@@ -941,7 +945,7 @@ impl Checker<'_> {
         }
         let declared = self.declaration(owner)?;
         let spelled = self.symbols.text(tag);
-        let missing = !declared.constructors.is_empty()
+        let missing = !declared.representation.sum().is_empty()
             && constructor_names(declared).all(|name| self.symbols.spelling(name) != spelled);
         missing.then_some(MissingConstructor::Undeclared { owner, tag })
     }

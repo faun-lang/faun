@@ -50,56 +50,23 @@ pub(super) fn resolve_data(
         ids.symbols,
     )?;
     let mut errors = PassErrors::default();
-    let representation =
-        resolve_representation(module, data, binding, syntax, names.scope, ids.symbols);
+    let representation = resolve_representation(module, data, binding, syntax, names, ids.symbols);
     let representation = errors.collect(representation);
     let mut methods = Vec::with_capacity(data.methods.len());
     for method in &tree[data.methods] {
         let method = resolve_method(module, method, binding, syntax, names, ids.reborrow());
         methods.extend(errors.collect(method).unwrap_or_default());
     }
-    let Some(Representation {
-        constructors,
-        wrapper,
-    }) = representation.filter(|_| errors.is_empty())
-    else {
+    let Some(representation) = representation.filter(|_| errors.is_empty()) else {
         return Err(errors);
     };
-    let exported = &names.modules[module.index()].public;
-    let wrapper = wrapper.map(|Wrapped { constructor, field }| {
-        let public = exported
-            .constructors
-            .values()
-            .flatten()
-            .any(|&found| found == constructor);
-        h::WrapperDecl {
-            constructor,
-            field,
-            fields: if public {
-                h::Fields::Public
-            } else {
-                h::Fields::Private
-            },
-        }
-    });
     Ok(h::DataDecl {
         span: data.span,
         name: binding.canonical,
         parameters,
-        constructors,
-        wrapper,
+        representation,
         methods,
     })
-}
-
-struct Representation {
-    constructors: Vec<h::ConstructorDecl>,
-    wrapper: Option<Wrapped>,
-}
-
-struct Wrapped {
-    constructor: Symbol,
-    field: h::Type,
 }
 
 fn resolve_representation(
@@ -107,10 +74,24 @@ fn resolve_representation(
     data: &s::DataDecl,
     binding: &TypeBinding,
     syntax: ModuleSyntax<'_>,
-    scope: &Scope,
+    names: ModuleScope<'_>,
     symbols: &mut Symbols,
-) -> Result<Representation, PassError> {
+) -> Result<h::Representation, PassError> {
     let ModuleSyntax { source, tree } = syntax;
+    let scope = names.scope;
+    let wrapper = |constructor, field| {
+        let exported = &names.modules[module.index()].public;
+        let mut public = exported.constructors.values().flatten();
+        h::Representation::Wrapper(h::WrapperDecl {
+            constructor,
+            field,
+            fields: if public.any(|&found| found == constructor) {
+                h::Fields::Public
+            } else {
+                h::Fields::Private
+            },
+        })
+    };
     match data.representation {
         s::DataRepresentation::Sum(constructors) => {
             let constructors = tree[constructors]
@@ -134,29 +115,14 @@ fn resolve_representation(
                 && Some(&only.name) == own
                 && let [field] = only.fields.as_slice()
             {
-                return Ok(Representation {
-                    constructors: Vec::new(),
-                    wrapper: Some(Wrapped {
-                        constructor: only.name,
-                        field: field.clone(),
-                    }),
-                });
+                return Ok(wrapper(only.name, field.clone()));
             }
-            Ok(Representation {
-                constructors,
-                wrapper: None,
-            })
+            Ok(h::Representation::Sum(constructors))
         }
         s::DataRepresentation::Wrapper(field) => {
             let name = symbols.intern(data.name.text(source));
-            let wrapper = Wrapped {
-                constructor: binding.constructors[&name],
-                field: written_type(module, field, syntax, scope, symbols)?,
-            };
-            Ok(Representation {
-                constructors: Vec::new(),
-                wrapper: Some(wrapper),
-            })
+            let field = written_type(module, field, syntax, scope, symbols)?;
+            Ok(wrapper(binding.constructors[&name], field))
         }
     }
 }

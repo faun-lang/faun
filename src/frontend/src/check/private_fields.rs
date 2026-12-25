@@ -22,7 +22,7 @@ impl Checker<'_> {
             return None;
         };
         let data = self.declaration(owner)?;
-        let wrapper = data.wrapper.as_ref()?;
+        let wrapper = data.representation.wrapper()?;
         (wrapper.fields == h::Fields::Private && data.module != reader).then_some(data)
     }
 

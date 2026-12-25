@@ -166,7 +166,7 @@ impl Report<'_> {
                 Whole::Numbers
             }
             View::Named(name, _) if name == self.types.prelude.str_ => Whole::Strings,
-            View::Named(name, _) if self.types.data[&name].constructors.len() > 1 => {
+            View::Named(name, _) if self.types.data[&name].representation.sum().len() > 1 => {
                 Whole::Constructors(self.types.symbols.spelling(name).to_owned())
             }
             View::Variants(..) => Whole::Tags,

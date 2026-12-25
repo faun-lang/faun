@@ -275,26 +275,14 @@ struct ConstructorShape {
     arity: usize,
 }
 
-/// Returns the constructors of `data`. A wrapper has one constructor with one
-/// field.
 fn constructors(data: &n::Data) -> Vec<ConstructorShape> {
-    data.wrapper.as_ref().map_or_else(
-        || {
-            data.constructors
-                .iter()
-                .map(|constructor| ConstructorShape {
-                    constructor: constructor.name,
-                    arity: constructor.fields.len(),
-                })
-                .collect()
-        },
-        |wrapper| {
-            vec![ConstructorShape {
-                constructor: wrapper.constructor,
-                arity: 1,
-            }]
-        },
-    )
+    data.representation
+        .constructors()
+        .map(|(constructor, fields)| ConstructorShape {
+            constructor,
+            arity: fields.len(),
+        })
+        .collect()
 }
 
 fn derivable_signature(

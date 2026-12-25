@@ -903,7 +903,7 @@ impl Checker<'_> {
             return None;
         };
         let data = self.declaration(owner)?;
-        let [only] = data.constructors.as_slice() else {
+        let [only] = data.representation.sum() else {
             return None;
         };
         let scheme = self.env.constructors.get(&only.name)?;
@@ -1019,7 +1019,7 @@ impl Checker<'_> {
     }
 
     fn wrapped_record(&self, data: &n::Data) -> Option<ConstructorRecord> {
-        let constructor = data.wrapper.as_ref()?.constructor;
+        let constructor = data.representation.wrapper()?.constructor;
         let scheme = self.env.constructors.get(&constructor)?;
         let View::Function(fields, _) = scheme.ty.view() else {
             return None;

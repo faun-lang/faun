@@ -1,7 +1,7 @@
 //! Report a tag or a word that was meant as a constructor the module has not
 //! imported.
 
-use super::{Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, n, show};
+use super::{Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, h, n, show};
 use crate::ast::Span;
 use crate::diagnostic::Message;
 use crate::unimported::{Access, UnimportedConstructor};
@@ -233,14 +233,15 @@ impl Checker<'_> {
     }
 
     fn is_recursive(&self, owner: Symbol) -> bool {
-        let declared = self.declaration(owner).into_iter();
-        declared.flat_map(|data| &data.constructors).any(|found| {
+        let holds_itself = |found: &h::ConstructorDecl| {
             let scheme = self.env.constructors.get(&found.name);
             scheme.is_some_and(|scheme| match scheme.ty.view() {
                 View::Function(fields, built) => fields.iter().any(|field| contains(*field, built)),
                 _ => false,
             })
-        })
+        };
+        self.declaration(owner)
+            .is_some_and(|data| data.representation.sum().iter().any(holds_itself))
     }
 
     /// Returns whether every tag in `row` has the name of a constructor of
@@ -309,8 +310,8 @@ impl Checker<'_> {
 }
 
 pub(super) fn constructor_names(data: &n::Data) -> impl Iterator<Item = Symbol> {
-    let declared = data.constructors.iter().map(|found| found.name);
-    declared.chain(data.wrapper.iter().map(|wrapper| wrapper.constructor))
+    let declared = data.representation.constructors();
+    declared.map(|(constructor, _)| constructor)
 }
 
 /// Returns whether two closed rows have the same tags. This also finds rows

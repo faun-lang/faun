@@ -12,7 +12,7 @@ use crate::ast::Span;
 use crate::check::{InferredScheme, Ty, View, written, written_scheme};
 use crate::context::Context;
 use crate::diagnostic::ModuleSite;
-use crate::first_order::{Expr, ExprKind};
+use crate::pattern_compile::{Expr, ExprKind};
 use crate::specialize::{FunctionKey, Instance};
 use crate::typed::{self, Definition, WrittenSignature};
 use crate::{ModuleId, Symbol};
@@ -176,7 +176,7 @@ impl<'a> Sources<'a> {
     /// the definition `name`.
     pub(super) fn expression(&self, name: Symbol, expression: &Expr) -> Option<PlaceId> {
         let (definition, _) = self.named.get(&name)?;
-        let site = expression.site();
+        let site = expression.site;
         let word = word(self.cx.source(site.module).text(), expression);
         Some(self.places.at(*definition, Some(self.text(site, word))))
     }
@@ -288,13 +288,13 @@ fn without_callbacks(parameters: &[Parameter], count: usize) -> Vec<Option<usize
 /// this is after the receiver and the dot, and for an operator, after the left
 /// operand. For anything else, it is the start.
 fn word(text: &str, expression: &Expr) -> u32 {
-    let span = expression.span;
+    let span = expression.site.span;
     let ExprKind::DirectCall(_, arguments) = &expression.kind else {
         return span.start;
     };
     let receiver = arguments
         .iter()
-        .map(|argument| argument.span)
+        .map(|argument| argument.site.span)
         .filter(|argument| argument.start == span.start && argument.end < span.end)
         .map(|argument| argument.end)
         .max();

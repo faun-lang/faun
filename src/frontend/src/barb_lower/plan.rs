@@ -86,7 +86,7 @@ impl Collector<'_> {
                     self.collect_type(*field)?;
                 }
             }
-            if self.data[name].wrapper.is_some()
+            if self.data[name].representation.wrapper().is_some()
                 && let [(constructor, fields)] = constructors.as_slice()
                 && let [field] = fields.as_slice()
                 && matches!(field.kind(), TypeKind::Record(_))
@@ -163,81 +163,80 @@ impl Collector<'_> {
     fn collect_body(&mut self, body: &p::Body, result_type: Type) -> Result<(), StepError> {
         for binding in &body.bindings {
             match &binding.value {
-                p::Bound::Value(value) => self.collect_expr(value, result_type)?,
+                p::Bound::Value(value) => self.collect_expr(value)?,
+                p::Bound::Try(value) => {
+                    self.collect_expr(value)?;
+                    self.collect_early_error(value.ty, result_type)
+                        .or_defect_at(value.site)?;
+                }
                 p::Bound::Match { subject, decision } => {
-                    self.collect_expr(subject, result_type)?;
+                    self.collect_expr(subject)?;
                     self.collect_decision(decision, result_type)?;
                 }
                 p::Bound::If { condition, yes, no } => {
-                    self.collect_expr(condition, result_type)?;
+                    self.collect_expr(condition)?;
                     self.collect_body(yes, result_type)?;
                     self.collect_body(no, result_type)?;
                 }
             }
         }
-        Ok(self.collect_expr(&body.result, result_type)?)
+        Ok(self.collect_expr(&body.result)?)
     }
 
-    fn collect_expr(&mut self, expression: &Expr, result_type: Type) -> Result<(), PassError> {
-        self.collect_within(expression, result_type)
-            .or_defect_at(expression.site())
+    /// The `Error` that `?` returns early may need widening to the function's
+    /// result type.
+    fn collect_early_error(&mut self, taken: Type, result_type: Type) -> Result<(), Defect> {
+        if let (TypeKind::Named(_, taken), TypeKind::Named(_, result_types)) =
+            (taken.kind(), result_type.kind())
+            && let ([_, from], [_, to]) = (taken.as_slice(), result_types.as_slice())
+        {
+            self.collect_type(result_type)?;
+            self.collect_widening(*from, *to)?;
+        }
+        Ok(())
     }
 
-    fn collect_within(&mut self, expression: &Expr, result_type: Type) -> Result<(), StepError> {
+    fn collect_expr(&mut self, expression: &Expr) -> Result<(), PassError> {
+        self.collect_within(expression)
+            .or_defect_at(expression.site)
+    }
+
+    fn collect_within(&mut self, expression: &Expr) -> Result<(), StepError> {
         self.collect_type(expression.ty)?;
         match &expression.kind {
-            ExprKind::Function(_, never)
-            | ExprKind::ConstructorFunction(_, never)
-            | ExprKind::Invoke(.., never)
-            | ExprKind::Lambda(.., never) => never.absurd(),
-            ExprKind::Block(_) => unreachable!("pattern compiling takes a block's bindings out"),
-            ExprKind::If(..) | ExprKind::Is(..) | ExprKind::Match(..) => {
-                unreachable!("pattern compiling binds each `if` on its own")
-            }
             ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_) => {}
             ExprKind::Construct(_, fields)
             | ExprKind::DirectCall(_, fields)
             | ExprKind::Tuple(fields) => {
                 for field in fields {
-                    self.collect_expr(field, result_type)?;
+                    self.collect_expr(field)?;
                 }
             }
             ExprKind::List(elements, rest) => {
                 for element in elements.iter().chain(rest.as_deref()) {
-                    self.collect_expr(element, result_type)?;
+                    self.collect_expr(element)?;
                 }
             }
             ExprKind::Connective(_, left, right) => {
-                self.collect_expr(left, result_type)?;
-                self.collect_expr(right, result_type)?;
+                self.collect_expr(left)?;
+                self.collect_expr(right)?;
             }
             ExprKind::Record(fields) => {
                 for (_, field) in fields {
-                    self.collect_expr(field, result_type)?;
+                    self.collect_expr(field)?;
                 }
             }
             ExprKind::Update(base, fields) => {
-                self.collect_expr(base, result_type)?;
+                self.collect_expr(base)?;
                 for (_, field) in fields {
-                    self.collect_expr(field, result_type)?;
+                    self.collect_expr(field)?;
                 }
             }
             ExprKind::Project(value, _) | ExprKind::Return(value) => {
-                self.collect_expr(value, result_type)?;
-            }
-            // An early `Error` may need widening to the function's result type.
-            ExprKind::Try(value) => {
-                self.collect_expr(value, result_type)?;
-                if let (TypeKind::Named(_, taken), TypeKind::Named(_, result_types)) =
-                    (value.ty.kind(), result_type.kind())
-                    && let ([_, from], [_, to]) = (taken.as_slice(), result_types.as_slice())
-                {
-                    self.collect_type(result_type)?;
-                    self.collect_widening(*from, *to)?;
-                }
+                self.collect_expr(value)?;
             }
             ExprKind::Widen(value) => {
-                self.collect_expr(value, result_type)?;
+                self.collect_expr(value)?;
                 self.collect_widening(value.ty, expression.ty)?;
             }
         }

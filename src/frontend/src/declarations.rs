@@ -36,14 +36,13 @@ pub struct Data {
     pub span: Span,
     pub name: Symbol,
     pub parameters: Vec<Symbol>,
-    pub constructors: Vec<h::ConstructorDecl>,
-    pub wrapper: Option<h::WrapperDecl>,
+    pub representation: h::Representation,
 }
 
 impl Data {
     /// Whether nothing says how its values are built.
-    pub(crate) const fn is_opaque(&self) -> bool {
-        self.constructors.is_empty() && self.wrapper.is_none()
+    pub(crate) fn is_opaque(&self) -> bool {
+        self.representation.constructors().next().is_none()
     }
 }
 
@@ -94,8 +93,7 @@ pub fn normalize(program: h::Program) -> Program {
                             span: data.span,
                             name: data.name,
                             parameters: data.parameters,
-                            constructors: data.constructors,
-                            wrapper: data.wrapper,
+                            representation: data.representation,
                         },
                     );
                 }

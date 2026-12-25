@@ -17,9 +17,8 @@ use crate::Symbol;
 use crate::blessed::PreludeIds;
 use crate::context::Context;
 use crate::diagnostic::{Defect, LocateDefect, PassError, StepError, defect};
-use crate::first_order::{Expr, ExprKind};
 use crate::hir::LocalId;
-use crate::pattern_compile::{self as p, Decision, Unpack, Value};
+use crate::pattern_compile::{self as p, Decision, Expr, ExprKind, Unpack, Value};
 use crate::specialize::{self, Connective, FunctionKey, Type, TypeKind};
 
 #[cfg(test)]
