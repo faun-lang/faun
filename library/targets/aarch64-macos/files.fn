@@ -1,5 +1,5 @@
-# Files beneath where the program runs. What may be done with one is its
-# type, so a file opened to be read has nothing that writes it.
+# Files under the working directory. The type of an open file limits what a
+# program can do with it: a file opened to read has no methods that write.
 
 import shared.types {
   Chunk, OutputMode, EditMode, OpenError, ReadError, LinesError, WriteError, CloseError
@@ -103,7 +103,8 @@ Files : [Files].(
   remove!(_, name) -> remove_beneath!(name)
 )
 
-# Open `path`, asking again, up to `tries` times, where the error is passing.
+# Opens `path`. Tries again, up to `tries` times, after an error that
+# `is_passing` accepts.
 opening! : (List(U8), Access, Nat) => Result(Handle, OpenError)
 opening!(path, access, tries) -> (
   opened(open!(path, flags(access), rights(access))) is (
@@ -113,7 +114,7 @@ opening!(path, access, tries) -> (
   )
 )
 
-# A file open to be read, from its start on. Call `close!` when finished.
+# A file open for reading, from its start. Call `close!` when finished.
 #
 # ```faun
 # import faun {close_after!}
@@ -208,7 +209,7 @@ InputFile : [InputFile(Handle)].(
   close!(InputFile(handle)) -> closing!(handle)
 )
 
-# A file open to be written. Call `close!` when finished.
+# A file open for writing. Call `close!` when finished.
 OutputFile : [OutputFile(Handle)].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (OutputFile, List(U8)) => Result(Nat, WriteError)
@@ -278,8 +279,8 @@ write_from!(handle, offset, bytes) -> (
   else write_from!(handle, offset + went, bytes.drop(went))
 )
 
-# A byte offset as the system reads it. No file has one past 64 bits, and the system
-# rejects the last of those.
+# Converts a byte offset to the 64 bits that the system reads. A larger offset
+# becomes the largest 64-bit number, which the system rejects.
 system_offset : Nat -> U64
 system_offset(offset) -> U64.from_nat(offset).ok_or(18446744073709551615)
 

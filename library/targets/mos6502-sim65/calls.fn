@@ -1,5 +1,5 @@
-# What sim65's answers mean, and what is made of the hooks `system` declares:
-# everything here is Faun.
+# sim65's flags and result numbers, and functions over the hooks that `system`
+# declares.
 
 import shared.types {OutputMode.*, OpenError, ReadError, WriteError, CloseError}
 import system {Opened.*, Stream.*}
@@ -25,8 +25,8 @@ export {
   close_error,
 }
 
-# Something open, until it is closed: what the system opened, with what is
-# made of its routines, as streams and files use it.
+# An open file, with the methods that reading and writing files need. It can be
+# used until it is closed.
 Handle : [Handle(Opened)].(
   read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   read!(Handle(held), bytes, count) -> held.read!(bytes, count)
@@ -37,12 +37,12 @@ Handle : [Handle(Opened)].(
   close! : Handle => Nat
   close!(Handle(held)) -> held.close!()
 
-  # Some of the bytes of `pieces`: each in turn, while each goes whole, as
-  # sim65 writes one at a time.
+  # Writes `pieces` in order until one isn't written whole, because sim65 writes
+  # one at a time.
   write_pieces! : (Handle, List(List(U8))) => Nat
   write_pieces!(Handle(held), pieces) -> pieces_written!(held, pieces, 0)
 
-  # sim65 says nothing of a file's size: error one.
+  # Returns error one, because sim65 can't give a file's size.
   size! : Handle => Nat
   size!(_) -> 65535
 )
@@ -68,7 +68,8 @@ Output : [Output(Stream)].(
 input : Input
 input = Input
 
-# Reads onto `bytes` without passing a line's end, which takes a byte at a time.
+# Reads the next byte onto `bytes`. Reading one byte at a time leaves the bytes
+# after a line's end unread.
 read_in_line! : List(U8) => (List(U8), Nat)
 read_in_line!(bytes) -> input.read!(bytes, 1)
 
@@ -78,11 +79,12 @@ output = Output(Stream(1))
 errors : Output
 errors = Output(Stream(2))
 
-# No error is more than 4095, so an answer that near the top of a word is one.
+# The system returns an error as its number negated, and no error is more than
+# 4095. So a result in the last 4095 values of a word is an error.
 outcome : Nat -> Result(Nat, Nat)
 outcome(answer) -> if answer < 61441 then Ok(answer) else Error(65535 - (answer - 1))
 
-# What an answer opened, where the system answered one by opening something.
+# Converts the result of a call that opens something to its handle, or an error.
 opened : Nat -> Result(Handle, Nat)
 opened(answer) -> handled(outcome(answer))
 
@@ -90,9 +92,10 @@ handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(Opened(U16.wrap(number))))
 handled(Error(code)) -> Error(code)
 
-# How many bytes writing `pieces` in turn moves after `went` did: until one
-# does not go whole, or `longest_read` went, which keeps the count below an
-# error. An error is returned only where nothing went before it.
+# Writes `pieces` in order and returns `went` plus the bytes written. Stops at a
+# piece that isn't written whole, or once `longest_read` bytes are written,
+# which keeps the count below an error. Returns an error only if nothing was
+# written before it.
 pieces_written! : (w, List(List(U8)), Nat) => Nat where w.write! : (w, List(U8)) => Nat
 pieces_written!(_, [], went) -> went
 pieces_written!(_, _, went) if went >= longest_read then went
@@ -108,14 +111,14 @@ piece_written!(output, rest, went, len, answer) -> outcome(answer) is (
   Ok(moved) then pieces_written!(output, rest, went + moved)
 )
 
-# The most bytes one read asks for, and one read onto a list.
+# The most bytes that one read requests, and the most for a read onto a list.
 longest_read : Nat
 longest_read = 1024
 
 longest_append : Nat
 longest_append = 1024
 
-# No error here says only to ask again.
+# Returns `False`, because no error here means that the call can be tried again.
 is_passing : Nat -> Bool
 is_passing(_) -> False
 
@@ -130,15 +133,15 @@ checked(name)
   if escapes(name) then Error(Escapes)
   else Ok(name.append(0))
 
-# Whether a name reaches above where the program runs: from the root, or by
-# a `..` among the parts its slashes make. sim65 opens what it is passed, so
-# this is the only thing that says no; a link beneath that leads above is
-# not seen.
+# Returns whether a name starts at the root or has a `..` part, either of which
+# could lead above the working directory. sim65 opens any name, so this is the
+# only check, and it doesn't detect a link that leads above.
 escapes : List(U8) -> Bool
 escapes([47, *]) -> True
 escapes(name) -> climbs(name, True)
 
-# Whether a `..` is among the parts of `name`, `starting` one or not.
+# Returns whether `name` has a `..` part. The second argument is `True` at the
+# start of a part.
 climbs : (List(U8), Bool) -> Bool
 climbs([], _) -> False
 climbs([46, 46], True) -> True
@@ -146,7 +149,7 @@ climbs([46, 46, 47, *], True) -> True
 climbs([47, *rest], _) -> climbs(rest, True)
 climbs([_, *rest], _) -> climbs(rest, False)
 
-# What a file is opened for.
+# The access that a file is opened with.
 Access : [Reading, Writing(OutputMode)]
 
 # cc65's `open` flags for each mode, which sim65 reads.
@@ -156,12 +159,12 @@ flags(Writing(Overwrite)) -> 50
 flags(Writing(Append)) -> 82
 flags(Writing(CreateNew)) -> 146
 
-# Who may read and write a file a mode makes, as cc65 says it: anyone, one
-# bit for reading and one for writing.
+# The permissions for a file that a mode creates, as cc65 numbers them: everyone
+# can read and write it, with one bit for each.
 rights : Access -> Nat
 rights(_) -> 3
 
-# sim65 says only that a call failed, which is error one.
+# sim65 reports only that a call failed, as error one.
 open_error : Nat -> OpenError
 open_error(code) -> Other(code)
 
