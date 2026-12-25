@@ -1,43 +1,55 @@
-//! Reads the code around an unexpected token, to write it as Faun would.
-//!
-//! The tree has no node for what failed to parse, so an expression is found by
-//! its brackets and by the tokens that no expression contains. What spans rows
-//! or is long is not shown at all, and a message then writes a stand-in.
-
-use super::ast::Span;
-use super::lex::{Kind, Token};
-use super::unexpected::Unexpected;
-use faun_diagnostics::diagnostic::Message;
-use faun_diagnostics::syntax::definitions::NamedFunction;
-use faun_diagnostics::syntax::{blocks, conditions, definitions};
+use crate::ast::Span;
+use crate::lex::{BYTE_ORDER_MARK, Kind, Token};
 
 /// A help shows no more of a program than this.
-const LONGEST_SHOWN: usize = 60;
+pub(crate) const LONGEST_SHOWN: usize = 60;
 
-/// `max_size` for `MAX_SIZE` and for `MaxSize`.
-pub(crate) fn snake_case(name: &str) -> String {
-    let mut written = String::with_capacity(name.len() + 2);
-    let mut follows_lowercase = false;
-    for character in name.chars() {
-        if character.is_ascii_uppercase() && follows_lowercase {
-            written.push('_');
-        }
-        follows_lowercase = character.is_ascii_lowercase();
-        written.push(character.to_ascii_lowercase());
+#[derive(Clone, Copy)]
+pub(crate) struct Code<'a> {
+    pub(crate) tokens: &'a [Token],
+    pub(crate) source: &'a str,
+    /// The index of the first token of the line of items the parser is in.
+    pub(crate) line: usize,
+}
+
+impl<'a> Code<'a> {
+    /// Whether a token of `kind` is on the row, after the token at `first`.
+    pub(crate) fn expression_like(&self, first: usize, kind: Kind) -> bool {
+        (first..self.row_end(first)).any(|at| self.kind_at(at) == kind)
     }
-    written
-}
 
-/// Returns the index of the first token on the row of the token at `at`.
-pub(crate) fn row_start(tokens: &[Token], source: &str, at: usize) -> usize {
-    (0..=at)
-        .rev()
-        .find(|&at| tokens[at].begins_line(source))
-        .unwrap_or(0)
-}
+    /// The names from `first` to before `end`, where only commas are between
+    /// them.
+    pub(crate) fn names_from(&self, first: usize, end: usize) -> Option<String> {
+        let is_list = first < end
+            && (first..end)
+                .all(|at| self.kind_at(at).is_name() != (self.kind_at(at) == Kind::Comma));
+        is_list
+            .then(|| self.shown(first, end - 1))
+            .flatten()
+            .map(str::to_owned)
+    }
 
-impl<'a> Unexpected<'a> {
-    pub(crate) fn code(&self, first: usize, last: usize) -> Option<&'a str> {
+    pub(crate) fn begins_argument(&self, first: usize) -> bool {
+        first
+            .checked_sub(1)
+            .is_some_and(|before| matches!(self.kind_at(before), Kind::CallParen | Kind::Comma))
+    }
+
+    pub(crate) fn column(&self, token: usize) -> usize {
+        self.source[..index(self.tokens[token].start)]
+            .trim_start_matches(BYTE_ORDER_MARK)
+            .bytes()
+            .rev()
+            .take_while(|&byte| byte != b'\n')
+            .count()
+    }
+
+    pub(crate) fn is_first_on_line(&self, token: Token) -> bool {
+        token.begins_line(self.source)
+    }
+
+    pub(crate) fn shown(&self, first: usize, last: usize) -> Option<&'a str> {
         let text = self.span_of(first, last)?.text(self.source);
         is_short(text).then_some(text)
     }
@@ -52,13 +64,6 @@ impl<'a> Unexpected<'a> {
                 .span()
                 .through(self.tokens.get(last)?.span()),
         )
-    }
-
-    /// The index of the token at `offset` from the unexpected one.
-    pub(crate) fn index(&self, offset: isize) -> Option<usize> {
-        self.at
-            .checked_add_signed(offset)
-            .filter(|&at| at >= self.line && at < self.tokens.len())
     }
 
     pub(crate) fn kind_at(&self, at: usize) -> Kind {
@@ -173,75 +178,14 @@ impl<'a> Unexpected<'a> {
 
     /// The operand after the token at `at`.
     pub(crate) fn operand_after(&self, at: usize) -> Option<&'a str> {
-        self.code(at + 1, self.operand_end(at + 1)?)
+        self.shown(at + 1, self.operand_end(at + 1)?)
     }
 
     /// `return x` after the token at `at`.
     pub(crate) fn return_after(&self, at: usize) -> Option<&'a str> {
         (self.kind_at(at + 1) == Kind::KwReturn)
-            .then(|| self.code(at + 1, self.expression_end(at + 2)?))
+            .then(|| self.shown(at + 1, self.expression_end(at + 2)?))
             .flatten()
-    }
-
-    /// The last `if` before the token.
-    pub(crate) fn keyword_if(&self) -> Option<usize> {
-        (self.line..self.at)
-            .rev()
-            .find(|&at| self.kind_at(at) == Kind::KwIf)
-    }
-
-    /// `if a return b`, whose `return` is the token.
-    pub(crate) fn early_return_here(&self) -> Option<&'a str> {
-        self.code(self.keyword_if()?, self.returned_end()?)
-    }
-
-    /// The end of what the `return` that is the token returns, unless another
-    /// arm follows it on its row.
-    fn returned_end(&self) -> Option<usize> {
-        self.expression_end(self.at + 1)
-            .filter(|last| self.kind_at(last + 1) != Kind::KwThen)
-    }
-
-    /// What says that the `return` that is the token follows a `then`.
-    pub(crate) fn return_after_then(&self) -> Option<Message> {
-        let keyword = self.keyword_if()?;
-        let then = self.at.checked_sub(1)?;
-        let condition = self.code(keyword + 1, then.checked_sub(1)?)?;
-        let last = self.expression_end(self.at + 1)?;
-        let value = self.code(self.at + 1, last)?;
-        let has_else = self.kind_at(last + 1) == Kind::KwElse;
-        if has_else && self.kind_at(last + 2) == Kind::KwReturn {
-            let other = last + 3;
-            let written = self
-                .expression_end(other)
-                .and_then(|end| self.code(other, end))
-                .map(|other| format!("if {condition} then {value} else {other}"));
-            return Some(conditions::returns_in_both(written.as_deref()));
-        }
-        // The value of a body's own `if` is the body's.
-        if has_else && self.kind_at(keyword.checked_sub(1)?) == Kind::Arrow {
-            return None;
-        }
-        let written = format!("if {condition} return {value}");
-        let written = is_short(&written).then_some(written);
-        Some(conditions::return_after_then(written.as_deref()))
-    }
-
-    /// `if a then b` for `if a -> b`, whose `->` is the token.
-    pub(crate) fn condition_with_then(&self) -> Option<String> {
-        let condition = self.code(self.keyword_if()?, self.at.checked_sub(1)?)?;
-        let result = self.code(self.at + 1, self.expression_end(self.at + 1)?)?;
-        Some(format!("{condition} then {result}"))
-    }
-
-    /// `a else return c` for `if a then b else return c`, whose `return` is
-    /// the token.
-    pub(crate) fn early_return_of_else(&self) -> Option<String> {
-        let keyword = self.keyword_if()?;
-        let last = self.expression_end(keyword + 1)?;
-        let condition = self.code(keyword + 1, last)?;
-        let result = self.code(self.at, self.returned_end()?)?;
-        Some(format!("{condition} else {result}"))
     }
 
     /// The bracket or quote that ends the one at `open`.
@@ -286,59 +230,8 @@ impl<'a> Unexpected<'a> {
             .is_some_and(|before| matches!(self.kind_at(before), Kind::CallParen | Kind::Comma))
     }
 
-    /// What `f = |x| …` needs in place of its lambda: outside a block a
-    /// function, and in one a function that is passed what the lambda reads.
-    pub(crate) fn function_as_value(
-        &self,
-        function: NamedFunction<'_>,
-        parameters: Span,
-        body: Span,
-    ) -> Message {
-        if self.opener().is_none() {
-            return definitions::parameters_after_name(function);
-        }
-        let read = self.names_read(parameters, body);
-        let calls_effect = self
-            .tokens_in(body)
-            .any(|at| self.kind_at(at) == Kind::EffectIdent);
-        blocks::lambda_with_name(function, &read, calls_effect)
-    }
-
-    /// The names from this definition that the body of a lambda reads. A
-    /// called one is a function, and is from here only as a parameter.
-    fn names_read(&self, parameters: Span, body: Span) -> Vec<&'a str> {
-        let is_head = |at: &usize| {
-            use Kind::{Arrow, Eq, KwExpect, KwIf};
-            !matches!(self.kind_at(*at), Arrow | Eq | KwExpect | KwIf)
-        };
-        let head = (self.line + 1..self.at).take_while(is_head).count();
-        // The name the lambda is given is the one before its `=`.
-        let given = (self.line + 1..self.at)
-            .take_while(|&at| self.tokens[at].start < parameters.start)
-            .filter(|&at| self.kind_at(at) == Kind::Eq)
-            .last()
-            .map_or(self.line + 1, |equals| equals - 1);
-        let mut read: Vec<&str> = Vec::new();
-        for at in self.tokens_in(body).filter(|&at| self.is_value_name(at)) {
-            let name = self.text_at(at);
-            let is_named = |at: usize| self.is_value_name(at) && self.text_at(at) == name;
-            let end = if self.kind_at(at + 1) == Kind::CallParen {
-                self.line + 1 + head
-            } else {
-                given
-            };
-            let is_from_here = (self.line + 1..end).any(is_named);
-            let is_own =
-                self.tokens_in(parameters).any(is_named) || self.is_parameter_within(name, body);
-            if is_from_here && !is_own && !read.contains(&name) {
-                read.push(name);
-            }
-        }
-        read
-    }
-
     /// Whether a lambda in `body` has a parameter `name`.
-    fn is_parameter_within(&self, name: &str, body: Span) -> bool {
+    pub(crate) fn is_parameter_within(&self, name: &str, body: Span) -> bool {
         self.tokens_in(body)
             .filter(|&at| self.kind_at(at) == Kind::Bar && self.begins_lambda(at))
             .any(|open| {
@@ -349,13 +242,13 @@ impl<'a> Unexpected<'a> {
     }
 
     /// Whether the token at `at` is a name, and not a member or a field.
-    fn is_value_name(&self, at: usize) -> bool {
+    pub(crate) fn is_value_name(&self, at: usize) -> bool {
         matches!(self.kind_at(at), Kind::Ident | Kind::EffectIdent)
             && self.kind_at(at - 1) != Kind::Dot
             && self.kind_at(at + 1) != Kind::Colon
     }
 
-    fn tokens_in(&self, span: Span) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn tokens_in(&self, span: Span) -> impl Iterator<Item = usize> + '_ {
         (self.line..self.tokens.len())
             .skip_while(move |&at| self.tokens[at].start < span.start)
             .take_while(move |&at| self.tokens[at].start < span.end)
@@ -394,7 +287,7 @@ impl<'a> Unexpected<'a> {
     /// The tokens from `first` to `last`, with other languages' operators
     /// written as Faun's.
     pub(crate) fn translated(&self, first: usize, last: usize) -> Option<String> {
-        self.code(first, last)?;
+        self.shown(first, last)?;
         let mut written = String::new();
         let mut end = self.tokens[first].start;
         let mut at = first;
@@ -515,7 +408,7 @@ impl<'a> Unexpected<'a> {
         if (first..=last).any(|at| self.kind_at(at) == Kind::Error) {
             return None;
         }
-        self.code(first, last)
+        self.shown(first, last)
     }
 
     /// The expression after the token at `at`, which ends its row or its
@@ -545,22 +438,38 @@ impl<'a> Unexpected<'a> {
     /// The operand before the operator at `at`.
     pub(crate) fn operand_before(&self, at: usize) -> Option<&str> {
         let last = at.checked_sub(1)?;
-        self.code(self.operand_start(last)?, last)
+        self.shown(self.operand_start(last)?, last)
     }
 
     pub(crate) fn operand_from(&self, first: usize) -> Option<&str> {
-        self.code(first, self.operand_end(first)?)
+        self.shown(first, self.operand_end(first)?)
     }
+}
 
-    pub(crate) fn begins_line(&self, offset: isize) -> bool {
-        let Some(at) = self.at.checked_add_signed(offset) else {
-            return false;
-        };
-        at == self.line
-            || at > self.line
-                && (self.tokens[at - 1].kind == Kind::LParen
-                    || self.is_first_on_line(self.tokens[at]))
+pub(crate) fn index(offset: u32) -> usize {
+    usize::try_from(offset).expect("spans fit in usize")
+}
+
+/// `max_size` for `MAX_SIZE` and for `MaxSize`.
+pub(crate) fn snake_case(name: &str) -> String {
+    let mut written = String::with_capacity(name.len() + 2);
+    let mut follows_lowercase = false;
+    for character in name.chars() {
+        if character.is_ascii_uppercase() && follows_lowercase {
+            written.push('_');
+        }
+        follows_lowercase = character.is_ascii_lowercase();
+        written.push(character.to_ascii_lowercase());
     }
+    written
+}
+
+/// Returns the index of the first token on the row of the token at `at`.
+pub(crate) fn row_start(tokens: &[Token], source: &str, at: usize) -> usize {
+    (0..=at)
+        .rev()
+        .find(|&at| tokens[at].begins_line(source))
+        .unwrap_or(0)
 }
 
 /// Returns the code at `span` if it's short enough to show in an error.
@@ -573,16 +482,16 @@ pub(crate) fn is_short(code: &str) -> bool {
     !code.contains('\n') && code.chars().count() <= LONGEST_SHOWN
 }
 
-fn range(start: u32, end: u32) -> std::ops::Range<usize> {
+pub(crate) fn range(start: u32, end: u32) -> std::ops::Range<usize> {
     let [start, end] = [start, end].map(|at| usize::try_from(at).expect("u32 fits usize"));
     start..end
 }
 
-const fn opens(kind: Kind) -> bool {
+pub(crate) const fn opens(kind: Kind) -> bool {
     kind.is_opening() || matches!(kind, Kind::StrStart)
 }
 
-const fn closes(kind: Kind) -> bool {
+pub(crate) const fn closes(kind: Kind) -> bool {
     kind.is_closing() || matches!(kind, Kind::StrEnd)
 }
 

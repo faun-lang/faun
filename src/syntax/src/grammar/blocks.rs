@@ -9,10 +9,10 @@
 use super::{Parsed, Parser, finish, one_tuple};
 use crate::ast::{ExprId, ExprKind, Name, Tree};
 use crate::block_line::{BlockLine, arrow_parameters};
+use crate::code::is_short;
 use crate::discarded::discarded;
 use crate::error::{LateCheck, SyntaxError};
 use crate::lex::{Kind, Token};
-use crate::nearby::is_short;
 use crate::patterns::{Patterns, Written};
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::blocks;
@@ -127,8 +127,7 @@ impl Parser<'_> {
             if self.peek().begins_expression() {
                 let written = match self.peek() {
                     Kind::LParen => Some("return ( … )".to_owned()),
-                    _ => (self.unexpected().operand_from(self.at))
-                        .map(|value| format!("return {value}")),
+                    _ => (self.code().operand_from(self.at)).map(|value| format!("return {value}")),
                 };
                 return Err(self.here(conditions::else_without_return(written.as_deref())));
             }
@@ -246,7 +245,7 @@ impl Parser<'_> {
         if self.peek() != Kind::KwExpect {
             return Ok(());
         }
-        let condition = self.unexpected().value_after(self.at);
+        let condition = self.code().value_after(self.at);
         Err(self.here(blocks::expect_in_block(condition.as_deref())))
     }
 
@@ -282,7 +281,7 @@ impl Parser<'_> {
         self.here(if is_name || is_long {
             blocks::binding_with_else()
         } else {
-            let early_return = self.unexpected().return_after(self.at);
+            let early_return = self.code().return_after(self.at);
             blocks::pattern_with_else(pattern_text, value_text, early_return)
         })
     }
@@ -321,20 +320,22 @@ impl Parser<'_> {
         let Some(written) = arrow_parameters(&self.tree, value, self.source) else {
             return Ok(());
         };
-        let nearby = self.unexpected();
+        let code = self.code();
         let first = self.at + 1;
-        let body = nearby.value_after(self.at);
+        let body = code.value_after(self.at);
         let function = NamedFunction {
             name: name.text(self.source),
             parameters: &written,
             body: body.as_deref(),
         };
         let parameters = self.tree[value].span;
-        let body = nearby
+        let body = code
             .expression_end(first)
-            .and_then(|last| nearby.span_of(first, last))
+            .and_then(|last| code.span_of(first, last))
             .unwrap_or_default();
-        let message = nearby.function_as_value(function, parameters, body);
+        let message = self
+            .unexpected()
+            .function_as_value(function, parameters, body);
         Err(SyntaxError::new(parameters, message))
     }
 }
