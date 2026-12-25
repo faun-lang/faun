@@ -40,7 +40,7 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::walk;
 use super::{Atom, Body, Expr, ExprId, FnId, Program, TypeId, TypeShape, type_shape};
 
@@ -55,7 +55,7 @@ fn chained(program: &Program) -> Vec<TypeId> {
     if found.0.iter().all(|&extended| !extended) {
         return Vec::new();
     }
-    found.decline_listed(program, &program.recognition());
+    found.decline_listed(program, &program.recognised());
     found.decline_external(program);
     found.decline_waiting(program);
     (0..found.0.len())
@@ -92,7 +92,7 @@ impl Candidates {
     /// returns.
     fn decline_listed(&mut self, program: &Program, recognised: &Recognised) {
         for id in program.function_ids() {
-            if recognised.sequences[id.index()].is_some() {
+            if recognised.sequence(id).is_some() {
                 for &ty in signature(program, id) {
                     self.decline(ty);
                 }

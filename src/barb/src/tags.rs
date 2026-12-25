@@ -13,6 +13,7 @@
 
 use num_traits::ToPrimitive;
 
+use super::recognised::Recognised;
 use super::{
     Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Operation, Program, TypeShape,
     single_field, single_field_constant, type_shape,
@@ -41,41 +42,34 @@ const FEWEST: usize = 8;
 /// The most expressions that are evaluated for one case.
 const WORK: usize = 1024;
 
-pub(super) fn recognize(
+pub(super) fn recognise(
     program: &Program,
-    operations: &[Option<Operation>],
-) -> Vec<Option<TagConversion>> {
-    (0..program.functions().len())
-        .map(|at| {
-            let id = FnId::at(at);
-            if operations[at].is_some() {
-                return None;
-            }
-            let to = program.function(id).result;
-            let body = program.function(id).body()?;
-            if super::arithmetic::is_conversion(program, id, operations) {
-                return Some(TagConversion::Natural);
-            }
-            let enumerates = |ty| {
-                matches!(type_shape(program, ty), TypeShape::Enumeration)
-                    && program.ctors(ty).len() >= FEWEST
-            };
-            let from = match *program.params(id) {
-                [from] => from,
-                [left, right] if left == right => {
-                    return same(program, operations, left, body);
-                }
-                _ => return None,
-            };
-            if enumerates(from) {
-                numbers(program, operations, from, body)
-            } else if enumerates(to) && counts(program, from) {
-                constructors(program, operations, to, body)
-            } else {
-                None
-            }
-        })
-        .collect()
+    recognised: &Recognised,
+    id: FnId,
+) -> Option<TagConversion> {
+    let to = program.function(id).result;
+    let body = program.function(id).body()?;
+    if super::arithmetic::is_conversion(program, id, recognised) {
+        return Some(TagConversion::Natural);
+    }
+    let enumerates = |ty| {
+        matches!(type_shape(program, ty), TypeShape::Enumeration)
+            && program.ctors(ty).len() >= FEWEST
+    };
+    let from = match *program.params(id) {
+        [from] => from,
+        [left, right] if left == right => {
+            return same(program, recognised, left, body);
+        }
+        _ => return None,
+    };
+    if enumerates(from) {
+        numbers(program, recognised, from, body)
+    } else if enumerates(to) && counts(program, from) {
+        constructors(program, recognised, to, body)
+    } else {
+        None
+    }
 }
 
 fn counts(program: &Program, mut ty: super::TypeId) -> bool {
@@ -87,12 +81,12 @@ fn counts(program: &Program, mut ty: super::TypeId) -> bool {
 
 fn numbers(
     program: &Program,
-    operations: &[Option<Operation>],
+    recognised: &Recognised,
     from: super::TypeId,
     body: Body,
 ) -> Option<TagConversion> {
     for tag in 0..u32::try_from(program.ctors(from).len()).ok()? {
-        let mut case = Case::of(program, operations);
+        let mut case = Case::of(program, recognised);
         let result = case.body(body, vec![Value::Case(program.ctor_at(from, tag))])?;
         let Value::Number(Number { at, .. }) = result else {
             return None;
@@ -109,7 +103,7 @@ const FEWEST_COMPARED: usize = 3;
 
 fn same(
     program: &Program,
-    operations: &[Option<Operation>],
+    recognised: &Recognised,
     of: super::TypeId,
     body: Body,
 ) -> Option<TagConversion> {
@@ -121,7 +115,7 @@ fn same(
     }
     let run = |left, right| {
         let passed = [left, right].map(|tag| Value::Case(program.ctor_at(of, tag)));
-        match Case::of(program, operations).body(body, passed.to_vec())? {
+        match Case::of(program, recognised).body(body, passed.to_vec())? {
             Value::Case(ctor) => Some(ctor),
             Value::Number(_) => None,
         }
@@ -136,12 +130,12 @@ fn same(
 
 fn constructors(
     program: &Program,
-    operations: &[Option<Operation>],
+    recognised: &Recognised,
     to: super::TypeId,
     body: Body,
 ) -> Option<TagConversion> {
     for number in 0..=u32::try_from(program.ctors(to).len()).ok()? {
-        let mut case = Case::of(program, operations);
+        let mut case = Case::of(program, recognised);
         let passed = Number {
             at: u64::from(number),
             moves: true,
@@ -184,16 +178,16 @@ struct Number {
 /// that never happens.
 struct Case<'a> {
     program: &'a Program,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     end: Option<u64>,
     work: usize,
 }
 
 impl<'a> Case<'a> {
-    const fn of(program: &'a Program, operations: &'a [Option<Operation>]) -> Self {
+    const fn of(program: &'a Program, recognised: &'a Recognised) -> Self {
         Self {
             program,
-            operations,
+            recognised,
             end: None,
             work: WORK,
         }
@@ -235,7 +229,7 @@ impl<'a> Case<'a> {
                 let (Value::Number(left), Value::Number(right)) = (read(left), read(right)) else {
                     return None;
                 };
-                let (holds, yes, no) = match self.operations[callee.index()]? {
+                let (holds, yes, no) = match self.recognised.operation(callee)? {
                     Operation::LessThan { yes, no } => (self.less(left, right), yes, no),
                     Operation::Equals { yes, no } => (self.equal(left, right), yes, no),
                     _ => return None,

@@ -30,13 +30,13 @@
 //! type. If the program has none, one is written here.
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::walk::{calls, split_arms, top_match};
 use super::{Atom, Body, CtorId, Expr, FnId, Local, Operation, Program, TypeId, TypeShape};
 
 pub(crate) fn descend(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let count = program.functions().len();
     let mut bodies = Vec::new();
     for at in 0..count {

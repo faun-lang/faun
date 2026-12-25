@@ -673,7 +673,7 @@ impl Rewrite<'_> {
         matches!(
             self.written_as(atom),
             Some(Expr::Call(called, _)) if matches!(
-                self.recognised.sequences[called.index()],
+                self.recognised.sequence(called),
                 Some(Append | Prepend | Replace | ReverseOnto)
             )
         )

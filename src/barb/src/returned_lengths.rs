@@ -3,7 +3,7 @@
 
 use crate::{
     Body, Bounds, Expr, FnId, Program, ResultField, ReturnedPiece, SequenceOperation, TypeId,
-    TypeShape, facts::Recognised, single_field, type_shape, walk,
+    TypeShape, recognised::Recognised, single_field, type_shape, walk,
 };
 
 #[derive(Debug, Default)]
@@ -321,8 +321,7 @@ impl Step<'_> {
                 args[self.count].0.index() == self.rest
                     && walk::bound(p, body, base, next).is_some_and(|e| match p.expr(e) {
                         Expr::Call(g, a)
-                            if self.known.sequences[g.index()]
-                                == Some(SequenceOperation::Append) =>
+                            if self.known.sequence(g) == Some(SequenceOperation::Append) =>
                         {
                             p.atoms(a)[0].0.index() == argument
                         }

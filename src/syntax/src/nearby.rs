@@ -5,7 +5,6 @@
 //! or is long is not shown at all, and a message then writes a stand-in.
 
 use super::ast::Span;
-use super::grammar::can_begin_expr;
 use super::lex::{Kind, Token};
 use super::unexpected::Unexpected;
 use faun_diagnostics::diagnostic::Message;
@@ -14,6 +13,28 @@ use faun_diagnostics::syntax::{blocks, conditions, definitions};
 
 /// A help shows no more of a program than this.
 const LONGEST_SHOWN: usize = 60;
+
+/// `max_size` for `MAX_SIZE` and for `MaxSize`.
+pub(crate) fn snake_case(name: &str) -> String {
+    let mut written = String::with_capacity(name.len() + 2);
+    let mut follows_lowercase = false;
+    for character in name.chars() {
+        if character.is_ascii_uppercase() && follows_lowercase {
+            written.push('_');
+        }
+        follows_lowercase = character.is_ascii_lowercase();
+        written.push(character.to_ascii_lowercase());
+    }
+    written
+}
+
+/// Returns the index of the first token on the row of the token at `at`.
+pub(crate) fn row_start(tokens: &[Token], source: &str, at: usize) -> usize {
+    (0..=at)
+        .rev()
+        .find(|&at| tokens[at].begins_line(source))
+        .unwrap_or(0)
+}
 
 impl<'a> Unexpected<'a> {
     pub(crate) fn code(&self, first: usize, last: usize) -> Option<&'a str> {
@@ -399,7 +420,7 @@ impl<'a> Unexpected<'a> {
             _ => None,
         };
         if let Some(operator) = word {
-            let joins = after_operand && can_begin_expr(self.kind_at(at + 1));
+            let joins = after_operand && self.kind_at(at + 1).begins_expression();
             return joins.then_some((operator, 1));
         }
         let span = self.span_of(at, at + 1)?;

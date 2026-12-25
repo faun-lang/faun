@@ -2,6 +2,7 @@
 use super::{Again, Atom, Called, Expr, FnId, Rewrite, Scope, Step};
 use super::{Budget, FoldLimits};
 use crate::float::{Float, Format, Operation};
+use crate::recognised::Meaning;
 use crate::sequence::{self, SequenceConstructors};
 use crate::{Body, ConstId, ConstantView, Local, Program, SequenceOperation};
 
@@ -161,7 +162,7 @@ impl Rewrite<'_> {
     /// exact result, and they agree on infinities and on the sign of zero.
     pub(super) fn float_double(&self, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
-        let float = self.recognised.floats[called.index()]?;
+        let float = self.recognised.float(called)?;
         if float.operation != Operation::Mul {
             return None;
         }
@@ -180,18 +181,14 @@ impl Rewrite<'_> {
             operation: Operation::Add,
             ..float
         };
-        let function = self
-            .recognised
-            .floats
-            .iter()
-            .enumerate()
-            .find_map(|(at, found)| {
-                let id = FnId::at(at);
-                (*found == Some(add)
-                    && self.program.params(id) == self.program.params(called)
-                    && self.program.function(id).result == self.program.function(called).result)
-                    .then_some(id)
-            })?;
+        let result = |id| self.program.function(id).result;
+        let function = (self.recognised)
+            .over(
+                self.program,
+                Meaning::Float(add),
+                self.program.params(called),
+            )
+            .find(|&id| result(id) == result(called))?;
         Some(Again(Called(function, vec![value, value])))
     }
 }

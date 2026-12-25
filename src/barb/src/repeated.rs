@@ -6,11 +6,12 @@
 //! a range, if the fold never uses it.
 
 use crate::{
-    Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, arithmetic, facts::Recognised, walk,
+    Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, arithmetic, recognised::Recognised,
+    walk,
 };
 
 pub(super) fn reduce(p: &mut Program) {
-    let known = p.recognised().clone();
+    let known = p.recognised();
     for id in p.function_ids() {
         if !known.is_recognised(id)
             && let Some(sum) = repeated(p, &known, id)
@@ -80,7 +81,7 @@ fn repeated(p: &Program, known: &Recognised, id: FnId) -> Option<Sum> {
         return None;
     }
     let (add, by) = advance(p, id, step.body, *one, count, state)?;
-    if known.operations[add.index()] != Some(Operation::Add) || changing.contains(&by) {
+    if known.operation(add) != Some(Operation::Add) || changing.contains(&by) {
         return None;
     }
     let mul = known.operation_over(p, Operation::Mul, &[ty, ty], ty)?;
@@ -100,7 +101,7 @@ fn repeated(p: &Program, known: &Recognised, id: FnId) -> Option<Sum> {
 fn fixed(p: &Program, known: &Recognised, prefix: &[ExprId], changing: [usize; 3]) -> bool {
     prefix.iter().all(|&expr| match p.expr(expr) {
         Expr::Static(_) => true,
-        Expr::Call(f, args) if known.operations[f.index()].is_some() => p
+        Expr::Call(f, args) if known.operation(f).is_some() => p
             .atoms(args)
             .iter()
             .all(|a| !changing.contains(&a.0.index())),

@@ -701,8 +701,7 @@ impl Building<'_> {
         for &expr in program.bindings(body.bindings) {
             if self.append.is_none()
                 && let Expr::Call(callee, args) = program.expr(expr)
-                && self.fusion.recognised.sequences.get(callee.index())
-                    == Some(&Some(SequenceOperation::Append))
+                && self.fusion.recognised.sequence(callee) == Some(SequenceOperation::Append)
                 && let &[first, element] = program.atoms(args)
                 && first == list
                 && element != list

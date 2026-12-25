@@ -242,8 +242,8 @@ struct Sites {
 }
 
 impl Sites {
-    fn of(program: &mut Program) -> Self {
-        let recognised = program.recognised().clone();
+    fn of(program: &Program) -> Self {
+        let recognised = program.recognised();
         let entry = program.entry();
         let count = program.functions().len();
         let mut sites = Self {

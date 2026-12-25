@@ -28,8 +28,8 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::constant::Value;
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::scoped::{self, Origin};
 use super::sequence::sequence;
 use super::walk::{nested, operands, reads};
@@ -41,7 +41,7 @@ use super::{
 /// Take each element out of the list it is read from, where it is written
 /// back changed.
 pub(crate) fn vacate(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let mut bodies = Vec::new();
     let mut fillers = Fillers::default();
     for id in (0..program.functions().len()).map(FnId::at) {
@@ -217,10 +217,7 @@ impl<'a> Finder<'a> {
     fn given(&self, callee: FnId, args: &[Atom]) -> Vec<Reading> {
         use SequenceOperation::{Drop, Length, Take};
         // A run of a list's elements is that list unchanged.
-        if matches!(
-            self.recognised.sequences[callee.index()],
-            Some(Drop | Length | Take)
-        ) {
+        if matches!(self.recognised.sequence(callee), Some(Drop | Length | Take)) {
             return Vec::new();
         }
         let result = self.program.function(callee).result;
@@ -317,7 +314,7 @@ impl<'a> Finder<'a> {
         let Expr::Call(callee, args) = self.program.expr(drop) else {
             return None;
         };
-        (self.recognised.sequences[callee.index()] == Some(SequenceOperation::Drop))
+        (self.recognised.sequence(callee) == Some(SequenceOperation::Drop))
             .then(|| self.program.atoms(args).try_into().ok())?
     }
 
@@ -404,7 +401,7 @@ impl<'a> Finder<'a> {
         let found = exprs.iter().any(|&expr| {
             let written = match program.expr(expr) {
                 Expr::Call(callee, args) => {
-                    let writes_over = self.recognised.sequences[callee.index()]
+                    let writes_over = self.recognised.sequence(callee)
                         == Some(SequenceOperation::Replace)
                         && matches!(*program.atoms(args), [list, index, value]
                             if list == reading.list && value != list && self.is_at(reading, index));

@@ -24,7 +24,7 @@ use crate::{
 pub const ROUNDS_WRITTEN: usize = 16;
 
 pub(super) fn interchange(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let pure = program.graph().pure(program, &recognised);
     let found: Vec<_> = program
         .function_ids()

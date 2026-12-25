@@ -4,6 +4,7 @@
 //! product of two unknown values has none, and neither does a sum of too many
 //! terms, so the analysis stays small.
 
+use super::recognised::Recognised;
 use super::{Atom, ConstantView, Expr, ExprId, FnId, Local, Operation, Program};
 
 use std::fmt;
@@ -87,15 +88,14 @@ impl Affine {
 
 /// Returns the form of each expression. An expression that several bodies share
 /// has one only if it is the same in all of them.
-pub(super) fn analyze(program: &Program, operations: &[Option<Operation>]) -> Vec<Option<Affine>> {
+pub(super) fn analyze(program: &Program, recognised: &Recognised) -> Vec<Option<Affine>> {
     let mut analysis = Analysis {
         program,
-        operations,
+        recognised,
         found: vec![Finding::Unseen; program.exprs_count()],
     };
-    for (at, operation) in operations.iter().enumerate() {
-        let id = FnId::at(at);
-        if operation.is_some() {
+    for id in program.function_ids() {
+        if recognised.operation(id).is_some() {
             continue;
         }
         let Some(body) = program.function(id).body() else {
@@ -124,7 +124,7 @@ enum Finding {
 
 struct Analysis<'a> {
     program: &'a Program,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     found: Vec<Finding>,
 }
 
@@ -174,7 +174,7 @@ impl Analysis<'_> {
             scope[left.0.index()].clone(),
             scope[right.0.index()].clone(),
         );
-        match self.operations[called.index()]? {
+        match self.recognised.operation(called)? {
             Operation::Add => left.plus(right),
             Operation::Mul => match (left.number(), right.number()) {
                 (Some(coefficient), _) => right.scaled(coefficient),

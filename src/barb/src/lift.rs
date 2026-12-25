@@ -23,7 +23,7 @@ pub(super) fn lift(program: &mut Program) {
     let entry = program.entry();
     let reached = super::sweep::reached(program, entry).functions;
     let once = super::once::find_single_calls(program, entry, &reached);
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let graph = program.graph();
     let pure = graph.pure(program, &recognised);
     let recursive = graph.recursive();

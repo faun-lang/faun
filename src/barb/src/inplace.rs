@@ -8,14 +8,14 @@ use crate::parameter;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::{
     Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation, TypeId,
     TypeShape,
 };
 
 pub(crate) fn in_place(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let walks = found(program, &recognised);
     let mut operations = HashMap::default();
     let mut placings = HashMap::default();
@@ -416,7 +416,7 @@ impl Steps<'_> {
                 None
             }
             Expr::Call(callee, args)
-                if self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append)
+                if self.recognised.sequence(callee) == Some(SequenceOperation::Append)
                     && program.atoms(args)[0].0.index() == self.acc =>
             {
                 // An unbound append cannot participate in the recursive step.

@@ -19,8 +19,8 @@ pub(super) fn fuse(p: &mut Program) {
 // A fold that fails may skip a later child, but here every child is folded.
 // That is safe because the fold uses only operations that always return, and
 // calls itself only on smaller trees. It still chooses which error to return.
-fn candidate(p: &mut Program) -> Option<(FnId, Vec<Arm>, Vec<TypeId>)> {
-    let known = p.recognised().clone();
+fn candidate(p: &Program) -> Option<(FnId, Vec<Arm>, Vec<TypeId>)> {
+    let known = p.recognised();
     p.function_ids().find_map(|id| {
         let &[input] = p.params(id) else { return None };
         let arms = super::reader(p, &known, id, UseOfChildren::Conditional)?;

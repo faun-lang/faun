@@ -17,7 +17,10 @@ pub enum TreeRole {
     Reader,
 }
 
-pub(super) fn analyze(program: &Program, recognized: &super::facts::Recognised) -> Vec<TreeRole> {
+pub(super) fn analyze(
+    program: &Program,
+    recognized: &super::recognised::Recognised,
+) -> Vec<TreeRole> {
     (0..program.functions().len())
         .map(|at| role(program, recognized, FnId::at(at)))
         .collect()
@@ -92,7 +95,11 @@ fn candidate(program: &Program, id: FnId) -> Option<(TreeRole, TypeId)> {
     }
 }
 
-pub(super) fn role(program: &Program, recognized: &super::facts::Recognised, id: FnId) -> TreeRole {
+pub(super) fn role(
+    program: &Program,
+    recognized: &super::recognised::Recognised,
+    id: FnId,
+) -> TreeRole {
     let Some(body) = program.function(id).body() else {
         return TreeRole::Other;
     };
@@ -121,7 +128,7 @@ pub(super) fn role(program: &Program, recognized: &super::facts::Recognised, id:
 
 struct Scan<'a> {
     program: &'a Program,
-    recognized: &'a super::facts::Recognised,
+    recognized: &'a super::recognised::Recognised,
     id: FnId,
     tree: TypeId,
     role: TreeRole,

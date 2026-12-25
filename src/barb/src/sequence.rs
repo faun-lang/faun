@@ -1,11 +1,18 @@
 //! Recognize sequence operations from equations so lowering can use their
 //! buffer implementations. Recognition does not depend on function names.
 
+use super::recognised::Recognised;
 use super::walk::{bound, split_arms, top_match};
 use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, TypeId, TypeShape};
 use super::{Builder, SequenceOperation, type_shape};
 
-pub(super) fn recognise(program: &Program, length: &[bool]) -> Vec<Option<SequenceOperation>> {
+/// The list operation that each function computes. `arithmetic` lists
+/// the functions that compute `+` and other operations, because a function that
+/// returns a list's length may count with `+`.
+pub(super) fn recognise(
+    program: &Program,
+    arithmetic: &Recognised,
+) -> Vec<Option<SequenceOperation>> {
     let count = program.functions().len();
     let reversals: Vec<_> = (0..count)
         .map(|at| reverses(program, FnId::at(at)))
@@ -16,7 +23,7 @@ pub(super) fn recognise(program: &Program, length: &[bool]) -> Vec<Option<Sequen
     (0..count)
         .map(|at| {
             let id = FnId::at(at);
-            if length[at] {
+            if super::arithmetic::is_length(program, id, arithmetic) {
                 Some(SequenceOperation::Length)
             } else if reversals[at] {
                 Some(SequenceOperation::ReverseOnto)
@@ -487,9 +494,9 @@ pub(super) fn write_prepend(program: &mut Program, list: TypeId, reverse: FnId) 
 /// Define an append for each type of list joined without one.
 pub(super) fn write_appends(program: &mut Program) {
     use SequenceOperation::{Append, Prepend};
-    let recognised = program.recognised().clone();
-    for join in (0..recognised.sequences.len()).map(FnId::at) {
-        if recognised.sequences[join.index()] != Some(Prepend) {
+    let recognised = program.recognised();
+    for join in program.function_ids() {
+        if recognised.sequence(join) != Some(Prepend) {
             continue;
         }
         let list = program.params(join)[0];

@@ -5,9 +5,10 @@ use std::cell::OnceCell;
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::super::facts::{Recognised, SequenceOperation};
+use super::super::SequenceOperation;
 use super::super::index::{BitSet, Pool};
 use super::super::inert::Inert;
+use super::super::recognised::Recognised;
 use super::super::walk::{nested, operands};
 use super::super::{Body, Expr, ExprId, Local, Program};
 use super::{Fate, Position, Site};
@@ -32,7 +33,7 @@ impl<'a> Lists<'a> {
         let Expr::Call(called, args) = self.program.expr(id) else {
             return None;
         };
-        let at = which(self.recognised.sequences[called.index()]?)?;
+        let at = which(self.recognised.sequence(called)?)?;
         Some(self.program.atoms(args)[at].0)
     }
 

@@ -5,7 +5,7 @@
 //! loop computes them for the first period and then takes them in turn from its
 //! parameters.
 
-use crate::facts::Recognised;
+use crate::recognised::{Meaning, Recognised};
 use crate::{
     Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, TypeId, copy, flow, parameter,
     scoped::{self, Origin},
@@ -13,8 +13,11 @@ use crate::{
 };
 
 pub(crate) fn lift(p: &mut Program) {
-    let known = p.recognised().clone();
-    if !known.operations.contains(&Some(Operation::Mod)) {
+    let known = p.recognised();
+    if !known
+        .iter()
+        .any(|(_, meaning)| meaning == Meaning::Arithmetic(Operation::Mod))
+    {
         return;
     }
     let mut plans = Vec::new();
@@ -102,7 +105,7 @@ impl Plan {
             };
             if let Some(add) = binding(scope, next)
                 && let Expr::Call(step, operands) = p.expr(add)
-                && known.operations[step.index()] == Some(Operation::Add)
+                && known.operation(step) == Some(Operation::Add)
                 && let &[x, k] = p.atoms(operands)
                 && x == counter
                 && binding(scope, k)
@@ -205,7 +208,6 @@ impl Window {
 // repeats after at most that many steps.
 fn period(p: &Program, id: FnId, known: &Recognised) -> Option<usize> {
     let body = p.function(id).body()?;
-    let ops = &known.operations;
     let mut modulus = None;
     let mut open = vec![true];
     for &e in p.bindings(body.bindings) {
@@ -219,7 +221,7 @@ fn period(p: &Program, id: FnId, known: &Recognised) -> Option<usize> {
                 return None;
             }
             let constant = scoped::literal(p, walk::bound(p, body, 1, k.0.index())?)?;
-            match ops[f.index()]? {
+            match known.operation(f)? {
                 Operation::Mod if (2..=4).contains(&constant) => {
                     if modulus.is_some_and(|n| n != constant) {
                         return None;

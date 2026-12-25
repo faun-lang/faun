@@ -21,6 +21,7 @@
 //! trailing zeros as the width. Other algorithms aren't recognized, such as a
 //! loop that clears the lowest set bit or a table of bytes. Their bodies run as
 //! written.
+use super::recognised::Recognised;
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
 use std::rc::Rc;
@@ -154,7 +155,7 @@ const DEPTH: usize = 8;
 
 struct Reader<'a> {
     program: &'a Program,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     remaining: usize,
     depth: usize,
 }
@@ -170,7 +171,7 @@ impl Reader<'_> {
     const fn evaluator(&self) -> Evaluator<'_> {
         Evaluator {
             program: self.program,
-            operations: self.operations,
+            recognised: self.recognised,
         }
     }
 
@@ -274,7 +275,7 @@ impl Reader<'_> {
                 .ok()?;
             return Some(Rc::new(Term::Known(constant)));
         }
-        if let Some(operation) = self.operations[callee.index()] {
+        if let Some(operation) = self.recognised.operation(callee) {
             let [a, b] = <[_; 2]>::try_from(args).ok()?;
             return Some(Rc::new(Term::Call(operation, a, b)));
         }
@@ -617,39 +618,30 @@ fn natural(program: &Program, ty: super::TypeId) -> bool {
     false
 }
 
-/// Returns the bit count that each definition computes, if it is one of those
-/// in the module's documentation. Work is limited by [`READ`], [`DEPTH`] and
+/// Returns the bit count that `id` computes, if it is one of those in the
+/// module's documentation. Work is limited by [`READ`], [`DEPTH`] and
 /// [`WORDS`].
-pub(super) fn recognize(
-    program: &Program,
-    operations: &[Option<Operation>],
-) -> Vec<Option<BitCount>> {
-    (0..program.functions().len())
-        .map(|at| {
-            let id = FnId::at(at);
-            let function = program.function(id);
-            let &[param] = program.params(id) else {
-                return None;
-            };
-            if operations[at].is_some()
-                || !natural(program, param)
-                || !matches!(
-                    type_shape(program, function.result),
-                    TypeShape::Natural { .. }
-                )
-            {
-                return None;
-            }
-            let mut reader = Reader {
-                program,
-                operations,
-                remaining: READ,
-                depth: DEPTH,
-            };
-            let result = reader.body(function.body()?, vec![Rc::new(Term::Parameter)])?;
-            [8, 16, 32, 64].into_iter().find_map(|bits| {
-                count(program, &result, bits).map(|count| BitCount { count, bits })
-            })
-        })
-        .collect()
+pub(super) fn recognise(program: &Program, recognised: &Recognised, id: FnId) -> Option<BitCount> {
+    let function = program.function(id);
+    let &[param] = program.params(id) else {
+        return None;
+    };
+    if !natural(program, param)
+        || !matches!(
+            type_shape(program, function.result),
+            TypeShape::Natural { .. }
+        )
+    {
+        return None;
+    }
+    let mut reader = Reader {
+        program,
+        recognised,
+        remaining: READ,
+        depth: DEPTH,
+    };
+    let result = reader.body(function.body()?, vec![Rc::new(Term::Parameter)])?;
+    [8, 16, 32, 64]
+        .into_iter()
+        .find_map(|bits| count(program, &result, bits).map(|count| BitCount { count, bits }))
 }

@@ -160,11 +160,11 @@ fn recognizes_bitwise_walks_from_identity() {
         (Walk::Pow, Operation::Pow),
     ] {
         let (program, walk, start) = walk(kind);
-        let operations = arithmetic::recognise(&program);
-        assert_eq!(operations[start.index()], Some(op), "{kind:?}");
+        let recognised = arithmetic::recognise(&program);
+        assert_eq!(recognised.operation(start), Some(op), "{kind:?}");
         // The loop itself has more than two parameters, so it isn't an
         // operation.
-        assert_eq!(operations[walk.index()], None, "{kind:?}");
+        assert_eq!(recognised.operation(walk), None, "{kind:?}");
     }
 }
 
@@ -177,8 +177,8 @@ fn rejects_near_miss_bitwise_walks() {
         Walk::PowOnEven,
     ] {
         let (program, _, start) = walk(kind);
-        let operations = arithmetic::recognise(&program);
-        assert_eq!(operations[start.index()], None, "{kind:?}");
+        let recognised = arithmetic::recognise(&program);
+        assert_eq!(recognised.operation(start), None, "{kind:?}");
     }
 }
 

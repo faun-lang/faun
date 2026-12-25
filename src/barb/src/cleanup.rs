@@ -77,7 +77,7 @@ enum Fate {
 }
 
 pub(super) fn cleanup(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let mut planner = Planner::new(program, &recognised);
     let mut writer = Writer::new(program);
     let mut bodies = vec![];

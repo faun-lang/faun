@@ -22,14 +22,14 @@
 //! another list, passes it to another seed, or returns it.
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation};
 
 /// Rewrites calls that build a list from an empty seed to start from the list
 /// or element that the result is put after.
 pub(crate) fn seed(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let builders = Builders::of(program, &recognised);
     if !builders.any() {
         return;
@@ -208,7 +208,7 @@ impl Check<'_> {
 
 /// Returns the parameter that the result of `callee` starts with.
 fn extended(recognised: &Recognised, builders: &Builders, callee: FnId) -> Option<usize> {
-    match recognised.sequences[callee.index()] {
+    match recognised.sequence(callee) {
         Some(SequenceOperation::Append | SequenceOperation::Prepend) => Some(0),
         _ => builders.seed(callee),
     }
@@ -420,8 +420,7 @@ impl Seeding<'_> {
     fn put_after(&self, expr: ExprId) -> Option<(Before, Atom)> {
         match self.program.expr(expr) {
             Expr::Call(callee, args)
-                if self.recognised.sequences[callee.index()]
-                    == Some(SequenceOperation::Prepend) =>
+                if self.recognised.sequence(callee) == Some(SequenceOperation::Prepend) =>
             {
                 let &[first, second] = self.program.atoms(args) else {
                     return None;

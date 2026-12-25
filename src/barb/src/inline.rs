@@ -2,11 +2,12 @@
 //! copies the bodies of most calls. [`bounded`] copies a single arm of the
 //! callee.
 
+use super::Assumed;
+use super::recognised::Recognised;
 use super::{
     Arm, Atom, Body, Bounds, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, copy,
     walk,
 };
-use super::{Assumed, facts::Recognised};
 use rustc_hash::FxHashMap as HashMap;
 
 /// Limits on the code that inlining may add. All but `max_depth` are in the
@@ -335,7 +336,7 @@ impl Guard {
             return None;
         };
         let test @ (Operation::LessThan { .. } | Operation::Equals { .. }) =
-            recognised.operations[cmp.index()]?
+            recognised.operation(cmp)?
         else {
             return None;
         };
@@ -416,7 +417,7 @@ fn expansion(
 /// match of its own. Recursive definitions are left alone so that they can be
 /// compiled to loops and recognized.
 pub(super) fn bounded(p: &mut Program, assumed: &Assumed) {
-    let recognised = p.recognised().clone();
+    let recognised = p.recognised();
     let Some((guards, callers)) = candidates(p, &recognised) else {
         return;
     };

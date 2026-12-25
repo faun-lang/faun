@@ -28,18 +28,20 @@
 //! program's recognized append and concatenation, and writes them if there are
 //! none.
 
+use std::rc::Rc;
+
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::{Arm, Atom, Body, CtorId, Expr, FnId, Local, Program, SequenceOperation, TypeId};
 use super::{TypeShape, type_shape};
 
 /// Rewrites every walk that builds a list after its recursive call returns, so
 /// that it builds the list front to back.
 pub(crate) fn forward(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let count = program.functions().len();
     let mut writer = Writer {
         recognised,
@@ -289,7 +291,7 @@ struct Helpers {
 
 struct Writer<'a> {
     program: &'a mut Program,
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     helpers: HashMap<TypeId, Helpers>,
 }
 

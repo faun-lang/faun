@@ -226,7 +226,7 @@ impl Fusion<'_> {
     }
 
     pub(super) fn length(&self, id: FnId) -> bool {
-        self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Length))
+        self.recognised.sequence(id) == Some(SequenceOperation::Length)
     }
 
     // Returns the fold whose step goes last, or nothing if the steps of two

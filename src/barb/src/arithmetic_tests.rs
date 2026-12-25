@@ -1,6 +1,7 @@
 use super::budget::Budget;
 use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluator};
+use super::recognised::Recognised;
 
 fn budget(work: u64) -> Budget {
     Budget::new(FoldLimits {
@@ -309,8 +310,8 @@ fn recognizes_arithmetic_by_structure() {
 #[test]
 fn evaluates_small_arithmetic_structurally() {
     let program = library();
-    let operations = arithmetic::recognise(&program);
-    let unknown = vec![None; program.functions().len()];
+    let recognised = arithmetic::recognise(&program);
+    let unknown = Recognised::default();
     for name in ["add", "sub", "mul", "div", "mod", "equals", "less_than"] {
         let id = named(&program, name);
         let ty = program.params(id)[0];
@@ -320,7 +321,7 @@ fn evaluates_small_arithmetic_structurally() {
                 let body = program.function(id).body().unwrap();
                 let baseline = Evaluator {
                     program: &program,
-                    operations: &unknown,
+                    recognised: &unknown,
                 }
                 .body(body, args.clone(), &mut budget(1_000_000))
                 .unwrap_or_else(|reason| panic!("baseline {name}({a}, {b}): {reason:?}"));
@@ -330,11 +331,9 @@ fn evaluates_small_arithmetic_structurally() {
                 let mut caller = program.clone();
                 let test = caller.declare("test", &[ty, ty], caller.function(id).result);
                 caller.define(test, |builder, args| builder.call(id, args));
-                let mut ops = operations.clone();
-                ops.push(None);
                 let fast = Evaluator {
                     program: &caller,
-                    operations: &ops,
+                    recognised: &recognised,
                 }
                 .body(
                     caller.function(test).body().unwrap(),
@@ -391,11 +390,11 @@ fn limits_unrecognized_recursion() {
         })
     });
     let ty = program.params(id)[0];
-    let operations = arithmetic::recognise(&program);
-    assert_eq!(operations[id.index()], None);
+    let recognised = arithmetic::recognise(&program);
+    assert_eq!(recognised.operation(id), None);
     let result = Evaluator {
         program: &program,
-        operations: &operations,
+        recognised: &recognised,
     }
     .body(
         program.function(id).body().unwrap(),

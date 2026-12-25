@@ -3,7 +3,7 @@
 //! A pass can use this to find out which binding a local is the result of, or
 //! which match it is a field of.
 
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::{Arm, Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Program, Range};
 
 /// The origin of a local.
