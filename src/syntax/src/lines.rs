@@ -618,46 +618,17 @@ fn representation(
     }
 }
 
-/// Errors in the lines after the first early return are reported before
-/// errors in the lines ahead of it.
 pub(crate) fn statements(
     tree: &mut Tree,
     lines: &[Written],
     source: &str,
 ) -> Result<Run<Statement>, SyntaxError> {
     let statements = tree.reserve(lines.len());
-    write_statements(tree, statements, 0, lines, source)?;
-    Ok(statements)
-}
-
-fn write_statements(
-    tree: &mut Tree,
-    statements: Run<Statement>,
-    at: usize,
-    lines: &[Written],
-    source: &str,
-) -> Result<(), SyntaxError> {
-    let first_return = lines
-        .iter()
-        .position(|line| matches!(line, Written::Else { .. } | Written::If { .. }));
-    let ahead = match first_return {
-        Some(first_return) => {
-            write_statements(
-                tree,
-                statements,
-                at + first_return + 1,
-                &lines[first_return + 1..],
-                source,
-            )?;
-            first_return + 1
-        }
-        None => lines.len(),
-    };
-    for (offset, &line) in lines[..ahead].iter().enumerate() {
+    for (at, &line) in lines.iter().enumerate() {
         let statement = statement(tree, line, source)?;
-        tree.set(statements, at + offset, statement);
+        tree.set(statements, at, statement);
     }
-    Ok(())
+    Ok(statements)
 }
 
 fn statement(tree: &mut Tree, line: Written, source: &str) -> Result<Statement, SyntaxError> {
