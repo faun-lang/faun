@@ -1,0 +1,31 @@
+import faun.host {TcpStream}
+import poller {Id}
+import websocket {Message}
+import request {Request}
+
+export {Client, ClientEvent.*}
+
+# A client, which equals no other of the same run.
+Client : [Client(Id(TcpStream))].(
+  # The client of a number, for a test.
+  new : Nat -> Client
+  new(number) -> Client(Id.new(number, 0))
+
+  of_stream : Id(TcpStream) -> Client
+  of_stream(stream) -> Client(stream)
+
+  stream : Client -> Id(TcpStream)
+  stream(Client(stream)) -> stream
+
+  equals : (Client, Client) -> Bool
+  hash_into : (Client, h) -> h where Hasher(h)
+  inspect : Client -> Str
+)
+
+# What a program is told: a client joined, with the request that opened its
+# connection, or sent a message, or left. Each that joins leaves once, and nothing
+# sent to it after is delivered.
+ClientEvent : [Joined(Client, Request), Received(Client, Message), Left(Client)].(
+  equals : (ClientEvent, ClientEvent) -> Bool
+  inspect : ClientEvent -> Str
+)

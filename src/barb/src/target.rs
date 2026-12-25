@@ -1,22 +1,27 @@
-//! A target supplies the limits and external values absent from Barb code.
+//! The facts about a target that Barb's passes need.
 //!
-//! The machine tier decides which recognized operations have instructions.
+//! Which recognized operations have an instruction is decided later, in machine
+//! IR.
 
 use super::split::{Counted, CountedSequences};
 use super::{Assumed, Bounds, ExternalValueBounds};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
-    /// This is the machine word width in bits.
+    /// The width of a machine word in bits.
     pub word: u16,
-    /// Available memory bounds every list length and index.
+    /// The maximum length of a list, which available memory limits. No index is
+    /// larger.
     pub longest: u64,
-    /// Results of routines absent from this table are unconstrained.
+    /// The known results of external routines. A routine that isn't listed can
+    /// return anything.
     pub routines: Vec<RoutineBounds>,
-    /// Whether the target has float instructions. Where it has none,
-    /// `product_error` is not recognized and its definition, Dekker's
-    /// product on the other float operations, is compiled as any code is;
-    /// elsewhere machine lowering writes the same product inline.
+    /// Whether the target has float instructions.
+    ///
+    /// If it does, machine lowering writes `product_error` inline. If it
+    /// doesn't, `product_error` isn't recognized, and its definition is
+    /// compiled like any other code. The definition is Dekker's product, which
+    /// uses only the other float operations.
     pub floats: bool,
 }
 
@@ -30,20 +35,14 @@ impl Target {
     pub(crate) fn assumed(&self) -> Assumed {
         Assumed {
             routines: self.routines.clone(),
-            length: Some(Bounds {
-                low: 0,
-                high: Some(self.longest),
-            }),
-            forwarded_length_bound: Some(Bounds {
-                low: 0,
-                high: Some(self.longest),
-            }),
+            length: Some(Bounds::new(0, Some(self.longest))),
+            forwarded_length_bound: Some(Bounds::new(0, Some(self.longest))),
             word: Some(self.word),
         }
     }
 
-    /// A 16-bit target releases a chain of cells with a call for each
-    /// cell, and stores more in a buffer than in cells.
+    /// A 16-bit target makes a call for each cell when it releases a chain. The
+    /// same memory also holds more elements in a buffer than in cells.
     pub(crate) const fn chain_release(&self) -> ChainRelease {
         if self.word >= 32 {
             ChainRelease::Constant
@@ -52,7 +51,8 @@ impl Target {
         }
     }
 
-    /// A 16-bit target cannot spare room for copies of a recursion.
+    /// A 16-bit target has too little memory for the code of unfolded
+    /// recursions.
     pub(crate) const fn recursions(&self) -> Recursions {
         if self.word >= 32 {
             Recursions::Unfolded
@@ -61,7 +61,8 @@ impl Target {
         }
     }
 
-    /// A 16-bit target cannot spare room for rewriting counted list walks.
+    /// A 16-bit target has too little memory for the code of rewritten list
+    /// loops.
     pub(crate) fn counted(&self) -> Counted {
         let half = (1u64 << (self.word / 2)) - 1;
         Counted {
@@ -76,20 +77,21 @@ impl Target {
     }
 }
 
-/// What is written in place of a recursive call.
+/// The code that replaces a recursive call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Recursions {
-    /// The definition, some levels deep, then its short arms.
+    /// The definition inlined a few levels deep, with a test for a leaf at the
+    /// end.
     Unfolded,
-    /// Its short arms alone, beside the call.
+    /// A test for a leaf before the call.
     Called,
 }
 
-/// The stack a target needs to release a chain of cells.
+/// The stack that a target uses to release a chain of cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChainRelease {
-    /// The same for any chain, so a type may be stored as one.
+    /// The same amount for any chain, so types may be stored as chains.
     Constant,
-    /// More for each cell, so a type shaped as a sequence stays one.
+    /// More for each cell, so types shaped as sequences stay buffers.
     Linear,
 }

@@ -1,8 +1,8 @@
-//! Whether every index a loop reaches is in range, asked once before it.
+//! Tests once, before a loop, that every index the loop uses is in range.
 //!
-//! A walk over a row of a table asks of each element whether its index is
-//! within the table. The index goes up with the count and the table stays
-//! as long, so all of them are where the last is:
+//! A walk over a row of a table tests in each round whether its index is within
+//! the table. The index rises with the count and the length of the table
+//! doesn't change. So if the last index is in range, all of them are:
 //!
 //! ```text
 //! loop(at = 0, left = n):               if from + (n - 1) < length then
@@ -14,13 +14,14 @@
 //!                                         the loop as it was
 //! ```
 //!
-//! An index may be any calculation that never goes down as the count goes
-//! up: a sum, a product, or a difference stopping at zero from which every
-//! round takes the same. It is worked out for the last round in words, so
-//! each step must be one whose bounds show it drops nothing, there and in
-//! the loop. A loop that would go no rounds is asked of its first.
+//! An index may be any calculation that never falls as the count rises. That
+//! can be a sum, a product, a shift, or a difference that stops at zero, if
+//! every round subtracts the same number. The last index is calculated in words
+//! before the loop. Its bounds must therefore show that no step drops any bits,
+//! neither there nor in the loop. For a loop of no rounds, the first index is
+//! tested.
 //!
-//! The loop is written twice, so only a small one holding no other is.
+//! The loop is written twice, so it must be small and hold no other loop.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -31,14 +32,16 @@ use super::rewrite::{self, Pass, Rebuild};
 use super::unroll::MOST_ROUNDS;
 use super::{Binary, Builder, Class, Direction, Op, Program, Range, RegionId, Relation, ValueId};
 
-/// The most instructions a loop written twice may hold.
+/// The most instructions in a loop that may be written twice.
 const MOST_COPIED: usize = 100;
 
 /// The most instructions followed from an index back to the count.
 const MOST_FOLLOWED: usize = 12;
 
-/// `source` with each small loop whose indexes are in range where its last
-/// is written without asking, under one question of all of them.
+/// Returns `source` with two copies of each such loop.
+///
+/// One test before them covers all of the loop's indexes. If it holds, the copy
+/// without the tests runs. Returns `None` if there is no such loop.
 #[must_use]
 pub(super) fn in_range(source: &Program) -> Option<Program> {
     let definitions = source.definitions();
@@ -63,33 +66,35 @@ pub(super) fn in_range(source: &Program) -> Option<Program> {
     Some(rewrite::rebuild(source, &mut pass))
 }
 
-/// A value read before the loop that is what one read within it is.
+/// A value from before the loop that equals one read in it.
 enum Before {
     Value(ValueId),
     Number(u64),
-    /// Another, converted as the loop converts it.
+    /// Another such value, with the same conversion that the loop applies.
     Converted(Box<Self>, Class),
 }
 
-/// How many rounds the loop goes at most.
+/// The most rounds that the loop can run.
 enum Rounds {
-    /// What starts a count of those left.
+    /// The loop counts down to zero from this value.
     Left(ValueId),
-    /// As many as take the count that starts here to a number no less.
+    /// The loop counts up from the first value to the second. The test before
+    /// the loop also checks that the second isn't the smaller one.
     From(ValueId, Before),
 }
 
-/// A number that no round makes less than the one before it did.
+/// A number that never falls from one round to the next.
 struct Rising {
     kind: Kind,
-    /// The most it is in any round.
+    /// The most it can be in any round.
     high: u64,
-    /// The most it is where the count is as far as the rounds may take it.
+    /// The most it comes to in the last round, if the loop runs the most rounds
+    /// that it can. This may be more than its class can hold.
     last: u64,
 }
 
 enum Kind {
-    /// The count that starts here.
+    /// The loop's count, which starts at this value.
     Count(ValueId),
     Steady(Before),
     Of(Binary, Box<[Rising; 2]>),
@@ -107,13 +112,13 @@ impl Rising {
     }
 }
 
-/// A comparison answered alike every round where `index` is less than
-/// `length` in the last.
+/// A comparison that has the same answer in every round, provided that `index`
+/// is less than `length` in the last round.
 struct Check {
     index: Rising,
     length: Before,
     asked: ValueId,
-    /// What it then answers.
+    /// The answer that the comparison then has.
     answer: u64,
 }
 
@@ -122,14 +127,15 @@ struct Plan {
     checks: Vec<Check>,
 }
 
-/// One loop being read.
+/// A loop that is being analyzed.
 struct Walked<'a> {
     source: &'a Program,
     definitions: &'a Definitions<'a>,
     body: RegionId,
     initial: &'a [ValueId],
     rounds: Vec<Vec<ValueId>>,
-    /// What each value a round makes is, or the parameter it is.
+    /// The values written in the loop. A parameter has its index, and any other
+    /// value has `None`.
     made: HashMap<ValueId, Option<usize>>,
 }
 
@@ -170,8 +176,9 @@ impl<'a> Walked<'a> {
 
     fn plan(&self) -> Option<Plan> {
         let (rounds, most, work) = self.counted()?;
-        // A few known rounds that all run are written out in a line, which
-        // a loop around them can then run in vectors.
+        // `unroll` writes out a few known rounds one after another if they all
+        // run. A loop around them can then be turned into vector instructions,
+        // so leave these.
         if usize::try_from(most).is_ok_and(|most| most < MOST_ROUNDS) && self.runs_on(work) {
             return None;
         }
@@ -183,8 +190,8 @@ impl<'a> Walked<'a> {
         (!checks.is_empty()).then_some(Plan { rounds, checks })
     }
 
-    /// Whether every round that does `work` goes on to the next, adding to
-    /// no buffer, which no vector does.
+    /// Returns whether every round that does `work` continues to the next one
+    /// and adds to no buffer. No vector instruction adds to a buffer.
     fn runs_on(&self, work: RegionId) -> bool {
         let source = self.source;
         if source.every(work).any(grows) {
@@ -196,8 +203,8 @@ impl<'a> Walked<'a> {
             && source.exits(work, Exit::Return).is_empty()
     }
 
-    /// How many rounds the loop goes, the most that can be, and what it does
-    /// in each once it has found that there is one.
+    /// Returns the number of rounds, an upper bound on it, and the region that
+    /// runs in each round after the test that there is one.
     fn counted(&self) -> Option<(Rounds, u64, RegionId)> {
         let (tests, _) = tests(self.source, self.body);
         tests.into_iter().find_map(|test| {
@@ -231,12 +238,13 @@ impl<'a> Walked<'a> {
         Some((Rounds::From(start, end), most))
     }
 
-    /// Whether every round steps the parameter at `at` by one, in a sum or
-    /// a difference that cannot wrap.
+    /// Returns whether every round adds one to the parameter at `at`, or
+    /// subtracts one, without wrapping.
     fn steps(&self, at: usize, step: Binary) -> bool {
         let param = self.source.values(self.source.region(self.body).params)[at];
         self.rounds.iter().all(|round| {
-            // A count of those left has been found not to be zero.
+            // A count of the rounds left was tested against zero, so
+            // subtracting one can't wrap.
             let exact = step == Binary::Sub || self.exact(round[at]);
             exact
                 && matches!(
@@ -286,8 +294,8 @@ impl<'a> Walked<'a> {
         })
     }
 
-    /// `value` as a number that never goes down, where every step to it is
-    /// exact.
+    /// Reads `value` as a number that never falls, if no step of its
+    /// calculation drops bits.
     fn rising(&self, value: ValueId, rounds: u64, follow: usize) -> Option<Rising> {
         if let Some((before, high)) = self.before(value) {
             return Some(Rising {
@@ -320,20 +328,22 @@ impl<'a> Walked<'a> {
             }
             _ => return None,
         };
-        // A conversion keeps what its class holds, whatever that drops.
+        // A conversion that drops bits still has a result within its class. So
+        // the class only proves that a calculation is exact.
         let calculated = matches!(op, Op::Binary { .. }) && self.exact(value);
         let exact = calculated || self.holds(self.source.class(value), rising.high);
         (exact && self.holds(Class::Word, rising.last)).then_some(rising)
     }
 
-    /// Whether the bounds of `value` say that calculating it drops nothing.
+    /// Returns whether the bounds of `value` prove that calculating it drops no
+    /// bits.
     fn exact(&self, value: ValueId) -> bool {
         let class = self.source.class(value);
         matches!(class, Class::Bounded(_)) && !class.wraps()
     }
 
-    /// What `value` is before the loop, where no round changes it and a
-    /// word holds it, and the most it can be.
+    /// Returns what `value` is before the loop and the most it can be, if no
+    /// round changes it and a word can hold it.
     fn before(&self, value: ValueId) -> Option<(Before, u64)> {
         if let Some(number) = self.source.constant_value(value) {
             return Some((Before::Number(number), number));
@@ -345,7 +355,8 @@ impl<'a> Walked<'a> {
                     .iter()
                     .all(|round| round[at] == value)
                     .then_some(())?;
-                // What starts the loop fits the class the loop holds it at.
+                // The starting value fits the class of the loop parameter, so
+                // the limits of both apply.
                 let start = self.initial[at];
                 let highs = [start, value].map(|value| self.high(value));
                 let high = highs.into_iter().flatten().min()?;
@@ -368,7 +379,7 @@ impl<'a> Walked<'a> {
         }
     }
 
-    /// The most `value` can be, where a word holds it.
+    /// Returns the most `value` can be, if that fits in a word.
     fn high(&self, value: ValueId) -> Option<u64> {
         if let Some(number) = self.source.constant_value(value) {
             return Some(number);
@@ -379,7 +390,7 @@ impl<'a> Walked<'a> {
             Class::Bounded(facts) => facts.high.filter(|&high| high <= self.most_of_a_word())?,
             _ => return None,
         };
-        // What a conversion keeps is no more than what it reads.
+        // The result of a conversion is never more than the value converted.
         let read = match self.definitions.op(value) {
             Some(Op::Convert { value, .. }) => self.source.class(value).facts(),
             _ => None,
@@ -387,7 +398,7 @@ impl<'a> Walked<'a> {
         Some(most.min(read.and_then(|facts| facts.high).unwrap_or(u64::MAX)))
     }
 
-    /// Whether a value of `class` can be any number up to `high`.
+    /// Returns whether `class` can hold every number up to `high`.
     fn holds(&self, class: Class, high: u64) -> bool {
         match class {
             Class::Natural => true,
@@ -416,7 +427,8 @@ fn shifted(direction: Direction, value: Rising, by: u16) -> Option<Rising> {
     })
 }
 
-/// `op` of two numbers that never go down, where it does not either.
+/// Applies `op` to two numbers that never fall. Returns `None` if the result
+/// could fall or its limit overflows.
 fn combined(op: Binary, left: Rising, right: Rising) -> Option<Rising> {
     let most = |left: u64, right: u64| match op {
         Binary::Add => left.checked_add(right),
@@ -436,7 +448,7 @@ fn combined(op: Binary, left: Rising, right: Rising) -> Option<Rising> {
 
 struct InRange {
     plans: HashMap<RegionId, Plan>,
-    /// What each comparison of the loop being written answers.
+    /// The answers of the comparisons in the loop being written.
     answers: HashMap<ValueId, u64>,
 }
 
@@ -481,7 +493,7 @@ impl Pass for InRange {
 }
 
 impl Plan {
-    /// Whether every index is in range in the last round.
+    /// Writes the test that every index is in range in the last round.
     fn within(&self, rebuild: &Rebuild<'_>, b: &mut Builder) -> ValueId {
         let one = b.constant(Class::Word, 1);
         let mut within = None;
@@ -507,7 +519,8 @@ impl Plan {
     }
 }
 
-/// `rising` once its count has been stepped `rounds` times.
+/// Writes the value of `rising` after its count has been stepped `rounds`
+/// times.
 fn last(rebuild: &Rebuild<'_>, b: &mut Builder, rising: &Rising, rounds: ValueId) -> ValueId {
     match &rising.kind {
         Kind::Count(start) => {
@@ -542,7 +555,6 @@ fn written(rebuild: &Rebuild<'_>, b: &mut Builder, before: &Before) -> ValueId {
     }
 }
 
-/// Whether `op` adds to a buffer.
 const fn grows(op: &Op) -> bool {
     matches!(
         op,

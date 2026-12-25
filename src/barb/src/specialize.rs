@@ -1,26 +1,23 @@
-//! Known values a definition's callers hand it, held by the definition.
+//! Moves known arguments into the definition that receives them.
 //!
-//! A definition calling itself goes round with some of its parameters
-//! changing and others passed on as they came. Where one of those passed
-//! on is a value known before the program runs, the definition may as well
-//! hold it itself, so that everything reading it inside reads something
-//! known: its length folds, and a tier below can hand out known bytes where
-//! they lie rather than build them.
+//! A recursive definition often passes some parameters on to itself unchanged.
+//! If a caller passes a known value there, the definition can bind that value
+//! itself. Expressions on it, such as its length, can then be folded, and known
+//! bytes can be read from the executable instead of being built.
 //!
-//! Where every call from outside hands the same value, the definition
-//! binds it first and reads it there:
+//! If every outside call passes the same value, the definition binds it first
+//! and reads it from there:
 //!
 //! ```text
 //! f(k, n) = ... f(k, n') ...        called as f(K, a), f(K, b)
 //! f(k, n) = k' = K; ... f(k', n') ...
 //! ```
 //!
-//! The parameter stays, read by nothing, so no caller or signature changes;
-//! a tier holding only what is read holds none of it.
+//! The parameter is still there but is never read, so no caller changes.
+//! Machine IR keeps nothing for a parameter that isn't read.
 //!
-//! Where callers hand different ones, no single definition can hold it, so
-//! each value gets a copy of its own, which holds it and goes round with
-//! itself:
+//! If callers pass different values, each value gets its own copy of the
+//! definition:
 //!
 //! ```text
 //! f(k, n) = ... f(k, n') ...        called as f(K, a), f(L, b)
@@ -28,26 +25,19 @@
 //! f.2(k, n) = k' = L; ... f.2(k', n') ...     called as f.2(L, b)
 //! ```
 //!
-//! A copy is kept only where simplifying it decides a match between two or
-//! more arms -- leaves fewer of them than its original -- a way the loop
-//! could go that, for that value, it never does. A
-//! copy that decides nothing is the same loop twice, which is what a
-//! program writing many known strings through one loop must not become.
-//! One kept takes over the calls handing its values; one refused is called
-//! by nothing, and the sweep takes it away.
+//! A copy is kept only if simplifying it decides a match with two or more arms,
+//! which shows as fewer such matches than in the original. Without this rule, a
+//! program that writes many known strings through one loop would get a copy of
+//! the loop for each string. Calls that pass the value are redirected to a kept
+//! copy. A rejected copy has no callers and is swept.
 //!
-//! Copies come first, and the calls are read again after: a copy holding a
-//! value hands it on, so what it calls may now be handed one value
-//! everywhere, and a definition holding one hands it on in turn, so the
-//! calls are read again until nothing more is held: a value handed down a
-//! chain of definitions is held by each of them. The candidates share one
-//! folding budget, with the usual limit per definition.
+//! The copies are made first. Then shared values are bound, and the calls are
+//! read again until there is nothing more to bind, because a definition that
+//! binds a value may pass it to the next one.
 //!
-//! Only known values are followed, only parameters every call of the
-//! definition by itself passes on as they came, and only calls from
-//! definitions the entry reaches: one it does not is swept away, whatever
-//! it hands. Constants are compared by identity, so two interned apart
-//! count as two.
+//! Only calls from definitions that the entry reaches count, since the others
+//! are swept. Constants are compared by identity, so equal constants that were
+//! interned separately count as different.
 
 use super::program::FunctionBody;
 use rustc_hash::FxHashSet as HashSet;
@@ -55,20 +45,20 @@ use rustc_hash::FxHashSet as HashSet;
 use super::copy::{self, Scope};
 use super::{Atom, Body, ConstId, Expr, ExprId, FnId, Local, Program};
 
-/// The most copies made of one definition.
 const COPIES: usize = 4;
-/// The largest definition copied, in what copying it allocates.
+/// The size of the largest definition that is copied, as `inline::cost`
+/// measures.
 const LARGEST: usize = 4096;
-/// A copy small enough to keep whatever it decided, in what copying it
-/// allocates.
+/// A copy up to this size is kept if it decides any match.
 const SMALL: usize = 256;
 
-/// Copy each such definition for the values its callers hand it, then bind
-/// the values every caller hands alike, and simplify again what was given one.
+/// Copies definitions for the different values that callers pass, then binds
+/// the values that all callers share. Simplifies every definition that got a
+/// value.
 pub(crate) fn specialize(program: &mut Program) {
     copy_for_values(program);
-    // A definition holding a value hands it on, so what it calls may be
-    // passed one value everywhere in turn: hold until nothing more is.
+    // A definition that binds a value passes it on, so its callees may then get
+    // one value from every caller. Repeat until nothing changes.
     let mut bound_parameters: HashSet<(FnId, usize)> = HashSet::default();
     let mut changed = Vec::new();
     loop {
@@ -98,7 +88,6 @@ fn copy_for_values(program: &mut Program) {
             continue;
         };
         let passed = &sites.passed[at];
-        // Each distinct key, in the order its first call hands it.
         let mut keys: Vec<Key> = Vec::new();
         let mut seen: HashSet<Key> = HashSet::default();
         for call in calls {
@@ -107,7 +96,7 @@ fn copy_for_values(program: &mut Program) {
                 keys.push(key);
             }
         }
-        // One value everywhere is bound where it is, by `bind_shared_constants`.
+        // If there is only one key, `bind_shared_constants` handles it.
         if keys.len() < 2 || super::inline::cost(program, body) > LARGEST {
             continue;
         }
@@ -123,7 +112,8 @@ fn copy_for_values(program: &mut Program) {
             });
         }
     }
-    // All candidates see the same callers. Compute purity and recognition once.
+    // Simplify all the copies in one call, so that purity and recognition are
+    // computed only once.
     let copies: Vec<_> = candidates.iter().map(|candidate| candidate.copy).collect();
     super::normalize::resimplify(program, &copies);
     for candidate in candidates {
@@ -161,17 +151,18 @@ impl Candidate {
     }
 }
 
-/// Whether a copy costing `copy`, of a definition costing `original`, earns
-/// the room it takes: a small one always does, and a larger one only where
-/// what its value decided took away a good part of the work, at least a
-/// quarter of it. A copy deciding one match deep in a large loop saves a
-/// branch a round and holds the whole loop again.
+/// Returns whether a copy that decided a match is worth its size. A small copy
+/// always is. A larger one must be at least a quarter smaller than the
+/// original.
+///
+/// A copy that decides one match deep in a large loop saves a branch per round,
+/// but repeats the whole loop.
 const fn worth_copying(original: usize, copy: usize) -> bool {
     copy <= SMALL || copy * 4 <= original * 3
 }
 
-/// Bind in each definition the values every call of it from outside hands
-/// alike: which definitions those are.
+/// Binds each parameter for which every outside call passes the same value.
+/// Returns the definitions that changed.
 fn bind_shared_constants(
     program: &mut Program,
     bound_parameters: &mut HashSet<(FnId, usize)>,
@@ -215,7 +206,8 @@ fn bind_shared_constants(
     changed
 }
 
-/// The known values a call hands the parameters a definition passes on.
+/// The known values that a call passes for the parameters that a definition
+/// passes on unchanged.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key(Vec<Option<ConstId>>);
 
@@ -225,10 +217,9 @@ impl Key {
     }
 }
 
-/// One call of a definition from outside it.
 struct Call {
     expr: ExprId,
-    /// What each argument is, where it is known.
+    /// The value of each argument, if it is known.
     constants: Vec<Option<ConstId>>,
 }
 
@@ -243,16 +234,16 @@ impl Call {
     }
 }
 
-/// Every definition's calls from outside it, and which of its parameters it
-/// passes on to itself as they came.
+/// The calls of each definition from outside it, and the parameters that it
+/// passes on to itself unchanged.
 struct Sites {
     calls: Vec<Vec<Call>>,
     passed: Vec<Vec<bool>>,
 }
 
 impl Sites {
-    fn of(program: &mut Program) -> Self {
-        let recognised = program.recognised().clone();
+    fn of(program: &Program) -> Self {
+        let recognised = program.recognised();
         let entry = program.entry();
         let count = program.functions().len();
         let mut sites = Self {
@@ -261,7 +252,7 @@ impl Sites {
                 .map(|at| vec![true; program.params(FnId::at(at)).len()])
                 .collect(),
         };
-        let reached = super::sweep::reached(program, entry).functions;
+        let reached = program.graph().reached(entry);
         for (at, &reached) in reached.iter().enumerate() {
             let id = FnId::at(at);
             if let Some(body) = program.function(id).body()
@@ -271,8 +262,8 @@ impl Sites {
                 sites.body(program, id, body, &mut known);
             }
         }
-        // A recognised definition is answered rather than walked, and the
-        // entry is called by nothing here.
+        // A recognized definition isn't specialized. The entry can also be
+        // called from outside the program.
         for (at, calls) in sites.calls.iter_mut().enumerate() {
             let id = FnId::at(at);
             if recognised.is_recognised(id) || entry == id {
@@ -327,8 +318,8 @@ impl Sites {
     }
 }
 
-/// A copy of `id`, whose body is `body`, holding the values `key` knows and
-/// calling itself where `id` called itself.
+/// Declares a copy of `id` that binds the values in `key` and calls itself
+/// where `id` called itself.
 fn copied(program: &mut Program, id: FnId, body: Body, key: &Key) -> FnId {
     let suffix = program.functions().len().to_string();
     let copy = program.declare_variant(id, &suffix, |_| {});
@@ -349,7 +340,8 @@ fn copied(program: &mut Program, id: FnId, body: Body, key: &Key) -> FnId {
     copy
 }
 
-/// `body` with each parameter `key` knows read as that value, bound first.
+/// Rewrites `body` to bind each value in `key` first and read it instead of the
+/// parameter.
 fn bind_constants(program: &mut Program, body: Body, key: &Key) -> Body {
     let mut scope = Scope::at(key.0.len());
     let locals: Vec<_> = key
@@ -367,7 +359,8 @@ fn bind_constants(program: &mut Program, body: Body, key: &Key) -> Body {
     copy::close(program, scope, result)
 }
 
-/// Send the calls of `from` in `body`, which nothing else shares, to `to`.
+/// Redirects the calls of `from` in `body` to `to`. No other definition may
+/// share `body`, because its expressions are overwritten.
 fn renamed(program: &mut Program, body: Body, from: FnId, to: FnId) {
     let calls: Vec<_> = super::walk::within(program, body)
         .filter_map(|expr| match program.expr(expr) {
@@ -380,9 +373,8 @@ fn renamed(program: &mut Program, body: Body, from: FnId, to: FnId) {
     }
 }
 
-/// How many matches between two or more arms `body` holds. Simplifying a
-/// copy holding a value takes the arm a match on it selects, so a copy with
-/// fewer than its original decided something.
+/// Counts the matches in `body` that have two or more arms. If a copy with a
+/// known value has fewer than its original, the value decided a match.
 pub(super) fn branches(program: &Program, body: Body) -> usize {
     super::walk::within(program, body)
         .filter(|&expr| matches!(program.expr(expr), Expr::Match(_, arms) if arms.len() > 1))

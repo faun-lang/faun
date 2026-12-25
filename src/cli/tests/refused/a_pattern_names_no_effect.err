@@ -1,0 +1,7 @@
+error: `g!` is not a pattern
+ --> a_pattern_names_no_effect.fn:2:3
+  |
+2 | f(g! is _) -> 1
+  |   ^^
+  |
+  = note: a pattern is a name, `_`, a constructor, a literal, a range, a list, a record or a tuple

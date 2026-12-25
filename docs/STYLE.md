@@ -3,17 +3,48 @@
 How Faun code is written, the standard library and the example libraries
 first.
 
-1. **Let types do the work.** Make a mistake impossible with a type before
-   writing a check, a comment or a test for it.
-2. **Keep the surface small.** Export what callers need.
-3. **Simple in, simple out.** A good signature hides the work behind it.
-4. **Fast data behind a good name.** Name a type for what it means, not
-   how it is stored.
-5. **Write few comments.** Fix the name or the type first.
-6. **Use the words every programmer knows.**
-7. **Write the natural way.** Where the natural spelling runs slowly, the
-   compiler has a bug to fix. A workaround in a library hides the bug from
-   every measurement.
+1. If a type can rule out a mistake, use the type before you write a check, a
+   comment or a test.
+2. Export only what callers need.
+3. Keep signatures simple enough that people can use a function without
+   reading its body.
+4. Name a type after what it represents. A duration is stored as a number of
+   nanoseconds, but the type is called `Duration`.
+5. Write few comments. Try a better name or type first.
+6. Use words that every programmer knows.
+7. Write code the natural way, even if it runs slowly. The compiler should
+   make it fast, and a workaround in a library hides the problem from our
+   benchmarks.
+
+## Prose
+
+This applies to everything we write: documentation, comments, READMEs, commit
+messages and pull requests.
+
+Start from what the code does and pick one real case to describe. When you
+rewrite a passage, start again from the facts. Editing the old sentences keeps
+their phrasing. Then check the new text against the code, because rewrites
+often lose a condition.
+
+Avoid the patterns that AI writing is known for. The
+[humanizer](https://github.com/blader/humanizer) skill lists them with
+examples. These are the ones that turn up most in our own docs:
+
+| Pattern                       | Example                                                                      | Instead                                                                                                       |
+| ----------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| X, not Y                      | "Shape, not name."                                                           | Say what is true, in a full sentence.                                                                         |
+| X, never Y                    | "A miss costs speed, never meaning."                                         | "The program still gives the right answer but runs slower."                                                   |
+| A slogan                      | "Simple in, simple out."                                                     | Give the instruction.                                                                                         |
+| Ending on what didn't happen  | "It becomes one loop and builds no lists."                                   | "It compiles to a single loop."                                                                               |
+| Things that act like people   | "every sentence the compiler says"                                           | "every message the compiler prints"                                                                           |
+| Announcing the next sentence  | "Four ideas explain the design:"                                             | Start with the first idea.                                                                                    |
+| A bold label on every bullet  | "**Examples teach.** Put them…"                                              | Write a paragraph, or a plain list.                                                                           |
+| A clause as a description     | "What each pixel holds, in this order."                                      | Use a noun: "The channels of each pixel, in order."                                                           |
+| Describing in the abstract    | "It recognizes operations from the code that defines them."                  | "`+` on `Nat` is a recursive function, and the compiler can tell that it's addition."                         |
+| Several ideas in one sentence | "A builder's record calls its function, so an effect's may stand on a line." | Give each idea a sentence and show the code: "`f!.{a: x}` calls `f!`. You can write it on a line of its own." |
+
+A real contrast is fine when a reader might expect the other half, and so is
+"never" in a guarantee.
 
 ## Names
 
@@ -95,8 +126,8 @@ their names, and so do a subject's, such as spill and dominator.
 ## Comments
 
 The default is no comment. A public definition's comment is its
-[documentation](#documentation). Any other earns its place only by saying
-what the code cannot:
+[documentation](#documentation). Write any other comment only for something
+the code can't show:
 
 - **Why:** the reason for a choice, or the alternative that was tried.
 - **A rule the types do not enforce:** "Sorted by key, then by position."
@@ -207,8 +238,8 @@ expect pick_with_reason(Map.of_list([("a", [0, 2])]), "a") == Ok(2)
 
 ## The shape of a library
 
-- **A module mainly contains one type,** its methods and what serves only
-  it. The root module exports the public surface.
+- **A module mainly contains one type,** its methods and any helpers that
+  only they use. The root module exports the public surface.
 - **Group a function with the type it takes, produces or validates.**
   `Str.is_utf8` tests the input to `Str.from_utf8`. Export other functions
   plainly, as in `crc32(bytes)`. An importer can rename them.
@@ -223,8 +254,39 @@ expect pick_with_reason(Map.of_list([("a", [0, 2])]), "a") == Ok(2)
   promises what the composition does not: `fma(a, b, c)` rounds once.
 - **Define an operator only where it has one obvious meaning**
   ([operators](language/functions.md#operators)).
-- **Offer no second spelling for speed.** The language promises nothing
-  about running time.
+- **Don't add a second function because it's faster.** The language
+  promises nothing about running time, and the compiler should make the first
+  one fast.
+
+### Names that packages share
+
+Someone who knows one package should find the next one familiar. Use these
+names for these ideas.
+
+| Idea                                        | Name                                      |
+| ------------------------------------------- | ----------------------------------------- |
+| A value as a format, and back               | `encode`, `decode`                        |
+| Text as a tree or plain values              | `from_str`, or `parse` where no type fits |
+| The same operation on UTF-8 bytes           | `_utf8` at the end, as in `decode_utf8`   |
+| The first value of the input, and the rest  | `(value, rest)`                           |
+| A value fed in pieces                       | `empty`, then `update`                    |
+| Why text or bytes were rejected             | `ParseError`, `DecodeError`               |
+| An error in words, for a person             | `message`                                 |
+| A part of the input that breaks a rule      | `Invalid` and the part: `InvalidHeader`   |
+| Text that did not parse, inside another tag | `InvalidCsv(reason)`, for the format      |
+| Another number of elements than needed      | `WrongSize({expected, found})`            |
+| Input that ends too early                   | `Truncated`                               |
+| Input nested deeper than the library allows | `NestedTooDeep`                           |
+
+- **Reserve `read` and `write` for effects,** and for a type that reads or
+  writes a piece at a time.
+- **Give a tag the same payload everywhere.** A function that uses `?` on a bare
+  `Malformed` and on `Malformed(reason)` does not compile. Never add a payload
+  to a tag that the standard library uses bare.
+- **Give every error an `inspect`.** Without one, a failing `expect` cannot
+  show it, and a program cannot print a `Result` that contains it.
+- **Say how much untrusted input can cost.** Where a small input can give a
+  large result, offer a limit or a way to learn the size first.
 
 ### Method order
 
@@ -244,6 +306,53 @@ sidebar. Each group is in source order.
 - **Finish with general methods** such as `equals`, `hash_into` and
   `inspect`.
 
+## Protocols and runners
+
+A library for a protocol or a file format decides what bytes mean. Whatever moves the
+bytes is another library, so that one protocol serves a blocking client, a server of
+many and a test. [http](../examples/libraries/http/README.md) and
+[websocket](../examples/libraries/websocket/README.md) are examples. What a host
+offers is [the host API](language/host.md)'s.
+
+**A protocol is a pure value.**
+
+- **`receive(connection, bytes)` returns the connection and the events,** and
+  `receive_end(connection)` the events of the input having ended. How the input was
+  split never changes the events.
+- **What is to be sent is returned** as a `List(List(U8))`, for `write_pieces!`. If the
+  peer must be answered, a function of the event returns the answer.
+- **Time and randomness are arguments.** Give a random value a type of its own, so
+  that a constant is not passed by mistake.
+- **The caller sets the limits,** and a declared size is compared with its limit before
+  anything is stored.
+- **An event is a declared type** and says what happened. The last one of a connection
+  that failed has the cause as its tag.
+- **Reject what two programs could read differently,** such as two lengths for one
+  message. Check what is sent as well, and compute lengths rather than accept them.
+- **Work is in proportion to the input,** also when it comes a byte at a time.
+  Remember how far a search got.
+
+**A runner has the effects and decides little.** It is a separate package if it needs
+what the protocol does not.
+
+- **A program is a step** from a state and an event to a state and what to do. The
+  runner does all of that before the next event. What it decides itself is pure too.
+- **Every wait for a peer has a limit,** for a whole request and not for each read, and
+  for the first request and the close as well.
+- **Whatever waits for a peer has a limit in bytes.** Stop reading from a peer that is
+  behind, and drop one that is further behind.
+- **To close, finish writing, read until the peer ends,** and limit that by time.
+  Closing with input unread can lose the end of what was sent.
+- **Return only what changed.** State that a loop rebuilds for each event is most of
+  its cost. In it, count events with `U64`, and keep `Nat` for sizes.
+
+**Test the decisions without the system, and the effects with it.**
+
+- Give each example whole, split at every place, and byte by byte. Give a parser every
+  truncation of a sample, and the sample with each byte changed.
+- Run the public conformance suite if there is one, and compare with another program.
+- Test an effect by everything it did in order, and not only by its last result.
+
 ## Documentation
 
 `faun docs` shows the comment directly above a public definition. Its first
@@ -253,13 +362,13 @@ module, the module comment serves as the description.
 **Group a long export list under comments.** `faun docs` shows a comment on a
 line of its own there as the heading of the types and modules after it.
 
-**Examples teach. Tests verify.** Put examples in `expect` lines directly
-after the last clause of a function or method. Use only names a caller
-can import. A blank line ends the examples. Keep as many tests as needed
+Examples are for readers, and tests check the details. Put examples in `expect`
+lines directly after the last clause of a function or method. Use only names a
+caller can import. A blank line ends the examples. Keep as many tests as needed
 after that line, grouped by behaviour. `faun test` runs both.
 
 **An `expect` cannot run an effect.** The example of a type that needs one is
-a whole program in the type's comment, fenced with `` ```faun ``, of the few
+a whole program in the type's comment, fenced with ` ```faun `, of the few
 lines a newcomer would copy. A test builds those of the library.
 
 **Usually give one to three examples.** Use up to five when a caller needs

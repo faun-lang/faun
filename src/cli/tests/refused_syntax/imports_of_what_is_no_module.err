@@ -1,0 +1,71 @@
+error: this import cannot take every name
+ --> imports_of_what_is_no_module.fn:1:13
+  |
+1 | import faun.*
+  |             ^
+  |
+  = help: list the names to use: `import faun {…}`
+
+error: this import needs a module's name, not a path
+ --> imports_of_what_is_no_module.fn:3:8
+  |
+3 | import ./shapes
+  |        ^^^^^^^^
+  |
+  = help: write `import shapes {…}`
+
+error: this import needs a module's name, not a path
+ --> imports_of_what_is_no_module.fn:5:8
+  |
+5 | import shapes/round
+  |        ^^^^^^^^^^^^
+  |
+  = help: write `import shapes.round {…}`
+
+error: this import needs a module's name, not a path
+ --> imports_of_what_is_no_module.fn:7:8
+  |
+7 | import ../shapes.fn
+  |        ^^^^^^^^^^^^
+  |
+  = help: write `import shapes {…}`
+
+error: this import needs a module's name, not `Shapes`
+ --> imports_of_what_is_no_module.fn:9:8
+  |
+9 | import Shapes
+  |        ^^^^^^
+  |
+  = help: name what to import from a module: `import shapes {Shapes}`
+
+error: `List` needs no import
+  --> imports_of_what_is_no_module.fn:11:8
+   |
+11 | import List
+   |        ^^^^
+   |
+   = help: remove the line
+
+error: this import needs its names in braces
+  --> imports_of_what_is_no_module.fn:13:15
+   |
+13 | import shapes Round
+   |               ^^^^^
+   |
+   = help: write `import shapes {Round}`
+
+error: this import needs its names in braces
+  --> imports_of_what_is_no_module.fn:15:15
+   |
+15 | import shapes exposing (Round, Square)
+   |               ^^^^^^^^
+   |
+   = help: write `import shapes {Round, Square}`
+
+error: this import needs a module's name, not a path
+  --> imports_of_what_is_no_module.fn:17:8
+   |
+17 | import shapes/round {Circle}
+   |        ^^^^^^^^^^^^
+   |
+   = help: write `import shapes.round {Circle}`

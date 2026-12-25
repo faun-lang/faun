@@ -1,8 +1,9 @@
-//! Result bounds obtained from a returned list or a list in a result field.
+//! Bounds for the length of a returned list, or of a list in a field of the
+//! result.
 
 use crate::{
     Body, Bounds, Expr, FnId, Program, ResultField, ReturnedPiece, SequenceOperation, TypeId,
-    TypeShape, facts::Recognised, single_field, type_shape, walk,
+    TypeShape, recognised::Recognised, single_field, type_shape, walk,
 };
 
 #[derive(Debug, Default)]
@@ -14,14 +15,15 @@ pub(super) struct Lengths {
 #[derive(Debug)]
 pub(super) struct Piece {
     pub(super) field: Option<ResultField>,
-    /// Where the solver stores the field.
+    /// The index of the field among the solver's field bounds.
     slot: Option<usize>,
     argument: usize,
     length: Length,
 }
 
-/// A result field that is the list passed as `onto` with one element
-/// appended for each of `count`.
+/// A result field that contains the list passed as `onto`, with one element
+/// appended for each step of `count`. The numbers are parameter positions, and
+/// `slot` is the index of the field's bounds.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CountedField {
     pub(super) slot: usize,
@@ -34,7 +36,7 @@ enum Length {
     Whole,
     Slice,
     Plus(usize),
-    /// As `Plus`, from a definition that only calls such a builder.
+    /// The same as `Plus`, for a definition that only calls such a builder.
     PlusForwarded(usize),
 }
 
@@ -73,7 +75,7 @@ impl Piece {
         let bounds = inputs[self.argument];
         match self.length {
             Length::Plus(count) | Length::PlusForwarded(count) => bounds.plus(inputs[count]),
-            Length::Slice if !bounds.is_nothing() => Bounds { low: 0, ..bounds },
+            Length::Slice if !bounds.is_nothing() => Bounds::new(0, bounds.high),
             _ => bounds,
         }
     }
@@ -117,9 +119,9 @@ pub(super) fn infer(
     lengths
 }
 
-/// The counted field of a definition whose every path returns what a call
-/// of a counted builder returns, passed the definition's own parameters as
-/// the list and the count.
+/// Returns the counted field if every path of a definition ends in a call of a
+/// counted builder. The definition must pass its own parameters as the list and
+/// the count.
 fn forwarded(program: &Program, body: Body, params: usize, lengths: &[Lengths]) -> Option<Piece> {
     match program.expr(body.tail) {
         Expr::Match(_, arms) => {
@@ -227,8 +229,9 @@ fn constructors(program: &Program, result: TypeId) -> Vec<(usize, usize)> {
         .collect()
 }
 
-// A forward map can return its output beside a fold state. Prove the
-// length from the tail calls alone. Nested calls build independent lists.
+// Recognizes a loop that appends one element per step and returns the list in a
+// field, possibly next to other state. Only tail calls matter for the proof.
+// Other recursive calls build separate lists.
 fn counted(p: &Program, id: FnId, known: &Recognised) -> Option<Piece> {
     let params = p.params(id);
     let input = walk::top_match(p, p.function(id).body()?)?;
@@ -318,8 +321,7 @@ impl Step<'_> {
                 args[self.count].0.index() == self.rest
                     && walk::bound(p, body, base, next).is_some_and(|e| match p.expr(e) {
                         Expr::Call(g, a)
-                            if self.known.sequences[g.index()]
-                                == Some(SequenceOperation::Append) =>
+                            if self.known.sequence(g) == Some(SequenceOperation::Append) =>
                         {
                             p.atoms(a)[0].0.index() == argument
                         }

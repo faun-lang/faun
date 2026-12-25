@@ -1,4 +1,5 @@
-//! Preserve arithmetic and its range-selected classes until target selection.
+//! Lowers arithmetic at the classes that its ranges allow. Targets select the
+//! instructions later.
 
 use super::{Binary, Builder, Class, Relation, ValueId, WordWidth};
 use barb::Operation;
@@ -8,56 +9,47 @@ impl WordWidth {
         bounds.width().is_some_and(|bits| bits > self.bits())
     }
 
-    /// The class of a slot or a join that receives either of two values.
+    /// Returns the class of a slot or join that receives values of both
+    /// classes.
     pub(super) fn widest(self, a: Class, b: Class) -> Class {
         match (a, b) {
             (Class::Natural, _) | (_, Class::Natural) => Class::Natural,
             (Class::Word, Class::Bounded(wide)) | (Class::Bounded(wide), Class::Word)
                 if self.is_wider(wide) =>
             {
-                Class::Bounded(barb::Bounds {
-                    low: 0,
-                    high: wide.high,
-                })
+                Class::Bounded(barb::Bounds::new(0, wide.high))
             }
             (Class::Word, _) | (_, Class::Word) => Class::Word,
-            // What either can be, which is narrower than the wider of the two
-            // wherever the two say more than a width does.
+            // The combined range can be narrower than either class's width, and
+            // keeps a lower bound that both have.
             (Class::Bounded(a), Class::Bounded(b)) => Class::Bounded(a.or(b)),
             _ => a,
         }
     }
 
-    /// A class with room for every value either of two can be.
+    /// Returns a class that can hold every value of both classes.
     ///
-    /// Not a class either of them is: what a sum can be is narrower than
-    /// what it is evaluated in, and the tier above said which. This answers
-    /// only the room.
+    /// Unlike [`Self::widest`], this doesn't keep a lower bound. It only says
+    /// how much room the operands need. Barb has already found the range of the
+    /// result.
     fn room(self, a: Class, b: Class) -> Class {
         match (a, b) {
             (Class::Natural, _) | (_, Class::Natural) => Class::Natural,
             (Class::Word, Class::Bounded(wide)) | (Class::Bounded(wide), Class::Word)
                 if self.is_wider(wide) =>
             {
-                Class::Bounded(barb::Bounds {
-                    low: 0,
-                    high: wide.high,
-                })
+                Class::Bounded(barb::Bounds::new(0, wide.high))
             }
             (Class::Word, _) | (_, Class::Word) => Class::Word,
-            (Class::Bounded(a), Class::Bounded(b)) => Class::Bounded(barb::Bounds {
-                low: 0,
-                high: a.high.zip(b.high).map(|(a, b)| a.max(b)),
-            }),
+            (Class::Bounded(a), Class::Bounded(b)) => Class::Bounded(barb::Bounds::new(
+                0,
+                a.high.zip(b.high).map(|(a, b)| a.max(b)),
+            )),
             _ => a,
         }
     }
 
-    /// A value read as `class`.
-    ///
-    /// One already narrow enough is read as it stands: a class is what a
-    /// value can be, so anything that fits is already something this reads.
-    /// Only a value that does not fit is converted.
+    /// Reads `value` as `class`, and converts it only if it doesn't fit.
     pub(super) fn at(self, b: &mut Builder, value: ValueId, class: Class) -> ValueId {
         if b.class(value).fits(class, self) {
             value
@@ -81,20 +73,21 @@ impl WordWidth {
         b.compare(relation, left, right)
     }
 
-    /// The room the operands of `op` need where its result is `result`.
+    /// Returns the class that the operands of `op` need, if its result is
+    /// `result`.
     fn brought(self, b: &Builder, op: Operation, result: Class, operands: [ValueId; 2]) -> Class {
         let [left, right] = operands.map(|operand| b.class(operand));
-        // A word's arithmetic wraps, so a result that fits a word needs no
-        // more of an operand than a word holds. A quotient and a remainder
-        // read all of both.
+        // Arithmetic in a word wraps, so if the result fits a word, only the
+        // low word of each operand matters. Division and remainder read all of
+        // both operands.
         let wraps = !matches!(op, Operation::Div | Operation::Mod)
             && [left, right].contains(&Class::Word)
             && result.fits(Class::Word, self);
         match (op, self.room(left, right)) {
             (_, Class::Natural) => Class::Natural,
             _ if wraps => Class::Word,
-            // A bitwise or can set bits neither side's greatest has, but
-            // none above the wider's top bit.
+            // `or` and `xor` can set bits that neither upper bound has, but
+            // none above the top bit of the wider one.
             (Operation::Or | Operation::Xor, Class::Bounded(bounds)) => {
                 Class::Bounded(bounds.merged(barb::Bounds::at(0), barb::BitwiseMerge::Xor))
             }
@@ -117,24 +110,22 @@ impl WordWidth {
             return shifted_one(b, result, left, right)
                 .unwrap_or_else(|| self.power(b, result, left, right, None));
         }
-        // Where the result lives, if there is room there for what either side
-        // brings: then nothing is converted afterwards and the result says what
-        // the tier above proved it can be, rather than what it needed room for.
-        // Otherwise somewhere with the room, and narrowed after.
+        // If the operands fit the class of the result, compute in that class.
+        // The result then keeps the range that Barb proved. Otherwise compute
+        // in a class with enough room, and narrow the result.
         let brought = self.brought(b, op, result, [left, right]);
         let class = if brought.fits(result, self) {
             result
         } else {
             self.room(result, brought)
         };
-        // What the result can be says nothing of what an operand can be,
-        // which may be below the result's least: a divisor is.
+        // An operand can be below the result's lower bound, as a divisor often
+        // is.
         let operands = class.down_to_zero();
         let left = self.at(b, left, operands);
         let right = self.at(b, right, operands);
-        // An operand may be narrower than the width the result is evaluated
-        // at, so the width is said rather than taken from whichever operand
-        // happens to be on the left.
+        // An operand can be narrower than the result, so give the class
+        // explicitly.
         let computed = match op {
             Operation::Add => b.binary_at(class, Binary::Add, left, right),
             Operation::Mul => b.binary_at(class, Binary::Mul, left, right),
@@ -148,24 +139,22 @@ impl WordWidth {
                 unreachable!("comparison lowered separately")
             }
         };
-        // The tier above proved what the exact result can be. It is evaluated
-        // whole, or in a word that wraps where the exact result does not, so
-        // one narrower than its operands is read as it stands.
+        // Barb proved the range of the exact result. If a word wraps while
+        // computing it, the exact result still fits, so it can be read at the
+        // narrower class.
         if matches!(result, Class::Bounded(_)) && class.fits(Class::Word, self) {
             return b.fit_word(result, computed);
         }
         self.at(b, computed, result)
     }
 
-    /// `base` to the power of `exponent`, by squaring: a bit of the exponent a
-    /// step, from the bottom, multiplying in the base's power for each bit
-    /// that is set.
+    /// Computes `base` to the power of `exponent` by squaring. Each step takes
+    /// the lowest bit of the exponent, and multiplies the result by `base` if
+    /// it is set.
     ///
-    /// Everything is evaluated at the result's class, which the tier above
-    /// proved it fits. That holds for every step as well: what has been
-    /// multiplied in is the base to the power of the exponent's low bits, and
-    /// the base is squared only while bits are left above, so neither is ever
-    /// more than the result.
+    /// All steps fit the class of the result. The product so far is the base to
+    /// the power of the exponent's low bits. The base is squared only while
+    /// higher bits are left. So neither is ever greater than the result.
     fn power(
         self,
         b: &mut Builder,
@@ -174,10 +163,9 @@ impl WordWidth {
         exponent: ValueId,
         modulus: Option<ValueId>,
     ) -> ValueId {
-        // Loop state is held at one class throughout, which is the result's
-        // even where the base alone is narrower. What is multiplied in, and
-        // the exponent halved, may be below the least of the power and of
-        // the exponent.
+        // The loop computes in the class of the result, even if the base is
+        // narrower. The product and the halved exponent can go below the lower
+        // bounds of the result and of the exponent, so those are dropped.
         let work = result.down_to_zero();
         let base = b.convert(work, base);
         let one = b.constant(work, 1);
@@ -218,10 +206,11 @@ impl WordWidth {
         })[0]
     }
 
-    /// Work out a power modulo `modulus` without constructing the full power.
-    /// A zero modulus leaves its input alone. When it may be zero we use
-    /// unbounded intermediates as for an ordinary power. Otherwise two reduced
-    /// operands multiply to less than the square of the modulus.
+    /// Computes a power modulo `modulus` without computing the full power.
+    ///
+    /// A modulus of zero leaves the power as it is. So if it may be zero, the
+    /// intermediate values are unbounded. Otherwise the product of two reduced
+    /// values is less than the square of the modulus.
     pub(super) fn power_mod(
         self,
         b: &mut Builder,
@@ -245,8 +234,8 @@ impl WordWidth {
                 (room <= 64).then(|| Class::fixed(u16::try_from(room).expect("a word's width")))
             })
             .unwrap_or(Class::Natural);
-        // Reduce before narrowing the base: a wide input can have a small
-        // remainder, but truncating it first would change that remainder.
+        // Reduce before narrowing, because truncating a wide base would change
+        // its remainder.
         let base = self.lower(b, Operation::Mod, work, base, modulus);
         let computed = self.power(b, work, base, exponent, Some(modulus));
         self.at(b, computed, result)
@@ -264,10 +253,12 @@ impl WordWidth {
 }
 
 impl WordWidth {
-    /// A monus reads its operands as a comparison does, and answers at the
-    /// class the tier above proved, which may be narrower than either operand:
-    /// the result is never more than `left`. Only a natural's monus answers a
-    /// natural, so a machine answer to one is converted afterwards.
+    /// Lowers a subtraction that stops at zero.
+    ///
+    /// The operands are read at a common class, as in a comparison. The result
+    /// is never greater than `left`, so its class can be narrower. A natural
+    /// operand can only give a natural result, and a machine operand only a
+    /// machine one, so otherwise the result is converted.
     fn monus(self, b: &mut Builder, result: Class, left: ValueId, right: ValueId) -> ValueId {
         let class = self.widest(b.class(left), b.class(right));
         let left = self.at(b, left, class);
@@ -281,10 +272,11 @@ impl WordWidth {
     }
 }
 
-/// Two to the power of `exponent`, which is one moved up `exponent` places:
-/// at a natural where nothing bounds it, so the power is never evaluated a
-/// multiplication at a time, and whatever divides or multiplies by it can
-/// move by the exponent instead.
+/// Writes two to the power of `exponent` as one shifted up, or returns `None`
+/// if the base isn't two.
+///
+/// This avoids multiplying step by step. A multiplication or division by the
+/// power can also become a shift.
 fn shifted_one(
     b: &mut Builder,
     result: Class,

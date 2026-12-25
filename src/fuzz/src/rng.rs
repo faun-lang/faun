@@ -1,4 +1,5 @@
-//! A small deterministic generator: `SplitMix64`, the same on every machine.
+//! The `SplitMix64` random number generator. A seed gives the same numbers on
+//! every machine.
 
 #[derive(Clone, Debug)]
 pub(crate) struct Rng(u64);
@@ -16,7 +17,7 @@ impl Rng {
         mixed ^ (mixed >> 31)
     }
 
-    /// A number below `bound`, which is not zero.
+    /// Returns a number below `bound`, which must not be zero.
     pub(crate) fn below(&mut self, bound: usize) -> usize {
         let bound = u64::try_from(bound).expect("a bound fits a word");
         usize::try_from(self.next() % bound).expect("a number below a usize")
@@ -26,19 +27,19 @@ impl Rng {
         self.below(100) < percent
     }
 
-    /// One of `items`, which is not empty.
+    /// Returns one of `items`, which must not be empty.
     pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.below(items.len())]
     }
 
-    /// `items` in an order chosen at random.
     pub(crate) fn shuffle<T>(&mut self, items: &mut [T]) {
         for last in (1..items.len()).rev() {
             items.swap(last, self.below(last + 1));
         }
     }
 
-    /// The index of one of `weights`, each chosen as often as it weighs.
+    /// Returns an index into `weights`. An index with twice the weight is
+    /// chosen twice as often.
     pub(crate) fn weighted(&mut self, weights: &[usize]) -> usize {
         let mut left = self.below(weights.iter().sum());
         weights

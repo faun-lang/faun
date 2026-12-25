@@ -1,15 +1,17 @@
-//! Loops that never end, or that nothing shows to end.
+//! Tests of loops that never end, or that the compiler can't show to end.
 //!
-//! A loop no path leaves, because the list it builds is longer than its
-//! target holds, is where the program stops: nothing after it is lowered.
+//! If a loop builds a list that is longer than its target can hold, no path
+//! leaves the loop. The program stops there, so nothing after the loop is
+//! lowered.
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// A list as long as `n` under a condition that makes `n` too long for a
-/// 16-bit word, and what each prints for an `n` of five.
+/// Each entry builds a list of length `n` under a condition that makes `n` too
+/// long for a 16-bit word. The second string is what the program prints if `n`
+/// is five.
 const GUARDED: [(&str, &str); 5] = [
     ("if n == 65535 then List.range(n).size() else 0", "0"),
     ("if n >= 65536 then List.range(n).size() else 0", "0"),
@@ -70,8 +72,9 @@ fn builds_past_loop_that_never_leaves() {
     }
 }
 
-/// Programs whose effect depends on a loop that never ends when run without
-/// arguments, though the compiler may know what the loop would return.
+/// Programs with an effect that depends on a loop. The loop never ends if the
+/// program is run without arguments, even where the compiler knows what the
+/// loop would return.
 const HELD_BACK: [(&str, &str); 10] = [
     (
         "tested",
@@ -242,8 +245,8 @@ fn machine(package: &Package, target: &str) -> String {
     emitted.stdout
 }
 
-/// How many loops and calls a program keeps to evaluate `walk`, whose result
-/// a range shows to decide nothing.
+/// Returns how many loops and calls a program keeps to evaluate `walk`. A range
+/// shows that the result of `walk` decides nothing.
 fn kept(name: &str, walk: &str) -> usize {
     loops_and_calls(name, walk) - loops_and_calls("no-loop", "walk : Nat -> Nat\nwalk(n) -> n")
 }
@@ -299,8 +302,7 @@ fn keeps_an_unread_loop_that_may_never_end() {
     ]);
 }
 
-/// These end, for reasons that the compiler does not look for: it looks only
-/// for a count down.
+/// These loops do end, but the compiler looks only for a loop that counts down.
 #[test]
 fn keeps_an_unread_loop_that_is_not_seen_to_end() {
     keeps_each(&[

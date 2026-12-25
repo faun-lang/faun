@@ -1,7 +1,9 @@
-//! A value returned at a wider type than it is built at. Where it is a call
-//! to a definition that can give the wider type itself, that definition is
-//! specialized to give it, so nothing is rebuilt on the way out. A
-//! callback written in place in such a call is built at the wider type too.
+//! Returns a value at a wider type than the one it's built at.
+//!
+//! For example, a function whose result is `[A, B]` may end in a call whose
+//! result is `[A]`. If the called definition can give the wider type, it's
+//! specialized to do so, and the value doesn't have to be rebuilt. If a lambda
+//! is written as an argument of that call, it's built at the wider type too.
 
 use super::{
     Callable, Expr, ExprKind, FunctionKey, HashMap, Instance, ModuleId, ModuleSite, PassError,
@@ -11,7 +13,8 @@ use super::{
 use crate::check::{Ty, View};
 
 impl Specializer<'_> {
-    /// The value of a `return`, at the type the function answers.
+    /// Specializes the value of a `return` at the type that the function
+    /// returns.
     pub(super) fn returned(
         &mut self,
         module: ModuleId,
@@ -24,8 +27,9 @@ impl Specializer<'_> {
         }
     }
 
-    /// The operand of `?`, its failure built at the type the enclosing
-    /// function returns it at where the call can give that.
+    /// Specializes the operand of `?`. If the operand is a call that can give
+    /// it, the `Error` is built at the type that the enclosing function
+    /// returns.
     pub(super) fn tried(
         &mut self,
         module: ModuleId,
@@ -44,7 +48,7 @@ impl Specializer<'_> {
         self.expr(module, value, substitution).map_err(Into::into)
     }
 
-    /// `value`, built at `target`.
+    /// Specializes `value` and gives it the type `target`.
     pub(super) fn widened(
         &mut self,
         module: ModuleId,
@@ -54,12 +58,14 @@ impl Specializer<'_> {
     ) -> Result<Expr, StepError> {
         let span = value.span;
         let given = self.site_type(&value.ty, substitution)?;
-        // The branches of a value already at the type may not be.
+        // An `if` can have the right type although its branches don't, so look
+        // inside.
         let branches = matches!(
             value.kind,
             t::ExprKind::If(..) | t::ExprKind::Match(..) | t::ExprKind::Block(_)
         );
-        // A value already at the type, or one that never arrives.
+        // The value already has the type, or it has the type `[]` and is never
+        // returned.
         if (given == target && !branches) || given == Type::empty() {
             return Ok(self.expr(module, value, substitution)?);
         }
@@ -126,7 +132,8 @@ impl Specializer<'_> {
                 let kind = self.lambda(module, value.site, patterns, body, substitution, target)?;
                 return Ok(at(kind));
             }
-            // An early return gives no value here.
+            // An early return gives no value here, so only the value it returns
+            // is widened.
             t::ExprKind::Return(returned) => {
                 let returned = self.returned(module, returned, substitution)?;
                 return Ok(at(ExprKind::Return(Box::new(returned))));
@@ -145,9 +152,9 @@ impl Specializer<'_> {
         })
     }
 
-    /// `value` from a definition specialized to give `target` where it is
-    /// a call and every clause of the definition can, and as written
-    /// otherwise.
+    /// Specializes `value`. If it's a call and every clause of the definition
+    /// can give `target`, the definition is specialized to give it. Otherwise
+    /// the value keeps its own type.
     fn giving(
         &mut self,
         module: ModuleId,
@@ -202,8 +209,8 @@ impl Specializer<'_> {
         })
     }
 
-    /// A call of the definition `name` that gives `result`, requested at
-    /// `span`.
+    /// Returns a call of the definition `name` that gives `result`, and
+    /// requests that copy of the definition for the call at `span`.
     pub(super) fn direct_call(
         &mut self,
         module: ModuleId,
@@ -224,9 +231,12 @@ impl Specializer<'_> {
         Ok(ExprKind::DirectCall(key, arguments))
     }
 
-    /// The parameters at which `name` gives `target` where it gave
-    /// `original`: its arguments' own types, or with each callback written
-    /// in place given at the wider type the callback's result then has.
+    /// Returns the parameter types with which `name` gives `target` in place of
+    /// the original result.
+    ///
+    /// These are the types of the arguments as they are. If that doesn't work,
+    /// each lambda written as an argument gets the wider type that `target`
+    /// requires.
     fn given_parameters(
         &self,
         name: crate::Symbol,
@@ -294,7 +304,8 @@ impl Specializer<'_> {
             .then_some(wider.parameters)
     }
 
-    /// A lambda at `ty`, its body given at the result `ty` has.
+    /// Specializes a lambda at the type `ty`, and builds its body at the result
+    /// type of `ty`.
     pub(super) fn lambda(
         &mut self,
         module: ModuleId,
@@ -337,9 +348,9 @@ impl Specializer<'_> {
             .collect()
     }
 
-    /// Whether every clause of `name` gives `signature` where it gave
-    /// `original`, with the same bounds met: only variables no bound
-    /// mentions change.
+    /// Returns whether every clause of `name` that gives `original` can also
+    /// give `signature`. A type variable may only change if no bound mentions
+    /// it, so that the same bounds are met.
     fn gives(&self, name: crate::Symbol, original: &Signature, signature: &Signature) -> bool {
         if self.is_structural(name, &signature.parameters) {
             return false;

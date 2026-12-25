@@ -7,8 +7,11 @@ use super::{
 };
 
 impl ClauseResolver<'_> {
-    /// The names bound since `before` go out of scope with `place`. Those of a
-    /// test that might not have succeeded do not go back to what they meant.
+    /// Records that the names bound since `before` go out of scope, and that
+    /// `place` bound them.
+    ///
+    /// If a test may have failed, its names are also marked as untested. Using
+    /// one is then an error, even if a definition has the same name.
     pub(super) fn hide(&mut self, before: &HashMap<Symbol, h::LocalId>, place: HiddenPlace) {
         for name in self.bound_since(before).into_keys() {
             self.hidden.insert(name, place);
@@ -19,13 +22,26 @@ impl ClauseResolver<'_> {
         }
     }
 
-    /// Whether `name` is that of a test which might not have succeeded here,
-    /// and not one bound since.
+    /// Records that a line only tests `pattern` and does nothing with the
+    /// result. The names that it bound start at `first` in `tested`.
+    fn tested_on_line(&mut self, pattern: s::PatternId, first: usize) {
+        let place = match self.tree[self.tree.bare_pattern(pattern)] {
+            s::Pattern::Bind(_) => HiddenPlace::LineOfName,
+            _ => HiddenPlace::Line,
+        };
+        for name in &self.tested[first..] {
+            self.hidden.insert(*name, place);
+        }
+    }
+
+    /// Returns whether `name` was bound by a test that may have failed, and
+    /// hasn't been bound again since.
     pub(super) fn is_untested(&self, name: Symbol) -> bool {
         self.untested.contains(&name) && !self.locals.contains_key(&name)
     }
 
-    /// The names of a test within `part` say nothing of the names after it.
+    /// Resolves `part` without letting its tests affect the code after it. That
+    /// code can use a name even if a test in `part` bound the same one.
     pub(super) fn apart<T>(&mut self, part: impl FnOnce(&mut Self) -> T) -> T {
         let untested = self.untested.clone();
         let resolved = part(self);
@@ -41,14 +57,13 @@ impl ClauseResolver<'_> {
             .collect()
     }
 
-    /// A condition exposes all bindings along an `&` chain and those shared by
-    /// both sides of an `|`.
+    /// Resolves a condition. The names bound along an `&` chain stay in scope.
+    /// Of the names bound in an `|`, only those that both sides bind do.
     pub(super) fn condition(&mut self, expression: s::ExprId) -> Result<h::Expr, PassError> {
         let resolved = self.resolve_condition(expression);
         self.or_hole(self.tree[expression].span, resolved)
     }
 
-    /// See [`Self::condition`].
     fn resolve_condition(&mut self, id: s::ExprId) -> Result<h::Expr, PassError> {
         let tree = self.tree;
         let expression = &tree[id];
@@ -58,7 +73,8 @@ impl ClauseResolver<'_> {
                 resolved.span = expression.span;
                 return Ok(resolved);
             }
-            // Run explicit pattern equalities only after the shape matches.
+            // The `==name` tests of a pattern run after `&`, so only once its
+            // shape matches.
             s::ExprKind::Is(tested, pattern) => {
                 self.part_compared(pattern, tree[tested].span.text(self.source))?;
                 let value = self.own_names(tested)?;
@@ -100,8 +116,8 @@ impl ClauseResolver<'_> {
         Ok(self.sites.expr(expression.span, kind))
     }
 
-    /// A value within a condition, whose names are its own: only a test shares
-    /// its names with the one left of an `|`.
+    /// Resolves a value inside a condition. Tests on the two sides of `|` share
+    /// locals, but a name bound inside the value gets a local of its own.
     fn own_names(&mut self, value: s::ExprId) -> Result<h::Expr, PassError> {
         let shared = self.alternative.take();
         let resolved = self.expr(value);
@@ -109,8 +125,8 @@ impl ClauseResolver<'_> {
         resolved
     }
 
-    /// An arm's guard and body share its pattern bindings.
-    /// Each branch of an arm becomes an arm of its own.
+    /// Makes an arm of each branch of `arm`. The names that the pattern binds
+    /// are in scope in both the guard and the body.
     pub(super) fn arm(&mut self, arm: s::Arm) -> Result<Vec<h::Arm>, PassError> {
         self.tree
             .branches(arm.results)
@@ -147,8 +163,8 @@ impl ClauseResolver<'_> {
         resolved
     }
 
-    /// Reserve pattern equality for a part of a value. Comparing the whole
-    /// value uses expression `==`.
+    /// Rejects a pattern that is only `==name`. In a pattern, `==` compares a
+    /// part of a value. The whole value is compared with the operator `==`.
     pub(super) fn part_compared(
         &self,
         pattern: s::PatternId,
@@ -167,9 +183,11 @@ impl ClauseResolver<'_> {
         ))
     }
 
-    /// A name in a test or a lambda's parameter documents a shape, so only the
-    /// names of a line's `=` and of a clause's parameters are recorded. A
-    /// leading `_` marks a name as unused.
+    /// Records a binding for the editor and for the warning about unused names.
+    ///
+    /// The warning covers names bound by a clause's parameters or by a line's
+    /// `=`. In a test or a lambda's parameter, a name may be there only to
+    /// describe the shape. A leading `_` marks a name as unused.
     pub(super) fn record_binding(&mut self, binding: WrittenBinding) {
         self.scope
             .record(|recorder| recorder.bind(binding.local, binding.span));
@@ -202,7 +220,8 @@ impl ClauseResolver<'_> {
         }
     }
 
-    /// The binding just made is reported once, so not as unused too.
+    /// Warns of a line such as `x = x`. The binding is then removed, so that it
+    /// isn't reported as unused as well.
     fn warn_of_self_binding(&mut self, local: h::LocalId, value: s::ExprId) {
         let s::ExprKind::Name(read) = self.tree[self.tree.bare(value)].kind else {
             return;
@@ -243,7 +262,8 @@ impl ClauseResolver<'_> {
         }
     }
 
-    /// The clause's parameters that neither its guard nor its body reads.
+    /// Returns the clause's parameters that neither its guard nor its body
+    /// reads.
     pub(super) fn unread_parameters(
         &self,
         mut parameters: Vec<WrittenBinding>,
@@ -262,8 +282,8 @@ impl ClauseResolver<'_> {
         parameters
     }
 
-    /// Every `name` that a string in `body` contains as `{name}`, which is
-    /// only text.
+    /// Returns each `name` that a string in `body` contains as `{name}`.
+    /// Without a `$` in front, that is only text.
     fn names_in_braces(&self, body: s::ExprId) -> HashSet<Symbol> {
         let mut names = HashSet::default();
         self.find(body, |expression| {
@@ -291,8 +311,9 @@ impl ClauseResolver<'_> {
         local
     }
 
-    /// Each argument has its own test scope. Resolve a receiver before the
-    /// remaining arguments.
+    /// Resolves the parts of an expression in order, such as the arguments of a
+    /// call. A name that a test in one part binds isn't in scope in the others.
+    /// A method's receiver has to come first.
     pub(super) fn parts(
         &mut self,
         parts: impl IntoIterator<Item = s::ExprId>,
@@ -316,8 +337,8 @@ impl ClauseResolver<'_> {
         read.map(|()| resolved)
     }
 
-    /// Reuse local IDs for names bound on both sides of `|`. Hide bindings that
-    /// appear on only one side.
+    /// Resolves both sides of `|`. A name that both sides bind gets the same
+    /// local in each. A name that only one side binds goes out of scope.
     pub(super) fn either(
         &mut self,
         left: s::ExprId,
@@ -358,9 +379,12 @@ impl ClauseResolver<'_> {
         }
     }
 
-    /// Resolve lines after an early return inside its continuation. Earlier
-    /// bindings see the old scopes, while later lines see their rebindings. A
-    /// block without a final value returns an empty record.
+    /// Resolves the lines of a block. The lines after an early return become a
+    /// branch of the `if` that replaces it.
+    ///
+    /// A line sees the names as they were bound above it, so binding a name
+    /// again changes only the lines below. A block without a final value
+    /// returns an empty record.
     pub(super) fn lines(
         &mut self,
         lines: &[s::Statement],
@@ -383,13 +407,23 @@ impl ClauseResolver<'_> {
                 }
             };
             let read_before = std::mem::take(&mut self.read);
+            let tests = self.tested.len();
             let resolved = self.apart(|resolver| resolver.expr(value));
             let read = std::mem::replace(&mut self.read, read_before);
+            if let (None, s::ExprKind::Is(_, tested)) = (pattern, tree[value].kind) {
+                self.tested_on_line(tested, tests);
+            }
             self.read.extend(read.iter().copied());
             let resolved = resolved?;
             let pattern_span = pattern.map_or(tree[value].span, |pattern| tree[pattern].span());
             let first = h::LocalId(self.next_local);
-            self.line = Some(Line { read, first });
+            let binds_whole =
+                pattern.is_some_and(|pattern| matches!(tree[pattern], s::Pattern::Bind(_)));
+            self.line = Some(Line {
+                read,
+                first,
+                binds_whole,
+            });
             let pattern = match pattern {
                 Some(pattern) => {
                     self.within = Alone::Binding {
@@ -399,8 +433,8 @@ impl ClauseResolver<'_> {
                     };
                     self.binding_pattern(pattern)
                 }
-                // A discarded value may have any type here. It is reported
-                // once the types are right.
+                // The discarded value may have any type here. It is reported
+                // after the types have been checked.
                 None if tree.is_effect_call(value, self.source)
                     || !tree.may_stand_alone(value, self.source) =>
                 {
@@ -442,8 +476,11 @@ impl ClauseResolver<'_> {
         Ok(h::Body { bindings, result })
     }
 
-    /// Lower an early return to a branch. Its condition's bindings are visible
-    /// on the true branch, whether that branch continues or returns.
+    /// Resolves an early return as an `if`.
+    ///
+    /// The names that its condition binds are in scope where the condition
+    /// holds. That is the rest of the lines after `condition else return …`,
+    /// and the returned value in `if condition return …`.
     pub(super) fn resolve_early_return(
         &mut self,
         line: s::Statement,
@@ -499,8 +536,9 @@ impl ClauseResolver<'_> {
         })
     }
 
-    /// The body of a branch, an arm or a lambda. The names bound since
-    /// `before`, by its test, pattern or parameters, belong to its block.
+    /// Resolves the body of a branch, an arm or a lambda. The names bound since
+    /// `before`, by its test, pattern or parameters, belong to the body's
+    /// block.
     pub(super) fn body(
         &mut self,
         body: s::ExprId,
@@ -511,7 +549,8 @@ impl ClauseResolver<'_> {
                 bound.block = BlockNumber(self.blocks);
             }
         }
-        // A body with no lines still counts as a block, which no line is in.
+        // A body without lines still uses up a block number. Its names then
+        // belong to a block without lines, where they can't be bound again.
         if !matches!(self.tree[self.tree.bare(body)].kind, s::ExprKind::Block(_)) {
             self.blocks += 1;
         }
@@ -529,20 +568,33 @@ impl ClauseResolver<'_> {
         resolved
     }
 
+    /// Calls `resolve` for a branch of an `if`.
+    pub(super) fn branch<T>(&mut self, resolve: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.branch.replace(BlockNumber(self.blocks));
+        let resolved = resolve(self);
+        self.branch = outer;
+        resolved
+    }
+
     /// A block written inside an expression.
     pub(super) fn block(&mut self, lines: &[s::Statement]) -> Result<h::Body, PassError> {
         let outer = std::mem::replace(&mut self.block, BlockNumber(self.blocks));
         self.blocks += 1;
         let locals = self.locals.clone();
         let body = self.apart(|resolver| resolver.lines(lines, None));
+        for name in self.bound_since(&locals).into_keys() {
+            self.bound_in_block.insert(name);
+        }
         self.locals = locals;
         self.block = outer;
         body
     }
 
-    /// Why the pattern being resolved may not bind the name of `earlier`
-    /// again. A line may, in the block the name belongs to, where its value
-    /// reads the earlier one.
+    /// Returns why the pattern can't bind the name of `earlier` again, or
+    /// `None` if it can.
+    ///
+    /// A line such as `n = n + 1` can. It has to be in the block that `n`
+    /// belongs to, and its value has to read the earlier `n`.
     pub(super) fn refused_again(&self, earlier: h::LocalId) -> Option<Again> {
         let line = self.line.as_ref();
         let Some(line) = line.filter(|line| earlier < line.first) else {
@@ -554,7 +606,11 @@ impl ClauseResolver<'_> {
         if block < self.lambda {
             Some(Again::InLambda)
         } else if block != self.block {
-            Some(Again::InBranch)
+            Some(if line.binds_whole && self.branch == Some(self.block) {
+                Again::InBranch
+            } else {
+                Again::InBlock
+            })
         } else if !line.read.contains(&earlier) {
             Some(Again::Unread)
         } else {
@@ -577,15 +633,16 @@ impl ClauseResolver<'_> {
         Ok(h::ExprKind::Lambda(patterns, Box::new(body)))
     }
 
-    /// Every alternative must bind the same names to the same local IDs.
+    /// Resolves the alternatives of a pattern. All of them must bind the same
+    /// names, and a name has the same local in each.
     pub(super) fn alternatives(
         &mut self,
         span: s::Span,
         alternatives: &[s::PatternId],
     ) -> Result<h::Pattern, PassError> {
         let before = self.locals.clone();
-        // An equality test must be present in every alternative because it
-        // guards the whole clause.
+        // A `==name` test guards the whole clause, so it can't belong to only
+        // one alternative.
         let choosing = std::mem::replace(&mut self.alternatives, PatternAlternatives::Inside);
         let first = self.pattern(alternatives[0])?;
         let bound = self.bound_since(&before);
@@ -619,8 +676,8 @@ impl ClauseResolver<'_> {
         Ok(h::Pattern::Or(resolved))
     }
 
-    /// Suggest parentheses when `turn is 'L' | 'R'` was parsed as `(turn is
-    /// 'L') | 'R'`.
+    /// Suggests parentheses for `turn is 'L' | 'R'`, which is parsed as
+    /// `(turn is 'L') | 'R'`.
     fn ungrouped(&self, alternatives: &[s::PatternId], name: &str) -> Option<PassError> {
         let tree = self.tree;
         let (at, span, inner) =

@@ -1,5 +1,8 @@
-//! Independent exhaustive folds can share the step of a private producer.
-//! Put straight steps before a branching one, so none is duplicated.
+//! Runs several independent folds over one list in the same loop as its
+//! producer.
+//!
+//! A fold whose step branches goes last, so that the steps of the others aren't
+//! copied into each branch.
 
 use super::Producer;
 use super::{
@@ -73,8 +76,9 @@ impl Fusion<'_> {
         let mut bindings = self.program.bindings(body.bindings).to_vec();
         let tail = base + bindings.len();
         bindings.push(body.tail);
-        // All projections can be ready at the first read. Reserve their
-        // slots, but copy each expression with only its own locals in scope.
+        // All the results may become available at the first read. Reserve a
+        // slot for each binding, and copy each expression with only the earlier
+        // ones in scope.
         locals.resize(tail + 1, UNREAD);
         for (i, expr) in bindings.into_iter().enumerate() {
             if i == site.run_at {
@@ -141,8 +145,9 @@ impl Fusion<'_> {
         } = self.readers(body, base, source.at, count)?;
         let mut seeds = Vec::new();
         for reader in &readers[1..] {
-            // Moving an exhaustive fold past pure arithmetic is harmless.
-            // Crossing an effect could suppress it if the fold diverges.
+            // A fold can move past pure arithmetic. It can't move before an
+            // effect, because a fold that never returns would then prevent the
+            // effect.
             if crosses_effects && !self.length(reader.id) {
                 return None;
             }
@@ -196,7 +201,7 @@ impl Fusion<'_> {
                 }
             } else {
                 effects |= walk::nested(p, [expr])
-                    .any(|e| matches!(p.expr(e),Expr::Call(id,_) if !self.pure[id.index()]));
+                    .any(|e| matches!(p.expr(e),Expr::Call(id,_) if !self.pure.contains(id)));
                 if readers.is_empty() && effects {
                     return None;
                 }
@@ -209,8 +214,8 @@ impl Fusion<'_> {
         None
     }
 
-    /// A fold that returns the length of its list, as `length` does, beside
-    /// what `fold` returns.
+    /// Returns a fold that computes the length of its list together with the
+    /// result of `fold`.
     pub(super) fn counted(&mut self, fold: FnId, length: FnId) -> Option<FnId> {
         let mut readers = [length, fold].map(|id| Call {
             at: 0,
@@ -221,11 +226,11 @@ impl Fusion<'_> {
     }
 
     pub(super) fn length(&self, id: FnId) -> bool {
-        self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Length))
+        self.recognised.sequence(id) == Some(SequenceOperation::Length)
     }
 
-    // Carry all accumulators in one worker. Only its last step may
-    // branch, so a branch never duplicates another reader's body.
+    // Returns the fold whose step goes last, or nothing if the steps of two
+    // folds branch.
     fn last_step(&mut self, readers: &[Call]) -> Option<usize> {
         let mut last = None;
         let mut branching = None;
@@ -272,7 +277,7 @@ impl Fusion<'_> {
             });
         }
         let id = define(self.program, &params, &results, &steps);
-        self.pure.push(true);
+        self.pure.insert(id);
         self.consumer(id)?;
         self.groups.insert(ids, id);
         Some(id)

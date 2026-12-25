@@ -1,12 +1,15 @@
-//! Value identities applied before storage or instruction selection.
+//! Rewrites that replace an expression by an equal, cheaper one.
 use super::{Again, Atom, Called, Expr, FnId, Rewrite, Scope, Step};
+use super::{Budget, FoldLimits};
 use crate::float::{Float, Format, Operation};
+use crate::recognised::Meaning;
 use crate::sequence::{self, SequenceConstructors};
-use crate::{Body, Local, Program};
+use crate::{Body, ConstId, ConstantView, Local, Program, SequenceOperation};
 
 impl Rewrite<'_> {
-    /// Reverse a bounded constructor chain directly onto its destination.
-    /// Fields are already evaluated atoms, so effects retain their order.
+    /// Reverses a list of at most four constructed elements by building the
+    /// result directly. The elements are already evaluated, so effects keep
+    /// their order.
     pub(super) fn short_reverse(
         &mut self,
         called: FnId,
@@ -28,8 +31,55 @@ impl Rewrite<'_> {
         Some(result)
     }
 
-    /// The only recursive call consumes the next known cell. Inlining
-    /// each step still pays the normal cost and depth limits.
+    /// Turns a join with a list of one element into an append, which fusion can
+    /// follow.
+    ///
+    /// Two cases stay as they are, because machine IR handles them as well and
+    /// computes the size of a run of joins only once. In one, the second list
+    /// is known text. In the other, the second list is built here and the first
+    /// was itself computed in this definition.
+    pub(super) fn one_joined(
+        &mut self,
+        called: FnId,
+        args: &[Atom],
+        scope: &mut Scope,
+    ) -> Option<Atom> {
+        let list = self.program.params(called)[1];
+        let element = match self.known(args[1]) {
+            Some(known) => self.only_known(known, list, scope)?,
+            None if self.wrote(args[0]).is_some() => return None,
+            None => *self.short_sequence(args[1], list, 1)?.1.first()?,
+        };
+        let seq = sequence::sequence(self.program, list)?;
+        let ty = self.program.fields(seq.push)[1 - seq.recursive];
+        let append =
+            self.recognised
+                .sequence_over(self.program, SequenceOperation::Append, &[list, ty])?;
+        Some(self.emit(append, &[args[0], element], scope))
+    }
+
+    /// Returns the element of a known list of length one, unless the list is
+    /// text.
+    fn only_known(&mut self, list: ConstId, ty: crate::TypeId, scope: &mut Scope) -> Option<Atom> {
+        let recursive = sequence::sequence(self.program, ty)?.recursive;
+        let constant = self.program.constant(list);
+        let ConstantView::Spine(spine) = constant.view() else {
+            return None;
+        };
+        if spine.length() != 1u8.into() || spine.to_bytes().is_some() {
+            return None;
+        }
+        let mut budget = Budget::new(FoldLimits::default());
+        let mut fields = constant.parts(&mut budget).ok()?.fields;
+        let element = self
+            .program
+            .intern_owned(&fields.swap_remove(1 - recursive));
+        Some(self.push(Expr::Static(element), scope))
+    }
+
+    /// Returns a body to inline for a fold over a list of at most eight
+    /// constructed elements. Each inlined step reads one of them, and still
+    /// counts towards the usual limits on cost and depth.
     pub(super) fn short_fold(&mut self, called: FnId, args: &[Atom]) -> Option<Body> {
         let body = self.program.function(called).body()?;
         let input = crate::walk::top_match(self.program, body)?;
@@ -103,16 +153,16 @@ impl Rewrite<'_> {
         let value = self.program.constant(self.known(atom)?);
         let value = super::super::single_field_constant(self.program, value);
         match value.view() {
-            super::super::ConstantView::Natural(n) => n.try_u64().ok(),
+            ConstantView::Natural(n) => n.try_u64().ok(),
             _ => None,
         }
     }
 
-    /// Under Faun's IEEE semantics, doubling has the same rounded result
-    /// through addition, including infinities and the sign of zero.
+    /// Replaces a multiplication by two with an addition. Both round the same
+    /// exact result, and they agree on infinities and on the sign of zero.
     pub(super) fn float_double(&self, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
-        let float = self.recognised.floats[called.index()]?;
+        let float = self.recognised.float(called)?;
         if float.operation != Operation::Mul {
             return None;
         }
@@ -131,25 +181,23 @@ impl Rewrite<'_> {
             operation: Operation::Add,
             ..float
         };
-        let function = self
-            .recognised
-            .floats
-            .iter()
-            .enumerate()
-            .find_map(|(at, found)| {
-                let id = FnId::at(at);
-                (*found == Some(add)
-                    && self.program.params(id) == self.program.params(called)
-                    && self.program.function(id).result == self.program.function(called).result)
-                    .then_some(id)
-            })?;
+        let result = |id| self.program.function(id).result;
+        let function = (self.recognised)
+            .over(
+                self.program,
+                Meaning::Float(add),
+                self.program.params(called),
+            )
+            .find(|&id| result(id) == result(called))?;
         Some(Again(Called(function, vec![value, value])))
     }
 }
 
-/// Expanding both sides of a conditional fold would double the remaining
-/// work at each level. Select the one varying argument and call once.
-/// Only the temporary body used for this expansion changes.
+/// Moves the recursive calls in both arms of a match to one call after it. The
+/// match then selects the single argument that differs.
+///
+/// Inlining a call in both arms would double the remaining work at each level.
+/// Only the temporary body for inlining is changed.
 fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> Option<Body> {
     let Expr::Match(on, arms) = program.expr(body.tail) else {
         return None;
@@ -189,7 +237,8 @@ fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> O
 }
 
 fn varying(a: &[Atom], b: &[Atom], level: usize) -> Option<(usize, Atom)> {
-    // Equal local numbers inside sibling branches can name different values.
+    // Two arms can use the same level for different values, so an argument
+    // bound inside an arm always counts as different.
     let mut changed = a
         .iter()
         .zip(b)

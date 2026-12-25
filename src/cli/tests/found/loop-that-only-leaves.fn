@@ -1,6 +1,6 @@
-# A loop within a loop, which no path leaves for the outer one's next round
-# once what it is passed is known. The outer loop went on after it as if one
-# did, and the compiler stopped there.
+# A loop contains another loop. Once the inner loop's arguments are known, no
+# path leads from it to the outer loop's next round. The compiler still wrote
+# that next round after the inner loop, and later stopped there.
 
 h7 : (List(Nat), Nat, Nat) -> Nat
 h7([], a83, e57) -> 0

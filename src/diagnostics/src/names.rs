@@ -1,7 +1,7 @@
-//! What can be wrong with a name, and with the patterns, records and types
-//! it is written in.
+//! Mistakes with names, and with the patterns, records and types that contain
+//! them.
 
-use crate::calls::value_called;
+use crate::calls::{value_called, value_called_with};
 use crate::coverage::Alone;
 use crate::diagnostic::{Advised, HasAdvice, Message, PassError, Piece, Rewrite, counted, given};
 use crate::{ModuleId, Span};
@@ -13,13 +13,14 @@ pub enum NameError {
         name: String,
         similar: Option<String>,
     },
-    /// `faun` or `faun.host` exports the type, and `import` names it.
+    /// `faun` or `faun.host` exports the type. `import` is the line that
+    /// imports it.
     UnimportedType {
         name: String,
         import: String,
     },
-    /// The host exports a type of this name, which `import` names, but the
-    /// program may have one of its own in mind.
+    /// The host exports a type of this name, but the program may have meant to
+    /// declare its own. `import` is the line that imports the host's.
     UndeclaredOrUnimportedType {
         name: String,
         import: String,
@@ -29,21 +30,27 @@ pub enum NameError {
         name: String,
         parameters: usize,
     },
-    /// `not x`, for which Faun has `!x`.
+    /// `_a` as a type. Faun writes `a` for any type, and `_` for a type that
+    /// the compiler infers.
+    TypeWithUnderscore {
+        name: String,
+    },
+    /// `not x`, which Faun writes `!x`.
     Not,
-    /// Another module exports the name, and `import` names it.
+    /// Another module exports the name. `import` is the line that imports it.
     UnimportedName {
         name: String,
         import: String,
     },
-    /// `module.member`, where the module exists but no import names it.
+    /// `module.member`, where the module exists but is not imported.
     UnimportedModule {
         module: String,
         member: String,
         used: MemberUse,
         import: String,
     },
-    /// `name!` is called, and `defined`, without its `!`, calls `effect`.
+    /// A call of `name!`, where the program defines the function without the
+    /// `!`, as `defined`. That function calls `effect`, so it needs the `!`.
     UnmarkedEffect {
         name: String,
         defined: String,
@@ -60,13 +67,14 @@ pub enum NameError {
         name: String,
         constructor: Option<String>,
     },
-    /// A bare word that constructors of more than one type in scope own.
-    /// `owners` are those types, sorted.
+    /// A word on its own that is a constructor of several types in scope.
+    /// `owners` lists those types, sorted.
     SharedWord {
         word: String,
         owners: Vec<String>,
     },
-    /// `module.member`, where `import` imports the member.
+    /// `module.member`, where the module is imported. `import` is the line that
+    /// imports the member, if there is one.
     ModuleMember {
         module: String,
         member: String,
@@ -83,22 +91,30 @@ pub enum NameError {
         owner: String,
         constructor: String,
     },
-    /// A local named as a type variable of the definition's signature.
+    /// A local with the name of a type variable in the definition's signature.
     LocalNamesTypeVariable {
         name: String,
     },
-    /// A test binds the name, but may not have succeeded here.
+    /// A test such as `r is Ok(v)` binds the name, but the test might not have
+    /// succeeded here.
     UntestedName {
         name: String,
         place: HiddenPlace,
         /// Whether the name means something outside the test.
         has_outer: bool,
     },
+    /// A line binds the name in an earlier block, which has ended.
+    BoundInBlock {
+        name: String,
+    },
     CalledValue {
         written: String,
+        /// The number of arguments in a call of a value of this module, or zero
+        /// for any other value.
+        arguments: usize,
     },
-    /// A bare name in `owner`'s block names a member and a definition
-    /// outside the block.
+    /// A name on its own in the block of the type `owner`. It could be a member
+    /// of the type or a definition outside the block.
     SiblingAndGlobal {
         name: String,
         /// Whether the member is a function, called as `T.name(…)`.
@@ -117,8 +133,8 @@ pub enum NameError {
     UnevenAlternatives {
         name: String,
     },
-    /// `bound` is the one alternative `name` takes, and `alternatives` all of
-    /// them.
+    /// `name is A | B`, which binds `name` to only one alternative. `bound` is
+    /// that alternative, and `alternatives` lists all of them.
     UngroupedAlternatives {
         name: String,
         bound: String,
@@ -127,6 +143,8 @@ pub enum NameError {
 
     EqualityInAlternative {
         written: String,
+        /// Whether the pattern is a clause's parameter.
+        in_parameters: bool,
     },
     EqualityInBinding {
         written: String,
@@ -157,7 +175,9 @@ pub enum NameError {
     },
 
     MisplacedHole,
-    /// `alias` names the alias that wrote the `*`, where one did.
+    /// A `*` in the type of a value that the definition gives to its caller.
+    /// `alias` is the type alias that contains the `*`, or `None` if the
+    /// signature itself does.
     HandedOutRest {
         alias: Option<String>,
     },
@@ -252,14 +272,14 @@ pub enum MemberKind {
     Constructor,
 }
 
-/// What the reader does with a module's member.
+/// The way that the code uses a module's member.
 #[derive(Clone, Copy, Debug)]
 pub enum MemberUse {
     Read,
     Called,
 }
 
-/// What declares type parameters.
+/// A kind of declaration that has type parameters.
 #[derive(Clone, Copy, Debug)]
 pub enum OwnerKind {
     Type,
@@ -277,18 +297,21 @@ impl OwnerKind {
     }
 }
 
-/// Where a name in scope is bound again, and not as its next value.
+/// The place where a name in scope is bound again. The line `n = f(n)` is
+/// allowed in the block that binds `n`, because it gives `n` its next value.
 #[derive(Clone, Copy, Debug)]
 pub enum Again {
     InPattern {
         /// Whether the pattern may test what it matches with `==name`.
         can_compare: bool,
     },
-    /// By a line in a lambda that the name is outside of.
+    /// On a line in a lambda, where the name is from outside the lambda.
     InLambda,
-    /// By a line in a branch, an arm or another block inside the name's own.
+    /// On a line `name = …` in the block of an `if`'s branch.
     InBranch,
-    /// By a line whose value does not read the earlier one.
+    /// On a line in another block inside the one that binds the name.
+    InBlock,
+    /// On a line whose value does not read the earlier one.
     Unread,
 }
 
@@ -300,7 +323,7 @@ pub enum Outside {
 
 #[derive(Clone, Copy, Debug)]
 pub enum HiddenPlace {
-    /// The name is in another argument than its test.
+    /// The test is in one argument of a call, and the name in another.
     Arguments,
     Arm,
     /// The condition of an `if … then … else …`.
@@ -311,6 +334,10 @@ pub enum HiddenPlace {
     IfLine,
     /// A test that is a value of its own.
     Test,
+    /// A test that is a line of its own.
+    Line,
+    /// A line `value is name`, which tests nothing.
+    LineOfName,
     /// One side of `|`.
     Alternative,
 }
@@ -333,6 +360,10 @@ impl HiddenPlace {
             }
             Self::Test => error
                 .note("the names in a test are in scope along `&`, and in the `then` of its `if`"),
+            Self::Line => {
+                error.help("leave the block where the test fails: `r is Ok(v) else return …`")
+            }
+            Self::LineOfName => error.note("`is` tests a value, and `=` binds one"),
             Self::Alternative => error.note("`|` keeps only the names that both sides bind"),
         }
     }
@@ -370,6 +401,12 @@ impl From<NameError> for Message {
                         ('a'..='z').take(parameters).map(String::from).collect();
                     format!("declare it: `{name}({}) : …`", variables.join(", "))
                 })
+            }
+            E::TypeWithUnderscore { name } => {
+                let variable = name.trim_start_matches('_');
+                Self::new(format!("unknown type `{name}`")).help(format!(
+                    "write `{variable}` for any type, or `_` for one that the compiler infers"
+                ))
             }
             E::Not => Self::new("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
             E::UnimportedName { name, import } => Self::new(format!("unknown name `{name}`"))
@@ -459,10 +496,18 @@ impl From<NameError> for Message {
                 place,
                 has_outer,
             } => {
+                let label = match place {
+                    HiddenPlace::LineOfName => format!("only that `is` can read `{name}`"),
+                    _ => format!("the test that binds `{name}` might not succeed here"),
+                };
                 let error = place.explain(
                     Self::new(format!("`{name}` is not in scope here"))
-                        .label(format!("the test that binds `{name}` might not succeed here")),
+                        .label(label),
                 );
+                let error = match place {
+                    HiddenPlace::LineOfName => error.help(format!("bind it: `{name} = …`")),
+                    _ => error,
+                };
                 if has_outer {
                     error.help(format!(
                         "to read the `{name}` from outside the test, give the one in the test another name"
@@ -471,9 +516,13 @@ impl From<NameError> for Message {
                     error
                 }
             }
-            E::CalledValue { written } => {
-                value_called(&written)
-            }
+            E::BoundInBlock { name } => Self::new(format!("`{name}` is not in scope here"))
+                .note(format!("the block that binds `{name}` has ended"))
+                .help(format!(
+                    "end the block with the value, and bind the result of the whole: `{name} = …`"
+                )),
+            E::CalledValue { written, arguments: 0 } => value_called(&written),
+            E::CalledValue { written, arguments } => value_called_with(&written, arguments),
             E::SiblingAndGlobal {
                 name,
                 called,
@@ -511,11 +560,16 @@ impl From<NameError> for Message {
                     alternatives.join(" | ")
                 )),
 
-            E::EqualityInAlternative { written } => {
-                Self::new(format!("this alternative cannot contain `{written}`"))
-                    .note("the comparison guards the whole pattern, not one alternative")
-                    .help("test each alternative on its own: `r is Ok(==n) | r is Error(_)`")
-            }
+            E::EqualityInAlternative {
+                written,
+                in_parameters,
+            } => Self::new(format!("this alternative cannot contain `{written}`"))
+                .note("the comparison guards the whole pattern, not one alternative")
+                .help(if in_parameters {
+                    "write a clause for each alternative"
+                } else {
+                    "test each alternative on its own, as `r is Ok(==n) | r is Error(_)` does"
+                }),
             E::EqualityInBinding { written, .. } => {
                 Self::new(format!("this pattern cannot contain `{written}`"))
                     .note("a comparison can fail, and nothing here says what to do then")
@@ -658,8 +712,27 @@ impl From<NameError> for Message {
 }
 
 impl NameError {
+    /// Returns whether one import, definition or correction fixes every use of
+    /// the name.
+    const fn has_one_fix(&self) -> bool {
+        matches!(
+            self,
+            Self::Unknown { .. }
+                | Self::UnimportedType { .. }
+                | Self::UndeclaredOrUnimportedType { .. }
+                | Self::UndeclaredType { .. }
+                | Self::UnimportedName { .. }
+                | Self::UnimportedModule { .. }
+                | Self::UnimportedConstructor { .. }
+                | Self::MissingMember { .. }
+        )
+    }
+
     #[must_use]
     pub fn at(self, module: ModuleId, span: Span) -> PassError {
+        if self.has_one_fix() {
+            return Message::from(self).at(module, span).with_one_fix();
+        }
         match self {
             Self::UnmarkedEffect {
                 ref defined, at, ..
@@ -705,9 +778,13 @@ fn already_bound(name: &str, again: Again) -> Message {
             format!("the `{name}` outside this block would not change"),
             format!("bind the result of the whole: `{name} = if … then … else {name}`"),
         ),
+        Again::InBlock => (
+            format!("the `{name}` outside this block would not change"),
+            another.to_owned(),
+        ),
         Again::Unread => (
             format!("this line does not read the earlier `{name}`"),
-            another.to_owned(),
+            format!("{another}, or read the earlier `{name}` in this line"),
         ),
     };
     Message::new(format!("`{name}` is already bound"))
@@ -725,8 +802,8 @@ fn use_import(import: &str, member: &str, used: MemberUse) -> String {
     }
 }
 
-/// A name that other languages have for what Faun writes in another way. A
-/// span is the only argument of its call.
+/// A name from another language, for something that Faun writes in another way.
+/// The [`Span`] in a variant is the only argument of the call.
 #[derive(Clone, Copy, Debug)]
 pub enum Foreign<'a> {
     /// `null`
@@ -744,11 +821,11 @@ pub enum Foreign<'a> {
         ty: &'a str,
         text: Option<Span>,
     },
-    /// `Map.new()` or `Map`, for which Faun has `Map.empty`.
+    /// `Map.new()` or `Map`, which Faun writes `Map.empty`.
     Empty {
         owner: &'a str,
     },
-    /// `str(x)`, where a string can be written.
+    /// `str(x)` outside an interpolation, which Faun writes `"${x}"`.
     Text {
         value: Span,
     },
@@ -756,7 +833,7 @@ pub enum Foreign<'a> {
     Bytes {
         value: Span,
     },
-    /// `str(x)`, alone in an interpolation.
+    /// `"${str(x)}"`, where the interpolation needs only `x`.
     InterpolatedText {
         value: Span,
     },
@@ -766,10 +843,14 @@ pub enum Foreign<'a> {
     },
     /// `input()`
     Input,
+    /// `f(a) -> let y = a`
+    Bind,
+    /// `await(x)`
+    Await,
 }
 
-/// Adds how Faun writes `foreign`. It is a help only where the rest of the
-/// call shows that it fits.
+/// Adds how Faun writes `foreign`. This is a help if it is sure to fit the
+/// code, and otherwise a note.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
@@ -787,6 +868,10 @@ pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
             .note("a function returns `Error(…)` to report a failure, and `host.exit!(1)` ends the program"),
         Foreign::Assert => error.note(
             "a test is a line of its own, outside any function: `expect 1 + 2 == 3`",
+        ),
+        Foreign::Bind => error.help("bind the name above the result, in a block: `-> ( y = … … )`"),
+        Foreign::Await => error.note(
+            "a call of an effect returns when the effect is done: `line = host.stdin.read_line!()`",
         ),
         Foreign::Range { count: Some(count) } => {
             error.rewrite("call it on `List`", around("List.range(", Piece::Source(count), ")"))
@@ -835,7 +920,7 @@ fn uneven(name: &str) -> String {
     format!("this `|` binds `{name}` in only some alternatives")
 }
 
-/// `Int.from_u8(c)` as `c.to_int()`.
+/// Suggests `c.to_int()` for `Int.from_u8(c)`.
 #[must_use]
 pub fn conversion_method(value: Span, method: &str) -> Rewrite {
     Rewrite {
@@ -844,7 +929,8 @@ pub fn conversion_method(value: Span, method: &str) -> Rewrite {
     }
 }
 
-/// `println!(…)` as `host.println!(…)`, where `host` may be in scope.
+/// Suggests `host.println!(…)` for `println!(…)`. `has_host` says whether
+/// `host` is in scope.
 #[must_use]
 pub fn host_effect(effect: &str, arguments: Span, has_host: bool) -> Rewrite {
     Rewrite {
@@ -860,7 +946,8 @@ pub fn host_effect(effect: &str, arguments: Span, has_host: bool) -> Rewrite {
     }
 }
 
-/// `f(x, y)` as `x.f(y)`, where `rest` is what follows the first argument.
+/// Suggests `x.f(y)` for `f(x, y)`. `rest` is the code after the first argument
+/// and its comma, here `y)`.
 #[must_use]
 pub fn method_call(receiver: Span, method: &str, rest: &str) -> Rewrite {
     Rewrite {

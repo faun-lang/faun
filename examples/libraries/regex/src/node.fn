@@ -1,4 +1,4 @@
-# A pattern without its spelling: what it matches, in bytes.
+# A pattern in terms of the bytes it matches, without its original syntax.
 
 import byte_set {ByteSet}
 
@@ -21,8 +21,8 @@ Look : [TextStart, TextEnd, LineStart, LineEnd, WordEdge, NotWordEdge, ScalarEdg
   hash_into : (Look, h) -> h where Hasher(h)
 )
 
-# What a `Look` can tell about the byte on one side of a place. `Edge` is
-# the end of the text, where there is none.
+# The kind of byte on one side of a place, as far as a `Look` can tell. `Edge`
+# is an end of the text, where there is no byte.
 Kind : [Other, Word, Newline, Continuation, Edge].(
   compare : (Kind, Kind) -> Order
   hash_into : (Kind, h) -> h where Hasher(h)
@@ -48,7 +48,7 @@ Node : [
 kind_of : U8 -> Kind
 kind_of(byte)
   if byte == '\n' then Newline
-  if byte.is_ascii_letter() | byte.is_ascii_digit() | byte == '_' then Word
+  if byte.is_ascii_alphanumeric() | byte == '_' then Word
   if byte is 0x80..0xbf then Continuation
   else Other
 
@@ -61,8 +61,8 @@ holds(WordEdge, {left, right}) -> (left == Word) != (right == Word)
 holds(NotWordEdge, around) -> !holds(WordEdge, around)
 holds(ScalarEdge, {right, *}) -> right != Continuation
 
-# The node matching each text `node` matches, read back to front. A `Look`
-# still names the sides of a place as the text has them.
+# Returns the node that matches the texts of `node` in reverse. A `Look` still
+# refers to the sides of a place in the original order.
 backwards : Node -> Node
 backwards(Concat(a, b)) -> Concat(backwards(b), backwards(a))
 backwards(Or(nodes)) -> Or(nodes.map(backwards))
@@ -71,7 +71,7 @@ backwards(Not(node)) -> Not(backwards(node))
 backwards(Star(node)) -> Star(backwards(node))
 backwards(node) -> node
 
-# Every byte set in `node`, onto `found`.
+# Adds every byte set in `node` to `found`.
 sets : (Node, List(ByteSet)) -> List(ByteSet)
 sets(Class(set), found) -> found.append(set)
 sets(Concat(a, b), found) -> sets(b, sets(a, found))
@@ -80,7 +80,7 @@ sets(Or(nodes) | And(nodes), found) ->
 sets(Not(node) | Star(node), found) -> sets(node, found)
 sets(Bottom | Epsilon | Assert(_), found) -> found
 
-# Whether `node` looks at the bytes around it.
+# Returns whether `node` looks at the bytes around it.
 looks : Node -> Bool
 looks(Assert(_)) -> True
 looks(Concat(a, b)) -> looks(a) | looks(b)
@@ -88,7 +88,7 @@ looks(Or(nodes) | And(nodes)) -> nodes.any(looks)
 looks(Not(node) | Star(node)) -> looks(node)
 looks(Bottom | Epsilon | Class(_)) -> False
 
-# Whether `node` may match the empty text at some place.
+# Returns whether `node` may match the empty text at some place.
 can_be_empty : Node -> Bool
 can_be_empty(Bottom | Class(_)) -> False
 can_be_empty(Epsilon | Assert(_) | Not(_) | Star(_)) -> True

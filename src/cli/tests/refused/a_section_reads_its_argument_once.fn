@@ -1,4 +1,4 @@
-# A section reads its argument once: one that would read it again past an
-# operator, `.is_odd() | .is_even()`, is the lambda's to write.
+# A short lambda uses its argument once. This one would use it twice, so it has
+# to be written out: `|x| x.is_odd() | x.is_even()`.
 
 expect [3, 8].keep_if(.is_odd() | .is_even()) == [3, 8]

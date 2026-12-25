@@ -1,0 +1,35 @@
+main!(host) -> host.println!(largest([1, 2, 3], |n| n).to_str())
+
+# One `)` too many, which closes the block before its last lines.
+largest(xs, key) -> (
+  most = xs.fold(0, |most, x| most.max(key(x))))
+  least = xs.fold(most, |least, x| least.min(key(x)))
+  most - least
+)
+
+unused(x) -> x + 1
+
+# One `)` too few, so the block would continue into the lines below.
+half(n) -> (
+  rounded = (n + 1
+  rounded / 2
+)
+
+second(x) -> x + 2
+
+# A body of several lines with no `(` to open it.
+total(xs) ->
+  sum = xs.fold(0, |sum, x| sum + x)
+  sum * 2
+)
+
+third(x) -> x + 3
+
+# A `]` that closes the list before its last element.
+primes = [
+  2,
+  3],
+  5,
+]
+
+fourth(x) -> x + + 4

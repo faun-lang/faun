@@ -1,23 +1,26 @@
-//! Representation-independent roles of recursive tree builders and readers.
+//! Recognize recursive functions that build or read trees.
 use super::{Atom, Body, Expr, FnId, Program, TypeId, TypeShape, type_shape};
 
-/// What a definition does with a recursive tree of scalars.
+/// What a definition does with a recursive tree whose other fields are scalars.
 ///
-/// One of Barb's facts, as [`Facts::tree_role`](super::Facts::tree_role)
-/// answers it, which machine lowering carries on the function it lowers the
-/// definition to, for its storage proofs to read.
+/// [`Facts::tree_role`](super::Facts::tree_role) returns this for each
+/// definition. Lowering stores it on the machine function, where the proofs
+/// about storage use it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TreeRole {
-    /// Neither builds nor reads one.
+    /// Neither a builder nor a reader.
     #[default]
     Other,
-    /// Builds a tree from scalars alone.
+    /// Builds a tree and takes only scalars.
     Builder,
-    /// Reads one tree, beside scalars, into a scalar.
+    /// Takes one tree, and possibly scalars, and returns a scalar.
     Reader,
 }
 
-pub(super) fn analyze(program: &Program, recognized: &super::facts::Recognised) -> Vec<TreeRole> {
+pub(super) fn analyze(
+    program: &Program,
+    recognized: &super::recognised::Recognised,
+) -> Vec<TreeRole> {
     (0..program.functions().len())
         .map(|at| role(program, recognized, FnId::at(at)))
         .collect()
@@ -38,8 +41,8 @@ fn scalar(program: &Program, ty: TypeId, remaining: usize) -> bool {
     }
 }
 
-/// Whether a reader may return `ty`: a scalar, or a sum of scalars, as a
-/// reader that can fail returns.
+/// Returns whether a reader may return `ty`. It can be a scalar, or a sum of
+/// scalars, which a reader that can fail returns.
 pub(super) fn scalar_result(program: &Program, ty: TypeId) -> bool {
     let limit = program.types().len();
     scalar(program, ty, limit)
@@ -92,7 +95,11 @@ fn candidate(program: &Program, id: FnId) -> Option<(TreeRole, TypeId)> {
     }
 }
 
-pub(super) fn role(program: &Program, recognized: &super::facts::Recognised, id: FnId) -> TreeRole {
+pub(super) fn role(
+    program: &Program,
+    recognized: &super::recognised::Recognised,
+    id: FnId,
+) -> TreeRole {
     let Some(body) = program.function(id).body() else {
         return TreeRole::Other;
     };
@@ -121,7 +128,7 @@ pub(super) fn role(program: &Program, recognized: &super::facts::Recognised, id:
 
 struct Scan<'a> {
     program: &'a Program,
-    recognized: &'a super::facts::Recognised,
+    recognized: &'a super::recognised::Recognised,
     id: FnId,
     tree: TypeId,
     role: TreeRole,
@@ -161,9 +168,10 @@ impl Scan<'_> {
             Expr::Static(value) => {
                 let value = self.program.constant(value);
                 let owner = value.owner();
-                // A known tree is laid out before the program runs, every
-                // descendant with it, so a builder may store or return one.
-                // A reader given one would read a tree it was not passed.
+                // A constant tree is laid out at compile time with all its
+                // descendants, so a builder may store or return one. A reader
+                // may not use one, because it would read a tree that it wasn't
+                // passed.
                 (owner != self.tree
                     || self.role == TreeRole::Builder
                     || self.program.fields(value.constructor()).is_empty())

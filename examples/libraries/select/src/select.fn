@@ -1,8 +1,6 @@
-# Selection and sorting beside the standard's merge sort: the `k`th
-# smallest of a list by Hoare's quickselect, without sorting it; the
-# median; the `k` smallest in order; a least-significant-digit radix sort
-# of naturals, a byte a pass; merging and deduplicating sorted lists;
-# counting inversions; and whether a list is sorted.
+# Functions for selection and for sorted lists, beside the standard library's
+# merge sort. `select`, `median` and `smallest` use Hoare's quickselect, which
+# does not sort the whole list. `radix_sort` sorts naturals one byte at a time.
 
 package {}
 
@@ -26,8 +24,8 @@ select(values, k) -> (
 median : List(a) -> Result(a, [Empty]) where Ordered(a) & Equatable(a)
 median(values) -> select(values, (values.size() - 1) / 2).set_error(Empty)
 
-# The `k` smallest elements in order, all of them where there are fewer:
-# selection parts off the front, and only the front is sorted.
+# Returns the `k` smallest elements in order, or all of them when there are
+# fewer.
 smallest : (List(a), Nat) -> List(a) where Ordered(a) & Equatable(a)
 smallest(values, k) -> (
   if k >= values.size() return values.sort()
@@ -36,9 +34,10 @@ smallest(values, k) -> (
   below.sort().concat(List.repeat(bound, k - below.size()))
 )
 
-# Naturals in order, a byte a pass from the least significant, each pass
-# a stable split into 256 buckets, for as many passes as the largest has
-# bytes.
+# Sorts naturals.
+#
+# It is a stable radix sort with 256 buckets. Each pass sorts by one byte, from
+# the least significant, for as many bytes as the largest number has.
 radix_sort : List(Nat) -> List(Nat)
 radix_sort(values) -> passes(values, 0, values.max().ok_or(0))
 
@@ -52,21 +51,24 @@ passes(values, shift, largest) -> (
   passes(buckets.flatten(), shift + 8, largest)
 )
 
-# Two sorted lists as one sorted list, the left's first on a tie.
+# Merges two sorted lists into one. On a tie, the element of the left list comes
+# first.
 merge : (List(a), List(a)) -> List(a) where Ordered(a)
 merge([x, *xs], right is [y, *]) if x <= y then [x, *merge(xs, right)]
 merge(left, [y, *ys]) -> [y, *merge(left, ys)]
 merge(left, []) -> left
 
-# A sorted list without its repeats.
+# Returns a sorted list without its repeats.
 dedup : List(a) -> List(a) where Equatable(a)
 dedup([x, *rest is [y, *]]) if x == y then dedup(rest)
 dedup([x, *rest]) -> [x, *dedup(rest)]
 dedup([]) -> []
 
-# How many pairs are out of order, an earlier element greater than a later
-# one: merge sort counting, at each merge, the left elements each right one
-# passes.
+# Returns the number of pairs in which an earlier element is greater than a
+# later one.
+#
+# It is a merge sort. In each merge, an element taken from the right list adds
+# the number of elements left in the left one.
 inversions : List(a) -> Nat where Ordered(a)
 inversions(values) -> (
   (_, count) = counted(values)
@@ -84,8 +86,8 @@ counted(values) -> (
   (merged, within_left + within_right + across)
 )
 
-# The merge, `waiting` the length of `left`, so a right element taken
-# first passes every element still waiting.
+# Merges two sorted lists and counts the inversions between them. `waiting` is
+# the number of elements in `left`.
 merged_counting : (List(a), Nat, List(a), List(a), Nat) -> (List(a), Nat)
   where Ordered(a)
 merged_counting([x, *xs], waiting, right is [y, *], built, count) if x <= y then
@@ -94,7 +96,7 @@ merged_counting(left, waiting, [y, *ys], built, count) ->
   merged_counting(left, waiting, ys, [y, *built], count + waiting)
 merged_counting(left, _, [], built, count) -> (built.reverse().concat(left), count)
 
-# Whether every element is no greater than the one after it.
+# Returns whether no element is greater than the one after it.
 is_sorted : List(a) -> Bool where Ordered(a)
 is_sorted([x, *rest is [y, *]]) -> x <= y & is_sorted(rest)
 is_sorted(_) -> True

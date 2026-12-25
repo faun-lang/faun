@@ -1,5 +1,5 @@
-# The outcome of an operation that can fail. `Ok(value)` carries the result
-# and `Error(reason)` explains why the operation failed.
+# The outcome of an operation that can fail. `Ok(value)` contains the result and
+# `Error(reason)` the reason that the operation failed.
 #
 # Use `map` for a step that always succeeds and `try_map` for one that
 # can fail. In a block, `?` returns early on the first error.
@@ -35,8 +35,9 @@ Result(a, e) : [Ok(a), Error(e)].(
   # Applies a function that may fail to the value of an `Ok`, leaving an `Error`
   # unchanged.
   #
-  # Returns the function's `Result` directly. The first `Error` ends the
-  # chain. Use `map` for a function that returns a plain value.
+  # Returns the function's `Result` directly. In a chain of calls, the functions
+  # after the first `Error` are not called. Use `map` for a function that
+  # returns a plain value.
   try_map : (Result(a, e), a -> Result(b, e)) -> Result(b, e)
   try_map(Ok(value), f) -> f(value)
   try_map(Error(error), _) -> Error(error)
@@ -49,8 +50,8 @@ Result(a, e) : [Ok(a), Error(e)].(
 
   # Applies a function to the values of two `Ok`s, or returns the first error.
   #
-  # Passes the values to the function in the order the results were given.
-  # If both fail, keeps the first error. See also `or`, which keeps the last.
+  # Passes the values to the function in the order the results were given. If
+  # both fail, returns the first error. See also `or`, which returns the last.
   map2 : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
   map2(Ok(x), Ok(y), f) -> Ok(f(x, y))
   map2(Error(error), _, _) -> Error(error)
@@ -81,9 +82,9 @@ Result(a, e) : [Ok(a), Error(e)].(
 
   # Returns the first result when it is `Ok`, and the second otherwise.
   #
-  # Written `|`, so a chain of them gives the first `Ok`, or the last error.
-  # It is an ordinary call, `|` included: it doesn't promise to skip the
-  # second. `or_else` computes the second only for an `Error`.
+  # You can also write this as `a | b`. A longer chain returns the first
+  # `Ok`, or the last error if they all fail. The second result may be
+  # computed even if the first is `Ok`. Use `or_else` to avoid that.
   or : (Result(a, e), Result(a, e)) -> Result(a, e)
   or(Ok(value), _) -> Ok(value)
   or(Error(_), other) -> other
@@ -91,7 +92,8 @@ Result(a, e) : [Ok(a), Error(e)].(
   expect (Nat.from_str("x") | Nat.from_str("7")) == Ok(7)
   expect (Nat.from_str("x") | Error(Second)) == Error(Second)
 
-  # Returns an `Ok` unchanged, or what a function returns for the error.
+  # Returns an `Ok` unchanged, or applies a function to the reason inside an
+  # `Error` and returns its result.
   #
   # Calls the function only for an `Error`. See also `or`, which takes an
   # alternative result directly.
@@ -104,8 +106,7 @@ Result(a, e) : [Ok(a), Error(e)].(
 
   # Returns the value of an `Ok`, or the fallback for an `Error`.
   #
-  # The error is dropped. An ordinary call: it doesn't promise to skip the
-  # fallback for an `Ok`.
+  # Discards the error. The fallback may be computed even for an `Ok`.
   ok_or : (Result(a, e), a) -> a
   ok_or(Ok(value), _) -> value
   ok_or(Error(_), fallback) -> fallback
@@ -122,17 +123,17 @@ Result(a, e) : [Ok(a), Error(e)].(
   # Returns whether both results have the same tag and equal contents.
   # An `Ok` and an `Error` are always unequal.
   #
-  # Each part is compared by its own type's `equals`. A tag row's equality is
-  # structural.
+  # The value or reason inside is compared by its own type's `equals`. Errors
+  # such as `NotFound(path)` are equal when their tags and payloads are.
   equals : (Result(a, e), Result(a, e)) -> Bool where Equatable(a) & Equatable(e)
 
   # Returns the hasher after writing the result's tag, then its value or error.
   hash_into : (Result(a, e), h) -> h
     where Hasher(h) & a.hash_into : (a, h) -> h & e.hash_into : (e, h) -> h
 
-  # Returns the result as text, written as the tag: `Ok(…)` or `Error(…)`.
+  # Returns the result as Faun source, `Ok(…)` or `Error(…)`.
   #
-  # The value or error inside is written by its own type's `inspect`.
+  # The value or reason inside is formatted by its own type's `inspect`.
   inspect : Result(a, e) -> Str where Printable(a) & Printable(e)
 )
 

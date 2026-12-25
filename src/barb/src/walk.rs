@@ -1,14 +1,15 @@
-//! Reading terms without a scope: every expression a body holds, however
-//! deeply its matches nest, and the shapes equations are recognized by.
+//! Iterators and comparisons for terms that don't need to know what each local
+//! contains.
 //!
-//! A pass that asks only what is called or which local is read, not what a
-//! local holds where it is read, needs no map of locals, and reads a body
-//! through these rather than walking its arms by hand.
+//! A pass that only asks which definitions are called or which locals are read
+//! can use these functions. It then doesn't have to walk the arms of matches
+//! itself.
 
 use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range};
 
-/// Every expression in `roots` and in the arms of each match among them,
-/// however deep: each before what its arms hold, and in the order written.
+/// Returns every expression in `roots` and in the arms of their matches, at any
+/// depth. A match comes before its arms, and everything else is in program
+/// order.
 pub(super) fn nested(
     program: &Program,
     roots: impl IntoIterator<Item = ExprId>,
@@ -27,19 +28,17 @@ pub(super) fn nested(
     })
 }
 
-/// Every expression in `body`: see [`nested`].
 pub(super) fn within(program: &Program, body: Body) -> impl Iterator<Item = ExprId> {
     let roots = program.bindings(body.bindings).iter().copied();
     nested(program, roots.chain([body.tail]))
 }
 
-/// Whether `body` calls `id` anywhere in it.
 pub(super) fn calls(program: &Program, body: Body, id: FnId) -> bool {
     within(program, body)
         .any(|expr| matches!(program.expr(expr), Expr::Call(callee, _) if callee == id))
 }
 
-/// The locals `id` reads itself, not counting what its arms read.
+/// Returns the locals that `id` reads directly, without those read in its arms.
 pub(super) fn operands(program: &Program, id: ExprId) -> impl Iterator<Item = Atom> + '_ {
     let (one, many) = match program.expr(id) {
         Expr::Atom(atom) | Expr::Match(atom, _) => (Some(atom), &[][..]),
@@ -49,9 +48,9 @@ pub(super) fn operands(program: &Program, id: ExprId) -> impl Iterator<Item = At
     one.into_iter().chain(many.iter().copied())
 }
 
-/// How many times `exprs` read local `level`. A local bound before every
-/// one of them is read as itself in any arm, since arms bind only levels
-/// past it.
+/// Returns how many times `exprs` read local `level`. The local must be bound
+/// before all of `exprs`. Arms only bind levels above it, so its level is the
+/// same everywhere.
 pub(super) fn reads(program: &Program, exprs: impl Iterator<Item = ExprId>, level: usize) -> usize {
     exprs
         .map(|id| {
@@ -68,8 +67,9 @@ pub(super) struct TopMatch {
     pub(super) arms: Range,
 }
 
-/// A body that is nothing but a match: which local it takes apart, which
-/// with no bindings before it is a parameter, and its arms.
+/// Returns the subject and arms of a body that consists of a single match. The
+/// body has no bindings, so if it is a function's body the subject is a
+/// parameter.
 pub(super) fn top_match(program: &Program, body: Body) -> Option<TopMatch> {
     if !body.bindings.is_empty() {
         return None;
@@ -83,8 +83,8 @@ pub(super) fn top_match(program: &Program, body: Body) -> Option<TopMatch> {
     })
 }
 
-/// A match's two arms, `first`'s before `second`'s, whichever order the
-/// declaration gave them.
+/// Returns the arms for `first` and `second`, in that order. Returns `None` if
+/// the match has other arms.
 pub(super) fn split_arms(
     program: &Program,
     arms: Range,
@@ -101,14 +101,29 @@ pub(super) fn split_arms(
     }
 }
 
-/// What wrote local `level`, where it is a binding of `body`, whose first
-/// binding takes level `base`.
+/// Returns the expression that binds local `level`, if that is a binding of
+/// `body`. The first binding of `body` has level `base`.
 pub(super) fn bound(program: &Program, body: Body, base: usize, level: usize) -> Option<ExprId> {
     let at = level.checked_sub(base)?;
     program.bindings(body.bindings).get(at).copied()
 }
 
-/// A dead construction does not count as reading its fields.
+/// Whether none of the bindings of `body` calls a function. A call could have an
+/// effect even if nothing reads its result.
+pub(super) fn only_builds_values(program: &Program, body: Body) -> bool {
+    (program.bindings(body.bindings).iter()).all(|&id| builds_value(program, id))
+}
+
+/// Whether an expression neither calls a function nor matches.
+pub(super) fn builds_value(program: &Program, id: ExprId) -> bool {
+    matches!(
+        program.expr(id),
+        Expr::Atom(_) | Expr::Con(..) | Expr::Static(_)
+    )
+}
+
+/// Returns how often each binding of `body` is read. The fields of a
+/// construction that is never read don't count.
 pub(super) fn live_reads(program: &Program, body: Body, base: usize) -> Vec<usize> {
     let bindings = program.bindings(body.bindings);
     let mut reads = vec![0; bindings.len()];
@@ -137,9 +152,11 @@ pub(super) fn live_reads(program: &Program, body: Body, base: usize) -> Vec<usiz
     reads
 }
 
-/// The matches in `body`, whose first binding takes level `base`, or in
-/// any body within it, that are the only reader of the local they take
-/// apart. A dead construction does not count as reading its fields.
+/// Returns the matches in `body`, at any depth, that are the only reader of
+/// their subject.
+///
+/// The subject must be a binding. The fields of a construction that is never
+/// read don't count as read. `base` is the level of the first binding.
 pub(super) fn sole_readers(program: &Program, body: Body, base: usize) -> Vec<ExprId> {
     let mut readers = Readers {
         program,
@@ -152,7 +169,7 @@ pub(super) fn sole_readers(program: &Program, body: Body, base: usize) -> Vec<Ex
 
 struct Readers<'a> {
     program: &'a Program,
-    /// How often each local in scope is read, and the last match on it.
+    /// The number of reads of each local in scope, and the last match on it.
     locals: Vec<(usize, Option<ExprId>)>,
     sole: Vec<ExprId>,
 }
@@ -193,8 +210,8 @@ impl Readers<'_> {
     }
 }
 
-/// Whether two bodies say the same thing, term for term. Known values
-/// are compared by what they are, since equal ones are held apart.
+/// Returns whether two bodies are the same term. Constants are compared by
+/// value, because equal constants can have different IDs.
 pub(super) fn same_body(program: &Program, a: Body, b: Body) -> bool {
     let (left, right) = (program.bindings(a.bindings), program.bindings(b.bindings));
     left.len() == right.len()
@@ -227,10 +244,11 @@ pub(super) fn same_expr(program: &Program, a: ExprId, b: ExprId) -> bool {
     }
 }
 
-/// Whether `deeper`, written after one more local, bound at `level`, than
-/// `body`, says the same thing: it reads each local `body` reads from
-/// before `level` as itself, each from `level` on one level further, and
-/// never reads the local bound at `level`.
+/// Returns whether `deeper` is the same term as `body`, but written with one
+/// more local in scope at `level`.
+///
+/// Locals from `level` on must be one level higher in `deeper`, and `deeper`
+/// must not read the extra local.
 pub(super) fn same_body_deeper(program: &Program, body: Body, deeper: Body, level: usize) -> bool {
     let (left, right) = (
         program.bindings(body.bindings),
@@ -270,7 +288,8 @@ fn same_expr_deeper(program: &Program, a: ExprId, b: ExprId, level: usize) -> bo
     }
 }
 
-/// Check the possible results reached through tail matches.
+/// Returns whether `test` is true of every result that `e` can have through
+/// tail matches.
 pub(super) fn tails(p: &Program, e: ExprId, test: &mut impl FnMut(ExprId) -> bool) -> bool {
     match p.expr(e) {
         Expr::Match(_, arms) => p.arms(arms).iter().all(|a| tails(p, a.body.tail, test)),

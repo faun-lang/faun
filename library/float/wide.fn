@@ -1,9 +1,10 @@
-# A 128-bit word as its high and low halves. Arithmetic on it wraps.
+# A 128-bit word, stored as its high and low halves. Arithmetic wraps.
 #
-# `format.fn` rounds a fused multiply-add once with it, and `trig.fn` uses it
-# for CORE-MATH's `u128`. The root republishes none of it.
+# `format.fn` uses it for `fma` and for conversion to and from decimal text, and
+# `trig.fn` uses it for CORE-MATH's `u128`. The standard library doesn't export
+# it.
 
-export {Wide, add, sub, less, product}
+export {Wide, add, high_product, less, product, shift_down, shift_up, sub}
 
 Wide = (U64, U64)
 
@@ -24,3 +25,25 @@ product(a, b) -> (
   U64.wrap((a.to_nat() * b.to_nat()) >> 64),
   a * b,
 )
+
+# Computes the high half of the product of two 128-bit words. Like CORE-MATH's
+# `mhUU`, it ignores the product of the low halves and the carries out of the
+# cross terms.
+high_product : (Wide, Wide) -> Wide
+high_product((ah, al), (bh, bl)) -> (
+  (cross1, _) = product(ah, bl)
+  (cross2, _) = product(al, bh)
+  add(add(product(ah, bh), (0, cross1)), (0, cross2))
+)
+
+# Shifts the value down by `n` bits, for `n < 128`.
+shift_down : (Wide, Nat) -> Wide
+shift_down((high, low), n)
+  if n >= 64 then (0, high >> (n - 64))
+  else (high >> n, (low >> n) | (high << (64 - n)))
+
+# Shifts the value up by `n` bits, for `n < 128`.
+shift_up : (Wide, Nat) -> Wide
+shift_up((high, low), n)
+  if n >= 64 then (low << (n - 64), 0)
+  else ((high << n) | (low >> (64 - n)), low << n)

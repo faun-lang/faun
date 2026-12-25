@@ -1,14 +1,15 @@
-//! Lift closed computations into shared constants to avoid evaluating them on
-//! each call.
+//! Moves computations that don't depend on parameters into shared constants, so
+//! that they aren't repeated in each call.
 //!
-//! Specialize a helper for closed arguments only if the copy exposes a
-//! computation worth lifting. The budgets limit compile time. The constants
-//! pass decides how to evaluate the resulting definitions.
+//! If a helper is called with such arguments, it is copied for them, but only
+//! if the copy contains a computation worth moving. Budgets limit the compile
+//! time. The constants pass then decides how to evaluate the new definitions.
 
 pub(super) mod invariant;
 pub(super) mod periodic;
 
 use super::program::FunctionBody;
+use super::pure::Pure;
 use std::collections::HashMap;
 
 use super::copy::{self, Scope};
@@ -21,11 +22,11 @@ const DEPTH: usize = 3;
 pub(super) fn lift(program: &mut Program) {
     periodic::lift(program);
     let entry = program.entry();
-    let reached = super::sweep::reached(program, entry).functions;
-    let once = super::once::find_single_calls(program, entry, &reached);
-    let recognised = program.recognised().clone();
     let graph = program.graph();
-    let pure = graph.pure(program, &recognised);
+    let reached = graph.reached(entry);
+    let once = graph.run_once(entry);
+    let recognised = program.recognised();
+    let pure = Pure::of(program);
     let recursive = graph.recursive();
     let mut lifter = Lifter {
         pure,
@@ -42,7 +43,8 @@ pub(super) fn lift(program: &mut Program) {
     let mut bodies = Vec::new();
     for at in 0..reached.len() {
         let id = FnId::at(at);
-        // The constants pass handles constant bodies as a whole.
+        // A definition without parameters is a constant already, which the
+        // constants pass handles.
         if id == entry
             || !reached[at]
             || once[at]
@@ -61,7 +63,7 @@ pub(super) fn lift(program: &mut Program) {
 }
 
 struct Lifter {
-    pure: Vec<bool>,
+    pure: Pure,
     recursive: Vec<bool>,
     recognized: Vec<bool>,
     entry: FnId,
@@ -72,8 +74,8 @@ struct Lifter {
 }
 
 impl Lifter {
-    /// Keep a helper copy only when specialization actually exposes work to
-    /// lift.
+    /// Moves the closed computations of `id` into constants. A copy of a helper
+    /// is only kept if it has such a computation.
     fn function(
         &mut self,
         program: &mut Program,
@@ -295,7 +297,7 @@ enum Level {
 }
 
 struct Analysis<'a> {
-    pure: &'a [bool],
+    pure: &'a Pure,
     levels: Vec<Level>,
     roots: Vec<Root>,
     calls: Vec<Closing>,
@@ -308,7 +310,7 @@ struct Root {
 }
 
 impl<'a> Analysis<'a> {
-    fn new(pure: &'a [bool], count: usize, given: impl Fn(usize) -> bool) -> Self {
+    fn new(pure: &'a Pure, count: usize, given: impl Fn(usize) -> bool) -> Self {
         Self {
             pure,
             levels: (0..count)
@@ -421,9 +423,10 @@ impl<'a> Analysis<'a> {
             Expr::Static(_) => true,
             Expr::Con(_, fields) => all(program.atoms(fields), &mut work),
             Expr::Call(callee, args) => {
-                // Calling a constant is already a one-time computation.
+                // A call without arguments is a constant already, so it adds no
+                // work.
                 work = !program.params(callee).is_empty();
-                self.pure[callee.index()]
+                self.pure.contains(callee)
                     && !matches!(
                         super::type_shape(program, program.function(callee).result),
                         super::TypeShape::Uninhabited
@@ -532,7 +535,8 @@ fn chain_body(program: &mut Program, chain: &[(usize, ExprId)]) -> Body {
     copy::close(program, scope, locals[last])
 }
 
-/// Use the same key for structurally identical bodies so they share a constant.
+/// Returns a key that is equal for bodies with the same structure, so that they
+/// share a constant.
 fn shape(program: &Program, body: Body) -> Vec<usize> {
     let mut out = Vec::new();
     for id in super::walk::within(program, body) {

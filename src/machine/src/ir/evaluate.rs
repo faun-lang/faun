@@ -1352,6 +1352,13 @@ impl<H: Host> Machine<'_, H> {
                     .ok_or_else(|| invalid("a counted word"))?;
                 Number::from(count.calculate(value))
             }
+            Op::SwapBytes { bits, value } => {
+                let value = self
+                    .value(value)?
+                    .small()
+                    .ok_or_else(|| invalid("a word whose bytes are swapped"))?;
+                Number::from(value.swap_bytes() >> (64 - bits))
+            }
             Op::Load {
                 width,
                 address,

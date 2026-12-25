@@ -1,10 +1,10 @@
-//! Functions used as values, which only a call or an argument can be.
+//! Functions used as values. A function can only be called or passed as an
+//! argument.
 
 use crate::diagnostic::{Advised, Message, with_article};
 
 pub(crate) const FUNCTION_USE_NOTE: &str = "a function can only be called or passed as an argument";
 
-/// What to store in place of a function.
 const DATA_HELP: &str = "store data that says what to do, and give its type a method that does it";
 
 #[must_use]
@@ -32,7 +32,6 @@ pub fn in_constructor(constructor: &str) -> Message {
     .help(DATA_HELP)
 }
 
-/// Where the definition `name` gives a function.
 #[must_use]
 pub fn returned(name: &str) -> Message {
     Message::new(format!("`{name}` cannot return a function"))

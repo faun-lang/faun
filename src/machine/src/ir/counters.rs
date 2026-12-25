@@ -1,7 +1,7 @@
-//! Two counters a loop steps together, kept as one.
+//! Replaces two counters that a loop steps together by one.
 //!
-//! A walk over a range carries the number it is at, going up, and how many
-//! are left, going down, and stops where none are left:
+//! A loop over a range often counts its position up and the remaining rounds
+//! down, and stops when none remain:
 //!
 //! ```text
 //! loop(at = from, left = count):          end = from + count
@@ -10,13 +10,13 @@
 //!                                          else continue(at + 1)
 //! ```
 //!
-//! Their sum never changes, so `left` is zero exactly where `at` has reached
-//! that sum. Each is a word, or a number a word holds, so the sum is taken
-//! in a word and the comparison made there: both wrap alike, if either does.
-//! What is left is carried only where something besides that test reads it.
+//! The sum of the two never changes, so `left` is zero exactly when `at`
+//! reaches that sum. Both numbers fit in a word, so the sum and the comparison
+//! are done in words. If they wrap, both sides wrap in the same way. `left` is
+//! only kept if something other than the test reads it.
 //!
-//! A walk over two lists at once steps a position in each, and there the
-//! difference never changes:
+//! A loop over two lists steps a position in each. There, the difference of
+//! the two never changes:
 //!
 //! ```text
 //! loop(i = a, j = b):                     d = b - a
@@ -25,8 +25,8 @@
 //!                                           continue(i + 1)
 //! ```
 //!
-//! `d` then joins the base before the loop, as any other part of an address
-//! the loop does not change.
+//! `d` is then added to `base` before the loop, like any other part of an
+//! address that the loop doesn't change.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -45,8 +45,9 @@ pub(super) mod bases;
 pub(super) mod division;
 pub(super) mod prefix;
 
-/// `source` with each loop stepping two counters together carrying one, and
-/// with quotients and addresses carried in place of the rest.
+/// Reduces the values that each loop of `source` carries. Counters stepped
+/// together become one, and quotients and addresses are carried in place of
+/// the counters they are computed from.
 #[must_use]
 pub fn counters(source: &Program) -> Program {
     counters_owned(source.clone())
@@ -55,13 +56,13 @@ pub fn counters(source: &Program) -> Program {
 pub(crate) fn counters_owned(source: Program) -> Program {
     let paired = paired_counters(&source).unwrap_or(source);
     let divided = division::carry(&paired).unwrap_or(paired);
-    // An address no slot is reached from is read by nothing.
+    // Carrying addresses can leave calculations that nothing reads any more.
     address::carry(&divided, true).map_or(divided, prune)
 }
 
-/// `source` with each loop carrying addresses in place of counters used
-/// only to reach memory, its counters otherwise as they are, for a machine
-/// whose loads take no index.
+/// Makes loops carry addresses in place of counters that are only used to
+/// reach memory. This is for machines whose load instructions can't add an
+/// index.
 pub(crate) fn carry_addresses(source: Program) -> Program {
     address::carry(&source, false).unwrap_or(source)
 }
@@ -98,7 +99,8 @@ fn paired_counters(source: &Program) -> Option<Program> {
     Some(prune(rewrite::rebuild(source, &mut pass)))
 }
 
-/// A counter that goes, and the one the loop keeps that stands for it.
+/// A counter that is removed, at position `at`, and the counter that replaces
+/// it.
 #[derive(Clone, Copy)]
 struct Gone {
     at: usize,
@@ -107,9 +109,8 @@ struct Gone {
 }
 
 impl Gone {
-    /// What never changes between the two, where they differ: where the kept
-    /// one ends, or how far ahead of it the other is, from what the loop
-    /// starts them with.
+    /// Computes the value that relates the two counters and never changes,
+    /// from their values before the loop. It is their sum or their difference.
     fn fixed(self, b: &mut Builder, before: &[ValueId]) -> Option<ValueId> {
         let (gone, kept) = (before[self.at], before[self.kept]);
         match self.role {
@@ -124,13 +125,13 @@ impl Gone {
 enum Role {
     /// Counts down as the kept one counts up, and is only tested for zero.
     Left,
-    /// Counts up with the kept one, always as far ahead of it.
+    /// Counts up with the kept one, at a constant distance.
     Ahead,
-    /// Always holds what the kept one does.
+    /// Always equal to the kept one.
     Same,
 }
 
-/// One loop being read for counters.
+/// A loop that is searched for counters to remove.
 struct Reading<'a> {
     source: &'a Program,
     definitions: &'a Definitions<'a>,
@@ -172,7 +173,7 @@ impl Reading<'_> {
                 }
                 continue;
             };
-            // A narrower counter keeps what is known of its bounds.
+            // A bounded counter is preferred, so that its bounds stay known.
             let kept = (0..params.len())
                 .filter(|&k| k != at && up[k] == Some(step))
                 .filter(|&k| gone.iter().all(|other| other.at != k))
@@ -184,8 +185,8 @@ impl Reading<'_> {
         gone
     }
 
-    /// Whether the word at `at` starts and steps as the number at `kept`
-    /// does, so that both always hold the same.
+    /// Returns whether the word at `at` always equals the number at `kept`,
+    /// because both start and step alike.
     fn alike(&self, at: usize, kept: usize, up: &[Option<u64>]) -> bool {
         let (a, b) = (self.initial[at], self.initial[kept]);
         let known = |value| self.source.constant_value(value);
@@ -199,8 +200,9 @@ impl Reading<'_> {
         self.source.values(self.source.region(self.body).params)
     }
 
-    /// Whether parameter `at` is a word read only by sums and scaled, as an
-    /// index is: its distance from another counter joins the sum.
+    /// Returns whether parameter `at` is a word that is only read by additions
+    /// and left shifts, as an index is. Its distance from another counter can
+    /// then become part of the sum.
     fn only_summed(&self, at: usize) -> bool {
         let param = self.params()[at];
         let reads: usize = self
@@ -223,8 +225,11 @@ impl Reading<'_> {
         self.source.class(param) == Class::Word && self.uses[param.index()] == reads
     }
 
-    /// The constant every round steps parameter `at` by with `operation`,
-    /// each step read by nothing but that round and every value a word holds.
+    /// Returns the constant that every round adds to parameter `at` or
+    /// subtracts from it, depending on `operation`.
+    ///
+    /// All the values must fit in a word. A subtraction may only be read by
+    /// the round it belongs to.
     fn stepped(&self, at: usize, operation: Binary) -> Option<u64> {
         let param = self.params()[at];
         let word = self.source.word();
@@ -252,8 +257,8 @@ impl Reading<'_> {
         step.filter(|&by| by != 0)
     }
 
-    /// Every test of parameter `at` against zero, where those and the steps
-    /// each round hands it are all that read it.
+    /// Returns the comparisons of parameter `at` with zero, if nothing else
+    /// reads it except the step of each round.
     fn only_tested(&self, at: usize) -> Option<Vec<ValueId>> {
         let param = self.params()[at];
         let mut tests = Vec::new();
@@ -282,8 +287,8 @@ impl Reading<'_> {
         (self.uses[param.index()] == tests.len() + steps && !tests.is_empty()).then_some(tests)
     }
 
-    /// Whether parameter `at` and each step of it are numbers held exactly:
-    /// bounded, and not wrapping at the word.
+    /// Returns whether parameter `at` and each of its steps are bounded
+    /// numbers that never wrap.
     fn is_exact(&self, at: usize) -> bool {
         let param = self.params()[at];
         let exact = |value: ValueId| {
@@ -298,13 +303,14 @@ impl Reading<'_> {
     }
 }
 
-/// The rewrite: each loop carried without the counters that go.
+/// Rebuilds each loop without the removed counters.
 struct Counters {
     gone: HashMap<RegionId, Vec<Gone>>,
-    /// What each loop being written drops, innermost last.
+    /// For each loop being written, the innermost last, the parameters it
+    /// drops.
     loops: Vec<Option<Vec<bool>>>,
-    /// For each count left that goes, by its old parameter: the count done
-    /// as now written, and the sum it is tested against.
+    /// For each removed counter that counted down, by its old parameter, the
+    /// comparison that replaces its test for zero.
     ending: HashMap<ValueId, Ending>,
 }
 
@@ -344,8 +350,6 @@ impl Pass for Counters {
 }
 
 impl Counters {
-    /// Write the loop of `body` without the counters that go, or copy it
-    /// where none do.
     fn loop_(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -368,7 +372,8 @@ impl Counters {
             .collect();
         let fixed: Vec<_> = gone.iter().map(|gone| gone.fixed(b, &before)).collect();
         self.loops.push(Some(dropped.clone()));
-        let fresh = b.loop_(
+        let fresh = b.loop_at(
+            &kept(&rebuild.held(body), &dropped),
             &kept(&before, &dropped),
             &rebuild.classes(results),
             |b, now| {
@@ -382,8 +387,9 @@ impl Counters {
                         (Role::Ahead, Some(ahead)) => {
                             own[at] = b.binary_at(Class::Word, Binary::Add, done, ahead);
                         }
-                        // Read as it is: a conversion would come before the
-                        // test of a loop, which then is not rotated.
+                        // The value is used without a conversion. A conversion
+                        // would come before the loop's test and prevent the
+                        // loop from being rotated.
                         _ => own[at] = done,
                     }
                 }
@@ -398,9 +404,11 @@ impl Counters {
     }
 }
 
-/// The sum of a pair's starts: a constant where both are, and what is left
-/// where the count done starts from zero, so that a loop whose start is
-/// known is still known to go round.
+/// Returns the sum of a pair's starting values.
+///
+/// If both are constants, or the first starts at zero, no addition is written.
+/// A loop with known starting values can then still be proved to run at least
+/// once.
 fn ending(b: &mut Builder, done: ValueId, left: ValueId) -> ValueId {
     let class = ending_class(b, done, left);
     match (b.known_number(done), b.known_number(left)) {
@@ -412,16 +420,16 @@ fn ending(b: &mut Builder, done: ValueId, left: ValueId) -> ValueId {
     }
 }
 
-/// The class the sum of a pair is held at: exactly, where both are bounded
-/// numbers and a word holds the sum, and otherwise a word, where both wrap
-/// alike.
+/// Returns the class for the sum of a pair: a bounded class if both numbers
+/// are bounded and the sum fits in a word, and otherwise `Word`, where both
+/// sides of the test wrap alike.
 fn ending_class(b: &Builder, done: ValueId, left: ValueId) -> Class {
     let facts = |value: ValueId| b.class(value).facts().filter(|_| !b.class(value).wraps());
     let exact = facts(done).zip(facts(left)).and_then(|(done, left)| {
-        Some(Bounds {
-            low: done.low.checked_add(left.low)?,
-            high: Some(done.high?.checked_add(left.high?)?),
-        })
+        Some(Bounds::new(
+            done.low.checked_add(left.low)?,
+            Some(done.high?.checked_add(left.high?)?),
+        ))
     });
     exact
         .map(Class::Bounded)

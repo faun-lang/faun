@@ -1,20 +1,20 @@
-//! Division by a constant as a multiplication.
+//! Replaces division by a constant with a multiplication.
 //!
-//! With `m` the next whole number at or above `2^s / d`, and `e` how far
-//! `m * d` is past `2^s`, `x / d` is `x * m / 2^s` for every `x` up to `most`
-//! where `e * most < 2^s`. At full width a multiplier may need one
-//! extra bit. Its high product is then added to the dividend before
-//! shifting, using an average to avoid overflow.
+//! To divide by `d`, let `m` be `2^s / d` rounded up, and let `e` be
+//! `m * d - 2^s`. Then `x / d == x * m >> s` for every `x` up to `most`, as
+//! long as `e * most < 2^s`. For a dividend that uses all 32 or 64 bits, `m`
+//! may need one bit more than that. The high product is then averaged with the
+//! dividend before the shift, which can't overflow.
 //!
-//! Whether a number is a multiple of an odd constant is asked of its
-//! product with the constant's inverse, without the remainder.
+//! A test of whether `x` is a multiple of an odd constant multiplies `x` by
+//! the inverse of the constant, without computing a remainder.
 //!
-//! Where division is a routine and no product is cheap, a dividend known to
-//! be below twice the divisor is divided by one comparison instead.
+//! Some targets divide in a routine and have no cheap product. There, a
+//! dividend known to be less than twice the divisor is divided by one
+//! comparison.
 //!
-//! Either way the quotient and the remainder are exact, so each is fitted
-//! to what it can be: below the divisor, or at most the greatest dividend
-//! divided. A target then masks neither.
+//! The quotient and the remainder are always exact, so each gets the narrowest
+//! class that holds it. The target then doesn't have to mask them.
 
 use super::{
     Binary, Bounds, Builder, Class, Direction, Op, Program, Relation, Simplify, ValueId, digits,
@@ -23,7 +23,8 @@ use super::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reciprocal {
-    /// The quotient is the product shifted down, and the product fits a word.
+    /// The quotient is the product shifted right, and the product fits in a
+    /// word.
     Shifted {
         multiplier: u64,
         by: u16,
@@ -33,7 +34,7 @@ enum Reciprocal {
         bits: u16,
         by: u16,
     },
-    /// The multiplier has an implicit bit at `bits`.
+    /// The multiplier is `2^bits + multiplier`.
     Averaged {
         multiplier: u64,
         bits: u16,
@@ -58,7 +59,6 @@ fn reciprocal(divisor: u64, most: u64, high_product_bits: u16) -> Reciprocal {
         return shifted;
     }
     let bits = if u32::try_from(most).is_ok() { 32 } else { 64 };
-    // A native high product can give the exact quotient without a correction.
     let high_bits = if high_product_bits >= 64 { 64 } else { bits };
     if let Some(multiplier) = exact_multiplier(divisor, most, high_bits) {
         return Reciprocal::High {
@@ -75,7 +75,7 @@ fn reciprocal(divisor: u64, most: u64, high_product_bits: u16) -> Reciprocal {
             by,
         };
     }
-    // At this scale the excess is below d < 2^(by + 1), sufficient
+    // At this scale, the excess is below d < 2^(by + 1), which is small enough
     // for every dividend below 2^bits.
     let wide = (1u128 << (bits + by + 1)).div_ceil(u128::from(divisor));
     let multiplier = u64::try_from(wide - (1u128 << bits)).expect("low part of the reciprocal");
@@ -98,7 +98,8 @@ fn exact_multiplier(divisor: u64, most: u64, by: u16) -> Option<u64> {
 }
 
 fn shifted_reciprocal(divisor: u64, most: u64) -> Option<Reciprocal> {
-    // A non-power-of-two divisor leaves at least one unit of excess.
+    // If the divisor isn't a power of two, the excess is at least one, so
+    // `2^by` must be greater than `most`.
     let first = u16::try_from((64 - most.leading_zeros()).max(1)).expect("a bit index fits u16");
     for by in first..64 {
         if let Some(multiplier) = exact_multiplier(divisor, most, by) {
@@ -132,16 +133,17 @@ impl Reciprocal {
                 by,
             } => {
                 let high = high_product(b, value, multiplier, bits);
-                // high <= value, so this average never overflows.
                 let class = b.class(high);
+                // `high` is at most `value`, so neither the difference nor
+                // the average overflows.
                 let difference = b.binary_at(class, Binary::Sub, value, high);
                 let half = shift_down(b, difference, 1);
                 let average = b.binary_at(class, Binary::Add, high, half);
                 shift_down(b, average, by)
             }
         };
-        // Every reciprocal gives the exact quotient of a dividend up to
-        // `most`, so the conversion takes nothing off.
+        // The quotient is exact for every dividend up to `most`, so the
+        // conversion drops no bits.
         b.fit_word(upto(most / divisor), quotient)
     }
 }
@@ -151,10 +153,7 @@ fn shift_down(b: &mut Builder, value: ValueId, by: u16) -> ValueId {
         return value;
     }
     let class = match b.class(value) {
-        Class::Bounded(Bounds { low, high }) => Class::Bounded(Bounds {
-            low: low >> by,
-            high,
-        }),
+        Class::Bounded(Bounds { low, high, .. }) => Class::Bounded(Bounds::new(low >> by, high)),
         class => class,
     };
     b.shift(class, Direction::Down, value, by)
@@ -164,8 +163,8 @@ fn high_product(b: &mut Builder, value: ValueId, multiplier: u64, bits: u16) -> 
     match (bits, b.word().bits()) {
         (32, _) => {
             let multiplier = number(b, multiplier);
-            let product = b.binary_at(upto(u64::MAX), Binary::Mul, value, multiplier);
             // Both factors are below 2^32, so the product never wraps.
+            let product = b.binary_at(upto(u64::MAX), Binary::Mul, value, multiplier);
             let high = shift_down(b, product, 32);
             b.fit_word(upto(u64::from(u32::MAX)), high)
         }
@@ -180,10 +179,7 @@ fn high_product(b: &mut Builder, value: ValueId, multiplier: u64, bits: u16) -> 
 }
 
 const fn upto(high: u64) -> Class {
-    Class::Bounded(Bounds {
-        low: 0,
-        high: Some(high),
-    })
+    Class::Bounded(Bounds::new(0, Some(high)))
 }
 
 fn number(b: &mut Builder, number: u64) -> ValueId {
@@ -225,8 +221,6 @@ impl Simplify<'_> {
         } else {
             divided_constant(b, value, divisor, bound, wanted)
         };
-        // The answer is the exact quotient or remainder, which the result's
-        // class holds.
         let answer = if b.class(answer).fits(class, self.word) {
             answer
         } else {
@@ -236,10 +230,11 @@ impl Simplify<'_> {
         true
     }
 
-    /// Where division is a routine, a number below twice a constant divisor
-    /// is divided by comparing it with the divisor and, at or past it,
-    /// subtracting the divisor once: the quotient is that one bit. Below the
-    /// divisor it is its own remainder.
+    /// Divides a dividend that is less than twice the divisor with one
+    /// comparison, for targets that divide in a routine.
+    ///
+    /// The quotient is zero or one, and the remainder is the dividend with the
+    /// divisor subtracted at most once.
     fn subtracted_once(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -258,8 +253,6 @@ impl Simplify<'_> {
         let below = |b: &mut Builder| match wanted {
             Divided::Quotient => b.constant(class, 0),
             Divided::Remainder if b.class(value).fits(class, self.word) => value,
-            // Below the divisor the number is its remainder, which the
-            // result's class holds.
             Divided::Remainder => b.fit_word(class, value),
         };
         let answer = if most < divisor {
@@ -288,8 +281,8 @@ impl Simplify<'_> {
         true
     }
 
-    /// The divisor, and the most the dividend can be, where that is below
-    /// twice the divisor and the answer is a machine number.
+    /// Returns the divisor and the largest possible dividend, if the dividend
+    /// is less than twice the divisor and the result is a machine number.
     fn below_twice(
         &self,
         source: &Program,
@@ -330,8 +323,8 @@ fn divided_constant(
     } else {
         b.convert(class, value)
     };
-    // Above half a full word the quotient is a bit, and the rounded
-    // reciprocal could need a scale of 2^128.
+    // For such a large divisor, the quotient is zero or one. The reciprocal
+    // could need a scale of 2^128.
     let quotient = if divisor > u64::MAX / 2 {
         let divisor = number(b, divisor);
         let less = b.compare(Relation::Less, value, divisor);
@@ -348,17 +341,18 @@ fn divided_constant(
             let divided = number(b, divisor);
             let whole = b.binary_at(class, Binary::Mul, quotient, divided);
             let remainder = b.binary_at(class, Binary::Sub, value, whole);
-            // The quotient is exact, so what is left is below the divisor.
+            // The quotient is exact, so the remainder is below the divisor.
             b.fit_word(upto(divisor - 1), remainder)
         }
     }
 }
 
-/// The quotient of `value` by `divisor`. A multiplier that needs an extra
-/// bit costs a difference, a sum and a shift more than one that does not.
-/// An even divisor's factors of two are first taken off the dividend as
-/// well, `x / 1000` as `(x >> 3) / 125`: a smaller dividend may not need
-/// the extra bit.
+/// Divides `value` by `divisor`.
+///
+/// A multiplier that needs an extra bit costs a difference, a sum and a shift
+/// more. For an even divisor, that can often be avoided by dividing by its
+/// factors of two first. For example, `x / 1000` becomes `(x >> 3) / 125`,
+/// where the dividend is three bits shorter.
 fn halved_quotient(b: &mut Builder, value: ValueId, divisor: u64, bound: DividendBound) -> ValueId {
     let DividendBound {
         most,
@@ -377,9 +371,12 @@ fn halved_quotient(b: &mut Builder, value: ValueId, divisor: u64, bound: Dividen
     halved.quotient(b, shifted, odd, least)
 }
 
-/// The inverse of an odd `number` modulo `2^64`, which is its inverse
-/// modulo every smaller power of two too. Each Newton step doubles the
-/// bits that are right, and an odd number is its own inverse to three.
+/// Returns the inverse of an odd `number` modulo `2^64`, which is also its
+/// inverse modulo every smaller power of two.
+///
+/// It uses Newton's method, where each step doubles the number of correct
+/// bits. An odd number is its own inverse modulo `2^3`, so five steps are
+/// enough.
 fn odd_inverse(number: u64) -> u64 {
     (0..5).fold(number, |inverse, _| {
         inverse.wrapping_mul(2u64.wrapping_sub(number.wrapping_mul(inverse)))
@@ -387,17 +384,18 @@ fn odd_inverse(number: u64) -> u64 {
 }
 
 impl Simplify<'_> {
-    /// Whether a number is a multiple of an odd constant `c`, asked by
-    /// comparing its remainder with nought, as a product and a comparison
-    /// where a product is cheap.
+    /// Replaces the test `x % c == 0`, for an odd constant `c`, with a
+    /// multiplication and a comparison.
     ///
-    /// Multiplying by the inverse of `c` modulo `2^w` takes each multiple
-    /// `c * q` to `q`, and is one to one on the numbers below `2^w`. So for
-    /// `x` at most `most`, below `2^w`, `x * inverse` modulo `2^w` is at most
-    /// `most / c` exactly where `x` is a multiple of `c`: a multiple's `q`
-    /// is, and a number past that is no multiple below `2^w`. The remainder
-    /// must be read by nothing else, and the number held in a word. An even
-    /// divisor would need the product rotated, and a power of two is a mask.
+    /// Let `w` be the width of a word. Multiplying by the inverse of `c`
+    /// modulo `2^w` maps each multiple `c * q` to `q`. It also maps different
+    /// numbers to different results. So for `x` up to `most`, the product is
+    /// at most `most / c` exactly if `x` is a multiple of `c`, because the
+    /// multiples already take up all of those results.
+    ///
+    /// Nothing else may read the remainder, and `x` must fit in a word. An
+    /// even divisor would need the product rotated. A power of two is tested
+    /// with a mask instead.
     pub(super) fn divisible(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -443,9 +441,11 @@ impl Simplify<'_> {
         true
     }
 
-    /// The number and the constant divisor of a remainder `tested` is, or
-    /// is converted from to a class that holds it, where nothing else reads
-    /// the remainder.
+    /// Matches a remainder by a constant, and returns the dividend and the
+    /// divisor.
+    ///
+    /// `tested` may also be a conversion of the remainder to a class that
+    /// holds it. Nothing else may read either value.
     fn remainder_read(&self, source: &Program, tested: ValueId) -> Option<(ValueId, u64)> {
         let mut remainder = tested;
         let mut holds = Class::Word;
@@ -468,26 +468,27 @@ impl Simplify<'_> {
         (self.uses[remainder.index()] == 1 && scalar && kept).then_some((left, divisor))
     }
 
-    /// The power of two above every number of `class`, where a natural
-    /// below it is an immediate on this target. Elsewhere testing against
-    /// it costs more than dividing naturals: on wasm32 the `cell-split`
-    /// probe burned 18% more fuel.
+    /// Returns the first power of two above every number in `class`, if
+    /// naturals below it are immediate on this target.
+    ///
+    /// If they aren't, the test against the limit costs more than dividing
+    /// naturals. On wasm32 it made the `cell-split` probe use 18% more fuel.
     fn immediate_limit(&self, class: Class) -> Option<u64> {
         let limit = class
             .facts()?
             .high?
             .checked_add(1)?
             .checked_next_power_of_two()?;
-        (limit <= crate::ir::natural::half(self.immediate_bits?)).then_some(limit)
+        (limit <= crate::ir::natural::half(self.word.bits())).then_some(limit)
     }
 
-    /// A bounded number divided by a natural no bound is known of, without
-    /// dividing naturals: a divisor past the dividend's bound leaves a
-    /// quotient of zero and the dividend as remainder, and any other is a
-    /// machine number.
+    /// Divides a bounded number by a natural of unknown size without dividing
+    /// naturals.
     ///
-    /// The divisor is tested against a power of two, which legalization
-    /// reads off an immediate natural.
+    /// If the divisor is larger than any possible dividend, the quotient is
+    /// zero and the remainder is the dividend. Any other divisor is a machine
+    /// number. The divisor is compared with a power of two, which legalization
+    /// can test directly on an immediate natural.
     pub(super) fn divided_by_natural(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -536,8 +537,8 @@ impl Simplify<'_> {
         true
     }
 
-    /// The product of two numbers of at most 64 bits, divided by `2^64`, as
-    /// its high half rather than a quotient of naturals.
+    /// Computes `x * y / 2^64`, for numbers of up to 64 bits, as the high half
+    /// of their product.
     pub(super) fn high_half(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -546,9 +547,7 @@ impl Simplify<'_> {
         divisor: ValueId,
         result: ValueId,
     ) -> bool {
-        let Some(word_bits) = self.immediate_bits else {
-            return false;
-        };
+        let word_bits = self.word.bits();
         let Some(Op::Binary {
             op: Binary::Mul,
             left,
@@ -587,9 +586,9 @@ mod tests {
     use crate::ir::{FunctionId, Layout, Optimization, split_tests, validate};
     use num_bigint::BigUint;
 
-    /// `build` as the entry of a program on a 64-bit word, given one
-    /// parameter of `class`, simplified as after legalization for a target
-    /// that divides by a constant through a high product.
+    /// Builds a 64-bit program whose entry is `build` with one parameter of
+    /// `class`. It is simplified as after legalization, for a target with a
+    /// cheap high product.
     fn legalized(class: Class, build: impl FnOnce(&mut Builder, ValueId)) -> Program {
         let (mut p, main) = Program::new_with_params("main", &[("x", class)]);
         p.bind_layout(Layout { word_bits: 64 }).unwrap();
@@ -617,21 +616,22 @@ mod tests {
         u64::try_from(&values[0]).expect("a word")
     }
 
-    /// The classes narrower than a word of the conversions in `p` that
-    /// can take something off.
+    /// Returns the classes of the conversions in `p` that are narrower than a
+    /// word and can drop bits.
     fn masks(p: &Program) -> Vec<Class> {
-        let whole = crate::ir::conversions_taking_nothing(p);
+        let facts = crate::ir::ValueFacts::of(p);
         let body = p.function(p.entry()).body().expect("a body");
         p.walk_within(body)
-            .filter(|&(op, results)| matches!(op, Op::Convert { .. }) && !whole[results[0].index()])
+            .filter(|&(op, results)| {
+                matches!(op, Op::Convert { .. }) && !facts.is_lossless(results[0])
+            })
             .map(|(_, results)| p.class(results[0]))
             .filter(|class| class.width().is_some_and(|bits| bits < 64))
             .collect()
     }
 
-    /// A remainder and a quotient by a constant are exact, so converting
-    /// either to what it can be takes nothing off. A conversion to less
-    /// than the quotient can be still does.
+    /// Converting an exact quotient or remainder to its range drops no bits. A
+    /// conversion to a narrower class still does.
     #[test]
     fn division_by_a_constant_leaves_no_mask_it_proved() {
         let prime = 1_000_000_007;
@@ -671,14 +671,11 @@ mod tests {
         }
     }
 
-    /// An even divisor halves the dividend first, which takes one that is
-    /// never zero below the least it could be.
+    /// Halving the dividend also halves its lower bound. Here the bound of one
+    /// becomes zero.
     #[test]
     fn halving_a_dividend_lowers_its_least() {
-        let class = Class::Bounded(Bounds {
-            low: 1,
-            high: Some(u64::MAX),
-        });
+        let class = Class::Bounded(Bounds::new(1, Some(u64::MAX)));
         let p = legalized(class, |b, x| {
             let divisor = number(b, 14);
             let quotient = b.binary_at(upto(u64::MAX), Binary::Div, x, divisor);
@@ -729,7 +726,7 @@ mod tests {
         p.walk_within(body).filter(|(op, _)| expected(op)).count()
     }
 
-    /// The quotient and remainder of a word by `divisor`, summed.
+    /// Builds `x / divisor + x % divisor`.
     fn divided_word(divisor: u64) -> Program {
         legalized(Class::Word, |b, x| {
             let divisor = b.constant(Class::Word, divisor);
@@ -753,8 +750,8 @@ mod tests {
     }
 
     /// Dividing a word by 1000 needs a multiplier of 65 bits, and so an
-    /// average; dividing it by 8 first leaves 61 bits, which 125 divides
-    /// with a multiplier of 64.
+    /// average. Dividing by 8 first leaves a dividend of 61 bits, for which
+    /// 125 only needs 64 bits.
     #[test]
     fn an_even_divisor_halves_the_dividend_where_that_saves_an_average() {
         let p = divided_word(1000);
@@ -764,7 +761,6 @@ mod tests {
         }
     }
 
-    /// 7 has no factor of two to take off.
     #[test]
     fn an_odd_divisor_keeps_its_average() {
         let p = divided_word(7);
@@ -774,8 +770,8 @@ mod tests {
         }
     }
 
-    /// Whether a number of `class` is a multiple of `divisor`, asked of its
-    /// remainder converted to `held`.
+    /// Builds `x % divisor == 0`, with the remainder converted to `held`
+    /// first.
     fn multiple(class: Class, divisor: u64, held: Class) -> Program {
         legalized(class, |b, x| {
             let divisor = b.constant(class, divisor);
@@ -787,7 +783,7 @@ mod tests {
         })
     }
 
-    /// Whether `p` still compares a remainder with nought.
+    /// Returns whether `p` still compares a remainder with zero.
     fn divides(p: &Program) -> bool {
         count(p, |op| {
             matches!(
@@ -800,8 +796,6 @@ mod tests {
         }) > 0
     }
 
-    /// A multiple of an odd number is a product with its inverse and a
-    /// comparison, for every number a word holds.
     #[test]
     fn a_multiple_of_an_odd_number_is_tested_by_its_inverse() {
         let thousand = upto(999);
@@ -831,9 +825,8 @@ mod tests {
         }
     }
 
-    /// An even divisor would need the product rotated, a power of two is a
-    /// mask already, and a remainder held where its top bit is lost is
-    /// not the remainder.
+    /// The remainder stays for an even divisor, for a power of two, which is a
+    /// mask already, and for a conversion that drops the remainder's top bit.
     #[test]
     fn other_multiples_keep_their_remainders() {
         for (divisor, held) in [
@@ -855,21 +848,22 @@ mod tests {
         }
     }
 
-    /// The low 64 bits of a product of two numbers divided by `divisor`,
-    /// lowered for a word `word_bits` wide.
+    /// Builds the low 64 bits of `x * y / divisor`, lowered for a word of
+    /// `word_bits`.
     fn divided_product(
         params: [Class; 2],
         divisor: &BigUint,
         word_bits: u16,
     ) -> (Program, FunctionId) {
-        let (p, test) = split_tests::program(&params, &[Class::fixed(64)], |b, args| {
+        let (mut p, test) = split_tests::program(&params, &[Class::fixed(64)], |b, args| {
             let [x, y] = [args[0], args[1]].map(|value| b.convert(Class::Natural, value));
             let product = b.binary(Binary::Mul, x, y);
             let divisor = b.natural(divisor);
             let quotient = b.binary(Binary::Div, product, divisor);
             vec![b.convert(Class::fixed(64), quotient)]
         });
-        let simplified = super::super::simplify(&p, Optimization::Lowered { word_bits });
+        p.bind_word(crate::ir::WordWidth::new(word_bits)).unwrap();
+        let simplified = super::super::simplify(&p, Optimization::Lowered);
         validate(&simplified).expect("a sound program");
         (simplified, test)
     }
@@ -912,14 +906,14 @@ mod tests {
                         params: &params,
                         results: &[whole],
                     };
-                    split_tests::same(&p, test, signature, &cases);
+                    split_tests::same_at(word_bits, &p, test, signature, &cases);
                 }
             }
         }
     }
 
-    /// An operand that may pass 64 bits has more digits than two words
-    /// multiply, and another divisor asks for other bits of the product.
+    /// A natural operand can be longer than 64 bits, and a divisor other than
+    /// 2^64 needs other bits of the product.
     #[test]
     fn other_quotients_of_products_stay_natural() {
         let whole = Class::fixed(64);

@@ -6,7 +6,7 @@ use crate::diagnostic::{
 };
 use crate::types::wrong_type;
 
-/// What a call names.
+/// The function or constructor that a call names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Called<'a> {
     Named(&'a str),
@@ -32,21 +32,25 @@ pub fn miscounted(called: Called<'_>, expected: usize, written: usize) -> Messag
 #[derive(Clone, Debug)]
 pub struct ExtraArgument {
     pub at: ModuleSite,
-    /// It is `_` if it is not known, as a numeral's is not.
+    /// The type, or `_` if it is not known. The type of a numeral is not known.
     pub ty: String,
 }
 
 #[must_use]
 pub fn extra_arguments(error: PassError, extra: &[ExtraArgument]) -> PassError {
-    let error = extra.iter().fold(error, |error, ExtraArgument { at, ty }| {
+    remove_extra_arguments(mark_extra_arguments(error, extra), extra.len())
+}
+
+#[must_use]
+pub fn mark_extra_arguments(error: PassError, extra: &[ExtraArgument]) -> PassError {
+    extra.iter().fold(error, |error, ExtraArgument { at, ty }| {
         let label = if ty == "_" {
             "unexpected argument".to_owned()
         } else {
             format!("unexpected argument of type `{ty}`")
         };
         error.also(at.module, at.span, label)
-    });
-    remove_extra_arguments(error, extra.len())
+    })
 }
 
 #[must_use]
@@ -58,8 +62,40 @@ pub fn remove_extra_arguments(error: PassError, count: usize) -> PassError {
     })
 }
 
-/// `dbg`, at `callee`, has no argument, or the arguments at `extra` after its
-/// own.
+/// Suggests `m.get(k).ok_or(0)` for `m.get(k, 0)`. `call` is the code
+/// `m.get(k`, and `fallback` is `0`.
+#[must_use]
+pub fn fallback_after(call: Span, fallback: Span) -> Rewrite {
+    Rewrite {
+        help: "give the value for an `Error` to `ok_or`".to_owned(),
+        code: vec![
+            Piece::Source(call),
+            Piece::text(").ok_or("),
+            Piece::Source(fallback),
+            Piece::text(")"),
+        ],
+    }
+}
+
+/// The lambda at `lambda` is before `value` in a call of the method `name`.
+#[must_use]
+pub fn lambda_last(lambda: ModuleSite, name: &str, value: Span) -> PassError {
+    Message::new(format!("`{name}` takes its function last"))
+        .at(lambda.module, lambda.span)
+        .rewritten(Rewrite {
+            help: "swap the arguments".to_owned(),
+            code: vec![
+                Piece::Text(format!("{name}(")),
+                Piece::Source(value),
+                Piece::text(", "),
+                Piece::Source(lambda.span),
+                Piece::text(")"),
+            ],
+        })
+}
+
+/// `dbg` takes one argument. The call has none if `extra` is empty. Otherwise
+/// `extra` has the places of the arguments after the first.
 #[must_use]
 pub fn miscounted_dbg(callee: ModuleSite, extra: &[ModuleSite]) -> PassError {
     let given = if extra.is_empty() { 0 } else { extra.len() + 1 };
@@ -87,14 +123,17 @@ pub fn dbg_as_callback() -> Message {
 #[derive(Clone, Copy, Debug)]
 pub struct MissingArguments<'a> {
     pub called: Called<'a>,
-    /// Where the arguments are written, if they are.
+    /// The place of the written arguments, if there are any.
     pub list: Option<ModuleSite>,
     /// The code that names the callee, if a name does.
     pub callee: Option<&'a str>,
     /// The code of the arguments that are written.
     pub given: &'a [String],
-    /// The types of the missing arguments, of which there is at least one.
+    /// The types of the missing arguments. There is at least one, and a type
+    /// that is not known is `_`.
     pub types: &'a [String],
+    /// The position of each missing argument, from zero.
+    pub at: &'a [usize],
 }
 
 #[must_use]
@@ -106,6 +145,7 @@ pub fn missing_arguments(
         callee,
         given,
         types,
+        at,
     }: MissingArguments<'_>,
 ) -> PassError {
     let count = types.len();
@@ -114,6 +154,7 @@ pub fn missing_arguments(
         Called::Named(_) | Called::Unnamed => ("an", "argument"),
     };
     let label = match types {
+        [one] if one == "_" => format!("{article} {noun} is missing"),
         [one] => format!("{article} {noun} of type `{one}` is missing"),
         [init @ .., last] => format!(
             "{count} {noun}s of types `{}` and `{last}` are missing",
@@ -129,7 +170,9 @@ pub fn missing_arguments(
         return error;
     };
     let mut arguments = given.to_vec();
-    arguments.resize(given.len() + count, "…".to_owned());
+    for &at in at {
+        arguments.insert(at.min(arguments.len()), "…".to_owned());
+    }
     let plural = if count == 1 { "" } else { "s" };
     error.help(format!(
         "provide the {noun}{plural}: `{callee}({})`",
@@ -157,8 +200,8 @@ pub fn suggest_builder(error: PassError, function: &str) -> PassError {
     ))
 }
 
-/// `callee` and `given` are the code of the call. The lambda's parameters take
-/// a name that `given` does not mention.
+/// Suggests `|x| f(a, x)` for `f(a)`. `callee` and `given` are the code of the
+/// call. The parameter's name is one that `given` does not contain.
 #[must_use]
 pub fn pass_rest_later(
     error: PassError,
@@ -177,7 +220,7 @@ pub fn pass_rest_later(
     ))
 }
 
-/// Names for the parameters of a suggested lambda.
+/// Returns `name` for one parameter, and `name1, name2` and so on for several.
 pub(crate) fn parameter_names(name: &str, count: usize) -> String {
     if count == 1 {
         return name.to_owned();
@@ -227,14 +270,20 @@ pub fn not_a_function(ty: &str) -> Message {
     ))
 }
 
-#[must_use]
-pub fn miscounted_callback(parameters: usize, arguments: usize) -> Message {
-    const NAMES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
-    let error = Message::new(format!(
+/// Names for the parameters in suggested code.
+const NAMES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+
+fn callback_takes(parameters: usize, arguments: usize) -> Message {
+    Message::new(format!(
         "this callback takes {}, but the call passes {}",
         counted(parameters, "parameter"),
         counted(arguments, "argument")
-    ));
+    ))
+}
+
+#[must_use]
+pub fn miscounted_callback(parameters: usize, arguments: usize) -> Message {
+    let error = callback_takes(parameters, arguments);
     match NAMES.get(..arguments) {
         None | Some([]) => error,
         Some(names) => error.help(format!(
@@ -243,6 +292,24 @@ pub fn miscounted_callback(parameters: usize, arguments: usize) -> Message {
             names.join(", ")
         )),
     }
+}
+
+/// The callback takes several values, and is passed one tuple of them.
+#[must_use]
+pub fn callback_takes_members(callback: ModuleSite, parameters: usize) -> PassError {
+    let error = callback_takes(parameters, 1).at(callback.module, callback.span);
+    let Some(names) = NAMES.get(..parameters) else {
+        return error;
+    };
+    let names = names.join(", ");
+    error.rewritten(Rewrite {
+        help: "take the tuple apart".to_owned(),
+        code: vec![
+            Piece::Text(format!("|({names})| ")),
+            Piece::Source(callback.span),
+            Piece::Text(format!("({names})")),
+        ],
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -319,7 +386,6 @@ impl WrongArgument {
     }
 }
 
-/// Several arguments of one call are wrong.
 #[must_use]
 pub fn wrong_arguments(callee: Callee<'_>, wrong: &[WrongArgument]) -> PassError {
     let [before @ .., last] = wrong else {
@@ -347,8 +413,8 @@ pub fn wrong_arguments(callee: Callee<'_>, wrong: &[WrongArgument]) -> PassError
     callee.mark_definition(error)
 }
 
-/// An unsigned function that reads fields of a parameter is passed a value of
-/// a declared type there.
+/// A function without a signature reads fields of a parameter, so it takes a
+/// record. The call passes it a value of the declared type `passed`.
 #[derive(Clone, Copy, Debug)]
 pub struct FieldReader<'a> {
     pub function: &'a str,
@@ -383,7 +449,8 @@ pub fn reads_fields(
         ))
 }
 
-/// A field of a record builder that its function does not take.
+/// A field in a record builder, `f.{a: x, b: y}`, whose value has a type that
+/// `f` does not take.
 #[derive(Clone, Copy, Debug)]
 pub struct BuiltField<'a> {
     pub field: &'a str,
@@ -430,6 +497,18 @@ pub fn miscounted_builder(function: Option<&str>, parameters: usize) -> Message 
 pub fn value_called(name: &str) -> Message {
     Message::new(format!("`{name}` is a value, not a function"))
         .help(format!("remove the parentheses: `{name}`"))
+}
+
+/// `name(x)`, where the module defines `name = …` and the call passes `count`
+/// arguments.
+#[must_use]
+pub fn value_called_with(name: &str, count: usize) -> Message {
+    let parameters = NAMES
+        .get(..count)
+        .map_or_else(|| "…".to_owned(), |names| names.join(", "));
+    Message::new(format!("`{name}` is a value, not a function")).help(format!(
+        "define it with its parameters: `{name}({parameters}) -> …`"
+    ))
 }
 
 /// A member with parameters is used without a call.

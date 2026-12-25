@@ -20,7 +20,7 @@ use super::program::FunctionBody;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::model::{Arm, Body, ConstId, CtorId, Expr, ExprId, FnId, TypeId};
-use super::{Assumed, Bounds, Program, TypeShape, type_shape};
+use super::{Assumed, Bounds, Intrinsic, Program, TypeShape, type_shape};
 
 /// Skip specialization beyond this many additional definitions.
 const COPIES: usize = 4096;
@@ -399,7 +399,7 @@ fn canonical_classes(
         classes,
     } = emit(program, found, &identity);
     // Width analysis only needs intervals, which are cheaper than relations.
-    let recognised = first.recognition().into_owned();
+    let recognised = first.recognised();
     let fields = super::ranges::fields(&first, &recognised, assumed);
     let buckets = by_class(&first, &fields, &classes)
         .map(|(class, numbers)| (class, flow_type(flow, class), numbers))
@@ -579,7 +579,7 @@ fn solve(program: &Program, layouts: &Layouts) -> Flow {
         ..Flow::default()
     };
     let policies = copy_policies(program);
-    let recognised = program.recognition();
+    let recognised = program.recognised();
     let mut within = vec![false; count];
     for round in &program.graph().rounds {
         for &id in round {
@@ -588,7 +588,7 @@ fn solve(program: &Program, layouts: &Layouts) -> Flow {
         }
         for &id in round {
             followed(program, layouts, &within, &mut flow, id);
-            if (recognised.sequences.get(id.index())).is_some_and(Option::is_some) {
+            if recognised.sequence(id).is_some() {
                 flow.join_lists(layouts, id);
             }
         }
@@ -635,7 +635,7 @@ fn interface(program: &Program, layouts: &Layouts, flow: &mut Flow, id: FnId, po
     }
     starts.push(leaves.len());
     leaves.extend(flow.fresh_leaves(layouts, program.function(id).result));
-    if program.function(id).body().is_none() && !super::split::never_returns(program, id) {
+    if program.function(id).body().is_none() && program.intrinsic(id) != Some(Intrinsic::TooLong) {
         flow.pin(&leaves);
     } else {
         // Every call shares a tagged number's family, so that no family of
@@ -662,17 +662,14 @@ const COPIED: usize = 24;
 /// Analyze a large definition once to avoid spending more on its copies than
 /// specialization saves.
 fn copy_policies(program: &Program) -> Vec<CopyPolicy> {
-    let recognised = program.recognition();
+    let recognised = program.recognised();
     program
         .function_ids()
         .map(|id| {
             let Some(body) = program.function(id).body() else {
                 return CopyPolicy::Shared;
             };
-            if recognised
-                .sequences
-                .get(id.index())
-                .is_some_and(Option::is_some)
+            if recognised.sequence(id).is_some()
                 || super::walk::within(program, body).take(COPIED + 1).count() <= COPIED
             {
                 CopyPolicy::PerFamily
@@ -874,7 +871,7 @@ impl Walker<'_> {
         }
         let returned = self.flow.fresh_leaves(self.layouts, function.result);
         nodes.extend(returned.iter().copied());
-        if super::split::never_returns(self.program, callee) {
+        if self.program.intrinsic(callee) == Some(Intrinsic::TooLong) {
             // A diverging call needs no result families, so it can use the
             // caller's expected families.
         } else if function.body().is_none() {

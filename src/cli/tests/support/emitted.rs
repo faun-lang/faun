@@ -7,6 +7,7 @@ use faun_machine::ir::{
     Binary, Class, Detail, Exit, Offset, Op, Program, RegionId, Relation, Rendering, ValueId,
     Width, block::BlockKind,
 };
+use faun_machine::targets::{prepare, with_claims};
 
 #[path = "../../src/targets.rs"]
 mod targets;
@@ -51,6 +52,8 @@ pub(crate) enum Pattern {
     BufferExtend,
     BlockEqual,
     Find(faun_machine::ir::block::Match),
+    /// A search for any byte.
+    Search,
 }
 
 impl Pattern {
@@ -74,10 +77,7 @@ impl Pattern {
 }
 
 pub(crate) const fn bounded(high: u64) -> Class {
-    Class::Bounded(barb::Bounds {
-        low: 0,
-        high: Some(high),
-    })
+    Class::Bounded(barb::Bounds::new(0, Some(high)))
 }
 
 impl Emitted {
@@ -107,8 +107,8 @@ impl Emitted {
         let optimized = faun_driver::optimize(barb, target);
         let machine = faun_driver::lower_to_machine_ir(&optimized, target).unwrap();
         Self(match stage {
-            Stage::Claims => target.with_claims(&machine),
-            Stage::Target => target.prepare(&machine).unwrap(),
+            Stage::Claims => with_claims(target, &machine),
+            Stage::Target => prepare(target, &machine).unwrap().into_program(),
         })
     }
 
@@ -265,6 +265,9 @@ impl<'a> Function<'a> {
             ) => (at, number(value)) == (wanted, Some(n)),
             (Op::Frame { bytes, align }, Pattern::Frame(n, a)) => bytes == n && align.bytes() == a,
             (Op::Block { block, .. }, Pattern::BlockEqual) => block.kind == BlockKind::Equal,
+            (Op::Block { block, .. }, Pattern::Search) => {
+                matches!(block.kind, BlockKind::Find(_))
+            }
             (Op::Block { block, .. }, Pattern::Find(kind)) => block.kind == BlockKind::Find(kind),
             (op, kind) => kind.matches_kind(op),
         }

@@ -1,5 +1,5 @@
-//! `faun docs`: the standard library's website, and what a package's
-//! exports keep off its pages.
+//! Tests of `faun docs`: the standard library's website, and the definitions
+//! that a package doesn't export, which stay off its pages.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,7 +51,7 @@ fn documents_standard_library() {
     assert!(read(&site.join("combinatorics/index.html")).contains(r#"href="../style.css""#));
     let index = read(&site.join("search-index.js"));
     assert!(index.contains(r#"["List.map","List.html#map","#));
-    // This one's type is on the line below its name.
+    // The type of `fold_lines!` is on the line below its name.
     assert!(index.contains(r#""host/Stdin.html#fold_lines!","(Stdin, s, "#));
     assert!(index.contains("List(a) -> a where a.zero : a & a.add : (a, a) -> a"));
     assert!(index.contains(
@@ -217,6 +217,25 @@ fn warns_of_public_definitions_without_comments() {
 }
 
 #[test]
+fn warns_of_a_module_comment_without_a_blank_line() {
+    let scratch = Package::empty("header-docs");
+    let source = "# Boxes.\nexport {Box}\n\n# A box.\nBox : [Box(Nat)].(\n  \
+         equals : (Box, Box) -> Bool\n)\n";
+    let entry = scratch.write("boxes.fn", source);
+    let site = scratch.root().join("site");
+    let warned = faun_docs(&entry, &site, &[]);
+    let stderr = String::from_utf8_lossy(&warned.stderr);
+    assert!(
+        stderr.contains("the comment above this line is not in the documentation"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("`Box.equals`"),
+        "a derived method needs none"
+    );
+}
+
+#[test]
 fn shows_the_inferred_type_of_a_definition_without_a_signature() {
     let scratch = Package::empty("inferred-docs");
     let entry = scratch.write(
@@ -261,8 +280,8 @@ const WASI_SHAPES: &str = "# Shapes.\n#\n# Printed as text.\n\n\
     # The same shape, shown again.\n  again : Shape -> Shape\n  again(shape) -> shape\n)\n\n\
     # How much a shape covers.\narea : Shape -> Nat\narea(shape) -> shape.width * shape.height\n";
 
-/// The website of a package with a root module for each of two targets, given
-/// out of order.
+/// Builds the website of a package that has a root module for each of two
+/// targets. The modules are given out of order.
 fn document_shapes(scratch: &Package) -> PathBuf {
     let linux = scratch.write("linux/shapes.fn", LINUX_SHAPES);
     let wasi = scratch.write("wasi/shapes.fn", WASI_SHAPES);

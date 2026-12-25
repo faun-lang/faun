@@ -77,17 +77,19 @@ fn types(out: &mut Bytes, code: &Code) {
                 // The same, with the place before the last.
                 "fd_pwrite" | "fd_pread" => (&[I32, I32, I32, I64, I32], &[I32]),
                 "proc_exit" => (&[I32], &[]), // (status)
-                // args_sizes_get: (argc_out, argv_size_out)
-                // args_get: (argv, argv_buf)
+                // args_sizes_get and environ_sizes_get: (count, bytes)
+                // args_get and environ_get: (addresses, strings)
                 // random_get: (buf, buf_len)
                 // fd_filestat_get: (fd, filestat)
-                "args_sizes_get" | "args_get" | "random_get" | "fd_filestat_get" => {
-                    (&[I32; 2], &[I32])
-                }
+                "args_sizes_get" | "args_get" | "environ_sizes_get" | "environ_get"
+                | "random_get" | "fd_filestat_get" => (&[I32; 2], &[I32]),
                 // (dir, lookup flags, path, path_len, open flags, rights,
                 // rights inherited, descriptor flags, opened)
                 "path_open" => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], &[I32]),
-                "fd_close" => (&[I32], &[I32]), // (fd)
+                // (dir, path, path_len, dir, new path, new path_len)
+                "path_rename" => (&[I32; 6], &[I32]),
+                "path_unlink_file" => (&[I32; 3], &[I32]), // (dir, path, path_len)
+                "fd_close" | "fd_sync" => (&[I32], &[I32]), // (fd)
                 "clock_time_get" => (&[I32, I64, I32], &[I32]), // (id, precision, time)
                 other => panic!("no signature for `{other}`"),
             };
@@ -179,12 +181,12 @@ fn pages(code: &Code) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use faun_machine::targets::Target;
+    use faun_machine::programs::image;
 
     use super::*;
 
     fn hello() -> Vec<u8> {
-        crate::Wasm32Wasi.emit(&faun_machine::programs::hello_world())
+        image(&crate::Wasm32Wasi, &faun_machine::programs::hello_world())
     }
 
     #[test]

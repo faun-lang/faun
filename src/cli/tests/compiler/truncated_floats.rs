@@ -1,6 +1,9 @@
-//! A float's integer part where a target converts it with an instruction:
-//! the instruction's answer below 2^63 and the definition's above must be
-//! the exact integer the standard defines, at every edge of the range.
+//! Tests the integer part of a float on targets that convert it with an
+//! instruction.
+//!
+//! The instruction handles values below 2^63 and the definition handles larger
+//! ones. Both must give the exact integer that the standard defines, at every
+//! edge of the range.
 
 use std::fmt::Write as _;
 
@@ -8,8 +11,9 @@ use num_bigint::BigInt;
 
 use crate::support::{self, Package};
 
-/// The integer part of a pattern of `bits` bits, rounded toward zero, as
-/// the standard defines it: exact, and `NotFinite` for an infinity or a NaN.
+/// Returns the integer part of a pattern of `bits` bits, rounded toward zero.
+/// As the standard defines it, the result is exact, and is `NotFinite` for an
+/// infinity or a NaN.
 fn integer_part(pattern: u64, bits: u32) -> String {
     let (precision, field_bits) = if bits == 32 { (23, 8) } else { (52, 11) };
     let field_max = (1 << field_bits) - 1;
@@ -35,9 +39,11 @@ fn integer_part(pattern: u64, bits: u32) -> String {
     (if negative { -magnitude } else { magnitude }).to_string()
 }
 
-/// Patterns at the edges: zeros, subnormals, a half and one, 2^31, 2^63 and
-/// 2^64 and their neighbours, the greatest finite values, the infinities
-/// and NaNs, each of both signs, and a walk of further patterns.
+/// Returns patterns at the edges, each with both signs, and patterns from a
+/// fixed pseudorandom sequence.
+///
+/// The edges are zeros, subnormals, a half, one, 2^31, 2^63 and 2^64 with their
+/// neighbours, the greatest finite values, the infinities and NaNs.
 fn patterns(bits: u32) -> Vec<u64> {
     let one: u64 = if bits == 32 {
         0x3F80_0000
@@ -65,7 +71,8 @@ fn patterns(bits: u32) -> Vec<u64> {
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
         found.push(if bits == 32 { state >> 32 } else { state });
-        // Below 2^65, where the instruction and the definition meet.
+        // A value from 1 up to 2^64. This is on both sides of 2^63, where the
+        // definition takes over from the instruction.
         let near = one + (state >> 58) * unit + (state & (unit - 1));
         found.push(near);
     }
@@ -74,8 +81,9 @@ fn patterns(bits: u32) -> Vec<u64> {
     found
 }
 
-/// A program printing the integer part of each pattern, which it reads
-/// offset by its argument count less one so that nothing is folded.
+/// Returns a program that prints the integer part of each pattern, and what it
+/// should print. The program adds its argument count less one, which is zero,
+/// to each pattern so that nothing is folded.
 fn program() -> (Package, String) {
     let mut source = String::from(
         "
@@ -128,8 +136,9 @@ fn integer_parts_are_exact_at_every_edge() {
     );
 }
 
-/// Range analysis bounds the pattern of a small float below the mask that
-/// takes its sign off, which the pattern's own class cannot hold.
+/// Range analysis gives the pattern of a small float a bound. That bound is
+/// below the mask that clears the sign, so the class of the pattern can't hold
+/// the mask.
 #[test]
 fn converts_a_float_with_a_bounded_pattern() {
     let package = Package::new(

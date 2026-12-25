@@ -1,21 +1,20 @@
-//! The high word of a product of two words, written as the products of
-//! their halves where a target has no instruction multiplying two words
-//! into two.
+//! Computes the high word of a product from the products of half words, for a
+//! target without an instruction for it.
 //!
-//! A natural's digits are multiplied a word by a word, and the runtime asks
-//! for the product's two words as its high word and then its product at the
-//! word. A target with such an instruction answers both from it; one without
-//! has the high word evaluated of the halves of each, a word holding any
-//! product of two halves, which evaluates the low word too: a product of
-//! the same two words after it is that.
+//! The runtime multiplies naturals one word at a time. For each pair of words
+//! it reads the high word of the product, and then the low word. Some targets
+//! have an instruction that gives both. On the others, this pass splits each
+//! word in half, because a word can hold the product of two halves. This also
+//! gives the low word, so a later multiplication of the same two words reuses
+//! it.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Op, Program, ValueId};
 
-/// `program` with each high word of a product written as the products of
-/// halves of words `word_bits` wide.
+/// Rewrites each high product in `program`. `word_bits` is the width of the
+/// target's word.
 #[must_use]
 pub fn expand_high_products(program: &Program, word_bits: u16) -> Program {
     let needed = program.ops.iter().any(|op| {
@@ -41,8 +40,8 @@ pub fn expand_high_products(program: &Program, word_bits: u16) -> Program {
 
 struct Halves {
     word_bits: u16,
-    /// The low word each pair of words' high word evaluated, by the pair
-    /// as rewritten.
+    /// The low word of each product computed so far. The key is the pair of
+    /// factors, as values of the new program.
     lows: HashMap<(ValueId, ValueId), ValueId>,
 }
 
@@ -60,7 +59,7 @@ impl Pass for Halves {
                 rebuild.stands_for(results[0], high);
                 true
             }
-            // Only a product at the word is the low word.
+            // A product in a narrower class isn't the low word.
             Binary::Mul if b.class(x) == super::Class::Word && b.class(y) == super::Class::Word => {
                 let Some(&low) = self.lows.get(&(x, y)) else {
                     return false;

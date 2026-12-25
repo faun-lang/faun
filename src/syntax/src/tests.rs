@@ -253,6 +253,20 @@ fn rejects_what_nests_too_deeply() {
     }
 }
 
+/// Each lambda is inside the one before. Checking a lambda twice would double
+/// the work at every level, and this test would not finish.
+#[test]
+fn checks_nested_alternatives_once() {
+    let nesting = Nesting {
+        head: "f(x) -> ",
+        open: "g(|A(n)| B(",
+        core: "_",
+        close: ") | n)",
+    };
+    let errors = parse(&nesting.source(60)).unwrap_err();
+    assert_eq!(errors[0].late, Some(LateCheck::UngroupedAlternative));
+}
+
 /// A long chain inside another counts in full, though neither is too deep.
 #[test]
 fn counts_the_operand_before_a_chain() {

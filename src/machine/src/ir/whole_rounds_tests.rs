@@ -4,9 +4,8 @@ use super::{Binary, Builder, Class, Program, Relation, ValueId, validate};
 
 const W: Class = Class::Word;
 
-/// Takes `steps` from `count`, one after another, each after a test that
-/// some is left, then goes on to another round. Each test that fails returns
-/// a different number.
+/// Subtracts each of `steps` from `count`, after a test that the count isn't
+/// zero, then continues the loop. Each failed test returns a different number.
 fn take(b: &mut Builder, count: ValueId, sum: ValueId, steps: &[u64]) -> Vec<ValueId> {
     let zero = b.constant(W, 0);
     let none = b.compare(Relation::Equal, count, zero);
@@ -32,8 +31,8 @@ fn take(b: &mut Builder, count: ValueId, sum: ValueId, steps: &[u64]) -> Vec<Val
     )
 }
 
-/// Whether a loop that takes `steps` a round from `count` asks for the total
-/// first. If so, it returns what it did.
+/// Returns whether `ask_totals` rewrites a loop that subtracts `steps` in each
+/// round. If it does, the results must stay the same.
 fn check(count: u64, steps: &[u64]) -> bool {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -54,7 +53,8 @@ fn check(count: u64, steps: &[u64]) -> bool {
         returned(&p, main),
         "{count} {steps:?}"
     );
-    // The tests that remain follow one that failed.
+    // The remaining tests are in the copy for a small count, so there is
+    // nothing left to rewrite.
     assert!(ask_totals(&asked).is_none());
     true
 }

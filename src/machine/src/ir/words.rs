@@ -1,22 +1,22 @@
-//! Naturals known to fit one machine word, and where the word is.
+//! Finds naturals that are known to fit in one machine word.
 
 use std::collections::BTreeMap;
 
 use super::{Class, Op, Program, ValueId};
 
-/// The scalar or literal that exactly represents a natural.
+/// The number or constant that equals a natural.
 #[derive(Clone, Copy)]
 pub(super) enum Word {
     Scalar(ValueId),
     Constant(u64),
 }
 
-/// Every natural a program makes from a scalar or knows as a word-sized
-/// constant, by the value that is it.
+/// Returns the naturals that are converted from a number of at most a word, or
+/// are constants that fit in one.
 pub(super) fn word_values(source: &Program, word_bits: u16) -> BTreeMap<ValueId, Word> {
     let mut words = BTreeMap::new();
-    // Each word written as a constant, so a natural made from one is known
-    // as that constant rather than as the word holding it.
+    // The constants that aren't naturals. A natural converted from one is
+    // recorded as the constant itself.
     let mut constants = BTreeMap::new();
     for body in source.functions().iter().filter_map(super::Function::body) {
         for (op, results) in source.walk_within(body) {

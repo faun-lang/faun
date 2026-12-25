@@ -8,14 +8,15 @@ use crate::parameter;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
+use super::recognised::Recognised;
+use super::sequence::{self, SequenceConstructors};
 use super::{
     Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation, TypeId,
     TypeShape,
 };
 
 pub(crate) fn in_place(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let walks = found(program, &recognised);
     let mut operations = HashMap::default();
     let mut placings = HashMap::default();
@@ -132,7 +133,7 @@ impl Walk {
         let walked = matched.subject;
         let params = program.params(id);
         let list = params[walked];
-        let shape = super::sequence::sequence(program, list)?;
+        let shape = sequence::sequence(program, list)?;
         let (empty, push) = (shape.empty, shape.push);
         let [nil, cons] = super::walk::split_arms(program, matched.arms, empty, push)?;
         let arity = params.len();
@@ -207,16 +208,18 @@ fn inert(program: &Program, body: Body) -> bool {
     })
 }
 
-/// A second input can end the walk before the first one runs out.
-/// Require the recursive call to consume both tails. A search that
-/// returns a short prefix could otherwise copy a long shared input.
+/// Finds a match on a second list that can end the walk before the first list
+/// ends, as when zipping two lists.
+///
+/// The recursive call must take the rest of both lists. Otherwise a search that
+/// returns a short prefix could copy a long shared input.
 fn zipped(program: &Program, walk: &WalkStep, body: Body, base: usize) -> Option<(usize, Body)> {
     let input = super::walk::top_match(program, body)?;
     let ty = *program.params(walk.id).get(input.subject)?;
     if input.subject == walk.acc {
         return None;
     }
-    let other = super::sequence::sequence(program, ty)?;
+    let other = sequence::sequence(program, ty)?;
     let [done, step] = super::walk::split_arms(program, input.arms, other.empty, other.push)?;
     if !inert(program, done.body)
         || find_accumulator_result(program, done.body, walk.acc) != Some(AccumulatorResult::Whole)
@@ -414,7 +417,7 @@ impl Steps<'_> {
                 None
             }
             Expr::Call(callee, args)
-                if self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append)
+                if self.recognised.sequence(callee) == Some(SequenceOperation::Append)
                     && program.atoms(args)[0].0.index() == self.acc =>
             {
                 // An unbound append cannot participate in the recursive step.
@@ -523,17 +526,11 @@ impl Operations {
         recognised: &Recognised,
         list: TypeId,
     ) -> Option<Self> {
-        let crate::sequence::SequenceConstructors {
+        let SequenceConstructors {
             push, recursive, ..
-        } = super::sequence::sequence(program, list)?;
+        } = sequence::sequence(program, list)?;
         let element = program.fields(push)[1 - recursive];
-        let found = recognised.sequence_over(program, SequenceOperation::Length, &[list]);
-        let count = match found {
-            Some(length) => program.function(length).result,
-            None => (0..program.types().len())
-                .map(TypeId::at)
-                .find(|&ty| matches!(super::type_shape(program, ty), TypeShape::Natural { .. }))?,
-        };
+        let count = sequence::count_type(program, recognised, list)?;
         let TypeShape::Natural {
             empty: zero,
             push: succ,
@@ -542,13 +539,12 @@ impl Operations {
         else {
             return None;
         };
-        let length = found.unwrap_or_else(|| super::sequence::write_length(program, list, count));
-        let drop = recognised
-            .sequence_over(program, SequenceOperation::Drop, &[list, count])
-            .unwrap_or_else(|| super::sequence::write_drop(program, list, count));
-        let replace = recognised
-            .sequence_over(program, SequenceOperation::Replace, &[list, count, element])
-            .unwrap_or_else(|| super::sequence::write_replace(program, list, count));
+        let length = sequence::find_or_write_length(program, recognised, list, count);
+        let mut find_or_write = |definition, params: &[TypeId]| {
+            sequence::find_or_write(program, recognised, definition, params)
+        };
+        let drop = find_or_write(&sequence::DROP, &[list, count]);
+        let replace = find_or_write(&sequence::REPLACE, &[list, count, element]);
         Some(Self {
             count,
             zero,
@@ -560,19 +556,15 @@ impl Operations {
     }
 
     fn take_for(self, program: &mut Program, recognised: &Recognised, list: TypeId) -> FnId {
-        recognised
-            .sequence_over(program, SequenceOperation::Take, &[list, self.count])
-            .unwrap_or_else(|| {
-                let reverse = recognised
-                    .sequence_over(program, SequenceOperation::ReverseOnto, &[list, list])
-                    .unwrap_or_else(|| super::sequence::write_reverse_onto(program, list));
-                super::sequence::write_take(program, list, self.count, reverse)
-            })
+        sequence::find_or_write(program, recognised, &sequence::TAKE, &[list, self.count])
     }
 }
 
-/// The walk counting up through the list it writes over. Reading a
-/// nonempty suffix establishes the bound for the replacement.
+/// Writes the variant of a walk that counts an index up through the list and
+/// replaces its elements.
+///
+/// Each replacement comes after the walk found that the list from the index on
+/// isn't empty, so the index is in bounds.
 fn placed(
     program: &mut Program,
     id: FnId,
@@ -773,8 +765,12 @@ fn rewritten(
 }
 
 impl Walk {
-    /// Clip before the first write so even a shared input copies only the
-    /// common prefix. Both empty arms must simply return the accumulator.
+    /// Writes the definition that starts the walk. If a second list can end the
+    /// walk, the first is cut to the shorter length before any write, so that a
+    /// shared list only copies that part.
+    ///
+    /// The cut is safe because the walk returns the accumulator unchanged when
+    /// either list ends.
     fn entry(
         &self,
         program: &mut Program,
@@ -788,10 +784,7 @@ impl Walk {
             Output::Full(_) => None,
             Output::Prefix(other) => {
                 let ty = program.params(id)[other];
-                let length = recognised
-                    .sequence_over(program, SequenceOperation::Length, &[ty])
-                    .filter(|&f| program.function(f).result == ops.count)
-                    .unwrap_or_else(|| super::sequence::write_length(program, ty, ops.count));
+                let length = sequence::find_or_write_length(program, recognised, ty, ops.count);
                 Some(Clip {
                     other,
                     length,
@@ -854,8 +847,8 @@ fn find_empty_calls(
                     let argument = program.atoms(args)[acc];
                     let empty = written[argument.0.index()].is_some_and(|wrote| {
                         let ty = program.params(callee)[acc];
-                        let Some(crate::sequence::SequenceConstructors { empty: nil, .. }) =
-                            super::sequence::sequence(program, ty)
+                        let Some(SequenceConstructors { empty: nil, .. }) =
+                            sequence::sequence(program, ty)
                         else {
                             return false;
                         };

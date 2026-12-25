@@ -6,6 +6,7 @@ use super::{
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
+use crate::check::components::binary_member;
 use crate::check::unimported::constructor_names;
 use crate::diagnostic::{HasAdvice, Message, Rewrite, defect};
 use crate::spelling::{self, closest};
@@ -14,7 +15,7 @@ use faun_diagnostics::calls::{
     self, Called, ExtraArgument, FieldReader, MissingArguments, WrongArgument,
 };
 use faun_diagnostics::types::Expectation;
-use faun_diagnostics::{constructors, methods, returns, types};
+use faun_diagnostics::{constructors, functions, methods, returns, types};
 
 #[derive(Clone, Copy)]
 pub(super) struct PassedArguments<'a> {
@@ -24,15 +25,17 @@ pub(super) struct PassedArguments<'a> {
     pub(super) parameters: &'a [Ty],
 }
 
-/// Why a tag is not a constructor of the declared type expected of it.
+/// The reason that a tag isn't a constructor of the declared type expected
+/// there.
 pub(super) enum MissingConstructor<'a> {
     Undeclared { owner: Symbol, tag: Symbol },
     Unimported(&'a UnimportedConstructor),
 }
 
 impl Checker<'_> {
-    /// Use the signature's variable name to select a `where` member. A nullary
-    /// member is a value and takes no argument list.
+    /// Checks the use of a `where` member such as `a.empty`. The type
+    /// variable's name in the signature selects the member. A member without
+    /// parameters is a value and takes no argument list.
     pub(super) fn associated_call(
         &mut self,
         module: ModuleId,
@@ -70,9 +73,30 @@ impl Checker<'_> {
             })
             .copied()
         else {
+            let taken = self.work.current.iter().find_map(|bound| {
+                let is_method =
+                    bound.reach != Reach::Type && bound.member == member && bound.owner == owner;
+                match bound.ty.view() {
+                    View::Function(taken, _) if is_method => Some(taken.len()),
+                    _ => None,
+                }
+            });
             let name = self.symbols.text(variable);
             let member = self.symbols.text(member);
-            return Err(methods::unbounded_member(name, member).at(module, span));
+            return Err(match (taken, arguments) {
+                (Some(_), Some([receiver, rest @ ..])) => {
+                    let rest = rest.first().map(|first| Span {
+                        start: first.span.start,
+                        end: span.end,
+                    });
+                    return Err(methods::method_of_variable_called(name, member)
+                        .at(module, span)
+                        .rewritten(methods::call_on_first(receiver.span, member, rest)));
+                }
+                (Some(taken), _) => methods::method_of_variable_passed(name, member, taken),
+                (None, _) => methods::unbounded_member(name, member),
+            }
+            .at(module, span));
         };
         let View::Function(parameters, result) = bound.ty.view() else {
             unreachable!("a bound's member is a function")
@@ -206,10 +230,13 @@ impl Checker<'_> {
         }
     }
 
-    /// A declared type passed where an unsigned definition's field reads
-    /// made the parameter a record. A definition that returns a record
-    /// built from the one passed, as an update does, would not take the
-    /// type with a signature either.
+    /// Suggests a signature if a declared type is passed to a definition
+    /// without one. Reading fields of a parameter makes its inferred type a
+    /// record, which doesn't accept the declared type.
+    ///
+    /// There is no suggestion if the definition returns a record built from its
+    /// parameter, as an update does. With a signature, it still wouldn't accept
+    /// the declared type.
     fn passed_to_reader(
         &self,
         error: PassError,
@@ -260,8 +287,8 @@ impl Checker<'_> {
             .any(|function| function.name == definition && function.signature.is_none())
     }
 
-    /// The type `found` declares, if it holds a record that `expected` would
-    /// take.
+    /// Returns the declared type `found` if the record it wraps has every field
+    /// that `expected` reads.
     fn holder_of(&self, expected: Ty, found: Ty) -> Option<Symbol> {
         let (View::Record(read, _), View::Named(owner, _)) = (expected.view(), found.view()) else {
             return None;
@@ -272,7 +299,7 @@ impl Checker<'_> {
             .then_some(owner)
     }
 
-    /// The fields of the record a wrapper type holds.
+    /// Returns the fields of the record that a wrapper type contains.
     fn wrapper_fields(&self, owner: Symbol) -> Option<Vec<Symbol>> {
         let constructor = self.declaration(owner)?.wrapper.as_ref()?.constructor;
         let View::Function(fields, _) = self.env.constructors.get(&constructor)?.ty.view() else {
@@ -325,7 +352,7 @@ impl Checker<'_> {
             .any(|numeral| numeral.module == module && numeral.span == span)
     }
 
-    /// Whether a numeral of some form can have this type.
+    /// Returns whether some numeral, such as `1` or `1.5`, can have this type.
     pub(super) fn is_numeric(&self, ty: Ty) -> bool {
         match ty.view() {
             View::Var(_) | View::Rigid(_) => true,
@@ -396,14 +423,18 @@ impl Checker<'_> {
                 .collect();
             return calls::extra_arguments(error, &extra);
         }
+        let at = self.left_out(module, arguments, argument_types, parameters);
+        let is_given = |position: &usize| !at.contains(position);
+        let given_to = (0..parameter_count)
+            .filter(is_given)
+            .map(|at| parameters[at]);
         let names = &self.names;
         let missing: Vec<String> = self.env.infer.probe(|trial| {
-            for (argument, parameter) in argument_types.iter().zip(parameters) {
+            for (argument, parameter) in argument_types.iter().zip(given_to) {
                 let _ = trial.unify(*argument, parameter);
             }
-            parameters[argument_count..]
-                .iter()
-                .map(|parameter| show(trial.resolve(parameter), names))
+            at.iter()
+                .map(|&at| show(trial.resolve(parameters[at]), names))
                 .collect()
         });
         let parenthesized = Span {
@@ -432,6 +463,7 @@ impl Checker<'_> {
                 callee: written.as_deref(),
                 given: &given,
                 types: &missing,
+                at: &at,
             },
         );
         let Some(name) = written.filter(|_| argument_count > 0) else {
@@ -442,14 +474,52 @@ impl Checker<'_> {
         {
             return calls::suggest_builder(error, &name);
         }
-        if self.is_passed(ModuleSite { module, span }) {
+        if at[0] == argument_count && self.is_passed(ModuleSite { module, span }) {
             return calls::pass_rest_later(error, &name, &given, missing.len());
         }
         error
     }
 
-    /// Whether a call passes the marked code as an argument, where a lambda can
-    /// take its place.
+    /// Returns the positions of the parameters that a call with too few
+    /// arguments leaves out. These are the last ones, unless the arguments fit
+    /// only if others are left out.
+    fn left_out(
+        &self,
+        module: ModuleId,
+        arguments: &[h::Expr],
+        argument_types: &[Ty],
+        parameters: &[Ty],
+    ) -> Vec<usize> {
+        let (given, taken) = (arguments.len(), parameters.len());
+        let could_take = |parameter: usize, argument: usize| {
+            let written = ModuleSite {
+                module,
+                span: arguments[argument].span,
+            };
+            let parameter = self.env.infer.resolve(parameters[parameter]);
+            self.could_be(argument_types[argument], parameter)
+                && (!self.is_numeral(written) || self.is_numeric(parameter))
+        };
+        let last: Vec<usize> = (given..taken).collect();
+        if (0..given).all(|at| could_take(at, at)) {
+            return last;
+        }
+        // Give each argument the first parameter after the one before it that
+        // could take it.
+        let mut left_out = Vec::new();
+        let mut argument = 0;
+        for parameter in 0..taken {
+            if argument < given && could_take(parameter, argument) {
+                argument += 1;
+            } else {
+                left_out.push(parameter);
+            }
+        }
+        if argument == given { left_out } else { last }
+    }
+
+    /// Returns whether the marked code is an argument of a call, where a lambda
+    /// could replace it.
     fn is_passed(&self, ModuleSite { module, span }: ModuleSite) -> bool {
         let passes = |expression: &h::Expr| match &expression.kind {
             h::ExprKind::Call(head, arguments) => {
@@ -464,8 +534,9 @@ impl Checker<'_> {
         self.program.find_expression(module, passes).is_some()
     }
 
-    /// The fields of the record that the constructor `head` takes, as they are
-    /// declared, with their values if the call passes each on its own.
+    /// Returns the fields of the record that the constructor `head` takes, in
+    /// the order they are declared. If the call passes one argument for each
+    /// field, the fields are paired with those values.
     fn fields_to_write(
         &self,
         module: ModuleId,
@@ -497,8 +568,8 @@ impl Checker<'_> {
         Some(written.collect())
     }
 
-    /// The call with its arguments as one tuple, or with a tuple's parts as
-    /// its arguments, where the function takes them so.
+    /// Suggests passing the arguments as one tuple, or the parts of a tuple as
+    /// separate arguments, if that fits the function's parameters.
     fn regrouped(
         &self,
         head: &h::Expr,
@@ -526,15 +597,17 @@ impl Checker<'_> {
         let View::Tuple(members) = self.env.infer.resolve(given).view() else {
             return None;
         };
-        // A part of another type is an error of its own once it is passed.
+        // Suggest this even if a part has the wrong type. That is reported once
+        // the parts are passed separately.
         if matches!(argument.kind, h::ExprKind::Tuple(_)) && members.len() == parameters.len() {
             return Some(calls::tuple_parts(head.span, argument.span));
         }
         fits(members, parameters).then(|| calls::destructured_tuple(argument.span, members.len()))
     }
 
-    /// Unwrap the success of a `Result` and add its failure to the enclosing
-    /// result join. A signed result accepts only its declared tags.
+    /// Checks `value?`. Its type is that of the value in `Ok`, and its error is
+    /// added to the errors that the enclosing body returns. If a signature
+    /// gives the result, only the tags it declares are accepted.
     pub(super) fn try_(
         &mut self,
         module: ModuleId,
@@ -551,12 +624,12 @@ impl Checker<'_> {
         let result = Ty::named(self.prelude.result, vec![ok, error]);
         let cause = Cause::Language(Expectation::QuestionMark);
         self.expect_type(module, value, &operand_ty, &result, cause)?;
-        // Settle the operand first so the join sees the producer's own row.
+        // Settle the operand first, so that the join gets the error row that
+        // the operand produced.
         self.settle(marks)?;
         let Some(Some(join)) = self.work.return_joins.last().copied() else {
             return Err(defect(LEAVING_GUARD).at(ModuleSite { module, span }));
         };
-        // An early `Error` counts as a result input.
         self.record_try(join, span);
         let join_ty = self.join_type(join);
         let returned_error = self.env.infer.fresh();
@@ -583,7 +656,12 @@ impl Checker<'_> {
                 ) {
                     let returned = Ty::named(self.prelude.result, vec![unknown, error]);
                     let error = self.mismatch(module, span, &returned, &join_ty, &reason);
-                    returns::returns_error_early(error)
+                    let error = returns::returns_error_early(error);
+                    if error.advice.help().is_empty() && error.rewrite.is_none() {
+                        returns::name_or_convert_error(error, value.span)
+                    } else {
+                        error
+                    }
                 } else {
                     let [found, expected] = types.map(|ty| show(ty, &self.names));
                     returns::returns_other_error(&found, &expected)
@@ -595,7 +673,8 @@ impl Checker<'_> {
         Ok(ok)
     }
 
-    /// The error of a `?` after a value of the type `ty`, which is known.
+    /// Returns the error for a `?` after a value whose type is known and isn't
+    /// a `Result`.
     fn not_a_result(&self, ty: Ty) -> Option<Message> {
         let ty = self.env.infer.resolve(ty);
         let is_other = match ty.view() {
@@ -655,11 +734,30 @@ impl Checker<'_> {
         expected: &Ty,
         reason: &Mismatch,
     ) -> PassError {
-        // A missing tag or field explains the mismatch directly.
+        if let Some(effect) = self.effect_where_pure(module, span, *expected) {
+            return functions::lambda_must_be_pure(effect).at(module, span);
+        }
+        // Naming the missing tag or field explains the mismatch better than
+        // showing both types.
         let conflict = match reason {
             Mismatch::Conflict(conflict) => *conflict,
             Mismatch::NotAmong { tags, row } => {
+                let is_record = matches!(row.view(), View::Record(..));
+                if is_record
+                    && self.env.infer.resolve(actual) == self.env.infer.resolve(*row)
+                    && self.is_record_written(ModuleSite { module, span })
+                    && !matches!(tags[..], [field] if self.similar_entry(field, *row).is_some())
+                {
+                    let fields: Vec<_> =
+                        tags.iter().map(|field| self.symbols.text(*field)).collect();
+                    return types::record_needs(&fields).at(module, span);
+                }
                 let error = reason.message(&self.names).at(module, span);
+                let error = if is_record {
+                    self.mark_missing(error, reason)
+                } else {
+                    error
+                };
                 if let [tag] = tags[..]
                     && let Some(similar) = self.similar_entry(tag, *row)
                 {
@@ -686,8 +784,15 @@ impl Checker<'_> {
         let actual = self.env.infer.resolve(actual);
         let types = [actual, self.env.infer.resolve(expected)];
         if let Some(counts) = callback_counts(&self.env.infer.resolve(expected), &actual) {
-            let error = calls::miscounted_callback(counts.parameter_count, counts.argument_count);
-            return error.at(module, span);
+            let is_tuple = matches!(types[1].view(), View::Function([only], _)
+                if matches!(self.env.infer.resolve(*only).view(), View::Tuple(members)
+                    if members.len() == counts.parameter_count));
+            return if is_tuple {
+                calls::callback_takes_members(ModuleSite { module, span }, counts.parameter_count)
+            } else {
+                calls::miscounted_callback(counts.parameter_count, counts.argument_count)
+                    .at(module, span)
+            };
         }
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
         let shown = show_mismatch(self.env.infer.resolve(expected), actual, &self.names);
@@ -718,12 +823,80 @@ impl Checker<'_> {
         {
             return error;
         }
-        let error = self.convert(error, actual, expected);
+        let is_list = matches!(actual.view(), View::Named(owner, _) if owner == self.prelude.list);
+        if is_list && let Some(error) = self.meant_as_list(error.clone(), expected) {
+            return error;
+        }
+        let at = ModuleSite { module, span };
+        let error = match self.missing_operator(at, actual, expected) {
+            Some(bound) => methods::numbers_need_bound(error, &bound),
+            None => self.convert(error, actual, expected),
+        };
         types::because_of_conflict(error, conflict)
     }
 
-    /// Whether the marked code is a block that returns `{}` for want of a last
-    /// value.
+    /// Finds an effect in the lambda at `span` if `expected` is the type of a
+    /// pure function.
+    ///
+    /// The effect is reported before any difference in the lambda's errors or
+    /// result, because those are then no reason to change it.
+    fn effect_where_pure(&self, module: ModuleId, span: Span, expected: Ty) -> Option<&str> {
+        let expected = self.env.infer.resolve(expected);
+        if !matches!(expected.view(), View::Function(..)) || expected.arrow() == Arrow::Effect {
+            return None;
+        }
+        let is_lambda = |expression: &h::Expr| {
+            expression.span == span && matches!(expression.kind, h::ExprKind::Lambda(..))
+        };
+        self.program.find_expression(module, is_lambda)?;
+        let effect = |expression: &h::Expr| {
+            let name = match &expression.kind {
+                h::ExprKind::Global(name) | h::ExprKind::Method(_, name, ..) => {
+                    self.symbols.spelling(*name)
+                }
+                _ => return None,
+            };
+            name.ends_with('!').then_some(name)
+        };
+        let is_effect = |expression: &h::Expr| {
+            span.start <= expression.span.start
+                && expression.span.end <= span.end
+                && effect(expression).is_some()
+        };
+        effect(self.program.find_expression(module, is_effect)?)
+    }
+
+    /// Returns the bound that lets `2 * 3` have the type of a signature's type
+    /// variable. Without the bound, the numbers have the type that numbers
+    /// default to.
+    fn missing_operator(&self, at: ModuleSite, actual: Ty, expected: Ty) -> Option<String> {
+        let variable = self.names.variable(expected)?;
+        if actual != Ty::named(self.prelude.nat, Vec::new()) {
+            return None;
+        }
+        let marked = self.program.find_expression(at.module, |expression| {
+            expression.span == at.span && matches!(expression.kind, h::ExprKind::Binary(..))
+        })?;
+        let h::ExprKind::Binary(operator, left, right) = &marked.kind else {
+            return None;
+        };
+        let is_number = |side: &h::Expr| matches!(side.kind, h::ExprKind::Number(_));
+        let method = binary_member(*operator);
+        // The expression is a `Nat`, so the operator isn't a comparison, which
+        // would return a `Bool`. It returns the type of its operands.
+        (is_number(left) && is_number(right))
+            .then(|| format!("{variable}.{method} : ({variable}, {variable}) -> {variable}"))
+    }
+
+    fn is_record_written(&self, at: ModuleSite) -> bool {
+        let is_record = |expression: &h::Expr| {
+            expression.span == at.span && matches!(expression.kind, h::ExprKind::Record(_))
+        };
+        self.program.find_expression(at.module, is_record).is_some()
+    }
+
+    /// Returns whether the marked code is a block without a last value, which
+    /// returns `{}`.
     fn ends_empty(&self, at: ModuleSite) -> bool {
         self.program
             .find_expression(at.module, |expression| {
@@ -744,9 +917,12 @@ impl Checker<'_> {
         closest(self.symbols.spelling(name), entries)
     }
 
-    /// A capitalized name that is not a constructor in scope is a structural
-    /// tag, so a misspelled or unimported constructor only fails to match the
-    /// declared type expected of it.
+    /// Returns why the tag in `actual` isn't a constructor of the declared type
+    /// `expected`.
+    ///
+    /// A capitalised name that isn't a constructor in scope is read as a tag. A
+    /// misspelled or unimported constructor therefore causes no error until its
+    /// type is compared with the expected one.
     pub(super) fn missing_constructor(
         &self,
         module: ModuleId,
@@ -772,14 +948,19 @@ impl Checker<'_> {
 
     fn undeclared_constructor(&self, module: ModuleId, owner: Symbol, tag: Symbol) -> Message {
         let error = constructors::unknown(self.symbols.spelling(owner), self.symbols.text(tag));
+        if owner == self.prelude.result
+            && spelling::familiar_constructor(self.symbols.text(tag)).is_none()
+        {
+            return constructors::wrap_in_error(error, self.symbols.text(tag));
+        }
         match self.similar_constructor(module, owner, tag) {
             Some(similar) => error.did_you_mean(Some(similar)),
             None => self.name_constructors(error, module, owner),
         }
     }
 
-    /// Suggest only what the module can name: a type may keep its constructors
-    /// to itself.
+    /// Suggests only constructors that the module can name, because a type may
+    /// keep its constructors private.
     fn similar_constructor(&self, module: ModuleId, owner: Symbol, tag: Symbol) -> Option<&str> {
         let visible = &self.program.visible_constructors[&module];
         let constructors: Vec<&str> = constructor_names(self.declaration(owner)?)
@@ -814,7 +995,8 @@ impl Checker<'_> {
         Scheme { variables, ty }
     }
 
-    /// Track names with free variables so generalization can find them cheaply.
+    /// Sets the type of `name`, and records in `open` whether it has free
+    /// variables. Generalization then checks only the names in `open`.
     pub(super) fn set_value(&mut self, name: Symbol, scheme: Scheme) {
         if free_scheme(&scheme).is_empty() {
             self.env.open.remove(&name);
@@ -824,8 +1006,12 @@ impl Checker<'_> {
         self.env.values.insert(name, scheme);
     }
 
-    /// Leave variables free when definitions outside the current component
-    /// refer to them, and in a top-level value, which is never generic.
+    /// Returns the type variables that generalization must leave free. These
+    /// are the free variables of definitions outside `excluded`, and those of
+    /// top-level values without a signature.
+    ///
+    /// Such a value is never generic, so its variables count even if it is in
+    /// `excluded`.
     pub(super) fn fixed(&self, excluded: &HashSet<Symbol>) -> HashSet<u32> {
         self.env
             .open
@@ -833,8 +1019,9 @@ impl Checker<'_> {
             .filter(|name| !excluded.contains(name) || self.work.held.contains(name))
             .flat_map(|name| {
                 let scheme = &self.env.values[name];
-                // A held value's type is still its provisional one, which
-                // inference has since linked to what its body built.
+                // The type of a held value is still the provisional one.
+                // Inference has since linked its variables to the types found
+                // in the value's body, so resolve it first.
                 free_variables(self.env.infer.resolve(scheme.ty))
                     .into_iter()
                     .filter(|variable| !scheme.variables.contains(variable))

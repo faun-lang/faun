@@ -2,7 +2,7 @@
 
 use faun_driver::test_support::lower;
 use faun_machine::ir::{Binary, Class, Offset, Program, Width};
-use faun_machine::targets::Target as _;
+use faun_machine::targets::{Accepted, SymbolTable, Target as _, compile};
 
 use super::shared::unless_busy;
 use super::{RUNNER, TARGET};
@@ -63,14 +63,17 @@ fn program() -> Program {
 fn execute(p: &Program, label: &str, verify: impl Fn(u128, std::process::Output)) {
     use std::fs;
     use std::process::Command;
-    let image = TARGET.compile_machine_ir(p).expect("runtime compilation");
+    let image = compile(&TARGET, p, SymbolTable::Omitted).expect("runtime compilation");
     let dir = std::env::temp_dir().join(format!(
         "faun-bigint-{label}-{}-{}",
         TARGET.name(),
         std::process::id()
     ));
     fs::create_dir_all(&dir).unwrap();
-    let path = TARGET.write(&image, &dir.join("program")).unwrap();
+    let path = TARGET
+        .image_file()
+        .write(&image, &dir.join("program"))
+        .unwrap();
     for extra in [0, 2] {
         let mut command = RUNNER.map_or_else(
             || Command::new(&path),
@@ -92,10 +95,8 @@ fn execute(p: &Program, label: &str, verify: impl Fn(u128, std::process::Output)
 #[test]
 fn runtime_naturals_write_all_result_bytes() {
     let p = program();
-    assert!(
-        TARGET.accepts(&p).is_err(),
-        "raw emission is not bigint legalization"
-    );
+    let refused = Accepted::by(&TARGET, p.clone()).unwrap_err();
+    assert!(refused.contains("unbounded naturals"), "{refused}");
     execute(&p, "full-bytes", |extra, output| {
         assert!(
             output.status.success(),

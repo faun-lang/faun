@@ -1,8 +1,8 @@
 use faun_machine::ir::{Binary, Class, Offset, Program, Relation, Width};
 use faun_machine::programs::abi::{self, Transfer};
 
-// The shared runner checks raw emission, without pruning results or fitting
-// the ABI first.
+// The shared runner emits a program as it is. It doesn't remove unused results
+// or fit the program to the calling convention first.
 use super::shared::status as execute;
 
 #[test]
@@ -69,7 +69,8 @@ fn recursion_keeps_stack_values_separate() {
         let mut args = vec![b.constant(Class::Word, 4)];
         args.extend((1..=15).map(|n| b.constant(Class::Word, n)));
         let returned = b.call(recurse, &args);
-        // Four reversals and additions give 3*x + 2*(16-x) = 32+x.
+        // Four calls reverse the arguments and add to them. So `x` becomes
+        // `3*x + 2*(16 - x)`, which is `32 + x`.
         let mut passed = b.constant(Class::Word, 0);
         for (value, expected) in returned.into_iter().zip(33..=47) {
             let expected = b.constant(Class::Word, expected);

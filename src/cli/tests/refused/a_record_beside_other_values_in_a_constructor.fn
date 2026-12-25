@@ -1,0 +1,6 @@
+P : [P({x: Nat}, Nat)]
+
+across : P -> Nat
+across(p) -> p.x
+
+expect across(P({x: 1}, 2)) == 1

@@ -1,0 +1,5 @@
+size : Nat -> Str
+size(0..3) -> "small"
+size(4..9) -> "large"
+size(2..7) -> "medium"
+size(_) -> "huge"

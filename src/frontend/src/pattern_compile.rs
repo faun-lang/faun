@@ -554,24 +554,22 @@ impl Compiler<'_> {
         }
     }
 
+    /// Ends a branch that no row matches. Coverage was checked before, so no
+    /// value takes this branch: a subject's type has no values, or an earlier
+    /// test on the same value rules the branch out.
     fn unmatched(&self, subjects: &[Subject]) -> Result<Decision, StepError> {
-        // A function taking `[]` has no clauses because it cannot be
-        // called.
-        let uninhabited = subjects.iter().find(
-            |subject| matches!(subject.ty.kind(), TypeKind::Variants(tags) if tags.is_empty()),
-        );
-        if let Some(subject) = uninhabited {
-            return Ok(Decision::Unreachable {
-                subject: subject.value,
-                ty: subject.ty,
-            });
+        let unreachable = |subject: &Subject| Decision::Unreachable {
+            subject: subject.value,
+            ty: subject.ty,
+        };
+        for subject in subjects {
+            if !subject.ty.has_values(self.data, self.symbols)? {
+                return Ok(unreachable(subject));
+            }
         }
         match &self.run_out {
             RunOut::NonExhaustive => Err(defect("these clauses are not exhaustive").into()),
-            RunOut::Unreachable(subject) => Ok(Decision::Unreachable {
-                subject: subject.value,
-                ty: subject.ty,
-            }),
+            RunOut::Unreachable(subject) => Ok(unreachable(subject)),
         }
     }
 

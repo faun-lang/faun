@@ -1,5 +1,5 @@
-//! What the compiler warns of. `docs/diagnostics.md` says what deserves a
-//! warning.
+//! The compiler's warnings. `docs/diagnostics.md` describes the kind of code
+//! that deserves one.
 
 use crate::ERRORS_SHOWN;
 use crate::Span;
@@ -12,7 +12,8 @@ pub enum Warning {
         name: String,
         kind: UnusedBinding,
     },
-    /// A line is a `Result` alone, `value` as written.
+    /// A line whose value is a `Result`, which nothing reads. `value` is the
+    /// line's code.
     IgnoredResult {
         value: String,
         around: Around,
@@ -24,8 +25,7 @@ pub enum Warning {
     UnusedImport {
         name: String,
     },
-    /// Neither an export, `main!`, a method nor an expectation reaches a
-    /// definition.
+    /// A definition that no export, `main!`, method or expectation reaches.
     UnusedDefinition {
         name: String,
     },
@@ -33,7 +33,8 @@ pub enum Warning {
     CertainTest {
         instead: InsteadOfTest,
     },
-    /// A test of numbers has one result, whatever they are.
+    /// A test of numbers that has the same result for all of them, such as
+    /// `n >= 0` for a `Nat`.
     DecidedTest {
         result: Always,
         certainty: Certainty,
@@ -42,16 +43,17 @@ pub enum Warning {
     },
     ComparedWithItself {
         result: Always,
-        /// The method that the operator calls, which says that it was meant.
+        /// The method that the operator calls. Code that calls it directly
+        /// shows that the comparison is deliberate.
         method: &'static str,
-        /// The test for the NaN, `x.is_nan()`, that this one may be meant as.
+        /// The test `x.is_nan()`, if the comparison may be meant as one.
         nan: Option<String>,
     },
     /// Both branches of an `if` are the same code.
     SameBranches,
     /// A line returns early what the lines after it return.
     SameEarlyReturn,
-    /// A test is made again where it is known to be false.
+    /// A test is repeated where the first one is known to have failed.
     FailedTest {
         first: Span,
     },
@@ -69,11 +71,13 @@ pub enum Warning {
     SelfComparison,
     /// An expectation is `True` whatever the code does.
     CertainExpectation,
-    /// A `dbg` is in the program, whether or not it writes here.
+    /// A `dbg` is left in the program. It gets a warning even in a build, where
+    /// it writes nothing.
     LeftInDbg,
 }
 
-/// What a line can do with an error, by the function that it is in.
+/// The function around a line that ignores a `Result`. It decides how the line
+/// can handle the error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Around {
     /// It returns a `Result`, so `?` returns the error.
@@ -92,7 +96,7 @@ pub enum Always {
     False,
 }
 
-/// Why a test of numbers has one result.
+/// The reason that a test of numbers has only one result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Certainty {
     /// `kind` is the value tested, such as "a `Nat`" or "a remainder by 4".
@@ -127,7 +131,8 @@ pub enum InsteadOfTest {
     Nothing,
     /// The line that binds the pattern's names, `(a, _) = pair`.
     Binding(String),
-    /// The pattern binds names, and has alternatives, as no binding can.
+    /// The pattern names a value and also matches it, as in `x is (A | B)`. A
+    /// binding cannot do both, so the help suggests an arm for each alternative.
     Arms {
         value: String,
     },
@@ -135,7 +140,7 @@ pub enum InsteadOfTest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnusedBinding {
-    /// The name is all the line binds.
+    /// The line binds only this name.
     Whole,
     /// The rest of the line must stay, as in `(x, _) = pair` or the result of
     /// an effect.
@@ -300,7 +305,7 @@ fn compared_with_itself(result: Always, method: &str, nan: Option<String>) -> Me
     }
 }
 
-/// Code for a help, unless it is long.
+/// Returns the code, or `…` if it is too long for a help.
 fn shortened(code: &str) -> &str {
     const LONGEST: usize = 40;
     if code.contains('\n') || code.chars().count() > LONGEST {
@@ -330,14 +335,21 @@ fn unused_binding(name: &str, kind: &UnusedBinding) -> Message {
     }
 }
 
-/// A public definition of `name` that the documentation has nothing to say of.
+/// A comment directly above the header. A comment describes the module only if
+/// a blank line follows it.
+#[must_use]
+pub fn comment_above_header() -> Message {
+    Message::new("the comment above this line is not in the documentation")
+        .help("leave a blank line below the comment, which makes it the module's")
+}
+
 #[must_use]
 pub fn undocumented(name: &str) -> Message {
     Message::new(format!("`{name}` has no comment"))
         .help("write what it returns in a comment directly above it")
 }
 
-/// Says on the last warning shown how many there are.
+/// Adds a note with the total number of warnings to the last one shown.
 #[must_use]
 pub fn last_shown(warning: Diagnostic, count: usize) -> Diagnostic {
     warning.note(format!(

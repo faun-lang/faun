@@ -1,0 +1,45 @@
+# Values as bytes, which is how one crosses between threads. A value that occurs
+# twice in another is written twice.
+
+import system {pack, unpack}
+
+export {packed, unpacked, put_number, put_bytes, take_number, take_bytes, remainder}
+
+packed : a -> List(U8)
+packed(value) -> pack(value, [], put_number, put_bytes)
+
+unpacked : List(U8) -> a
+unpacked(message) -> (
+  (value, _) = unpack(message, take_number, take_bytes, remainder)
+  value
+)
+
+remainder : (Nat, Nat) -> Nat
+remainder(number, by) -> number % by
+
+# Seven bits to a byte, the least first, with the eighth on all but the last.
+put_number : (Nat, List(U8)) -> List(U8)
+put_number(number, bytes)
+  if number < 128 then bytes.append(U8.wrap(number))
+  else put_number(number / 128, bytes.append(U8.wrap(number % 128 + 128)))
+
+put_bytes : (List(U8), List(U8)) -> List(U8)
+put_bytes(value, bytes) -> put_number(value.size(), bytes).concat(value)
+
+take_number : List(U8) -> (Nat, List(U8))
+take_number([byte, *rest]) if byte < 128 then (byte.to_nat(), rest)
+take_number(bytes) -> take_digits(bytes, 0, 1)
+
+take_digits : (List(U8), Nat, Nat) -> (Nat, List(U8))
+take_digits([], sum, _) -> (sum, [])
+take_digits([byte, *rest], sum, unit)
+  if byte < 128 then (sum + byte.to_nat() * unit, rest)
+  else take_digits(rest, sum + (byte.to_nat() - 128) * unit, unit * 128)
+
+take_bytes : List(U8) -> (List(U8), List(U8))
+take_bytes(bytes) -> (
+  (size, rest) = take_number(bytes)
+  (rest.keep(size), rest.drop(size))
+)
+expect take_bytes(put_bytes([7, 8], []).append(9)) == ([7, 8], [9])
+expect [0, 127, 128, 300, 2.pow(70)].all(|n| take_number(put_number(n, [])) == (n, []))

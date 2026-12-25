@@ -1,31 +1,36 @@
-//! A counted repetition of a pure pointwise map can finish one element
-//! before starting the next, which reads and writes each once rather than
-//! once a round. Do this while map still builds constructors, so ordinary
-//! forwarding and fusion see the new walk.
+//! Turn a repeated map over a list into a map that repeats its step on each
+//! element.
 //!
-//! A list of numbers of a fixed size is left as it is, unless every count
-//! is known and at most [`ROUNDS_WRITTEN`]. A loop of more rounds stays one,
-//! in which each round waits for the last, where a map works on several
-//! numbers at once: finishing each first took up to twelve times as long.
-//! A natural has no such size, and is often bounded or summed across its
-//! rounds.
+//! If a pure map is applied `n` times, each element can go through all `n`
+//! steps before the next element starts. Each element is then read and written
+//! once instead of once per round. The pass runs while the map is still written
+//! with constructors, so that the usual forwarding and fusion apply to the new
+//! loop.
+//!
+//! A list of fixed-size numbers is only rewritten if every count is known and
+//! at most [`ROUNDS_WRITTEN`]. Otherwise the steps for one element would form a
+//! loop in which each step waits for the one before. A map can process several
+//! fixed-size numbers at once, and finishing each element first took up to
+//! twelve times as long. A `Nat` has no fixed size, and its value is often
+//! bounded or summed across the rounds.
 
+use super::pure::Pure;
 use crate::{
     Atom, Expr, ExprId, FnId, Local, Program, TypeShape, numeric,
     scoped::{self, Origin},
     sequence, type_shape, walk,
 };
 
-/// The most known rounds machine IR writes out one after another.
+/// The largest known number of rounds that machine IR unrolls completely.
 pub const ROUNDS_WRITTEN: usize = 16;
 
 pub(super) fn interchange(program: &mut Program) {
-    let recognised = program.recognised().clone();
-    let pure = program.graph().pure(program, &recognised);
+    let recognised = program.recognised();
+    let pure = Pure::of(program);
     let found: Vec<_> = program
         .function_ids()
         .filter_map(|id| {
-            if recognised.is_recognised(id) || !pure[id.index()] {
+            if recognised.is_recognised(id) || !pure.contains(id) {
                 return None;
             }
             Some((id, repeated_map(program, id)?))
@@ -76,8 +81,8 @@ fn repeated_map(p: &Program, id: FnId) -> Option<FnId> {
     (natural || !numeric::counts(p, item) || rounds_written(p, id)).then_some(step)
 }
 
-/// Whether every call of `repeat` from elsewhere is for a known count of
-/// rounds that will be written out.
+/// Returns whether every other definition that calls `repeat` passes a known
+/// count that will be unrolled. There must be at least one such call.
 fn rounds_written(p: &Program, repeat: FnId) -> bool {
     let mut counts = Vec::new();
     for id in p.function_ids().filter(|&id| id != repeat) {
@@ -102,7 +107,7 @@ fn rounds_written(p: &Program, repeat: FnId) -> bool {
 }
 
 fn mapped_item(p: &Program, mut map: FnId, seq: sequence::SequenceConstructors) -> Option<FnId> {
-    // A lambda passing its only parameter straight through to map.
+    // `map` can be a wrapper that only passes its parameter to the real map.
     let body = p.function(map).body()?;
     if body.bindings.is_empty()
         && let Some(f) = call(p, body.tail, &[local(0)])
@@ -112,8 +117,9 @@ fn mapped_item(p: &Program, mut map: FnId, seq: sequence::SequenceConstructors) 
     call(p, map_step(p, map, seq)?, &[local(2 - seq.recursive)])
 }
 
-// A pointwise map passes its captures unchanged to the tail. The caller
-// checks which transformation it applies to the head.
+// Returns the expression that computes each element of a map. The map must
+// build one element per input element and pass its other parameters on
+// unchanged. The caller checks what the expression does.
 pub(super) fn map_step(
     p: &Program,
     map: FnId,

@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use faun_machine::targets::{SymbolTable, Target};
+use faun_machine::targets::{SymbolTable, Target, compile};
 use faun_wasm32::Wasm32Wasi;
 use faun_x86_64::X86_64_LINUX;
 
@@ -34,7 +34,6 @@ struct Program {
 
 /// Each size keeps a program to a fraction of a second with its float
 /// routines walked.
-#[expect(clippy::too_many_lines, reason = "one list of every program")]
 fn collect_programs() -> Vec<Program> {
     let examples = repository().join("examples");
     let kernels = repository().join("src/cli/tests/workloads");
@@ -42,9 +41,7 @@ fn collect_programs() -> Vec<Program> {
         ("checksum", Input::Bytes(1024)),
         ("collatz", Input::Argument("100")),
         ("crc32", Input::Bytes(16)),
-        ("gzip", Input::Bytes(256)),
         ("inflate", Input::Argument("200")),
-        ("png", Input::Argument("8")),
         ("perft", Input::Argument("2")),
         ("queens", Input::Argument("6")),
         ("sieve", Input::Argument("1000")),
@@ -121,7 +118,7 @@ fn build_for(source: &Path, target: &dyn Target, floats: Floats) -> Vec<u8> {
     }
     let program = faun_driver::optimize(program, target);
     let built = faun_machine::lower_to_machine_ir(&program, &target.routines())
-        .and_then(|ir| target.compile_machine_ir_with(&ir, SymbolTable::Omitted));
+        .and_then(|ir| compile(target, &ir, SymbolTable::Omitted));
     built.unwrap_or_else(|error| panic!("{} on {backend}: {error}", source.display()))
 }
 

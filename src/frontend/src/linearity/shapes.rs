@@ -1,13 +1,17 @@
-//! What a test shows a value can hold. Where it holds, the value is one
-//! the pattern matches; where it fails, one no row matches. Either way it
-//! holds a resource only where some value it can still be holds one.
+//! Decides whether a value can still hold a resource after a test.
 //!
-//! Where it fails is Maranget's usefulness ("Warnings for pattern
-//! matching", 2007), as coverage asks it, with one more demand: the value
-//! no row matches must hold a resource. That demand is followed into the
-//! fields of each constructor that can hold one. A row with a guard matches
-//! nothing here, since the guard may fail, and a number, a range or a
-//! string matches nothing whole, so a test of one never empties a value.
+//! If the test succeeded, the value is one that the pattern matches. If it
+//! failed, the value is one that no row matches. In both cases, the value can
+//! hold a resource only if some value of that kind does.
+//!
+//! The check for a failed test is Maranget's usefulness ("Warnings for pattern
+//! matching", 2007), which the coverage check uses too. Here the value that no
+//! row matches must also hold a resource. The search follows this demand into
+//! the fields of each constructor that can hold one.
+//!
+//! Callers leave out rows with a guard, because the guard may fail. A number, a
+//! range or a string never covers every value, so a test of one can't show that
+//! a value holds nothing.
 
 use super::Facts;
 use crate::Symbol;
@@ -19,27 +23,31 @@ struct Form {
     fields: Vec<Type>,
 }
 
-/// A pattern as narrowing reads it, a list's as its constructors.
+/// A pattern in the form that this check needs. A list pattern becomes the
+/// constructors of the list.
 #[derive(Clone, Debug)]
 enum Shape {
     /// Matches anything: a wildcard or a binding.
     Any,
     Constructor(Symbol, Vec<Self>),
-    /// A record, by the fields it names; the others it takes whatever of.
+    /// A record pattern with the fields it names. The other fields can have any
+    /// value.
     Record(Vec<(Symbol, Self)>),
     Tuple(Vec<Self>),
-    /// Matches some values of its type, which only running it says: a
-    /// number, a range, a string, or a list's end that is itself tested.
+    /// Matches some values of its type, but only running the program shows
+    /// which. It stands for a number, a range, a string, or the end of a list
+    /// whose parts are tested.
     Tested,
 }
 
 impl Facts<'_> {
-    /// Whether some value of `ty` that `pattern` matches holds a resource.
+    /// Returns whether some value of `ty` that `pattern` matches holds a
+    /// resource.
     pub(super) fn matched_carries(&self, pattern: &Pattern, ty: Type) -> bool {
         self.shape_carries(&self.shape(pattern), ty)
     }
 
-    /// Whether some value of `ty` that none of `rows` matches holds a
+    /// Returns whether some value of `ty` that none of `rows` matches holds a
     /// resource.
     pub(super) fn unmatched_carries<'p>(
         &self,
@@ -53,8 +61,8 @@ impl Facts<'_> {
         self.escapes(rows, std::slice::from_ref(&ty), Some(0))
     }
 
-    /// Whether arguments of `parameters` that none of `clauses` matches can
-    /// hold a resource in the one at `parameter`.
+    /// Returns whether the argument at `parameter` can hold a resource when
+    /// none of `clauses` matches the arguments.
     pub(super) fn passed_over_carries(
         &self,
         clauses: &[d::Clause],
@@ -94,7 +102,8 @@ impl Facts<'_> {
         }
     }
 
-    /// A list's elements and the rest of it, as the constructors it is.
+    /// Builds the constructors that a list pattern stands for. `[a, b]` is a
+    /// `Cons` in a `Cons`, ending in `Nil`.
     fn listed(&self, elements: &[Pattern], rest: Option<&Pattern>) -> Shape {
         let tail = rest.map_or_else(
             || Shape::Constructor(self.list_nil, Vec::new()),
@@ -105,8 +114,9 @@ impl Facts<'_> {
         })
     }
 
-    /// A list's end: where nothing in it is tested, a list ending in `m`
-    /// elements is any list of `m` or more.
+    /// Converts a pattern for the end of a list, such as `[*front, last]`. If
+    /// it tests none of its parts, it matches every list with at least as many
+    /// elements as it names.
     fn ending(&self, split: &Split) -> Shape {
         let front = self.shape(&split.front);
         let last: Vec<Shape> = split.last.iter().map(|each| self.shape(each)).collect();
@@ -118,7 +128,8 @@ impl Facts<'_> {
         })
     }
 
-    /// Whether some value of `ty` that `shape` matches holds a resource.
+    /// Returns whether some value of `ty` that `shape` matches holds a
+    /// resource.
     fn shape_carries(&self, shape: &Shape, ty: Type) -> bool {
         match (shape, ty.kind()) {
             (Shape::Constructor(name, shapes), _) if !self.is_resource(ty) => {
@@ -148,9 +159,9 @@ impl Facts<'_> {
         }
     }
 
-    /// Whether some values of `columns`, one each, are matched by none of
-    /// `rows` while the one at `need`, where there is one, holds a
-    /// resource.
+    /// Returns whether there are values, one for each of `columns`, that none
+    /// of `rows` matches. If `need` is given, the value in that column must
+    /// also hold a resource.
     fn escapes(&self, rows: Vec<Vec<Shape>>, columns: &[Type], need: Option<usize>) -> bool {
         let Some((ty, _)) = columns.split_first() else {
             return rows.is_empty();
@@ -190,9 +201,9 @@ impl Facts<'_> {
         )
     }
 
-    /// How a value of `ty` is built, where `rows` tell its ways apart: a
-    /// tuple's or a record's one way, by its fields, or each constructor
-    /// by its own. `None` where nothing in the rows destructures it.
+    /// Returns the ways to build a value of `ty`. A tuple or a record has one,
+    /// and any other type has one for each constructor. Returns `None` if no
+    /// row names a constructor.
     fn forms(&self, ty: Type, rows: &[Vec<Shape>]) -> Option<Vec<Form>> {
         match ty.kind() {
             TypeKind::Tuple(members) => Some(vec![Form {
@@ -223,9 +234,11 @@ impl Facts<'_> {
         }
     }
 
-    /// The first column passed over, as nothing in it is destructured: the
-    /// rows taking anything there go on, and a value holding a resource is
-    /// there for the taking where one is needed.
+    /// Skips the first column, which no row takes apart. Only the rows that
+    /// accept any value there can still match.
+    ///
+    /// If that column needed a resource, the need is met, because `escapes` has
+    /// checked that its type can hold one.
     fn escapes_whole(&self, rows: Vec<Vec<Shape>>, columns: &[Type], need: Option<usize>) -> bool {
         let rows = rows
             .into_iter()
@@ -236,9 +249,9 @@ impl Facts<'_> {
     }
 }
 
-/// The fields `head` matches of a value of `ty` built by `constructor`,
-/// or by its one shape where it is `None`; `None` where `head` may not
-/// match it.
+/// Returns the patterns that `head` has for the fields of a value built by
+/// `constructor`, which is `None` for a tuple or a record. Returns `None` if
+/// `head` may not match the value.
 fn opened(head: &Shape, constructor: Option<Symbol>, ty: Type, arity: usize) -> Option<Vec<Shape>> {
     match (head, constructor, ty.kind()) {
         (Shape::Any, _, _) => Some(vec![Shape::Any; arity]),

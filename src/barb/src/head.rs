@@ -1,4 +1,4 @@
-//! A list built only as far as what reads it needs.
+//! Build only the start of a list when that is all its reader needs.
 //!
 //! ```text
 //! leaves(tree) = match tree                  leaves.head(tree) = match tree
@@ -10,24 +10,27 @@
 //!                                            first(leaves.head(tree))
 //! ```
 //!
-//! Where only the first element of a list is read, the second half of a
-//! join matters only when the first half is empty. The copy still names both
-//! halves; `cleanup` moves the second into the arm that reads it.
+//! If only the first element of a list is read, the second half of a join
+//! matters only when the first half is empty. The copy still binds both halves.
+//! `cleanup` later moves the second into the arm that reads it.
 //!
-//! A walk between the list and what reads it goes into the copy, which then
-//! returns what the walk makes of the list. It has to return, for a joined
-//! list, what it makes of the first half unless it found nothing there: a
-//! search, or a filter or map read for its own first element.
+//! If a function walks the list before the first element is read, the copy
+//! includes the walk and returns the walk's result. On a joined list, the walk
+//! must return its result for the first half unless it found nothing there. A
+//! search does this, and so does a filter or map of which only the first
+//! element is read.
 //!
-//! Skipped work must be unobservable, so only pure definitions take part.
+//! Only pure definitions are copied, because the program must not be able to
+//! observe the skipped work.
 
+use super::pure::Pure;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::sequence::{SequenceConstructors, sequence};
 use super::walk;
 use super::{
@@ -35,7 +38,7 @@ use super::{
 };
 
 pub(crate) fn heads(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let sites = sites(program, &recognised);
     if sites.is_empty() {
         return;
@@ -78,13 +81,14 @@ fn params(count: usize) -> Vec<Atom> {
     (0..count).map(|at| Atom(Local::at(at))).collect()
 }
 
-/// A list's definition, and what reads the list.
+/// A definition that returns a list, and the reader of that list.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Reading {
     producer: FnId,
-    /// What walks the list, or `None` where its first element is read.
+    /// The function that walks the list, or `None` if the first element is read
+    /// directly.
     walker: Option<Walker>,
-    /// What the reader makes of an empty list.
+    /// The constructor that the reader returns for an empty list.
     nothing: CtorId,
 }
 
@@ -92,12 +96,13 @@ struct Reading {
 struct Walker {
     walk: FnId,
     list: usize,
-    /// The list it appends to, empty at first.
+    /// The parameter that the walk appends its results to. It starts empty.
     built: Option<usize>,
 }
 
 impl Walker {
-    /// The walk's arguments a copy is passed after the producer's.
+    /// Returns the arguments of the walk that the copy also takes. They follow
+    /// the producer's arguments.
     fn kept<T: Copy>(self, args: &[T]) -> impl Iterator<Item = T> {
         args.iter()
             .enumerate()
@@ -106,7 +111,7 @@ impl Walker {
     }
 }
 
-/// `reading`'s copy of the producer, not yet defined.
+/// Declares the copy of the producer for `reading`, without a body.
 fn declared(program: &mut Program, reading: Reading) -> FnId {
     let producer = program.function(reading.producer);
     let own = program.name(producer.name);
@@ -122,13 +127,13 @@ fn declared(program: &mut Program, reading: Reading) -> FnId {
     program.declare(&name, &params, result)
 }
 
-/// Each expression that reads a list only so far: the call building it
-/// where its first element is read, and else the call walking it.
+/// Finds the calls to replace. If the first element is read directly, that is
+/// the call that builds the list. Otherwise it is the call that walks the list.
 fn sites(program: &Program, recognised: &Recognised) -> HashMap<ExprId, Reading> {
     let mut finder = Finder {
         program,
         recognised,
-        pure: program.graph().pure(program, recognised),
+        pure: Pure::of(program),
         sites: HashMap::default(),
     };
     for id in (0..program.functions().len()).map(FnId::at) {
@@ -144,7 +149,7 @@ fn sites(program: &Program, recognised: &Recognised) -> HashMap<ExprId, Reading>
 struct Finder<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
-    pure: Vec<bool>,
+    pure: Pure,
     sites: HashMap<ExprId, Reading>,
 }
 
@@ -170,10 +175,10 @@ impl Finder<'_> {
     }
 
     fn takes_part(&self, id: FnId) -> bool {
-        self.pure[id.index()] && !self.recognised.is_recognised(id)
+        self.pure.contains(id) && !self.recognised.is_recognised(id)
     }
 
-    /// Whether `id` returns two lists joined on some path.
+    /// Returns whether `id` returns a join of two lists on some path.
     fn joins_last(&self, id: FnId) -> bool {
         let program = self.program;
         self.takes_part(id)
@@ -184,8 +189,8 @@ impl Finder<'_> {
             })
     }
 
-    /// What reads the list `producer` returns to `exprs[at]`, where it
-    /// needs no more than its first result.
+    /// Returns the reader of the list that `producer` returns at `exprs[at]`,
+    /// if the reader needs only its first result.
     fn reading(
         &self,
         exprs: &[ExprId],
@@ -234,8 +239,8 @@ impl Finder<'_> {
         Some((exprs[call], reading))
     }
 
-    /// Whether `later`, the expressions after the one that binds the list at
-    /// `level`, read nothing of it but its first element.
+    /// Returns whether `later` reads only the first element of the list at
+    /// `level`. `later` has the expressions after the one that binds the list.
     fn reads_first(&self, later: &[ExprId], level: usize, list: SequenceConstructors) -> bool {
         let program = self.program;
         let mut firsts = 0;
@@ -259,8 +264,8 @@ impl Finder<'_> {
         firsts > 0 && reads == firsts
     }
 
-    /// `walk` over its parameter `list` where it can go into a join, and
-    /// what it returns for an empty list.
+    /// Returns `walk` as a walker of its parameter `list`, and its result for
+    /// an empty list. Returns `None` if the walk can't be moved into a join.
     fn walker(&self, walk: FnId, list: usize) -> Option<(Walker, CtorId)> {
         if !self.takes_part(walk) {
             return None;
@@ -308,14 +313,16 @@ struct Steps<'a> {
     recognised: &'a Recognised,
     walker: Walker,
     nothing: CtorId,
-    /// The level of the list after the element a step is at.
+    /// The level of the rest of the list in a step.
     rest: usize,
 }
 
 impl Steps<'_> {
-    /// Whether each path of a step goes on to the rest of the list, having
-    /// only appended to what is built, or returns something found. `written`
-    /// has the binding at each level.
+    /// Returns whether each path of a step either continues with the rest of
+    /// the list or returns a result that isn't empty.
+    ///
+    /// A path that continues may only append to the walk's results. `written`
+    /// maps each level to its binding.
     fn goes_on_or_finds(
         &self,
         body: Body,
@@ -363,17 +370,17 @@ impl Steps<'_> {
         let Expr::Call(callee, args) = self.program.expr(binding) else {
             return false;
         };
-        self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append)
+        self.recognised.sequence(callee) == Some(SequenceOperation::Append)
             && self.program.atoms(args)[0].0.index() == built
     }
 }
 
-/// The halves of the list `id` joins.
+/// Returns the two halves if `id` is a join of two lists.
 fn joined(program: &Program, recognised: &Recognised, id: ExprId) -> Option<[Atom; 2]> {
     let Expr::Call(callee, args) = program.expr(id) else {
         return None;
     };
-    (recognised.sequences.get(callee.index()) == Some(&Some(SequenceOperation::Prepend)))
+    (recognised.sequence(callee) == Some(SequenceOperation::Prepend))
         .then(|| program.atoms(args).try_into().ok())?
 }
 
@@ -384,8 +391,9 @@ struct Rewrite<'a> {
 }
 
 impl Rewrite<'_> {
-    /// Call the copy at each site. A walk's list is then read by nothing,
-    /// and the copy is passed what it was built from.
+    /// Replaces the call at each site with a call of the copy. For a walk, the
+    /// copy is passed the arguments that the list was built from, so nothing
+    /// reads the list any more.
     fn edit(&self) -> impl FnMut(&mut Program, &mut Scope, ExprId, Expr) -> Expr + '_ {
         |program, scope, id, expr| {
             let (Some(reading), Expr::Call(_, args)) = (self.sites.get(&id), expr) else {
@@ -430,7 +438,7 @@ impl Rewrite<'_> {
     }
 }
 
-/// A producer's body, being copied to return what `reading` makes of it.
+/// Copies a producer's body so that it returns the reader's result.
 struct Head<'a> {
     rewrite: &'a Rewrite<'a>,
     reading: Reading,
@@ -450,7 +458,7 @@ impl Head<'_> {
         let halves = joined(program, self.rewrite.recognised, body.tail);
         let mut exprs = program.bindings(body.bindings).to_vec();
         exprs.push(body.tail);
-        // A half that something else reads too stays the list it was.
+        // If something else also reads a half, that half stays a list.
         let read_here: Vec<Atom> = (halves.into_iter().flatten())
             .filter(|half| {
                 let level = half.0.index();
@@ -508,7 +516,7 @@ impl Head<'_> {
         program.terms.store_arms(&rebuilt)
     }
 
-    /// What the reader makes of the list `id` returns.
+    /// Returns the reader's result for the list that `id` returns.
     fn read(&self, program: &mut Program, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
         let read = |program: &Program, args| -> Vec<Atom> {
             let args = program.atoms(args).iter();
@@ -521,7 +529,7 @@ impl Head<'_> {
                 let args = program.terms.store_atoms(args.into_iter());
                 return copy::push(program, scope, Expr::Call(self.copy, args));
             }
-            // Nothing reads past the first element, so nothing follows it.
+            // Nothing reads past the first element, so the rest can be empty.
             Expr::Con(push, fields)
                 if self.reading.walker.is_none() && push != self.reading.nothing =>
             {
@@ -547,8 +555,8 @@ impl Head<'_> {
         copy::expr(program, id, locals, scope, Some(&mut self.rewrite.edit()))
     }
 
-    /// What the reader makes of `list`: itself, where only its first element
-    /// is read.
+    /// Returns the reader's result for `list`. If only the first element is
+    /// read, that is `list` itself.
     fn walked(&self, program: &mut Program, list: Atom, scope: &mut Scope) -> Atom {
         let Some(walker) = self.reading.walker else {
             return list;
@@ -566,13 +574,13 @@ impl Head<'_> {
         copy::push(program, scope, Expr::Call(walker.walk, args))
     }
 
-    /// The empty list the reader makes of an empty list.
+    /// Builds the reader's result for an empty list.
     fn empty(&self, program: &mut Program, scope: &mut Scope) -> Atom {
         let none = program.terms.store_atoms(std::iter::empty());
         copy::push(program, scope, Expr::Con(self.reading.nothing, none))
     }
 
-    /// The first result, or the second where the first is nothing.
+    /// Returns the first result, or the second if the first is empty.
     fn first_found(
         &self,
         program: &mut Program,

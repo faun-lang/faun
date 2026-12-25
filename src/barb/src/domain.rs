@@ -1,11 +1,13 @@
-//! The domain the range solver relates values in: an interval for each and
-//! which of two is the smaller, the pentagons of Logozzo and Fähndrich
-//! (2010). See docs/ranges.md.
+//! The domain in which the range solver relates values.
+//!
+//! It has an interval for each value, and records which of two values is
+//! smaller. These are the pentagons of Logozzo and Fähndrich (2010). See
+//! docs/ranges.md.
 
 use crate::Bounds;
 use crate::packs::PACK;
 
-/// Use a signed type wide enough for differences of naturals below `2^64`.
+/// A signed type that can hold the difference of two naturals below `2^64`.
 pub(super) type Bound = i128;
 
 pub(super) const INFINITE: Bound = i128::MAX / 8;
@@ -28,25 +30,25 @@ impl Constraint {
     }
 }
 
-/// Of the most `x - y` can be, for two values, only the sign is kept: -1
-/// where `x` is the smaller, 0 where the two may be equal, and this where
-/// neither is known.
+/// The entry in `signs` for two values whose order isn't known. The sign is -1
+/// if `x` is smaller, and 0 if `x` is smaller or equal.
 const UNORDERED: i8 = 1;
 
-/// An interval for each value, and for each two which is the smaller. The
-/// intervals are differences with a variable that is always zero, which is
-/// variable 0 in here, before the values.
+/// An interval for each value, and an order for each pair.
+///
+/// An interval is stored as differences with a variable that is always zero.
+/// Methods that take a variable use 0 for it, and `n + 1` for value `n`.
 #[derive(Clone, Debug)]
 pub(super) struct Orders {
-    /// By value: the most that zero minus the value can be.
+    /// For each value, an upper bound of zero minus the value.
     below: Vec<Bound>,
-    /// By value: the most the value can be.
+    /// For each value, an upper bound of the value.
     above: Vec<Bound>,
-    /// By two values, the first's row at a time.
+    /// The order of each pair of values, stored in rows by the first value.
     signs: Vec<i8>,
     empty: bool,
-    /// The values whose interval may have changed since [`Self::settle`],
-    /// which says nothing of what holds.
+    /// The values whose interval may have changed since [`Self::settle`]. This
+    /// isn't part of what is known about the values.
     moved: u128,
 }
 
@@ -76,7 +78,7 @@ fn widest(sign: i8) -> Bound {
 }
 
 impl Orders {
-    /// How many variables there are, zero among them.
+    /// The number of variables, including the one that is zero.
     const fn side(&self) -> usize {
         self.below.len() + 1
     }
@@ -94,7 +96,7 @@ impl Orders {
         }
     }
 
-    /// Hold that `value` is `-bound` or more.
+    /// Records that `value` is at least `-bound`.
     fn raise(&mut self, value: usize, bound: Bound) {
         if bound < self.below[value] {
             self.below[value] = bound;
@@ -102,7 +104,7 @@ impl Orders {
         }
     }
 
-    /// Hold that `value` is `bound` or less.
+    /// Records that `value` is at most `bound`.
     fn lower(&mut self, value: usize, bound: Bound) {
         if bound < self.above[value] {
             self.above[value] = bound;
@@ -110,13 +112,14 @@ impl Orders {
         }
     }
 
-    /// The bit of `value` in `moved`, which only a pack needs.
+    /// Returns the bit of `value` in `moved`, or zero if it has none. Only
+    /// packs use `moved`.
     fn bit(value: usize) -> u128 {
         let place = u32::try_from(value).ok();
         place.and_then(|at| 1_u128.checked_shl(at)).unwrap_or(0)
     }
 
-    /// The values whose interval may have changed, in order.
+    /// Returns the values whose interval may have changed, in order.
     pub(super) fn moved(&self) -> impl Iterator<Item = usize> + use<> {
         let mut left = self.moved;
         std::iter::from_fn(move || {
@@ -146,8 +149,9 @@ impl Orders {
             self.empty = true;
             return false;
         }
-        // No path from `to` back to itself is shorter than none, so what it
-        // reaches stays as it is read here.
+        // There is no negative cycle through `to`, so this change can't shorten
+        // a path that starts there. The paths can be read once, before the
+        // update.
         let last_zero = self.between(to, 0);
         let count = self.below.len();
         let reached: Vec<(usize, Bound)> = (0..count)
@@ -178,8 +182,8 @@ impl Orders {
         true
     }
 
-    /// Hold a value related to nothing yet, and what its bounds say of the
-    /// others.
+    /// Adds the interval of a value that isn't related to any other yet, and
+    /// the orders with other values that follow from it.
     pub(super) fn introduce(&mut self, value: usize, bounds: Bounds) {
         self.below[value] = -Bound::from(bounds.low);
         if let Some(high) = bounds.high {
@@ -213,7 +217,7 @@ impl Orders {
         }
     }
 
-    /// The most `x - y` can be.
+    /// Returns an upper bound of `x - y`.
     pub(super) fn get(&self, x: usize, y: usize) -> Bound {
         self.between(x + 1, y + 1)
     }
@@ -224,10 +228,7 @@ impl Orders {
         if hi < 0 || hi < Bound::from(low) {
             return Bounds::NOTHING;
         }
-        Bounds {
-            low,
-            high: u64::try_from(hi).ok(),
-        }
+        Bounds::new(low, u64::try_from(hi).ok())
     }
 
     pub(super) fn forget(&mut self, value: usize) {
@@ -251,8 +252,9 @@ impl Orders {
             && least == most
             && most.abs() == 1
         {
-            // Use the shift once to transfer order (x < y gives x + 1 <= y).
-            // Only the projected facts are kept.
+            // Use the exact difference of one to pass on the order, since
+            // `x < y` implies `x + 1 <= y`. Only the resulting orders and
+            // intervals are stored.
             return self.sharpen(fresh + 1, from + 1, most)
                 && self.sharpen(from + 1, fresh + 1, -least);
         }
@@ -276,15 +278,16 @@ impl Orders {
         constraints.iter().all(|&constraint| self.add(constraint))
     }
 
-    /// Hold a relation without what follows from it, which
-    /// [`Self::close`] finds.
+    /// Records an order without deriving what follows from it, which
+    /// [`Self::close`] does.
     pub(super) fn assume(&mut self, Constraint { x, y, bound }: Constraint) {
         let at = self.place(x, y);
         self.signs[at] = self.signs[at].min(sign(bound));
     }
 
-    /// Find all that follows from what is held. Differences between values
-    /// count in full on the way, and are only then projected to orders.
+    /// Derives everything that follows from what is recorded. The derivation
+    /// uses exact differences between values, and only their signs are stored
+    /// at the end.
     pub(super) fn close(&mut self) -> bool {
         let side = self.side();
         let mut entries: Vec<Bound> = (0..side * side)
@@ -349,12 +352,12 @@ mod tests {
     use super::{Constraint, INFINITE, Orders};
     use crate::Bounds;
 
-    /// Three values of which the first two are below ten, as nothing has
-    /// changed yet.
+    /// Three values, the first two below ten. No change is recorded as moved
+    /// yet.
     fn settled() -> Orders {
         let mut orders = Orders::top(3);
         for (value, high) in [(0, Some(9)), (1, Some(9)), (2, None)] {
-            orders.introduce(value, Bounds { low: 0, high });
+            orders.introduce(value, Bounds::new(0, high));
         }
         orders.settle();
         orders
@@ -376,13 +379,7 @@ mod tests {
     #[test]
     fn names_every_value_after_joining_what_cannot_be() {
         let (mut orders, mut never) = (settled(), settled());
-        assert!(!never.narrow(
-            0,
-            Bounds {
-                low: 10,
-                high: None
-            }
-        ));
+        assert!(!never.narrow(0, Bounds::new(10, None)));
         orders.join(&never);
         assert_eq!(orders.moved().take(3).collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!(orders, settled());

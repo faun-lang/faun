@@ -1,4 +1,4 @@
-//! What can be wrong with passing a function, and with using one as a value.
+//! Mistakes in passing a function, and in using one as a value.
 
 use std::fmt;
 
@@ -6,7 +6,7 @@ use crate::diagnostic::{Advised, Message, ModuleSite, PassError};
 use crate::effects::{CALLBACK_HELP, CALLBACK_NOTE};
 use crate::function_values::FUNCTION_USE_NOTE;
 
-/// What a function is passed to.
+/// The code that a function is passed to.
 #[derive(Clone, Copy, Debug)]
 pub enum Callee<'a> {
     Definition(&'a str),
@@ -31,6 +31,29 @@ pub fn lambda_with_effect(callee: Callee<'_>, effect: &str) -> Message {
     .help(CALLBACK_HELP)
 }
 
+/// The marked lambda uses `effect`, where a pure function is needed.
+#[must_use]
+pub fn lambda_must_be_pure(effect: &str) -> Message {
+    Message::new(format!("this lambda cannot use the effect `{effect}`"))
+        .note(CALLBACK_NOTE)
+        .help(CALLBACK_HELP)
+}
+
+#[must_use]
+pub fn worker_with_resource() -> Message {
+    Message::new("this function captures a resource and runs on another thread")
+        .note("whoever lent the resource to it may close it before it runs")
+        .help("pass the resource to the worker as what it starts with")
+}
+
+#[must_use]
+pub fn state_that_leaves() -> Message {
+    Message::new("a `Shared` state is only for the function it is passed to")
+        .label("this takes it somewhere else")
+        .note("it cannot be returned, kept in another state or used on another thread")
+        .help("take what is needed from it with `read!`")
+}
+
 #[must_use]
 pub fn effect_as_argument(callee: Callee<'_>, effect: &str) -> Message {
     Message::new(format!("{callee} cannot take the effect `{effect}`"))
@@ -38,7 +61,8 @@ pub fn effect_as_argument(callee: Callee<'_>, effect: &str) -> Message {
         .help(CALLBACK_HELP)
 }
 
-/// `callee` passes an effect to the function it is given, which takes none.
+/// `callee` passes an effect to its callback, and this callback does not take
+/// one.
 #[must_use]
 pub fn effect_from_callee(callee: Callee<'_>) -> Message {
     Message::new("this function cannot take the effect it is passed")
@@ -75,7 +99,8 @@ pub fn value_as_function() -> Message {
     Message::new("this definition is a value, not a function")
 }
 
-/// Blames `call` for `error`, which is in the definition it passes a function.
+/// Moves `error` to `call`. The error is in a definition to which `call` passes
+/// a function, and the definition may be correct for other calls.
 #[must_use]
 pub fn passed_function(call: ModuleSite, error: PassError) -> PassError {
     let mut blamed = Message::new("this call cannot pass a function")

@@ -1,10 +1,12 @@
-//! Shifts by a distance evaluated while the program runs, written as a
-//! loop of shifts by one place where a target has no instruction for them,
-//! where the value is wider than its word and splitting will hold it as
-//! several -- a shift by one is what splitting knows how to carry across --
-//! or where a shift down may be by the word or more, which an instruction
-//! takes modulo the word. A target that shifts by a register is passed
-//! only shifts it can do in one instruction.
+//! Expands shifts by a distance that is only known at run time, where the
+//! target can't do them in one instruction. Each becomes a loop of shifts by
+//! one.
+//!
+//! This is needed if the target has no such instruction, or if the value is
+//! wider than any register. Such a value is later split into words, and
+//! splitting can carry a shift by one between them. It is also needed if a
+//! right shift may be by a whole word or more, because an instruction takes the
+//! distance modulo the word.
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Direction, Op, Program, Relation, ValueId};
@@ -16,10 +18,11 @@ pub enum RegisterShifts {
     Unavailable,
 }
 
-/// `program` with every shift by a worked-out distance a target on words of
-/// `word_bits`, holding numbers of up to `widest_bits` whole, cannot do in
-/// one instruction -- all of them, where the target has no register shifts
-/// -- written as a loop.
+/// Expands each shift by a run-time distance that the target can't do in one
+/// instruction. `widest_bits` is the widest number that the target holds in one
+/// register.
+///
+/// If the target has no register shifts, all of them are expanded.
 #[must_use]
 pub(crate) fn expand_shifts(
     program: Program,
@@ -101,10 +104,10 @@ impl Pass for Expand {
             .class(right)
             .facts()
             .and_then(|facts| facts.high);
-        // An instruction moves by the distance modulo the word, which is the
-        // distance itself where it is below the word. Up, a value moved a
-        // word or more fits only where it is zero, which that answers too,
-        // once the distance is read at a word.
+        // An instruction takes the distance modulo the word, so a right shift
+        // must be known to be below that. A left shift by a word or more only
+        // fits its class if the value is zero, and then any distance gives
+        // zero.
         let below = most.is_some_and(|most| most < u64::from(self.instruction_bits(bits)));
         if self.register_shifts == RegisterShifts::Supported
             && !wide
@@ -120,8 +123,8 @@ impl Pass for Expand {
 }
 
 impl Expand {
-    /// A shift by a count of at most `most`, which a target cannot make in
-    /// one instruction, or which may be by the width or more.
+    /// Emits a shift that needs a loop or may be by the full width or more.
+    /// `most` is the greatest distance, if known.
     fn in_steps(
         &self,
         b: &mut Builder,
@@ -130,9 +133,8 @@ impl Expand {
         most: Option<u64>,
     ) -> ValueId {
         let bits = class.width().unwrap_or(self.word_bits);
-        // A value moved a place at a time passes every step from what it
-        // was to what it becomes, and what it was may be below the least of
-        // the result.
+        // A loop passes through every value between the first and the last. The
+        // first may be below the lower bound of the result's class.
         let shift = Shift {
             op,
             class: class.down_to_zero(),
@@ -146,8 +148,8 @@ impl Expand {
         b.convert(class, result)
     }
 
-    /// The width of the instruction shifting a number of `bits`, which
-    /// takes a distance modulo that width.
+    /// Returns the width of the instruction that shifts a number of `bits`. The
+    /// instruction takes its distance modulo that width.
     const fn instruction_bits(&self, bits: u16) -> u16 {
         if bits > self.word_bits {
             self.widest_bits
@@ -156,10 +158,11 @@ impl Expand {
         }
     }
 
-    /// A natural's shift, which is the natural runtime's and legalization
-    /// writes, passed a distance a word holds or a natural: one wider than
-    /// the target's word is read as a natural, which it is exactly.
-    /// Whether it was rewritten.
+    /// Leaves the shift of a natural to legalization, which calls the natural
+    /// runtime. That takes a word or a natural as the distance, so a distance
+    /// wider than a word is converted to a natural.
+    ///
+    /// Returns whether it was rewritten.
     fn natural(
         &self,
         rebuild: &Rebuild<'_>,
@@ -185,8 +188,8 @@ impl Expand {
         true
     }
 
-    /// A shift a target makes in one instruction, its distance read at a
-    /// word where it is wider than the target's: whether it was rewritten.
+    /// Keeps a shift that the target does in one instruction. A distance wider
+    /// than a word is converted to a word. Returns whether it was rewritten.
     fn in_one(
         &self,
         rebuild: &Rebuild<'_>,
@@ -212,10 +215,12 @@ impl Expand {
         true
     }
 
-    /// `value` moved `count` places, which may be its width or more: that
-    /// moves every bit out, down; up, it fits only a zero. Below it, the
-    /// count is read in as few bits as hold it, so a loop of places goes
-    /// round fewer times than the width.
+    /// Shifts `value` by a `count` that may be the full width or more, which
+    /// gives zero. A right shift then drops every bit, and a left shift only
+    /// fits its class if the value is zero.
+    ///
+    /// Below the full width, `count` is narrowed to the bits it needs, which
+    /// bounds the number of rounds if this becomes a loop.
     fn clamped(
         &self,
         b: &mut Builder,
@@ -245,8 +250,8 @@ impl Expand {
         )[0]
     }
 
-    /// `value` moved `count` places, which is below its width: one
-    /// instruction where the target has it, and a loop of places otherwise.
+    /// Shifts `value` by a `count` below its width, in one instruction if the
+    /// target has it, and in a loop otherwise.
     fn moved(
         &self,
         b: &mut Builder,
@@ -270,7 +275,6 @@ impl Expand {
     }
 }
 
-/// Which way `op` moves bits.
 fn direction(op: Binary) -> Direction {
     if op == Binary::ShiftUp {
         Direction::Up
@@ -279,7 +283,6 @@ fn direction(op: Binary) -> Direction {
     }
 }
 
-/// `value` read at `class`.
 fn at_class(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
     if b.class(value) == class {
         value
@@ -288,9 +291,9 @@ fn at_class(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
     }
 }
 
-/// `value` moved `count` places, a place at a time.
+/// Shifts `value` one place at a time.
 fn looped(b: &mut Builder, direction: Direction, value: ValueId, count: ValueId) -> ValueId {
-    // The count goes down to zero, whatever its least.
+    // The count reaches zero, whatever its lower bound was.
     let (class, counted) = (b.class(value), b.class(count).down_to_zero());
     let count = b.convert(counted, count);
     b.loop_(&[value, count], &[class], |b, state| {

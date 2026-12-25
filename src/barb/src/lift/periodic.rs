@@ -1,8 +1,12 @@
-//! A pure call whose argument is only read modulo a small constant
-//! repeats when the loop advances the argument by a constant step.
-//! Fill the window on the original path, then rotate its results.
+//! Saves the results of a call that repeats with a short period.
+//!
+//! If a pure function only uses its argument modulo a small constant, and a
+//! loop adds a constant to the argument in each step, the results repeat. The
+//! loop computes them for the first period and then takes them in turn from its
+//! parameters.
 
-use crate::facts::Recognised;
+use crate::pure::Pure;
+use crate::recognised::{Meaning, Recognised};
 use crate::{
     Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, TypeId, copy, flow, parameter,
     scoped::{self, Origin},
@@ -10,8 +14,11 @@ use crate::{
 };
 
 pub(crate) fn lift(p: &mut Program) {
-    let known = p.recognised().clone();
-    if !known.operations.contains(&Some(Operation::Mod)) {
+    let known = p.recognised();
+    if !known
+        .iter()
+        .any(|(_, meaning)| meaning == Meaning::Arithmetic(Operation::Mod))
+    {
         return;
     }
     let mut plans = Vec::new();
@@ -27,18 +34,19 @@ pub(crate) fn lift(p: &mut Program) {
         return;
     }
     let graph = p.graph();
-    let pure = graph.pure(p, &known);
+    let pure = Pure::of(p);
     let recursive = graph.recursive();
     for (id, body, plan) in plans {
-        if pure[plan.callee.index()] && costly(p, plan.callee, &known, &recursive) {
+        if pure.contains(plan.callee) && costly(p, plan.callee, &known, &recursive) {
             plan.window
                 .apply(p, id, body, p.function(plan.callee).result);
         }
     }
 }
 
-// Copy a small caller only to save a traversal. Retain scalar results
-// (including a result that may fail), never a collection or a tree.
+// A call is only worth saving if it runs a loop of its own. The result must be
+// a scalar, or a sum of scalars such as a `Result`. Saving a list or tree would
+// keep it in memory.
 fn costly(p: &Program, id: FnId, known: &Recognised, recursive: &[bool]) -> bool {
     let f = p.function(id);
     crate::tree::scalar_result(p, f.result) && f.body().is_some_and(|body| {
@@ -98,7 +106,7 @@ impl Plan {
             };
             if let Some(add) = binding(scope, next)
                 && let Expr::Call(step, operands) = p.expr(add)
-                && known.operations[step.index()] == Some(Operation::Add)
+                && known.operation(step) == Some(Operation::Add)
                 && let &[x, k] = p.atoms(operands)
                 && x == counter
                 && binding(scope, k)
@@ -128,7 +136,8 @@ impl Window {
         walk::within(p, body).filter(|&e| e == self.call).count() == 1
     }
 
-    // Each step saves one more result until the worker can rotate them.
+    // Declares one copy of the loop for each result to save. Each copy adds a
+    // parameter, and the last one passes the saved results round.
     pub(super) fn apply(&self, p: &mut Program, id: FnId, body: Body, result: TypeId) {
         let n = p.params(id).len();
         let mut current = id;
@@ -184,7 +193,8 @@ impl Window {
             n + saved,
             Some(&mut edit),
         );
-        // Inline the saved alias so later passes see the parameter directly.
+        // Copy once more to remove the alias of the saved result, so that later
+        // passes see the parameter itself.
         if full {
             let count = n + saved;
             return copy::body(p, out, (0..count).map(local).collect(), count, None);
@@ -193,13 +203,12 @@ impl Window {
     }
 }
 
-// Follow the unary input through additions by literals. Every use of
-// an unreduced value must pass through the same nonzero modulus before
-// the body branches. A constant stride returns to that residue after
-// at most the modulus many steps, whatever the starting input.
+// Returns the modulus if the function only uses its parameter modulo one
+// constant from 2 to 4, possibly after adding literals. This must be done
+// before the body branches. A loop that adds a constant to the argument then
+// repeats after at most that many steps.
 fn period(p: &Program, id: FnId, known: &Recognised) -> Option<usize> {
     let body = p.function(id).body()?;
-    let ops = &known.operations;
     let mut modulus = None;
     let mut open = vec![true];
     for &e in p.bindings(body.bindings) {
@@ -213,7 +222,7 @@ fn period(p: &Program, id: FnId, known: &Recognised) -> Option<usize> {
                 return None;
             }
             let constant = scoped::literal(p, walk::bound(p, body, 1, k.0.index())?)?;
-            match ops[f.index()]? {
+            match known.operation(f)? {
                 Operation::Mod if (2..=4).contains(&constant) => {
                     if modulus.is_some_and(|n| n != constant) {
                         return None;

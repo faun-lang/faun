@@ -818,11 +818,13 @@ impl Builder<'_> {
     pub fn count(&mut self, count: barb::BitCount, value: ValueId) -> ValueId {
         self.push_one(
             Op::Count { count, value },
-            Class::Bounded(barb::Bounds {
-                low: 0,
-                high: Some(u64::from(count.bits)),
-            }),
+            Class::Bounded(barb::Bounds::new(0, Some(u64::from(count.bits)))),
         )
+    }
+
+    /// See [`Op::SwapBytes`].
+    pub fn swap_bytes(&mut self, bits: u16, value: ValueId) -> ValueId {
+        self.push_one(Op::SwapBytes { bits, value }, Class::fixed(bits))
     }
 
     /// See [`Op::Truncate`].
@@ -1004,6 +1006,27 @@ impl Builder<'_> {
             .collect();
         let body = self.region(&classes, build);
         let initial = self.program.store_operands(initial);
+        self.push(Op::Loop { initial, body }, results)
+    }
+
+    /// A loop holding its parameters at `params`, and starting them with
+    /// `initial`. One that holds lists of either of two types may start with
+    /// one of them, and is no loop of that type alone.
+    pub(super) fn loop_at(
+        &mut self,
+        params: &[Class],
+        initial: &[ValueId],
+        results: &[Class],
+        build: impl FnOnce(&mut Builder, &[ValueId]),
+    ) -> Vec<ValueId> {
+        debug_assert_eq!(params.len(), initial.len());
+        let initial: Vec<_> = initial
+            .iter()
+            .zip(params)
+            .map(|(&value, &class)| self.convert(class, value))
+            .collect();
+        let body = self.region(params, build);
+        let initial = self.program.store_operands(&initial);
         self.push(Op::Loop { initial, body }, results)
     }
 

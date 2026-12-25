@@ -1,4 +1,4 @@
-//! Type equations solved after checking, for a specialization's bounds.
+//! Solves type equations after checking, for the bounds of a specialization.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -7,20 +7,21 @@ use super::unify::{Infer, replaced};
 
 /// Equations among the variables of one definition's types.
 ///
-/// Rows are joined as checking joins them, so a row spread over several
-/// positions has the tags of all of them.
+/// Rows are unified as in checking. A row that appears in several positions
+/// therefore gets the tags of all of them.
 #[derive(Default)]
 pub(crate) struct Equations {
     infer: Infer,
     variables: HashMap<TypeVariable, Ty>,
 }
 
-/// One use of another definition, whose variables are new each time.
+/// One use of another definition. Each use has its own variables.
 #[derive(Default)]
 pub(crate) struct Instance(HashMap<TypeVariable, Ty>);
 
 impl Equations {
-    /// Read a type of the definition, whose variables mean the same each time.
+    /// Reads a type of the definition itself. Its variables mean the same in
+    /// every such type.
     pub(crate) fn own(&mut self, ty: Ty) -> Ty {
         open(&mut self.infer, &mut self.variables, ty)
     }
@@ -45,9 +46,11 @@ impl Equations {
         result
     }
 
-    /// Equate two types, or the parts of them that agree. A bound's row may be
-    /// wider than its implementation's, which says nothing of their other
-    /// parts.
+    /// Equates two types and returns whether they agree.
+    ///
+    /// If some parts don't, the other parts are still equated. For example, a
+    /// bound's row may be wider than that of its implementation, and that
+    /// doesn't affect the parts beside it.
     pub(crate) fn equate(&mut self, left: Ty, right: Ty) -> bool {
         let (left, right) = (self.infer.resolve(left), self.infer.resolve(right));
         match (left.view(), right.view()) {
@@ -65,7 +68,8 @@ impl Equations {
                 let parameters = self.equate_all(lefts, rights);
                 self.equate(result, other) && parameters
             }
-            // A failed unification may have bound some variables.
+            // A failed unification may already have bound some variables, so
+            // try it first.
             _ => {
                 self.infer.probe(|trial| trial.unify(left, right).is_ok())
                     && self.infer.unify(left, right).is_ok()
@@ -86,7 +90,8 @@ impl Equations {
         self.infer.resolve(ty)
     }
 
-    /// The definition's variables read so far, with what each is.
+    /// Returns the variables of the definition that were read so far, each with
+    /// its solution.
     pub(crate) fn solutions(&self) -> impl Iterator<Item = (TypeVariable, Ty)> {
         self.variables
             .iter()

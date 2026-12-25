@@ -1,5 +1,6 @@
-//! The language as Ori defines it, case by case: what a program returns.
-//! Why a program is rejected is in `refused/`, beside the program.
+//! Tests the language as Ori defines it, one case at a time, by what a program
+//! returns. The programs that must be rejected are in `refused/`, each with the
+//! reason beside it.
 
 use crate::support::Package;
 
@@ -1306,6 +1307,28 @@ const RUNNING: &[Program] = &[
         expected: 3 + 20 + 120,
     },
     Program {
+        name: "arithmetic between numerals in an unsigned function has the type of each call",
+        source: "delay(x) -> x + 60 * 60
+         nested(x) -> (1 + 2 * 3) * 4 + x
+         row(x) -> [x, 5 - 3]
+         halved(x) -> x + 6 / 2
+         main!(host) -> (
+           n = host.args!().size()
+           word = row(U8.wrap(n + 254)).fold(U8.wrap(0), |sum, x| sum + x)
+           below = delay(-3600 - n.to_int()) == -1 & nested(-n.to_int()) == 27
+           host.exit!(if below & halved(n) == 4 then word + 41 else 1)
+         )",
+        expected: 42,
+    },
+    Program {
+        name: "a method of a numeral in an unsigned function",
+        source: "after(x) -> x + 7.to_nat()
+         main!(host) -> host.exit!(
+           if after(host.args!().size() + 34) == 42 then 42 else 1
+         )",
+        expected: 42,
+    },
+    Program {
         name: "a numeral negated through a name or a sum defaults to an Int",
         source: "below(k) -> (
            x = 5
@@ -2116,7 +2139,8 @@ const RUNNING: &[Program] = &[
     },
 ];
 
-/// Each reads a value whose class a pass once gave too high a least.
+/// Programs that read a value below the lower bound that a pass could wrongly
+/// give it.
 const BELOW_THE_LEAST: &[Program] = &[
     Program {
         name: "each term of a sum may be below the least of the sum",

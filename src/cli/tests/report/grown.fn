@@ -1,6 +1,6 @@
-# A tree whose weights grow by their own integer part, mapped in place: the
-# step converts with an instruction where it can, and calls the definition
-# in a branch where it cannot.
+# Mapping over this tree can reuse its storage. The step adds the integer part
+# of a weight. An instruction converts the weights that it can, and a branch
+# calls a function for the others.
 Node : {weight: F32, children: List(Node)}
 
 leaf : F32 -> Node

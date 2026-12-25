@@ -1,11 +1,16 @@
-//! Specialize definitions for each set of callbacks they receive.
+//! Makes a copy of each definition for each set of callbacks that it is called
+//! with.
 //!
-//! A lambda becomes a direct callee with captures before its own parameters.
-//! Calls pass those captures in place of function values, so inlining and range
-//! analysis can inspect the actual callee. Reject recursive calls that keep
-//! wrapping a callback in a new lambda.
+//! A lambda becomes a function that takes the values it captures, followed by
+//! its own parameters. A call passes the captured values in place of the
+//! lambda. Inlining and range analysis can then see the function that is
+//! called.
+//!
+//! A recursive call that wraps a callback in a new lambda each time would need
+//! a copy for every level, so it is an error.
 
-// Keeping matches exhaustive exposes omitted expression variants.
+// A match over every form of expression stays in one function. Splitting it
+// would need a catch-all arm, which would hide a form that was left out.
 #![allow(
     clippy::too_many_lines,
     reason = "functions here predate the 40-line limit and are still to split"
@@ -24,24 +29,42 @@ use crate::specialize::{
 };
 use faun_diagnostics::functions::endless_lambdas;
 
-/// Lower second-class callbacks to first-order IR.
+/// Replaces each callback with direct calls of a function.
 ///
-/// The input must pass [`crate::second_class::check`]. Site identity
-/// distinguishes lambdas that share a diagnostic span.
+/// The input must have passed [`crate::second_class::check`]. Lambdas are told
+/// apart by their site, because two lambdas can have the same place in the
+/// source.
 pub(crate) fn lower(program: Program) -> Result<d::Program, PassError> {
+    Ok(lower_keeping_passed(program)?.program)
+}
+
+/// A first-order program, and what each definition without a body was passed
+/// in place of callbacks: the definitions, in the order of its parameters.
+pub(crate) struct Lowered {
+    pub(crate) program: d::Program,
+    pub(crate) passed: Passed,
+}
+
+pub(crate) type Passed = HashMap<FunctionKey, Vec<FunctionKey>>;
+
+/// [`lower`], for a later pass that gives such definitions a body.
+pub(crate) fn lower_keeping_passed(program: Program) -> Result<Lowered, PassError> {
     let lambdas = collect_lambdas(&program.functions);
-    let functions = lower_functions(&program, &lambdas)?;
-    Ok(d::Program {
-        entry: program.entry,
-        functions,
-        data: program.data,
+    let (functions, passed) = lower_functions(&program, &lambdas)?;
+    Ok(Lowered {
+        program: d::Program {
+            entry: program.entry,
+            functions,
+            data: program.data,
+        },
+        passed,
     })
 }
 
 fn lower_functions(
     program: &Program,
     lambdas: &Lambdas<'_>,
-) -> Result<Vec<d::Function>, PassError> {
+) -> Result<(Vec<d::Function>, Passed), PassError> {
     let mut pass = Callbacks::new(program, lambdas);
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
@@ -54,18 +77,19 @@ fn lower_functions(
     while let Some((request, key)) = pass.queue.pop_front() {
         functions.push(pass.instance(&request.source, &request.callbacks, key)?);
     }
-    Ok(functions)
+    Ok((functions, pass.passed))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Callback {
     Function(FunctionKey),
-    /// Include the constructor's instantiated function type.
+    /// A constructor and its function type at this use.
     Constructor(Symbol, Type),
     Lambda(Box<LambdaCallback>),
 }
 
-/// Identify a lambda instance by its definition, site, and captured callbacks.
+/// A lambda is identified by the definition it is in, its site, and the
+/// callbacks that it captures.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct LambdaCallback {
     owner: FunctionKey,
@@ -74,8 +98,9 @@ struct LambdaCallback {
 }
 
 impl Callback {
-    /// Search captured callbacks too, because a new lambda may wrap a
-    /// previously passed callback.
+    /// Returns whether this is the lambda at `site`, or captures it. A lambda
+    /// can capture a callback that was passed to its definition, and that
+    /// callback can be another lambda.
     fn contains_lambda(&self, owner: &FunctionKey, site: SiteId) -> bool {
         let Self::Lambda(lambda) = self else {
             return false;
@@ -163,7 +188,8 @@ impl Frame {
             .collect()
     }
 
-    /// Replace a function parameter with the locals captured by its callback.
+    /// Replaces a function parameter with a parameter for each value that its
+    /// callback captures.
     fn bind(
         &mut self,
         pattern: &Pattern,
@@ -187,13 +213,16 @@ impl Frame {
     }
 }
 
-/// Keep callbacks in argument order and pass their captures in their place.
+/// The arguments of a call after its callbacks are taken out. The values that a
+/// callback captures are passed in its place.
 struct CallArguments {
     callbacks: Vec<Callback>,
     arguments: Vec<d::Expr>,
 }
 
-/// Captures precede explicit parameters. Both consume callbacks in caller order.
+/// The parameters of a copied function. A lambda's captured values come before
+/// its own parameters. Each parameter that is a function takes the next
+/// callback, in the order that the call lists them.
 struct Parameters<'a> {
     patterns: Vec<Pattern>,
     callbacks: std::slice::Iter<'a, Callback>,
@@ -244,6 +273,7 @@ struct Callbacks<'a> {
     lambdas: &'a Lambdas<'a>,
     instances: HashMap<Request, FunctionKey>,
     queue: VecDeque<(Request, FunctionKey)>,
+    passed: Passed,
 }
 
 fn collect_lambdas(functions: &[Function]) -> Lambdas<'_> {
@@ -283,6 +313,7 @@ impl<'a> Callbacks<'a> {
             lambdas,
             instances: HashMap::default(),
             queue: VecDeque::new(),
+            passed: HashMap::default(),
         }
     }
 
@@ -330,6 +361,55 @@ impl<'a> Callbacks<'a> {
         }
     }
 
+    /// The definitions that direct calls of `callbacks` call, which are the
+    /// function parameters of `function` in order.
+    fn definitions_passed(
+        &mut self,
+        function: &Function,
+        callbacks: &[Callback],
+    ) -> Result<Vec<FunctionKey>, PassError> {
+        let site = function.site;
+        let parameters = function.key.signature.parameters.iter();
+        let taken = parameters.filter_map(|ty| match ty.kind() {
+            TypeKind::Function(signature) => Some(signature),
+            _ => None,
+        });
+        let mut definitions = Vec::new();
+        for (callback, signature) in callbacks.iter().zip(taken) {
+            if let Callback::Function(key) = callback
+                && !takes_function(key)
+            {
+                definitions.push(key.clone());
+                continue;
+            }
+            let Callback::Lambda(lambda) = callback else {
+                return Err(defect("a routine cannot be passed this function").at(site));
+            };
+            let captured = carried(callback, self.lambdas);
+            let arguments = captured
+                .into_iter()
+                .chain(signature.parameters.iter().copied());
+            let arguments = arguments.map(|ty| d::Expr {
+                module: site.module,
+                span: site.span,
+                ty,
+                kind: d::ExprKind::Local(LocalId(0)),
+            });
+            let lowered = CallArguments {
+                callbacks: lambda.callbacks.clone(),
+                arguments: arguments.collect(),
+            };
+            let source = Source::Lambda(lambda.owner.clone(), lambda.site);
+            let d::ExprKind::DirectCall(key, _) =
+                self.direct_call(source, lowered, signature.result)
+            else {
+                unreachable!("a direct call is one")
+            };
+            definitions.push(key);
+        }
+        Ok(definitions)
+    }
+
     fn function(
         &mut self,
         key: FunctionKey,
@@ -339,6 +419,10 @@ impl<'a> Callbacks<'a> {
     ) -> Result<d::Function, PassError> {
         let written = match &function.definition {
             Definition::External(provider) => {
+                if !callbacks.is_empty() {
+                    let passed = self.definitions_passed(function, callbacks)?;
+                    self.passed.insert(key.clone(), passed);
+                }
                 return Ok(d::Function {
                     key,
                     site: function.site,
@@ -364,7 +448,8 @@ impl<'a> Callbacks<'a> {
             clauses.push(d::Clause {
                 patterns: bound.patterns,
                 parameters_span: clause.parameters_span,
-                // Direct calls no longer need effect parameters for callbacks.
+                // Callbacks are called directly now, so no parameter is an
+                // effect.
                 effects: Vec::new(),
                 guard: clause
                     .guard
@@ -382,8 +467,9 @@ impl<'a> Callbacks<'a> {
         })
     }
 
-    /// Pass captures before lambda parameters. Replace function values in
-    /// either with the captures of their callbacks.
+    /// Makes the function for a lambda. The captured values come first, then
+    /// the lambda's parameters. Where one of them is a function, the values
+    /// that its callback captures are passed instead.
     fn lambda(
         &mut self,
         key: FunctionKey,
@@ -700,7 +786,8 @@ fn callback(
     }
 }
 
-/// A captured callback contributes the types of its own captured values.
+/// Returns the types of the values that a callback captures. If it captures
+/// another callback, that one's values are included.
 fn carried(callback: &Callback, lambdas: &Lambdas) -> Vec<Type> {
     let Callback::Lambda(lambda) = callback else {
         return Vec::new();
@@ -749,8 +836,9 @@ fn expr_highest(expression: &Expr) -> u32 {
 
 const FUNCTION_OUTSIDE_CALL: &str = "a function is used outside a call";
 
-/// Clause-wide distinct local IDs let us exclude bindings anywhere in the
-/// lambda.
+/// Returns the locals that a lambda reads from the code around it. No two
+/// locals of a clause have the same ID, so any local that is bound anywhere in
+/// the lambda can be left out.
 fn captures(rows: &[ParameterRow], body: &Expr) -> Vec<LocalCapture> {
     let mut bound = HashSet::default();
     for pattern in rows.iter().flat_map(|row| &row.patterns) {

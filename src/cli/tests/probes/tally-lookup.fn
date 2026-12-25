@@ -1,5 +1,5 @@
-# How often each of `n` keys, the squares modulo 97, occurs: a fold
-# looking each key up and inserting its count plus one.
+# Counts how often each of `n` keys occurs. The keys are squares modulo 97. This
+# version looks each key up and inserts its count plus one.
 
 package {}
 

@@ -1,9 +1,9 @@
 //! Fit machine IR to a target, then legalize and optimize it for emission.
 
-use super::{CallAbi, CodeSpace, Instructions, Target, Tuning, accepts_layout};
+use super::{Accepted, CallAbi, CodeSpace, Instructions, SymbolTable, Target, Tuning, accept};
 use crate::ir::block::Words;
 use crate::ir::natural::{ReferenceCounts, WordAccess};
-use crate::ir::{self, Budget, Layout, Optimization, Pass, Program, RegisterShifts, Watch};
+use crate::ir::{self, Budget, Layout, Optimization, Pass, Program, RegisterShifts, Report, Watch};
 use crate::ir::{rewritten, swept};
 
 /// What preparation's passes are told of a target.
@@ -20,7 +20,7 @@ struct Machine {
 }
 
 impl Machine {
-    fn of(target: &(impl Target + ?Sized)) -> Self {
+    fn of(target: &dyn Target) -> Self {
         let word_bits = target.word();
         Self {
             word: word_bits,
@@ -133,7 +133,12 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
     // A byte that only other arms still read is then sunk into them.
     ("joined-loads", |program, machine| {
         match machine.tuning.joined_reads {
-            widest @ 16.. => rewritten(program, |p| ir::join_loads(p, widest)),
+            widest @ 16.. => {
+                let swapped = machine.instructions.swaps_bytes;
+                rewritten(program, |p| {
+                    ir::join_loads(p, ir::Reads { widest, swapped })
+                })
+            }
             _ => program,
         }
     }),
@@ -157,14 +162,6 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
     ("choices", |program, machine| {
         if machine.tuning.prefer_select && machine.instructions.select {
             rewritten(program, ir::choose_if_needed)
-        } else {
-            program
-        }
-    }),
-    // Sharing a variable quotient in the digit runtime raises wasm32 fuel.
-    ("remainders", |program, machine| {
-        if machine.tuning.reuse_quotient {
-            rewritten(program, |p| ir::remainders_if_needed(p, machine.word))
         } else {
             program
         }
@@ -204,7 +201,7 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
     }),
 ];
 
-/// The passes [`Target::prepare`] runs, in order.
+/// The passes [`prepare`] runs, in order.
 pub fn pass_names() -> impl Iterator<Item = &'static str> {
     let named = |passes: &'static [Pass<Machine>]| passes.iter().map(|&(name, _)| name);
     named(FITTING)
@@ -213,43 +210,115 @@ pub fn pass_names() -> impl Iterator<Item = &'static str> {
         .chain(named(OPTIMIZATION))
 }
 
-pub(crate) fn prepare_watching<T: Target + ?Sized>(
-    target: &T,
+/// Compiles `program` to an image for `target`.
+///
+/// # Errors
+/// Returns an error if the program is invalid, if it uses something that the
+/// target can't represent, or if it is too large for the target.
+pub fn compile(
+    target: &dyn Target,
     program: &Program,
-    watch: Option<Watch<'_>>,
-    report: Option<&mut ir::Report>,
-    census: Option<&mut Vec<String>>,
-) -> Result<Program, String> {
-    let watch: Watch<'_> = match watch {
-        Some(watch) => watch,
-        None => &mut |_, _| {},
-    };
-    let machine = Machine::of(target);
-    let layout = Layout {
-        word_bits: machine.word,
-    };
-    ir::validate_between_passes(program)?;
-    accepts_layout(target.name(), layout, program)?;
-    let fitted = ir::run(program.clone(), &machine, FITTING, &mut *watch);
-    ir::validate_between_passes(&fitted).map_err(|error| format!("after fitting: {error}"))?;
-    let mut legalized = ir::legalize_reporting(&fitted, runtime_config(target), report)?;
-    // Known word constants need the target width even without layout-dependent runtime objects.
-    legalized.bind_layout(layout)?;
-    let mut legalized = match census {
-        Some(sites) => ir::census::instrument(&legalized, sites),
-        None => legalized,
-    };
-    // The runtime has routines that only others it left out would call.
-    ir::undefine_uncalled(&mut legalized);
-    watch("legalize", &legalized);
-    let expanded = ir::run(legalized, &machine, EXPANSION, &mut *watch);
-    let prepared = ir::run(expanded, &machine, OPTIMIZATION, watch);
-    ir::validate(&prepared).map_err(|error| format!("after preparing loops: {error}"))?;
-    target.accepts(&prepared)?;
-    Ok(prepared)
+    symbols: SymbolTable,
+) -> Result<Vec<u8>, String> {
+    prepare(target, program)?.emit(symbols)
 }
 
-fn runtime_config(target: &(impl Target + ?Sized)) -> ir::natural::Config {
+/// Rewrites `program` so that `target` can run it, and optimizes it.
+///
+/// Lists and unbounded naturals become memory, and numbers wider than a register
+/// become several words. If the target lacks an instruction, such as a count of
+/// one bits, it is replaced by simpler ones. The compiled program exits with
+/// status 2 if it runs out of memory.
+///
+/// # Errors
+/// Returns an error if the program is invalid or uses something that the target
+/// can't represent.
+pub fn prepare<'t>(target: &'t dyn Target, program: &Program) -> Result<Accepted<'t>, String> {
+    prepare_watched(target, program, &mut |_, _| {})
+}
+
+/// Like [`prepare`], but calls `watch` after each pass with its name and the
+/// program so far. [`pass_names`] lists the passes.
+///
+/// # Errors
+/// Returns the same errors as [`prepare`].
+pub fn prepare_watched<'t>(
+    target: &'t dyn Target,
+    program: &Program,
+    watch: Watch<'_>,
+) -> Result<Accepted<'t>, String> {
+    Legalized::of(target, program, None, &mut *watch)?.optimize(watch)
+}
+
+/// Runs [`prepare`] to fill in `report`, which describes how values are laid out
+/// and how each function uses memory. The prepared program is discarded.
+///
+/// # Errors
+/// Returns the same errors as [`prepare`].
+pub fn prepare_reported(
+    target: &dyn Target,
+    program: &Program,
+    report: &mut Report,
+) -> Result<(), String> {
+    report.call_abi(target.call_abi());
+    let watch: Watch<'_> = &mut |_, _| {};
+    Legalized::of(target, program, Some(report), &mut *watch)?.optimize(watch)?;
+    Ok(())
+}
+
+/// Adds the operations that count references to `program`, for
+/// `faun emit claims`. [`prepare`] does the same, after a few other passes.
+#[must_use]
+pub fn with_claims(target: &dyn Target, program: &Program) -> Program {
+    ir::insert_claims(program, &runtime_config(target))
+}
+
+/// A program halfway through [`prepare`]. Its lists and naturals are already
+/// memory, and it includes the runtime functions that manage that memory.
+///
+/// A census adds its counters at this point, because the optimizer can later
+/// merge two allocations into one.
+pub(crate) struct Legalized<'t> {
+    target: &'t dyn Target,
+    pub(crate) program: Program,
+}
+
+impl<'t> Legalized<'t> {
+    pub(crate) fn of(
+        target: &'t dyn Target,
+        source: &Program,
+        report: Option<&mut Report>,
+        watch: Watch<'_>,
+    ) -> Result<Self, String> {
+        ir::validate_between_passes(source)?;
+        accept::check_layout(target, source)?;
+        let fitted = ir::run(source.clone(), &Machine::of(target), FITTING, watch);
+        ir::validate_between_passes(&fitted).map_err(|error| format!("after fitting: {error}"))?;
+        let mut program = ir::legalize_reporting(&fitted, runtime_config(target), report)?;
+        // Folding constants needs the word size, even in a program without lists.
+        program.bind_layout(Layout {
+            word_bits: target.word(),
+        })?;
+        Ok(Self { target, program })
+    }
+
+    /// Replaces instructions that the target lacks, optimizes the program and
+    /// checks the result.
+    pub(crate) fn optimize(self, watch: Watch<'_>) -> Result<Accepted<'t>, String> {
+        let Self {
+            target,
+            mut program,
+        } = self;
+        // Remove runtime functions that nothing calls.
+        ir::undefine_uncalled(&mut program);
+        watch("legalize", &program);
+        let machine = Machine::of(target);
+        let expanded = ir::run(program, &machine, EXPANSION, &mut *watch);
+        Accepted::by(target, ir::run(expanded, &machine, OPTIMIZATION, watch))
+    }
+}
+
+fn runtime_config(target: &dyn Target) -> ir::natural::Config {
     let instructions = target.instructions();
     let ample = target.code_space() == CodeSpace::Ample;
     ir::natural::Config {

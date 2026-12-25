@@ -1,5 +1,5 @@
-# The little-endian 32-bit words of `4 * n` bytes, added up: a position
-# stepping four bytes while `at < len - 3`.
+# Adds up the little-endian 32-bit words of `4 * n` bytes. This version steps a
+# position by four bytes while `at < len - 3`.
 
 package {}
 

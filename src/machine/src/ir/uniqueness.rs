@@ -20,7 +20,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::ownership;
+use super::ownership::{self, OwnedParameters};
 use super::{
     Binary, Class, Exit, FunctionId, Op, Program, Range, RegionId, ShapeId, Terminator, ValueId,
 };
@@ -59,7 +59,7 @@ pub(super) struct Unique {
 
 pub(super) fn unique(
     source: &Program,
-    owned: &[Vec<bool>],
+    owned: &OwnedParameters,
     plain: &dyn Fn(ShapeId) -> bool,
 ) -> Unique {
     // Establish uniqueness with the same copy routine as replacement for that
@@ -216,7 +216,7 @@ struct Transfer {
 struct Walk<'a> {
     source: &'a Program,
     function: FunctionId,
-    owned: &'a [Vec<bool>],
+    owned: &'a OwnedParameters,
     borrows: &'a ownership::Borrows,
     /// The parameters and call results that are unshared buffers, or the
     /// empty list in the image.
@@ -241,7 +241,7 @@ impl<'a> Walk<'a> {
     fn of(
         source: &'a Program,
         function: FunctionId,
-        owned: &'a [Vec<bool>],
+        owned: &'a OwnedParameters,
         borrows: &'a ownership::Borrows,
     ) -> Self {
         let mut walk = Self {
@@ -1234,6 +1234,7 @@ const fn is_buffer_read_barrier(op: Op) -> bool {
             | Op::Convert { .. }
             | Op::Float { .. }
             | Op::Count { .. }
+            | Op::SwapBytes { .. }
             | Op::Truncate { .. }
             | Op::If { .. }
     )

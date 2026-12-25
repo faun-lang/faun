@@ -5,7 +5,7 @@ mod lower;
 
 pub(super) use lower::multiplier;
 
-use super::{Immediate, Inst, OperandSpec, Placed, RESULT_REGISTERS, Selected};
+use super::{Inst, OperandSpec, Placed, Selected};
 use crate::machine::{Allocated, COPY, Reg};
 use barb::index::Range;
 use faun_regalloc as codegen;
@@ -16,7 +16,6 @@ use faun_regalloc::registers::{self, Code};
 pub(super) use registers::{BlockPoints, InstPoints, Liveness, Point};
 
 type Allocation = registers::Allocation<Reg>;
-type Location = registers::Location<Reg>;
 
 /// This excludes x16 and x17, which moves and far addresses pass through,
 /// x18, which the platform reserves, and the frame pointer and link register.
@@ -51,7 +50,7 @@ impl Selected {
                 entry: function.entry,
             })
             .collect();
-        Code {
+        let mut code = Code {
             values: self.widths.len(),
             operands: self.operands.clone(),
             instructions,
@@ -62,10 +61,12 @@ impl Selected {
             blocks: self.blocks.clone(),
             functions,
             registers: allocatable_registers(),
-            copy_scratch: Some(COPY),
+            copy_scratch: COPY,
             deferred: self.call_blocks(),
             rounds: self.rounds.clone(),
-        }
+        };
+        code.reserve_call_results(|id| self.instructions[id].opcode == super::Opcode::CallResult);
+        code
     }
 }
 
@@ -80,20 +81,8 @@ fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst 
         operands: inst.operands,
         result: inst.result,
         specs: Range::of(start, count),
-        scratch: call_result_scratch(inst),
+        scratch: codegen::RegSet::EMPTY,
         clobbers: inst.clobbers(),
         calls: inst.calls(),
-    }
-}
-
-/// This result and the later ones of its call stay in these registers from
-/// just after the call until this result is named.
-fn call_result_scratch(inst: &Inst) -> codegen::RegSet {
-    match (inst.opcode, inst.immediate) {
-        (super::Opcode::CallResult, Immediate::Integer(place)) => {
-            let place = usize::try_from(place).unwrap_or(usize::MAX);
-            codegen::RegSet::of(RESULT_REGISTERS.get(place..).unwrap_or_default())
-        }
-        _ => codegen::RegSet::EMPTY,
     }
 }

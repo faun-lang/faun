@@ -1,8 +1,8 @@
 use super::contract::decide_passing;
 use super::*;
 
-/// `keep` returns the natural it is passed, so it owns it; `read` returns a
-/// word, so it borrows it. Both are marked inert.
+/// `keep` owns its parameter because it returns it. `read` borrows its
+/// parameter because it returns only a word. Both are marked inert.
 fn keeping_and_reading() -> (Program, FunctionId, FunctionId) {
     let (mut p, main) = Program::new("main");
     let keep = p.declare("keep", &[Class::Natural], &[Class::Natural]);
@@ -32,7 +32,7 @@ fn passing(p: &Program, function: FunctionId) -> Vec<Option<Passing>> {
 fn deciding_passing_makes_only_an_owning_function_observable() {
     let (p, keep, read) = keeping_and_reading();
     assert_eq!(passing(&p, keep), [None]);
-    let decided = decide_passing(&p, &ownership::owned_parameters(&p));
+    let decided = decide_passing(&p, &test_support::owned_parameters(&p));
     assert_eq!(passing(&decided, keep), [Some(Passing::Owned)]);
     assert_eq!(passing(&decided, read), [Some(Passing::Borrowed)]);
     assert_eq!(decided.function(keep).contract.effects, Effects::Observable);
@@ -43,7 +43,7 @@ fn deciding_passing_makes_only_an_owning_function_observable() {
 #[test]
 fn rejects_an_inert_function_owning_a_parameter() {
     let (p, keep, _) = keeping_and_reading();
-    let mut decided = decide_passing(&p, &ownership::owned_parameters(&p));
+    let mut decided = decide_passing(&p, &test_support::owned_parameters(&p));
     decided.mark_inert(keep);
     let error = validate(&decided).unwrap_err();
     assert!(error.contains("owns a parameter"), "{error}");

@@ -1,4 +1,5 @@
-//! What can be wrong with a module's header, imports and exports.
+//! Mistakes in a module's header, imports and exports, and in the order of its
+//! definitions.
 
 use std::fmt::Display;
 use std::path::Path;
@@ -12,7 +13,7 @@ use crate::{Source, Span};
 pub enum LoadError {
     HostImportsItself,
     ImportCycle {
-        /// The modules in import order, the first of them again at the end.
+        /// The modules in import order. The first is repeated at the end.
         modules: Vec<String>,
     },
 
@@ -54,6 +55,9 @@ pub enum LoadError {
     DependencyModule {
         name: String,
         error: ModuleFileError,
+        /// The module `main` in the folder that the header names, if there is
+        /// one.
+        main: Option<String>,
     },
 
     ImportedModule {
@@ -61,7 +65,8 @@ pub enum LoadError {
         error: ModuleFileError,
         similar: Option<String>,
     },
-    /// A path that names a module of the package and one of a dependency.
+    /// An import path that could be a module of this package or a module of a
+    /// dependency.
     ModuleOrDependency {
         /// The module's file.
         module: String,
@@ -81,11 +86,12 @@ pub enum LoadError {
         name: String,
         cause: NotExportedCause,
     },
-    /// Between a value, an effect, and a type or a constructor.
+    /// A rename that changes the kind of thing the name stands for. A type or a
+    /// constructor starts with a capital letter, and an effect ends with `!`.
     RenamedToOtherKind {
         exported: String,
         local: String,
-        /// What the braces contain where the name keeps its kind.
+        /// The corrected rename, to go between the braces.
         fixed: String,
         is_rename_needless: bool,
     },
@@ -102,8 +108,7 @@ pub enum LoadError {
         name: String,
         first: Span,
     },
-    /// A definition's signature and clauses are written together, with only
-    /// its examples after them.
+    /// A signature below its definition. It belongs directly above the clauses.
     SignatureBelow {
         name: String,
         definition: Span,
@@ -125,14 +130,14 @@ pub enum LoadError {
         constructor: String,
         first: Span,
     },
-    /// `x.*`, where `x` is not a type of its own.
+    /// `x.*`, where `x` has no constructors of its own, such as an alias.
     NoConstructors {
         named: Unconstructed,
         name: String,
-        /// The module an import names, which is `None` for an export.
+        /// The module that an import names, or `None` for an export.
         module: Option<String>,
     },
-    /// `C.*`, where the module an import names exports `C` with its type.
+    /// `C.*`, where `C` is a constructor that the imported module exports.
     ConstructorAsType {
         name: String,
         module: String,
@@ -142,10 +147,10 @@ pub enum LoadError {
         name: String,
         first: Span,
     },
-    /// `T.*`, where `T`'s module exports only `T`.
+    /// `T.*`, where the module has the type `T` but not its constructors.
     SealedConstructors {
         name: String,
-        /// The module an import names, which is `None` for an export.
+        /// The module that an import names, or `None` for an export.
         module: Option<String>,
     },
     UnknownExport {
@@ -183,23 +188,22 @@ pub enum LoadError {
         namespace: Namespace,
         name: String,
         import: Span,
-        /// What the braces contain where the name is imported under another.
+        /// The import under another name, to go between the braces.
         renamed: String,
     },
 }
 
 #[derive(Clone, Debug)]
 pub enum NotExportedCause {
-    /// The importing package has the name, and can export it.
+    /// The module is in the importing package, which can export the name.
     Private,
-    /// The name is a module's, which is imported by its path.
+    /// The name is a module, which is imported by its path.
     Module,
     Unknown {
         similar: Option<String>,
     },
 }
 
-/// What a name in a module can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Namespace {
     Type,
@@ -217,7 +221,7 @@ impl Namespace {
     }
 }
 
-/// What can be named in a list and has no constructors.
+/// A name in an import or an export that has no constructors.
 #[derive(Clone, Copy, Debug)]
 pub enum Unconstructed {
     Alias,
@@ -242,7 +246,7 @@ pub enum NameList {
     Export,
 }
 
-/// What shares its name with an imported module.
+/// A name that is the same as an imported module's.
 #[derive(Clone, Copy, Debug)]
 pub enum OtherName {
     Declaration,
@@ -250,7 +254,8 @@ pub enum OtherName {
     Module,
 }
 
-/// The module's files are named from the directory its path is relative to.
+/// An error in finding a module's file. The paths are relative to the directory
+/// that the module's own path is relative to.
 #[derive(Clone, Debug)]
 pub enum ModuleFileError {
     Missing { flat: String, nested: String },
@@ -294,7 +299,8 @@ impl LoadError {
         Some((span, label))
     }
 
-    /// The module that imports this one gives the error its place.
+    /// Returns the error without a location. The code that handles the import
+    /// adds one.
     #[must_use]
     pub fn unplaced(self) -> Diagnostic {
         Message::from(self).without_place()
@@ -310,6 +316,7 @@ pub fn not_a_file(path: &Path) -> Diagnostic {
     cannot_read(path, "not a file")
 }
 
+pub(crate) const DEPENDS_ON_TARGET: &str = "what the host has depends on the program's target";
 const PRELUDE_SCOPE: &str = "every module sees the prelude's types and values";
 
 const REMOVE_ONE: &str = "remove one of them";
@@ -384,17 +391,20 @@ impl From<LoadError> for Message {
             E::DependencyModule {
                 name,
                 error: ModuleFileError::Missing { flat, nested },
+                main,
             } => {
                 let error = Self::new(format!("dependency `{name}` has no root module"))
                     .note(neither_exists(&flat, &nested));
-                match flat.strip_suffix(".fn.fn") {
-                    Some(module) => error.help(format!("leave out the `.fn`: `{module}`")),
-                    None => error,
+                match (flat.strip_suffix(".fn.fn"), main) {
+                    (Some(module), _) => error.help(format!("leave out the `.fn`: `{module}`")),
+                    (None, Some(main)) => error.help(format!("name its root module: `{main}`")),
+                    (None, None) => error,
                 }
             }
             E::DependencyModule {
                 name,
                 error: ModuleFileError::Ambiguous { flat, nested },
+                ..
             } => Self::new(format!("dependency `{name}` has two root modules"))
                 .note(both_exist(&flat, &nested))
                 .help(RENAME_ONE),
@@ -446,6 +456,16 @@ impl From<LoadError> for Message {
                     }
                     NotExportedCause::Module => {
                         error.help(format!("import the module: `import {module}.{name}`"))
+                    }
+                    NotExportedCause::Unknown { similar: None } if module == "faun.host" => {
+                        error.note(DEPENDS_ON_TARGET)
+                    }
+                    NotExportedCause::Unknown { similar: None }
+                        if name.starts_with(|first: char| first.is_ascii_uppercase()) =>
+                    {
+                        error.note(
+                            "a tag needs no import, and a constructor is exported with its type",
+                        )
                     }
                     NotExportedCause::Unknown { similar } => error.did_you_mean(similar.as_deref()),
                 }
@@ -616,7 +636,7 @@ fn without_constructors(module: Option<&str>, name: &str) -> String {
     format!("remove the `.*`: `{line} {{{name}}}`")
 }
 
-/// The last part of a path, where that can name a package.
+/// Returns the last part of a path if it can be the name of a package.
 fn package_name(path: &str) -> Option<&str> {
     let last = path.rsplit('/').next()?;
     let is_name = last.starts_with(|first: char| first.is_ascii_lowercase())
@@ -634,8 +654,8 @@ fn both_exist(flat: &str, nested: &str) -> String {
     format!("both `{flat}` and `{nested}` exist")
 }
 
-/// A module as the subject of a sentence. `faun` alone would read as the
-/// command.
+/// Returns the module's name for use in a sentence. The module `faun` is called
+/// the standard library, because `faun` alone could mean the command.
 pub(crate) fn named(module: &str) -> String {
     if module == "faun" {
         "the standard library".to_owned()

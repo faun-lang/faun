@@ -1,7 +1,8 @@
-//! Carry the quotient and remainder of a counter instead of dividing it.
+//! Carries the quotient and remainder of a counter through a loop, so that no
+//! iteration has to divide.
 //!
-//! A walk over a grid by one index divides it each round to find its row
-//! and column:
+//! A loop over a grid may use one index and divide it to find the row and
+//! column:
 //!
 //! ```text
 //! loop(at = 0):                    loop(at = 0, column = 0, row = 0):
@@ -11,8 +12,9 @@
 //!                                      else continue(at + 1, column + 1, row)
 //! ```
 //!
-//! A counter that cannot wrap never reaches a width of zero, so the column
-//! stays the counter and the row stays zero, as dividing by zero gives.
+//! A width of zero also works. Since the counter can't wrap, `column + 1` is
+//! never zero. The column then equals the counter and the row stays zero, which
+//! is what dividing by zero gives.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -63,7 +65,8 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
     Some(crate::ir::prune::prune(carried))
 }
 
-/// What a loop's counter at `at` is divided by, from before the loop.
+/// A counter to rewrite: the loop parameter at `at`, and a divisor known before
+/// the loop.
 struct Plan {
     at: usize,
     from_zero: bool,
@@ -76,9 +79,11 @@ enum Part {
     Quotient,
 }
 
-/// A counter the round always divides, and each remainder and quotient of
-/// it by the same divisor, however deep in a branch: the division it always
-/// makes pays for carrying both.
+/// Finds a counter that every iteration divides, and all of its remainders and
+/// quotients by the same divisor.
+///
+/// Some may be inside branches. The one division that always runs already pays
+/// for carrying both.
 fn find(reading: &Reading<'_>) -> Option<(Plan, Vec<(ValueId, Part)>)> {
     if reading.rounds.len() != 1 {
         return None;
@@ -98,8 +103,9 @@ fn find(reading: &Reading<'_>) -> Option<(Plan, Vec<(ValueId, Part)>)> {
         let from_zero = reading.is_zero(reading.initial[at]);
         let divisor = source.walk(region).find_map(|(_, results)| {
             let (divisor, _) = part(reading, *results.first()?, counter)?;
-            // A constant divisor is a shift or a product already. Another
-            // start is divided even where the loop makes no round.
+            // A division by a constant is already a shift or a product. If the
+            // counter doesn't start at zero, its start is divided before the
+            // loop, even if the loop then ends at once.
             (!inside.contains(&divisor)
                 && source.constant_value(divisor).is_none()
                 && (from_zero || is_positive(source.class(divisor))))
@@ -126,7 +132,7 @@ const fn is_positive(class: Class) -> bool {
     matches!(class, Class::Bounded(bounds) if bounds.low > 0)
 }
 
-/// The region a round comes back from.
+/// Returns the region that ends with the loop's `Continue`.
 fn backedge(source: &Program, body: RegionId) -> Option<RegionId> {
     if source
         .region(body)
@@ -145,9 +151,9 @@ fn backedge(source: &Program, body: RegionId) -> Option<RegionId> {
     })
 }
 
-/// Pass `found` the first result of each instruction of `region` and the
-/// branches within it, but not of a loop within it, whose rounds the
-/// carried state does not follow.
+/// Calls `found` with the first result of each instruction in `region` and its
+/// branches. Inner loops are left out, because the carried values don't change
+/// during them.
 fn outside_loops(source: &Program, region: RegionId, found: &mut dyn FnMut(ValueId)) {
     for (op, results) in source.walk(region) {
         if let Op::If {
@@ -165,8 +171,9 @@ fn outside_loops(source: &Program, region: RegionId, found: &mut dyn FnMut(Value
     }
 }
 
-/// What `value` divides `counter` by, and which part of that it is. A
-/// remainder may be written as what a quotient leaves of the counter.
+/// Returns the divisor if `value` is a quotient or remainder of `counter`, and
+/// which of the two it is. A remainder can also be written as
+/// `counter - quotient * divisor`.
 fn part(read: &Reading<'_>, value: ValueId, counter: ValueId) -> Option<(ValueId, Part)> {
     let source = read.source;
     let fits = |value| source.class(value).fits(Class::Word, source.word());
@@ -209,7 +216,7 @@ struct Carry {
     active: Option<Round>,
 }
 
-/// The state a round carries, as now written.
+/// The values carried by the current iteration, in the new program.
 #[derive(Clone, Copy)]
 struct Round {
     remainder: ValueId,
@@ -276,7 +283,9 @@ impl Carry {
         } else {
             start.extend(split(b, class, from, divisor));
         }
-        let fresh = b.loop_(&start, &rebuild.classes(results), |b, values| {
+        let mut held = rebuild.held(body);
+        held.extend(start[count..].iter().map(|&value| b.class(value)));
+        let fresh = b.loop_at(&held, &start, &rebuild.classes(results), |b, values| {
             self.active = Some(Round {
                 remainder: values[count],
                 quotient: values[count + 1],
@@ -292,8 +301,8 @@ impl Carry {
     }
 }
 
-/// The remainder and quotient of `from`, which are at most `from`, whose
-/// class is `class`. The divisor can be more than that class holds.
+/// Returns the remainder and quotient of `from`. Both are at most `from`, so
+/// they fit in its class, `class`. The divisor may not fit in it.
 fn split(b: &mut Builder, class: Class, from: ValueId, divisor: ValueId) -> [ValueId; 2] {
     let held = if b.class(divisor).fits(class, b.word()) {
         class

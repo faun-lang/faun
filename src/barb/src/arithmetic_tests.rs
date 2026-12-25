@@ -1,6 +1,7 @@
 use super::budget::Budget;
 use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluator};
+use super::recognised::Recognised;
 
 fn budget(work: u64) -> Budget {
     Budget::new(FoldLimits {
@@ -18,8 +19,8 @@ enum FixtureNames {
     Renamed,
 }
 
-/// The fixture's arithmetic, with an entry answering zero so the
-/// program validates.
+/// The fixture's arithmetic, with an entry that returns zero so that the
+/// program is valid.
 fn library() -> Program {
     let mut library = fixture::Library::new();
     let zero = library.number(0);
@@ -29,7 +30,7 @@ fn library() -> Program {
     library.program
 }
 
-/// Which clause of the arithmetic [`variant`] writes wrongly.
+/// The operation that [`variant`] defines with a mistake.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Miss {
     Nothing,
@@ -40,9 +41,12 @@ enum Miss {
     Equals,
 }
 
-/// The fixture's arithmetic written again: renamed, with the number type
-/// called `Count`, its successor and `Bool`'s `True` declared first and
-/// addition called `plus`, and with the clause `miss` names written wrongly.
+/// Defines the fixture's arithmetic again, with a mistake in the operation
+/// `miss`.
+///
+/// In the renamed case, the number type is called `Count` and addition is
+/// called `plus`. `Succ` and `True` are then declared before the other
+/// constructor of their type.
 #[expect(
     clippy::too_many_lines,
     reason = "one definition per operation, as the fixture writes them"
@@ -216,7 +220,7 @@ fn variant(names: FixtureNames, miss: Miss) -> Program {
     p
 }
 
-/// The constructor of `owner` called `name`, wherever it was declared.
+/// Returns the constructor of `owner` called `name`.
 fn named_ctor(program: &Program, owner: TypeId, name: &str) -> CtorId {
     let tag = program
         .ctors(owner)
@@ -306,8 +310,8 @@ fn recognizes_arithmetic_by_structure() {
 #[test]
 fn evaluates_small_arithmetic_structurally() {
     let program = library();
-    let operations = arithmetic::recognise(&program);
-    let unknown = vec![None; program.functions().len()];
+    let recognised = arithmetic::recognise(&program);
+    let unknown = Recognised::default();
     for name in ["add", "sub", "mul", "div", "mod", "equals", "less_than"] {
         let id = named(&program, name);
         let ty = program.params(id)[0];
@@ -317,20 +321,19 @@ fn evaluates_small_arithmetic_structurally() {
                 let body = program.function(id).body().unwrap();
                 let baseline = Evaluator {
                     program: &program,
-                    operations: &unknown,
+                    recognised: &unknown,
                 }
                 .body(body, args.clone(), &mut budget(1_000_000))
                 .unwrap_or_else(|reason| panic!("baseline {name}({a}, {b}): {reason:?}"));
-                // Evaluate a call so the recognized fast path is exercised at
-                // the root too, including zero-divisor and comparison cases.
+                // Evaluate a call, so that the recognized operation is also
+                // used at the root. The inputs include a zero divisor and
+                // comparisons.
                 let mut caller = program.clone();
                 let test = caller.declare("test", &[ty, ty], caller.function(id).result);
                 caller.define(test, |builder, args| builder.call(id, args));
-                let mut ops = operations.clone();
-                ops.push(None);
                 let fast = Evaluator {
                     program: &caller,
-                    operations: &ops,
+                    recognised: &recognised,
                 }
                 .body(
                     caller.function(test).body().unwrap(),
@@ -387,11 +390,11 @@ fn limits_unrecognized_recursion() {
         })
     });
     let ty = program.params(id)[0];
-    let operations = arithmetic::recognise(&program);
-    assert_eq!(operations[id.index()], None);
+    let recognised = arithmetic::recognise(&program);
+    assert_eq!(recognised.operation(id), None);
     let result = Evaluator {
         program: &program,
-        operations: &operations,
+        recognised: &recognised,
     }
     .body(
         program.function(id).body().unwrap(),
@@ -408,8 +411,9 @@ fn propagates_results_within_a_round() {
     let first = program.declare("first", &[], nat);
     program.define(first, |b, _| b.known(seven));
     let mut previous = first;
-    // Longer than the round limit: moving the snapshot to a whole round
-    // would lose precision here. Each walk reads the current result table.
+    // The chain is longer than the limit on rounds. The bounds only reach its
+    // end if each definition uses the results that were found earlier in the
+    // same round.
     let mut chain = vec![first];
     for at in 0..64 {
         let id = program.declare(&format!("forward_{at}"), &[], nat);
@@ -435,14 +439,8 @@ fn intervals_cover_small_arithmetic_results() {
         for a1 in a0..6 {
             for b0 in 0..5 {
                 for b1 in b0..6 {
-                    let a = Bounds {
-                        low: a0,
-                        high: Some(a1),
-                    };
-                    let b = Bounds {
-                        low: b0,
-                        high: Some(b1),
-                    };
+                    let a = Bounds::new(a0, Some(a1));
+                    let b = Bounds::new(b0, Some(b1));
                     for (op, bounds) in [
                         (Operation::Add, a.plus(b)),
                         (Operation::Monus, a.monus(b)),
@@ -472,10 +470,7 @@ fn intervals_cover_small_arithmetic_results() {
     assert_eq!(Bounds::at(u64::MAX).plus(Bounds::at(1)).high, None);
     assert_eq!(Bounds::ANY.times(Bounds::at(0)), Bounds::at(0));
     assert_eq!(Bounds::ANY.remainder(Bounds::at(0)), Bounds::ANY);
-    let positive = Bounds {
-        low: 1,
-        high: Some(49),
-    };
+    let positive = Bounds::new(1, Some(49));
     assert_eq!(positive.remainder(Bounds::at(50)), positive);
     assert_eq!(positive.remainder(Bounds::at(49)).low, 0);
     assert_eq!(Bounds::ANY.quotient(Bounds::at(0)), Bounds::at(0));
@@ -491,33 +486,23 @@ fn intervals_cover_small_arithmetic_results() {
     );
     assert_eq!(
         Bounds::at(2).power(Bounds::at(64)),
-        Bounds {
-            low: u64::MAX,
-            high: None
-        }
+        Bounds::new(u64::MAX, None)
     );
     assert_eq!(
-        Bounds::at(2).power(Bounds {
-            low: 20,
-            high: Some(23)
-        }),
-        Bounds {
-            low: 1 << 20,
-            high: Some(1 << 23)
-        }
+        Bounds::at(2).power(Bounds::new(20, Some(23))),
+        Bounds::new(1 << 20, Some(1 << 23))
     );
     assert_eq!(Bounds::at(0).power(Bounds::ANY).low, 0);
     assert_eq!(Bounds::ANY.power(Bounds::at(0)).high, None);
     assert_eq!(Bounds::at(1).power(Bounds::ANY), Bounds::at(1));
 }
 
-/// A sum taken modulo a power of two is evaluated modulo that power of two
-/// throughout, which is how a number counting without a last step says a
-/// machine word.
+/// A sum modulo a power of two reduces its operands first, so the whole sum can
+/// be computed in a machine word.
 #[test]
 fn reduces_sums_modulo_powers_of_two() {
-    // One side reduced, added to itself, and that reduced: both sides being
-    // the same side, one remainder of it does for both.
+    // Both operands are the same, so one remainder is shared. The other is of
+    // the sum.
     let observed = reduced(|b, t| {
         let sum = b.call(t.add, &[t.n, t.n]);
         b.call(t.modulo, &[sum, t.two_fifty_six])
@@ -525,11 +510,8 @@ fn reduces_sums_modulo_powers_of_two() {
     assert_eq!(observed.matches("mod(").count(), 2, "{observed}");
     assert!(observed.contains("add(v"), "{observed}");
 
-    // A side known before the program runs, and under the modulus, is
-    // already every bit of itself the modulus keeps. Only the count takes a
-    // remainder of its own; the constant is added as it stands, and wrapping
-    // it in one would have the tier below reading a number widened to the
-    // modulus and narrowed straight back.
+    // The constant is below the modulus, so its remainder would be itself. Only
+    // the count and the sum need one.
     let observed = reduced(|b, t| {
         let sum = b.call(t.add, &[t.n, t.four]);
         b.call(t.modulo, &[sum, t.two_fifty_six])
@@ -537,10 +519,9 @@ fn reduces_sums_modulo_powers_of_two() {
     assert_eq!(observed.matches("mod(").count(), 2, "{observed}");
     assert!(observed.contains("add(v"), "{observed}");
 
-    // Under it is what buys that, not being known: one as big as the modulus
-    // loses something to it, so it takes a remainder like anything else.
-    // Here that remainder is zero, which adds nothing, and the count's
-    // remainder taken again is the same remainder: what is left is that.
+    // The constant equals the modulus, so its remainder is zero and the
+    // addition disappears. The remainder of the count's remainder is then the
+    // same value, which leaves one.
     let observed = reduced(|b, t| {
         let sum = b.call(t.add, &[t.n, t.sixteen]);
         b.call(t.modulo, &[sum, t.sixteen])
@@ -549,9 +530,8 @@ fn reduces_sums_modulo_powers_of_two() {
     assert!(!observed.contains("add("), "{observed}");
 }
 
-/// A sum of sums and products modulo a power of two is evaluated modulo
-/// it all the way down in one walk, so a second walk finds nothing left to
-/// push inside, where it once went one sum further down each time.
+/// Nested sums and products are all reduced in one pass over the program. A
+/// second pass finds nothing left to change.
 #[test]
 fn pushes_remainder_through_nested_sums() {
     let mut program = reduced_program(|b, t| {
@@ -564,8 +544,8 @@ fn pushes_remainder_through_nested_sums() {
     normalize::simplify(&mut program);
     cleanup::cleanup(&mut program);
     assert_eq!(program.render(), once);
-    // The count's remainder, once for all three reads of it, then one for
-    // each sum and product.
+    // One remainder of the count, shared by its three reads, and one for each
+    // sum and product.
     let (_, main) = once.split_once("main!(v0: Host)").expect("an entry");
     assert_eq!(main.matches("mod(").count(), 4, "{main}");
 }
@@ -579,8 +559,8 @@ fn reduces_products_modulo_powers_of_two() {
     assert_eq!(observed.matches("mod(").count(), 2, "{observed}");
 }
 
-/// Not by anything else. Reducing each side first leaves three divisions
-/// where there was one, and divides nothing away.
+/// For another modulus, reducing the operands first would take three divisions
+/// instead of one.
 #[test]
 fn keeps_sums_under_other_moduli() {
     let observed = reduced(|b, t| {
@@ -590,11 +570,12 @@ fn keeps_sums_under_other_moduli() {
     assert_eq!(observed.matches("mod(").count(), 1, "{observed}");
 }
 
-/// And not truncated subtraction, which stops at zero rather than
-/// carrying through a remainder, nor the division or remainder themselves.
+/// Subtraction that stops at zero can't reduce its operands first, and neither
+/// can division or remainder.
 #[test]
 fn reduces_only_congruent_operations() {
-    // Two different values, so that nothing collapses for being the same.
+    // The operands differ, so the expression can't be simplified for having
+    // equal ones.
     let inner: [(&str, Pick); 3] = [
         ("sub", |t| t.sub),
         ("div", |t| t.div),
@@ -614,8 +595,8 @@ fn reduces_only_congruent_operations() {
     }
 }
 
-/// A constant added and then taken away is one offset: what is added
-/// beyond what is taken, or what is taken beyond what was added.
+/// Adding one constant and subtracting another becomes a single addition or
+/// subtraction of the difference.
 #[test]
 fn offsets_a_sum_by_a_constant_difference() {
     let observed = reduced(|b, t| {
@@ -642,7 +623,7 @@ fn offsets_a_sum_by_a_constant_difference() {
     );
 }
 
-/// Taking away first stops at zero, so adding after is no offset.
+/// Subtraction stops at zero, so `(n - 4) + 16` isn't always `n + 12`.
 #[test]
 fn keeps_a_difference_added_to() {
     let observed = reduced(|b, t| {
@@ -653,8 +634,8 @@ fn keeps_a_difference_added_to() {
     assert!(observed.contains("add("), "{observed}");
 }
 
-/// What `main!` evaluates of the count it was passed, and the arithmetic
-/// it may use: the count `n`, the constants it names, and the operations.
+/// The locals and operations that a test can use in `main!`. `n` is the count
+/// that `main!` was passed.
 struct Terms {
     n: Atom,
     four: Atom,
@@ -668,18 +649,18 @@ struct Terms {
     modulo: FnId,
 }
 
-/// Which of the operations in [`Terms`] to use.
+/// Selects one of the operations in [`Terms`].
 type Pick = fn(&Terms) -> FnId;
 
-/// `main!` as the optimizer leaves it, for a program exiting with what
-/// `observed` evaluates of the count it was passed.
+/// Returns the optimized `main!` as text. The program exits with the result of
+/// `observed`.
 fn reduced(observed: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> String {
     let rendered = reduced_program(observed).render();
     let (_, main) = rendered.split_once("main!(v0: Host)").expect("an entry");
     main.to_owned()
 }
 
-/// The program [`reduced`] renders, as the optimizer leaves it.
+/// Returns the optimized program that [`reduced`] prints.
 #[expect(
     clippy::too_many_lines,
     reason = "the host, the constants and the operations `observed` may use"
@@ -728,8 +709,7 @@ fn reduced_program(observed: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> P
     program
 }
 
-/// A field holds what was built into it: reading one back answers no more
-/// than the values some construction put there.
+/// A field only has the values that some construction gave it.
 #[test]
 fn bounds_fields_by_constructed_values() {
     let mut program = Program::default();
@@ -773,9 +753,9 @@ fn bounds_fields_by_constructed_values() {
     assert_eq!(facts.field_bounds(&program, pair_ctor, 0), Bounds::at(2));
 }
 
-/// A value passed in at the entry was built out of sight, so its fields
-/// could hold anything -- except that a field whose type is a run of bare
-/// tags is still one of them: the type says that much alone.
+/// The fields of a value passed to the entry can have any value of their type.
+/// A type of three constructors without fields still limits its tag to three
+/// values.
 #[test]
 fn bounds_external_fields_by_type() {
     let mut program = Program::default();
@@ -802,19 +782,13 @@ fn bounds_external_fields_by_type() {
     });
     program.set_entry(main);
     let facts = program.analyze();
-    assert_eq!(
-        facts.result_bounds(main),
-        Bounds {
-            low: 0,
-            high: Some(2)
-        }
-    );
+    assert_eq!(facts.result_bounds(main), Bounds::new(0, Some(2)));
     assert_eq!(facts.field_bounds(&program, pair_ctor, 1), Bounds::ANY);
 }
 
-/// A recursion counting down from a large constant lowers what its argument
-/// can be by one each time round. Past widening that is given up as zero,
-/// so the walk settles instead of forgetting everything it knew.
+/// Each iteration lowers the smallest possible argument by one. Widening
+/// replaces that lower bound with zero, so the analysis finishes and keeps the
+/// upper bound of 300.
 #[test]
 fn keeps_zero_as_countdown_lower_bound() {
     let mut program = Program::default();
@@ -842,25 +816,20 @@ fn keeps_zero_as_countdown_lower_bound() {
     });
     program.set_entry(main);
     let facts = program.analyze();
-    assert_eq!(
-        facts.parameter_bounds(down),
-        [Bounds {
-            low: 0,
-            high: Some(300)
-        }]
-    );
+    assert_eq!(facts.parameter_bounds(down), [Bounds::new(0, Some(300))]);
     assert_eq!(facts.result_bounds(main), Bounds::at(0));
 }
 
-/// What a walk does at zero.
+/// The result of `walk` when its count is zero.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AtZero {
     ReturnState,
     CallItself,
 }
 
-/// The bounds of `walk(count, 1)` and `walk(count, 2)`, where `walk` calls
-/// itself for each successor.
+/// Returns the result bounds of two callers, `walk(count, 1)` and
+/// `walk(count, 2)`. `walk` calls itself with the count's predecessor and the
+/// same state.
 fn walked_apart(at_zero: AtZero) -> [Bounds; 2] {
     let mut library = fixture::Library::new();
     let (nat, zero) = (library.nat, library.zero);
@@ -902,25 +871,27 @@ fn a_walk_returning_its_state_is_bounded_by_each_caller() {
     assert_eq!(bounds, [Bounds::at(1), Bounds::at(2)]);
 }
 
-/// Every return equals the state only because there is no return.
+/// Without a return, it is vacuously true that every return equals the state.
+/// That must not give the callers bounds.
 #[test]
 fn a_walk_that_never_returns_has_no_bounds() {
     let bounds = walked_apart(AtZero::CallItself);
     assert_eq!(bounds, [Bounds::ANY; 2]);
 }
 
-/// How a definition of a count calls itself.
+/// The argument that a function passes to its own recursive call, or how it
+/// calls itself.
 #[derive(Clone, Copy, Debug)]
 enum Recursion {
     OnRest,
-    /// Subtraction stops at zero, so this need not pass less.
+    /// Subtraction stops at zero, so the argument may not be smaller.
     OnDifference,
     OnRestOfItsResult,
     ThroughAnother,
 }
 
-/// Whether a definition calling itself so is known to return, and whether
-/// its caller is.
+/// Returns whether a function that recurses this way is known to return, and
+/// whether its caller is.
 fn known_to_return(recursion: Recursion) -> [bool; 2] {
     let mut library = fixture::Library::new();
     let (nat, zero) = (library.nat, library.zero);
@@ -972,10 +943,11 @@ fn a_walk_not_proven_to_pass_less_may_hang() {
     }
 }
 
-/// A call chain walked against the order its definitions are declared in
-/// carries what the deepest answers up one call each time round, so a chain
-/// longer than any fixed number of rounds still settles, rather than
-/// forgetting everything the walk knew.
+/// The definitions are declared in the reverse of the order in which their
+/// results are needed, so each round carries the bounds up one call.
+///
+/// The analysis must still finish with the exact result for a chain longer than
+/// its limit on rounds.
 #[test]
 fn propagates_bounds_through_long_call_chains() {
     let mut program = Program::default();
@@ -1002,9 +974,9 @@ fn propagates_bounds_through_long_call_chains() {
     assert_eq!(facts.result_bounds(main), Bounds::at(1));
 }
 
-/// A count with no last step is given no greatest bound, but its remainder
-/// by 256 is still below 256, and so is what that remainder is passed to:
-/// widening the count must not widen them with it.
+/// The count itself has no maximum, but its remainder by 256 is at most 255,
+/// and so is the argument that the remainder is passed as. Widening the count
+/// must not widen those.
 #[test]
 fn bounds_widened_remainder_by_divisor() {
     let mut library = fixture::Library::new();
@@ -1032,19 +1004,18 @@ fn bounds_widened_remainder_by_divisor() {
     });
     program.set_entry(main);
     let facts = program.analyze();
-    let below = Bounds {
-        low: 0,
-        high: Some(255),
-    };
+    let below = Bounds::new(0, Some(255));
     assert_eq!(facts.result_bounds(count), Bounds::ANY);
     assert_eq!(facts.result_bounds(library.modulo), below);
     assert_eq!(facts.parameter_bounds(sink), [below]);
 }
 
-/// A field that grows round a loop, kept below a width by a remainder, and
-/// copied into itself round another loop. Widening it to no bound would be
-/// for good: narrowing cannot take back what a field copied into itself
-/// holds. Widened to the next machine width instead, it stays bounded.
+/// One loop steps a field modulo 4096, and another copies the field into
+/// itself.
+///
+/// If the field were widened to no maximum, the copy would keep it that way,
+/// and narrowing couldn't undo it. It is widened to the next machine width
+/// instead.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -1058,7 +1029,6 @@ fn widens_fields_to_the_modulus() {
     let boxed = program.declare_type("Box");
     program.define_type(boxed, &[constructor("Box", &[nat, nat])]);
     let make = program.ctor_at(boxed, 0);
-    // spin(n, Box(v, w)) steps v modulo 4096, n times.
     let spin = program.declare("spin", &[nat, boxed], boxed);
     program.define(spin, |b, args| {
         b.match_(args[0], nat, |b, ctor, fields| {
@@ -1075,7 +1045,6 @@ fn widens_fields_to_the_modulus() {
             })
         })
     });
-    // copy(n, Box(v, w)) builds the same box again, n times.
     let copy = program.declare("copy", &[nat, boxed], boxed);
     program.define(copy, |b, args| {
         b.match_(args[0], nat, |b, ctor, fields| {
@@ -1106,7 +1075,7 @@ fn widens_fields_to_the_modulus() {
     );
 }
 
-/// How a step of a list is counted, for [`counted`].
+/// How [`counted`] adds an element to its count.
 #[derive(Clone, Copy, Debug)]
 enum Step {
     /// `Succ(count(rest))`.
@@ -1115,11 +1084,11 @@ enum Step {
     OnePlus,
     /// `count(rest) + 1`.
     PlusOne,
-    /// `element + count(rest)`: a sum, not a count.
+    /// `element + count(rest)`, which is a sum of the elements.
     PlusElement,
-    /// `Succ(Succ(count(rest)))`: twice the length.
+    /// `Succ(Succ(count(rest)))`, which is twice the length.
     Twice,
-    /// `Succ(count(rest))`, but from one: the length and one more.
+    /// `Succ(count(rest))`, starting from one. This is the length plus one.
     FromOne,
 }
 
@@ -1143,8 +1112,9 @@ fn counted_list(p: &mut Program, nat: TypeId, order: SequenceOrder) -> TypeId {
     list
 }
 
-/// A list declared step first, its rest before its element when
-/// `order`, and a count of it stepping as `step` says.
+/// Declares a list type and a function that counts its elements in the way
+/// `step` says. The list's nonempty constructor comes first, and `order` is the
+/// order of its fields.
 fn counted(step: Step, order: SequenceOrder) -> (Program, FnId) {
     let mut library = fixture::Library::new();
     let one = library.number(1);
@@ -1187,8 +1157,8 @@ fn counted(step: Step, order: SequenceOrder) -> (Program, FnId) {
     (library.program, count)
 }
 
-/// A count of a list is its length however the step adds its one, whichever
-/// constructor comes first and wherever the rest is; nothing reads a name.
+/// A count of a list is recognized as its length for each way of adding one,
+/// and for any order of constructors and fields.
 #[test]
 fn recognizes_list_length() {
     for step in [Step::Succ, Step::OnePlus, Step::PlusOne] {
@@ -1204,8 +1174,8 @@ fn recognizes_list_length() {
     }
 }
 
-/// A walk that adds its elements, counts two per step or starts from one
-/// is not a length, however close it comes.
+/// A function that adds the elements, counts two per element or starts from one
+/// isn't a length.
 #[test]
 fn rejects_near_miss_lengths() {
     for step in [Step::PlusElement, Step::Twice, Step::FromOne] {
@@ -1218,8 +1188,8 @@ fn rejects_near_miss_lengths() {
     }
 }
 
-/// `walk(list, total, index)` over a known list: the total plus each
-/// element times where it is, stepping the index by `step` each time round.
+/// Declares `walk(list, total, index)` and calls it on a known list. It adds
+/// each element times `index` to the total, and `index` grows by `step`.
 fn counted_walk(step: u64) -> (Program, FnId) {
     let mut library = fixture::Library::new();
     let (nat, add, mul) = (library.nat, library.add, library.mul);
@@ -1256,14 +1226,14 @@ fn counted_walk(step: u64) -> (Program, FnId) {
     (library.program, walk)
 }
 
-/// An index stepped by one beside a walk down a known list of five is
-/// never more than five, whatever widening makes of a count iterating.
+/// An index that grows by one for each element of a list of five is at most
+/// five, even though a loop's counter is widened.
 #[test]
 fn bounds_count_by_traversed_length() {
     let (program, walk) = counted_walk(1);
     let facts = program.analyze();
     assert_eq!(facts.parameter_bounds(walk)[2].high, Some(5));
-    // Stepped by two, the sum is not kept, and nothing bounds it.
+    // If the index grows by two, the analysis finds no such bound.
     let (program, walk) = counted_walk(2);
     let facts = program.analyze();
     assert_ne!(facts.parameter_bounds(walk)[2].high, Some(5));
@@ -1305,13 +1275,13 @@ fn keeps_operand_bounds_on_their_branch() {
         (lib.add, 100, None),
         (lib.sub, 0, None),
     ] {
-        assert!(calls.contains(&(callee, Bounds { low, high })));
+        assert!(calls.contains(&(callee, Bounds::new(low, high))));
     }
 }
 
-/// Reversal onto a sequence whose step puts the pushed list in a box and
-/// takes it straight out again before continuing: a match canonicalizing
-/// decides, so the step is the usual one.
+/// Declares a list reversal that puts the longer list in a box and immediately
+/// takes it out again. Canonicalizing removes the box, which leaves the usual
+/// reversal.
 fn boxed_reversal() -> Program {
     let mut p = Program::default();
     let nat = p.declare_type("Nat");
@@ -1360,10 +1330,11 @@ fn canonicalizes_before_recognizing_reversal() {
     );
 }
 
-/// A list built a push at a time, however many, is no longer than any list
-/// can be; so a count taken up a step for each element of it, walking it,
-/// is no more than that and where it started. Only where a word holds that
-/// with room to spare: elsewhere such a count is held as a natural is.
+/// A list built in a loop is no longer than the target's longest list.
+///
+/// A counter that grows by one for each element is therefore at most that
+/// length plus its start. This bound is only used if the target's word has room
+/// for it.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -1410,15 +1381,10 @@ fn bounds_dynamic_list_count_by_target() {
     });
     p.set_entry(entry);
     let assumed = Assumed {
-        length: Some(Bounds {
-            low: 0,
-            high: Some(1000),
-        }),
-        // A word holds what is evaluated of such a length.
-        forwarded_length_bound: Some(Bounds {
-            low: 0,
-            high: Some(1000),
-        }),
+        length: Some(Bounds::new(0, Some(1000))),
+        // This bound tells the analysis that arithmetic on a length fits in a
+        // word.
+        forwarded_length_bound: Some(Bounds::new(0, Some(1000))),
         ..Assumed::default()
     };
     let facts = library.program.assuming(&assumed);
@@ -1430,7 +1396,7 @@ fn a_checked_length_bounds_earlier_factors_only_on_return() {
     let mut lib = fixture::Library::new();
     let one = lib.number(1);
     let p = &mut lib.program;
-    let check = p.declare(AS_LENGTH, &[lib.nat], lib.nat);
+    let check = p.declare(Intrinsic::AsLength.symbol(), &[lib.nat], lib.nat);
     let entry = p.declare("padded_square", &[lib.nat, lib.nat], lib.nat);
     p.define(entry, |b, args| {
         let one = b.known(one);
@@ -1442,10 +1408,7 @@ fn a_checked_length_bounds_earlier_factors_only_on_return() {
     p.set_entry(entry);
     validate(p).unwrap();
     let assumed = Assumed {
-        forwarded_length_bound: Some(Bounds {
-            low: 0,
-            high: Some(100),
-        }),
+        forwarded_length_bound: Some(Bounds::new(0, Some(100))),
         ..Assumed::default()
     };
     let facts = p.assuming(&assumed);
@@ -1484,7 +1447,7 @@ fn a_square_guard_bounds_the_root_on_each_branch() {
 fn checking_a_rectangle_leaves_each_side_unbounded_when_the_other_can_be_zero() {
     let mut lib = fixture::Library::new();
     let p = &mut lib.program;
-    let check = p.declare(AS_LENGTH, &[lib.nat], lib.nat);
+    let check = p.declare(Intrinsic::AsLength.symbol(), &[lib.nat], lib.nat);
     let entry = p.declare("rectangle", &[lib.nat, lib.nat], lib.nat);
     p.define(entry, |b, args| {
         let area = b.call(lib.mul, args);
@@ -1494,10 +1457,7 @@ fn checking_a_rectangle_leaves_each_side_unbounded_when_the_other_can_be_zero() 
     p.set_entry(entry);
     validate(p).unwrap();
     let assumed = Assumed {
-        forwarded_length_bound: Some(Bounds {
-            low: 0,
-            high: Some(100),
-        }),
+        forwarded_length_bound: Some(Bounds::new(0, Some(100))),
         ..Assumed::default()
     };
     let facts = p.assuming(&assumed);

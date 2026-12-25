@@ -5,35 +5,36 @@ signatures and `expect` lines are the reference.
 
 ## `Str`
 
-**A `Str` is valid UTF-8,** a `List(U8)` behind a private constructor. Bytes
-become text through `Str.from_utf8`, which checks, and text becomes bytes
-through `to_utf8`. What may not be text stays `List(U8)`: the host's streams
-and arguments are bytes.
+A `Str` contains valid UTF-8. It is a `List(U8)` behind a private constructor.
+`Str.from_utf8` checks bytes and turns them into text, and `to_utf8` returns the
+bytes of a text. Data that may not be text stays a `List(U8)`, as in the host's
+streams and arguments.
 
-- **There is no index and no slice.** A position could count bytes, scalars
-  or graphemes. Split at a separator, drop a prefix, or work on the bytes.
-  `size` counts bytes. `pad_start` and `pad_end` count Unicode scalars.
-- **`split_once` keeps the rest intact.** `"a=b=c".split_once("=")` gives
-  `Ok({before: "a", after: "b=c"})`. A missing or empty separator gives
+- A `Str` has no index and no slice, because a position could count bytes,
+  scalars or graphemes. Split at a separator, drop a prefix, or work on the
+  bytes. `size` counts bytes. `pad_start` and `pad_end` count Unicode scalars.
+- `split_once` splits at the first separator only. `"a=b=c".split_once("=")`
+  gives `Ok({before: "a", after: "b=c"})`. A missing or empty separator gives
   `Error(Missing)`. Use `split` for all the pieces.
-- **`compare` is byte order,** which is Unicode scalar order and not a
-  dictionary's: `"Zebra" < "apple"`.
+- `compare` uses byte order, which is the same as Unicode scalar order. It
+  differs from a dictionary's: `"Zebra" < "apple"`.
 
-**A literal may span lines.** It keeps each line break and every space, the
-indentation included. A line break is `\n`, whether the file ends its lines
+A string literal may span lines. It keeps each line break and every space,
+including the indentation. A line break is `\n`, whether the file ends its lines
 with LF, CRLF or CR.
 
-**An interpolation inserts text.** `"${x}"` inserts a `Str` as it is, and any
-other value as its `inspect()`. `\$` escapes. `pad_start` and `pad_end` pad,
-and `"${n}".pad_start(7)` pads what is not a `Str`. An interpolation may
-contain any expression without a `"`, a `{` or a comment, so that a string is
-one regular expression. Bind such a value on the line above.
+`"${x}"` inserts a `Str` as it is, and any other value as its `inspect()`. Write
+`\$` for a dollar sign that shouldn't start an interpolation. To pad a value
+that isn't a `Str`, interpolate it first: `"${n}".pad_start(7)`. The expression
+can't contain a `"`, a `{`, a `'}'` or a comment, which lets one regular
+expression match a whole string literal. Bind such a value to a name on the line
+above.
 
-**`inspect` writes a value as Faun source does,** so a string in a list is in
-quotes and `["a", "b, c"]` cannot be misread. There is no second method for
-display. A format of its own has a name of its own, `at.to_rfc3339()`. A
-character is a number, so `'a'` is written `97`. Some text is not source for
-the value:
+`inspect` writes a value as Faun source does. A string in a list is in quotes,
+so `["a", "b, c"]` cannot be misread. Faun has no second method for display. A
+type that has another text format gives it a method of its own, such as
+`at.to_rfc3339()`. A character is a number, so `'a'` is written `97`. Some text
+is not source for the value:
 
 - `F64.nan` is written `NaN`, and `F64.infinity` is `Infinity`.
 - `Map.with_seed(9)` is written as a map without a seed.
@@ -114,36 +115,37 @@ expect [7, 3, 3, 1].bisect(|n| n > 3) == 1
 
 ## `Map` and `Set`
 
-**A `Map` is hashed, and read in insertion order.** So no output depends on
-the hash, and the mixer can change. A record, a tuple or a tag can be
-a key if all its parts support equality and hashing.
-Two maps are equal if they have the same entries in any order.
+A `Map` finds its keys by hash and lists its entries in insertion order. The
+order doesn't depend on the hash, so we can change the hash function. A
+record, a tuple or a tag can be a key if all its parts support equality and
+hashing. Two maps are equal if they have the same entries in any order.
 
-**A `SortedMap` is ordered by the key's `compare`.** Its `to_list()`
+A `SortedMap` is ordered by the key's `compare`. Its `to_list()`
 returns entries in ascending key order. Both `SortedMap` and `SortedSet`
 include the lower bound in `range_from(low)` and `range(low, high)`. The
 second form stops before `high`.
 
-The container builds itself from a list: `Map.of_list(entries)`,
-`SortedMap.counted(words)`, `Map.grouped(xs, key)`. The choice of container
-decides the order and what a key must have, so these are not methods of
-`List`.
+To build a container from a list, call a function of the container:
+`Map.of_list(entries)`, `SortedMap.counted(words)`, `Map.grouped(xs, key)`.
+These are not methods of `List`, because the choice of container decides the
+order and what a key must have.
 
 `Map.empty` uses a fixed hash seed, and so do `Map.of_list`, `Map.grouped`,
 `Map.counted`, `Set.empty` and `Set.of_list`. Anyone can find keys that collide
 there. When keys come from untrusted input, start with `Map.with_seed(seed)` or
 `Set.with_seed(seed)`, using a seed from the host's `Entropy`, and keep it
-secret. What is made from a seeded set by `union`, `intersection` or
-`difference` keeps the first set's seed.
+secret. `union`, `intersection` and `difference` return a set with the first
+set's seed.
 
-**A key hashes itself into a hasher it cannot read:** `hash_into : (T, h) ->
-h where Hasher(h)`. So a key states its parts and never depends on how they
-are mixed. The words a standard type writes may change between versions, so a
-`Hasher` of your own should not store digests or compare them across versions.
+A key's `hash_into : (T, h) -> h where Hasher(h)` writes the key's parts to a
+hasher. `Hasher` has no method that returns the digest, so a key can't depend on
+how its parts are mixed. The words a standard type writes may change between
+versions, so a `Hasher` of your own should not store digests or compare them
+across versions.
 
-**A type has one `equals`, one `hash_into` and one `compare`,** so every
-container agrees on its keys. To compare another way, wrap the key: the
-standard `Reverse`, or a type of your own.
+A type has one `equals`, one `hash_into` and one `compare`, so every container
+agrees on its keys. To compare another way, wrap the key in the standard
+`Reverse`, or in a type of your own.
 
 ### Hashing
 
@@ -155,26 +157,26 @@ multiplies them. The two secrets are the 64 bits of the seed, scrambled. The
 polynomial starts with a one before the first word, so that keys of different
 lengths differ, and the last word is added without a multiplication.
 
-- **What a secret seed guarantees.** Two different keys of up to `n` words,
-  chosen without knowing the seed, have the same digest under at most `n` in
-  2^31 seeds, since two different polynomials agree at few points. Among a
-  million keys of 16 words that is about 4,000 pairs on average, too few to
-  slow a map down.
-- **What it does not.** An attacker who can time lookups closely enough to see
-  which keys collide may learn about the seed. And no seed helps a key whose
-  own `hash_into` leaves out a part that its `equals` compares.
+- **What does a secret seed guarantee?** Take two different keys of up to `n`
+  words, chosen without knowing the seed. They have the same digest under at
+  most `n` in 2^31 seeds, since two different polynomials agree at few points.
+  Among a million keys of 16 words that is about 4,000 pairs on average, too few
+  to slow a map down.
+- **What does it leave open?** An attacker who can time lookups closely enough
+  to see which keys collide may learn about the seed. A seed also can't help a
+  key whose own `hash_into` leaves out a part that its `equals` compares.
 - **Why scramble the digest?** The polynomial maps evenly spaced keys to
-  evenly spaced values. Used as they were, the numbers from 0 up crowded into
+  evenly spaced values. Without scrambling, the numbers from 0 up crowded into
   neighbouring places of the index under about 1% of seeds. The last step is
   one to one, so it adds no collisions.
 - **Why not SipHash, or a folded 128-bit product?** Both were measured
   ([findings](../optimizing.md#hashing)). SipHash-1-3 also withstands an
-  attacker who sees digests, which a `Map` never shows, but adds two to three
-  times the cost. The fold costs less than the polynomial on x86-64 but has no
-  such proof.
+  attacker who sees digests, but a `Map` never shows them, and it adds two to
+  three times the cost. The fold costs less than the polynomial on x86-64 but
+  has no such proof.
 
 ## Open questions
 
-- A container that takes its comparison as a type parameter, `Map(k, v, p)`,
-  in place of a wrapped key. It needs no change to the language, and adds a
-  parameter to every signature. Nothing here needs it yet.
+- A container could take its comparison as a type parameter, `Map(k, v, p)`,
+  so that the key needs no wrapper. The language already allows this, but it
+  adds a parameter to every signature, and we haven't needed it yet.

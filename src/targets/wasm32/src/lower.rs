@@ -1,13 +1,14 @@
-//! Lowers machine IR to a WebAssembly module for WASI. Enter through `lower`.
+//! Lowers machine IR to a WebAssembly module for WASI, with [`lower`].
 //!
-//! Wasm already has `if` and `loop`, so nothing is reconstructed. A word is
-//! an `i32`, and a number wider than a word is held whole in an `i64`.
+//! Wasm has `if` and `loop`, so the structure of the machine IR carries over
+//! directly. A word is an `i32`. A wider number is usually an `i64`, and
+//! [`local_types`] has the exceptions.
 //!
-//! - A transfer pushes every source before it sets any destination, so
-//!   wasm's operand stack performs the parallel move.
-//! - Returning from `_start` already exits with zero. A program that only
-//!   ever exits with zero imports nothing, and the imports would be most of
-//!   a small module.
+//! - To move several values between locals at once, the code pushes all of them
+//!   before it sets any. No value is overwritten before it's read.
+//! - Returning from `_start` exits with status zero. A program that only ever
+//!   exits with zero therefore doesn't need `proc_exit`. That matters because
+//!   imports can take up most of a small module.
 
 use super::system;
 use super::{Body, CALL, Code, DROP, END, F64, I32, I32_CONST, I64, Segment};
@@ -17,26 +18,54 @@ use faun_machine::ir::block::{Block, BlockKind};
 use faun_machine::ir::word_rotates::{self as rotates, Rotate};
 use faun_machine::ir::{
     Binary, Class, DataId, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program,
-    Range, RegionId, Relation, Returns, Terminator, ValueId, Width,
+    Range, RegionId, Relation, Returns, Terminator, ValueFacts, ValueId, Width,
 };
 use faun_machine::platform::WideFloat;
 use faun_machine::targets::bytes::{Bytes, len32};
 use faun_machine::targets::find_routine;
 
-/// The first directory the runner passes, which is where the program runs.
+/// The first directory that the runner passes to the program. The program uses
+/// it as its working directory.
 const PREOPENED: i32 = 3;
 const SYMLINK_FOLLOW: i32 = 1;
 
-/// Linear memory holds, in order: the cell that `fd_write` or `fd_read`
-/// reports its byte count into, argument scratch, four-byte aligned WASI
-/// vectors, and program data.
+/// The cell where `fd_write` and `fd_read` write their byte count.
+///
+/// It's at the start of linear memory. After it come [`COUNT`], the WASI
+/// vectors, scratch memory for some routines, and then the program's data.
 const NWRITTEN: i32 = 0;
-/// The second result of `args_sizes_get` goes in the cell beside it. Neither
-/// cell is live while the call that writes the other runs.
-const ARGC: i32 = 4;
+/// The cell where `args_sizes_get` and `environ_sizes_get` write the number of
+/// strings. The size of the strings goes in [`NWRITTEN`]. No call overwrites
+/// either cell while its value is still needed.
+const COUNT: i32 = 4;
 const IOVECS: u32 = 8;
-/// A sleep's scratch holds WASI's `subscription`, the `event` returned for
-/// it, and the count of events, rounded to eight bytes.
+
+/// Strings the runner passes a program, which WASI counts and then writes to
+/// the program's memory.
+#[derive(Clone, Copy)]
+pub(crate) enum Strings {
+    Arguments,
+    Environment,
+}
+
+impl Strings {
+    const fn sizes(self) -> &'static str {
+        match self {
+            Self::Arguments => "args_sizes_get",
+            Self::Environment => "environ_sizes_get",
+        }
+    }
+
+    const fn get(self) -> &'static str {
+        match self {
+            Self::Arguments => "args_get",
+            Self::Environment => "environ_get",
+        }
+    }
+}
+
+/// The memory that a sleep uses: WASI's `subscription`, the `event` that it
+/// returns, and the number of events, rounded up to eight bytes.
 const SUBSCRIPTION_BYTES: u32 = 48;
 const EVENT_BYTES: u32 = 32;
 const SLEEP_SCRATCH: u32 = SUBSCRIPTION_BYTES + EVENT_BYTES + 8;
@@ -44,7 +73,6 @@ const SUBSCRIPTION_CLOCK_ABSTIME: i32 = 1;
 const IOVEC_LEN: u32 = 8;
 const FILESTAT_BYTES: u32 = 64;
 const FILESTAT_SIZE: i32 = 32;
-const LARGEST_SIZE: i64 = 2_147_479_552;
 
 const UNREACHABLE: u8 = 0x00;
 const BLOCK: u8 = 0x02;
@@ -53,7 +81,7 @@ const IF: u8 = 0x04;
 const ELSE: u8 = 0x05;
 const BR: u8 = 0x0C;
 const RETURN: u8 = 0x0F;
-/// From the tail call proposal, part of WebAssembly 3.0.
+/// Part of the tail call proposal, which WebAssembly 3.0 includes.
 const RETURN_CALL: u8 = 0x12;
 const LOCAL_GET: u8 = 0x20;
 const LOCAL_SET: u8 = 0x21;
@@ -88,7 +116,8 @@ const I32_ROTL: u8 = 0x77;
 const I64_EXTEND_I32_U: u8 = 0xAD;
 const I32_EQZ: u8 = 0x45;
 const I64_CONST: u8 = 0x42;
-const I64_LT_U: u8 = 0x54;
+const I64_EQZ: u8 = 0x50;
+const I64_SUB: u8 = 0x7D;
 const F64_CONST: u8 = 0x44;
 const I64_NE: u8 = 0x52;
 const I32_WRAP_I64: u8 = 0xA7;
@@ -99,8 +128,8 @@ const I64_REINTERPRET_F64: u8 = 0xBD;
 const F32_REINTERPRET_I32: u8 = 0xBE;
 const F64_REINTERPRET_I64: u8 = 0xBF;
 const MEMORY_GROW: u8 = 0x40;
-/// The prefix of `memory.copy` and `memory.fill`, WebAssembly 2.0's bulk
-/// memory instructions, followed by each one's number.
+/// The prefix of the bulk memory instructions from WebAssembly 2.0. The number
+/// of the instruction follows it.
 const BULK: u8 = 0xFC;
 const MEMORY_COPY: u32 = 10;
 const MEMORY_FILL: u32 = 11;
@@ -121,13 +150,16 @@ const SELECT: u8 = 0x1B;
 const EMPTY: u8 = 0x40;
 const GLOBAL_GET: u8 = 0x23;
 const GLOBAL_SET: u8 = 0x24;
-/// The global that holds where the stack of frame slots ends.
+/// The index of the global that holds the stack pointer. The stack is for frame
+/// slots.
 const STACK_POINTER: u32 = 0;
 
-/// The bytes of linear memory frame slots may take, below the stack's top.
-/// Only the pages written count, and a frame's slots are far smaller than
-/// what the engine's own stack keeps for a call, so recursion runs out of
-/// that stack first, and this one only where most of a frame is slots.
+/// The size of the stack for frame slots.
+///
+/// A large one costs little, because only the pages that a program writes take
+/// up memory. The engine's own stack usually runs out first, since it keeps
+/// much more for each call than a typical frame's slots. This one runs out
+/// first only if frames consist mostly of slots.
 const STACK_BYTES: u32 = 1 << 20;
 
 const fn float_opcode(float: Float) -> u8 {
@@ -137,9 +169,9 @@ const fn float_opcode(float: Float) -> u8 {
         Operation::Sub => 0x93,
         Operation::Mul => 0x94,
         Operation::Div => 0x95,
-        // Core wasm has no fused multiply-add, and relaxed SIMD's may round
-        // twice, so the target leaves `fma` and a product's error to their
-        // definitions.
+        // WebAssembly's core instructions have no fused multiply-add. The one
+        // in relaxed SIMD may round twice. So `fma` and the error of a product
+        // are compiled from their definitions.
         Operation::Fma | Operation::ProductError | Operation::MulSub => {
             panic!("wasm32 computes a fused operation by its definition")
         }
@@ -149,7 +181,7 @@ const fn float_opcode(float: Float) -> u8 {
     };
     match float.format {
         Format::Binary32 => binary32,
-        // Each binary64 opcode is fourteen past its binary32 one.
+        // Each opcode for binary64 is 14 above the one for binary32.
         Format::Binary64 => binary32 + 14,
     }
 }
@@ -158,15 +190,15 @@ fn bits(class: Class) -> u16 {
     class.bits(WORD_BITS)
 }
 
-/// Every bit of a value, whichever type holds it.
+/// The width of the widest value.
 const ALL_BITS: u16 = 64;
 
-/// The type of local holding a value of a class.
+/// The type of the local that holds a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ValueType {
     I32,
     I64,
-    /// A binary64 pattern only float routines read.
+    /// The bits of a binary64 number that only float routines read.
     F64,
 }
 
@@ -187,9 +219,10 @@ impl ValueType {
         }
     }
 
-    /// The instruction of this type for an `i32` one: the specification
-    /// numbers each `i64` comparison eleven after its `i32` one, and each
-    /// `i64` count or arithmetic instruction eighteen after.
+    /// Returns the instruction for this type that corresponds to an `i32` one.
+    ///
+    /// In the specification's numbering, an `i64` comparison is 11 above its
+    /// `i32` form, and an `i64` count or arithmetic instruction is 18 above.
     const fn opcode(self, i32_opcode: u8) -> u8 {
         match (self, i32_opcode) {
             (Self::I32, _) => i32_opcode,
@@ -212,9 +245,11 @@ enum Source {
     Const(u64),
     Addr(DataId),
     Local(u32),
-    /// The body's `i64` local `local`, numbered after every `i32` local.
+    /// An index among the body's `i64` locals, which come after all its `i32`
+    /// locals.
     Wide(u32),
-    /// The body's `f64` local `local`, numbered after every `i64` local.
+    /// An index among the body's `f64` locals, which come after all its `i64`
+    /// locals.
     Double(u32),
 }
 
@@ -223,30 +258,32 @@ enum Source {
     reason = "memory scratch and import indices must be planned before bodies"
 )]
 pub(crate) fn lower(program: &Program) -> Code {
-    let is_bounded = faun_machine::ir::conversions_taking_nothing(program);
-    let bits_read = low_bits_read(program, &is_bounded);
+    let facts = ValueFacts::of(program);
+    let bits_read = low_bits_read(program, &facts);
     let plan = Plan::new(program, &bits_read);
 
     let mut data_start = IOVECS + IOVEC_LEN * len32(plan.iovec_count);
-    // WASI reads and writes a sleep's subscription, event and count of
-    // events eight-byte aligned.
+    // WASI needs a sleep's subscription, its event and the number of events to
+    // be aligned to eight bytes.
     let sleep_scratch = plan.required_imports.contains(&"poll_oneoff").then(|| {
         let at = data_start.next_multiple_of(8);
         data_start = at + SLEEP_SCRATCH;
         at
     });
 
-    // WASI writes a `filestat` only eight-byte aligned.
+    // WASI needs a `filestat` to be aligned to eight bytes.
     let filestat_scratch = plan.required_imports.contains(&"fd_filestat_get").then(|| {
         let at = data_start.next_multiple_of(8);
         data_start = at + FILESTAT_BYTES;
         at
     });
 
-    let arguments = plan.required_imports.contains(&"args_get").then(|| {
-        let at = data_start.next_multiple_of(4);
-        data_start = at + 4;
-        i32::try_from(at).expect("the first bytes of memory")
+    let [arguments, environment] = [Strings::Arguments, Strings::Environment].map(|strings| {
+        plan.required_imports.contains(&strings.get()).then(|| {
+            let at = data_start.next_multiple_of(4);
+            data_start = at + 4;
+            i32::try_from(at).expect("the first bytes of memory")
+        })
     });
 
     let required_imports = plan.required_imports.clone();
@@ -261,6 +298,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         sleep_scratch,
         filestat_scratch,
         arguments,
+        environment,
         plan,
         data_start,
         body: Bytes::default(),
@@ -269,7 +307,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         open_ifs: Vec::new(),
         loops: Vec::new(),
         imports: Vec::new(),
-        is_bounded,
+        facts,
         last_set: None,
         kept: Vec::new(),
         reads: Vec::new(),
@@ -282,21 +320,26 @@ pub(crate) fn lower(program: &Program) -> Code {
         stored_bits: stored_bits(program),
     };
 
-    // The set of imports decides their indices, so it must be settled before
-    // anything calls an import.
+    // A function's index depends on how many imports there are. So all imports
+    // have to be known before any call is written.
     for import in [
         "fd_write",
         "fd_read",
         "fd_pread",
         "fd_pwrite",
         "path_open",
+        "path_rename",
+        "path_unlink_file",
         "fd_close",
+        "fd_sync",
         "random_get",
         "fd_filestat_get",
         "clock_time_get",
         "poll_oneoff",
         "args_sizes_get",
         "args_get",
+        "environ_sizes_get",
+        "environ_get",
     ] {
         if required_imports.contains(&import) {
             state.imports.push(import);
@@ -339,8 +382,8 @@ pub(crate) fn lower(program: &Program) -> Code {
         data: state.segments(data_start),
         memory_end,
         stack_top: state.stack.map(|_| memory_end),
-        // WASI will not run a module that imports anything and exports no
-        // memory, even when no import reads memory.
+        // WASI doesn't run a module that has imports but doesn't export a
+        // memory, even if no import uses the memory.
         has_memory: !state.imports.is_empty() || state.stack.is_some(),
         entry: state.entry.index(),
         imports: state.imports,
@@ -348,9 +391,11 @@ pub(crate) fn lower(program: &Program) -> Code {
     }
 }
 
-/// A number wider than a word is held in an `i64` where more than its low
-/// word is read, in an `f64` where only float routines read it, and
-/// otherwise in an `i32`.
+/// Chooses the type of each value's local.
+///
+/// A number wider than a word gets an `f64` if only float routines read it. It
+/// gets an `i64` if any other code reads more than its low word, and otherwise
+/// an `i32`.
 fn local_types(program: &Program, bits_read: &[u16]) -> Vec<ValueType> {
     let floats_only = read_by_floats_only(program);
     (0..program.values_count())
@@ -362,8 +407,9 @@ fn local_types(program: &Program, bits_read: &[u16]) -> Vec<ValueType> {
         .collect()
 }
 
-/// Which values only float routines read, each a binary64 pattern a float
-/// instruction can take from an `f64` local as it stands.
+/// Finds the values that only float routines read. Each is the bits of a
+/// binary64 number, so a float instruction can use it directly from an `f64`
+/// local.
 fn read_by_floats_only(program: &Program) -> Vec<bool> {
     let mut by_floats = vec![0; program.values_count()];
     for function in program.functions() {
@@ -402,7 +448,7 @@ fn stored_bits(program: &Program) -> Vec<u16> {
         .collect()
 }
 
-/// The bits a value of `class` can have set where it is first written.
+/// Returns how many low bits of a new value of `class` can be set.
 fn stored(class: Class) -> u16 {
     if class == Class::Natural {
         WORD_BITS
@@ -411,10 +457,13 @@ fn stored(class: Class) -> u16 {
     }
 }
 
-/// Every transfer reads every bit, because a comparison sees bits that a
-/// conversion would have removed. Every reader comes after what it reads,
-/// except a loop's transfer, so one backward pass sees all the others.
-fn low_bits_read(program: &Program, is_bounded: &[bool]) -> Vec<u16> {
+/// Finds how many low bits of each value are read.
+///
+/// A value that a transfer passes on counts as read in full, because a
+/// comparison may later see bits that a conversion would have cleared. Any
+/// other reader comes after the value's definition, so one backward pass finds
+/// all of them.
+fn low_bits_read(program: &Program, facts: &ValueFacts) -> Vec<u16> {
     let mut low = vec![0u16; program.values_count()];
     let mut ops = Vec::new();
     for function in program.functions() {
@@ -435,7 +484,7 @@ fn low_bits_read(program: &Program, is_bounded: &[bool]) -> Vec<u16> {
             .first()
             .map_or(ALL_BITS, |result| low[result.index()]);
         for OperandRead { value, bits } in
-            low_bits_of_operands(program, is_bounded, op, results, result_bits_read)
+            low_bits_of_operands(program, facts, op, results, result_bits_read)
         {
             let read = &mut low[value.index()];
             *read = (*read).max(bits);
@@ -446,18 +495,19 @@ fn low_bits_read(program: &Program, is_bounded: &[bool]) -> Vec<u16> {
 
 fn low_bits_of_operands(
     program: &Program,
-    is_bounded: &[bool],
+    facts: &ValueFacts,
     op: &Op,
     results: &[ValueId],
     result_bits_read: u16,
 ) -> Vec<OperandRead> {
     let read = |value, bits| OperandRead { value, bits };
     match *op {
-        // A conversion that keeps its value as it is passes on what is read
-        // of it: it reads the bits above what it keeps too.
+        // If a conversion doesn't clear any bits, its result also has the
+        // higher bits of its operand. So it reads as many bits as are read of
+        // its result.
         Op::Convert { value } => {
             let kept = bits(program.class(results[0]));
-            let narrows = !is_bounded[results[0].index()] && kept < stored(program.class(value));
+            let narrows = !facts.is_lossless(results[0]) && kept < stored(program.class(value));
             let bits = if narrows {
                 result_bits_read.min(kept)
             } else {
@@ -532,29 +582,30 @@ fn regions_within(program: &Program, region: RegionId) -> Vec<RegionId> {
 
 #[derive(Clone, Copy, Default)]
 struct Frame {
-    /// An index among emitted bodies, which external functions do not occupy.
+    /// The function's position among the functions with bodies.
     index: u32,
-    /// Present where the body has frame slots.
     slots: Option<Slots>,
-    /// How many `i32` locals the body was planned, its parameters among them.
+    /// The number of `i32` locals, including the parameters.
     words: u32,
-    /// How many `i64` locals follow them, and how many `f64` locals follow
-    /// those.
+    /// The number of `i64` locals, which come after the `i32` locals. The `f64`
+    /// locals come after those.
     wides: u32,
     doubles: u32,
 }
 
-/// A body's frame slots: the `i32` local that holds where they begin, and
-/// how many bytes the stack moves down to make room for them.
+/// A body's frame slots. `base` is the `i32` local with the address of the
+/// first slot, and `bytes` is the size of all of them.
 #[derive(Clone, Copy)]
 struct Slots {
     base: u32,
     bytes: u32,
 }
 
-/// The region of memory below `start` holds no frame slots. Running out of
-/// it calls `deep`, which calls itself until the engine's stack runs out:
-/// a deep stack ends the program as it does where it holds no slot.
+/// The stack of frame slots.
+///
+/// It must not grow below the address `start`. If it would, the body calls the
+/// function `deep`, which calls itself until the engine's own stack runs out.
+/// So the program ends in the same way as with any other deep recursion.
 #[derive(Clone, Copy)]
 struct Stack {
     start: u32,
@@ -563,9 +614,9 @@ struct Stack {
 
 struct Plan {
     source: Vec<Source>,
-    /// By function.
+    /// Indexed by function.
     layouts: Vec<FrameLayout>,
-    /// See [`local_types`].
+    /// Indexed by value. See [`local_types`].
     types: Vec<ValueType>,
     locals: u32,
     wides: u32,
@@ -576,7 +627,7 @@ struct Plan {
 }
 
 impl Plan {
-    /// Local numbering restarts in each body, with parameters first.
+    /// Numbers the locals of each body from zero, starting with its parameters.
     fn new(program: &Program, bits_read: &[u16]) -> Self {
         let mut plan = Self {
             source: vec![Source::Local(0); program.values_count()],
@@ -608,7 +659,7 @@ impl Plan {
         self.locals = 0;
         self.wides = 0;
         self.doubles = 0;
-        // Parameters are the first locals, whatever their types.
+        // The first locals are the parameters, even those that aren't `i32`.
         for &param in program.values(program.region(body).params) {
             self.source[param.index()] = Source::Local(self.locals);
             self.types[param.index()] = ValueType::of(program.class(param));
@@ -633,8 +684,8 @@ impl Plan {
         }
     }
 
-    /// What `routine` needs before any body is lowered: the imports it
-    /// calls, and a vector of its own where it writes one.
+    /// Records the imports that `routine` calls, and reserves a WASI vector if
+    /// it uses one. This has to be done before any body is lowered.
     fn plan_call(&mut self, routine: &str) {
         let routine =
             find_routine(system::ROUTINES, routine).expect("acceptance rejects any other routine");
@@ -768,39 +819,44 @@ struct Lowering<'a> {
     data_start: u32,
     entry: FunctionId,
     role: FunctionRole,
-    /// Of the body being written.
+    /// The function whose body is being written.
     function: FunctionId,
     frame: Frame,
-    /// Present where a body has frame slots.
+    /// Present if any body has frame slots.
     stack: Option<Stack>,
     plan: Plan,
     body: Bytes,
-    /// Absent where a call's contents were not known.
+    /// One for each call that moves bytes. It's absent if the address and the
+    /// length weren't constant.
     iovecs: Vec<Option<Iovec>>,
-    /// Present only where the program sleeps.
+    /// Present only if the program sleeps.
     sleep_scratch: Option<u32>,
     filestat_scratch: Option<u32>,
-    /// The cell holding where the arguments' addresses are.
+    /// The address of the cell that points to the saved arguments.
     arguments: Option<i32>,
+    /// The same for the environment's entries.
+    environment: Option<i32>,
     next_iovec: usize,
     depth: usize,
     open_ifs: Vec<OpenIf>,
     loops: Vec<LoopFrame>,
     imports: Vec<&'static str>,
-    is_bounded: Vec<bool>,
-    /// A read straight after this set can keep the value it set.
+    facts: ValueFacts,
+    /// The last instruction, if it set a local. If the next one reads the same
+    /// local, both can be replaced.
     last_set: Option<LocalSet>,
     kept: Vec<LocalSet>,
     reads: Vec<u32>,
     sets: Vec<u32>,
-    /// Nothing after this position is reached.
+    /// The position after the last return. Code that starts there isn't
+    /// reachable.
     returned: Option<usize>,
-    /// What the body being written returns.
+    /// The result types of the body being written.
     result_types: Vec<ValueType>,
     is_read: Vec<bool>,
     rotates: rotates::Plan,
     bits_read: Vec<u16>,
-    /// The bits above this count are zero.
+    /// How many low bits of each value can be set.
     stored_bits: Vec<u16>,
 }
 
@@ -817,7 +873,8 @@ impl Lowering<'_> {
             })
     }
 
-    /// Exiting `_start` with zero is a `return`, which costs one byte.
+    /// Returns whether the region needs `proc_exit`. To exit with zero,
+    /// `_start` can just return, which takes one byte.
     fn region_needs_proc_exit(&self, region: RegionId, role: FunctionRole) -> bool {
         let returns_nonzero_status = role == FunctionRole::Entry
             && self
@@ -862,8 +919,8 @@ impl Lowering<'_> {
             .is_some_and(|&value| self.known(value) == Some(0))
     }
 
-    /// `_start` returns nothing, whatever the signature of the entry says.
-    /// WASI takes the exit status through `proc_exit`.
+    /// Writes the body of every function. `_start` has no results even if the
+    /// entry function does, because WASI takes the status through `proc_exit`.
     fn bodies(&mut self) -> Vec<Body> {
         let mut bodies = Vec::new();
         for (id, function) in self.program.functions().iter().enumerate() {
@@ -877,8 +934,9 @@ impl Lowering<'_> {
             self.body = Bytes::default();
             self.begin_body();
             self.region(body);
-            // Wasm does not infer that both branches return, or that a
-            // void host import never returns.
+            // Validation doesn't work out that both branches of an `if` return,
+            // or that an import without results never returns. After
+            // `unreachable`, it accepts the end of the body.
             if self.role != FunctionRole::Entry
                 && !function.returns.classes().is_empty()
                 && self.program.region(body).terminator.is_none()
@@ -915,7 +973,8 @@ impl Lowering<'_> {
     fn segments(&self, data_start: u32) -> Vec<Segment> {
         let mut vectors = Vec::new();
         for iovec in &self.iovecs {
-            // A call whose arguments were not constant fills its own vector.
+            // If the address and length weren't constant, the code writes them
+            // to the vector just before the call.
             let Iovec { base, length } = iovec.unwrap_or_default();
             vectors.extend_from_slice(&base.to_le_bytes());
             vectors.extend_from_slice(&length.to_le_bytes());
@@ -1036,7 +1095,7 @@ impl Lowering<'_> {
                     Binary::And => I32_AND,
                     Binary::Or => I32_OR,
                     Binary::Xor => I32_XOR,
-                    // Preparation passes only distances below the width.
+                    // Preparation leaves only shifts by less than the width.
                     Binary::ShiftUp => I32_SHL,
                     Binary::ShiftDown => I32_SHR_U,
                     Binary::Monus => {
@@ -1071,6 +1130,7 @@ impl Lowering<'_> {
                 self.set_from(at, results[0]);
             }
             Op::Count { count, value } => self.bit_count(*count, *value, results[0]),
+            Op::SwapBytes { .. } => unreachable!("this target says it swaps no bytes itself"),
             Op::Truncate { .. } => unreachable!("this target says it truncates no float itself"),
             Op::Block { block, operands } => self.block(*block, program.values(*operands)),
             Op::Compare {
@@ -1110,14 +1170,14 @@ impl Lowering<'_> {
                 offset,
                 value,
             } => self.store_at(*width, *address, *offset, *value),
-            // A result held as an `f64` for the float routines that read it
-            // is narrowed as the `i64` it is the bits of.
+            // If the result is in an `f64` for float routines, the conversion
+            // is done on an `i64` with the same bits.
             Op::Convert { value } => {
                 let at = self.widest(&results[..1]);
                 self.push_as(*value, at);
                 let kept = bits(self.program.class(results[0]));
                 if kept < self.stored_bits[value.index()]
-                    && !self.is_bounded[results[0].index()]
+                    && !self.facts.is_lossless(results[0])
                     && self.bits_read[results[0].index()] > kept
                 {
                     self.narrow(at, kept);
@@ -1212,8 +1272,8 @@ impl Lowering<'_> {
         self.set_from(at, result);
     }
 
-    /// WebAssembly traps on a zero divisor. The machine IR's operations are
-    /// total.
+    /// WebAssembly traps if the divisor is zero, but the machine IR defines a
+    /// result for that case.
     fn divide(&mut self, at: ValueType, op: Binary, [left, right]: [ValueId; 2], result: ValueId) {
         self.push_as(right, at);
         if at == ValueType::I64 {
@@ -1293,7 +1353,7 @@ impl Lowering<'_> {
         let program = self.program;
         let values = program.values(terminator.values);
         match terminator.exit {
-            // The `end` that closes the if is the branch.
+            // Execution continues after the `if`, so no branch is needed.
             Exit::Yield => {
                 let open_if = self.open_ifs.last().expect("a yield inside an if");
                 let results = open_if.results.clone();
@@ -1318,7 +1378,7 @@ impl Lowering<'_> {
 
     fn return_values(&mut self, values: &[ValueId]) {
         if self.role == FunctionRole::Entry {
-            // A WASI command has no result of its own.
+            // `_start` has no results, so the status is passed to `proc_exit`.
             if let Some(index) = self.import("proc_exit") {
                 for &value in values {
                     self.push(value);
@@ -1336,9 +1396,11 @@ impl Lowering<'_> {
         }
     }
 
-    /// A callee that never returns, from a caller that returns something,
-    /// is called: `return_call` requires the callee to return what the
-    /// caller does, and such a call happens once, so it holds one frame.
+    /// Ends the body with a call to `function`.
+    ///
+    /// `return_call` needs the callee to have the same results as the caller. A
+    /// callee that never returns has none, so if the caller has some, this is
+    /// an ordinary call. It keeps the caller's frame, but can happen only once.
     fn tail_call(&mut self, function: FunctionId, args: &[ValueId]) {
         self.push_args(function, args);
         if self.program.function(function).returns == Returns::Never
@@ -1353,8 +1415,8 @@ impl Lowering<'_> {
         self.body.uleb(self.function_index(function));
     }
 
-    /// Exiting `_start` with zero is the same as returning from it. A return
-    /// at the end of a body would repeat the `end` that the body ends with.
+    /// Ends the program. In `_start`, a status of zero only needs a return, or
+    /// nothing at all if this is the end of the body.
     fn exit(&mut self, status: ValueId, position: Position) {
         if self.role == FunctionRole::Entry && self.known(status) == Some(0) {
             if position != Position::EntryEnd {
@@ -1366,21 +1428,21 @@ impl Lowering<'_> {
         }
     }
 
-    /// Leaves how many arguments there are in [`ARGC`], and how many bytes
-    /// they take in the cell beside it.
-    fn measure_arguments(&mut self) {
-        self.constant_i32(ARGC);
+    /// Writes the number of strings to [`COUNT`] and their size in bytes to
+    /// [`NWRITTEN`].
+    fn measure_strings(&mut self, strings: Strings) {
+        self.constant_i32(COUNT);
         self.constant_i32(NWRITTEN);
         let sizes = self
-            .import("args_sizes_get")
-            .expect("the arguments import args_sizes_get");
+            .import(strings.sizes())
+            .expect("reading the strings imports their sizes");
         self.call(sizes);
         self.body.byte(DROP); // There is nobody to report the errno to.
     }
 
-    fn argument_count(&mut self, result: ValueId) {
-        self.measure_arguments();
-        self.constant_i32(ARGC);
+    fn string_count(&mut self, strings: Strings, result: ValueId) {
+        self.measure_strings(strings);
+        self.constant_i32(COUNT);
         let width = match self.bits_read[result.index()] {
             0..=8 => Width::Byte,
             9..=16 => Width::Bits16,
@@ -1391,15 +1453,15 @@ impl Lowering<'_> {
             Width::Byte => 8,
             Width::Bits16 => 16,
             Width::Bits32 | Width::Word => WORD_BITS,
-            Width::Bits64 => unreachable!("a count of arguments is read at a word or less"),
+            Width::Bits64 => unreachable!("a count of strings is read at a word or less"),
         };
         self.set(result);
     }
 
-    /// Has the arguments written to new memory, their addresses first, and
-    /// keeps where that is in `cell`.
-    fn keep_arguments(&mut self, cell: i32) {
-        self.measure_arguments();
+    /// Saves the strings in new memory, starting with their addresses. The
+    /// address of that memory goes in `cell`.
+    fn keep_strings(&mut self, strings: Strings, cell: i32) {
+        self.measure_strings(strings);
         self.constant_i32(cell);
         self.push_addresses_size();
         self.constant_i32(NWRITTEN);
@@ -1414,21 +1476,21 @@ impl Lowering<'_> {
         self.push_addresses_size();
         self.body.byte(I32_ADD);
         let get = self
-            .import("args_get")
-            .expect("the arguments import args_get");
+            .import(strings.get())
+            .expect("reading the strings imports them");
         self.call(get);
         self.body.byte(DROP); // There is nobody to report the errno to.
     }
 
     fn push_addresses_size(&mut self) {
-        self.constant_i32(ARGC);
+        self.constant_i32(COUNT);
         self.access(Width::Word, Offset::Bytes(0), LOADS);
         self.constant_i32(WORD);
         self.body.byte(I32_MUL);
     }
 
-    /// `memory.copy` copies as if through a buffer, so a run moved within
-    /// itself is copied whichever way it overlaps.
+    /// Copies or fills a block of memory. `memory.copy` allows the source and
+    /// the destination to overlap in either direction.
     fn block(&mut self, block: Block, operands: &[ValueId]) {
         let &[first, second, third] = operands else {
             unreachable!("a block operation takes three operands");
@@ -1445,14 +1507,15 @@ impl Lowering<'_> {
         }
         self.body.byte(BULK);
         self.body.uleb(instruction);
-        // A copy names the memory it writes and the one it reads.
+        // A copy has two memory indices, one for each side.
         if matches!(block.kind, BlockKind::Copy(_)) {
             self.body.uleb(0);
         }
         self.body.uleb(0);
     }
 
-    /// Turns a number of bytes on the stack into the address of that many more.
+    /// Replaces a number of bytes on the stack with the address of that much
+    /// new memory.
     fn grow_memory(&mut self) {
         self.constant_i32((1 << PAGE_BITS) - 1);
         self.body.byte(I32_ADD);
@@ -1464,7 +1527,8 @@ impl Lowering<'_> {
         self.body.byte(I32_SHL);
     }
 
-    /// WebAssembly encodes the alignment as a power of two.
+    /// Writes a load or a store. WebAssembly encodes the alignment as a power
+    /// of two.
     fn access(&mut self, width: Width, offset: Offset, opcodes: WidthOpcodes) {
         let bytes = match offset {
             Offset::Bytes(bytes) => bytes,
@@ -1482,7 +1546,8 @@ impl Lowering<'_> {
             .uleb(u32::try_from(bytes).expect("a non-negative offset in range"));
     }
 
-    /// A 64-bit number at four-byte alignment, as a field is laid out.
+    /// Writes a load or a store of 64 bits. It's aligned to four bytes, like
+    /// the fields of an object.
     fn access_wide(&mut self, opcode: u8, offset: Offset) {
         let bytes = match offset {
             Offset::Bytes(bytes) => bytes,
@@ -1523,7 +1588,8 @@ impl Lowering<'_> {
                 }));
                 self.set_from(ValueType::F64, results[0]);
             }
-            // Not above is true of an unordered pair, as greater is not.
+            // If either number is a NaN, `f64.gt` gives zero, so "not above"
+            // gives one.
             WideFloat::NotAbove => {
                 self.body.byte(F64_GT);
                 self.body.byte(I32_EQZ);
@@ -1532,8 +1598,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// The result is how many bytes moved, or `-errno`, as a kernel would
-    /// return.
+    /// Moves bytes with `import`. The result is how many were moved, or
+    /// `-errno`, as a system call would return.
     fn stream(&mut self, import: &str, transfer: &Transfer, result: ValueId) {
         let index = self.next_iovec;
         self.next_iovec += 1;
@@ -1561,8 +1627,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// The pieces' address and length pairs are already the `ciovec`s
-    /// `fd_write` reads.
+    /// Writes several pieces. Their addresses and lengths are already stored in
+    /// the form that `fd_write` reads, as `ciovec`s.
     fn write_pieces(&mut self, args: &[ValueId], result: ValueId) {
         self.push(args[0]);
         self.push(args[1]);
@@ -1573,46 +1639,38 @@ impl Lowering<'_> {
         self.set_result_from_errno(result);
     }
 
-    /// The size `fd_filestat_get` says, or `-errno`. A size that does not
-    /// fit a word is the most one read onto a list asks for, as no list
-    /// that large fits memory.
+    /// Sets `result` to the size of a file, or to `-errno`. The size has 64
+    /// bits, because a file may be larger than memory.
     fn size(&mut self, fd: ValueId, result: ValueId) {
         let at = self
             .filestat_scratch
             .expect("a size reserves its scratch")
             .cast_signed();
+        // The errno replaces the device, which nothing reads.
+        self.constant_i32(at);
         self.push(fd);
         self.constant_i32(at);
         let status = self
             .import("fd_filestat_get")
             .expect("a size imports fd_filestat_get");
         self.call(status);
-        self.set(result);
-        self.push(result);
-        self.constant_i32(0);
-        self.body.byte(I32_EQ);
-        self.body.byte(IF);
-        self.body.byte(I32);
-        self.open();
-        for _ in 0..2 {
-            self.constant_i32(at);
-            self.access_wide(I64_LOAD, Offset::Bytes(FILESTAT_SIZE));
-            self.body.byte(I64_CONST);
-            self.body.sleb64(LARGEST_SIZE);
-        }
-        self.body.byte(I64_LT_U);
+        self.body.byte(I64_EXTEND_I32_U);
+        self.access_wide(I64_STORE, Offset::Bytes(0));
+        self.constant_i32(at);
+        self.access_wide(I64_LOAD, Offset::Bytes(FILESTAT_SIZE));
+        self.constant(ValueType::I64, 0);
+        self.constant_i32(at);
+        self.access_wide(I64_LOAD, Offset::Bytes(0));
+        self.body.byte(I64_SUB);
+        self.constant_i32(at);
+        self.access_wide(I64_LOAD, Offset::Bytes(0));
+        self.body.byte(I64_EQZ);
         self.body.byte(SELECT);
-        self.body.byte(I32_WRAP_I64);
-        self.body.byte(ELSE);
-        self.constant_i32(0);
-        self.push(result);
-        self.body.byte(I32_SUB);
-        self.close();
-        self.set(result);
+        self.set_from(ValueType::I64, result);
     }
 
-    /// The flags contain `path_open`'s open flags in their low byte and its
-    /// descriptor flags above that.
+    /// Opens a path. The flags are `path_open`'s open flags in the low byte,
+    /// and its descriptor flags above them.
     fn open_at(&mut self, args: &[ValueId], result: ValueId) {
         self.constant_i32(PREOPENED);
         self.constant_i32(SYMLINK_FOLLOW);
@@ -1634,17 +1692,34 @@ impl Lowering<'_> {
         self.set_result_from_errno(result);
     }
 
-    /// WASI returns zero for no error.
-    fn close_fd(&mut self, fd: ValueId, result: ValueId) {
+    /// Calls `import` with some paths. Each is passed as a directory, an
+    /// address and a length. WASI returns zero for no error.
+    fn change_paths(&mut self, import: &str, paths: &[ValueId], result: ValueId) {
         self.constant_i32(0);
-        self.push(fd);
-        let fd_close = self.import("fd_close").expect("a close imports fd_close");
-        self.call(fd_close);
+        for &[address, length] in paths.as_chunks().0 {
+            self.constant_i32(PREOPENED);
+            self.push(address);
+            self.push(length);
+        }
+        let change = self.import(import).expect("a change imports its function");
+        self.call(change);
         self.body.byte(I32_SUB);
         self.set(result);
     }
 
-    /// WASI fills every byte requested or returns an errno.
+    /// Calls `import`, which takes only a descriptor and returns only an
+    /// errno. The result is `-errno`, which is zero for no error.
+    fn finish(&mut self, import: &str, fd: ValueId, result: ValueId) {
+        self.constant_i32(0);
+        self.push(fd);
+        let call = self.import(import).expect("a routine imports its call");
+        self.call(call);
+        self.body.byte(I32_SUB);
+        self.set(result);
+    }
+
+    /// Fills a buffer with random bytes. WASI either fills all of it or returns
+    /// an errno.
     fn random(&mut self, args: &[ValueId], result: ValueId) {
         self.push(args[0]);
         self.push(args[1]);
@@ -1655,8 +1730,9 @@ impl Lowering<'_> {
         self.all_or_errno(args[1], result);
     }
 
-    /// The errno a call left is zero where it filled all `room`, which is
-    /// then what `result` is, and otherwise `result` is `-errno`.
+    /// Replaces the errno on the stack with a result. That is `room` if the
+    /// errno is zero, because the call then filled the whole buffer, and
+    /// `-errno` if not.
     fn all_or_errno(&mut self, room: ValueId, result: ValueId) {
         self.set(result);
         self.push(result);
@@ -1674,9 +1750,9 @@ impl Lowering<'_> {
         self.set(result);
     }
 
-    /// WASI writes the time only to eight aligned bytes. The cells at
-    /// [`NWRITTEN`] and [`ARGC`] together are eight aligned bytes, and neither
-    /// is in use while the clock is read.
+    /// Reads a clock. WASI needs eight bytes aligned to eight for the time. The
+    /// cells [`NWRITTEN`] and [`COUNT`] together provide them, and neither is
+    /// in use here.
     fn clock(&mut self, id: ValueId, results: &[ValueId]) {
         self.constant_i32(NWRITTEN);
         self.constant_i32(0);
@@ -1698,12 +1774,12 @@ impl Lowering<'_> {
         self.set_from(ValueType::I64, results[0]);
     }
 
-    /// The deadline is `args[1]`. Of the one event `poll_oneoff` returns,
-    /// only its arrival matters.
+    /// Sleeps until `args[1]`. The event that `poll_oneoff` returns isn't read.
     fn sleep(&mut self, args: &[ValueId], result: ValueId) {
         let at = self.sleep_scratch.expect("a sleep reserves its scratch");
-        // The subscription contains no user data, the clock's tag and id,
-        // the deadline, a precision of zero, and the absolute flag.
+        // The subscription contains no user data, the tag and id of the clock,
+        // the deadline, a precision of zero, and the flag for an absolute
+        // deadline.
         for (offset, word) in [(0, 0), (4, 0), (8, 0), (12, 0), (20, 0), (32, 0), (36, 0)] {
             self.constant_i32((at + offset).cast_signed());
             self.constant_i32(word);
@@ -1753,8 +1829,9 @@ impl Lowering<'_> {
         self.set(result);
     }
 
-    /// Every source is pushed before any destination is set, so the wasm
-    /// operand stack does the swapping.
+    /// Copies the sources to the destinations. All sources are pushed before
+    /// any destination is set, so the copies can't overwrite each other's
+    /// sources.
     fn transfer(&mut self, sources: &[ValueId], destinations: &[ValueId]) {
         for (&source, &destination) in sources.iter().zip(destinations) {
             let at = self.type_of(destination);
@@ -1769,15 +1846,16 @@ impl Lowering<'_> {
         self.plan.types[value.index()]
     }
 
-    /// The type a shift computes at, whose distance may pass 32 bits: that
-    /// of the widest class, whatever bits of the result are read.
+    /// Returns the type for a shift, which is that of the widest class. The
+    /// distance may be 32 or more, so this can't depend on how many bits are
+    /// read.
     fn widest_class(&self, values: &[ValueId]) -> ValueType {
         let classes = values.iter().map(|&value| self.program.class(value));
         classes.map(ValueType::of).max().unwrap_or(ValueType::I32)
     }
 
-    /// The type an instruction on `values` computes at: `i64` where any is
-    /// held in one, or in an `f64`.
+    /// Returns the type for an instruction on `values`. It's `i64` if any of
+    /// them is in an `i64` or `f64` local.
     fn widest(&self, values: &[ValueId]) -> ValueType {
         let types = values.iter().map(|&value| match self.type_of(value) {
             ValueType::F64 => ValueType::I64,
@@ -1786,8 +1864,8 @@ impl Lowering<'_> {
         types.max().unwrap_or(ValueType::I32)
     }
 
-    /// `value` as `at`: a word read at 64 bits is zero-extended, and a wider
-    /// number read at 32 bits is its low word.
+    /// Pushes `value` as the type `at`. A 32-bit value is extended with zeros,
+    /// and a wider one is cut to its low word.
     fn push_as(&mut self, value: ValueId, at: ValueType) {
         if let Source::Const(number) = self.plan.source[value.index()] {
             return self.constant(at, number);
@@ -1796,15 +1874,16 @@ impl Lowering<'_> {
         self.reinterpret(self.type_of(value), at);
     }
 
-    /// Set `value` from what an instruction computed at `at`, which fits it.
+    /// Sets `value` from the stack, where it has the type `at`. The result has
+    /// to fit in `value`.
     fn set_from(&mut self, at: ValueType, value: ValueId) {
         self.reinterpret(at, self.type_of(value));
         self.set(value);
     }
 
-    /// The value on the stack, of type `from`, as `to`: a word read at 64
-    /// bits is zero-extended, a wider number read at 32 bits is its low
-    /// word, and a pattern is the same bits.
+    /// Converts the value on the stack from one type to another. A 32-bit value
+    /// is extended with zeros, and a wider one is cut to its low word. A
+    /// conversion between `f64` and `i64` keeps the bits.
     fn reinterpret(&mut self, from: ValueType, to: ValueType) {
         let mut from = from;
         if from == ValueType::F64 && to != ValueType::F64 {
@@ -1834,8 +1913,8 @@ impl Lowering<'_> {
             Source::Wide(local) => self.frame.words + local,
             Source::Double(local) => self.frame.words + self.frame.wides + local,
         };
-        // The value set by the instruction just written would still be on
-        // the stack if the set had left it there.
+        // The last instruction set this same local. That `local.set` becomes a
+        // `local.tee`, which leaves the value on the stack, or is removed.
         if let Some(set) = self.last_set
             && set.end == self.body.len()
             && set.local == index
@@ -1867,19 +1946,23 @@ impl Lowering<'_> {
         });
     }
 
-    /// What a body does before its own instructions.
+    /// Writes the instructions that come before the body's own.
     fn begin_body(&mut self) {
-        if self.role == FunctionRole::Entry
-            && let Some(cell) = self.arguments
-        {
-            self.keep_arguments(cell);
+        if self.role == FunctionRole::Entry {
+            if let Some(cell) = self.arguments {
+                self.keep_strings(Strings::Arguments, cell);
+            }
+            if let Some(cell) = self.environment {
+                self.keep_strings(Strings::Environment, cell);
+            }
         }
         if let Some(slots) = self.frame.slots {
             self.enter_frame(slots);
         }
     }
 
-    /// Moves the stack down past the body's slots, where the stack has room.
+    /// Moves the stack pointer down to make room for the body's slots, or calls
+    /// `deep` if there is too little room.
     fn enter_frame(&mut self, Slots { base, bytes }: Slots) {
         let stack = self.stack.expect("a stack where a body has slots");
         self.body.byte(GLOBAL_GET);
@@ -1902,9 +1985,9 @@ impl Lowering<'_> {
         self.body.uleb(STACK_POINTER);
     }
 
-    /// Moves the stack back up past the body's slots. Every way out of a
-    /// body that has them but the program's end takes this path: a return,
-    /// and a call that takes the place of one.
+    /// Moves the stack pointer back up over the body's slots. Every return and
+    /// `return_call` does this first. Code that ends the program doesn't need
+    /// to.
     fn leave_frame(&mut self) {
         let Some(Slots { bytes, .. }) = self.frame.slots else {
             return;
@@ -1916,7 +1999,7 @@ impl Lowering<'_> {
         self.body.uleb(STACK_POINTER);
     }
 
-    /// Pushes where the body's slots begin.
+    /// Pushes the address of the body's first slot.
     fn frame_base(&mut self) {
         let Slots { base, .. } = self.frame.slots.expect("a body with slots");
         tally(&mut self.reads, base);
@@ -1929,8 +2012,11 @@ impl Lowering<'_> {
         self.returned = Some(self.body.len());
     }
 
-    /// Wasm branches name enclosing blocks rather than offsets, so removing
-    /// bytes moves nothing that any instruction points at.
+    /// Ends the body, after replacing each set that was followed directly by a
+    /// read of the same local.
+    ///
+    /// Bytes can be removed safely, because a Wasm branch names an enclosing
+    /// block and doesn't contain an offset.
     fn finish_body(&mut self) -> FinishedBody {
         let mut code = std::mem::take(&mut self.body).finish();
         for LocalSet { start, end, local } in self.kept.drain(..).rev() {
@@ -1949,7 +2035,8 @@ impl Lowering<'_> {
                     || self.sets.get(at).copied().unwrap_or(0) > 0
             })
             .map_or(0, |at| len32(at + 1));
-        // The `i64` locals are numbered after every planned `i32` one.
+        // If there are `i64` or `f64` locals, all planned `i32` locals must
+        // exist, because the others are numbered after them.
         let named = if self.frame.wides + self.frame.doubles > 0 {
             self.frame.words
         } else {
@@ -1980,8 +2067,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Both regions are writable here, so they differ only in where they
-    /// begin.
+    /// Returns the address of a datum. Constants and globals are both in
+    /// writable memory, and only their start differs.
     fn address(&self, data: DataId) -> u32 {
         let span = self.program.datum(data);
         let base = match span.origin {
@@ -1991,8 +2078,8 @@ impl Lowering<'_> {
         base + span.start
     }
 
-    /// The globals begin on a word boundary where they may contain a
-    /// natural's object.
+    /// Returns the offset of the globals from the data's start. It's aligned to
+    /// a word if the globals may contain a natural's object.
     fn globals_offset(&self) -> u32 {
         let data = len32(self.program.data().len());
         if self.program.globals().is_empty() || !self.program.has_runtime_objects() {
@@ -2002,7 +2089,7 @@ impl Lowering<'_> {
         }
     }
 
-    /// The value's width is the whole word or less.
+    /// Counts the bits of a value that is at most a word wide.
     fn bit_count(&mut self, count: barb::BitCount, value: ValueId, result: ValueId) {
         self.push(value);
         let narrower = count.bits < WORD_BITS;
@@ -2031,7 +2118,7 @@ impl Lowering<'_> {
         self.body.sleb(value);
     }
 
-    /// `number` at `at`: at 32 bits, its low word.
+    /// Pushes a constant of type `at`. An `i32` gets the number's low word.
     fn constant(&mut self, at: ValueType, number: u64) {
         match at {
             ValueType::I32 => {
@@ -2062,7 +2149,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Imports come first among the functions a call can name.
+    /// Returns the function's index in the module, where the imports come
+    /// first.
     fn function_index(&self, function: FunctionId) -> u32 {
         let frame = self.plan.functions[function.index()].expect("an internal callee");
         len32(self.imports.len()) + frame.index
@@ -2073,8 +2161,8 @@ impl Lowering<'_> {
         self.body.uleb(function);
     }
 
-    /// `br` counts labels outwards from the innermost, which is why the
-    /// depth a label was opened at is what gets remembered.
+    /// Writes a `br` to `label`, which is the depth at which the block was
+    /// opened. Wasm counts from the innermost block outwards.
     fn branch(&mut self, label: usize) {
         self.body.byte(BR);
         self.body.uleb(len32(self.depth - 1 - label));
@@ -2090,8 +2178,8 @@ impl Lowering<'_> {
     }
 }
 
-/// The bytes a routine moves through one vector, where the descriptor's
-/// position is or at a place in the file.
+/// One call that moves bytes. If `place` is present, it's an offset in the
+/// file. Otherwise the descriptor's position is used.
 struct Transfer {
     descriptor: ValueId,
     base: ValueId,
@@ -2099,8 +2187,8 @@ struct Transfer {
     place: Option<ValueId>,
 }
 
-/// A call of a system routine, which its body in [`system`] performs with
-/// the operations here, each on the call's operands and results.
+/// A call of a system routine. The routines in [`system`] are written with
+/// these methods, which use the operands and results of the call.
 pub(crate) struct Site<'s, 'a> {
     lowering: &'s mut Lowering<'a>,
     operands: &'s [ValueId],
@@ -2113,8 +2201,7 @@ impl Site<'_, '_> {
         self.results[0]
     }
 
-    /// Moves bytes through one vector of the routine's own, by `import`:
-    /// `fd_write` or `fd_read`.
+    /// Moves bytes with `import`, which is `fd_write` or `fd_read`.
     pub(crate) fn stream(&mut self, import: &str) {
         let &[descriptor, base, length] = self.operands else {
             panic!("a transfer is passed a descriptor, an address and a length");
@@ -2122,7 +2209,7 @@ impl Site<'_, '_> {
         self.transfer(import, None, [descriptor, base, length]);
     }
 
-    /// Reads at the place of the second operand.
+    /// Reads from the offset in the second operand.
     pub(crate) fn read_at(&mut self) {
         let &[descriptor, place, base, length] = self.operands else {
             panic!("a read at a place is passed the place, then the room");
@@ -2130,7 +2217,7 @@ impl Site<'_, '_> {
         self.transfer("fd_pread", Some(place), [descriptor, base, length]);
     }
 
-    /// Writes at the place of the last operand.
+    /// Writes to the offset in the last operand.
     pub(crate) fn write_at(&mut self) {
         let &[descriptor, base, length, place] = self.operands else {
             panic!("a write at a place is passed the bytes, then the place");
@@ -2154,7 +2241,6 @@ impl Site<'_, '_> {
         self.lowering.stream(import, &transfer, result);
     }
 
-    /// Writes pieces that are already the vectors `fd_write` reads.
     pub(crate) fn write_pieces(&mut self) {
         let result = self.result();
         self.lowering.write_pieces(self.operands, result);
@@ -2170,9 +2256,26 @@ impl Site<'_, '_> {
         self.lowering.open_at(self.operands, result);
     }
 
+    pub(crate) fn rename(&mut self) {
+        let result = self.result();
+        self.lowering
+            .change_paths("path_rename", self.operands, result);
+    }
+
+    pub(crate) fn remove(&mut self) {
+        let result = self.result();
+        self.lowering
+            .change_paths("path_unlink_file", self.operands, result);
+    }
+
     pub(crate) fn close(&mut self) {
         let result = self.result();
-        self.lowering.close_fd(self.operands[0], result);
+        self.lowering.finish("fd_close", self.operands[0], result);
+    }
+
+    pub(crate) fn sync(&mut self) {
+        let result = self.result();
+        self.lowering.finish("fd_sync", self.operands[0], result);
     }
 
     pub(crate) fn random(&mut self) {
@@ -2189,27 +2292,29 @@ impl Site<'_, '_> {
         self.lowering.sleep(self.operands, result);
     }
 
-    /// Ends the program with the first operand as its status.
     pub(crate) fn exit(&mut self) {
         self.lowering.exit(self.operands[0], self.position);
     }
 
-    pub(crate) fn argument_count(&mut self) {
+    pub(crate) fn string_count(&mut self, strings: Strings) {
         let result = self.result();
-        self.lowering.argument_count(result);
+        self.lowering.string_count(strings, result);
     }
 
-    /// The result is the byte at the second operand's place in the
-    /// argument at the first's, whose addresses the program keeps where it
-    /// asked for them as it started.
-    pub(crate) fn argument_byte(&mut self) {
-        let [argument, place] = [self.operands[0], self.operands[1]];
+    /// Returns one byte of a string, given the string's index and the byte's.
+    /// The program saved the addresses of the strings as it started.
+    pub(crate) fn string_byte(&mut self, strings: Strings) {
+        let [string, place] = [self.operands[0], self.operands[1]];
         let result = self.result();
         let lowering = &mut *self.lowering;
-        let cell = lowering.arguments.expect("the plan has a cell for them");
+        let cell = match strings {
+            Strings::Arguments => lowering.arguments,
+            Strings::Environment => lowering.environment,
+        };
+        let cell = cell.expect("the plan has a cell for them");
         lowering.constant_i32(cell);
         lowering.access(Width::Word, Offset::Bytes(0), LOADS);
-        lowering.push_as(argument, ValueType::I32);
+        lowering.push_as(string, ValueType::I32);
         lowering.constant_i32(2);
         lowering.body.byte(I32_SHL);
         lowering.body.byte(I32_ADD);
@@ -2220,7 +2325,7 @@ impl Site<'_, '_> {
         lowering.set_from(ValueType::I32, result);
     }
 
-    /// The result is the address of as many more bytes as the first operand.
+    /// Returns the address of new memory, with the size in the first operand.
     pub(crate) fn grow(&mut self) {
         let result = self.result();
         let lowering = &mut *self.lowering;
@@ -2229,14 +2334,14 @@ impl Site<'_, '_> {
         lowering.set(result);
     }
 
-    /// Computes `float` with wasm's own `f64` instruction.
     pub(crate) fn float(&mut self, float: WideFloat) {
         self.lowering.wide_float(float, self.operands, self.results);
     }
 }
 
-/// Linear memory starts as zeros, so the segments that write `bytes` at
-/// `offset` leave out every run of zeros longer than a segment's header.
+/// Splits `bytes` into the segments that write it at `offset`. Linear memory
+/// starts as zeros, so a run of zeros longer than a segment's header is left
+/// out.
 fn written_runs(bytes: &[u8], offset: u32) -> Vec<Segment> {
     const HEADER: usize = 8;
     let mut runs: Vec<Segment> = Vec::new();
@@ -2349,8 +2454,8 @@ mod tests {
         assert_eq!(code.bodies[0].code, []);
     }
 
-    /// Outside the entry, returning does not end the program, so the exit has
-    /// to be the routine.
+    /// Outside the entry, a return doesn't end the program, so the status has
+    /// to go to `proc_exit`.
     #[test]
     fn zero_exit_outside_entry_calls_proc_exit() {
         let (mut program, main) = Program::new("main");
@@ -2369,8 +2474,9 @@ mod tests {
         assert_eq!(code.imports, ["proc_exit"]);
     }
 
-    /// `x << 7` made at 64 bits, its low word added to its high word, is
-    /// `x` rotated by seven; added to a word further down it is not.
+    /// If `x << 7` is computed with 64 bits, adding its low and high words
+    /// gives `x` rotated by seven. A shift down by 31 doesn't give the high
+    /// word.
     #[test]
     fn rotates_word_shifted_at_64_bits() {
         let rotated = |high_shift: u16| {

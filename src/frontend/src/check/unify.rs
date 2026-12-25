@@ -1,7 +1,7 @@
-//! Bind type variables and widen result rows.
+//! Binds type variables, and widens the rows of results.
 //!
-//! Row unification follows Rémy: shared entries unify and flexible tails absorb
-//! the other row's extra entries.
+//! Row unification follows Rémy. Entries that both rows have are unified, and a
+//! flexible tail absorbs the entries that only the other row has.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -14,7 +14,7 @@ use crate::Symbol;
 use crate::diagnostic::Message;
 use faun_diagnostics::types::{self, Conflict};
 
-/// Represent a record field as a row entry with one type.
+/// An entry of a row. A record's field is an entry with one type.
 pub(super) type Tag = (Symbol, &'static [Ty]);
 
 pub(super) type Tags = Vec<Tag>;
@@ -112,8 +112,8 @@ impl Mismatch {
         }
     }
 
-    /// A signature's explicit tail belongs to the caller, so the body cannot
-    /// name its tags.
+    /// Returns whether the row ends in a `*` that the signature wrote. The
+    /// caller chooses those tags, so the body can't name them.
     pub(super) fn written_rest(&self) -> bool {
         let Self::NotAmong { row, .. } = self else {
             return false;
@@ -129,26 +129,28 @@ pub(super) struct Scheme {
     pub(super) ty: Ty,
 }
 
-/// A resolved snapshot needs only the next variable IDs to resume inference.
+/// A snapshot stores only the next variable numbers. Its types are resolved, so
+/// inference can continue without the links.
 #[derive(Debug, Default)]
 pub(super) struct Infer {
-    /// Cache resolved links so a chain is walked once.
+    /// The type that each variable is bound to. A resolved link is stored back,
+    /// so a chain of links is walked once.
     links: RefCell<Vec<Option<Ty>>>,
     next_rigid: u32,
-    /// Row tails that only callers could fill: each ends a row that some
-    /// expression built, so the value has none but the tags already there.
+    /// The tails of rows that an expression built. Only a caller could add tags
+    /// to such a row, so the value has no tags except those in the row.
     produced: HashSet<u32>,
-    /// Roll back bindings made during the outermost probe.
+    /// The variables bound during a probe, which are unbound when it ends.
     trail: Vec<u32>,
-    /// Row tails marked produced during a probe, so
-    /// that ending it forgets them without a walk of every tail ever marked.
+    /// The row tails marked as produced during a probe. Ending the probe
+    /// removes these marks without searching all of `produced`.
     marked: Vec<u32>,
     mode: BindingMode,
     pub(super) labels: Option<Box<Labels>>,
 }
 
 impl Infer {
-    /// Run a trial and undo its changes without cloning the unifier.
+    /// Runs a trial and undoes its bindings, without cloning the unifier.
     pub(super) fn probe<T>(&mut self, trial: impl FnOnce(&mut Self) -> T) -> T {
         let variables = self.links.get_mut().len();
         let (bound, marked, outer) = (self.trail.len(), self.marked.len(), self.mode);
@@ -170,9 +172,9 @@ impl Infer {
         result
     }
 
-    /// A later variable reuses a probe's number, so a tail made in the probe
-    /// is no longer produced. The tails made before it stay
-    /// marked for an outer probe to forget.
+    /// Removes the marks of tails made in a probe, because later variables
+    /// reuse their numbers. Tails made before the probe stay in the list, so
+    /// that an outer probe can remove their marks.
     fn forget_marked_since(&mut self, start: usize, variables: usize) {
         let mut kept = start;
         for at in start..self.marked.len() {
@@ -352,10 +354,10 @@ impl Infer {
         }
     }
 
-    /// Check a value answered where `expected` is: its closed rows may hold
-    /// fewer tags, and specialization rebuilds them in the expected ones.
-    /// For `f : [A] -> [A, B]`, `f(x) -> x` answers the closed parameter
-    /// in the written result row.
+    /// Checks a value that is returned where `expected` is required.
+    ///
+    /// A closed row in the value may have fewer tags, as in `f : [A] -> [A, B]`
+    /// with `f(x) -> x`. Specialization converts the value to the expected row.
     pub(super) fn subsume(
         &mut self,
         actual: impl Into<Ty>,
@@ -452,8 +454,8 @@ impl Infer {
             {
                 Ok(())
             }
-            // A flexible join absorbs extra tags and the closed value is
-            // rebuilt in the resulting row.
+            // A flexible tail in the expected row absorbs the extra tags. The
+            // closed value is converted to the resulting row.
             Err(_) if a_tail.is_none() && matches!(tail, Some(View::Var(_))) => {
                 let open = self.fresh();
                 self.unify_rows(
@@ -598,8 +600,9 @@ impl Infer {
         rigid
     }
 
-    /// `ty` with each row's `*` made a rigid rest of its own, which the body
-    /// cannot join with another or fill, with the rests made.
+    /// Replaces the flexible tail of each row in `ty` with its own rigid tail,
+    /// which the body can't bind or join with another. Also returns the new
+    /// tails.
     pub(super) fn rigid_rests(&mut self, ty: Ty) -> (Ty, Vec<u32>) {
         let mut tails = Vec::new();
         row_tails(ty, &mut tails);
@@ -613,7 +616,8 @@ impl Infer {
         (substitute(ty, &replacements), rests)
     }
 
-    /// Each of the scheme's variables made rigid, as the body sees them.
+    /// Replaces each of the scheme's variables with a rigid one, because the
+    /// body can't choose their types.
     pub(super) fn skolemize(&mut self, scheme: &Scheme) -> Instantiation {
         let replacements: HashMap<_, _> = scheme
             .variables
@@ -631,7 +635,7 @@ fn index(id: u32) -> usize {
     usize::try_from(id).expect("u32 fits usize")
 }
 
-/// Collect the tails of the tag rows in a result.
+/// Collects the flexible tails of the tag rows in `ty`.
 fn given_rests(ty: Ty, rests: &mut Vec<u32>) {
     if let View::Variants(_, Some(tail)) = ty.view()
         && let View::Var(rest) = tail.view()
@@ -643,7 +647,7 @@ fn given_rests(ty: Ty, rests: &mut Vec<u32>) {
     }
 }
 
-/// Collect the variables that end rows.
+/// Collects the flexible tails of the tag rows and records in `ty`.
 fn row_tails(ty: Ty, tails: &mut Vec<u32>) {
     if let View::Variants(_, Some(tail)) | View::Record(_, Some(tail)) = ty.view()
         && let View::Var(tail) = tail.view()
@@ -656,8 +660,8 @@ fn row_tails(ty: Ty, tails: &mut Vec<u32>) {
     }
 }
 
-/// Collect the tails of rows a definition returns that its parameters do not
-/// share.
+/// The flexible tails of the tag rows that a definition returns, except those
+/// that also occur in its parameters.
 fn returned_rests(ty: Ty) -> Vec<u32> {
     let mut rests = Vec::new();
     let (parameters, result) = match ty.view() {
@@ -763,8 +767,9 @@ pub(super) fn free_scheme(scheme: &Scheme) -> HashSet<u32> {
         .collect()
 }
 
-/// Test homeomorphic embedding, caching each pair of subtrees. No type embeds
-/// in a smaller one.
+/// Returns whether `small` can be made from `large` by removing parts, which is
+/// called homeomorphic embedding. Each pair of subtrees is compared once. A
+/// type never embeds in a smaller one.
 pub(super) fn ty_embeds(small: impl Into<Ty>, large: impl Into<Ty>) -> bool {
     TyEmbedding::default().embeds(small.into(), large.into())
 }
@@ -841,7 +846,8 @@ mod tests {
         }
     }
 
-    /// A derived method is required of each type within a nested one in turn.
+    /// Deriving a method for a nested type compares it with each type inside
+    /// it, so these comparisons must be cheap.
     #[test]
     fn a_larger_type_is_not_compared_with_those_within_it() {
         let name = crate::Symbols::default().intern("List");

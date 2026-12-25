@@ -1,7 +1,7 @@
-# Iteration is recursion, a fold, or a library function: there are no
-# loops. A clause takes a list apart a case at a time, its tail call runs
-# in constant stack, and a name bound again shadows the one before it to
-# the end of its block.
+# Faun has no loops. Iteration is recursion, a fold or a library function. A
+# clause can destructure a list one element at a time, and a tail call runs in
+# constant stack. Binding a name again shadows the earlier one to the end of its
+# block.
 
 summed : List(Nat) -> Nat
 summed([]) -> 0
@@ -9,15 +9,15 @@ summed([x, *xs]) -> x + summed(xs)
 
 expect summed([1, 2, 3]) == 6 & summed([]) == 0
 
-# A worklist destructured a head at a time, what it has seen forwarded.
+# Reads a worklist one element at a time, and passes on the count so far.
 counted : (List(Nat), Nat) -> Nat
 counted([], seen) -> seen
 counted([_, *ready], seen) -> counted(ready, seen + 1)
 
 expect counted([5, 6, 7], 0) == 3
 
-# A walk that stops early is a fold whose state says it has stopped. A step
-# that answers that state unchanged leaves the answer settled, and the
+# To stop a walk early, fold with a state that records that it has stopped. A
+# step that returns that state unchanged cannot change the result, and the
 # compiler reads no further.
 evens_until : (List(Nat), Nat) -> Nat
 evens_until(xs, stop) -> xs.fold(Summing(0), |state, x| state is (
@@ -43,8 +43,8 @@ pairs_below(pairs) ->
 
 expect pairs_below([(1, 3), (0, 2)]) == 4
 
-# Kahn's algorithm, the graph a list of each node's targets. Each step
-# returns the state it hands the next, and a node's edges are a fold.
+# Kahn's algorithm. The graph is a list of each node's targets. Each step
+# returns the state for the next, and a fold goes over a node's edges.
 Kahn = {ready: List(Nat), degrees: Map(Nat, Nat)}
 
 toposort : List(List(Nat)) -> Result(List(Nat), [Cycle])
@@ -73,8 +73,8 @@ released({ready, degrees}, target) -> (
 expect toposort([[1, 2], [2], []]) == Ok([0, 1, 2])
   & toposort([[1], [0]]) == Error(Cycle)
 
-# A lambda's parameters are its own, so a fold may name its record's fields
-# as the names bound to what it yields.
+# A lambda's parameters are local, so a fold can destructure its state into the
+# same names that its result is bound to.
 mean : List(Nat) -> Nat
 mean(xs) -> (
   {total, count} = xs.fold({total: 0, count: 0}, |{total, count}, x| {
@@ -102,7 +102,7 @@ signs(xs) -> xs.fold((0, 0), |(below, above), x| x is (
 
 expect signs([-2, 0, 3, 4]) == (1, 2)
 
-# A name is its block's, so the two branches may each bind one.
+# A name is local to its block, so the two branches can each bind the same one.
 apart : Nat -> Nat
 apart(n) ->
   if n > 0 then (

@@ -1,22 +1,26 @@
-//! Helper-expansion policy and budgets, separate from structural rebuilding.
+//! Decides which calls to inline and how much code that may add. `normalize`
+//! copies the bodies of most calls. [`bounded`] copies a single arm of the
+//! callee.
 
+use super::Assumed;
+use super::recognised::Recognised;
 use super::{
     Arm, Atom, Body, Bounds, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, copy,
     walk,
 };
-use super::{Assumed, facts::Recognised};
 use rustc_hash::FxHashMap as HashMap;
 
-/// Copied arena entries, rather than call count, bound helper expansion.
+/// Limits on the code that inlining may add. All but `max_depth` are in the
+/// units of [`cost`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct InlineLimits {
     pub(crate) max_callee: usize,
     pub(crate) per_function: usize,
     pub(crate) total: usize,
     pub(crate) max_depth: usize,
-    /// A definition costing no more than this is copied wherever it is
-    /// called, whatever its caller has spent: a word's arithmetic, a line
-    /// in the standard library, is cheaper copied than called.
+    /// A definition of at most this cost is inlined even if its caller has used
+    /// up `per_function`. Arithmetic on a word is an example, since copying it
+    /// is cheaper than a call.
     pub(crate) small_callee: usize,
 }
 
@@ -33,9 +37,11 @@ impl Default for InlineLimits {
 }
 
 impl InlineLimits {
-    /// Large programs can spend the global budget early, leaving later
-    /// callers without room even for small helpers. Limit each expansion
-    /// when the average allowance falls below two full-size helpers.
+    /// Returns the limits for `program`.
+    ///
+    /// A large program could use up `total` early and leave no room for small
+    /// helpers in later callers. So `max_callee` is lowered if `total` allows
+    /// less than two helpers of that size per definition.
     pub(super) fn for_program(program: &Program) -> Self {
         let mut limits = Self::default();
         if program.functions().len() > limits.total / (2 * limits.max_callee) {
@@ -45,17 +51,20 @@ impl InlineLimits {
     }
 }
 
-/// Only expanding rewrites need call-graph analysis, copy costs and budgets.
+/// The state of an inlining pass: the cost of each definition and what is left
+/// of the limits.
 pub(super) struct Inlining {
-    /// Calls that break cycles unless the caller can bound the recursion.
+    /// Definitions whose calls aren't inlined, because that breaks every cycle
+    /// of the call graph. The exception is a fold over a short known list,
+    /// whose length limits the recursion.
     breakers: Vec<bool>,
     moved: Vec<Move>,
     costs: Vec<usize>,
     limits: InlineLimits,
     function_left: usize,
     total_left: usize,
-    /// The callees that enter a loop, where one is to be moved but never
-    /// copied.
+    /// Definitions that call a loop. They may be moved to their only caller but
+    /// aren't copied. Only [`Self::for_loops`] fills this in.
     enter_loops: Vec<bool>,
 }
 
@@ -85,9 +94,8 @@ impl Inlining {
         })
     }
 
-    /// The policy for giving loops their helpers once the program is
-    /// simplified and cleaned, so that a helper is priced by its body as it
-    /// stands by then. One that enters a loop is not copied: see
+    /// The state for inlining into loops after the program is simplified, when
+    /// the cost of a helper no longer includes code that folds away. See
     /// [`Self::loops`].
     pub(super) fn for_loops(
         program: &Program,
@@ -112,28 +120,24 @@ impl Inlining {
         Some(inlining)
     }
 
-    /// The loops that call a helper nothing else calls, or one small enough
-    /// to copy.
+    /// Returns the definitions to inline into again: loops that call a small
+    /// helper, and callers whose helper is called from nowhere else.
     ///
-    /// The first pass prices a definition before anything in it is folded,
-    /// and charges its caller for everything copied inside the copy. A
-    /// float numeral is then the conversion of its digits, most of a
-    /// caller's allowance, and a word's sum is its wrapper. So a loop can
-    /// spend its allowance before it reaches its helpers, and a helper that
-    /// simplifies to a few operations stays a call the loop makes every
-    /// round. Priced as it now stands, a helper costs what a copy adds.
+    /// The first pass counts code that later folds away. A float literal still
+    /// counts as the conversion of its digits, for example. A loop can use up
+    /// its limit on such code and keep a call to a helper that later simplifies
+    /// to a few operations.
     ///
-    /// Only a definition lowered as a loop takes a copy, and only one that
-    /// enters no other. A recursion that uses its own result makes a call
-    /// each step whatever is copied into it, and a loop around another
-    /// spends its rounds in the inner one, so a copy beside that saves one
-    /// call a round for the whole size of the copy.
+    /// Copies only go into a definition that compiles to a loop and doesn't
+    /// call another loop. Other recursions make a call in each step anyway. In
+    /// a nest of loops most of the time is spent in the inner one, so a copy in
+    /// the outer loop saves little.
     ///
-    /// A helper that calls itself, or is recognized as an operation, is
-    /// never copied, and neither is one that enters a loop. Such a helper
-    /// is the loop's one caller and tells it where it starts and how far it
-    /// goes; copied to two places, the loop has two callers and learns from
-    /// neither.
+    /// A helper isn't copied if it calls itself, is recognized as an operation,
+    /// or calls a loop. In the last case the helper is often the loop's only
+    /// caller, and its arguments give the loop's bounds. With two copies the
+    /// loop would have two callers, and range analysis would know less about
+    /// it.
     pub(super) fn loops(&self, program: &Program, recognised: &Recognised) -> Vec<FnId> {
         let copied = |called: &FnId| {
             !self.breakers[called.index()]
@@ -171,8 +175,9 @@ impl Inlining {
         self.breakers[called.index()]
     }
 
-    /// A permitted expansion, charged before the rewriter copies its body.
-    /// The caller protects recognized definitions and checks cycles.
+    /// Returns the body of `called` if it may be inlined, and charges its cost
+    /// to the limits. The caller must check that `called` isn't recognized and
+    /// doesn't break a cycle.
     pub(super) fn callee(&mut self, program: &Program, called: FnId, depth: usize) -> Option<Body> {
         let movement = &mut self.moved[called.index()];
         let copied = matches!(movement, Move::No);
@@ -201,11 +206,14 @@ impl Inlining {
 
 enum Move {
     No,
-    /// A helper used once inside a loop can see the loop's counter bounds
-    /// there. Moving it does not duplicate code, so charge the caller and
-    /// program budgets but waive the per-copy limit.
+    /// A helper that is only called once, by a loop. Range analysis knows the
+    /// bounds of the loop's counter at that call.
+    ///
+    /// Moving the helper copies nothing, so `max_callee` doesn't apply, but the
+    /// other limits do.
     IntoLoop,
-    /// The helper calls its caller back. Join the cycle regardless of cost.
+    /// A helper that is only called once, by a definition that it calls back.
+    /// It is moved whatever its cost.
     Cycle,
 }
 
@@ -236,7 +244,6 @@ fn moved(program: &Program, calls: &[Vec<FnId>], breakers: &[bool]) -> Vec<Move>
         .collect()
 }
 
-/// Whether a call from `from`, through any number of calls, reaches `to`.
 fn reaches(calls: &[Vec<FnId>], from: FnId, to: FnId) -> bool {
     let mut seen = vec![false; calls.len()];
     let mut pending = vec![from];
@@ -254,15 +261,15 @@ fn reaches(calls: &[Vec<FnId>], from: FnId, to: FnId) -> bool {
     false
 }
 
-// Count expressions, bindings, argument slots and arms which copying a body
-// can allocate. Nested expansions pay separately; aliases may cost less than
-// this conservative estimate. This walk does not recurse on the Rust stack.
+// Counts the bindings, expressions, arguments and arms that a copy of `body`
+// can add. It may count too many, because a copied alias can disappear. It
+// doesn't recurse, so a deep body can't overflow the compiler's stack.
 pub(super) fn cost(program: &Program, body: Body) -> usize {
     let mut pending = vec![body];
     let mut cost = 0usize;
     while let Some(body) = pending.pop() {
         cost = cost.saturating_add(program.bindings(body.bindings).len());
-        // One possible alias tail is manufactured for each copied body.
+        // A copy may need one extra expression for its tail.
         cost = cost.saturating_add(1);
         for &id in program
             .bindings(body.bindings)
@@ -283,9 +290,11 @@ pub(super) fn cost(program: &Program, body: Body) -> usize {
     cost
 }
 
-/// Combining products can cost more in argument and result transfers
-/// than in computation. A single wide parameter is often a static record
-/// of settings. Give credit when at least two products cross the call.
+/// Returns the extra cost to allow a call that passes or returns at least two
+/// records.
+///
+/// Moving their fields can cost more than the computation. One record isn't
+/// enough, because it is often a constant record of settings.
 fn field_allowance(program: &Program, called: FnId) -> usize {
     let extra = |ty| match super::type_shape(program, ty) {
         super::TypeShape::Product { constructor } => {
@@ -303,12 +312,14 @@ fn field_allowance(program: &Program, called: FnId) -> usize {
     let (Some(first), Some(second)) = (fields.next(), fields.next()) else {
         return 0;
     };
-    // A binding, expression and operand per extra field.
+    // Allow a binding, an expression and an operand for each extra field.
     3 * (first + second + fields.sum::<usize>())
 }
 
-// A large definition can have a small arm. The range at one call can
-// decide which arm runs even when the join of all calls cannot.
+// A definition that compares two numbers and matches on the result. The ranges
+// of the arguments at one call can decide which arm runs, even if the ranges
+// over all calls can't. A large definition can then be replaced by one small
+// arm.
 struct Guard {
     test: Operation,
     inputs: [Atom; 2],
@@ -325,7 +336,7 @@ impl Guard {
             return None;
         };
         let test @ (Operation::LessThan { .. } | Operation::Equals { .. }) =
-            recognised.operations[cmp.index()]?
+            recognised.operation(cmp)?
         else {
             return None;
         };
@@ -335,8 +346,8 @@ impl Guard {
         if on.0.index() != p.params(id).len() + prefix.len() {
             return None;
         }
-        // Only constants can precede the comparison. Its chosen arm may
-        // still read them or the comparison result.
+        // Only constants may come before the comparison. The chosen arm can
+        // still read them and the result of the comparison.
         let constants = prefix
             .iter()
             .map(|&id| constant_bound(p, id))
@@ -402,10 +413,11 @@ fn expansion(
     Some((guard.arms[at], guard.costs[at]?))
 }
 
-/// Inline only the selected straight-line arm. Leave recursive functions
-/// intact for lowering to loops and for whole-function recognition.
+/// Replaces calls of a [`Guard`] with the arm that runs, if the arm has no
+/// match of its own. Recursive definitions are left alone so that they can be
+/// compiled to loops and recognized.
 pub(super) fn bounded(p: &mut Program, assumed: &Assumed) {
-    let recognised = p.recognised().clone();
+    let recognised = p.recognised();
     let Some((guards, callers)) = candidates(p, &recognised) else {
         return;
     };

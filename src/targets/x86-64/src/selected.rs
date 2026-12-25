@@ -9,13 +9,16 @@ mod register_allocate;
 use super::machine::{FloatTest, Reg, ShiftDirection};
 use crate::system::{Builder, Raw, Routines, System};
 use crate::{Options, WORD_BITS};
-use faun_machine::ir::block::BlockKind;
+use faun_machine::ir::block::{Block, BlockKind, Match};
+use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
 use faun_machine::ir::{Program, ValueId};
 
 use faun_regalloc::RegSet;
 use faun_regalloc::registers;
-pub(crate) use faun_regalloc::registers::{BlockId, Role, Timing, VReg};
-use faun_regalloc::selection::{self, Bitwise, Draft, Immediate, Machine, Selector, owner_of};
+pub(crate) use faun_regalloc::registers::{BlockId, VReg};
+use faun_regalloc::selection::{
+    self, Bitwise, Draft, Immediate, Machine, Position, Selector, owner_of,
+};
 
 /// A digit run overwrites its argument registers, its result register and
 /// its three scratch registers.
@@ -61,9 +64,54 @@ fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
 }
 
 /// A search leaves its operands as they were and writes only its result
-/// and [`crate::blocks::FIND_SCRATCH`].
+/// and [`crate::blocks::find_scratch`].
+const fn searched(immediate: Immediate) -> Option<Match> {
+    match immediate {
+        Immediate::Block(Block {
+            kind: BlockKind::Find(matching),
+            ..
+        }) => Some(matching),
+        _ => None,
+    }
+}
+
 const fn is_search(immediate: Immediate) -> bool {
-    matches!(immediate, Immediate::Block(block) if matches!(block.kind, BlockKind::Find(_)))
+    searched(immediate).is_some()
+}
+
+/// What the instruction for a chunk reads.
+struct ChunkReads {
+    /// Where the chunk is and goes, then what its steps read, in order.
+    args: Vec<ValueId>,
+    /// A bit for each argument that is a float.
+    floats: u16,
+}
+
+impl ChunkReads {
+    fn of(chunk: &Chunk) -> Self {
+        let mut args = match &chunk.goal {
+            Goal::Map { dest, .. } => vec![chunk.index, *dest],
+            Goal::Totals(run) => {
+                let mut args = vec![chunk.index, run.end, run.into];
+                args.extend(run.weights);
+                args
+            }
+        };
+        let mut floats = 0;
+        for step in &chunk.steps {
+            match *step {
+                Step::Expand(v, _) | Step::Load(v) => args.push(v),
+                Step::Broadcast(v) => {
+                    if chunk.format.is_some() && args.len() < 16 {
+                        floats |= 1 << args.len();
+                    }
+                    args.push(v);
+                }
+                _ => {}
+            }
+        }
+        Self { args, floats }
+    }
 }
 
 const VECTORS: [Reg; 10] = [
@@ -166,36 +214,19 @@ impl Machine for X86 {
     const SCALED_ADD: Option<Extra> = Some(Extra::ScaledAdd);
 
     fn byte_map(s: &mut Selector<'_, Self>, block: BlockId, id: usize) -> bool {
-        use faun_machine::ir::byte_lanes::Step;
         let chunk = &s.source.byte_chunks()[id];
         if chunk.paired
             && !matches!(chunk.offset, faun_machine::ir::Offset::Bytes(d) if d <= i32::MAX - 28)
         {
             return false;
         }
-        let mut args = vec![chunk.index, chunk.dest];
-        let mut floats = 0;
-        for step in &chunk.steps {
-            match *step {
-                Step::Expand(v, _) | Step::Load(v) => args.push(v),
-                Step::Broadcast(v) => {
-                    if chunk.format.is_some() && args.len() < 16 {
-                        floats |= 1 << args.len();
-                    }
-                    args.push(v);
-                }
-                _ => {}
-            }
-        }
+        let ChunkReads { args, floats } = ChunkReads::of(chunk);
         // Expand the batch as one instruction so 128- and 256-bit temporaries
         // cannot be spilled into word slots. Fall back to scalar operations
         // where there are too few registers.
-        let crowded = chunk.format.is_some() && args.len() > VECTORS.len() + 2;
-        let registers = lanes::registers(chunk).filter(|_| !crowded);
-        let Some(mut written) = registers else {
+        let Some(written) = lanes::written(chunk, args.len()) else {
             return false;
         };
-        written.push(lanes::ZERO);
         let lanes = Lanes {
             chunk: id,
             written: RegSet::of(&written),
@@ -281,6 +312,7 @@ impl Described for Opcode {
                 | Self::ShiftUp
                 | Self::ShiftDown
                 | Self::RotateLeft
+                | Self::SwapBytes
                 | Self::Monus
                 | Self::Convert
                 | Self::Shift
@@ -301,11 +333,18 @@ impl Described for Opcode {
 
     fn result_constraint(self) -> Constraint {
         match self {
-            Self::Divide | Self::Call | Self::Digits => Constraint::Fixed(Reg::Rax),
+            Self::Divide
+            | Self::Call
+            | Self::Digits
+            | Self::Target(Extra::Raw(
+                Raw::SystemCall(_)
+                | Raw::Child
+                | Raw::Import { .. }
+                | Raw::Call
+                | Raw::Clone
+                | Raw::Exchange,
+            )) => Constraint::Fixed(Reg::Rax),
             Self::Modulo | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
-            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Import { .. } | Raw::Call)) => {
-                Constraint::Fixed(Reg::Rax)
-            }
             _ => Constraint::Any,
         }
     }
@@ -319,9 +358,9 @@ impl Described for Opcode {
             Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
             Self::Block => RegSet::of(&BLOCK_CLOBBERS),
             Self::Call | Self::Target(Extra::Raw(Raw::Call)) => RegSet::of(&CALL_CLOBBERS),
-            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Exit)) => {
-                RegSet::of(&KERNEL_CLOBBERS)
-            }
+            Self::Target(Extra::Raw(
+                Raw::SystemCall(_) | Raw::Exit | Raw::Child | Raw::Clone | Raw::EndThread,
+            )) => RegSet::of(&KERNEL_CLOBBERS),
             Self::Target(Extra::Raw(Raw::Import { .. })) => RegSet::of(&WINDOWS_CLOBBERS),
             _ => RegSet::EMPTY,
         }
@@ -334,7 +373,9 @@ impl Described for Opcode {
             Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
             // Each writes `rax` before it reads its last operand: the number
             // of the system call, or the address of the function.
-            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Exit)) => RegSet::of(&[Reg::Rax]),
+            Self::Target(Extra::Raw(
+                Raw::SystemCall(_) | Raw::Exit | Raw::Child | Raw::Clone | Raw::EndThread,
+            )) => RegSet::of(&[Reg::Rax]),
             // `rbp` holds where the stack was while the last operands are
             // written to it.
             Self::Target(Extra::Raw(Raw::Import { .. })) => RegSet::of(&[Reg::Rbp]),
@@ -410,20 +451,23 @@ const WINDOWS_ARGUMENTS: [Reg; 4] = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
 /// one register.
 fn raw_operand(raw: Raw, use_at: usize) -> Option<Reg> {
     match raw {
-        Raw::SystemCall(_) => KERNEL_ARGUMENTS.get(use_at).copied(),
+        Raw::SystemCall(_) | Raw::Child | Raw::Clone | Raw::EndThread => {
+            KERNEL_ARGUMENTS.get(use_at).copied()
+        }
+        Raw::Exchange => [Reg::Rdi, Reg::Rax].get(use_at).copied(),
         Raw::Import { .. } => WINDOWS_ARGUMENTS.get(use_at).copied(),
         Raw::Call => match use_at {
             0 => Some(Reg::Rax),
             _ => X86::argument_registers(0).get(use_at - 1).copied(),
         },
-        Raw::Exit => Some(Reg::Rdi),
-        Raw::Kept(_) => None,
+        Raw::Exit | Raw::RestartThread => Some(Reg::Rdi),
+        Raw::Kept(_) | Raw::Thread(_) | Raw::LoadShared => None,
     }
 }
 
-pub(crate) const GPRS: RegSet = RegSet(0xFFFF);
-const XMMS: RegSet = RegSet(0xFFFF_0000);
-const SCALARS: RegSet = RegSet(0xFFFF_FFFF);
+pub(crate) const GPRS: RegSet = RegSet::numbered(0, 15);
+const XMMS: RegSet = RegSet::numbered(16, 31);
+const SCALARS: RegSet = GPRS.union(XMMS);
 
 /// Where the registers may place an instruction's operands.
 trait Placed {
@@ -433,7 +477,7 @@ trait Placed {
     /// The registers its expansion writes while it still reads its operands.
     fn scratch(self) -> RegSet;
     fn operand_spec(self, at: usize) -> Option<OperandSpec>;
-    fn allowed(self, role: Role, use_at: usize) -> RegSet;
+    fn allowed(self, position: Position) -> RegSet;
     /// Whether its result, tied to its first operand, could as well be
     /// written over its second.
     fn commutes(self) -> bool;
@@ -447,16 +491,20 @@ impl Placed for Inst {
     }
 
     fn clobbers(self) -> RegSet {
-        if self.opcode == Opcode::Block && is_search(self.immediate) {
-            RegSet::of(&crate::blocks::FIND_SCRATCH)
+        if self.opcode == Opcode::Block
+            && let Some(matching) = searched(self.immediate)
+        {
+            RegSet::of(crate::blocks::find_scratch(matching))
         } else {
             self.opcode.clobbers()
         }
     }
 
     fn scratch(self) -> RegSet {
-        if self.opcode == Opcode::Block && is_search(self.immediate) {
-            RegSet::of(&crate::blocks::FIND_SCRATCH)
+        if self.opcode == Opcode::Block
+            && let Some(matching) = searched(self.immediate)
+        {
+            RegSet::of(crate::blocks::find_scratch(matching))
         } else {
             self.opcode.scratch()
         }
@@ -473,19 +521,17 @@ impl Placed for Inst {
                 _ => self.opcode.result_constraint(),
             };
             return Some(OperandSpec {
-                role: Role::Def,
-                timing: Timing::Late,
                 constraint,
-                allowed: self.allowed(Role::Def, 0),
+                allowed: self.allowed(Position::Result),
             });
         }
         let use_at = at.checked_sub(def)?;
         let constraint = match self.opcode {
             Opcode::Float if matches!(self.immediate, Immediate::Float(float) if overwritten(float) == Some(use_at)) => {
-                Constraint::Tied(0)
+                Constraint::Tied
             }
             op if op.is_in_place() && use_at == 0 && !self.can_place_result_anywhere() => {
-                Constraint::Tied(0)
+                Constraint::Tied
             }
             op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Call | Opcode::Digits => {
@@ -498,10 +544,8 @@ impl Placed for Inst {
             _ => Constraint::Any,
         };
         Some(OperandSpec {
-            role: Role::Use,
-            timing: Timing::Early,
             constraint,
-            allowed: self.allowed(Role::Use, use_at),
+            allowed: self.allowed(Position::Operand(use_at)),
         })
     }
 
@@ -513,11 +557,13 @@ impl Placed for Inst {
             && self.operands.len() == 2
     }
 
-    fn allowed(self, role: Role, use_at: usize) -> RegSet {
+    fn allowed(self, position: Position) -> RegSet {
         match self.opcode {
-            Opcode::FloatNotAbove | Opcode::Truncate if role == Role::Use => XMMS,
-            Opcode::Call if role == Role::Use && use_at < self.immediate.float_arguments() => XMMS,
-            Opcode::Target(Extra::FloatOfWhole) if role == Role::Def => XMMS,
+            Opcode::FloatNotAbove | Opcode::Truncate if position != Position::Result => XMMS,
+            Opcode::Call if matches!(position, Position::Operand(at) if at < self.immediate.float_arguments()) => {
+                XMMS
+            }
+            Opcode::Target(Extra::FloatOfWhole) if position == Position::Result => XMMS,
             Opcode::Float
             | Opcode::Target(
                 Extra::FloatConstant
@@ -534,13 +580,17 @@ impl Placed for Inst {
             Opcode::Convert if matches!(self.immediate, Immediate::Bits(64) | Immediate::None) => {
                 SCALARS
             }
-            Opcode::Load if role == Role::Def && self.immediate.fits_either_bank() => SCALARS,
+            Opcode::Load if position == Position::Result && self.immediate.fits_either_bank() => {
+                SCALARS
+            }
             Opcode::Store
-                if role == Role::Use && use_at == 1 && self.immediate.fits_either_bank() =>
+                if position == Position::Operand(1) && self.immediate.fits_either_bank() =>
             {
                 SCALARS
             }
-            Opcode::Target(Extra::ByteMap(lanes)) if lanes.floats >> use_at & 1 == 1 => SCALARS,
+            Opcode::Target(Extra::ByteMap(lanes)) if matches!(position, Position::Operand(at) if lanes.floats >> at & 1 == 1) => {
+                SCALARS
+            }
             Opcode::LoadIncoming
             | Opcode::LoadOutgoing
             | Opcode::StoreIncoming
@@ -583,46 +633,55 @@ pub(crate) fn select(
     options: Options,
     routines: Routines,
 ) -> Result<crate::system::Selection, String> {
-    let mut selected = selection::select(
+    let selection::Selection {
+        mut selected,
+        facts,
+        ..
+    } = selection::select(
         source,
         X86 {
             routines,
             level: options.level,
         },
-    )?
-    .selected;
+    )?;
     if options.level >= crate::features::Level::V3 {
-        for inst in &mut selected.instructions {
-            // Untie the result only after shared selection has seen the
-            // ordinary opcodes. The encoder can still use the legacy form
-            // if allocation gives the result the left operand's register.
-            inst.opcode = match (inst.opcode, inst.immediate) {
-                (
-                    Opcode::RotateLeft,
-                    Immediate::Rotate {
-                        bits: 32 | 64,
-                        by: Some(_),
-                    },
-                ) => Opcode::Target(Extra::RotateImmediate),
-                (Opcode::Float, Immediate::Float(float))
-                    if float.operation.arity() == 2 && !float.operation.is_fused() =>
-                {
-                    Opcode::Target(Extra::FloatBinary)
-                }
-                (Opcode::Target(Extra::FloatBits(op)), _) => Opcode::Target(Extra::VexBits(op)),
-                (Opcode::MultiplyHigh, _) => Opcode::Target(Extra::HighProduct),
-                (Opcode::ShiftUp, _) => Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Left)),
-                (Opcode::ShiftDown, _) => {
-                    Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Right))
-                }
-                (opcode, _) => opcode,
-            };
-        }
+        use_three_operands(&mut selected);
     }
     Ok(crate::system::Selection {
         selected,
         entry: owner_of(source.entry()),
+        facts,
     })
+}
+
+/// Replaces the opcodes that write over their left operand with ones that
+/// name a separate result, which level 3 has.
+///
+/// Selection matches on the ordinary opcodes, so this runs after it. The
+/// encoder still uses the older, shorter form if the result is allocated to
+/// the left operand's register.
+fn use_three_operands(selected: &mut Selected) {
+    for inst in &mut selected.instructions {
+        inst.opcode = match (inst.opcode, inst.immediate) {
+            (
+                Opcode::RotateLeft,
+                Immediate::Rotate {
+                    bits: 32 | 64,
+                    by: Some(_),
+                },
+            ) => Opcode::Target(Extra::RotateImmediate),
+            (Opcode::Float, Immediate::Float(float))
+                if float.operation.arity() == 2 && !float.operation.is_fused() =>
+            {
+                Opcode::Target(Extra::FloatBinary)
+            }
+            (Opcode::Target(Extra::FloatBits(op)), _) => Opcode::Target(Extra::VexBits(op)),
+            (Opcode::MultiplyHigh, _) => Opcode::Target(Extra::HighProduct),
+            (Opcode::ShiftUp, _) => Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Left)),
+            (Opcode::ShiftDown, _) => Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Right)),
+            (opcode, _) => opcode,
+        };
+    }
 }
 
 pub(crate) fn allocate(
@@ -631,13 +690,7 @@ pub(crate) fn allocate(
     options: Options,
     system: &mut dyn System,
 ) -> Result<crate::machine::Allocated, String> {
-    register_allocate::allocate(
-        &selection.selected,
-        source,
-        selection.entry,
-        options,
-        system,
-    )
+    register_allocate::allocate(selection, source, options, system)
 }
 
 #[cfg(test)]
@@ -668,10 +721,10 @@ struct NoSystem;
 
 #[cfg(test)]
 impl System for NoSystem {
-    fn start(&mut self, _: crate::system::ProgramUses, _: &mut crate::emitter::Emitter) {}
+    fn start(&mut self, _: crate::system::ProgramUses, _: &mut crate::machine::Assembler) {}
 
-    fn exit(&mut self, out: &mut crate::emitter::Emitter) {
-        out.asm.halt();
+    fn exit(&mut self, asm: &mut crate::machine::Assembler) {
+        asm.halt();
     }
 
     fn kept(&self, id: u8) -> faun_machine::ir::DataId {
@@ -757,10 +810,7 @@ mod tests {
         for (least, displacement) in [(1, -1), (0, 0)] {
             let (mut program, main) = Program::new("main");
             let bits = Class::fixed(32);
-            let index = Class::Bounded(barb::Bounds {
-                low: least,
-                high: Some(1000),
-            });
+            let index = Class::Bounded(barb::Bounds::new(least, Some(1000)));
             let before = program.declare("before", &[Class::Address, index], &[Class::fixed(8)]);
             program.define(before, |b, params| {
                 let one = b.constant(Class::Word, 1);
@@ -928,10 +978,13 @@ mod tests {
             at: faun_machine::ir::Line::default(),
         };
         for immediate in [Immediate::None, Immediate::Bits(64)] {
-            assert_eq!(convert(immediate).allowed(Role::Def, 0), SCALARS);
-            assert_eq!(convert(immediate).allowed(Role::Use, 0), SCALARS);
+            assert_eq!(convert(immediate).allowed(Position::Result), SCALARS);
+            assert_eq!(convert(immediate).allowed(Position::Operand(0)), SCALARS);
         }
-        assert_eq!(convert(Immediate::Bits(30)).allowed(Role::Use, 0), GPRS);
+        assert_eq!(
+            convert(Immediate::Bits(30)).allowed(Position::Operand(0)),
+            GPRS
+        );
     }
 
     #[test]
@@ -1413,10 +1466,7 @@ mod tests {
             at: faun_machine::ir::Line::default(),
         };
         assert_eq!(inst.operand_spec(0).unwrap().constraint, Constraint::Any);
-        assert_eq!(
-            inst.operand_spec(1).unwrap().constraint,
-            Constraint::Tied(0)
-        );
+        assert_eq!(inst.operand_spec(1).unwrap().constraint, Constraint::Tied);
         assert_eq!(inst.operand_spec(2).unwrap().constraint, Constraint::Any);
         assert_eq!(inst.opcode.scratch(), RegSet::EMPTY);
         assert_eq!(inst.opcode.clobbers(), RegSet::EMPTY);

@@ -1,0 +1,15 @@
+# No value has a field of type `[]`, so the cases left out cannot happen.
+Letter : [A, B, C]
+
+rank : (Nat, {never: [], count: Nat}, Letter) -> Nat
+rank(_, _, C) -> 0
+rank(_, {never: _, count: 0}, B) -> 1
+rank(0, _, A) -> 2
+
+ranks : List({never: [], count: Nat}) -> List(Nat)
+ranks(filled) -> filled.map(|each| rank(0, each, A))
+
+main!(host) -> (
+  host.println!("${ranks([])}")
+  host.exit!(0)
+)

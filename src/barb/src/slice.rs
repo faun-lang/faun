@@ -1,10 +1,10 @@
-//! A list built from consecutive elements of another, read as a part of it.
+//! Replaces a list that copies consecutive elements of another list with a
+//! slice of that list.
 //!
-//! A walk that pushes each element it reads onto an accumulator, and now
-//! and then starts the accumulator again from nothing, copies a run of its
-//! source an element at a time, backwards, and reverses each run where it
-//! ends: a tokenizer written the functional way. Values never change, so
-//! the reversed run is the elements of the source from where the run began:
+//! A tokenizer can be written as a walk that adds each character to an
+//! accumulator. At the end of a token it reverses the accumulator and starts
+//! again with an empty one. The reversed list has the same elements as the
+//! source from where the token began, so the walk can count them instead:
 //!
 //! ```text
 //! f([x, *rest], acc) = f(rest, [x, *acc])     f'(rest, start, taken + 1)
@@ -12,29 +12,31 @@
 //! reverse(acc)                                take(start, taken)
 //! ```
 //!
-//! A forward walk appends the same elements and returns the accumulator
-//! directly. Both walks stop at exactly the same point as before.
+//! A walk that appends its elements returns the accumulator without reversing
+//! it. Both kinds stop at the same element as before.
 //!
-//! A sequence is a buffer and a part of one shares it, so nothing is copied.
-//! Enter through [`slices`]. Nothing is recognized by name.
+//! A list is stored in a buffer that its slices share, so the slice copies
+//! nothing.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::scoped::{self, Callers, Origin, is_empty};
-use super::sequence::SequenceConstructors;
+use super::sequence::{self, SequenceConstructors};
 use super::{
     Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation, TypeId,
     TypeShape,
 };
 
-/// Rewrite every walk that copies runs of a list onto an accumulator to
-/// count each run instead, where every caller starts it with an empty
-/// accumulator. Return the new definitions for fusion before sweeping.
+/// Rewrites every walk that copies runs of a list to an accumulator so that it
+/// counts each run.
+///
+/// Every caller must start the walk with an empty accumulator. Returns the new
+/// definitions, which can then be fused.
 pub(crate) fn slices(program: &mut Program) -> Vec<FnId> {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let callers = Callers::of(program);
     let walks: Vec<Walk> = program
         .function_ids()
@@ -68,24 +70,25 @@ pub(crate) fn slices(program: &mut Program) -> Vec<FnId> {
     slices
 }
 
-/// What the rewritten walk has in place of one expression of the original.
+/// The replacement for one expression of the walk.
 #[derive(Clone, Copy)]
 enum Change {
-    /// The accumulator with one more element is one more counted.
+    /// Adding an element to the accumulator becomes adding one to the count.
     Count,
-    /// A call of itself passing that accumulator passes the count.
+    /// A recursive call with that accumulator passes on the count.
     Step,
-    /// A call of itself passing an empty accumulator starts a run at the
-    /// list it passes as the source.
+    /// A recursive call with an empty accumulator starts a new run at the list
+    /// that it passes as the source.
     Restart,
-    /// The accumulator in source order is the run.
+    /// The accumulator in source order becomes a slice of the source.
     Run,
-    /// A match on the accumulator that reads no field matches the run.
+    /// A match on the accumulator that reads no field becomes a match on the
+    /// slice.
     Emptiness,
 }
 
-/// A walk this rewrites: which parameters are the source and the
-/// accumulator, and what changes in its body.
+/// A walk to rewrite, with the positions of its source and accumulator and the
+/// changes to its body.
 struct Walk {
     id: FnId,
     source: usize,
@@ -96,8 +99,9 @@ struct Walk {
 }
 
 impl Walk {
-    /// For a single run returned on every exit, the caller already
-    /// has its start. Return only the count and take the slice there.
+    /// Returns whether every path returns the one run that the walk copies. The
+    /// caller knows where that run starts, so the walk only needs to return its
+    /// length and the caller takes the slice.
     fn single(&self, program: &Program) -> bool {
         if self
             .changes
@@ -140,7 +144,7 @@ impl Walk {
                 source != accumulator && params[source] == params[accumulator]
             })
             .find_map(|(source, accumulator)| {
-                let shape = super::sequence::sequence(program, params[source])?;
+                let shape = sequence::sequence(program, params[source])?;
                 let order = Order::of(program, body, accumulator);
                 let mut reader = Reader {
                     order,
@@ -219,8 +223,8 @@ impl Reader<'_> {
         }
     }
 
-    /// The local holding the rest of the source, where `atom` is the
-    /// accumulator with the element before that rest pushed onto it.
+    /// If `atom` is the accumulator with the head of the source added, returns
+    /// the local that holds the rest of the source.
     fn pushed(&self, atom: Atom, origins: &[Origin]) -> Option<usize> {
         let Origin::Binding(wrote) = origins[atom.0.index()] else {
             return None;
@@ -235,7 +239,7 @@ impl Reader<'_> {
                 (fields, recursive)
             }
             (Order::Forward, Expr::Call(callee, args))
-                if self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append) =>
+                if self.recognised.sequence(callee) == Some(SequenceOperation::Append) =>
             {
                 (args, 0)
             }
@@ -258,12 +262,11 @@ impl Reader<'_> {
             && at == 1 - recursive
             && on.0.index() == self.source
             && onto.0.index() == self.accumulator;
-        // The fields of one match are consecutive locals.
         pushes_head.then(|| element.0.index() - at + recursive)
     }
 
-    /// What `expr` becomes, where it reads the accumulator in a way the
-    /// count can stand for.
+    /// Returns the replacement for `expr`, or `None` if it needs no change or
+    /// reads the accumulator in a way that the count can't replace.
     fn change(&self, expr: ExprId, origins: &[Origin]) -> Option<Change> {
         let is_accumulator = |atom: Atom| atom.0.index() == self.accumulator;
         match self.program.expr(expr) {
@@ -288,8 +291,7 @@ impl Reader<'_> {
             }
             Expr::Call(callee, args) => {
                 let reverses = self.order == Order::Reverse
-                    && self.recognised.sequences[callee.index()]
-                        == Some(SequenceOperation::ReverseOnto);
+                    && self.recognised.sequence(callee) == Some(SequenceOperation::ReverseOnto);
                 let &[from, onto] = self.program.atoms(args) else {
                     return None;
                 };
@@ -305,8 +307,12 @@ impl Reader<'_> {
     }
 }
 
-/// Sharing a short prefix can keep an entire input alive. Prefer it where
-/// the caller splits the input at the end of the prefix and uses both parts.
+/// If `expr` drops the length of a prefix from the source, returns the call of
+/// the walk that built the prefix. The length may have one added, for a
+/// delimiter.
+///
+/// A slice of a short prefix can keep a large input in memory. It is worth that
+/// if the caller splits the input at the end of the prefix and uses both parts.
 fn split_prefix(
     program: &Program,
     recognised: &Recognised,
@@ -318,7 +324,7 @@ fn split_prefix(
         let Expr::Call(id, args) = program.expr(expr) else {
             return None;
         };
-        (recognised.sequences.get(id.index()) == Some(&Some(wanted))).then(|| program.atoms(args))
+        (recognised.sequence(id) == Some(wanted)).then(|| program.atoms(args))
     };
     let &[source, count] = operation(expr, SequenceOperation::Drop)? else {
         return None;
@@ -328,7 +334,7 @@ fn split_prefix(
     };
     // A tokenizer can drop the delimiter along with the prefix.
     let length = if let Expr::Call(add, args) = program.expr(length)
-        && recognised.operations[add.index()] == Some(crate::Operation::Add)
+        && recognised.operation(add) == Some(crate::Operation::Add)
         && let &[n, skip] = program.atoms(args)
         && let Origin::Binding(step) = origins[skip.0.index()]
         && let Expr::Static(value) = program.expr(step)
@@ -352,15 +358,15 @@ fn split_prefix(
     (id == walk.id && program.atoms(args)[walk.source] == source).then_some(call)
 }
 
-/// A match being copied: what it matches where it is copied to, and its
-/// arms where it is copied from.
+/// A match to copy. `on` is a local of the new body, and `arms` are those of
+/// the old one.
 #[derive(Clone, Copy)]
 struct Matched {
     on: Atom,
     arms: Range,
 }
 
-/// The walk counting its runs, and what it counts with.
+/// The new walk that counts its runs, and the definitions it uses.
 struct Counted {
     single: bool,
     function: FnId,
@@ -370,17 +376,12 @@ struct Counted {
 }
 
 impl Counted {
-    /// A prefix needs only its count. Multiple runs also carry the start
-    /// of the current run so the walk can take each slice at its end.
+    /// Declares the new walk. If it returns a single prefix, it only needs a
+    /// count. Otherwise it also has a parameter for the start of the current
+    /// run, so that it can take the slice at the end of each run.
     fn for_walk(program: &mut Program, recognised: &Recognised, walk: &Walk) -> Option<Self> {
         let list = walk.list;
-        let lengths = recognised.sequence_over(program, SequenceOperation::Length, &[list]);
-        let count = match lengths {
-            Some(length) => program.function(length).result,
-            None => (0..program.types().len())
-                .map(TypeId::at)
-                .find(|&ty| matches!(super::type_shape(program, ty), TypeShape::Natural { .. }))?,
-        };
+        let count = sequence::count_type(program, recognised, list)?;
         let TypeShape::Natural {
             empty: zero,
             push: succ,
@@ -389,16 +390,7 @@ impl Counted {
         else {
             return None;
         };
-        let take = recognised
-            .sequence_over(program, SequenceOperation::Take, &[list, count])
-            .or_else(|| {
-                let reverse = recognised.sequence_over(
-                    program,
-                    SequenceOperation::ReverseOnto,
-                    &[list, list],
-                )?;
-                Some(super::sequence::write_take(program, list, count, reverse))
-            })?;
+        let take = sequence::find_or_write(program, recognised, &sequence::TAKE, &[list, count]);
         let (function, single) = walk.declare(program, count);
         Some(Self {
             single,
@@ -422,8 +414,8 @@ impl Counted {
         )
     }
 
-    /// Copies `body` of the walk as a body whose first binding takes
-    /// `level`, each expression changed as the walk says.
+    /// Copies `body` with the walk's changes. `level` is the level of its first
+    /// binding.
     fn body(
         &self,
         program: &mut Program,
@@ -543,8 +535,8 @@ impl Counted {
         copy::body(program, body, locals, arity, Some(&mut edit))
     }
 
-    /// Copies a match by hand: what it matches may have taken a binding of
-    /// its own, which its arms' levels come after.
+    /// Copies a match. Its scrutinee may have needed a new binding, so the
+    /// levels in its arms are counted from the current scope.
     fn matched(
         &self,
         program: &mut Program,
@@ -568,8 +560,8 @@ impl Counted {
         copy::push(program, scope, Expr::Match(matched.on, arms))
     }
 
-    /// A call of the counting walk beginning a run at the source `args`
-    /// passes.
+    /// Returns a call of the new walk that starts a run at the source in
+    /// `args`.
     fn started(
         &self,
         program: &mut Program,

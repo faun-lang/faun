@@ -1,8 +1,10 @@
-//! What inference holds until a type decides it: a method call until its
-//! receiver is known, an update until its copied
-//! name's type says whether it is a wrapper, and a numeral until its type
-//! is. Each is settled once unification has said what it can, at the end
-//! of a binding, a clause, or a group of definitions inferred together.
+//! Settles what inference can't decide right away.
+//!
+//! A method call waits until the type of its receiver is known. An update waits
+//! until the type of the value it copies shows whether that is a wrapper. A
+//! numeral waits until its type is known. Each is settled at the end of a
+//! binding, a clause or a group of definitions inferred together, when
+//! unification has learned all it can from that code.
 
 use crate::ast::{Arrow, BinaryOp};
 use crate::literal::{IntegerLiteral, Notation, Sign};
@@ -11,25 +13,25 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::cause::{Callee, Cause, TypedSpan};
 use super::comparison::Compared;
 use super::joins::is_never;
-use super::render::{TypePair, show, show_pair};
+use super::render::show;
 use super::unify::{Scheme, free_variables, replaced, ty_embeds};
 use super::{
-    Bound, CallMismatch, Checker, ComponentUse, Finish, HeldUse, Marks, MethodImpl, MethodSource,
-    NumeralOperation, PendingMethod, PendingNumeral, Places, Reach, apply_signature,
+    Bound, Checker, ComponentUse, Finish, HeldUse, Marks, NumeralOperation, PendingMethod,
+    PendingNumeral, Places, Reach, apply_signature,
 };
 use super::{
     BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
     Requirement, Ty, View,
 };
 use crate::blessed::{self, NumeralType};
-use crate::declarations as n;
 use crate::diagnostic::{PassError, defect};
 use crate::hir as h;
 use crate::{ModuleId, Symbol};
 use faun_diagnostics::types::Alike;
 use faun_diagnostics::{function_values, methods as method_messages};
 
-/// A written literal or a conversion required by an inferred bound.
+/// A literal, or the conversion of one that a bound requires, whose type is
+/// unknown and can be set to the default.
 struct DefaultCandidate {
     site: ModuleSite,
     written: ModuleSite,
@@ -38,24 +40,25 @@ struct DefaultCandidate {
     sign: Sign,
 }
 
-/// A record a declared type holds in a constructor's fields.
+/// The record inside a wrapper.
 struct ConstructorRecord {
     constructor: Symbol,
-    /// In the order of their names.
+    /// The names of the record's fields, sorted.
     fields: Vec<Symbol>,
 }
 
-/// How far a pass over pending methods goes with one whose receiver is
-/// not yet known.
+/// How to treat a pending method whose receiver has an unknown type.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pass {
-    /// Partway through a definition: it waits, as what follows may say
-    /// what the receiver is.
+    /// Partway through a definition. The method waits, because later code may
+    /// decide the receiver's type.
     Waiting,
-    /// Before a numeral takes its default: a numeral's receiver is the one
-    /// numeral type whose method fits, unless the receiver is generic.
+    /// Before numerals take their defaults. If the receiver is a numeral, it
+    /// gets the only numeral type whose method fits. A generic receiver keeps
+    /// waiting.
     Choosing,
-    /// The last: what is left is chosen, a bound, or rejected.
+    /// The last pass. Each method that is left is chosen, becomes a bound, or
+    /// is rejected.
     Final,
 }
 
@@ -66,14 +69,14 @@ enum TagResolution {
 }
 
 impl Checker<'_> {
-    /// A value of any row holding `label` with these fields: open, so it
-    /// flows to whatever handles more.
+    /// Returns the type of the tag `label` with these fields. The row is open,
+    /// so the value can be used where more tags are accepted.
     pub(super) fn tag(&mut self, label: Symbol, fields: Vec<Ty>) -> Ty {
         Ty::variants(vec![(label, fields)], Some(self.env.infer.fresh_produced()))
     }
 
-    /// A call of `name` on `receiver`, a method's where the member is
-    /// written at a place, and otherwise an operator's.
+    /// Infers a call of a method or an operator. `member` is where the method's
+    /// name is written, and is `None` for an operator.
     pub(super) fn method(
         &mut self,
         module: ModuleId,
@@ -112,7 +115,8 @@ impl Checker<'_> {
                 |_| Callee::method(name, None).argument(at, arguments.len()),
             );
             if self.prelude.equals == Some(name) && arguments.len() == 1 {
-                // Check written tags before unification can widen either row.
+                // Check the written tags now, because unification can add tags
+                // to either row.
                 self.settle(marks)?;
                 let left = Compared {
                     expression: receiver,
@@ -198,8 +202,8 @@ impl Checker<'_> {
         result
     }
 
-    /// Owe, where `definition` is used, the bounds its scheme has, at the
-    /// variables this use instantiated it with.
+    /// Requires the members in the bounds of `definition`, at the types it is
+    /// used with here. If its bounds aren't known yet, only records the use.
     pub(super) fn oblige(
         &mut self,
         module: ModuleId,
@@ -262,9 +266,11 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Count the repeats on the chain of requirements that leads to this one,
-    /// which is `None` if the chain already contains it. A requirement that
-    /// comes back at a larger type would grow each time, and is rejected.
+    /// Counts how often the requirements on this chain repeat an earlier one at
+    /// other unknown types.
+    ///
+    /// Returns `None` if the chain already has this requirement. If one comes
+    /// back at a larger type, it would grow each time, so that is an error.
     fn requirement_repeats(
         &self,
         member: Symbol,
@@ -293,7 +299,8 @@ impl Checker<'_> {
                 if earlier == *required_ty {
                     return Ok(None);
                 }
-                // Neither embeds in a smaller type, with its names or without.
+                // A type can't embed in a smaller one, so neither test below
+                // could succeed.
                 if earlier.size() > required_ty.size() {
                     continue;
                 }
@@ -325,8 +332,11 @@ impl Checker<'_> {
         }
     }
 
-    /// What earlier components left pending waits on a top-level value, or is
-    /// a bound of a generic definition, which no later component decides.
+    /// Starts a component, which only settles its own requirements and those
+    /// held for a top-level value.
+    ///
+    /// Whatever else earlier components left pending is a bound of a generic
+    /// definition, and no later component can decide it.
     pub(super) fn begin_component(&mut self) {
         self.find_deciding_uses();
         let work = &mut self.work;
@@ -358,8 +368,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Find the use in the component just checked that decided the type of
-    /// each held value: the last made while the type was unknown.
+    /// Finds the use that decided the type of each held value, if the component
+    /// just checked did. That is the last use made while the type was unknown.
     fn find_deciding_uses(&mut self) {
         let uses = std::mem::take(&mut self.work.held_uses);
         for &value in &self.work.held {
@@ -385,10 +395,11 @@ impl Checker<'_> {
         }
     }
 
-    /// Settle what the stretch since `marks` left pending, as `finish`
-    /// asks. A value it built that stores a function is rejected first,
-    /// whatever else settling found: a function stored and never called
-    /// leaves its own types undecided, which is no fault of its own.
+    /// Settles what has become pending since `marks`.
+    ///
+    /// If the code stored a function in a value, that error is reported first.
+    /// A function that is stored and never called has undecided types of its
+    /// own, and an error about those would be misleading.
     pub(super) fn finish_pending(
         &mut self,
         marks: Marks,
@@ -403,11 +414,12 @@ impl Checker<'_> {
         finished
     }
 
-    /// The first expression since `function_inputs` passed a function that builds
-    /// a value holding one: a record, tuple, list or tag written with it,
-    /// or what a generic definition answers from it. A function answered
-    /// is left to specialization, which also catches one whose type is
-    /// known only there.
+    /// Rejects the first value since `function_inputs` that holds a function.
+    ///
+    /// The value can be a record, tuple, list or tag written with the function,
+    /// or the result of a generic definition that was passed it. An expression
+    /// whose own value is a function is left to specialization. Specialization
+    /// also finds stored functions whose types are only known there.
     fn stored_function(&self, function_inputs: usize) -> Result<(), PassError> {
         for inputs in &self.work.function_inputs[function_inputs..] {
             let resolved = self.env.infer.resolve(inputs.ty);
@@ -427,7 +439,8 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// [`Self::finish_pending`]'s settling, before what it built is looked at.
+    /// Settles for [`Self::finish_pending`], which checks for stored functions
+    /// afterwards.
     pub(super) fn settle_pending(
         &mut self,
         marks: Marks,
@@ -474,8 +487,7 @@ impl Checker<'_> {
         open: &HashSet<u32>,
     ) -> Result<(), PassError> {
         self.settle_by(marks, pass, open)?;
-        // A way into a join whose type nothing decided answers the join's
-        // type.
+        // A branch whose type nothing decided gets the type of its join.
         if self.resolve_join_inputs(marks, super::joins::JoinResolution::Flush)? {
             self.settle_by(marks, pass, open)?;
         }
@@ -492,6 +504,18 @@ impl Checker<'_> {
         };
         let generic = self.generic_variables(types, names);
         self.link_shapes(marks.methods, &generic);
+        // In `x + 60 * 60`, `60 * 60` has the type of its result, which is also
+        // the type of `x`. If a method's candidates have different shapes,
+        // nothing is linked and its numeral is left for later.
+        let mut numerals = HashSet::default();
+        loop {
+            let left = self.numerals_of_generic_results(marks, &generic);
+            if left == numerals {
+                break;
+            }
+            self.link_shapes(marks.methods, &left);
+            numerals = left;
+        }
         self.settle_by(marks, Pass::Choosing, &generic)?;
         Ok(generic)
     }
@@ -502,12 +526,13 @@ impl Checker<'_> {
         mut generic: HashSet<u32>,
         held: &HashSet<u32>,
     ) -> Result<HashSet<u32>, PassError> {
-        // Only spread genericity when there is a potential default. A method
-        // on a generic receiver can keep its argument generic too.
+        // Look for more generic types only if a numeral might take its default.
+        // The argument of a method on a generic receiver can be generic too.
         if !generic.is_empty() && self.next_default(marks, &generic).is_some() {
             self.spread_generic(marks.methods, &mut generic);
         }
-        // A top-level value's numerals wait for the program's uses of it.
+        // A numeral in a top-level value waits for the uses of that value
+        // anywhere in the program.
         let waiting: HashSet<u32> = generic.union(held).copied().collect();
         // Settle one default at a time. In `-2 < 1`, choosing Int for -2
         // also decides the type of 1.
@@ -578,8 +603,8 @@ impl Checker<'_> {
         None
     }
 
-    /// Keep the members from `start` that wait on a top-level value's
-    /// types, for when every definition is checked.
+    /// Keeps the methods from `start` on that wait for the type of a top-level
+    /// value. They are settled after every definition is checked.
     fn hold_methods(&mut self, start: usize, held: &HashSet<u32>) {
         let methods = &self.work.pending_methods;
         let touches = |ty: Ty| {
@@ -604,8 +629,8 @@ impl Checker<'_> {
         self.work.held_methods = kept;
     }
 
-    /// Settle what waited on the top-level values once every definition is
-    /// checked, so each value has the type its uses agree on, and a numeral
+    /// Settles what waited for the top-level values, after every definition is
+    /// checked. Each value then has the type that its uses agree on. A numeral
     /// that no use decides takes its default.
     pub(super) fn settle_held(&mut self) -> Result<(), PassError> {
         if self.work.held.is_empty() {
@@ -613,7 +638,8 @@ impl Checker<'_> {
         }
         self.find_deciding_uses();
         let held_methods: HashSet<usize> = self.work.held_methods.iter().copied().collect();
-        // What waits on nothing held is a bound of a generic definition.
+        // A method that isn't held is a bound of a generic definition, so there
+        // is nothing left to settle.
         for (index, pending) in self.work.pending_methods.iter_mut().enumerate() {
             if !held_methods.contains(&index) {
                 pending.resolved = true;
@@ -669,10 +695,12 @@ impl Checker<'_> {
     }
 }
 
-/// How many requirements on one chain may repeat an earlier one at other unknown
-/// types. What else is inferred can still end the chain, so the first repeat is
-/// not an error. By Kruskal's tree theorem, an endless chain reaches any limit.
-/// Chains branch, so the work is exponential in the limit, which is small.
+/// How many requirements on one chain may repeat an earlier one at other
+/// unknown types.
+///
+/// The first repeat isn't an error, because later inference can still end the
+/// chain. An endless chain reaches any limit, by Kruskal's tree theorem. Chains
+/// branch, so the work is exponential in the limit, which is why it is small.
 const REQUIREMENT_REPEATS: usize = 6;
 
 /// Replaces every unknown type by the same one.
@@ -686,12 +714,13 @@ mod methods;
 mod numerals;
 mod tags;
 
-/// Whether an inferred type holds a function anywhere, itself included.
+/// Returns whether `ty` is a function or contains one.
 fn contains_function(ty: &Ty) -> bool {
     matches!(ty.view(), View::Function(..)) || ty.parts().iter().any(contains_function)
 }
 
-/// Where the argument at `at`, the receiver first, is written.
+/// Returns where the argument at `at` is written. Index 0 is the receiver, for
+/// which this returns `None`.
 fn argument_at(pending: &PendingMethod, at: usize) -> Option<crate::ast::Span> {
     let places = pending.places.as_ref()?;
     places.arguments.get(at.checked_sub(1)?).copied()

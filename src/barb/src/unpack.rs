@@ -1,17 +1,17 @@
-//! Pass a recursion its tuples and records as their fields.
+//! Passes the fields of a tuple or record as separate parameters of a recursive
+//! function.
 //!
-//! A field has one range for every value built into it, so a counter that
-//! a walk carries in a tuple has no bound, where the same counter passed
-//! alone is bounded by what it counts against. A definition calling itself
-//! with a product it destructures is replaced by a copy taking the
-//! product's fields, and every call destructures the product first:
+//! A field has a single range for all values of its type. So a loop counter in
+//! a tuple has no useful bound, while a counter that is its own parameter is
+//! bounded by the test in the loop. If a function calls itself and destructures
+//! such a parameter, it is replaced by a copy that takes the fields:
 //!
 //! ```text
 //! f(n, p) = match p { (i, s) -> ... f(m, (i', s')) }
 //! f(n, i, s) = p = (i, s); match p { (i, s) -> ... match (i', s') { (j, t) -> f(m, j, t) } }
 //! ```
 //!
-//! Simplification then removes the products the copy builds only to
+//! Simplification then removes the tuples that the copy only builds to
 //! destructure.
 
 use super::copy::{self, Scope};
@@ -19,7 +19,7 @@ use super::{Arm, Atom, CtorId, Expr, FnId, Local, Program, TypeId, TypeShape, ty
 
 pub(crate) fn products(program: &mut Program) {
     let entry = program.entry();
-    let recognised = program.recognition().into_owned();
+    let recognised = program.recognised();
     let found: Vec<(FnId, Vec<Option<CtorId>>)> = program
         .function_ids()
         .filter(|&id| id != entry && !recognised.is_recognised(id))
@@ -41,15 +41,16 @@ pub(crate) fn products(program: &mut Program) {
         program.replace_body(unpacking.fields, body);
     }
     redirect_callers(program, &unpacked);
-    // Only the copies are simplified: a caller's match on what it passes
-    // costs a field read, and simplifying a large caller again cost a
-    // tenth of some compiles.
+    // Only simplify the copies. The callers have an extra match that costs a
+    // field read, but simplifying large callers again made some compiles a
+    // tenth slower.
     let copies: Vec<FnId> = unpacked.iter().map(|u| u.fields).collect();
     super::normalize::resimplify(program, &copies);
     super::sweep::sweep(program);
 }
 
-/// Send every other call of an unpacked definition to its copy.
+/// Changes every call of an unpacked definition in the rest of the program to
+/// call its copy.
 fn redirect_callers(program: &mut Program, unpacked: &[Unpacked]) {
     let callers: Vec<FnId> = program
         .function_ids()
@@ -75,15 +76,17 @@ fn redirect_callers(program: &mut Program, unpacked: &[Unpacked]) {
     }
 }
 
-/// A definition replaced by a copy taking its products' fields.
+/// A definition and the copy that replaces it, which takes the fields of its
+/// products.
 struct Unpacked {
     original: FnId,
     fields: FnId,
     products: Vec<Option<CtorId>>,
 }
 
-/// For each parameter, the constructor of the product it is unpacked into:
-/// one `id` destructures, where `id` calls itself.
+/// Returns, for each parameter of a recursive definition, the constructor of
+/// the product to unpack. A product is only unpacked if the definition
+/// destructures it.
 fn destructured_products(program: &Program, id: FnId) -> Option<Vec<Option<CtorId>>> {
     let body = program.function(id).body()?;
     if !super::walk::calls(program, body, id) {
@@ -97,8 +100,8 @@ fn destructured_products(program: &Program, id: FnId) -> Option<Vec<Option<CtorI
             let TypeShape::Product { constructor } = type_shape(program, ty) else {
                 return None;
             };
-            // Only a natural's range changes how it is stored. Words were
-            // measured slower unpacked, in SHA-256's eight-word state.
+            // Only a natural is stored differently if its range is known.
+            // Unpacking words made SHA-256, which has a state of eight, slower.
             let natural =
                 |field: &TypeId| matches!(type_shape(program, *field), TypeShape::Natural { .. });
             if !program.fields(constructor).iter().any(natural) {
@@ -114,8 +117,8 @@ fn destructured_products(program: &Program, id: FnId) -> Option<Vec<Option<CtorI
     products.iter().any(Option::is_some).then_some(products)
 }
 
-/// The copy of `id` taking `products`' fields, keeping its name, since `id`
-/// is called no more.
+/// Declares the copy of `id`, with the fields of `products` as parameters. It
+/// can keep the name, because `id` won't be called any more.
 fn declared(program: &mut Program, id: FnId, products: &[Option<CtorId>]) -> FnId {
     let params: Vec<_> = program
         .params(id)
@@ -138,8 +141,8 @@ fn declared(program: &mut Program, id: FnId, products: &[Option<CtorId>]) -> FnI
     copy
 }
 
-/// The body of `unpacking.original`, reading each product it is passed
-/// rebuilt from its fields.
+/// Writes the body of the copy, which first builds each product again from its
+/// fields.
 fn copied(program: &mut Program, unpacking: &Unpacked, every: &[Unpacked]) -> super::Body {
     let body = program
         .function(unpacking.original)
@@ -166,7 +169,8 @@ fn copied(program: &mut Program, unpacking: &Unpacked, every: &[Unpacked]) -> su
     copy::close(program, scope, tail)
 }
 
-/// An edit sending each call of an unpacked definition to its copy.
+/// Returns an edit that changes each call of an unpacked definition to call its
+/// copy.
 fn redirect(
     every: &[Unpacked],
 ) -> impl FnMut(&mut Program, &mut Scope, super::ExprId, Expr) -> Expr {
@@ -188,7 +192,8 @@ fn redirect(
     }
 }
 
-/// Each parameter's name, and `name.1`, `name.2` and on for a product's fields.
+/// Returns the parameter names. The fields of a product `name` are called
+/// `name.1`, `name.2` and so on.
 fn unpacked_names(program: &Program, id: FnId, products: &[Option<CtorId>]) -> Vec<String> {
     program
         .parameter_names(id)
@@ -206,8 +211,8 @@ fn unpacked_names(program: &Program, id: FnId, products: &[Option<CtorId>]) -> V
         .collect()
 }
 
-/// A call of `callee` passing `args`, each of `products` destructured into
-/// its fields first, written where the next local is `level`.
+/// Returns a call of `callee` with each product in `args` replaced by its
+/// fields. The matches that destructure them start at `level`.
 fn forwarded(
     program: &mut Program,
     level: usize,

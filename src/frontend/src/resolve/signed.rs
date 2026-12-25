@@ -1,11 +1,13 @@
-//! The type variables a definition's written signature names, which its
-//! clauses cannot also bind as locals: in a body, `a.zero` reads the member
-//! of type variable `a` only where no local is named `a`.
+//! Finds the type variables in a definition's written signature.
+//!
+//! Its clauses can't use the same names for locals, because `a.zero` in a body
+//! reads the member of the type variable `a` only if no local is named `a`.
 
 use super::{HashSet, s};
 
-/// The spellings of the type variables in the signature of the definition
-/// that `clause` belongs to, in `block`'s methods or at the top level.
+/// Returns the names of the type variables in the signature of the definition
+/// that `clause` names. The definition is a method of the type `block`, or is
+/// at the top level if there is none.
 pub(super) fn signature_variables(
     items: &[s::Item],
     tree: &s::Tree,
@@ -60,23 +62,12 @@ struct Walk<'a> {
 impl Walk<'_> {
     fn signature(&mut self, signature: &s::SignatureDecl) {
         let tree = self.tree;
-        for &parameter in &tree[signature.parameters] {
-            self.ty(parameter);
-        }
-        self.ty(signature.result);
+        self.signature_type(&signature.ty);
         for constraint in &tree[signature.constraints] {
             match constraint {
-                s::Constraint::Member {
-                    variable,
-                    parameters,
-                    result,
-                    ..
-                } => {
+                s::Constraint::Member { variable, ty, .. } => {
                     self.variables.insert(variable.text(self.source).to_owned());
-                    for &parameter in &tree[*parameters] {
-                        self.ty(parameter);
-                    }
-                    self.ty(*result);
+                    self.signature_type(ty);
                 }
                 s::Constraint::Alias { arguments, .. } => {
                     for &argument in &tree[*arguments] {
@@ -85,6 +76,14 @@ impl Walk<'_> {
                 }
             }
         }
+    }
+
+    fn signature_type(&mut self, ty: &s::SignatureType) {
+        let tree = self.tree;
+        for &parameter in &tree[ty.parameters] {
+            self.ty(parameter);
+        }
+        self.ty(ty.result);
     }
 
     fn ty(&mut self, ty: s::TypeId) {

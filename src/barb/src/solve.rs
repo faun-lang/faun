@@ -611,6 +611,7 @@ impl Plan {
         let caps = steps::Caps {
             pushed: numeric.pushed,
             length: numeric.length,
+            counts: numeric.counts,
         };
         // The interval solve only picks field widths. There the closed forms'
         // tighter bounds made callers climb longer than they saved: png took
@@ -1093,6 +1094,8 @@ fn visit_term(term: &Term, each: &mut impl FnMut(&Term)) {
 /// Equality thresholds apply only to the tested parameter.
 /// Unrelated equality thresholds would delay convergence.
 struct Thresholds {
+    /// Whether a word holds a [counted](Bounds::widened) number.
+    counts: bool,
     bounds: Vec<Bound>,
     relations: Vec<Bound>,
     /// Tested thresholds are sorted by value within each parameter.
@@ -1133,6 +1136,7 @@ impl Thresholds {
             params[param].push(Bound::from(number));
         }
         Self {
+            counts: numeric.counts,
             bounds,
             relations,
             tested,
@@ -1993,6 +1997,7 @@ fn started(layout: &Layout, entry: &Entry) -> Option<InitialState> {
         packs,
         narrowed: Vec::new(),
         shifts: Vec::new(),
+        cases: Rc::default(),
     };
     let holds = !empty && (0..layout.sizes.len()).all(|pack| state.sync(pack, &scope));
     Some(if holds {
@@ -2031,19 +2036,24 @@ fn settle_stopping(
         return false;
     }
     let after = before.or(found);
-    *stored = Some(widen.map_or(after, |thresholds| Bounds {
-        low: if after.low < before.low {
+    *stored = Some(widen.map_or(after, |thresholds| {
+        let low = if after.low < before.low {
             0
         } else {
             before.low
-        },
-        high: if after.high == before.high {
+        };
+        let high = if after.high == before.high {
             before.high
         } else {
             after
                 .high
                 .and_then(|high| widened(thresholds, Bound::from(high), stops))
-        },
+        };
+        if thresholds.counts {
+            after.widened(low, high)
+        } else {
+            Bounds::new(low, high)
+        }
     }));
     *stored != Some(before)
 }

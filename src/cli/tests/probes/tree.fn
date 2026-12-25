@@ -1,5 +1,5 @@
-# `n` scattered keys put in a sorted map one at a time, and half of them
-# taken out again: each step rebuilds the way down to one key.
+# Inserts `n` scattered keys into a sorted map, one at a time, and then removes
+# half of them. Each step rebuilds the path to one key.
 
 package {}
 

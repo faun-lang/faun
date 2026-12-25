@@ -4,11 +4,17 @@ use crate::{FunctionId, Register};
 use barb::index::{Pool, Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Reg;
+enum Reg {
+    Only,
+    Scratch,
+}
 
 impl Register for Reg {
     fn number(self) -> u8 {
-        0
+        match self {
+            Self::Only => 0,
+            Self::Scratch => 1,
+        }
     }
 }
 
@@ -62,8 +68,8 @@ fn code(blocks: &[To]) -> Code<Reg> {
             source: FunctionId::at(0),
             entry: BlockId::at(0),
         }],
-        registers: vec![Reg],
-        copy_scratch: None,
+        registers: vec![Reg::Only],
+        copy_scratch: Reg::Scratch,
         deferred: Vec::new(),
         rounds: Vec::new(),
     }

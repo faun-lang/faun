@@ -1,9 +1,9 @@
-//! Reject a value that needs itself.
+//! Rejects a value that needs itself.
 //!
-//! A definition with no parameters is evaluated before anything reads it, so
-//! one that reads itself, directly or through other values, has no result. Only
-//! reads that certainly happen count: a function may not use what it is passed,
-//! and a branch may not run.
+//! A definition without parameters is evaluated before anything reads it. If it
+//! reads itself, directly or through other values, it has no result. Only reads
+//! that certainly happen count, because a function may not use its argument and
+//! a branch may not run.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 

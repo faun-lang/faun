@@ -1,4 +1,4 @@
-//! Rendering a program as text, so that one can be read.
+//! Prints a program as text.
 
 mod facts;
 
@@ -14,40 +14,105 @@ enum IntrinsicTraversal {
     SkipBodies,
 }
 
+/// What to show of a program.
+#[derive(Clone, Copy, Debug)]
+pub struct Rendering<'a> {
+    /// Only these definitions, or `None` for the whole program.
+    pub functions: Option<&'a [FnId]>,
+    pub detail: Detail<'a>,
+}
+
+/// How much to show of each definition.
+#[derive(Clone, Copy, Debug)]
+pub enum Detail<'a> {
+    /// Its code.
+    Code,
+    /// The name of the operation if the optimizer recognized the definition as
+    /// one, and its code otherwise.
+    Operations(&'a Optimized),
+    /// The same, with the facts that the optimizer found.
+    Facts(&'a Optimized),
+}
+
+impl<'a> Detail<'a> {
+    const fn operations(self) -> Option<&'a Facts> {
+        match self {
+            Self::Code => None,
+            Self::Operations(optimized) | Self::Facts(optimized) => Some(optimized.facts()),
+        }
+    }
+
+    const fn notes(self) -> Option<&'a Optimized> {
+        match self {
+            Self::Code | Self::Operations(_) => None,
+            Self::Facts(optimized) => Some(optimized),
+        }
+    }
+}
+
 impl Program {
-    /// The whole program: its types, then its functions.
+    /// The whole program as text: its types, then its functions.
     #[must_use]
     pub fn render(&self) -> String {
-        self.rendered(None, None)
+        self.render_with(Rendering {
+            functions: None,
+            detail: Detail::Code,
+        })
     }
 
-    /// The same, each definition `facts` recognizes as an operation shown
-    /// as that operation rather than its body.
     #[must_use]
-    pub(crate) fn render_analyzed(&self, facts: &Facts) -> String {
-        self.rendered(Some(facts), None)
+    pub fn render_with(&self, Rendering { functions, detail }: Rendering<'_>) -> String {
+        let mut out = String::new();
+        let Some(functions) = functions else {
+            self.render_types(detail, &mut out);
+            self.render_shown(detail, &mut out);
+            return out;
+        };
+        for &id in functions {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            self.render_function(id, detail, &mut out);
+        }
+        out
     }
 
-    fn rendered(&self, facts: Option<&Facts>, notes: Option<&Optimized>) -> String {
-        let mut out = String::new();
-        for id in 0..self.types().len() {
-            let id = TypeId::at(id);
-            if !self.type_(id).is_inline() {
-                self.render_type(id, &mut out);
-                if let Some(analysis) = notes {
-                    for line in analysis.facts().field_summary(self, id) {
-                        let _ = writeln!(out, "  # {line}");
-                    }
+    /// Returns the functions called `name`, with or without the words before it
+    /// that mark an entry.
+    #[must_use]
+    pub fn functions_named(&self, name: &str) -> Vec<FnId> {
+        (0..self.functions().len())
+            .map(FnId::at)
+            .filter(|&id| {
+                let own = self.name(self.function(id).name);
+                own == name || own.rsplit(' ').next() == Some(name)
+            })
+            .collect()
+    }
+
+    fn render_types(&self, detail: Detail<'_>, out: &mut String) {
+        for id in (0..self.types().len()).map(TypeId::at) {
+            if self.type_(id).is_inline() {
+                continue;
+            }
+            self.render_type(id, out);
+            if let Some(notes) = detail.notes() {
+                for line in notes.facts().field_summary(self, id) {
+                    let _ = writeln!(out, "  # {line}");
                 }
             }
         }
-        let shown = self.shown(facts);
+    }
+
+    /// Renders the definitions that [`Self::shown`] chooses, then names the
+    /// others.
+    fn render_shown(&self, detail: Detail<'_>, out: &mut String) {
         let mut hidden = Vec::new();
-        for (at, &shown) in shown.iter().enumerate() {
+        for (at, shown) in self.shown(detail.operations()).into_iter().enumerate() {
             let id = FnId::at(at);
             if shown {
                 out.push('\n');
-                self.render_function(id, facts, notes, &mut out);
+                self.render_function(id, detail, out);
             } else {
                 hidden.push(self.name(self.function(id).name));
             }
@@ -59,17 +124,14 @@ impl Program {
                 hidden.join(", ")
             );
         }
-        out
     }
 
-    /// Which definitions to render: all but those the entry reaches only
-    /// by going into an answered definition's body. Those are what an
-    /// answered operation's body is written with -- a target with the
-    /// instruction never walks them -- and are only named.
+    /// Returns whether to render each definition. A definition that the entry
+    /// reaches only through the body of a recognized operation is left out,
+    /// because a target with an instruction for the operation never uses it.
     fn shown(&self, facts: Option<&Facts>) -> Vec<bool> {
         let count = self.functions().len();
-        // Rendering is for looking, so a program still being built, with no
-        // entry yet, shows every definition.
+        // A program that is still being built has no entry.
         let Some(entry) = self.entry else {
             return vec![true; count];
         };
@@ -82,8 +144,8 @@ impl Program {
             .collect()
     }
 
-    /// Which definitions `entry` reaches, going into answered definitions'
-    /// bodies only when they are included.
+    /// Returns whether `entry` reaches each definition. `intrinsics` says
+    /// whether to follow the bodies of recognized operations.
     fn reached(
         &self,
         entry: FnId,
@@ -137,7 +199,6 @@ impl Program {
             })
             .collect();
         let name = self.name(self.type_(id).name);
-        // A type with no constructors has nothing to be written equal to.
         let _ = if ctors.is_empty() {
             writeln!(out, "{name}")
         } else {
@@ -145,13 +206,8 @@ impl Program {
         };
     }
 
-    fn render_function(
-        &self,
-        id: FnId,
-        facts: Option<&Facts>,
-        notes: Option<&Optimized>,
-        out: &mut String,
-    ) {
+    fn render_function(&self, id: FnId, detail: Detail<'_>, out: &mut String) {
+        let notes = detail.notes();
         let function = self.function(id);
         let params: Vec<String> = self
             .parameter_names(id)
@@ -165,7 +221,7 @@ impl Program {
             params.join(", "),
             self.name(self.type_(function.result).name)
         );
-        let operation = self.operation_name(id, facts);
+        let operation = self.operation_name(id, detail.operations());
         let body = function.body();
         match (&operation, body) {
             (Some(op), _) => {
@@ -190,10 +246,8 @@ impl Program {
         }
     }
 
-    /// What a definition is answered as rather than walked, where it is:
-    /// the IEEE 754 operation it is recognized as, or, where `facts`
-    /// are given, the operation it was recognized as. Its body is the
-    /// operation's equations and says nothing new, so it is not rendered.
+    /// Returns the name of the operation that the definition computes, if it's
+    /// recognized as one. Without `facts`, only float operations have names.
     fn operation_name(&self, id: FnId, facts: Option<&Facts>) -> Option<String> {
         if let Some(float) = self.function(id).float {
             return Some(float.to_string());
@@ -231,8 +285,8 @@ impl Program {
         Some(name.to_owned())
     }
 
-    /// Each binding on its own line, then what the body answers.
-    /// A known value as what it stands for, not as its bytes.
+    /// Prints a constant as the number, text or constructor it represents.
+    /// Other constants are shown by their size or type.
     pub(super) fn render_known(&self, value: ConstId) -> String {
         let known = self.constant(value);
         match known.view() {
@@ -257,8 +311,9 @@ impl Program {
     }
 }
 
-// Local numbers are scoped to the current match arm. Keep their printed
-// names here so that substituting a literal never changes a later reference.
+// The names of the locals in scope. They are stored here, and not derived while
+// printing, so that replacing a local with a literal doesn't change the names
+// of later ones.
 struct BodyPrinter<'a> {
     program: &'a Program,
     locals: Vec<String>,

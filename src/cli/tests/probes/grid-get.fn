@@ -1,5 +1,5 @@
-# A grid of rows read cell by cell, `rows.get(y).get(x)`: the live
-# neighbours of every cell of a board, summed.
+# Counts the live neighbours of every cell of a board and adds them up. Reads
+# each cell with `rows.get(y).get(x)`.
 
 package {}
 

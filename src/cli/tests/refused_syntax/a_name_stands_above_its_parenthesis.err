@@ -1,0 +1,15 @@
+error: this line defines nothing
+ --> a_name_stands_above_its_parenthesis.fn:1:1
+  |
+1 | f
+  | ^
+  |
+  = help: write the `(` right after the name: `f(…)`
+
+error: this line needs a name to define
+ --> a_name_stands_above_its_parenthesis.fn:2:1
+  |
+2 | (x) -> x + 1
+  | ^
+  |
+  = help: start with a name: `name = …` or `name(x) -> …`

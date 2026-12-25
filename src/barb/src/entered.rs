@@ -1,8 +1,8 @@
-//! A counted walk entered past nought on a parameter it divides by.
+//! Skips a loop that divides by a parameter if the parameter is zero, so that
+//! range analysis knows the divisor is at least one.
 //!
-//! A walk counting `n` steps that passes a parameter `d` on unchanged and
-//! divides by it, entered where `n` is nought whenever `d` is, as a fold
-//! over `range(d * 8)` is,
+//! A fold over `range(d * 8)` that divides by `d` is an example. It counts down
+//! from `n` and passes `d` on unchanged:
 //!
 //! ```text
 //! f(n, acc, d) = match n
@@ -11,8 +11,8 @@
 //! f(d * 8, 0, d)
 //! ```
 //!
-//! answers what it started on when `d` is nought, so it is entered only
-//! past nought:
+//! If `d` is zero then so is `n`, and the loop returns its initial `acc`. So
+//! the call can be put under a match:
 //!
 //! ```text
 //! match d
@@ -20,22 +20,24 @@
 //!   succ(_) => f(d * 8, 0, d)
 //! ```
 //!
-//! Every call of `f` then has `d` at least one, so each remainder by it is
-//! below it rather than as large as what it divides. Nothing is recognized
-//! by name. Enter through [`entered`].
+//! Every call of `f` then has a `d` of at least one, so `x % d` is less than
+//! `d`. In Faun `x % 0` is `x`, so without this the remainder could be as large
+//! as `x`.
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::scoped::{self, Origin};
 use super::walk::{TopMatch, split_arms, top_match};
 use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Operation, Program, TypeId, TypeShape, type_shape,
+    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Intrinsic, Operation, Program, TypeId, TypeShape,
+    type_shape,
 };
 
-/// Enter every such walk past nought on the parameter it divides by.
+/// Puts each call of such a loop under a match on the parameter that it divides
+/// by.
 pub(crate) fn entered(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let ids: Vec<FnId> = program
         .function_ids()
         .filter(|&id| !recognised.is_recognised(id))
@@ -64,7 +66,7 @@ pub(crate) fn entered(program: &mut Program) {
     }
 }
 
-/// Every call in `body` of a walk to enter past nought.
+/// Finds the calls in `body` to put under a match.
 fn entries(
     program: &Program,
     recognised: &Recognised,
@@ -113,18 +115,19 @@ fn entries(
     found
 }
 
-/// The parts of a counted walk this rewrites.
+/// A loop that counts down and divides by a parameter.
 struct Walk {
-    /// Which parameters are the count and what nought answers.
+    /// The parameters with the count and with the value returned when the count
+    /// is zero.
     count: usize,
     answer: usize,
-    /// The numbers passed on unchanged that it divides by.
+    /// The numbers that the loop passes on unchanged and divides by.
     divisors: Vec<usize>,
 }
 
 impl Walk {
-    /// The walk `id`, where it matches on a count and answers one of its
-    /// parameters once that is nought.
+    /// Returns the loop that `id` defines, if it matches on a count and returns
+    /// one of its parameters when the count is zero.
     fn of(program: &Program, recognised: &Recognised, id: FnId) -> Option<Self> {
         let body = program.function(id).body()?;
         let params = program.params(id);
@@ -159,7 +162,7 @@ fn is_natural(program: &Program, id: FnId, at: usize) -> bool {
     naturals(program, program.params(id)[at]).is_some()
 }
 
-/// Nought and the successor, where `ty` is a natural.
+/// Returns the zero and successor constructors if `ty` is a natural.
 fn naturals(program: &Program, ty: TypeId) -> Option<[CtorId; 2]> {
     let TypeShape::Natural { empty, push, .. } = type_shape(program, ty) else {
         return None;
@@ -167,13 +170,13 @@ fn naturals(program: &Program, ty: TypeId) -> Option<[CtorId; 2]> {
     Some([empty, push])
 }
 
-/// The parameters of `id` passed on unchanged by every call of itself in
-/// `body` that a quotient or remainder in it divides by, alone or as a
-/// remainder of it.
+/// Returns the parameters that `body` divides by and that every recursive call
+/// passes on unchanged. A division by a remainder of the parameter also counts,
+/// because that is zero too if the parameter is.
 fn divided_by(program: &Program, recognised: &Recognised, id: FnId, body: Body) -> Vec<usize> {
     let arity = program.params(id).len();
     let mut kept = vec![true; arity];
-    // Which parameter each local is, or is a remainder of.
+    // The parameter that each local is, or is a remainder of.
     let mut of: Vec<Option<usize>> = (0..arity).map(Some).collect();
     let mut divisors = Vec::new();
     scoped::visit(
@@ -193,7 +196,7 @@ fn divided_by(program: &Program, recognised: &Recognised, id: FnId, body: Body) 
                 if let &[left, right] = args {
                     let left = of[left.0.index()];
                     let right = of[right.0.index()];
-                    match recognised.operations[called.index()] {
+                    match recognised.operation(called) {
                         Some(Operation::Div) => divisors.extend(right),
                         Some(Operation::Mod) => {
                             divisors.extend(right);
@@ -212,8 +215,9 @@ fn divided_by(program: &Program, recognised: &Recognised, id: FnId, body: Body) 
     divisors
 }
 
-/// Whether `count` is nought wherever `by` is: `by` itself, a product of
-/// it, a quotient or remainder of it, or the length checked of one.
+/// Returns whether `count` is certainly zero if `by` is. It is if it is `by`, a
+/// product with it, a quotient or remainder of it, or the length check of such
+/// a value.
 fn nought_with(
     program: &Program,
     recognised: &Recognised,
@@ -231,16 +235,16 @@ fn nought_with(
         return false;
     };
     let next = |count: Atom| nought_with(program, recognised, origins, count, by);
-    match (program.atoms(args), recognised.operations[called.index()]) {
-        (&[length], _) if super::split::as_length(program, called) => next(length),
+    match (program.atoms(args), recognised.operation(called)) {
+        (&[length], _) if program.intrinsic(called) == Some(Intrinsic::AsLength) => next(length),
         (&[left, right], Some(Operation::Mul)) => next(left) || next(right),
         (&[left, _], Some(Operation::Div | Operation::Mod)) => next(left),
         _ => false,
     }
 }
 
-/// A call of a walk to enter past nought on its argument `by`, answering
-/// its argument `answer` at nought.
+/// A call to put under a match on its argument `by`. If that is zero, the
+/// result is the argument `answer`.
 struct Entry {
     walk: FnId,
     by: usize,

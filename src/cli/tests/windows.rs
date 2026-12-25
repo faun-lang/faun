@@ -20,7 +20,6 @@ fn run(entry: &Path, args: &[&str], input: &[u8]) -> Ran {
     support::faun(&["run", "--target", TARGET], entry, args, input)
 }
 
-/// Starts `faun run` in the package's own directory.
 fn run_within(package: &Package) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_faun"));
     command
@@ -43,8 +42,7 @@ fn expectations_hold() {
         "syntax/main.fn",
         "floats/f64.fn",
         "floats/f32.fn",
-        "libraries/datetime/src/datetime.fn",
-        "libraries/flate/src/flate.fn",
+        "libraries/select/src/select.fn",
     ] {
         let entry = repository("examples").join(package);
         let tested = support::faun(&["test", "--target", TARGET], &entry, &[], b"");
@@ -122,8 +120,8 @@ fn stack_overflow_is_reported() {
     );
     let shallow = run(&package.entry(), &["40000"], b"");
     assert_eq!((shallow.status, shallow.stdout.as_str()), (Some(0), "5\n"));
-    // Wine loses the exception where the stack is not aligned when it runs
-    // out, which depends on the program.
+    // Wine loses the exception if the stack isn't aligned when it runs out. The
+    // alignment depends on the program.
     if cfg!(windows) {
         let deep = run(&package.entry(), &["100000000"], b"");
         assert_eq!(
@@ -229,10 +227,22 @@ act!(host, ["edit", name, *rest]) -> (
   host.println!(said)
   act!(host, rest)
 )
+act!(host, ["rename", names, *rest]) -> (
+  names = names.split_once(">").ok_or({before: "", after: ""})
+  said = host.files.rename!(names.before, names.after)
+  host.println!("${said}")
+  act!(host, rest)
+)
+act!(host, ["remove", name, *rest]) -> (
+  said = host.files.remove!(name)
+  host.println!("${said}")
+  act!(host, rest)
+)
 act!(_, _) -> {}
 "#;
 
-/// Runs each step, as a word and a name, where `package` is.
+/// Passes each step to the program as a word and a name, and returns what the
+/// program prints. It runs in the package's directory.
 fn act(package: &Package, steps: &[(&str, &str)]) -> Vec<String> {
     let args = steps.iter().flat_map(|&step| <[&str; 2]>::from(step));
     let output = run_within(package).arg("--").args(args).output().unwrap();
@@ -243,6 +253,19 @@ fn act(package: &Package, steps: &[(&str, &str)]) -> Vec<String> {
     );
     let said = String::from_utf8(output.stdout).unwrap();
     said.lines().map(str::to_owned).collect()
+}
+
+/// Runs each step and checks what it prints.
+fn check(package: &Package, cases: &[(&str, &str, &str)]) {
+    let steps = cases
+        .iter()
+        .map(|&(act, name, _)| (act, name))
+        .collect::<Vec<_>>();
+    let said = act(package, &steps);
+    for (&(act, name, expected), said) in cases.iter().zip(&said) {
+        assert_eq!(said, expected, "{act} {name}");
+    }
+    assert_eq!(said.len(), cases.len());
 }
 
 #[test]
@@ -271,16 +294,44 @@ fn files_open_by_mode_and_name() {
         ("new", "sub/nul.txt", "Malformed"),
         ("new", "dot.", "Malformed"),
     ];
-    let steps = cases.map(|(act, name, _)| (act, name));
-    let said = act(&package, &steps);
-    for ((act, name, expected), said) in cases.into_iter().zip(&said) {
-        assert_eq!(said, expected, "{act} {name}");
-    }
-    assert_eq!(said.len(), cases.len());
+    check(&package, &cases);
     assert!(package.entry().with_file_name(wide).exists());
 }
 
-/// Wine follows a link it was told not to, so only Windows can say.
+/// A rename step has both names in one argument, separated by `>`.
+#[test]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
+fn files_are_renamed_and_removed() {
+    let package = Package::new("windows-renaming", FILES);
+    let directory = package.entry().parent().unwrap().to_owned();
+    std::fs::create_dir(directory.join("sub")).unwrap();
+    let cases = [
+        ("new", "a.txt", "Ok({})"),
+        ("rename", "a.txt>sub/b.txt", "Ok({})"),
+        ("get", "a.txt", "Missing"),
+        ("overwrite", "a.txt", "Ok({})"),
+        ("append", "a.txt", "Ok({})"),
+        ("rename", "a.txt>sub/b.txt", "Ok({})"),
+        ("get", "sub/b.txt", "Ok(\"abab\")"),
+        ("rename", "sub/b.txt>b", "Ok({})"),
+        ("rename", "none>c", "Error(Missing)"),
+        ("rename", "b>no/b", "Error(Missing)"),
+        ("rename", "b>../b", "Error(Escapes)"),
+        ("rename", "../b>b", "Error(Escapes)"),
+        ("rename", "b>/b", "Error(Escapes)"),
+        ("remove", "sub/../../b", "Error(Escapes)"),
+        ("remove", "none", "Error(Missing)"),
+        ("remove", "sub", "Error(IsADirectory)"),
+        ("remove", "b", "Ok({})"),
+        ("get", "b", "Missing"),
+        ("rename", "sub>moved", "Ok({})"),
+    ];
+    check(&package, &cases);
+    assert!(directory.join("moved").is_dir());
+}
+
+/// Wine follows links even when a program asks it not to, so this runs only on
+/// Windows.
 #[cfg(windows)]
 #[test]
 fn links_are_refused() {
@@ -299,10 +350,16 @@ fn links_are_refused() {
         String::from_utf8_lossy(&made.stdout)
     );
     assert_eq!(act(&package, &[("get", "link/main.fn")]), ["Escapes"]);
+    let steps = [
+        ("rename", "link/main.fn>main"),
+        ("rename", "main.fn>link/new"),
+        ("remove", "link/main.fn"),
+    ];
+    assert_eq!(act(&package, &steps), ["Error(Escapes)"; 3]);
     std::fs::remove_dir(link).unwrap();
 }
 
-/// A console of its own, which only Windows gives a test.
+/// The test needs its own console, which only Windows can give it.
 #[cfg(windows)]
 #[test]
 fn typed_text_arrives_whole() {
@@ -361,7 +418,8 @@ fn typed_text_arrives_whole() {
     );
 }
 
-/// Windows's absolute paths have a prefix that nobody writes.
+/// Absolute paths on Windows can have a prefix that nobody types, which error
+/// messages must leave out.
 #[cfg(windows)]
 #[test]
 fn error_shows_plain_path() {
@@ -370,4 +428,19 @@ fn error_shows_plain_path() {
     assert_eq!(checked.status, Some(1));
     assert!(checked.stderr.contains(":\\"), "{}", checked.stderr);
     assert!(!checked.stderr.contains(r"\\?\"), "{}", checked.stderr);
+}
+
+#[test]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
+fn environment_names_ignore_case() {
+    let package = Package::new(
+        "windows-environment",
+        r#"main!(host) -> (
+          environment = host.environment!()
+          values = ["FAUN_ONE", "faun_one", "FAUN_NONE"].map(|name| environment.get(name).ok_or([]))
+          host.exit!(if values == ["é".to_utf8(), "é".to_utf8(), []] then 0 else 1)
+        )"#,
+    );
+    let status = run_within(&package).env("Faun_One", "é").status().unwrap();
+    assert_eq!(status.code(), Some(0));
 }

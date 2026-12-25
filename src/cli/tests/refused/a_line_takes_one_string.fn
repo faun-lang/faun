@@ -1,0 +1,4 @@
+main!(host) -> (
+  host.println!("a", "b")
+  host.exit!(0)
+)

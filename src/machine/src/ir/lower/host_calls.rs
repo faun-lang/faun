@@ -13,9 +13,9 @@ struct ByteRun {
 }
 
 impl Lowering<'_> {
-    /// Call what the target provides, as its contract says. Bytes are passed where
-    /// they lie, and a routine that returns some fills a buffer made for them, or
-    /// the room after the bytes it is passed to fill onto.
+    /// Calls a routine of the target. Byte strings are passed by address,
+    /// without copying them. If the routine fills in bytes, they go to a new
+    /// buffer, or after the bytes that it was given to fill onto.
     pub(super) fn outside(
         &self,
         b: &mut Builder,
@@ -45,7 +45,6 @@ impl Lowering<'_> {
         } else {
             b.call(id, &args)
         };
-        // A buffer must stay live until the routine finishes reading.
         if routine.can_return() {
             for buffer in buffers {
                 b.keep(buffer);
@@ -54,7 +53,6 @@ impl Lowering<'_> {
         results
     }
 
-    /// What a routine is passed for the arguments of `call`.
     fn passed(
         &self,
         b: &mut Builder,
@@ -90,7 +88,8 @@ impl Lowering<'_> {
         passed
     }
 
-    /// Erased arguments take no machine slots.
+    /// Returns the arguments of `call` that exist at run time. Erased ones
+    /// aren't passed.
     fn call_parameter_atoms(
         &self,
         CallSite {
@@ -111,10 +110,9 @@ impl Lowering<'_> {
         byte_element(self.barb, self.facts, &self.carries, ty)
     }
 
-    /// A byte string, as where it starts and how many bytes a primitive
-    /// reads there, and the buffer holding them if one does: where it lies
-    /// in data if it is known before the program runs, and otherwise where
-    /// its bytes lie in the buffer holding them.
+    /// Returns the address of a byte string, how many bytes it spans, and its
+    /// buffer. If the string is known at compile time, the address points into
+    /// the image's data and there is no buffer.
     fn run(
         &self,
         b: &mut Builder,
@@ -123,25 +121,11 @@ impl Lowering<'_> {
         statics: &[Option<Fact>],
         element: Class,
     ) -> ByteRun {
-        if let Some(Known { value, skip }) = statics[atom.0.index()].as_ref().and_then(Fact::bytes)
-        {
-            let bytes = self.bytes(value);
-            let known = u64::try_from(bytes.len()).expect("a length fits 64 bits");
-            let data = b.data(&bytes);
-            let at = b.address_of(data);
-            let len = b.data_len(data);
-            let [address, len] = skip.map_or([at, len], |count| {
-                let skipped = Self::skipped(b, Self::scalar(locals, count), len, Some(known));
-                let start = b.convert(Class::Word, at);
-                let start = b.binary(Binary::Add, start, skipped);
-                let rest = b.binary(Binary::Sub, len, skipped);
-                [b.convert(Class::Address, start), rest]
-            });
-            return ByteRun {
-                address,
-                len,
-                buffer: None,
-            };
+        // A known list of wider numbers lies in its buffer as any other does.
+        let is_wide = element.width().is_some_and(|bits| bits > 8);
+        let known = statics[atom.0.index()].as_ref().and_then(Fact::bytes);
+        if !is_wide && let Some(known) = known {
+            return self.known_run(b, known, locals);
         }
         let lowered = locals[atom.0.index()]
             .as_ref()
@@ -149,9 +133,9 @@ impl Lowering<'_> {
         let BufferSlice { buffer, start, len } = b.list_slice(lowered.values());
         let shape = b.shape(&[element]);
         let address = b.buffer_at(BufferPosition::new(buffer, start), shape);
-        // Numbers wider than a byte are passed with how many bytes they
-        // span: the distance to where the run ends, whatever the stride.
-        let len = if element.width().is_some_and(|bits| bits > 8) {
+        // The length of a list of wider numbers is passed in bytes: the
+        // distance from its first element to its end.
+        let len = if is_wide {
             let end = b.binary(Binary::Add, start, len);
             let end = b.buffer_at(BufferPosition::new(buffer, end), shape);
             let end = b.convert(Class::Word, end);
@@ -167,9 +151,28 @@ impl Lowering<'_> {
         }
     }
 
-    /// The sequence a routine fills onto, or none where it is known to be
-    /// empty, which fills a buffer made for what is read as any filling
-    /// routine does.
+    fn known_run(&self, b: &mut Builder, Known { value, skip }: Known, locals: &Locals) -> ByteRun {
+        let bytes = self.bytes(value);
+        let known = u64::try_from(bytes.len()).expect("a length fits 64 bits");
+        let data = b.data(&bytes);
+        let at = b.address_of(data);
+        let len = b.data_len(data);
+        let [address, len] = skip.map_or([at, len], |count| {
+            let skipped = Self::skipped(b, Self::scalar(locals, count), len, Some(known));
+            let start = b.convert(Class::Word, at);
+            let start = b.binary(Binary::Add, start, skipped);
+            let rest = b.binary(Binary::Sub, len, skipped);
+            [b.convert(Class::Address, start), rest]
+        });
+        ByteRun {
+            address,
+            len,
+            buffer: None,
+        }
+    }
+
+    /// Returns the sequence that the routine fills onto. The result is `None`
+    /// if it is known to be empty, because the bytes then go to a new buffer.
     fn onto(
         &self,
         b: &mut Builder,
@@ -188,9 +191,9 @@ impl Lowering<'_> {
         (b.known_number(slice.len) != Some(0)).then_some(slice)
     }
 
-    /// The first [`PIECES`] byte strings of a list of them, as an array of
-    /// their addresses and lengths in this function's frame, and how many
-    /// it holds.
+    /// Writes the addresses and lengths of the first [`PIECES`] byte strings in
+    /// a list to an array in this function's frame. Returns the array and how
+    /// many strings it holds.
     fn pieces(
         &self,
         b: &mut Builder,
@@ -240,7 +243,7 @@ impl Lowering<'_> {
         }
     }
 
-    /// Write the address and the length of the byte string at `place` at
+    /// Writes the address and the length of the byte string at `place` to
     /// `pair`.
     fn pair(&self, b: &mut Builder, piece: &Piece, place: BufferPosition, pair: ValueId) {
         let held = self
@@ -248,14 +251,15 @@ impl Lowering<'_> {
                 b.buffer_field(class, piece.shape, place, leaf)
             })
             .expect("a byte string is carried");
-        // A short one may lie in the list itself, which the call keeps.
+        // A short string may be stored inside the list's buffer. The caller
+        // keeps that buffer live until the routine returns.
         let ByteView { address, len } = Self::byte_view(b, &held);
         let bytes = word(b, len);
         b.store(Width::Word, pair, Offset::Words(0), address);
         b.store(Width::Word, pair, Offset::Words(1), bytes);
     }
 
-    /// How a list of byte strings holds each.
+    /// Returns how a list of byte strings stores each string.
     fn piece(&self, b: &mut Builder, ty: barb::TypeId) -> Piece {
         let list = super::peeled(self.barb, ty).expect("a list is not cyclic");
         let barb::TypeShape::Sequence {
@@ -283,7 +287,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// The reported byte count exceeds the supplied capacity only on refusal.
+    /// Calls a routine that fills a new buffer. A result greater than the
+    /// capacity means that it failed.
     fn filled(b: &mut Builder, call: &Fill<'_>) -> Vec<ValueId> {
         let count = met(b, call.count, Class::Word);
         let bytes = b.shape(&[call.bytes.element]);
@@ -294,9 +299,9 @@ impl Lowering<'_> {
         Self::filled_result(b, BufferSlice::new(room, start, got), result)
     }
 
-    /// `sequence`, whose claim this takes, followed by what the routine
-    /// fills after it: in the room after it where nothing else holds its
-    /// buffer, as it grows when pushed to.
+    /// Calls a routine that adds bytes after `sequence`, whose claim this
+    /// takes. If the buffer is unshared and has room, the bytes go into it, as
+    /// with an append.
     fn filled_onto(b: &mut Builder, call: &Fill<'_>, sequence: BufferSlice) -> Vec<ValueId> {
         let count = met(b, call.count, Class::Word);
         let bytes = b.shape(&[call.bytes.element]);
@@ -319,8 +324,8 @@ impl Lowering<'_> {
             .collect()
     }
 
-    /// What the routine returns for room for `count` at `at`, and how many
-    /// bytes it filled: none where it returned an error.
+    /// Calls the routine with room for `count` bytes at `at`. Returns its
+    /// result and how many bytes it filled, which is zero if it failed.
     fn fill(b: &mut Builder, call: &Fill<'_>, at: ValueId, count: ValueId) -> [ValueId; 2] {
         let mut args = call.leading.to_vec();
         args.extend([at, count]);
@@ -338,7 +343,8 @@ impl Lowering<'_> {
         [result, got]
     }
 
-    /// How many elements a compile-time list of numbers has, of any width.
+    /// Returns how many elements a constant list of numbers has. The numbers
+    /// may have any width.
     pub(super) fn constant_length(&self, literal: barb::ConstId) -> u64 {
         let value = barb::single_field_constant(self.barb, self.barb.constant(literal));
         let barb::ConstantView::Spine(list) = value.view() else {
@@ -347,10 +353,10 @@ impl Lowering<'_> {
         u64::try_from(list.length()).expect("a length fits 64 bits")
     }
 
-    /// Read a compile-time byte string's encoding.
+    /// Returns the bytes of a constant byte string.
     ///
     /// # Panics
-    /// If the constant is not the byte string its declaration specified.
+    /// If the constant isn't a byte string.
     pub(super) fn bytes(&self, literal: barb::ConstId) -> Vec<u8> {
         let value = barb::single_field_constant(self.barb, self.barb.constant(literal));
         let barb::ConstantView::Spine(string) = value.view() else {
@@ -362,8 +368,8 @@ impl Lowering<'_> {
     }
 }
 
-/// A number a routine takes as `class`. The checks before lowering proved that
-/// it fits, but a natural that a branch bounded is still held as a natural.
+/// Converts a number to the `class` that a routine takes. Earlier checks proved
+/// that it fits, but it may still be held as a natural.
 fn number(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
     if b.class(value) == Class::Natural {
         b.convert(class, value)
@@ -372,7 +378,6 @@ fn number(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
     }
 }
 
-/// A count as a word, however narrow it was held.
 fn word(b: &mut Builder, value: ValueId) -> ValueId {
     if b.class(value) == Class::Word {
         value
@@ -381,16 +386,16 @@ fn word(b: &mut Builder, value: ValueId) -> ValueId {
     }
 }
 
-/// What a routine is passed: its arguments, the buffers they lie in, which
-/// must stay live until it returns, and the sequence it fills onto, if any.
+/// The arguments of a routine, the buffers that must stay live until it
+/// returns, and the sequence that it fills onto, if any.
 struct Passed {
     args: Vec<ValueId>,
     buffers: Vec<ValueId>,
     onto: Option<BufferSlice>,
 }
 
-/// A call of a routine that fills bytes: the arguments before its room, and
-/// how many bytes there is room for.
+/// A call to a routine that fills in bytes. `leading` are the arguments before
+/// the address of the room, and `count` is how many bytes there is room for.
 struct Fill<'a> {
     routine: FunctionId,
     leading: &'a [ValueId],
@@ -398,16 +403,15 @@ struct Fill<'a> {
     bytes: Filled,
 }
 
-/// Where a list of byte strings holds each: a field of what appends one, laid
-/// out as the shape says.
+/// The place of the string in an element of a list: field `at` of the
+/// constructor `push`, stored with `shape`.
 struct Piece {
     push: barb::CtorId,
     at: usize,
     shape: crate::ir::ShapeId,
 }
 
-/// The bytes a routine fills: what each is held as, and the type of the
-/// buffer holding them.
+/// The class of a filled element, and the type of the buffer that holds them.
 #[derive(Clone, Copy)]
 struct Filled {
     element: Class,

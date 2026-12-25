@@ -1,6 +1,6 @@
-# A fold over an empty list of tags, inside a fold over a mapped empty list:
-# before #347 Barb's schedule never settled the bounds of what was stored
-# over nothing, and the build did not end.
+# A fold over an empty list of tags is inside a fold over a mapped empty list.
+# Barb's schedule never settled the bounds of the values stored there, and the
+# build didn't end (#347).
 
 package {}
 

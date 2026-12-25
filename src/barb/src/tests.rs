@@ -1,7 +1,7 @@
 use super::*;
 
-/// `Nat`, `U8`, and `List_U8`, which between them reach every case the
-/// encoding has.
+/// Returns `Nat`, `U8` and `List_U8`, which together use every form of
+/// encoding.
 pub(super) fn types() -> (Program, TypeId, TypeId, TypeId) {
     let mut program = Program::default();
     let nat = program.declare_type("Nat");
@@ -179,7 +179,6 @@ fn a_forward_reference_is_not_a_recursive_field() {
 
 #[test]
 fn recognizes_only_valid_addition() {
-    // 2 + 2.
     let mut library = fixture::Library::new();
     let two = library.number(2);
     let add = library.add;
@@ -194,8 +193,8 @@ fn recognizes_only_valid_addition() {
     assert_eq!(facts.operation(add), Some(Operation::Add));
     assert_eq!(facts.operation(main), None, "main takes no arguments");
 
-    // The same shape, answering the argument it counted down rather than the
-    // one it kept. That is the identity on its second argument, not addition.
+    // This is like addition, but the zero case returns the argument that was
+    // counted down. It computes the identity of its second argument.
     let mut program = Program::default();
     let nat = program.declare_type("Nat");
     program.define_type(
@@ -253,8 +252,7 @@ fn avoids_expanding_large_naturals() {
         program.render()
     };
 
-    // Small enough to work out: what is left is the result, and nothing to
-    // work it out with.
+    // A small call is evaluated, so only the result is left.
     let small = value(3);
     assert!(small.contains("\n  6\n"), "{small}");
     assert!(!small.contains("add(v0, v0)"), "{small}");
@@ -264,8 +262,8 @@ fn avoids_expanding_large_naturals() {
     assert!(!large.contains("add(v0, v0)"), "{large}");
 }
 
-/// Nothing asks whether a definition stops: one iterating on what it was
-/// passed, which never comes back, is a program all the same.
+/// The validator doesn't check that definitions terminate. This one calls
+/// itself forever and must still be accepted.
 #[test]
 fn accepts_nonterminating_definitions() {
     let (mut program, nat, _, _) = types();
@@ -276,14 +274,11 @@ fn accepts_nonterminating_definitions() {
     validate(&program).expect("validation must accept nonterminating definitions");
 }
 
-/// Names that iterate together are one round, however many of them there
-/// are and whichever of them is reached first, and each is read after what
-/// it calls but those it iterates with. Of a round of three calling each
-/// other in a ring, one is kept whole so the other two may be copied in.
+/// Definitions that call each other are ordered as one group, after everything
+/// else that they call. In this ring of three, one definition is never inlined,
+/// so that the other two can be inlined into it.
 #[test]
 fn groups_mutually_recursive_functions() {
-    // one(n) -> two(n), two(n) -> three(n), three(n) -> one(n), and a
-    // main calling one.
     let mut lib = fixture::Library::new();
     let nat = lib.nat;
     let p = &mut lib.program;

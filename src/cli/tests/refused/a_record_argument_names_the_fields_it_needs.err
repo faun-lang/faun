@@ -1,0 +1,16 @@
+error: this record needs field `y`
+ --> a_record_argument_names_the_fields_it_needs.fn:3:10
+  |
+3 | expect f({x: 1}) == 1
+  |          ^^^^^^
+  |
+  = help: write the field: `y: …`
+
+error: `{x: Nat, y: Nat}` has no field `z`
+ --> a_record_argument_names_the_fields_it_needs.fn:4:23
+  |
+1 | f : {x: Nat, y: Nat} -> Nat
+  | --------------------------- function defined here
+...
+4 | expect f({x: 1, y: 2, z: 3}) == 1
+  |                       ^

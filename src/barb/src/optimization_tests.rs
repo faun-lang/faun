@@ -167,7 +167,11 @@ fn ablation_preserves_arithmetic_and_recognition() {
                 if let Some(before) = (0..original.functions().len())
                     .find(|&before| original.name(original.function(FnId::at(before)).name) == name)
                 {
-                    assert_eq!(preserved[at], recognized[before], "{name}, {schedule}");
+                    assert_eq!(
+                        preserved.operation(FnId::at(at)),
+                        recognized.operation(FnId::at(before)),
+                        "{name}, {schedule}"
+                    );
                 }
             }
             for n in 0..6 {
@@ -426,11 +430,11 @@ fn preserves_eager_effects() {
     }
     // The evaluator must decline the whole helper, even though its answer is
     // known: an error is not permission to skip an eager binding.
-    let ops = arithmetic::recognise(&original);
+    let recognised = arithmetic::recognise(&original);
     assert_eq!(
         Evaluator {
             program: &original,
-            operations: &ops
+            recognised: &recognised
         }
         .body(
             original.function(helper).body().unwrap(),
@@ -692,10 +696,10 @@ fn checks_bigint_limits_before_operating() {
         let n = b.known(value);
         b.call(mul, &[n, n])
     });
-    let ops = arithmetic::recognise(&program);
+    let recognised = arithmetic::recognise(&program);
     let evaluator = Evaluator {
         program: &program,
-        operations: &ops,
+        recognised: &recognised,
     };
     let body = program.function(test).body().unwrap();
     let mut size = Budget::new(FoldLimits {
@@ -1002,14 +1006,14 @@ fn counting(position: RecursivePosition) -> (Program, FnId, TypeId) {
 fn evaluates_loops_beyond_depth_limit() {
     let (program, count, ty) = counting(RecursivePosition::Tail);
     let value = OwnedConstant::number(program.type_info(), ty, &num_bigint::BigUint::from(1000u32));
-    let ops = arithmetic::recognise(&program);
+    let recognised = arithmetic::recognise(&program);
     let mut budget = Budget::new(FoldLimits {
         max_depth: 16,
         ..FoldLimits::default()
     });
     let result = Evaluator {
         program: &program,
-        operations: &ops,
+        recognised: &recognised,
     }
     .body(
         program.function(count).body().unwrap(),
@@ -1030,7 +1034,7 @@ fn rejects_deep_evaluation_without_spending_all_fuel() {
         ty,
         &num_bigint::BigUint::from(1_000_000u32),
     );
-    let ops = arithmetic::recognise(&program);
+    let recognised = arithmetic::recognise(&program);
     let mut budget = Budget::new(FoldLimits {
         max_depth: 16,
         ..FoldLimits::default()
@@ -1038,7 +1042,7 @@ fn rejects_deep_evaluation_without_spending_all_fuel() {
     assert_eq!(
         Evaluator {
             program: &program,
-            operations: &ops
+            recognised: &recognised
         }
         .body(
             program.function(count).body().unwrap(),
@@ -1535,7 +1539,7 @@ fn moves_a_lone_helper_into_its_loop() {
         small_callee: 0,
         ..InlineLimits::default()
     };
-    let recognised = p.recognised().clone();
+    let recognised = p.recognised();
     let mut policy = super::inline::Inlining::for_loops(&p, limits, &recognised).unwrap();
     assert_eq!(policy.loops(&p, &recognised), [caller]);
     policy.begin_function();

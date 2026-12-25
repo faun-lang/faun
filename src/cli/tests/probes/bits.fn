@@ -1,6 +1,6 @@
-# The set bits of `n` 64-bit words and the index of each one's lowest set
-# bit, added up, as a chess library counts a bitboard's squares and walks
-# them lowest first: `count_ones` and `trailing_zeros`.
+# Adds up the number of set bits in `n` 64-bit words and the index of the lowest
+# set bit in each. A chess library uses `count_ones` and `trailing_zeros` this
+# way, to count the squares of a bitboard and to visit them lowest first.
 
 package {}
 

@@ -1,7 +1,8 @@
-//! [`lower_package_to_barb`] emits Barb from a pattern-compiled program.
+//! Emits Barb from a pattern-compiled program. [`lower_package_to_barb`] is the
+//! entry point.
 //!
-//! Pattern compilation has already resolved source patterns and clause
-//! selection, so lowering can work directly from decisions.
+//! Pattern compilation has already turned the clauses and patterns into
+//! decisions, which are lowered directly.
 
 #![allow(
     clippy::too_many_lines,
@@ -33,7 +34,7 @@ fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Pas
     lower_package_to_barb(&program, cx, None)
 }
 
-/// The Barb entry preserves the source `main!` and its host parameter.
+/// Lowers a program to Barb. The program must have an entry.
 ///
 /// # Errors
 /// Reports Barb construction failures.
@@ -118,9 +119,10 @@ struct Bindings<'a> {
     function_ids: HashMap<FunctionKey, FnId>,
     widen_ids: HashMap<(Type, Type), FnId>,
     unreachable_ids: HashMap<Type, FnId>,
-    /// Comparisons are absent unless the program matches a numeral.
+    /// The functions that compare numerals, if the program matches on a
+    /// numeral.
     numerals: Option<Numerals>,
-    /// Absent unless source locations were requested.
+    /// The source locations, if they were requested.
     sources: Option<Sources<'a>>,
 }
 
@@ -262,7 +264,8 @@ impl<'a> Bindings<'a> {
             .collect()
     }
 
-    /// The target finds startup values by their field names on `Host`.
+    /// The field names must be kept, because the target finds a program's
+    /// startup values by the names of the fields of `Host`.
     fn define_record_wrapper(&mut self, ty: Type, id: TypeId, output: &mut barb::Program) {
         let wrapper = &self.plan.record_wrappers[&ty];
         let TypeKind::Record(fields) = wrapper.record.kind() else {
@@ -343,7 +346,8 @@ impl<'a> Bindings<'a> {
         }
     }
 
-    /// The split list is unknown on this path, so constant folding skips it.
+    /// Each of these definitions calls itself forever. The matched value isn't
+    /// known on a path that can't run, so constant folding skips the call.
     fn define_unreachables(&self, output: &mut barb::Program) {
         for id in self.unreachable_ids.values().copied() {
             output.define(id, |builder, parameters| {
@@ -360,7 +364,8 @@ impl<'a> Bindings<'a> {
                 if plan.is_empty() {
                     return never_returning(builder, id, parameters);
                 }
-                // Both discovery and Barb enumerate the source constructors in tag order.
+                // The plan and Barb both list the source constructors in tag
+                // order.
                 let mut cases = plan.iter();
                 builder.match_(
                     parameters[0],
@@ -407,7 +412,7 @@ impl<'a> Bindings<'a> {
         }
     }
 
-    /// These definitions use the comparison forms recognized by Barb.
+    /// Barb recognizes the comparisons in these definitions.
     fn define_numerals(&self, output: &mut barb::Program) -> Numerals {
         let nat_ty = Type::named(self.cx.prelude.nat, Vec::new());
         let bool_ty = Type::named(self.cx.prelude.bool_, Vec::new());
@@ -456,8 +461,8 @@ impl<'a> Bindings<'a> {
     }
 }
 
-/// The body of a definition that no value reaches. Its call of itself never
-/// returns, so the result fits any type.
+/// The body of a definition that is never reached. It calls itself and so never
+/// returns, which fits any result type.
 fn never_returning(builder: &mut Builder<'_>, id: FnId, parameters: &[Atom]) -> Atom {
     builder.call(id, parameters)
 }
@@ -486,7 +491,8 @@ struct EmitContext<'a> {
     unreachable_ids: &'a HashMap<Type, FnId>,
     prelude: &'a PreludeIds,
     numerals: Option<Numerals>,
-    /// The function's result type is the destination for a propagated `Error`.
+    /// The result type of the function. A propagated `Error` is returned at
+    /// this type.
     result_type: Type,
     source: Option<Source<'a>>,
 }
@@ -634,8 +640,8 @@ mod tests {
         crate::checked_for_test(&entry)
     }
 
-    /// The example's own definition spelled `suffix`, not the standard
-    /// library's.
+    /// The definition in the example whose symbol ends in `suffix`. The symbols
+    /// of the standard library start with `Mfaun_`.
     fn named(checked: &crate::Checked, suffix: &str) -> Symbol {
         checked
             .program
@@ -657,8 +663,8 @@ mod tests {
             let program = program(&checked, entry).unwrap();
             barb::test_support::validate(&program).unwrap();
             if suffix == "$$text" {
-                // Text is a wrapper around a sequence, which is all a
-                // backend needs to hold it as bytes.
+                // A `Str` wraps a sequence, and a backend can store that as
+                // bytes.
                 let text = program.function(program.entry()).result;
                 let bytes = barb::single_field(&program, text).unwrap().field;
                 assert!(matches!(
@@ -739,9 +745,9 @@ chosen = pick(12)
         let mut program = lower_package_to_barb(&program, &cx, None).unwrap();
         barb::test_support::schedule(&mut program);
         let rendered = program.render();
-        // The entry is the host's `start!` of `main!`, both inlined into it, and
-        // only the system's `exit!` is defined elsewhere. What the machine tier
-        // makes of it is the driver's test.
+        // The entry is the host's `start!` applied to `main!`, with both
+        // inlined. Only `exit!` is defined elsewhere, in the target's system
+        // module. A test of the driver covers the machine tier.
         assert!(rendered.contains("start main!() -> [] ="), "{rendered}");
         assert!(
             rendered.contains("\nexit!(v0: U8) -> [] = <external>"),
@@ -801,7 +807,8 @@ chosen = pick(12)
         let program = program(&checked, named(&checked, "$$record_entry")).unwrap();
         barb::test_support::validate(&program).unwrap();
         let body = program.function(program.entry()).body().unwrap();
-        // The printer inlines literals in field order. Evaluation follows the bindings.
+        // The printer shows literals inline, in field order. The bindings are
+        // in evaluation order.
         let numbers: Vec<_> = program
             .bindings(body.bindings)
             .iter()

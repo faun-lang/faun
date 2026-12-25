@@ -1,30 +1,31 @@
-//! Calls in tail position, made exits that become the function called.
-//! Enter through [`made_exits`].
+//! Turns calls in tail position into exits. Enter through [`made_exits`].
 //!
-//! A call is in tail position where it ends a region whose exit passes its
-//! results on unchanged, through each enclosing branch's or loop's result,
-//! to a return. As an exit nothing of the caller runs after it, so a target
-//! leaves the caller's frame before entering the function, and a chain of
-//! such calls holds one frame however long it runs.
+//! A call is in tail position if it ends a region and the region's exit passes
+//! its results on unchanged, through each enclosing branch or loop, to a
+//! return. As an exit, a call has nothing of its caller to run after it. A
+//! target can release the caller's frame before it enters the function, so a
+//! chain of such calls uses one frame, however long it is.
 //!
-//! A call stays a call where its caller would still have work after it:
-//! giving up a claim to what it passes to a borrowed parameter, a region
-//! the call reads, or a slot of its own frame that it lends. So too where
-//! the function returns other than its caller. Within a cycle of such calls
-//! the first never happens: there `ownership` makes the parameter owned.
+//! A call stays a call if its caller has work left to do. The caller may have
+//! to release a claim that it passed to a borrowed parameter, or a region that
+//! the call reads. It may have lent the function a slot of its own frame. The
+//! call also stays if the function and its caller return different classes.
+//!
+//! Within a cycle of such calls, the claim never prevents this, because
+//! `ownership` makes the parameter owned.
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::ownership::{Addresses, Borrows, held_by_address, managed};
+use super::ownership::{Addresses, Borrows, OwnedParameters, held_by_address, managed};
 use super::region::Plan;
 use super::{
     At, Class, Exit, Function, FunctionId, Op, Program, Range, RegionId, Returns, Slot, Terminator,
     ValueId,
 };
 
-/// `source` with each call in tail position that leaves its caller nothing
-/// to do written as an exit, given which parameters each function owns.
-pub(super) fn made_exits(source: &Program, owned: &[Vec<bool>], plan: &Plan) -> Program {
+/// Rewrites each call in tail position as an exit, if the caller has no work
+/// left after it. `owned` says which parameters each function owns.
+pub(super) fn made_exits(source: &Program, owned: &OwnedParameters, plan: &Plan) -> Program {
     let lent = Lent::of(source, owned, &Borrows::of(source, owned));
     let addresses = Addresses::of(source);
     let refusals = Refusals {
@@ -40,9 +41,9 @@ pub(super) fn made_exits(source: &Program, owned: &[Vec<bool>], plan: &Plan) -> 
     rewritten(source, found)
 }
 
-/// Each call in tail position whose function could take its caller's place:
-/// one with a body, returning what its caller returns or never returning,
-/// from any function but the entry.
+/// Finds the calls in tail position that could become exits. The function
+/// called must have a body, and must return the same classes as its caller or
+/// never return. Calls in the entry don't qualify.
 pub(super) fn sites(source: &Program) -> Vec<Site> {
     let mut finder = Finder {
         p: source,
@@ -60,11 +61,11 @@ pub(super) fn sites(source: &Program) -> Vec<Site> {
     finder.found
 }
 
-/// The calls of [`sites`] on a cycle of them, by caller: each one's function
-/// reaches its caller by calls in tail position.
+/// Finds the calls of [`sites`] that are on a cycle, by caller. The function
+/// called then leads back to its caller through calls in tail position.
 ///
-/// An endless chain of such calls ends going round one cycle, so a chain
-/// outside every cycle is no longer than the program has functions.
+/// An endless chain of such calls must repeat a cycle. A chain outside every
+/// cycle is no longer than the number of functions.
 pub(super) fn cycles(source: &Program) -> HashMap<FunctionId, Vec<Site>> {
     let sites = sites(source);
     let mut calls = vec![Vec::new(); source.functions().len()];
@@ -86,7 +87,7 @@ pub(super) fn cycles(source: &Program) -> HashMap<FunctionId, Vec<Site>> {
     cycles
 }
 
-/// `source` with each call `found` written as the exit of its region.
+/// Makes each call in `found` the exit of its region.
 fn rewritten(source: &Program, found: Vec<Site>) -> Program {
     let mut made = source.clone();
     for Site {
@@ -112,7 +113,7 @@ fn rewritten(source: &Program, found: Vec<Site>) -> Program {
     made
 }
 
-/// A call ending `region` of `caller`, whose results `caller` returns.
+/// A call that ends `region` and whose results `caller` returns.
 pub(super) struct Site {
     pub(super) caller: FunctionId,
     pub(super) region: RegionId,
@@ -121,8 +122,8 @@ pub(super) struct Site {
     at: At,
 }
 
-/// Whether what a region's yield or break leaves with is what its function
-/// returns, in the same places.
+/// Whether the values of a region's yield or break are exactly what its
+/// function returns, in the same order.
 #[derive(Clone, Copy, Default)]
 struct Onward {
     yields: bool,
@@ -217,13 +218,13 @@ impl Finder<'_> {
 
 #[derive(Clone, Copy)]
 struct Refusals<'a> {
-    owned: &'a [Vec<bool>],
+    owned: &'a OwnedParameters,
     plan: &'a Plan,
     lent: &'a Lent,
     addresses: &'a Addresses,
 }
 
-/// Whether nothing would be left for the caller of `site` to do after it.
+/// Returns whether the caller of `site` has no work left after the call.
 fn can_become(p: &Program, site: &Site, refusals: Refusals<'_>) -> bool {
     let Refusals {
         owned,
@@ -234,7 +235,7 @@ fn can_become(p: &Program, site: &Site, refusals: Refusals<'_>) -> bool {
     !plan.is_region_function(site.function)
         && p.values(site.args)
             .iter()
-            .zip(&owned[site.function.index()])
+            .zip(&owned[site.function])
             .all(|(&arg, &owned)| {
                 !plan.roots.contains(&arg)
                     && !addresses.is_in_buffer(arg)
@@ -243,31 +244,31 @@ fn can_become(p: &Program, site: &Site, refusals: Refusals<'_>) -> bool {
             })
 }
 
-/// The values a function's caller keeps alive until the function returns:
-/// its borrowed parameters, what is read from them, what a loop borrowing
-/// one goes round with, and objects laid out before the program runs. A
-/// tail call may pass them to a borrowed parameter, since nothing is given
-/// up after it.
+/// The values that a function's caller keeps alive until the function returns.
+///
+/// These are its borrowed parameters, what is read from them, the parameters of
+/// loops that borrow them, and constants in the image. A tail call may pass
+/// them to a borrowed parameter, because nothing has to be released after the
+/// call.
 pub(super) struct Lent(Vec<bool>);
 
 impl Lent {
-    pub(super) fn of(p: &Program, owned: &[Vec<bool>], borrows: &Borrows) -> Self {
+    pub(super) fn of(p: &Program, owned: &OwnedParameters, borrows: &Borrows) -> Self {
         let mut lent = Self::none(p);
         for (id, function) in p.functions.iter_enumerated() {
             if let Some(body) = function.body() {
-                lent.infer(p, body, &owned[id.index()], borrows);
+                lent.infer(p, body, &owned[id], borrows);
             }
         }
         lent
     }
 
-    /// No value of `p` lent, before any function is inferred.
     pub(super) fn none(p: &Program) -> Self {
         Self(vec![false; p.values_count()])
     }
 
-    /// Infer the lent values of the function of body `body`, given which of
-    /// its parameters it owns.
+    /// Finds the lent values of a function's body. `owned` says which of its
+    /// parameters the function owns.
     pub(super) fn infer(&mut self, p: &Program, body: RegionId, owned: &[bool], borrows: &Borrows) {
         for (&param, &owns) in p.values(p.region(body).params).iter().zip(owned) {
             self.0[param.index()] = !owns;
@@ -286,9 +287,9 @@ impl Lent {
                     self.0[results[0].index()] = self.is(cell);
                 }
                 Op::BufferField { buffer, .. } => {
-                    // Natural loads take a claim even on a borrowed buffer.
-                    // A returning callee that borrows the natural therefore
-                    // needs the caller to release it after the call.
+                    // Reading a natural takes a claim, even from a borrowed
+                    // buffer. If the function called only borrows the natural,
+                    // the caller must release it after the call.
                     self.0[results[0].index()] =
                         held_by_address(p.class(results[0])) && self.is(buffer);
                 }
@@ -311,9 +312,9 @@ impl Lent {
         }
     }
 
-    /// A parameter of the loop of body `body` is lent where the loop
-    /// borrows it, what it starts as is lent, and so is every parameter it
-    /// goes round with a value read from.
+    /// Marks the lent parameters of a loop. The loop must borrow the parameter,
+    /// and its first value must be lent. If a later round passes a value read
+    /// from another parameter, that one must be lent too.
     fn carried(&mut self, p: &Program, borrows: &Borrows, body: RegionId, initial: &[ValueId]) {
         let params = p.values(p.region(body).params);
         let starts = initial.iter().zip(borrows.of_loop(body));
@@ -335,8 +336,8 @@ impl Lent {
         }
     }
 
-    /// A branch's result is lent where every arm yielding one yields a lent
-    /// value in its place.
+    /// A branch's result is lent if every arm that yields yields a lent value
+    /// for it.
     fn branch(&mut self, p: &Program, arms: [RegionId; 2], results: &[ValueId]) {
         let yielded: Vec<&[ValueId]> = arms.into_iter().filter_map(|arm| p.yielded(arm)).collect();
         for (place, &result) in results.iter().enumerate() {
@@ -346,8 +347,8 @@ impl Lent {
     }
 }
 
-/// Drop the exit of each region of `region` that no longer comes back to
-/// it, where every way out of a branch it ends with now leaves.
+/// Removes the exit of each region that control no longer reaches the end of,
+/// because every path through its last branch now leaves.
 fn settle(p: &mut Program, region: RegionId) -> Transfers {
     let ops = p.regions[region].ops;
     let mut next = true;

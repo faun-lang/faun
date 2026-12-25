@@ -22,13 +22,13 @@ Entropy : [Entropy].(
   bytes!(_, count) -> drawn!([], count)
 )
 
-# `count` more random bytes after `bytes`, however few each draw returns. A
-# draw of none where some were asked is the generator having none to give.
+# Adds `count` random bytes to `bytes`, in as many draws as that takes. An empty
+# draw means that the generator has no bytes to give.
 drawn! : (List(U8), Nat) => Result(List(U8), EntropyError)
 drawn!(bytes, 0) -> Ok(bytes)
 drawn!(bytes, count) -> (
-  (more, answer) = random!(bytes, count.min(longest_read))
-  outcome(answer) is (
+  (more, result) = random!(bytes, count.min(longest_read))
+  outcome(result) is (
     Ok(drawn) if drawn > 0 then drawn!(more, count - drawn)
     _ then Error(NoEntropy)
   )

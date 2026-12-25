@@ -1,13 +1,12 @@
-//! Reading terms with what wrote each local in scope.
+//! Visits expressions together with the origin of every local in scope.
 //!
-//! A pass asking what a local read somewhere holds, a field of which match
-//! or the result of which binding, reads a body through [`visit`], which
-//! keeps the origin of every local in scope as it goes.
+//! A pass can use this to find out which binding a local is the result of, or
+//! which match it is a field of.
 
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::{Arm, Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Program, Range};
 
-/// Where a local in scope came from.
+/// The origin of a local.
 #[derive(Clone, Copy)]
 pub(super) enum Origin {
     Parameter,
@@ -19,13 +18,24 @@ pub(super) enum Origin {
     },
 }
 
-/// The origins of the parameters of `id`: what [`visit`] starts from.
+impl Origin {
+    /// The expression that the local is the result of, or `None` for a parameter or
+    /// a field.
+    pub(super) const fn binding(self) -> Option<ExprId> {
+        match self {
+            Self::Binding(expr) => Some(expr),
+            Self::Parameter | Self::Field { .. } => None,
+        }
+    }
+}
+
+/// Returns the origins of the parameters of `id`, with which [`visit`] starts.
 pub(super) fn parameters(program: &Program, id: FnId) -> Vec<Origin> {
     vec![Origin::Parameter; program.params(id).len()]
 }
 
-/// Calls `visit` with every expression of `body`, each match before its
-/// arms, and the origin of every local in scope there.
+/// Calls `visit_one` with every expression of `body` and the origins of the
+/// locals in scope there. A match comes before its arms.
 pub(super) fn visit(
     program: &Program,
     body: Body,
@@ -49,7 +59,7 @@ pub(super) fn visit(
     origins.truncate(outer);
 }
 
-/// Adds the origins of the fields `arm` of the match `matched` binds.
+/// Adds the origins of the fields of `arm`, an arm of the match `matched`.
 pub(super) fn enter(program: &Program, origins: &mut Vec<Origin>, matched: ExprId, arm: Arm) {
     let fields = program.fields(arm.ctor).len();
     origins.extend((0..fields).map(|at| Origin::Field {
@@ -59,7 +69,7 @@ pub(super) fn enter(program: &Program, origins: &mut Vec<Origin>, matched: ExprI
     }));
 }
 
-/// The number `expr` writes out, where it is one that fits.
+/// Returns the number that `expr` is a literal for, if it fits in 64 bits.
 pub(super) fn literal(program: &Program, expr: ExprId) -> Option<u64> {
     let Expr::Static(value) = program.expr(expr) else {
         return None;
@@ -70,7 +80,7 @@ pub(super) fn literal(program: &Program, expr: ExprId) -> Option<u64> {
     number.try_u64().ok()
 }
 
-/// Whether two locals are one, or bound to one constant.
+/// Returns whether two locals are the same, or are bound to the same constant.
 pub(super) fn same(program: &Program, origins: &[Origin], one: Atom, other: Atom) -> bool {
     let constant = |atom: Atom| match origins[atom.0.index()] {
         Origin::Binding(wrote) => match program.expr(wrote) {
@@ -82,8 +92,8 @@ pub(super) fn same(program: &Program, origins: &[Origin], one: Atom, other: Atom
     one == other || constant(one).is_some_and(|one| constant(other) == Some(one))
 }
 
-/// Whether `atom` is bound to a constructor with no fields: an empty
-/// sequence, where it is one.
+/// Returns whether `atom` is bound to a constructor without fields. For a list,
+/// this means that it is empty.
 pub(super) fn is_empty(program: &Program, origins: &[Origin], atom: Atom) -> bool {
     let Origin::Binding(wrote) = origins[atom.0.index()] else {
         return false;
@@ -93,8 +103,8 @@ pub(super) fn is_empty(program: &Program, origins: &[Origin], atom: Atom) -> boo
         .is_some_and(|ctor| program.fields(ctor).is_empty())
 }
 
-/// Whether an arm of `arms`, the arms of a match that takes level `level`,
-/// reads a field of what was matched.
+/// Returns whether an arm in `arms` reads a field of the matched value. `level`
+/// is the level of the match.
 pub(super) fn reads_field(program: &Program, arms: Range, level: usize) -> bool {
     program.arms(arms).iter().any(|arm| {
         let fields = program.fields(arm.ctor).len();
@@ -105,8 +115,9 @@ pub(super) fn reads_field(program: &Program, arms: Range, level: usize) -> bool 
     })
 }
 
-/// Direct callers while a pass selects walks, before it rewrites any body.
-/// A function occurs at most once per callee, even when several arms call it.
+/// For each function, the functions that call it. A caller is listed once even
+/// if it has several calls. This describes the program before a pass rewrites
+/// any body.
 pub(super) struct Callers(Vec<Vec<FnId>>);
 
 impl Callers {
@@ -136,8 +147,9 @@ impl Callers {
         self.0[id.index()].contains(&id)
     }
 
-    /// Only outside calls start the accumulator. A recognized caller may
-    /// implement its operation without executing the body we see.
+    /// Returns whether every call from another function passes an empty list
+    /// for `parameter`. A recognized caller rules this out, because the target
+    /// may compute it without running its body.
     pub(super) fn always_empty(
         &self,
         program: &Program,

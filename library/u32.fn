@@ -70,8 +70,8 @@ U32 : Nat.(
   # Returns the value modulo 2^32, its low 32 bits, without checking that
   # it fits.
   #
-  # It takes any value with a `to_int`, so it narrows a `Nat`, an `Int` or a
-  # wider word. The reduction is modular, so `-1` gives the largest word. See
+  # The value can be a `Nat`, an `Int`, another word or any other type with a
+  # `to_int`. A negative integer wraps too, so `-1` gives the largest word. See
   # also `from_nat`, which rejects a natural that does not fit.
   wrap : a -> U32 where a.to_int : a -> Int
   wrap(value) -> U32(residue(value.to_int()))
@@ -103,7 +103,7 @@ U32 : Nat.(
 
   # Returns the word's value as an integer.
   #
-  # It lets `wrap` take a word.
+  # The `wrap` of another word type calls this to convert between widths.
   to_int : U32 -> Int
   to_int(U32(value)) -> Int.of_nat(value)
   expect U32.wrap(70000).to_int() == 70000
@@ -127,8 +127,7 @@ U32 : Nat.(
 
   # Divides, rounding down. Dividing by zero gives zero.
   #
-  # It never fails, as for `Nat`. The quotient is never larger than the
-  # dividend, so it never wraps.
+  # The quotient is at most the dividend, so it always fits in the word.
   div : (U32, U32) -> U32
   div(U32(a), U32(b)) -> U32(a / b)
   expect U32.wrap(7) / 2 == 3
@@ -171,7 +170,7 @@ U32 : Nat.(
 
   # Returns how far apart two words are, in either order.
   #
-  # A difference `a - b` wraps below zero instead.
+  # In contrast, `a - b` wraps when `b` is larger.
   distance : (U32, U32) -> U32
   distance(a, b) -> if a <= b then b - a else a - b
   expect U32.wrap(3).distance(5) == 2 & U32.wrap(5).distance(3) == 2
@@ -179,9 +178,9 @@ U32 : Nat.(
 
   # Computes the bitwise and of two words, setting each bit that both have.
   and : (U32, U32) -> U32
-  # Two words' bits make a word, so the remainder in the clause changes
-  # nothing and costs nothing. It says the result is a word even where a word's
-  # range is still being evaluated around a loop.
+  # The result always fits in a word, so the remainder doesn't change it and
+  # adds no instructions. It gives the compiler the range of the result inside a
+  # loop, where the ranges of `a` and `b` may not be known yet.
   and(U32(a), U32(b)) -> U32((a & b) % 4294967296)
   expect (U32.wrap(12) & 10) == 8
 
@@ -224,8 +223,8 @@ U32 : Nat.(
   # Rotates the word's bits up, bringing those past the top around to the
   # bottom.
   #
-  # Only the rotation modulo 32 counts, so a rotation by 32 gives the word
-  # unchanged. See also `rotate_right`.
+  # The amount is taken modulo 32, so a rotation by 32 gives the word unchanged.
+  # See also `rotate_right`.
   rotate_left : (U32, Nat) -> U32
   rotate_left(U32(a), amount) -> (
     moved = a * 2.pow(amount % 32)
@@ -237,17 +236,20 @@ U32 : Nat.(
   # Rotates the word's bits down, bringing those past the bottom around to the
   # top.
   #
-  # It is `rotate_left` by the rest of the width, so a rotation by 32 gives the
-  # word unchanged.
+  # Rotating right by 3 is the same as rotating left by 29. The amount is taken
+  # modulo 32, so a rotation by 32 gives the word unchanged.
   rotate_right : (U32, Nat) -> U32
   rotate_right(word, amount) -> rotate_left(word, 32 - amount % 32)
   expect U32.wrap(0x80000001).rotate_right(1) == 0xc0000000
   expect U32.wrap(5).rotate_right(32) == 5
 
   # Counts the set bits.
+  #
+  # To count the clear bits, use `(!word).count_ones()`.
   count_ones : U32 -> Nat
-  # Counted in place a pair, then a nibble, then a byte at a time, and the
-  # bytes summed by one multiplication: Hacker's Delight's count, with no loop.
+  # The method from Hacker's Delight, which needs no loop. It counts the set
+  # bits in each pair, then in each group of four, then in each byte, and adds
+  # the bytes with one multiplication.
   count_ones(word) -> (
     pairs = word - (word.shift_right(1) & 0x55555555)
     nibbles = (pairs & 0x33333333) + (pairs.shift_right(2) & 0x33333333)
@@ -260,31 +262,9 @@ U32 : Nat.(
 
   expect U32.wrap(0x80000000).count_ones() == 1
 
-  # Counts the clear bits.
-  #
-  # Zero gives 32, the width. See also `count_ones`.
-  count_zeros : U32 -> Nat
-  count_zeros(word) -> count_ones(!word)
-  expect U32.wrap(0x00058000).count_zeros() == 29
-  expect U32.wrap(0).count_zeros() == 32
-  expect U32.wrap(0xffffffff).count_zeros() == 0
-
-  expect U32.wrap(0x80000000).count_zeros() == 31
-
-  # Counts the set bits above the highest clear bit.
-  #
-  # A word with every bit set gives 32, the width. See also `leading_zeros`.
-  leading_ones : U32 -> Nat
-  leading_ones(word) -> leading_zeros(!word)
-  expect U32.wrap(0xfffffff8).leading_ones() == 29
-  expect U32.wrap(0).leading_ones() == 0
-  expect U32.wrap(0xffffffff).leading_ones() == 32
-
-  expect U32.wrap(0x80000000).leading_ones() == 1
-
   # Counts the clear bits above the highest set bit.
   #
-  # Zero has no bit set, so it gives 32, the width.
+  # Zero has no set bits, so it gives 32, the width.
   leading_zeros : U32 -> Nat
   leading_zeros(word) -> (
     pairs = word | word.shift_right(1)
@@ -300,23 +280,12 @@ U32 : Nat.(
   expect U32.wrap(1).leading_zeros() == 31
   expect U32.wrap(0x80000000).leading_zeros() == 0
 
-  # Counts the set bits below the lowest clear bit.
-  #
-  # A word with every bit set gives 32, the width. See also `trailing_zeros`.
-  trailing_ones : U32 -> Nat
-  trailing_ones(word) -> trailing_zeros(!word)
-  expect U32.wrap(0x1fffffff).trailing_ones() == 29
-  expect U32.wrap(0).trailing_ones() == 0
-  expect U32.wrap(0xffffffff).trailing_ones() == 32
-
-  expect U32.wrap(1).trailing_ones() == 1
-
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
-  # Zero has no bit set, so it gives 32, the width. See also `trailing_ones`.
+  # Zero has no set bits, so it gives 32, the width. See also `leading_zeros`.
   trailing_zeros : U32 -> Nat
-  # Subtracting one sets every bit below the lowest set bit, and the complement
-  # has only those of them that were clear.
+  # `!word & (word - 1)` sets exactly the bits below the lowest set bit of
+  # `word`, or every bit when `word` is zero.
   trailing_zeros(word) -> count_ones(!word & (word - 1))
   expect U32.wrap(0x00058000).trailing_zeros() == 15
   expect U32.wrap(0).trailing_zeros() == 32
@@ -327,8 +296,8 @@ U32 : Nat.(
 
   # Combines bytes, least significant first, into a word.
   #
-  # The number of bytes fixes the width, so every input converts. See also
-  # `to_le_bytes`, its inverse.
+  # The word has as many bytes as the arguments, so the conversion can't fail.
+  # See also `to_le_bytes`, its inverse.
   of_le_bytes : (U8, U8, U8, U8) -> U32
   of_le_bytes(a, b, c, d) -> of_u8(a)
     | shift_left(of_u8(b), 8)
@@ -377,13 +346,14 @@ U32 : Nat.(
   inspect(U32(value)) -> value.inspect()
 )
 
-# The digits after any sign: at least one, and nothing else.
+# Parses the text after any sign, which must be one or more digits.
 u32_unsigned : List(U8) -> Result(U32, [Malformed, TooBig])
 u32_unsigned([]) -> Error(Malformed)
 u32_unsigned(digits) if digits.size() < 10 then u32_digits(digits, U32.zero)
 u32_unsigned(digits) -> u32_checked(digits, U32.zero)
 
-# Digits too few to pass the word's top, so no step can carry out of it.
+# Parses at most 9 digits. The value always fits, so no step checks for
+# overflow.
 u32_digits : (List(U8), U32) -> Result(U32, [Malformed, TooBig])
 u32_digits([], value) -> Ok(value)
 u32_digits([byte, *rest], value) -> (
@@ -392,9 +362,9 @@ u32_digits([byte, *rest], value) -> (
   else Error(Malformed)
 )
 
-# Each digit is taken while the value times ten plus it still fits. Past
-# that the rest decides between too big and malformed, as reading the
-# whole natural first would.
+# Adds digits while the value still fits. When the next digit doesn't fit,
+# checks the remaining bytes and returns `TooBig` if they are all digits or
+# `Malformed` if they are not.
 u32_checked : (List(U8), U32) -> Result(U32, [Malformed, TooBig])
 u32_checked([], value) -> Ok(value)
 u32_checked([byte, *rest], value) -> (
@@ -406,8 +376,9 @@ u32_checked([byte, *rest], value) -> (
   else Error(Malformed)
 )
 
-# The integer modulo 2^32. `NegSucc(n)` is `-(n + 1)`. Matching the
-# constructors, not `Int.mod`, leaves a natural's `wrap` one remainder.
+# The integer modulo 2^32. `NegSucc(n)` is `-(n + 1)`. Matching on the
+# constructors instead of calling `Int.mod` leaves a single remainder in the
+# `wrap` of a natural.
 residue : Int -> Nat
 residue(Pos(n)) -> n % 4294967296
 residue(NegSucc(n)) -> 4294967295 - n % 4294967296

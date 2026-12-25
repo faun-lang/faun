@@ -1,9 +1,8 @@
-//! Patterns that match nothing or match no value, and values written as
-//! patterns.
+//! Code that cannot be a pattern, and patterns that are used as values.
 
 use crate::diagnostic::{Advised, Message};
 
-/// A message quotes no longer an expression than this.
+/// The longest expression that a message quotes.
 const LONGEST_SHOWN: usize = 48;
 
 fn not_a_pattern(written: &str) -> Message {
@@ -42,8 +41,8 @@ pub fn wild_as_value() -> Message {
     pattern_as_value("_").help("name the value where it is bound, and write that name here")
 }
 
-/// `first..last`, as a value. `listed` is the list of its numbers, where they
-/// are natural.
+/// `first..last`, as a value. `listed` is code for a list of its numbers, if
+/// they are natural numbers.
 #[must_use]
 pub fn range_as_value(written: &str, listed: Option<&str>) -> Message {
     let error = pattern_as_value(written);
@@ -69,7 +68,8 @@ pub fn comparison_without_left(written: &str, compared: &str) -> Message {
     ))
 }
 
-/// A list's `*` alone, as a value, where `written` has a name after it.
+/// A `*` with nothing after it in a list. `written` is the list with a name
+/// after the `*`.
 #[must_use]
 pub fn star_needs_list(written: Option<&str>) -> Message {
     let written = written.unwrap_or("[…, *list]");
@@ -77,7 +77,8 @@ pub fn star_needs_list(written: Option<&str>) -> Message {
         .help(format!("write the list to copy: `{written}`"))
 }
 
-/// A record's `*` alone, as a value, where `written` has a name after it.
+/// A `*` with nothing after it in a record. `written` is the record with a name
+/// after the `*`.
 #[must_use]
 pub fn star_needs_record(written: Option<&str>) -> Message {
     let written = written.unwrap_or("{…, *record}");
@@ -109,7 +110,7 @@ pub fn second_star_in_pattern() -> Message {
         .note("which elements each `*` matches would be ambiguous")
 }
 
-/// `{x, *rest}`, where `written` has a `*` alone.
+/// `{x, *rest}`, as a pattern. `written` has the `*` without a name.
 #[must_use]
 pub fn named_record_rest(written: Option<&str>) -> Message {
     let written = written.unwrap_or("{x, *}");
@@ -146,8 +147,8 @@ pub fn is_needs_name() -> Message {
         .help("write a name for the whole value: `name is pattern`")
 }
 
-/// An arm whose pattern begins with an operator, which continues the line
-/// above.
+/// An arm whose pattern begins with `-`, so the parser reads it as more of the
+/// line above.
 #[must_use]
 pub fn negative_begins_line(pattern: &str) -> Message {
     Message::new("this pattern cannot begin a line")
@@ -155,7 +156,8 @@ pub fn negative_begins_line(pattern: &str) -> Message {
         .help(format!("group it: `({pattern}) then …`"))
 }
 
-/// An arm whose pattern is `==compared`, which continues the line above.
+/// An arm whose pattern is `==compared`, so the parser reads it as more of the
+/// line above.
 #[must_use]
 pub fn comparison_begins_line(compared: &str) -> Message {
     Message::new("this pattern cannot begin a line")

@@ -3,10 +3,12 @@ use crate::Options;
 use crate::machine::Allocated;
 use crate::selected::FramePointers;
 use faun_driver::test_support as faun;
-use faun_machine::targets::Target;
+use faun_machine::targets::{SymbolTable, Target, prepare};
 
 use crate::{X86_64, X86_64_LINUX};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod effects;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod floats;
 
@@ -50,7 +52,7 @@ fn allocate_with(
 fn ladder_code_size_ratchets() {
     let code = |text: &str| {
         let machine = shared::read(text).unwrap();
-        let prepared = TARGET.prepare(&machine).unwrap();
+        let prepared = prepare(&TARGET, &machine).unwrap();
         let allocated = allocate(&prepared).unwrap();
         crate::encode(&allocated, 0).bytes
     };
@@ -79,13 +81,13 @@ fn ladder_code_size_ratchets() {
         [
             ("a constant", 7),
             ("the count", 0),
-            ("the count and a constant", 15),
-            ("the low bits of a sum", 15),
-            ("the count under a guard", 15),
-            ("the count and more", 15),
-            ("a shared intermediate", 15),
-            ("a count down", 64),
-            ("a greeting", 45),
+            ("the count and a constant", 3),
+            ("the low bits of a sum", 3),
+            ("the count under a guard", 3),
+            ("the count and more", 3),
+            ("a shared intermediate", 5),
+            ("a count down", 45),
+            ("a greeting", 116),
         ]
     );
     assert_eq!(constant, [0x31, 0xFF, 0x6A, 0x3C, 0x58, 0x0F, 0x05]);
@@ -206,7 +208,7 @@ fn unsigned_division_handles_widths_and_zero() {
                 denominator,
                 constant_divisor,
             );
-            let prepared = TARGET.prepare(&program).unwrap();
+            let prepared = prepare(&TARGET, &program).unwrap();
             if !constant_divisor {
                 let expected = if dividend_bits <= 32 && divisor_bits <= 32 {
                     RegisterWidth::Low32
@@ -343,7 +345,7 @@ fn run_comparisons(left: Operand, right: Operand) -> i32 {
 #[test]
 fn early_return_saves_no_registers() {
     use crate::machine::Inst;
-    let program = TARGET.prepare(&faun_machine::programs::recurses()).unwrap();
+    let program = prepare(&TARGET, &faun_machine::programs::recurses()).unwrap();
     let allocated = allocate(&program).unwrap();
     let (_, start) = allocated
         .functions()
@@ -406,7 +408,7 @@ fn frames_of_sum(failing: Failing) -> (usize, usize) {
     use crate::machine::Inst;
     let program = recurses_and_fails(failing);
     assert_eq!(shared::status(&program), 6);
-    let program = TARGET.prepare(&program).unwrap();
+    let program = prepare(&TARGET, &program).unwrap();
     let allocated = allocate(&program).unwrap();
     let sum = program.functions_named("sum")[0];
     let starts: Vec<_> = allocated.functions().collect();
@@ -448,7 +450,7 @@ fn failure_reached_before_the_frame_opens_does_not_open_it() {
 #[test]
 fn kept_frame_pointers_chain_frames() {
     use crate::machine::{Inst, Reg, RegisterWidth};
-    let program = TARGET.prepare(&faun_machine::programs::recurses()).unwrap();
+    let program = prepare(&TARGET, &faun_machine::programs::recurses()).unwrap();
     let allocated = allocate_with(&program, FramePointers::Kept).unwrap();
     let code = allocated.instructions();
     for (function, start) in allocated.functions() {
@@ -491,7 +493,7 @@ fn chained_frames_keep_program_output() {
             .map(|(_, program, _)| program),
     );
     for program in programs {
-        let program = TARGET.prepare(&program).unwrap();
+        let program = prepare(&TARGET, &program).unwrap();
         let run = |symbols| {
             let dir = std::env::temp_dir().join(format!(
                 "faun-frames-{}-{symbols:?}-{}",
@@ -502,8 +504,11 @@ fn chained_frames_keep_program_output() {
                     .as_nanos()
             ));
             std::fs::create_dir_all(&dir).unwrap();
-            let image = TARGET.emit_with(&program, symbols);
-            let path = TARGET.write(&image, &dir.join("program")).unwrap();
+            let image = program.clone().emit(symbols).unwrap();
+            let path = TARGET
+                .image_file()
+                .write(&image, &dir.join("program"))
+                .unwrap();
             let output =
                 shared::unless_busy(|| std::process::Command::new(&path).output()).unwrap();
             std::fs::remove_dir_all(&dir).unwrap();
@@ -519,12 +524,7 @@ fn sum_beside_operand_is_one_instruction() {
     use faun_machine::ir::Class;
     // A sum bounded below 2^47 is still computed in the full register, so
     // it gives the same result as a word sum.
-    let bounded = |high| {
-        Class::Bounded(barb::Bounds {
-            low: 0,
-            high: Some(high),
-        })
-    };
+    let bounded = |high| Class::Bounded(barb::Bounds::new(0, Some(high)));
     for (operand, sum) in [
         (Class::Word, Class::Word),
         (bounded(1 << 46), bounded(1 << 47)),
@@ -537,7 +537,7 @@ fn sum_beside_operand_is_one_instruction() {
 
 fn sum_is_one_instruction(operand: faun_machine::ir::Class, sum: faun_machine::ir::Class) {
     use crate::machine::{Alu, Inst};
-    let program = TARGET.prepare(&sum_then_its_operand(operand, sum)).unwrap();
+    let program = prepare(&TARGET, &sum_then_its_operand(operand, sum)).unwrap();
     let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
     let (_, start) = allocated
@@ -627,7 +627,7 @@ fn sum_then_its_operand(
 #[test]
 fn store_folds_index_into_address() {
     use crate::machine::{Inst, MemoryWidth};
-    let program = TARGET.prepare(&stored_at_an_index()).unwrap();
+    let program = prepare(&TARGET, &stored_at_an_index()).unwrap();
     let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
     assert!(
@@ -717,7 +717,7 @@ fn kept_condition_is_not_retested() {
         let result = b.binary(Binary::Xor, once, again);
         b.ret(&[result]);
     });
-    let program = TARGET.prepare(&source).unwrap();
+    let program = prepare(&TARGET, &source).unwrap();
     let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
     assert!(
@@ -764,7 +764,7 @@ fn a_comparison_reads_memory_only_where_it_alone_reads_the_number() {
             b.ret(&result);
         });
         assert_eq!(shared::status(&source), if read_again { 7 } else { 9 });
-        let allocated = allocate(&TARGET.prepare(&source).unwrap()).unwrap();
+        let allocated = allocate(&prepare(&TARGET, &source).unwrap()).unwrap();
         let folded = allocated
             .instructions()
             .iter()
@@ -799,7 +799,7 @@ fn a_choice_of_zero_reads_the_flags_of_its_comparison() {
         let result = b.binary(Binary::Add, around[0], on[0]);
         b.ret(&[result]);
     });
-    let program = TARGET.prepare(&source).unwrap();
+    let program = prepare(&TARGET, &source).unwrap();
     let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
     assert!(
@@ -856,7 +856,7 @@ fn asks_three_things(kept: bool) -> faun_machine::ir::Program {
         }
         b.ret(&[status]);
     });
-    TARGET.prepare(&source).unwrap()
+    prepare(&TARGET, &source).unwrap().into_program()
 }
 
 /// Four, five and seven answer yes: six is neither odd nor without its
@@ -902,7 +902,7 @@ fn low_bit_branch_tests_the_value_where_it_is() {
         let result = b.binary(Binary::Xor, once, again);
         b.ret(&[result]);
     });
-    let program = TARGET.prepare(&source).unwrap();
+    let program = prepare(&TARGET, &source).unwrap();
     let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
     assert!(
@@ -938,7 +938,7 @@ fn first_function_body(program: &faun_machine::ir::Program) -> Vec<crate::machin
 #[test]
 fn shifted_index_uses_address_scale() {
     use crate::machine::Inst;
-    let program = TARGET.prepare(&swapped_at_a_scaled_index()).unwrap();
+    let program = prepare(&TARGET, &swapped_at_a_scaled_index()).unwrap();
     let body = first_function_body(&program);
     assert!(
         body.iter().any(|inst| matches!(
@@ -1046,7 +1046,7 @@ fn loops_go_round_on_their_test() {
     use crate::machine::Inst;
     for source in COUNTED_LOOPS {
         let machine = faun::lower(source, &TARGET).unwrap();
-        let program = TARGET.prepare(&machine).unwrap();
+        let program = prepare(&TARGET, &machine).unwrap();
         let allocated = allocate(&program).unwrap();
         let code = allocated.instructions();
         let starts: Vec<_> = allocated.functions().collect();
@@ -1145,7 +1145,7 @@ fn a_shift_reads_its_count_where_the_level_lets_it() {
 /// The code `source` is given at `level`, and the status it exits with.
 fn run_at(level: crate::features::Level, source: &faun_machine::ir::Program) -> (Allocated, i32) {
     let target = TARGET.at(level);
-    let program = target.prepare(source).unwrap();
+    let program = prepare(&target, source).unwrap();
     let options = Options {
         frame_pointers: FramePointers::Omitted,
         level,
@@ -1153,7 +1153,11 @@ fn run_at(level: crate::features::Level, source: &faun_machine::ir::Program) -> 
     let code = crate::linux::allocate(&program, options).unwrap();
     let dir = shared::scratch("faun-level");
     let path = target
-        .write(&target.emit(&program), &dir.join("program"))
+        .image_file()
+        .write(
+            &program.emit(SymbolTable::Omitted).unwrap(),
+            &dir.join("program"),
+        )
         .unwrap();
     let status = shared::unless_busy(|| std::process::Command::new(&path).status()).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();

@@ -114,9 +114,16 @@ Duration : [Duration(Int)].(
 
   # Returns the hasher after writing the duration's nanoseconds.
   hash_into : (Duration, h) -> h where Hasher(h)
+
+  # Returns the `Duration.of_nanoseconds` call that builds the duration.
+  #
+  # See also `to_text`, which is easier to read.
+  inspect : Duration -> Str
+  inspect(Duration(count)) -> "Duration.of_nanoseconds(${count})"
+  expect Duration.of_milliseconds(2).inspect() == "Duration.of_nanoseconds(2000000)"
 )
 
-# `nanoseconds` in the largest unit it reaches.
+# Formats `nanoseconds` in the largest unit that it reaches.
 written : Nat -> Str
 written(0) -> "0s"
 written(nanoseconds)
@@ -125,8 +132,8 @@ written(nanoseconds)
   if nanoseconds >= 1000 then in_unit(nanoseconds, 1000, 3, "µs")
   else "${nanoseconds}ns"
 
-# `nanoseconds` as whole units of `scale`, then the rest as `digits` decimals
-# with the zeros that end them dropped, then `unit`.
+# Formats `nanoseconds` in units of `scale`, with up to `digits` decimals and no
+# trailing zeros, followed by `unit`.
 in_unit : (Nat, Nat, Nat, Str) -> Str
 in_unit(nanoseconds, scale, digits, unit) -> (
   whole = (nanoseconds / scale).inspect()
@@ -135,10 +142,10 @@ in_unit(nanoseconds, scale, digits, unit) -> (
   whole.concat(fraction).concat(unit)
 )
 
-# `text` led by zeros to `width`.
+# Pads the start of `text` with zeros to `width`.
 zeros : (Str, Nat) -> Str
 zeros(text, width) -> "0".repeat(width - text.size()).concat(text)
 
-# `text` without the zeros that end it.
+# Removes trailing zeros from `text`.
 trimmed : Str -> Str
 trimmed(text) -> if text.ends_with("0") then trimmed(text.drop_suffix("0")) else text

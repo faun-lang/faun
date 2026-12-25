@@ -1,4 +1,4 @@
-# A pattern as it is written, and how one is read.
+# Parses a pattern into a tree that follows its syntax.
 
 import node {Node.*, Look.*}
 import scalars {Scalars, decoded}
@@ -20,15 +20,23 @@ Tree : [
 
 Most = Result(Nat, [Unbounded])
 
-# Why a pattern is not one.
+# The reason that a pattern is not valid.
 Problem = [
+  # A `(` has no `)`, or a `)` no `(`.
   Unbalanced,
+  # A `[` has no `]`.
   UnclosedClass,
+  # A `*`, `+`, `?` or `{` follows nothing.
   NothingToRepeat,
+  # A repetition directly follows another, as in `a**`.
   RepeatedRepeat,
-  BadRepeat,
-  BadEscape,
-  BadRange,
+  # The braces have no count, one over a thousand, or a most below the least.
+  InvalidRepeat,
+  # A backslash is followed by something that has no meaning there.
+  InvalidEscape,
+  # A range in a class ends before it starts, or an end is not one character.
+  InvalidRange,
+  # Other engines know this form, such as `(?=a)`, and this one does not.
   Unsupported,
 ]
 
@@ -52,8 +60,9 @@ tree_node(Except(tree)) -> between_scalars(Not(tree_node(tree)))
 tree_node(Repeat(tree, least, most)) -> repeated(tree_node(tree), least, most)
 tree_node(Group(_, tree)) -> tree_node(tree)
 
-# `node` where it starts and ends between scalars. One that is not empty and
-# has no complement does so by itself, since its parts match whole scalars.
+# Returns a node that matches only where `node` starts and ends between scalars.
+# A node that never matches the empty text and has no complement does so
+# already, since its parts match whole scalars.
 between_scalars : Node -> Node
 between_scalars(node) -> Concat(Assert(ScalarEdge), Concat(node, Assert(ScalarEdge)))
 
@@ -65,7 +74,8 @@ repeated(node, 0, Ok(most)) ->
 repeated(node, least, most) ->
   Concat(node, repeated(node, least - 1, most.map(|count| count - 1)))
 
-# How many bytes every match of `tree` has, where all have as many.
+# Returns the number of bytes in every match of `tree`, or `Error(Varies)` when
+# it is not known to be fixed.
 width : Tree -> Result(Nat, [Varies])
 width(Nothing | Place(_) | Repeat(_, _, Ok(0))) -> Ok(0)
 width(One(scalars)) -> scalars.width()
@@ -77,14 +87,15 @@ width(Repeat(tree, least, most)) ->
   if most == Ok(least) then Ok(width(tree)? * least) else Error(Varies)
 width(Group(_, tree)) -> width(tree)
 
-# The nodes of the parts of `tree` that have no parts. A choice between two
-# of them would be one node, which no longer tells them apart.
+# Returns the nodes of the parts of `tree` that have no parts of their own. They
+# stay separate because a choice between two classes would combine them, and
+# lose the difference.
 leaves : Tree -> List(Node)
 leaves(Sequence(a, b) | Either(a, b) | Both(a, b)) -> leaves(a).concat(leaves(b))
 leaves(Except(tree) | Repeat(tree, _, _) | Group(_, tree)) -> leaves(tree)
 leaves(tree) -> [tree_node(tree)]
 
-# The groups of `tree`, each once, in the order they open.
+# Returns the groups of `tree`, each once, in the order they open.
 group_offsets : Tree -> List(Nat)
 group_offsets(Group(offset, tree)) -> [offset, *group_offsets(tree)]
 group_offsets(Sequence(a, b) | Either(a, b) | Both(a, b)) ->
@@ -105,7 +116,7 @@ parse(bytes) -> (
   Ok(tree)
 )
 
-# The flags from `at` to the `)` after them.
+# Parses the flags from `at` to the `)` after them.
 flags : (Source, Nat) -> Result((Source, Nat), Failure)
 flags(source, at) -> source.bytes.get(at) is (
   Ok('i') then flags({caseless: True, *source}, at + 1)
@@ -115,7 +126,7 @@ flags(source, at) -> source.bytes.get(at) is (
   _ then Error({at, problem: Unsupported})
 )
 
-# Alternatives separated by `|`, from `at`.
+# Parses alternatives separated by `|`, from `at`.
 alternatives : (Source, Nat) -> Parsed
 alternatives(source, at) -> (
   (first, after) = intersection(source, at)?
@@ -124,7 +135,7 @@ alternatives(source, at) -> (
   Ok((Either(first, rest), end))
 )
 
-# Sequences separated by `&`.
+# Parses sequences separated by `&`.
 intersection : (Source, Nat) -> Parsed
 intersection(source, at) -> (
   (first, after) = sequence(source, at)?
@@ -133,7 +144,7 @@ intersection(source, at) -> (
   Ok((Both(first, rest), end))
 )
 
-# Repeated atoms one after another, up to `|`, `&`, `)` or the end.
+# Parses repeated atoms one after another, up to `|`, `&`, `)` or the end.
 sequence : (Source, Nat) -> Parsed
 sequence(source, at) -> (
   source.bytes.get(at) is Ok(byte) else return Ok((Nothing, at))
@@ -143,7 +154,7 @@ sequence(source, at) -> (
   Ok((if rest is Nothing then first else Sequence(first, rest), end))
 )
 
-# An atom and its repetition, complemented where `~` comes first.
+# Parses an atom and its repetition, or the complement of one after `~`.
 complemented : (Source, Nat) -> Parsed
 complemented(source, at) if source.bytes.get(at) == Ok('~') then (
   (inner, after) = complemented(source, at + 1)?
@@ -153,7 +164,7 @@ complemented(source, at) -> (
   (one, after) = atom(source, at)?
   repetition(source.bytes, after) is (
     Ok({least, most, end}) then (
-      if repetition(source.bytes, end) is (Ok(_) | Error({problem: BadRepeat, *}))
+      if repetition(source.bytes, end) is (Ok(_) | Error({problem: InvalidRepeat, *}))
         return Error({at: end, problem: RepeatedRepeat})
       Ok((Repeat(one, least, most), end))
     )
@@ -162,15 +173,15 @@ complemented(source, at) -> (
   )
 )
 
-# The `*`, `+`, `?` or count in braces at `at`, or `NothingToRepeat` where
-# there is none.
+# Parses the `*`, `+`, `?` or count in braces at `at`, or fails with
+# `NothingToRepeat` when there is none.
 repetition : (List(U8), Nat) -> Result({least: Nat, most: Most, end: Nat}, Failure)
 repetition(bytes, at) -> bytes.get(at) is (
   Ok('*') then Ok({least: 0, most: Error(Unbounded), end: at + 1})
   Ok('+') then Ok({least: 1, most: Error(Unbounded), end: at + 1})
   Ok('?') then Ok({least: 0, most: Ok(1), end: at + 1})
   Ok('{') then (
-    bad = {at, problem: BadRepeat}
+    bad = {at, problem: InvalidRepeat}
     (least, after) = number(bytes, at + 1).set_error(bad)?
     if bytes.get(after) == Ok('}') return Ok({least, most: Ok(least), end: after + 1})
     if bytes.get(after) != Ok(',') return Error(bad)
@@ -183,7 +194,8 @@ repetition(bytes, at) -> bytes.get(at) is (
   _ then Error({at, problem: NothingToRepeat})
 )
 
-# The decimal number at `at`, up to a thousand, and where it ends.
+# Parses the decimal number at `at`, up to a thousand, and returns where it
+# ends.
 number : (List(U8), Nat) -> Result((Nat, Nat), [Malformed])
 number(bytes, at) -> (
   digits = bytes.drop(at).keep_while(.is_ascii_digit())
@@ -191,7 +203,7 @@ number(bytes, at) -> (
   if value <= 1000 then Ok((value, at + digits.size())) else Error(Malformed)
 )
 
-# One thing to match: a group, a class, `.`, a place, an escape or a
+# Parses one thing to match: a group, a class, `.`, a place, an escape or a
 # character.
 atom : (Source, Nat) -> Parsed
 atom(source, at) -> source.bytes.get(at) is (
@@ -228,7 +240,7 @@ one(source, at) -> (
 cased : (Source, Scalars) -> Scalars
 cased(source, scalars) -> if source.caseless then scalars.caseless() else scalars
 
-# An escape or a scalar, as a class or outside one.
+# Parses an escape or a scalar, inside a class or outside one.
 member : (List(U8), Nat) -> Result((Scalars, Nat), Failure)
 member(bytes, at) if bytes.get(at) == Ok('\\') then escape(bytes, at + 1)
 member(bytes, at) -> (
@@ -236,10 +248,10 @@ member(bytes, at) -> (
   Ok((Scalars.of_scalar(scalar), at + size))
 )
 
-# What an escape stands for, from after its backslash.
+# Parses an escape, from after its backslash.
 escape : (List(U8), Nat) -> Result((Scalars, Nat), Failure)
 escape(bytes, at) -> (
-  bad = {at, problem: BadEscape}
+  bad = {at, problem: InvalidEscape}
   byte = bytes.get(at).set_error(bad)?
   if byte == 'x' return hexadecimal(bytes, at + 1).set_error(bad)
   scalars = byte is (
@@ -265,7 +277,8 @@ is_punctuation : U8 -> Bool
 is_punctuation(byte) ->
   byte < 0x80 & !byte.is_ascii_letter() & !byte.is_ascii_digit()
 
-# The scalar of two digits, or of any number in braces.
+# Parses the scalar in a hexadecimal escape: two digits, or one to six in
+# braces.
 hexadecimal : (List(U8), Nat) -> Result((Scalars, Nat), [Malformed])
 hexadecimal(bytes, at) -> (
   (digits, end) = if bytes.get(at) == Ok('{') then (
@@ -302,7 +315,7 @@ word = Scalars.range('a', 'z')
 space : Scalars
 space = Scalars.range('\t', '\r') | Scalars.of_scalar(' ')
 
-# A bracketed class from its `[` at `at`.
+# Parses a class in brackets, from its `[` at `at`.
 class : (Source, Nat) -> Parsed
 class(source, at) -> (
   negated = source.bytes.get(at + 1) == Ok('^')
@@ -312,7 +325,8 @@ class(source, at) -> (
   Ok((One(if negated then !scalars else scalars), after))
 )
 
-# The members of a class from `at` to its `]`, a `]` first being one.
+# Parses the members of a class from `at` to its `]`. A `]` that comes first is
+# a member.
 members : (List(U8), Nat, Nat, Scalars, Nat) -> Result((Scalars, Nat), Failure)
 members(bytes, at, first, found, opened) -> (
   byte = bytes.get(at).set_error({at: opened, problem: UnclosedClass})?
@@ -321,7 +335,7 @@ members(bytes, at, first, found, opened) -> (
   if bytes.get(after) != Ok('-') | bytes.get(after + 1) is (Ok(']') | Error(_)) return
     members(bytes, after, first, found | low, opened)
   (high, end) = member(bytes, after + 1)?
-  bad = {at, problem: BadRange}
+  bad = {at, problem: InvalidRange}
   from = low.single().set_error(bad)?
   to = high.single().set_error(bad)?
   if from > to return Error(bad)

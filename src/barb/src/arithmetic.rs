@@ -1,17 +1,17 @@
-//! Recognize arithmetic and sequence length from induction equations.
+//! Recognizes arithmetic and the length of a list from the recursive equations
+//! that define them.
 //!
-//! Bounded normalization removes aliases and expands nonrecursive helpers. A
-//! bodyless call prevents recognition.
+//! Each body is first normalized within a budget, which removes aliases and
+//! expands helpers that aren't recursive. A definition that calls one without a
+//! body can't be recognized.
 
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
 
 use super::constant::{ConstantView, Shape};
+use super::recognised::{Meaning, Recognised};
 use super::shape;
-use super::walk::within;
-use super::{
-    Body, CtorId, Expr, FnId, Operation, Program, SequenceOperation, TypeId, TypeShape, type_shape,
-};
+use super::{Body, CtorId, Expr, FnId, Operation, Program, TypeId, TypeShape, type_shape};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Term {
@@ -21,7 +21,8 @@ enum Term {
     Constructor(CtorId, Vec<Self>),
     Recursive(Vec<Self>),
     Known(Operation, Vec<Self>),
-    /// The recursive bitwise call remains opaque during normalization.
+    /// A recursive call of a function that computes a bitwise operation.
+    /// Normalization doesn't look into it.
     Walk(Operation, Vec<Self>),
     Match(Box<Self>, Vec<(CtorId, Self)>),
 }
@@ -52,41 +53,52 @@ pub(super) fn natural(program: &Program, ty: TypeId) -> Option<(CtorId, CtorId)>
     (program.fields(cons).len() == 1).then_some((nil, cons))
 }
 
-pub(super) fn recognise(program: &Program) -> Vec<Option<Operation>> {
-    let mut found = vec![None; program.functions().len()];
-    let mut walks = vec![None; found.len()];
-    let mut unknown: Vec<_> = (0..found.len())
-        .map(FnId::at)
-        .filter(|&id| combines_naturals(program, id))
-        .map(|id| (id, comes_back(program, id)))
-        .collect();
-    // Arithmetic dependencies can be declared in either order.
-    loop {
-        let before = unknown.len();
-        unknown.retain(|&(id, comes_back)| {
-            if program.params(id).len() > 2 {
-                let walk = || {
-                    accumulator(program, id, &found).or_else(|| exponentiation(program, id, &found))
+/// Find the functions that compute an [`Operation`] on natural numbers.
+pub(super) fn recognise(program: &Program) -> Recognised {
+    let graph = program.graph();
+    let recursive = graph.recursive();
+    let mut found = Recognised::none(program.functions().len());
+    let mut walks = vec![None; program.functions().len()];
+    // An operation is recognized from the operations that it calls, so those come
+    // first. Functions that call each other may need several attempts.
+    for round in &graph.rounds {
+        let mut unknown: Vec<_> = (round.iter().copied())
+            .filter(|&id| combines_naturals(program, id))
+            .collect();
+        loop {
+            let before = unknown.len();
+            unknown.retain(|&id| {
+                let recursive = recursive[id.index()];
+                if program.params(id).len() > 2 {
+                    let walk = || {
+                        accumulator(program, id, &found)
+                            .or_else(|| exponentiation(program, id, &found))
+                    };
+                    walks[id.index()] = recursive.then(walk).flatten();
+                    return walks[id.index()].is_none();
+                }
+                let equation = || {
+                    recognise_one(program, id, &found)
+                        .or_else(|| recognise_columns(program, id, &found))
                 };
-                walks[id.index()] = comes_back.then(walk).flatten();
-                return walks[id.index()].is_none();
+                let operation = (recursive.then(equation).flatten())
+                    .or_else(|| started(program, id, &found, &walks));
+                if let Some(operation) = operation {
+                    found.insert(id, Meaning::Arithmetic(operation));
+                }
+                operation.is_none()
+            });
+            if unknown.is_empty() || unknown.len() == before || round.len() == 1 {
+                break;
             }
-            let equation = || {
-                recognise_one(program, id, &found)
-                    .or_else(|| recognise_columns(program, id, &found))
-            };
-            found[id.index()] = (comes_back.then(equation).flatten())
-                .or_else(|| started(program, id, &found, &walks));
-            found[id.index()].is_none()
-        });
-        if unknown.len() == before {
-            return found;
         }
     }
+    found
 }
 
-/// Whether `id` could be an operation on two naturals, or a walk working
-/// one out: it takes two to four of one natural type.
+/// Returns whether `id` has the parameters of an operation on naturals, or of a
+/// recursive helper for one. It must take two to four parameters of the same
+/// natural type.
 fn combines_naturals(program: &Program, id: FnId) -> bool {
     let Some((ty, rest)) = program.params(id).split_first() else {
         return false;
@@ -98,34 +110,7 @@ fn combines_naturals(program: &Program, id: FnId) -> bool {
         && natural(program, *ty).is_some()
 }
 
-/// Whether `id` may call itself, itself or through what it calls. Every
-/// equation but that of starting a walk needs it to.
-fn comes_back(program: &Program, id: FnId) -> bool {
-    /// The most definitions looked through.
-    const REACHED: usize = 32;
-    let mut reached = vec![id];
-    let mut at = 0;
-    while let Some(&from) = reached.get(at) {
-        at += 1;
-        let Some(body) = program.function(from).body() else {
-            continue;
-        };
-        for expr in within(program, body) {
-            let Expr::Call(callee, _) = program.expr(expr) else {
-                continue;
-            };
-            if callee == id || reached.len() == REACHED {
-                return true;
-            }
-            if !reached.contains(&callee) {
-                reached.push(callee);
-            }
-        }
-    }
-    false
-}
-
-fn recognise_one(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Option<Operation> {
+fn recognise_one(program: &Program, id: FnId, facts: &Recognised) -> Option<Operation> {
     let [a, b] = program.params(id) else {
         return None;
     };
@@ -171,7 +156,7 @@ fn recognise_one(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Op
 fn started(
     program: &Program,
     id: FnId,
-    facts: &[Option<Operation>],
+    facts: &Recognised,
     walks: &[Option<Operation>],
 ) -> Option<Operation> {
     let normal = walk(program, id, facts, 2)?.walking(walks);
@@ -191,7 +176,7 @@ fn started(
 fn walk<'a>(
     program: &'a Program,
     id: FnId,
-    facts: &'a [Option<Operation>],
+    facts: &'a Recognised,
     arity: usize,
 ) -> Option<Normal<'a>> {
     let params = program.params(id);
@@ -207,8 +192,9 @@ fn walk<'a>(
     Normal::new(program, id, facts, *ty)
 }
 
-/// The bitwise invariant is `built + place * (a op b)`.
-fn accumulator(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Option<Operation> {
+/// Recognizes a bitwise operation that works through its operands bit by bit.
+/// In every call, the result is `built + place * (a op b)`.
+fn accumulator(program: &Program, id: FnId, facts: &Recognised) -> Option<Operation> {
     let normal = walk(program, id, facts, 4)?;
     let [a, b, place, built] = [0, 1, 2, 3].map(Term::Variable);
     let zero_input =
@@ -274,8 +260,9 @@ fn halving(normal: &Normal<'_>) -> Option<Term> {
     }
 }
 
-/// Exponentiation by squaring maintains `built * base^exponent`.
-fn exponentiation(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Option<Operation> {
+/// Recognizes exponentiation by squaring. In every call, the result is
+/// `built * base^exponent`.
+fn exponentiation(program: &Program, id: FnId, facts: &Recognised) -> Option<Operation> {
     let normal = walk(program, id, facts, 3)?;
     let [base, exponent, built] = [0, 1, 2].map(Term::Variable);
     let two = Term::Number(BigUint::from(2u8));
@@ -448,17 +435,8 @@ fn simplify_known(op: Operation, args: Vec<Term>) -> Term {
     Term::Known(op, args)
 }
 
-pub(super) fn recognise_sequences(
-    program: &Program,
-    facts: &[Option<Operation>],
-) -> Vec<Option<SequenceOperation>> {
-    let counts: Vec<_> = (0..program.functions().len())
-        .map(|at| length(program, FnId::at(at), facts))
-        .collect();
-    super::sequence::recognise(program, &counts)
-}
-
-fn length(program: &Program, id: FnId, facts: &[Option<Operation>]) -> bool {
+/// Whether `id` returns the length of a list.
+pub(super) fn is_length(program: &Program, id: FnId, facts: &Recognised) -> bool {
     let [sequence] = program.params(id) else {
         return false;
     };
@@ -484,9 +462,9 @@ fn length(program: &Program, id: FnId, facts: &[Option<Operation>]) -> bool {
             .is_some_and(|step| counts.contains(&step))
 }
 
-/// Whether `id` rebuilds a natural as the same number of another natural
-/// type, one unit for each of its own.
-pub(super) fn is_conversion(program: &Program, id: FnId, facts: &[Option<Operation>]) -> bool {
+/// Returns whether `id` converts a natural to the same number in another
+/// natural type.
+pub(super) fn is_conversion(program: &Program, id: FnId, facts: &Recognised) -> bool {
     let (&[from], to) = (program.params(id), program.function(id).result) else {
         return false;
     };
@@ -516,12 +494,12 @@ fn one_more(than: Term) -> [Term; 3] {
     ]
 }
 
-// Failure to normalize a single-column equation does not rule out a two-column
-// equation.
+// A definition may match on both operands at once, so also try equations over
+// both when those over one operand fail.
 pub(super) fn recognise_columns(
     program: &Program,
     id: FnId,
-    facts: &[Option<Operation>],
+    facts: &Recognised,
 ) -> Option<Operation> {
     let [a, b] = program.params(id) else {
         return None;
@@ -549,8 +527,8 @@ fn division(normal: &Normal<'_>) -> Option<Operation> {
     }
     let base = at(succ(a.clone()), zero())?;
     let step = at(succ(a.clone()), succ(b.clone()))?;
-    for equality in normal.facts.iter().flatten().copied() {
-        let Operation::Equals { yes, no } = equality else {
+    for (_, meaning) in normal.facts.iter() {
+        let Meaning::Arithmetic(equality @ Operation::Equals { yes, no }) = meaning else {
             continue;
         };
         let rest = recur(a.clone(), succ(b.clone()));
@@ -605,21 +583,16 @@ fn comparison(normal: &Normal<'_>, result: TypeId) -> Option<Operation> {
 struct Normal<'a> {
     program: &'a Program,
     id: FnId,
-    facts: &'a [Option<Operation>],
+    facts: &'a Recognised,
     walks: &'a [Option<Operation>],
     nil: CtorId,
     cons: CtorId,
-    /// The zero and successor of a second natural type, where a definition
-    /// answers one type's numbers in another's.
+    /// The zero and successor of the result type, if that is a different
+    /// natural type.
     result: Option<(CtorId, CtorId)>,
 }
 impl<'a> Normal<'a> {
-    fn new(
-        program: &'a Program,
-        id: FnId,
-        facts: &'a [Option<Operation>],
-        ty: TypeId,
-    ) -> Option<Self> {
+    fn new(program: &'a Program, id: FnId, facts: &'a Recognised, ty: TypeId) -> Option<Self> {
         let (nil, cons) = natural(program, ty)?;
         Some(Self {
             program,
@@ -688,7 +661,7 @@ impl<'a> Normal<'a> {
                 if called == self.id {
                     return Some(Term::Recursive(fields));
                 }
-                if let Some(op) = self.facts[called.index()] {
+                if let Some(op) = self.facts.operation(called) {
                     return Some(Term::Known(op, fields));
                 }
                 if let Some(Some(op)) = self.walks.get(called.index()) {

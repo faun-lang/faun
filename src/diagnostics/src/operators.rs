@@ -3,7 +3,7 @@
 use crate::Span;
 use crate::diagnostic::{Advised, Message, PassError, Piece, Rewrite};
 
-/// A prefix operator where a reader may expect another operand.
+/// A prefix operator that may apply to other code than the reader expects.
 #[derive(Clone, Copy, Debug)]
 pub enum Prefix {
     /// `!x is P` tests `!x`.
@@ -28,7 +28,8 @@ pub fn because_of_prefix(error: PassError, prefix: Prefix) -> PassError {
     }
 }
 
-/// Two operators that bind in another order than the reader meant.
+/// Two operators that are grouped in another way than the author probably
+/// meant.
 #[derive(Clone, Debug)]
 pub struct Regrouped {
     pub looser: &'static str,
@@ -37,8 +38,8 @@ pub struct Regrouped {
     pub code: String,
 }
 
-/// What an error of its own would advise, such as converting a numeral, does
-/// not apply to an operand the author did not mean.
+/// Replaces the help of `error` with one about the grouping. The original help,
+/// such as converting a number, is for an operand that the author did not mean.
 #[must_use]
 pub fn because_of_grouping(
     mut error: PassError,
@@ -68,8 +69,8 @@ pub struct Operands {
     pub right: Span,
 }
 
-/// `A + 3` as `A.add(A, 3)`, where the constructor `A` has the name of its
-/// type, `owner`.
+/// Suggests `A.add(A, 3)` for `A + 3`, where the constructor `A` has the same
+/// name as its type, `owner`.
 #[must_use]
 pub fn called_on_type(owner: &str, method: &str, Operands { left, right }: Operands) -> Rewrite {
     Rewrite {

@@ -1,6 +1,6 @@
-# What a program can do outside itself. `main!` is passed a `Host`, whose
-# fields are capabilities: a function can open a file or read the time only
-# if it is passed the capability to.
+# A program's access to everything outside it. `main!` is passed a `Host`, and
+# each of its fields is a capability. A function can open a file or read the
+# time only if you pass it that capability.
 #
 # To name a type from here in a signature, import it from `faun.host`.
 #
@@ -22,6 +22,7 @@ import shared.types {
   ReadError,
   LinesError,
   WriteError,
+  SyncError,
   CloseError,
   EntropyError,
   Instant,
@@ -34,12 +35,15 @@ import streams {Stdin.*, Stdout.*, Stderr.*, dbg_shown}
 import files {Files.*, InputFile, OutputFile, EditFile}
 import text {arguments}
 import entropy {Entropy.*}
+import environment {Environment}
+import calls {read_environment!}
 import clocks {WallClock.*, MonotonicClock.*}
 import system {command_unit!, exit!: system_exit!}
 
 export {
   # The program
   Host.*,
+  Environment,
   # Streams
   Stdin,
   Stdout,
@@ -66,11 +70,13 @@ export {
   ReadError,
   LinesError,
   WriteError,
+  SyncError,
   CloseError,
   EntropyError,
 }
 
-# A program is `start!` of its `main!`, so what `main!` takes is said here.
+# A program runs as `start!(main!)`, so this signature gives the type of
+# `main!`.
 start! : (Host => []) => []
 start!(main!) -> main!(Host({
   stdin: Stdin,
@@ -82,7 +88,7 @@ start!(main!) -> main!(Host({
   wall_clock: WallClock,
 }))
 
-# What `main!` is passed: the capabilities a program has on its target.
+# The capabilities that `main!` is passed, which depend on the target.
 #
 # ```faun
 # main!(host) -> (
@@ -95,11 +101,11 @@ Host : {
   stdin: Stdin,
   stdout: Stdout,
   stderr: Stderr,
-  # The files beneath where the program runs.
+  # The files under the working directory.
   files: Files,
   # Cryptographically secure random bytes.
   entropy: Entropy,
-  # The monotonic clock: moments to measure between, never the time of day.
+  # The clock for measuring elapsed time.
   monotonic_clock: MonotonicClock,
   # The clock for reading the date and time of day.
   wall_clock: WallClock,
@@ -112,6 +118,11 @@ Host : {
   # program name.
   args! : Host => List(List(U8))
   args!(_) -> arguments(units_from!(0, []))
+
+  # Returns the environment variables the program was started with. They often
+  # hold secrets, so pass a library only those it needs.
+  environment! : Host => Environment
+  environment!(_) -> read_environment!({})
 
   # Writes the text to standard output. Exits with status 1 on failure.
   #
@@ -133,6 +144,16 @@ Host : {
   print_lines!(host, lines) -> write_every_line!(host.stdout, [], lines) is (
     Ok(_) then {}
     Error(_) then host.exit!(1)
+  )
+
+  # Writes the text followed by a newline to standard error. Ignores a failure
+  # to write, since there is nowhere left to report it.
+  #
+  # Use `host.stderr.write!` to handle the error yourself.
+  eprintln! : (Host, Str) => {}
+  eprintln!(host, text) -> (
+    _ = host.stderr.write!("${text}\n".to_utf8())
+    {}
   )
 
   # Runs the app with the command-line arguments, prints its result followed
@@ -187,8 +208,8 @@ Host : {
   )
 )
 
-# The units of the command line from `place` on, after `units`, each as two
-# bytes, the less significant first.
+# Returns `units` followed by the units of the command line from `place` on,
+# each as two bytes with the less significant first.
 units_from! : (Nat, List(U8)) => List(U8)
 units_from!(place, units) -> command_unit!(place) is (
   0 then units

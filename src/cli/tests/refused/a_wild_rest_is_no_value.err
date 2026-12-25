@@ -1,0 +1,7 @@
+error: `_` is a pattern, not a value
+ --> a_wild_rest_is_no_value.fn:1:14
+  |
+1 | f(x) -> [x, *_]
+  |              ^
+  |
+  = help: name the value where it is bound, and write that name here

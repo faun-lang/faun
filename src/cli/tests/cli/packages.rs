@@ -1,7 +1,11 @@
-//! A package is checked whole: every definition it writes that can be checked
-//! on its own is checked, whether or not anything calls it. An entry defining
-//! `main!` makes it an application, whose Barb starts there; without one it
-//! is a library, which the frontend checks and which never reaches Barb.
+//! Tests that `faun` checks a whole package. It checks every definition that
+//! can be checked by itself, whether or not anything calls it.
+//!
+//! A package whose entry defines `main!` is an application, and its Barb starts
+//! there. Any other package is a library, which only the frontend checks.
+
+use std::path::Path;
+use std::process::Command;
 
 use crate::support::Package;
 
@@ -48,9 +52,9 @@ fn builds_only_reachable() {
     faun_driver::compile_barb(barb, &X86_64_LINUX, SymbolTable::Omitted).unwrap();
 }
 
-/// The guard is a `Bool` evaluated before the match that builds the value,
-/// yet it bounds the field: a number read back out of the wrapper is a word
-/// below the guard's bound, not a natural of any size.
+/// `fits(n)` is evaluated before the match that builds `Small(n)`, but it still
+/// bounds the field. A number read back out of a `Small` is a machine word
+/// below that bound.
 #[test]
 fn bool_guard_bounds_match() {
     let package = Package::verbatim(
@@ -133,7 +137,8 @@ fn specializes_loop_per_string() {
     let rendered = barb.program().render();
     assert!(!rendered.contains("List.any"), "{rendered}");
     assert!(!rendered.contains("\nseek("), "{rendered}");
-    // Knowing its string decides nothing in `count`, so there is one.
+    // Knowing the string doesn't simplify `count`, so both calls share one
+    // copy.
     let counts = rendered
         .lines()
         .filter(|line| line.starts_with("count"))
@@ -186,8 +191,8 @@ fn create_with_dependency(name: &str, entry: &str) -> Package {
     package
 }
 
-/// A dependency's expectations are its package's, not the one depending on
-/// it.
+/// A dependency's `expect`s belong to its own package, so testing this package
+/// doesn't run them.
 #[test]
 fn imports_dependency_root() {
     let package = create_with_dependency(
@@ -201,9 +206,10 @@ fn imports_dependency_root() {
     assert_eq!(tests.expectations.len(), 1);
 }
 
-/// `a & b` and `a | b` on `Bool` match on the left, with the right side in
-/// the arm where the left has not decided, even where the right has lines of
-/// its own; `a.or(b)` and `Bool.and(a, b)` evaluate both sides first.
+/// `a & b` and `a | b` evaluate the left side first and the right side only if
+/// it is needed, even when the right side takes several lines.
+///
+/// `a.or(b)` and `Bool.and(a, b)` are ordinary calls that evaluate both sides.
 #[test]
 fn bool_operators_short_circuit() {
     let package = Package::verbatim(
@@ -237,4 +243,22 @@ fn bool_operators_short_circuit() {
     let branching = body("branching");
     assert!(branching.starts_with("  match v0\n"), "{branching}");
     assert!(!branching.contains("Bool.and"), "{branching}");
+}
+
+/// The parent directory of the path `main.fn` is empty, but that of `./main.fn`
+/// is `.`.
+#[test]
+fn finds_a_clash_from_a_bare_file_name() {
+    let case = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/refused/an_import_names_a_module_or_a_dependency");
+    let output = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .args(["check", "main.fn"])
+        .current_dir(case)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("this import names both a module and a dependency"),
+        "{error}"
+    );
 }

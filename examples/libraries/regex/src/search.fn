@@ -1,10 +1,11 @@
-# Finding the matches of a pattern in a text.
+# Finds the matches of a pattern in a text.
 #
-# A search reads forward, and skips to where the next match can begin: to a
-# byte that every match has near its start, or to one that some match begins
-# with. Reading from places where no match begins could take quadratic time.
-# When that costs more than the skipping saves, the search reads the rest once
-# from the end, which finds every place a match starts.
+# A search reads forward and skips to the next place where a match can begin. If
+# every match begins with the same bytes, it looks for the two of them that are
+# likely to be rarest. Otherwise it looks for any byte that a match can begin
+# with. Trying places where no match begins could take quadratic time. When those
+# attempts have cost more than the skipping saved, the search reads the rest of
+# the text once from the end, which finds every place where a match starts.
 
 import byte_set {ByteSet}
 import node {Node.*, Look.*, backwards}
@@ -22,7 +23,7 @@ import automaton {
 
 export {Search, Match, search, first, fold_matches, matches_whole}
 
-# Where a match lies in its text, as byte offsets, `end` past its last.
+# The byte offset where a match starts, and the one after its last byte.
 Match = {start: Nat, end: Nat}
 
 Search = {
@@ -33,13 +34,15 @@ Search = {
   finish: Entries,
 }
 
-# Where a match can begin.
+# The places where a match can begin.
 Skip = [
   AtStart,
   # Only the places that reading back from the end finds.
   FromEnd,
   # Where `byte` lies `offset` bytes on.
   Before({byte: U8, offset: Nat}),
+  # The prefix has `pair` side by side, `offset` bytes from its start.
+  AtPrefix({prefix: List(U8), pair: (U8, U8), offset: Nat}),
   # At a byte whose number has `True` here.
   At(List(Bool)),
 ]
@@ -58,7 +61,11 @@ search(node) -> (
     _ if every_begins(node, TextStart) then AtStart
     _ if every_ends(node, TextEnd) then FromEnd
     [] then At(leads(forward, begin))
-    bytes then Before(rarest(bytes))
+    [byte] then Before({byte, offset: 0})
+    bytes then (
+      {pair, offset} = rarest(bytes)
+      AtPrefix({prefix: bytes, pair, offset})
+    )
   )
   {skip, forward, begin, backward: explored(backward), finish}
 )
@@ -73,7 +80,8 @@ every_begins(_, _) -> False
 every_ends : (Node, Look) -> Bool
 every_ends(node, sought) -> every_begins(backwards(node), sought)
 
-# The bytes every match begins with, and whether they are all of the match.
+# Returns the bytes that every match begins with, and whether they are the whole
+# match.
 prefix : Node -> {bytes: List(U8), whole: Bool}
 prefix(Epsilon | Assert(_)) -> {bytes: [], whole: True}
 prefix(Class(set)) -> set.to_list() is (
@@ -89,16 +97,21 @@ prefix(Concat(a, b)) -> (
 prefix(Or([node])) -> prefix(node)
 prefix(_) -> {bytes: [], whole: False}
 
-# The byte that a text is likely to have least often.
-rarest : List(U8) -> {byte: U8, offset: Nat}
+# Returns the two bytes side by side that are likely to be rarest in a text, and
+# the offset of the first.
+rarest : List(U8) -> {pair: (U8, U8), offset: Nat}
 rarest(bytes) -> bytes
+  .zip(bytes.drop(1))
   .with_index()
-  .max_on(|(_, byte)| common.find_index(|other| other == byte).ok_or(common.size()))
-  .map(|(offset, byte)| {byte, offset})
-  .ok_or({byte: 0, offset: 0})
+  .max_on(|(_, (a, b))| rarity(a) + rarity(b))
+  .map(|(offset, pair)| {pair, offset})
+  .ok_or({pair: (0, 0), offset: 0})
 expect rarest("the quiz".to_utf8()).offset == 4
 
-# The bytes most common in text, the commonest first.
+rarity : U8 -> Nat
+rarity(byte) -> common.find_index(|other| other == byte).ok_or(common.size())
+
+# The most common bytes in text, the commonest first.
 common : List(U8)
 common = " etaoinsrhldcumfpgwybvk0123456789.,\n/:-\"=".to_utf8()
 
@@ -126,7 +139,7 @@ begun(search) -> {
 most_patience : Nat
 most_patience = 256
 
-# What it costs to try a place, in bytes read.
+# The cost of trying a place, in bytes read.
 trial : Nat
 trial = 8
 
@@ -148,7 +161,7 @@ next(search, bytes, scan) -> (
   )
 )
 
-# The next place where a match may start, and the places left after it.
+# Returns the next place where a match may start, and the known places after it.
 next_start : (
   Search, List(U8), Scan
 ) -> Result((Nat, Result(List(Nat), [NotRead])), [Missing])
@@ -169,14 +182,33 @@ starts_left : (Search, List(U8), Nat) -> List(Nat)
 starts_left({backward, finish, *}, bytes, from) ->
   starts(backward, finish, bytes, bytes.size(), from)
 
-# The first place from `at` on where a match can begin.
+# Returns the first place from `at` on where a match can begin.
 candidate : (Skip, List(U8), Nat) -> Result(Nat, [Missing])
 candidate(skip, bytes, at) -> skip is (
   AtStart | FromEnd if at == 0 then Ok(0) else Error(Missing)
   Before({byte, offset}) then
     bytes.drop(at + offset).find_index(|other| other == byte).map(|index| at + index)
+  AtPrefix({prefix, pair: (first, second), offset}) then
+    prefix_index(bytes, prefix, first, second, offset, at)
   At(leads) then leading(leads, bytes, at)
 )
+
+prefix_index : (List(U8), List(U8), U8, U8, Nat, Nat) -> Result(Nat, [Missing])
+prefix_index(bytes, prefix, first, second, offset, at) -> (
+  start = at + pair_index(bytes.drop(at + offset), first, second, 0)?
+  if begins_with(bytes.drop(start), prefix) then Ok(start)
+  else prefix_index(bytes, prefix, first, second, offset, start + 1)
+)
+
+begins_with : (List(U8), List(U8)) -> Bool
+begins_with(_, []) -> True
+begins_with([byte, *bytes], [==byte, *prefix]) -> begins_with(bytes, prefix)
+begins_with(_, _) -> False
+
+pair_index : (List(U8), U8, U8, Nat) -> Result(Nat, [Missing])
+pair_index([a, b, *_], first, second, at) if a == first & b == second then Ok(at)
+pair_index([_, *rest], first, second, at) -> pair_index(rest, first, second, at + 1)
+pair_index([], _, _, _) -> Error(Missing)
 
 leading : (List(Bool), List(U8), Nat) -> Result(Nat, [Missing])
 leading(leads, bytes, at) -> (
@@ -185,11 +217,11 @@ leading(leads, bytes, at) -> (
   if leads.get(byte.to_nat()).ok_or(False) then Ok(at) else leading(leads, bytes, at + 1)
 )
 
-# The leftmost-longest match.
+# Returns the leftmost-longest match.
 first : (Search, List(U8)) -> Result(Match, [Missing])
 first(search, bytes) -> next(search, bytes, begun(search)).map(|(_, found)| found)
 
-# `state` changed by each match, leftmost first, none overlapping.
+# Folds `f` over the matches, from left to right without overlap.
 fold_matches : (Search, List(U8), s, (s, Match) -> s) -> s
 fold_matches(search, bytes, state, f) -> fold_from(search, bytes, begun(search), state, f)
 
@@ -199,7 +231,7 @@ fold_from(search, bytes, scan, state, f) -> (
   fold_from(search, bytes, after, f(state, found), f)
 )
 
-# Whether the pattern matches the whole text.
+# Returns whether the pattern matches the whole text.
 matches_whole : (Search, List(U8)) -> Bool
 matches_whole({forward, begin, *}, bytes) ->
   longest(forward, begin, bytes, 0).last == Ok(bytes.size())

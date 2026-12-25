@@ -39,7 +39,7 @@ doubled : (Bool, List(Nat)) -> List(Nat)
 doubled(is_first, xs) ->
   if is_first then xs.map(|x| x * 2) else xs.map(|y| y * 2)
 
-# Each of these differs, or has an effect.
+# No warning for these. The branches differ, or they have effects.
 picked : (Bool, Nat, Nat) -> Nat
 picked(is_first, a, _) if is_first then a
 picked(is_first, a, b) if is_first then b else a

@@ -241,8 +241,7 @@ fn generalizes_between_components() {
     crate::checked(program, &mut cx).unwrap();
 }
 
-/// A function is passed into a call; bound to a name, it would be a
-/// value a program holds.
+/// A function can be passed to a call, but a name can't be bound to one.
 #[test]
 fn rejects_function_binding() {
     let fixture = Fixture::new("check");
@@ -258,9 +257,9 @@ fn rejects_function_binding() {
     );
 }
 
-/// Data a generic definition builds from a function it is passed holds
-/// that function, though nothing it writes says so: rejected at the
-/// call, whether a record, a tuple, a list or a tag holds it.
+/// `keep(f) -> {call: f}` builds data that contains its argument. Its own code
+/// is fine, so passing it a function is an error at the call. The same holds
+/// for a tuple, a list and a tag.
 #[test]
 fn rejects_functions_in_generic_data() {
     let builders = [
@@ -303,9 +302,8 @@ fn selects_method_by_receiver() {
     );
 }
 
-/// A method several types have, called on a value nothing else says the
-/// type of, is a bound the definition carries: `flip` is generic over
-/// every type with a `not`.
+/// `flip` calls `not` on a value whose type nothing else decides. Several types
+/// have a `not`, so `flip` becomes generic over the types that have one.
 #[test]
 fn infers_bound_for_shared_method() {
     let fixture = Fixture::new("check");
@@ -323,9 +321,9 @@ fn infers_bound_for_shared_method() {
     assert_eq!(cx.symbols.text(scheme.bounds[0].member), "not");
 }
 
-/// So is a method only one type in scope has: a type out of scope may
-/// have it too, as `Stdout` has `write!` where only `Host` is
-/// imported, and `say!` is generic over both.
+/// The definition is generic even if only one type in scope has the method,
+/// because a type out of scope may have it too. For example, `Stdout` has
+/// `write!` even where only `Host` is imported.
 #[test]
 fn infers_bound_for_unique_method() {
     let fixture = Fixture::new("check");
@@ -343,8 +341,9 @@ fn infers_bound_for_unique_method() {
     assert_eq!(cx.symbols.text(scheme.bounds[0].member), "write!");
 }
 
-/// The receiver is nothing generic: what `anything` returns, which nothing
-/// decides. `Bool` is the one type in scope with a `not`, and is not chosen.
+/// Nothing decides the type that `anything` returns, and it isn't a type
+/// variable of `choose` either. The checker doesn't pick `Bool`, although it is
+/// the only type in scope with a `not`.
 #[test]
 fn an_undecided_receiver_takes_no_visible_type_s_method() {
     assert_eq!(
@@ -416,9 +415,8 @@ fn rejects_effects_in_pure_contexts() {
     );
 }
 
-/// An effect may stand anywhere in an expression an effect's body holds
-/// but where it might be skipped, which the parser rejects: an argument,
-/// an operand, a block inside one, and a branch.
+/// An effect can be called anywhere in an expression in an effect's body,
+/// unless the call might be skipped. The parser rejects those calls.
 #[test]
 fn allows_effect_inside_expression() {
     let fixture = Fixture::new("check");
@@ -440,8 +438,8 @@ fn allows_effect_inside_expression() {
     }
 }
 
-/// A constructor passed where its position wants another type says what
-/// it builds and what is wanted, rather than that there is no method.
+/// The error shows the type of the argument and the expected type, instead of a
+/// missing method.
 #[test]
 fn reports_constructor_type_mismatch() {
     let fixture = Fixture::new("check");
@@ -454,9 +452,8 @@ fn reports_constructor_type_mismatch() {
     assert_eq!(failure.labels[0].text, "expected `Nat`, found `Bool`");
 }
 
-/// A record has no `compare`: asked of one, the help names a key to order
-/// by, its first two fields in name order, rather than offering to
-/// derive what no record has.
+/// A record has no `compare`, and can't derive one. The help suggests comparing
+/// a key, made from its first two fields by name.
 #[test]
 fn suggests_record_sort_key() {
     let fixture = Fixture::new("check");
@@ -474,8 +471,8 @@ fn suggests_record_sort_key() {
     );
 }
 
-/// A type over a record is not offered a derived `compare`, which would be
-/// rejected: it is told to write one.
+/// A type that wraps a record can't derive `compare`, so the help says to write
+/// one.
 #[test]
 fn suggests_explicit_record_comparison() {
     let fixture = Fixture::new("check");
@@ -495,9 +492,8 @@ fn suggests_explicit_record_comparison() {
     );
 }
 
-/// A bodyless `compare` over a record, or over a sum with a record in a
-/// constructor, is rejected as the type's, not as the record's missing
-/// method; only a wrapper's help shows the clause to write.
+/// The error for a derived `compare` names the declared type and not the record
+/// inside it. Only a wrapper's help shows the clause to write.
 #[test]
 fn rejects_derived_record_comparison() {
     for (source, message, help) in [
@@ -534,7 +530,6 @@ fn rejects_negative_nat() {
     assert!(failure.message.contains("negative number"));
 }
 
-/// Whether the checker accepts `source`, with its message where not.
 fn checked_message(source: &str) -> Result<(), String> {
     let fixture = Fixture::new("check");
     let crate::ResolvedProgram {
@@ -586,7 +581,8 @@ fn arithmetic_leaves_the_result_type_to_the_method() {
     assert_eq!(checked_message(source), Ok(()));
 }
 
-/// A member that a bound needs takes a function as a signature does.
+/// A member that a bound requires can take a function but can't return one, as
+/// in a signature.
 #[test]
 fn a_bound_s_member_takes_a_function_and_returns_none() {
     for (member, expected) in [
@@ -617,9 +613,9 @@ fn a_bound_s_member_takes_a_function_and_returns_none() {
 
 const PAYLOAD: &str = "T1 : [A1(Nat), C1([Bad, Worse])]\n";
 
-/// A payload is the closed row its constructor declares, even where the
-/// body returns it before the constructor is chosen: the value is widened
-/// into the caller's row where it is returned.
+/// A payload has the closed row that its constructor declares, even if the body
+/// returns it before the constructor is chosen. The value is widened to the
+/// caller's row when it is returned.
 #[test]
 fn returns_a_closed_payload_matched_before_its_constructor_is_chosen() {
     for body in [
@@ -630,8 +626,8 @@ fn returns_a_closed_payload_matched_before_its_constructor_is_chosen() {
     }
 }
 
-/// The row such a body returns still takes no tag its signature lacks, and
-/// a payload's closed row still takes no row a caller may widen.
+/// The result row of such a body still accepts only the tags in its signature.
+/// The closed row of a payload still rejects a row that a caller can extend.
 #[test]
 fn returns_no_payload_row_its_signature_or_constructor_lacks() {
     for (body, message) in [
@@ -655,16 +651,18 @@ fn returns_no_payload_row_its_signature_or_constructor_lacks() {
     }
 }
 
-/// A closed row has `equals`, including one the body returns, which the
-/// comparison keeps closed: the value is widened where it is returned.
+/// A closed row has `equals`, even if the body also returns the value. The
+/// comparison keeps the row closed, and the value is widened when it is
+/// returned.
 #[test]
 fn compares_a_row_its_body_returns() {
     let source = "h0 : (Bool, Str) -> [Bad, Worse(Str)]\nh0(flag, s) -> (\n  b = if flag then Bad else Worse(s)\n  if b == Bad then Worse(s) else b\n)\n";
     assert_eq!(checked_message(source), Ok(()));
 }
 
-/// A row whose rest the caller chooses has no `equals`, nor does a row
-/// holding a type without one, and a comparison names only the row's tags.
+/// There is no `equals` for a row whose rest the caller chooses, or for a row
+/// that contains a type without one. A value can be compared only with tags in
+/// its row.
 #[test]
 fn compares_no_returned_row_without_equals() {
     for (source, message) in [
@@ -694,8 +692,8 @@ const SEALED_COUNTER: &str = "Counter : {count: Nat, step: Nat}.(\n\
     reset(Counter(fields)) -> Counter({count: 0, *fields})\n\
     )\n";
 
-/// Whether a program whose `counter` module ends in `counter` and whose
-/// entry is `main` checks.
+/// Returns whether the program checks, with the source `main` as its entry and
+/// `counter` as its module `counter`.
 fn checks_with_counter(counter: &str, main: &str) -> bool {
     let fixture = Fixture::new("check");
     fixture.write("counter.fn", counter);
@@ -755,8 +753,8 @@ fn refuses_a_sealed_type_s_field_outside_its_module() {
     ));
 }
 
-/// The message and help of the error a program whose `counter` module ends
-/// in `counter` and whose entry is `main` fails with.
+/// The message and help of the error in a program, with the source `main` as
+/// its entry and `counter` as its module `counter`.
 fn refused_with_counter(counter: &str, main: &str) -> (String, Vec<String>) {
     let fixture = Fixture::new("check");
     fixture.write("counter.fn", counter);

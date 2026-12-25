@@ -1,15 +1,19 @@
-//! `faun docs`: a package's public surface as a static website.
+//! `faun docs` writes a package's public API as a static website.
 //!
-//! The pages follow the root module's export list. A type gets a page with
-//! its methods, an exported module gets a directory, and functions stand on
-//! their module's page. Each definition shows its signature as written, the
-//! comment directly above it and its examples, as `faun test` associates
-//! them. Its source is a link where it has an address online, and otherwise
-//! folded on the page. The site needs no server and loads nothing from
-//! elsewhere: search reads a script, and the fonts are written beside it.
+//! The pages follow the root module's export list. Each type has a page with
+//! its methods, and each exported module has a directory. Functions are on the
+//! page of their module.
 //!
-//! A package may have a root module for each of several targets. Its pages are
-//! made for each and then merged, by name: see [`variants`].
+//! A definition is shown with its signature, the comment directly above it, and
+//! its examples, which `faun test` finds by the same rule. It has a link to its
+//! source if the source has an address online. Otherwise the page contains the
+//! source, folded.
+//!
+//! The site needs no server and loads nothing from elsewhere. The search index
+//! is a script, and the fonts are written with the pages.
+//!
+//! A package may have a root module for each of several targets. The pages are
+//! made for each target and then merged by name. See [`variants`].
 
 mod definitions;
 mod highlight;
@@ -25,7 +29,8 @@ use std::path::{Path, PathBuf};
 
 use faun_diagnostics::Diagnostic;
 use faun_diagnostics::commands::{cannot_create, cannot_write};
-use faun_diagnostics::warnings::undocumented;
+use faun_diagnostics::diagnostic::Message;
+use faun_diagnostics::warnings::{comment_above_header, undocumented};
 use faun_frontend::ast::{Item, Span};
 use faun_frontend::check::written_scheme;
 use faun_frontend::modules::{LoadedModule, LoadedProgram};
@@ -35,15 +40,16 @@ use definitions::{Definition, Origin, TypeDefinition};
 pub(crate) use source_links::{SourceLinks, directory_of};
 use variants::{Variants, merge};
 
-/// What a name in code or a comment links to, from the site's root.
+/// The address of each name that code or a comment can link to, from the site's
+/// root.
 pub(crate) type Links = HashMap<String, String>;
 
-/// Each checked definition's type as a signature writes it, by its module and
-/// where its first line starts.
+/// The type of each checked definition, as a signature would write it. The key
+/// is the definition's module and the byte where its first clause starts.
 pub(crate) type Inferred = HashMap<(ModuleId, u32), String>;
 
-/// The types of a checked program's definitions, for those written without a
-/// signature.
+/// Returns the types of a checked program's definitions. The pages use them for
+/// definitions without a signature.
 pub(crate) fn inferred(checked: &CheckedProgram) -> Inferred {
     let symbols = &checked.context.symbols;
     checked
@@ -57,7 +63,7 @@ pub(crate) fn inferred(checked: &CheckedProgram) -> Inferred {
         .collect()
 }
 
-/// A package as one target has it.
+/// A package as one target sees it.
 pub(crate) struct Documented {
     /// The target's title.
     pub target: &'static str,
@@ -65,8 +71,8 @@ pub(crate) struct Documented {
     pub inferred: Inferred,
 }
 
-/// Writes the documentation of a package into `directory`, and returns a
-/// warning for each public definition with no comment.
+/// Writes the documentation of a package into `directory`. Returns warnings,
+/// such as one for each public definition with no comment.
 ///
 /// # Errors
 /// Reports a file that cannot be written.
@@ -106,7 +112,8 @@ fn root_name(program: &LoadedProgram) -> String {
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned())
 }
 
-/// The standard library's own package contains the prelude.
+/// Returns whether the package is the standard library, which is the only one
+/// that contains the prelude.
 fn is_standard_library(program: &LoadedProgram) -> bool {
     program.package.contains(&program.prelude)
 }
@@ -121,7 +128,7 @@ fn package_name<'a>(program: &LoadedProgram, root: &'a str) -> PackageName<'a> {
     }
 }
 
-/// What the pages call the package.
+/// The package's name, as the pages write it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PackageName<'a> {
     pub title: &'a str,
@@ -153,10 +160,11 @@ pub(crate) struct Page {
     pub title: String,
     pub kind: PageKind,
     pub comment: Variants<String>,
-    /// A type's declaration, as its export shows it.
+    /// A type's declaration. It shows the constructors only if the module
+    /// exports them.
     pub declaration: Option<Variants<String>>,
     pub definitions: Vec<Variants<Definition>>,
-    /// The types and modules a module page leads to.
+    /// The types and modules that a module's page links to.
     pub children: Vec<Child>,
 }
 
@@ -165,7 +173,7 @@ impl Page {
         self.path == other.path
     }
 
-    /// Adds what the same page has on a target documented after this one's.
+    /// Adds the same page as it is on a target documented after this one's.
     fn join(&mut self, other: Self) {
         self.comment.extend(other.comment);
         if let (Some(known), Some(more)) = (&mut self.declaration, other.declaration) {
@@ -199,11 +207,12 @@ pub(crate) struct Child {
     pub path: String,
     pub kind: PageKind,
     pub summary: Variants<String>,
-    /// The comment in the export list that it comes under.
+    /// The comment above it in the export list.
     pub heading: Option<String>,
 }
 
-/// What has been warned of. A definition that several targets share is one.
+/// The warnings so far, with the place of each. A definition that several
+/// targets share gets only one.
 #[derive(Default)]
 struct Warnings {
     given: Vec<Diagnostic>,
@@ -220,7 +229,8 @@ impl Pages<'_> {
     fn all(&self) -> Vec<Page> {
         let program = self.program();
         let mut pages = self.module(program.entry, &root_name(program), "");
-        // Only there is the target's host mounted, as `faun.host`.
+        // Only the standard library's site includes the target's host, as
+        // `faun.host`.
         if is_standard_library(program) {
             let host = self.module(program.host, "host", "host/");
             pages[0].children.push(child("host", None, &host[0]));
@@ -237,11 +247,14 @@ impl Pages<'_> {
         Variants::on(self.documented.target, value)
     }
 
-    /// The page of `id` and the pages beneath it. `directory` ends in `/`
-    /// unless it is the root.
+    /// Returns the page of the module `id`, then the pages below it.
+    /// `directory` ends in `/`, or is empty for the root.
     fn module(&self, id: ModuleId, title: &str, directory: &str) -> Vec<Page> {
         let module = self.program().module(id);
         let source = self.program().source(id).text();
+        if let Some(header) = definitions::header_below_comment(source) {
+            self.warn(id, header, comment_above_header());
+        }
         let mut page = Page {
             path: format!("{directory}index.html"),
             title: title.to_owned(),
@@ -292,7 +305,8 @@ impl Pages<'_> {
             sealed: name.to_owned(),
             methods: Vec::new(),
         });
-        // A module mainly contains one type, so its comment describes it.
+        // A module mainly contains one type, so the module's comment describes
+        // the type.
         let comment = if comment.is_empty() && id != self.program().entry {
             definitions::module_comment(source)
         } else {
@@ -327,18 +341,22 @@ impl Pages<'_> {
         ))
     }
 
-    /// `definition` with its link, warned of where it has no comment.
+    fn warn(&self, id: ModuleId, span: Span, warning: Message) {
+        let mut warnings = self.warnings.borrow_mut();
+        let place = (self.program().module(id).path.clone(), span.start);
+        if warnings.places.insert(place) {
+            let warning = warning.at_source(self.program().source(id), span);
+            warnings.given.push(warning.into_warning());
+        }
+    }
+
+    /// Adds the signature and the link to the source. Warns if the definition
+    /// has no comment.
     fn placed(&self, id: ModuleId, prefix: &str, definition: Definition) -> Definition {
         let file = &self.program().module(id).path;
-        if definition.comment.is_empty() {
-            let mut warnings = self.warnings.borrow_mut();
-            let place = (file.clone(), definition.name_span.start);
-            if warnings.places.insert(place) {
-                let warning = undocumented(&format!("{prefix}{}", definition.name))
-                    .at_source(self.program().source(id), definition.name_span)
-                    .into_warning();
-                warnings.given.push(warning);
-            }
+        if definition.comment.is_empty() && !definition.is_derived {
+            let warning = undocumented(&format!("{prefix}{}", definition.name));
+            self.warn(id, definition.name_span, warning);
         }
         let signature =
             (definition.signature.clone()).or_else(|| self.inferred_signature(id, &definition));
@@ -356,8 +374,9 @@ impl Pages<'_> {
         }
     }
 
-    /// The signature the checker inferred for a definition written without
-    /// one. A value's type is its result's, as its signature would write it.
+    /// Returns the signature that the checker inferred for a definition without
+    /// one. The checker gives a value such as `x = 1` the type `() -> Nat`, so
+    /// this removes the `() -> `.
     fn inferred_signature(&self, id: ModuleId, definition: &Definition) -> Option<String> {
         let ty = self
             .documented
@@ -374,7 +393,7 @@ impl Pages<'_> {
         Some(format!("{} : {ty}", definition.name))
     }
 
-    /// The module that declares a global, and its name there.
+    /// Returns the module that declares a global, and the global's name there.
     fn declared(&self, canonical: Symbol) -> (ModuleId, String) {
         let symbols = &self.program().symbols;
         let local = symbols.spelling(canonical).to_owned();
@@ -389,7 +408,8 @@ impl Pages<'_> {
         (declaring.id, local)
     }
 
-    /// What an interface binds `name` to.
+    /// Returns the entry for `name` in `bound`, which is part of a module's
+    /// interface.
     fn find<'m, T, S>(&self, bound: &'m HashMap<Symbol, T, S>, name: &str) -> Option<&'m T>
     where
         S: std::hash::BuildHasher,
@@ -407,8 +427,8 @@ struct Export {
     heading: Option<String>,
 }
 
-/// What `module` exports, in the order its export list writes it. A comment on
-/// lines of its own in the list is the heading of what follows it.
+/// Returns the names that `module` exports, in source order. A comment on a
+/// line of its own in the export list is the heading of the names after it.
 fn exports(module: &LoadedModule, source: &str) -> Vec<Export> {
     let syntax = &module.syntax;
     let mut found = Vec::new();

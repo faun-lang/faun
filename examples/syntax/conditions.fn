@@ -1,13 +1,13 @@
-# `if condition then yes else no`: an expression returning one of two
-# values, the condition a `Bool`. Only the branch it chooses is evaluated,
-# and both return one type. It takes everything after its `else`, so it
-# begins an expression: as an operand it is written in parentheses.
+# `if condition then yes else no` is an expression that returns one of two
+# values. The condition is a `Bool`, and both branches have the same type. Only
+# the chosen branch is evaluated. The `else` takes everything after it, so an
+# `if` that is an operand needs parentheses.
 
 larger : (Nat, Nat) -> Nat
 larger(a, b) -> if a > b then a else b
 
-# Several conditions are tried in order, and `else` is the result where none
-# holds. A clause's guards and an arm's are written the same way.
+# Several conditions are tried in order, and `else` gives the result when none
+# holds. The guards of a clause and of an arm are written the same way.
 sign : Int -> Str
 sign(n) -> (
   word =
@@ -21,8 +21,8 @@ sign(n) -> (
 count : Nat -> Nat
 count(n) -> if n == 0 then 0 else 1 + count(n - 1)
 
-# A branch may be a block, its bindings its own; and in a block, a line
-# beginning `if` begins one, where after a clause it would be a guard.
+# A branch can be a block with bindings of its own. In a block, a line that
+# starts with `if` is an expression. After a clause's head it would be a guard.
 spread : (Nat, Nat) -> Nat
 spread(a, b) -> (
   low = a.min(b)
@@ -32,8 +32,8 @@ spread(a, b) -> (
   )
 )
 
-# To pass a failure on, both branches return a `Result`, and the whole `if`
-# is given `?`.
+# To pass a failure on, both branches return a `Result`, and `?` goes after the
+# whole `if`.
 parsed : (Bool, Str) -> Result(Nat, [Malformed])
 parsed(strict, text) -> (
   n = (if strict then Nat.from_str(text) else Ok(0))?
@@ -48,17 +48,18 @@ expect (if True then 1 else 2) + 1 == 2
 expect parsed(True, "41") == Ok(42) & parsed(False, "x") == Ok(1)
 expect parsed(True, "x").is_error()
 
-# `value is pattern` asks whether a value has a shape, returning a `Bool`.
-# What the pattern binds is seen where the test is known to have held: the
-# rest of an `&` chain, and the `then` of an `if` asking it.
+# `value is pattern` tests whether a value matches a pattern, and returns a
+# `Bool`. The names it binds are in scope where the test is known to have held:
+# in the rest of an `&` chain, and in the `then` of an `if`.
 present : List(Result(Nat, [Gone])) -> Nat
 present(results) -> results.count(|result| result is Ok(_))
 
 doubled : Result(Nat, [Gone]) -> Nat
 doubled(r) -> if r is Ok(v) & v < 100 then v * 2 else 0
 
-# Several values at once as a tuple; alternatives grouped in parentheses;
-# a list's end; a test reading what an earlier one bound.
+# Several values can be tested at once as a tuple, and alternatives go in
+# parentheses. A pattern can match a list's end, and a test can use what an
+# earlier one bound.
 both : (Result(Nat, [Gone]), Result(Nat, [Gone])) -> Nat
 both(a, b) -> if (a, b) is (Ok(x), Ok(y)) & x <= y then y - x else 0
 
@@ -68,9 +69,9 @@ word(text) -> if text is ("get" | "fetch") then 1 else 0
 last : List(Nat) -> Nat
 last(xs) -> if xs is [*_, x] & x is 1..9 then x else 0
 
-# A name in a pattern always binds, so it is one not yet in scope: `==name`
-# compares with one that is. An `else` that leaves lets the lines below read
-# what the pattern bound.
+# A name in a pattern is always bound, so it must not be in scope already.
+# `==name` compares with a name that is. When the `else` returns early, the
+# lines after it can use the names that the pattern bound.
 inner : Result(Nat, [Gone]) -> Nat
 inner(step) -> if step is Ok(n) then n else 0
 
@@ -93,9 +94,9 @@ expect limited(Ok(3), 9) == 4 & limited(Error(Gone), 9) == 9
 expect capped(Ok(9), 9) & !capped(Ok(3), 9)
 expect [1, 2] is [_, *_] & !([] is [_, *_])
 
-# `condition else …`, a block's line: the lines after it go on where the
-# condition holds, seeing what it bound, and the `else` leaves where it
-# fails, by `return`, its value any expression, a block among them.
+# `condition else …` is a line of a block. When the condition holds, the block
+# continues with the names it bound. When it fails, the `else` returns early. A
+# `return` takes any expression, including a block.
 head_doubled : List(Nat) -> Nat
 head_doubled(xs) -> (
   xs is [x, *_] else return 0
@@ -118,7 +119,7 @@ expect checked("_12", 20) == Ok(12)
   & checked("x", 20) == Error(Invalid)
   & checked("_30", 20) == Error(Invalid)
 
-# A name both sides of an `|` bind is seen where either held.
+# A name bound on both sides of `|` is in scope when either side held.
 Shape : [Circle(Nat), Square(Nat), Dot]
 
 size : Shape -> Nat
@@ -126,8 +127,8 @@ size(shape) -> if shape is Circle(n) | shape is Square(n) then n else 0
 
 expect size(Circle(3)) == 3 & size(Square(4)) == 4 & size(Dot) == 0
 
-# `value is ( arms )`: the first arm whose pattern matches, and whose guard
-# holds, returns. An arm is a line; its value may be a block.
+# `value is ( arms )` returns the result of the first arm whose pattern matches
+# and whose guard holds. Each arm is a line, and its value can be a block.
 Reading = [Celsius(Nat), Kelvin(Nat), Missing]
 
 described : Reading -> Str
@@ -159,9 +160,9 @@ expect feels(Kelvin(301)) == "hot"
   & feels(Kelvin(3)) == "unknown"
   & feels(Missing) == "unknown"
 
-# An arm may return early in place of `then`, as an `if` line does. A
+# An arm can return early in place of `then`, as an `if` line does. A
 # condition's result always follows `then`, so an arm that returns early on a
-# condition has a block.
+# condition needs a block.
 warmest : List(Reading) -> Result(Nat, [Unreadable])
 warmest([]) -> Ok(0)
 warmest([reading, *readings]) -> (
@@ -180,8 +181,8 @@ warmest([reading, *readings]) -> (
 expect warmest([Celsius(12), Kelvin(300), Kelvin(100)]) == Ok(27)
 expect warmest([Celsius(12), Missing]) == Error(Unreadable)
 
-# Arms on a line of their own go on with nothing: each that does not leave
-# returns `{}`.
+# When arms stand on a line of their own, their value is not used, so each arm
+# that does not return early returns `{}`.
 Outcome = [Done, Skipped, Failed]
 
 completed : List(Outcome) -> Result(Nat, [Failed])
@@ -199,7 +200,7 @@ completed([outcome, *outcomes]) -> (
 expect completed([Done, Skipped, Done]) == Ok(2)
   & completed([Done, Failed]) == Error(Failed)
 
-# What a branch decides is the branch's value, bound where the branch is.
+# To use what a branch computes, bind the value of the whole `if`.
 tally : (List(Nat), Bool) -> (Nat, Nat)
 tally(xs, strict) -> (
   count = xs.size()
@@ -210,9 +211,9 @@ tally(xs, strict) -> (
 
 expect tally([1, 2], True) == (3, 6) & tally([1, 2], False) == (2, 3)
 
-# `if condition return …`, a block's line, leaves where its condition holds,
-# what the condition bound seen by the leave alone; the lines after it go on
-# where it fails.
+# `if condition return …` is a line of a block that returns early when its
+# condition holds. Only the `return` can use the names that the condition bound.
+# The block continues when the condition fails.
 explained : Result(Nat, [Bad(Str)]) -> Str
 explained(r) -> (
   if r is Error(Bad(why)) return "bad: ${why}"
@@ -224,8 +225,8 @@ expect explained(Error(Bad("x"))) == "bad: x"
   & explained(Ok(0)) == "nothing"
   & explained(Ok(2)) == "some"
 
-# What a `return` returns meets the signature as the body's last line does:
-# a closed row is rebuilt in the signature's wider one.
+# The value of a `return` is matched to the signature like that of the body's
+# last line. Here a closed row is rebuilt as the signature's wider one.
 looked_up : Nat -> Result(Nat, [Missing])
 looked_up(0) -> Error(Missing)
 looked_up(n) -> Ok(n)
@@ -240,8 +241,8 @@ expect allowed(0, True) == Error(Missing)
   & allowed(3, True) == Ok(3)
   & allowed(3, False) == Error(Refused)
 
-# A branch of an `if` never returns early: the early return has its own
-# line, above the binding.
+# A branch of an `if` cannot return early, so the early return has its own line
+# above the binding.
 priced : (Nat, Nat) -> Result(Nat, [SoldOut])
 priced(stock, price) -> (
   if stock == 0 return Error(SoldOut)
@@ -253,7 +254,7 @@ expect priced(0, 10) == Error(SoldOut)
   & priced(200, 10) == Ok(5)
   & priced(3, 10) == Ok(10)
 
-# In a lambda, `return` leaves the lambda.
+# In a lambda, `return` returns from the lambda.
 expect [0, 3, 200].map(|stock| (
   if stock == 0 return "none"
   "${stock} left"

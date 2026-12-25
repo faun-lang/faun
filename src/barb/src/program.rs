@@ -1,7 +1,6 @@
 //! This module owns Barb's program storage and construction interfaces.
 
 use rustc_hash::FxHashMap as HashMap;
-use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
@@ -11,12 +10,13 @@ use super::calls::Graph;
 use super::constant::{
     self, Constant, ConstantPool, ConstructionError, OwnedConstant, Shape, Value,
 };
-use super::facts::{Facts, Recognised};
+use super::facts::Facts;
 use super::model::{
     Arm, Atom, Body, ConstId, Ctor, CtorId, Expr, ExprId, Field, FieldDetail, FnId, Function,
     Origin, Parameter, Symbol, Type, TypeDefinition, TypeDisplay, TypeId,
 };
 use super::places::{DefinitionId, PlaceId, Places};
+use super::recognised::{Meaning, Recognised};
 use super::terms::TermArena;
 use super::types::{TypeInfo, TypeShape};
 use crate::index::{Pool, Range, append_range};
@@ -70,7 +70,7 @@ pub struct Program {
     spelled: Derived<HashMap<Box<str>, Symbol>>,
     pub(super) entry: Option<FnId>,
     /// Equivalent body rewrites preserve recognition results.
-    recognised: Derived<Recognised>,
+    recognised: Derived<OnceCell<Rc<Recognised>>>,
     graph: Derived<OnceCell<Rc<Graph>>>,
     floats_walked: bool,
     /// See [`super::Target::floats`].
@@ -271,51 +271,27 @@ impl Program {
         Rc::clone(self.graph.0.get_or_init(|| Rc::new(Graph::of(self))))
     }
 
-    pub(super) fn recognised(&mut self) -> &Recognised {
-        if !self.has_cached_recognition() {
-            self.recognised.0 = self.recognise();
-        }
-        &self.recognised.0
-    }
-
-    pub(super) fn recognition(&self) -> Cow<'_, Recognised> {
-        if self.has_cached_recognition() {
-            Cow::Borrowed(&self.recognised.0)
-        } else {
-            Cow::Owned(self.recognise())
-        }
-    }
-
-    /// Redefinition clears recognition even if the function count stays fixed.
-    const fn has_cached_recognition(&self) -> bool {
-        self.recognised.0.operations.len() == self.functions.len()
+    /// The functions that the compiler recognizes. The table is kept until
+    /// [`Self::redefined`] clears it. [`Self::replace_body`] and [`Self::write`]
+    /// keep it, so they must not change what a recognized function computes.
+    pub(super) fn recognised(&self) -> Rc<Recognised> {
+        let recognised = self.recognised.0.get_or_init(|| Rc::new(self.recognise()));
+        Rc::clone(recognised)
     }
 
     fn recognise(&self) -> Recognised {
-        let operations = super::arithmetic::recognise(self);
-        let sequences = super::arithmetic::recognise_sequences(self, &operations);
-        let floats = self
-            .functions
-            .iter()
-            .map(|function| function.float)
-            .collect();
-        let truncations = self
-            .functions
-            .iter()
-            .map(|function| function.truncation)
-            .collect();
-        let rotations = super::rotation::recognize(self, &operations);
-        let counts = super::counting::recognize(self, &operations);
-        let tags = super::tags::recognize(self, &operations);
-        Recognised {
-            operations,
-            sequences,
-            floats,
-            truncations,
-            rotations,
-            counts,
-            tags,
-        }
+        let mut found = super::arithmetic::recognise(self);
+        found
+            .search(|found, id| super::sequence::recognise(self, found, id).map(Meaning::Sequence));
+        found.search(|found, id| {
+            let function = self.function(id);
+            (function.float.map(Meaning::Float))
+                .or_else(|| function.truncation.map(Meaning::Truncation))
+                .or_else(|| super::rotation::recognise(self, found, id).map(Meaning::Rotation))
+                .or_else(|| super::counting::recognise(self, found, id).map(Meaning::BitCount))
+                .or_else(|| super::tags::recognise(self, found, id).map(Meaning::TagConversion))
+        });
+        found
     }
 
     #[cfg(test)]
@@ -326,7 +302,7 @@ impl Program {
 
     #[must_use]
     pub(crate) fn assuming(&self, assumed: &super::Assumed) -> Facts {
-        super::facts::analyze(self, self.recognition().into_owned(), assumed)
+        super::facts::analyze(self, self.recognised(), assumed)
     }
 
     pub(crate) fn for_target(
@@ -347,7 +323,7 @@ impl Program {
     }
 
     pub(super) fn redefined(&mut self) {
-        self.recognised.0 = Recognised::default();
+        self.recognised.0.take();
         self.graph.0.take();
     }
 
@@ -434,6 +410,10 @@ impl Program {
         self.types.as_slice()
     }
 
+    pub fn type_ids(&self) -> impl DoubleEndedIterator<Item = TypeId> + ExactSizeIterator + use<> {
+        self.types.ids()
+    }
+
     #[must_use]
     pub fn functions(&self) -> &[Function] {
         self.functions.as_slice()
@@ -491,6 +471,16 @@ impl Program {
         self.types[id].chained = true;
         let constructors = self.types[id].constructors();
         self.types[id].definition = self.type_info().definition(id, constructors);
+    }
+
+    /// Gives a type other constructors than it was declared with.
+    pub(super) fn redefine_type(
+        &mut self,
+        id: TypeId,
+        ctors: &[ConstructorDeclaration<'_, TypeId>],
+    ) {
+        self.types[id].definition = TypeDefinition::Declared;
+        self.define_type(id, ctors);
     }
 
     /// Constructors must appear in tag order.

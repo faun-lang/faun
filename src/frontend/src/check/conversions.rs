@@ -1,6 +1,6 @@
-//! What to write where a value of one type is needed as another.
+//! Suggests what to write where a value of one type is needed as another.
 //!
-//! A conversion is suggested only where the types have the method it calls.
+//! A suggestion that calls a method is made only if the type has that method.
 
 use super::render::differ;
 use super::{Checker, ModuleId, ModuleSite, PassError, Symbol, Ty, TypedSpan, View, h};
@@ -15,8 +15,8 @@ impl Checker<'_> {
         self.symbols.text(operator) == "add"
     }
 
-    /// Say how to write the marked value, an `actual`, where an `expected`
-    /// is needed.
+    /// Suggests how to write the marked value, which has the type `actual`, as
+    /// an `expected`.
     pub(super) fn convert(&self, error: PassError, actual: Ty, expected: Ty) -> PassError {
         let (module, span) = (error.at.module, error.at.span);
         let types = [actual, expected].map(|ty| self.env.infer.resolve(ty));
@@ -28,7 +28,7 @@ impl Checker<'_> {
                 None => error,
             };
         }
-        // Only an expression is converted, not a pattern.
+        // The error may mark a pattern, which can't be converted.
         let is_marked = |expression: &h::Expr| expression.span == span;
         if self.program.find_expression(module, is_marked).is_none() {
             return error;
@@ -38,13 +38,51 @@ impl Checker<'_> {
         {
             return error.rewritten(string);
         }
-        match self.conversion(module, types) {
-            Some(conversion) => error.rewritten(conversion.of(span)),
-            None => error,
+        let Some(conversion) = self.conversion(module, types) else {
+            return error;
+        };
+        // `n - 1` on a `Nat` stops at zero, and `n / 2` drops the half. In
+        // `(n - 1).to_int()` that happens before the conversion, so convert the
+        // operands instead.
+        let loses = |expression: &h::Expr| {
+            expression.span == span
+                && matches!(
+                    expression.kind,
+                    h::ExprKind::Binary(BinaryOp::Subtract | BinaryOp::Divide, ..)
+                )
+        };
+        let is_wider = matches!(
+            conversion,
+            Conversion::Method(_) | Conversion::Rounding { .. }
+        );
+        if let Some(arithmetic) = self.program.find_expression(module, loses)
+            && let h::ExprKind::Binary(operator, left, right) = &arithmetic.kind
+            && is_wider
+        {
+            let symbol = if *operator == BinaryOp::Subtract {
+                "-"
+            } else {
+                "/"
+            };
+            return error
+                .rewritten(conversion.of_operands([operand(left), operand(right)], symbol));
         }
+        error.rewritten(conversion.of(span))
     }
 
-    /// The parts of the string written at `at`.
+    /// Suggests one string in place of the arguments of a call.
+    pub(super) fn arguments_as_string(&self, module: ModuleId, arguments: &[Span]) -> Rewrite {
+        let operands: Vec<Operand> = arguments
+            .iter()
+            .filter_map(|&span| {
+                self.program
+                    .find_expression(module, |expression| expression.span == span)
+                    .map(operand)
+            })
+            .collect();
+        conversions::one_string(&operands)
+    }
+
     fn string_at(&self, at: ModuleSite) -> Option<&[h::StringPart]> {
         let is_string = |expression: &h::Expr| {
             expression.span == at.span && matches!(expression.kind, h::ExprKind::String(_))
@@ -56,7 +94,8 @@ impl Checker<'_> {
         }
     }
 
-    /// The numeral or the character that a string stands for.
+    /// Suggests the numeral or the character to write in place of a string,
+    /// such as `12` for `"12"`.
     fn string_as_number(&self, string: &[h::StringPart], number: Symbol) -> Option<Rewrite> {
         let [h::StringPart::Text(text)] = string else {
             return None;
@@ -77,9 +116,9 @@ impl Checker<'_> {
             .then(|| conversions::unquoted_character(character))
     }
 
-    /// Say how to write the operands of an operator that takes two values of
-    /// one type. The error marks the right one, but the left may have the
-    /// conversion that keeps more of its value.
+    /// Suggests a conversion for the operands of an operator that takes two
+    /// values of one type. The error marks the right operand, but converting
+    /// the left one may keep more of its value.
     pub(super) fn convert_operands(
         &self,
         error: PassError,
@@ -111,15 +150,29 @@ impl Checker<'_> {
         }
     }
 
-    /// A type variable whose name is a type's but for its capital, as in
-    /// `f : int -> int`.
+    /// Explains a type variable that was probably meant as a type, as in
+    /// `f : int -> int`. With a capital, `int` would be the name of a type.
     pub(super) fn meant_as_type(&self, error: PassError, variable: &str) -> Option<PassError> {
         let ty = self.type_spelled(error.at.module, variable)?;
         Some(types::variable_meant_as_type(error, ty))
     }
 
+    /// Explains a signature's `[Nat]` where a list is passed. `[Nat]` is a row
+    /// with the tag `Nat`, which is also the name of a type.
+    pub(super) fn meant_as_list(&self, error: PassError, ty: Ty) -> Option<PassError> {
+        let View::Variants([(tag, fields)], None) = ty.view() else {
+            return None;
+        };
+        if !fields.is_empty() {
+            return None;
+        }
+        let element = self.type_spelled(error.at.module, self.symbols.spelling(*tag))?;
+        Some(types::tag_meant_as_element(error, element))
+    }
+
     fn type_spelled(&self, module: ModuleId, variable: &str) -> Option<&str> {
-        // `a` names a type variable, whatever a type `A` is.
+        // A single letter such as `a` is a type variable, even if there is a
+        // type `A`.
         if variable.len() < 2 {
             return None;
         }
@@ -147,7 +200,7 @@ impl Checker<'_> {
         .find(|name| *name == familiar.unwrap_or(&capitalized))
     }
 
-    /// Insert the marked number into a string, where text is needed.
+    /// Suggests putting the marked value in a string, if text is needed there.
     pub(super) fn interpolation_text(&self, error: PassError, expected: Ty) -> PassError {
         if self.is_text(expected) {
             let (module, span) = (error.at.module, error.at.span);
@@ -158,8 +211,8 @@ impl Checker<'_> {
         }
     }
 
-    /// What to write for the `+` between `operands`, and for each `+` after
-    /// it that adds to the same text.
+    /// Suggests what to write for `left + right`, together with each later `+`
+    /// that adds to the same text.
     pub(super) fn joined_text(
         &self,
         module: ModuleId,
@@ -189,11 +242,12 @@ impl Checker<'_> {
         }
     }
 
-    /// The `+` that `span` marks, or is an operand of, as one string.
+    /// Suggests one string for the `+` that `span` marks or is an operand of.
     fn sum_as_string(&self, module: ModuleId, span: Span) -> Option<Rewrite> {
         let is_string = |operand: &h::Expr| matches!(operand.kind, h::ExprKind::String(_));
         let find = |test: &dyn Fn(&h::Expr) -> bool| self.program.find_expression(module, test);
-        // The operands before a later string might be numbers to add.
+        // Only the first `+` counts. If the string comes later, the operands
+        // before it might be numbers to add.
         let marked = find(&|expression| expression.span == span)
             .and_then(|marked| sums(marked).last())
             .filter(|operands| operands.iter().any(|operand| is_string(operand)));
@@ -208,9 +262,12 @@ impl Checker<'_> {
         Some(self.joined_text(module, [first.span, second.span], false))
     }
 
-    /// The use that needs `ty` of the value at `at`, where the value only
-    /// takes that type through a name bound to it or a generic function
-    /// called with it.
+    /// Follows the value at `at` to the use that needs it to have the type
+    /// `ty`.
+    ///
+    /// The value can reach that use through a name bound to it, or through a
+    /// function without a signature that is called with it. Returns `None` if
+    /// there is no such use.
     pub(super) fn carried(&self, at: ModuleSite, ty: Ty) -> Option<Span> {
         let mut carried = None;
         let mut span = at.span;
@@ -221,11 +278,12 @@ impl Checker<'_> {
         carried
     }
 
-    /// The next use that `carried` follows. Each ends after the last, as a
-    /// name is bound before it is used and a call contains what it is passed.
+    /// Returns the next use for [`Self::carried`] to follow. Each use ends
+    /// after the one before, because a name is bound before it is used and a
+    /// call contains its argument. The search therefore ends.
     fn carrier(&self, at: ModuleSite, ty: Ty) -> Option<Span> {
-        // A builder and an update of a path read a value from a local at the
-        // value's own place.
+        // In a builder or an update of a nested field, a local is read at the
+        // same place as the value it holds. That isn't a later use.
         let is_later = |expression: &h::Expr| expression.span.end > at.span.end;
         let has_type = |expression: &h::Expr| {
             let recorded = self.recorded_type(expression);
@@ -278,8 +336,8 @@ impl Checker<'_> {
             .or_else(|| self.wrapped(module, types))
     }
 
-    /// The conversion of a number to the number type whose name in lower case
-    /// is `target`.
+    /// Returns the conversion to the number type whose name in lower case is
+    /// `target`. A few names from other languages work too, such as `float`.
     pub(super) fn conversion_to(&self, from: Ty, target: &str) -> Option<Conversion> {
         let prelude = self.prelude;
         let target = match target {
@@ -326,8 +384,8 @@ impl Checker<'_> {
             return (!self.is_float(to) && self.has_method(from, "integer_part"))
                 .then_some(Conversion::IntegerPart);
         }
-        // `abs` would fit the types and hide a mistake: a position below zero
-        // would name another element.
+        // `abs` would have the right type but hide a mistake. An index below
+        // zero would then select another element.
         if to == self.prelude.nat {
             let checked = format!("from_{suffix}");
             return self
@@ -338,7 +396,8 @@ impl Checker<'_> {
             .then_some(Conversion::LowBits(number))
     }
 
-    /// The value in a `Result`, where only the value is needed.
+    /// Returns the conversion that takes the value out of a `Result`, if the
+    /// value has the type that is needed.
     fn unwrapped(&self, [from, to]: [Ty; 2]) -> Option<Conversion> {
         let value = self.success(from)?;
         let is_known = |ty: Ty| !matches!(ty.view(), View::Var(_));
@@ -353,7 +412,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Text parsed as a number, or as its bytes.
+    /// Returns the conversion that parses text as a number or gives its bytes.
     fn parsed(&self, [from, to]: [Ty; 2]) -> Option<Conversion> {
         if self.is_text(from) && self.is_bytes(to) {
             return Some(Conversion::Utf8Bytes);
@@ -373,7 +432,8 @@ impl Checker<'_> {
         self.is_printable(from).then_some(Conversion::Interpolation)
     }
 
-    /// The value in the `Ok` or the wrapper that is needed.
+    /// Returns the conversion that wraps a value in the `Ok` or the wrapper
+    /// that is needed.
     fn wrapped(&self, module: ModuleId, [from, to]: [Ty; 2]) -> Option<Conversion> {
         if let Some(value) = self.success(to) {
             let is_value = match from.view() {
@@ -396,7 +456,7 @@ impl Checker<'_> {
             .then(|| Conversion::WrapRecord(self.symbols.spelling(constructor).to_owned()))
     }
 
-    /// The type of the value in an `Ok`, where `ty` is a `Result`.
+    /// Returns the type of the value in `Ok`, if `ty` is a `Result`.
     pub(super) fn success(&self, ty: Ty) -> Option<Ty> {
         match ty.view() {
             View::Named(name, &[value, _]) if name == self.prelude.result => {
@@ -406,8 +466,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether the signature of the definition being checked returns a
-    /// `Result`, so that its body can use `?`.
+    /// Returns whether the definition being checked has a signature that
+    /// returns a `Result`. Its body can then use `?`.
     pub(super) fn returns_result(&self) -> bool {
         self.work.signature.is_some_and(|signature| {
             matches!(signature.result, h::Type::Named(name, _) if name == self.prelude.result)
@@ -434,7 +494,7 @@ impl Checker<'_> {
             && matches!(element.view(), View::Named(byte, []) if byte == self.prelude.u8_))
     }
 
-    /// Whether a string can insert a value of the type.
+    /// Returns whether a value of the type can be interpolated in a string.
     fn is_printable(&self, ty: Ty) -> bool {
         let all = |parts: &[Ty]| parts.iter().all(|part| self.is_printable(*part));
         match self.env.infer.resolve(ty).view() {
@@ -458,7 +518,7 @@ impl Checker<'_> {
     }
 }
 
-/// The operands of each `+` in `a + b + c`, the last `+` first.
+/// Returns the operands of each `+` in `a + b + c`, starting with the last `+`.
 fn sums(expression: &h::Expr) -> impl Iterator<Item = [&h::Expr; 2]> {
     std::iter::successors(sum(expression), |[left, _]| sum(left))
 }

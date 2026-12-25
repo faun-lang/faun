@@ -1,7 +1,7 @@
 import faun.host {Host, WriteError}
 
-# Printing returns nothing, so its lines are not warned of. A `dbg` is
-# exempt, and gets its own warning.
+# Printing returns `{}`, so there is no warning for those lines. A `dbg` gets a
+# warning of its own.
 report! : (Host, List(U8)) => Result({}, WriteError)
 report!(host, bytes) -> (
   host.println!("writing")
@@ -22,7 +22,7 @@ main!(host) -> (
   host.exit!(0)
 )
 
-# A field that takes a name's value is no line.
+# `first` in the braces is a field, and not a line that ignores a `Result`.
 both(a, b) -> (
   first = Ok(a)
   Result.map2.{first, second: Ok(b)}

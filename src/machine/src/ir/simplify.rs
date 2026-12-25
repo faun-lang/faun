@@ -1,4 +1,4 @@
-//! Simplifications for shapes introduced by lowering.
+//! Simplifies code left by lowering and by the passes that call this one again.
 
 mod bits;
 mod division;
@@ -29,7 +29,8 @@ use super::{
 
 const WORD_FLOOR: u16 = 16;
 
-/// The depth limit exceeds machine arithmetic under a modulo.
+/// The depth limit for simplifying the arithmetic under a modulo. It is larger
+/// than real expressions need.
 const LOW_DEPTH: u8 = 32;
 
 #[must_use]
@@ -37,10 +38,12 @@ pub(crate) fn simplify(source: &Program, optimization: Optimization) -> Program 
     simplified(source, optimization).0
 }
 
-/// The program simplified, if it still compares two floats by rank, and
-/// again where that wrote an order as thresholds on its pattern: a clamp
-/// between two of them bounds what later tests read, which only a pass
-/// reading the thresholds can decide.
+/// Simplifies the program if it still compares two floats by rank, and returns
+/// `None` otherwise.
+///
+/// A second round runs if this rewrote an order as thresholds on the float's
+/// bit pattern. A clamp between two thresholds bounds the values that later
+/// tests read, and only a pass that starts from the thresholds can use that.
 #[must_use]
 pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> Option<Program> {
     let wrote = Wrote::of(source);
@@ -64,26 +67,21 @@ pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> O
     })
 }
 
-/// The program simplified, and whether a float's order was rewritten.
+/// Returns the simplified program, and whether a float's order was rewritten.
 fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
-    let lowered_for = match optimization {
-        Optimization::Lowered { word_bits } => Some(word_bits),
-        _ => None,
-    };
     let word_bits = source.layout.map(|layout| layout.word_bits);
     let (constant_division_bits, software_division) = match optimization {
+        Optimization::Lowered => (0, false),
         Optimization::Legalized {
             constant_division_bits,
             software_division,
         } => (constant_division_bits, software_division),
-        _ => (0, false),
     };
     let wrote = Wrote::of(source);
     let implied = guarded::implied(source, &wrote);
     let uses = source.use_counts();
     let spare = spare_differences(source, &wrote, &uses);
     let mut pass = Simplify {
-        immediate_bits: lowered_for.or(word_bits),
         comparisons: HashMap::default(),
         pushes: temporary_pushes(source, &uses),
         pieces: Pieces::of(source, &wrote, &uses),
@@ -94,7 +92,7 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
         constant_division_bits,
         software_division,
         legalized: matches!(optimization, Optimization::Legalized { .. }),
-        word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
+        word: source.word(),
         uses,
         spare,
         implied,
@@ -108,8 +106,9 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
 
 struct Simplify<'a> {
     wrote: Wrote<'a>,
-    /// Tags just emitted by this pass and the word comparisons behind them.
-    /// Both IDs belong to the output, including in duplicated regions.
+    /// Maps each tag that this pass wrote to the word comparison it came from.
+    /// Both are values of the output program, including those in regions that
+    /// were copied.
     comparisons: HashMap<ValueId, ValueId>,
     pushes: HashMap<ValueId, Pushed>,
     pieces: Pieces,
@@ -119,26 +118,22 @@ struct Simplify<'a> {
     constant_division_bits: u16,
     /// See [`crate::targets::Tuning::software_division`].
     software_division: bool,
-    /// Whether the program is past every pass that reads a value's bounds off
-    /// the comparisons it is under.
+    /// Whether all passes that find a value's bounds from the comparisons
+    /// around it have already run.
     legalized: bool,
-    /// The word whose classes the program reads at: see [`Program::word`].
+    /// The size of a word: see [`Program::word`].
     word: super::WordWidth,
-    /// The target's word, known from lowering on, before a layout is.
-    immediate_bits: Option<u16>,
     uses: Vec<usize>,
-    /// Whether each value is read only by asking whether it is a constant
-    /// and by differences taking a constant off it, each read so in turn.
+    /// Whether each value is only needed for tests against constants. See
+    /// [`spare_differences`].
     spare: Vec<bool>,
-    /// The answer of each comparison an enclosing branch settles. See
-    /// [`guarded`].
+    /// The result of each comparison that an enclosing branch already decides.
+    /// See [`guarded`].
     implied: Vec<Option<u64>>,
-    /// The bounded number each natural is written as a conversion of, where
-    /// this pass narrowed it.
+    /// The bounded number behind each natural that this pass narrowed. The
+    /// natural is written as a conversion of it.
     small: Vec<Option<ValueId>>,
-    /// Each natural this pass wrote as a natural plus a bounded number.
     sums: Vec<Option<arithmetic::NaturalSum>>,
-    /// Whether this pass rewrote a float's order.
     ordered: bool,
 }
 
@@ -170,8 +165,8 @@ impl rewrite::Pass for Simplify<'_> {
         op: Op,
         results: &[ValueId],
     ) -> bool {
-        // A number no bits wide is zero whatever made it, and no target has
-        // an instruction that width.
+        // A number of zero bits is always zero, and no target has an
+        // instruction of that width.
         if matches!(op, Op::Binary { .. } | Op::Shift { .. })
             && rebuild.source().class(results[0]).width() == Some(0)
         {
@@ -185,7 +180,7 @@ impl rewrite::Pass for Simplify<'_> {
         {
             return true;
         }
-        // No pair differs where one sequence is empty.
+        // If one sequence is empty, there is no pair of elements to compare.
         if let Op::BufferDifference { operands, .. } = op
             && [2, 5].into_iter().any(|at| {
                 let len = rebuild.source().values(operands)[at];
@@ -206,7 +201,7 @@ impl rewrite::Pass for Simplify<'_> {
             rebuild.stands_for(results[0], rebuild.value(chosen));
             return true;
         }
-        if self.immediate_bits.is_some_and(|bits| bits >= 32)
+        if self.word.bits() >= 32
             && let Op::Compare {
                 relation,
                 left,
@@ -283,14 +278,14 @@ impl rewrite::Pass for Simplify<'_> {
                 else {
                     return false;
                 };
-                // A division costs several products, and the product by an
-                // exact reciprocal rounds the same number.
+                // A division costs as much as several products. Multiplying by
+                // an exact reciprocal rounds to the same number.
                 let multiply = Float {
                     operation: Operation::Mul,
                     ..float
                 };
                 let dividend = rebuild.value(dividend);
-                // The divisor's own class may be too narrow for it.
+                // The reciprocal may not fit in the divisor's class.
                 let reciprocal = b.constant(Class::fixed(float.format.bits()), reciprocal);
                 rebuild.stands_for(results[0], b.float(multiply, &[dividend, reciprocal]));
                 true
@@ -321,8 +316,8 @@ impl rewrite::Pass for Simplify<'_> {
                 {
                     return false;
                 }
-                // Removing the temporary cell must preserve effects from
-                // evaluating its fields.
+                // The cell itself stays until pruning, so any effect of
+                // evaluating its fields is kept.
                 rebuild.stands_for(results[0], bounded);
                 true
             }
@@ -510,10 +505,11 @@ impl rewrite::Pass for Simplify<'_> {
     }
 }
 
-/// Whether each value of `source` is read only by asking whether it is a
-/// constant and by differences taking a constant off it, each read only so
-/// in turn: a run of differences nothing needs once each question is asked
-/// of the number they start from.
+/// Returns which values are only tested against constants, directly or after
+/// subtracting constants from them.
+///
+/// In `y = x - 2` and then `y == 3`, the test can become `x == 5`. If every
+/// reader of `y` is of this kind, the subtraction isn't needed.
 fn spare_differences(source: &Program, wrote: &Wrote<'_>, uses: &[usize]) -> Vec<bool> {
     let constant = |value: ValueId| matches!(wrote.op(value), Some(Op::Constant { .. }));
     let mut asked = vec![0; source.values_count()];
@@ -564,7 +560,7 @@ fn is_spare(
     known
 }
 
-/// One shift avoids a multiply, divide, or repeated input.
+/// Replaces a multiply, a divide or a sum of a value with itself by one shift.
 fn shifting(
     rebuild: &rewrite::Rebuild<'_>,
     b: &mut Builder,
@@ -589,8 +585,8 @@ fn shifting(
 }
 
 impl Simplify<'_> {
-    /// The value a select chooses where its condition is known or its two
-    /// values are one.
+    /// Returns the value that a select chooses, if its condition is known or
+    /// both values are the same.
     fn chosen(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -617,16 +613,14 @@ impl Simplify<'_> {
             return false;
         };
         self.steps[result.index()] = Some(step);
-        // A constant step must have its own range and fit the width used by the
-        // run.
+        // The step is a constant of its own class. The sum is computed at the
+        // width of the original additions.
         let by = b.constant(Class::Bounded(Bounds::at(step.by)), step.by);
         let from = rebuild.value(step.from);
         rebuild.stands_for(result, b.binary_at(class, Binary::Add, from, by));
         true
     }
 
-    /// Removing the constructor check lets the branch use the comparison
-    /// directly.
     fn branching(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -653,14 +647,22 @@ impl Simplify<'_> {
         });
         let (test, [then_region, else_region]) = if let Some(pair) = emitted {
             pair
-        } else if let Some(test) = self.wrote.asks(rebuild.source(), condition, tag) {
+        } else {
+            let decided = self.wrote.asks(rebuild.source(), condition, tag);
+            let is_unchanged = decided.is_none();
+            let test = decided.unwrap_or(BranchTest {
+                condition,
+                order: ArmOrder::Same,
+            });
             let arms = test.order.arms(arms);
             if self.threading(rebuild, b, test.condition, arms, results) {
                 return true;
             }
-            (rebuild.value(test.condition), arms)
-        } else {
-            return self.threading(rebuild, b, condition, arms, results);
+            match self.extracted_bit(test.condition) {
+                Some(bit) => (rebuild.value(bit.condition), bit.order.arms(arms)),
+                None if is_unchanged => return false,
+                None => (rebuild.value(test.condition), arms),
+            }
         };
         let fresh = rebuild.if_(b, test, results, then_region, else_region, self);
         for (&was, now) in results.iter().zip(fresh) {
@@ -669,8 +671,27 @@ impl Simplify<'_> {
         true
     }
 
-    /// A later branch can reuse the earlier arm's value when it is a constant
-    /// or was defined before that branch.
+    /// If `condition` compares the lowest bit of a wider value with zero or
+    /// one, returns a test of the bit itself. Targets can branch on the bit
+    /// without an instruction that compares it.
+    ///
+    /// The passes before legalization look for the comparison. One finds the
+    /// order of two floats by the comparison of a sign bit, for example.
+    fn extracted_bit(&self, condition: ValueId) -> Option<BranchTest> {
+        let bit = self
+            .wrote
+            .tested_tag(condition)
+            .filter(|_| self.legalized)?;
+        let Some(Op::Convert { value }) = self.wrote.op(bit.condition) else {
+            return None;
+        };
+        // Branching on a comparison is better than branching on its result.
+        (!matches!(self.wrote.op(value), Some(Op::Compare { .. }))).then_some(bit)
+    }
+
+    /// Rebuilds a branch whose condition an earlier branch has already tested.
+    /// Its arms can use the value that the earlier arm yielded, if that is a
+    /// constant or was defined before the earlier branch.
     fn threading(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -733,11 +754,10 @@ impl Simplify<'_> {
                 width,
             },
         };
-        // Combining steps is valid only within the width where the run was
-        // evaluated. A word's is the target's, and no target's is narrower
-        // than 16 bits.
+        // Steps can be combined only if their sum fits in the width that the
+        // additions were computed at. For a word, that is the target's word.
         let bits = match class {
-            Class::Word => self.immediate_bits.unwrap_or(16),
+            Class::Word => self.word.bits(),
             _ => class.width().unwrap_or(64),
         };
         (bits >= 64 || bounded.by >> bits == 0).then_some(bounded)
@@ -775,7 +795,6 @@ struct BranchTest {
     order: ArmOrder,
 }
 
-/// Index definitions and branches in the same walk over live regions.
 struct Wrote<'a> {
     source: &'a Program,
     definitions: Definitions<'a>,
@@ -849,7 +868,8 @@ impl<'a> Wrote<'a> {
         Some((self.op(value)?, self.source.class(value)))
     }
 
-    /// An arm can reuse an earlier branch's results under the same condition.
+    /// Returns, for each arm of a branch on `condition`, the values that
+    /// earlier branches on it yielded in the same arm.
     fn sides(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -869,8 +889,8 @@ impl<'a> Wrote<'a> {
             for (side, bounded) in sides.iter_mut().enumerate() {
                 let yielded = source.outgoing(regions[side]);
                 for (&was, &value) in results.iter().zip(yielded) {
-                    // An unreachable arm can return a value that could never
-                    // reach the join.
+                    // An arm that is never reached can yield a value that
+                    // doesn't fit the join.
                     let class = source.class(was);
                     if !source.class(value).fits(class, source.word()) {
                         continue;
@@ -909,8 +929,6 @@ impl<'a> Wrote<'a> {
         Some((left, self.number(right)?))
     }
 
-    /// A test of a one-bit tag can branch on its comparison directly,
-    /// whether the comparison existed in the source or was just emitted.
     fn tested_tag(&self, condition: ValueId) -> Option<BranchTest> {
         let (left, expected) = self.equals_constant(condition)?;
         if self.source.class(left) != Class::fixed(1) {
@@ -927,8 +945,9 @@ impl<'a> Wrote<'a> {
         })
     }
 
-    /// When each arm returns a distinct constant, its result identifies the
-    /// arm.
+    /// Returns a test that decides `condition`, if there is one. For example,
+    /// if the arms of a branch yield different constants, then its result shows
+    /// which arm was taken.
     fn asks(
         &self,
         source: &Program,
@@ -976,8 +995,9 @@ impl<'a> Wrote<'a> {
         }
     }
 
-    /// Whether `rest` is zero, where it is a length less the smaller of an
-    /// index and that length: the comparison that chose the smaller says.
+    /// Returns the test behind `rest == 0`, where `rest` is
+    /// `length - min(index, length)`. The comparison that chose the minimum
+    /// gives the answer.
     fn rest_test(&self, source: &Program, rest: ValueId) -> Option<BranchTest> {
         let Op::Binary {
             op: Binary::Sub | Binary::Monus,
@@ -996,8 +1016,8 @@ impl<'a> Wrote<'a> {
         else {
             return None;
         };
-        // Low bits are never more than the whole, so what is chosen is no more
-        // than the index, nor the bound more than the length.
+        // Taking low bits never makes a number larger. So the chosen value is
+        // at most the index, and the bound is at most the length.
         let answers_smaller = self.is_part(source, yes, index)
             && self.kept_from(source, no) == self.kept_from(source, len);
         (answers_smaller && self.is_part(source, bound, len)).then_some(BranchTest {
@@ -1006,8 +1026,8 @@ impl<'a> Wrote<'a> {
         })
     }
 
-    /// Whether `part` is `whole`, or was converted from it, which may have
-    /// kept only its low bits.
+    /// Returns whether `part` is `whole` or was converted from it. The
+    /// conversions may have kept only the low bits.
     fn is_part(&self, source: &Program, mut part: ValueId, whole: ValueId) -> bool {
         let whole = self.kept_from(source, whole);
         loop {
@@ -1022,8 +1042,8 @@ impl<'a> Wrote<'a> {
         }
     }
 
-    /// The value first converted to `value` by conversions that each kept
-    /// the number.
+    /// Follows conversions back from `value` for as long as they keep the
+    /// number.
     fn kept_from(&self, source: &Program, mut value: ValueId) -> ValueId {
         while let Some(Op::Convert { value: from }) = self.op(value)
             && self.keeps(source, value)
@@ -1033,7 +1053,7 @@ impl<'a> Wrote<'a> {
         value
     }
 
-    /// Whether the conversion that wrote `result` wrote the number it read.
+    /// Returns whether the conversion that wrote `result` keeps the number.
     fn keeps(&self, source: &Program, result: ValueId) -> bool {
         source.fitted.contains(&result)
             || source.class(result) == Class::Natural
@@ -1041,8 +1061,9 @@ impl<'a> Wrote<'a> {
                 if source.class(value).fits(source.class(result), source.word()))
     }
 
-    /// Whether an arm's result `at` is `expected`, where that is known: a
-    /// constant says, and so does a value that cannot be it.
+    /// Returns whether an arm's result `at` is `expected`, or `None` if that
+    /// isn't known. It is known for a constant, and for a value whose class
+    /// excludes `expected`.
     fn branch_returns(
         &self,
         source: &Program,

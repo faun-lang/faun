@@ -1,0 +1,7 @@
+error: `greet!` takes 2 arguments, but 1 was given
+ --> a_missing_argument_is_named_by_its_type.fn:5:3
+  |
+5 |   greet!("a")
+  |   ^^^^^^----- an argument of type `Host` is missing
+  |
+  = help: provide the argument: `greet!(…, "a")`

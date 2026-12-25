@@ -1,4 +1,5 @@
-//! Translate between list values and the buffer operations that implement them.
+//! Translates between list values and the buffer operations that implement
+//! them.
 
 use std::rc::Rc;
 
@@ -202,14 +203,17 @@ impl ListForm {
 
 pub(in crate::ir) const CAPACITY: i32 = 2;
 
-/// What lies before a buffer's elements. The release knows no layout, so the
-/// top bit of the capacity says which header a buffer has. No buffer is half
-/// the address space, so no capacity needs that bit.
+/// The words before a buffer's elements. The routine that releases a buffer
+/// doesn't know its layout, so the top bit of the capacity word says which
+/// header it has.
+///
+/// No buffer is half the address space, so no capacity needs that bit.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ir) enum Header {
-    /// The allocator's size and count, and the capacity.
+    /// The allocator's size and count, then the capacity.
     Scalar,
-    /// Those, the slots counted as holding claims, and the variant.
+    /// Those of `Scalar`, then the range of slots counted as holding claims,
+    /// and the variant.
     Described,
 }
 
@@ -230,9 +234,9 @@ impl Header {
         }
     }
 
-    /// The header of a buffer laid out in the image holding `count`
-    /// elements: immortal, so nothing writes it, frees it or reads its
-    /// variant.
+    /// Returns the header of a buffer of `count` elements in the image. Its
+    /// reference count is the immortal one, so nothing writes the header, frees
+    /// the buffer or reads the variant.
     pub(in crate::ir) fn known(self, count: u64, word_bits: u16) -> Vec<u64> {
         let immortal = u64::MAX >> (64 - word_bits);
         match self {

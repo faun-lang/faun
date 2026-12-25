@@ -1,11 +1,15 @@
-//! Random programs must compute the same on their values as on the places
-//! the allocation gives them. The allocated program runs the moves, stores
-//! and edges in the order a target's lowering emits them.
+//! Generates random programs and runs each one twice, once on its values and
+//! once on the registers and slots of its allocation. Both runs must give the
+//! same output. The second run makes the moves and stores in the order that a
+//! target emits them.
 
 use rustc_hash::FxHashMap as HashMap;
 
+use barb::index::{Pool, Range};
+
 use super::*;
-use crate::parallel_copy::{Move, plan, temporary};
+use crate::parallel_copy::{Move, Place, plan};
+use crate::{FunctionId, RegSet};
 
 #[test]
 fn allocated_programs_compute_what_their_values_do() {
@@ -29,6 +33,7 @@ fn run_both(code: &Code<Small>, ops: &[Op]) -> Result<(), String> {
             liveness: &liveness,
             allocation: &allocation,
             registers: [None; 64],
+            written: RegSet::EMPTY,
             frame: HashMap::default(),
             trace: Vec::new(),
         };
@@ -135,7 +140,7 @@ fn program(seed: u64, size: usize) -> Program {
             blocks: Pool::default(),
             functions: Vec::new(),
             registers: (0..registers).map(Small).collect(),
-            copy_scratch: Some(Small(registers)),
+            copy_scratch: Small(registers),
             deferred: Vec::new(),
             rounds: Vec::new(),
         },
@@ -161,12 +166,13 @@ fn program(seed: u64, size: usize) -> Program {
 struct Builder {
     code: Code<Small>,
     ops: Vec<Op>,
-    /// Each block's instructions, laid out in `order` once all are built.
+    /// The instructions of each block. They are copied to `order` once every
+    /// block is built.
     blocks: Vec<Vec<InstId>>,
     random: Random,
     budget: usize,
     owner: FunctionId,
-    /// The function that calls another, and that other.
+    /// The caller and the callee.
     call: Option<[FunctionId; 2]>,
 }
 
@@ -188,8 +194,6 @@ impl Builder {
 
     fn any(&self) -> OperandSpec<Small> {
         OperandSpec {
-            role: Role::Use,
-            timing: Timing::Early,
             constraint: Constraint::Any,
             allowed: RegSet::of(&self.code.registers),
         }
@@ -285,7 +289,7 @@ impl Builder {
         id
     }
 
-    /// Returns the block the statements end in.
+    /// Returns the block that the statements end in.
     fn statements(
         &mut self,
         mut block: BlockId,
@@ -314,12 +318,12 @@ impl Builder {
         let operands: Vec<_> = (0..count).map(|_| self.random.pick(available)).collect();
         let mut specs = vec![self.any(); count + 1];
         let mut effects = Effects::default();
-        // No target ties an operand of an instruction that has scratch, and
-        // a tie may copy its operand, so a second operand needs a third
-        // register.
-        if count < self.code.registers.len() && self.random.chance(30) {
-            specs[1].constraint = Constraint::Tied(0);
-        } else if count + 1 < self.code.registers.len() && self.random.chance(20) {
+        if self.random.chance(30) {
+            specs[1].constraint = Constraint::Tied;
+        }
+        // The operands can't be in the scratch register, so there must be one
+        // more register than operands.
+        if count < self.code.registers.len() && self.random.chance(20) {
             effects.scratch = RegSet::of(&[self.random.pick(&self.code.registers)]);
         }
         let op = Op::Mix(self.random.next());
@@ -336,8 +340,8 @@ impl Builder {
         self.emit_with(block, Op::Output, &operands, &specs, Effects::default());
     }
 
-    /// The arguments and the result are in fixed registers, and the call
-    /// overwrites all registers or all but the last.
+    /// A call with its arguments and result in fixed registers. It overwrites
+    /// every register, or every register but the last.
     fn call(&mut self, block: BlockId, available: &mut Vec<VReg>) {
         let registers = self.code.registers.clone();
         let most = self.random.below(3);
@@ -363,7 +367,7 @@ impl Builder {
         available.extend(self.code.instructions[id].result);
     }
 
-    /// Branches to one arm and to another or straight to the join.
+    /// A branch with one or two arms.
     fn diamond(&mut self, block: BlockId, available: &mut Vec<VReg>, depth: usize) -> BlockId {
         let tested = self.random.pick(available);
         let op = Op::Mix(self.random.next());
@@ -400,7 +404,8 @@ impl Builder {
         start
     }
 
-    /// A counted loop, at most three times round, carrying up to two values.
+    /// A loop that repeats at most three times and passes along up to two
+    /// values.
     fn repeat(&mut self, block: BlockId, available: &mut Vec<VReg>, depth: usize) -> BlockId {
         let limit = Op::Constant(self.random.next() % 4);
         let limit = self.emit(block, limit, &[], &[self.any()]);
@@ -434,8 +439,8 @@ impl Builder {
     }
 }
 
-/// The values each instruction makes, each branch taken and what is
-/// output and returned.
+/// What a run records: the result of each instruction, the branches taken,
+/// the output, and the returned values.
 fn run_values(code: &Code<Small>, ops: &[Op], function: Function) -> Result<Vec<u64>, String> {
     let mut values = vec![None; code.values];
     let mut trace = Vec::new();
@@ -504,6 +509,8 @@ struct Machine<'a> {
     liveness: &'a Liveness,
     allocation: &'a Allocation<Small>,
     registers: [Option<u64>; 64],
+    /// The registers written or clobbered so far.
+    written: RegSet,
     frame: HashMap<u32, u64>,
     trace: Vec<u64>,
 }
@@ -515,10 +522,10 @@ impl Machine<'_> {
             let layout = &self.liveness.blocks[block.index()];
             self.store(layout.entry)?;
             for points in &layout.instructions {
-                self.instruction(points, function.source)?;
+                self.instruction(points)?;
             }
             let moves = self.allocation.transitions_at(layout.terminator).to_vec();
-            self.transitions(&moves, &[], function.source)?;
+            self.transitions(&moves, &[])?;
             let target = match self.code.blocks[block].terminator {
                 Terminator::Jump { target, .. } => target,
                 Terminator::Branch {
@@ -528,7 +535,7 @@ impl Machine<'_> {
                 } => {
                     let condition =
                         self.allocation.conditions[block.index()].ok_or("no condition")?;
-                    let taken = self.read(place(condition))? & 1 != 0;
+                    let taken = self.read(condition)? & 1 != 0;
                     self.trace.push(u64::from(taken));
                     [else_target, then_target][usize::from(taken)]
                 }
@@ -556,26 +563,21 @@ impl Machine<'_> {
         Ok(std::mem::take(&mut self.trace))
     }
 
-    fn instruction(&mut self, points: &InstPoints, owner: FunctionId) -> Result<(), String> {
+    fn instruction(&mut self, points: &InstPoints) -> Result<(), String> {
         let inst = self.code.instructions[points.instruction];
         let operands: Vec<_> = inst
             .operands
             .range()
-            .map(|at| {
-                ParallelCopy::between(
-                    place(self.allocation.sources[at]),
-                    place(self.allocation.operands[at]),
-                )
-            })
+            .map(|at| Move::between(self.allocation.sources[at], self.allocation.operands[at]))
             .collect();
         let early = self.allocation.transitions_at(points.early).to_vec();
-        self.transitions(&early, &operands, owner)?;
+        self.transitions(&early, &operands)?;
         let (leaving, entering): (Vec<_>, Vec<_>) =
             (self.allocation.transitions_at(points.late).iter())
-                .partition(|transition| matches!(transition.from, Location::Register(_)));
-        self.transitions(&leaving, &[], owner)?;
+                .partition(|transition| matches!(transition.from, Place::Register(_)));
+        self.transitions(&leaving, &[])?;
         let args = (inst.operands.range())
-            .map(|at| self.read(place(self.allocation.operands[at])))
+            .map(|at| self.read(self.allocation.operands[at]))
             .collect::<Result<Vec<_>, _>>()?;
         let op = self.ops[points.instruction.index()];
         if matches!(op, Op::Output) {
@@ -585,76 +587,73 @@ impl Machine<'_> {
         if let Some(callee) = inst.calls {
             overwritten.0 &= self.call(callee)?.0;
         }
+        self.clobber(overwritten);
+        if let Some(location) = self.allocation.results[points.instruction.index()] {
+            let result = compute(op, &args);
+            self.write(location, result);
+            self.trace.push(result);
+        }
+        self.transitions(&entering, &[])?;
+        self.store(points.late)
+    }
+
+    fn clobber(&mut self, overwritten: RegSet) {
+        self.written |= overwritten;
         for (number, register) in self.registers.iter_mut().enumerate() {
             if overwritten.0 & (1 << number) != 0 {
                 *register = None;
             }
         }
-        if let Some(location) = self.allocation.results[points.instruction.index()] {
-            let result = compute(op, &args);
-            self.write(place(location), result);
-            self.trace.push(result);
-        }
-        self.transitions(&entering, &[], owner)?;
-        self.store(points.late)
     }
 
-    /// The registers a call of `callee` writes as it runs.
+    /// The registers that a call of `callee` writes when it runs.
     fn call(&self, callee: FunctionId) -> Result<RegSet, String> {
         let function = (self.code.functions.iter())
             .find(|function| function.source == callee)
             .ok_or("no such function")?;
         let mut machine = Machine {
             registers: [None; 64],
+            written: RegSet::EMPTY,
             frame: HashMap::default(),
             trace: Vec::new(),
             ..*self
         };
         machine.run(*function)?;
-        let written = |&reg: &Small| machine.registers[usize::from(reg.0)].is_some();
-        let written: Vec<_> = (self.code.registers.iter().copied())
-            .filter(written)
-            .collect();
-        Ok(RegSet::of(&written))
+        Ok(machine.written)
     }
 
     fn store(&mut self, point: Point) -> Result<(), String> {
         let stores: Vec<_> = self.allocation.stores_at(point).collect();
-        for (reg, SpillSlot(slot)) in stores {
+        for (reg, slot) in stores {
             let value = self.read(Place::Register(reg))?;
-            self.write(Place::Frame(FrameSlot::at(slot)), value);
+            self.write(Place::Frame(slot), value);
         }
         Ok(())
     }
 
-    /// Plans the moves as the shared lowering does.
+    /// Orders the moves as [`Assigned`](crate::lowering::Assigned) does.
     fn transitions(
         &mut self,
         transitions: &[Transition<Small>],
-        operands: &[ParallelCopy<Small>],
-        owner: FunctionId,
+        operands: &[Move<Small>],
     ) -> Result<(), String> {
         let mut copies: Vec<_> = (transitions.iter())
-            .map(|transition| ParallelCopy::between(place(transition.from), place(transition.to)))
+            .map(|transition| Move::between(transition.from, transition.to))
             .collect();
         for &copy in operands {
             if !copies.contains(&copy) {
                 copies.push(copy);
             }
         }
-        let temporary = match temporary(&copies, self.code.copy_scratch) {
-            Place::Frame(_) if self.allocation.spill_slots[owner.index()] == 0 => None,
-            temporary => Some(temporary),
-        };
-        let plan = plan(&copies, temporary).map_err(|error| format!("{error:?}"))?;
+        let plan = plan(&copies, self.code.copy_scratch).map_err(|error| format!("{error:?}"))?;
         self.moves(plan.moves())
     }
 
     fn moves(&mut self, moves: &[Move<Small>]) -> Result<(), String> {
         for movement in moves {
-            let CopySource::Place(source) = movement.source();
+            let source = movement.source;
             let value = self.read(source)?;
-            self.write(movement.destination(), value);
+            self.write(movement.destination, value);
         }
         Ok(())
     }
@@ -669,7 +668,10 @@ impl Machine<'_> {
 
     fn write(&mut self, to: Place<Small>, value: u64) {
         match to {
-            Place::Register(reg) => self.registers[usize::from(reg.0)] = Some(value),
+            Place::Register(reg) => {
+                self.written.insert(reg);
+                self.registers[usize::from(reg.0)] = Some(value);
+            }
             Place::Frame(slot) => {
                 self.frame.insert(slot.number(), value);
             }

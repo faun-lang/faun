@@ -1,16 +1,17 @@
-//! Functions of two sequences that pass over their common first elements:
-//! where both are nonempty and their first elements are the same value, the
-//! body is the call on both rests and nothing else. Equality and byte order
-//! are of this kind. Lowering drops the common prefix of the two sequences
-//! found as a block comparison before the body runs, which gives the same
-//! result: an element pair the comparison passes over has identical bytes,
-//! so identical values, and the body would have passed over it too.
+//! Find functions that skip the common prefix of two sequences.
 //!
-//! The proof evaluates the body once on symbols, assuming the two first
-//! elements are one value. It follows only matches whose constructor is
-//! known and calls to recognized operations, so a skipped round can have
-//! had no effect and cannot have failed to finish.
+//! If both sequences start with the same element, such a function only calls
+//! itself on both rests. Equality and byte order do this. Lowering can then
+//! find the common prefix with a block comparison and call the function on what
+//! is left. The result is the same, because elements with identical bytes are
+//! equal and the function would have skipped them too.
+//!
+//! The proof evaluates the body once on symbolic values, assuming that the
+//! first elements are equal. It only follows matches on known constructors and
+//! calls of recognized operations. A skipped iteration therefore has no effects
+//! and always finishes.
 
+use super::recognised::Recognised;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -26,22 +27,21 @@ pub(super) struct Prefix {
     pub(super) equality: Option<SequenceEquality>,
 }
 
-/// The result for equal sequences and those for the four ways to differ.
+/// The result for equal sequences, and the results if the left one ends first,
+/// the right one ends first, the left element is less, or it is greater.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SequenceEquality {
     pub equal: CtorId,
     pub different: [CtorId; 4],
 }
 
-/// For each function, whether it passes over its two sequences' common
-/// first elements.
-pub(super) fn analyze(program: &Program, operations: &[Option<Operation>]) -> Vec<Prefix> {
+pub(super) fn analyze(program: &Program, recognised: &Recognised) -> Vec<Prefix> {
     (0..program.functions().len())
-        .map(|at| prefix(program, FnId::at(at), operations))
+        .map(|at| prefix(program, FnId::at(at), recognised))
         .collect()
 }
 
-fn prefix(program: &Program, id: FnId, operations: &[Option<Operation>]) -> Prefix {
+fn prefix(program: &Program, id: FnId, recognised: &Recognised) -> Prefix {
     let function = program.function(id);
     let (Some(body), &[left, right]) = (function.body(), program.params(id)) else {
         return Prefix::default();
@@ -63,7 +63,7 @@ fn prefix(program: &Program, id: FnId, operations: &[Option<Operation>]) -> Pref
         push,
         recursive,
     };
-    let proof = Proof::new(program, id, operations);
+    let proof = Proof::new(program, id, recognised);
     let skips = matches!(
         proof.clone().run(body, shape, Pair::Heads(Ordering::Equal)),
         Some(Value::Recursed)
@@ -117,13 +117,13 @@ enum Pair {
     Heads(Ordering),
 }
 
-/// A value the body computes, as far as the proof knows it. Two opaque
-/// values with one symbol are the same value.
+/// A value in the body, as far as the proof knows it. Equal symbols stand for
+/// equal values.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Value {
     Opaque(Symbol),
     Built(CtorId, Vec<Self>),
-    /// What the call on both rests returns.
+    /// The result of the call on both rests.
     Recursed,
 }
 
@@ -134,12 +134,12 @@ struct Symbol(u32);
 struct Proof<'a> {
     program: &'a Program,
     id: FnId,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     locals: Vec<Value>,
-    /// The constructor and fields of each opaque value a match took apart.
+    /// The constructor and fields of each opaque value that has been matched.
     known: HashMap<Symbol, (CtorId, Vec<Value>)>,
-    /// What each operation returned for its operands, so that one operation
-    /// of the same values is the same value.
+    /// The result of each operation by its operands. The same operation on the
+    /// same values returns the same symbol.
     applied: HashMap<(FnId, Vec<Value>), Symbol>,
     symbols: u32,
     rests: [Symbol; 2],
@@ -271,8 +271,9 @@ impl Proof<'_> {
         value
     }
 
-    /// The constructor and fields of an opaque value: those a match took it
-    /// apart into before, or, for a type of one constructor, fresh fields.
+    /// Returns the constructor and fields of an opaque value. If no match has
+    /// destructured it before, this only works for a type with one constructor,
+    /// whose fields get new symbols.
     fn taken_apart(
         &mut self,
         symbol: Symbol,
@@ -308,7 +309,7 @@ impl Proof<'_> {
             let rests = self.rests.map(Value::Opaque);
             return (args == rests).then_some(Value::Recursed);
         }
-        let operation = self.operations.get(callee.index()).copied().flatten()?;
+        let operation = self.recognised.operation(callee)?;
         if args.contains(&Value::Recursed) {
             return None;
         }
@@ -351,11 +352,11 @@ impl Proof<'_> {
 }
 
 impl<'a> Proof<'a> {
-    fn new(program: &'a Program, id: FnId, operations: &'a [Option<Operation>]) -> Self {
+    fn new(program: &'a Program, id: FnId, recognised: &'a Recognised) -> Self {
         Self {
             program,
             id,
-            operations,
+            recognised,
             locals: Vec::new(),
             known: HashMap::new(),
             applied: HashMap::new(),

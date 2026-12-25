@@ -5,11 +5,14 @@
 //! Match composition requires each downstream arm to be reached from at most
 //! one upstream arm, so composition never duplicates a body.
 
+mod arms;
 mod locals;
 mod matches;
 mod semantic;
 
+use super::pure::Pure;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use self::locals::{Locals, Mark};
 use super::program::FunctionBody;
@@ -17,13 +20,14 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::Operation::{Add, And, Div, Equals, LessThan, Mod, Monus, Mul, Or, Pow, Xor};
 use super::budget::{Budget, FoldLimits, outgrows};
-use super::constant::OwnedConstant;
+use super::constant::{DecodedConstructor, OwnedConstant};
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
-use super::facts::Recognised;
 use super::inline::{InlineLimits, Inlining};
+use super::recognised::Recognised;
 use super::rules::{self, Step::Again, Step::Done};
 use super::{
-    Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
+    Arm, Atom, Body, Expr, ExprId, FnId, Intrinsic, Local, Operation, Program, Range,
+    SequenceOperation,
 };
 
 /// The longest shape of a match worth looking up.
@@ -39,6 +43,8 @@ enum Rules {
     #[cfg(test)]
     Identities,
     Inline,
+    /// Repeating what follows a match in its arms, where [`arms`] says to.
+    Arms,
     #[cfg(any(test, feature = "test-support"))]
     Fold,
     Simplify,
@@ -52,7 +58,7 @@ impl Rules {
         match self {
             #[cfg(test)]
             Self::Identities => true,
-            Self::Inline | Self::Simplify => true,
+            Self::Inline | Self::Arms | Self::Simplify | Self::Reread => true,
             _ => false,
         }
     }
@@ -61,7 +67,7 @@ impl Rules {
         match self {
             #[cfg(any(test, feature = "test-support"))]
             Self::Fold => true,
-            Self::Simplify => true,
+            Self::Simplify | Self::Reread => true,
             _ => false,
         }
     }
@@ -133,7 +139,20 @@ pub(crate) fn normalize_with_limits(program: &mut Program, limits: InlineLimits)
 /// Most helpers are copied everywhere they are called. Copying into them too
 /// would write several times the code that is kept.
 pub(super) fn inline_reached(program: &mut Program, limits: InlineLimits) {
+    super::sequence::write_appends(program);
     let inlining = Inlining::new(program, limits);
+    rewrite_reached(program, inlining);
+    super::sweep::sweep(program);
+    let choosing = arms::choosing(program);
+    if !choosing.is_empty() {
+        let rules = Rules::Arms;
+        rewrite(program, None, rules, FoldLimits::default(), Some(&choosing));
+    }
+}
+
+/// Inline into the entry, then into each definition that what is written still
+/// calls.
+fn rewrite_reached(program: &mut Program, inlining: Option<Inlining>) {
     let entry = program.entry();
     let (mut rewrite, _) = Rewrite::new(
         program,
@@ -161,7 +180,6 @@ pub(super) fn inline_reached(program: &mut Program, limits: InlineLimits) {
         }
     }
     rewrite.program.replace_bodies(bodies);
-    super::sweep::sweep(program);
 }
 
 /// Give each loop the helpers [`Inlining::loops`] finds for it, then
@@ -173,7 +191,7 @@ pub(super) fn inline_loops(program: &mut Program) {
     const ROUNDS: usize = 3;
     for _ in 0..ROUNDS {
         let limits = InlineLimits::for_program(program);
-        let recognised = program.recognised().clone();
+        let recognised = program.recognised();
         let Some(inlining) = Inlining::for_loops(program, limits, &recognised) else {
             return;
         };
@@ -190,6 +208,15 @@ pub(super) fn inline_loops(program: &mut Program) {
         );
         resimplify(program, &loops);
         super::sweep::sweep(program);
+    }
+}
+
+/// Move what follows a match of one arm into the arm, in `changed`, as every
+/// rewrite does for a match it is given. Inlining writes new ones.
+pub(super) fn float(program: &mut Program, changed: &[FnId]) {
+    if !changed.is_empty() {
+        let rules = Rules::Recognition;
+        rewrite(program, None, rules, FoldLimits::default(), Some(changed));
     }
 }
 
@@ -341,6 +368,7 @@ impl Rewrite<'_> {
             inlining.begin_function();
         }
         self.budget.begin_definition();
+        self.arms_of = matches!(self.rules, Rules::Arms).then_some(id);
         let count = self.program.params(id).len();
         self.written.clear();
         self.calls.clear();
@@ -387,7 +415,7 @@ impl Rewrite<'_> {
 struct Rewrite<'a> {
     program: &'a mut Program,
     /// Preserve recognized equations so later passes can still recognize them.
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     inlining: Option<Inlining>,
     rules: Rules,
     budget: Budget,
@@ -401,10 +429,13 @@ struct Rewrite<'a> {
     /// that repeats one, such as a caller that inlined it, neither pays for
     /// it again nor retries one declined with as much work as it has left.
     evaluations: HashMap<(FnId, Vec<super::ConstId>), Evaluated>,
-    pure: Vec<bool>,
+    pure: Pure,
     /// The matches of the definition being rewritten that are the only
     /// reader of what they take apart, in the passes that read through.
     sole_readers: Vec<ExprId>,
+    /// The definition being rewritten, where [`arms`] repeats what follows a
+    /// match.
+    arms_of: Option<FnId>,
     /// Whether what is being written is an arm read through to.
     reading_through: bool,
     shapes: HashMap<Vec<usize>, (Atom, ExprId)>,
@@ -413,7 +444,14 @@ struct Rewrite<'a> {
 }
 
 /// What is left of a body from a binding on, with the locals it reads.
-struct Rest(Body, usize, Mark);
+#[derive(Clone, Copy)]
+struct Rest {
+    body: Body,
+    from: usize,
+    before: Mark,
+    /// Whether each way through the matches before it repeats it.
+    repeated: bool,
+}
 
 #[derive(Clone, Copy)]
 enum Evaluated {
@@ -484,14 +522,14 @@ impl<'a> Rewrite<'a> {
         only: Option<&[FnId]>,
     ) -> (Self, Vec<FnId>) {
         let recognised = if matches!(rules, Rules::Recognition) {
-            Recognised::none(program.functions().len())
+            Rc::default()
         } else {
-            program.recognised().clone()
+            program.recognised()
         };
         let pure = if rules.simplifies() || rules.reads_through() {
-            program.graph().pure(program, &recognised)
+            Pure::of(program)
         } else {
-            Vec::new()
+            Pure::default()
         };
         let order = order(program, rules, only);
         let rewrite = Self {
@@ -508,6 +546,7 @@ impl<'a> Rewrite<'a> {
             shapes: HashMap::default(),
             shadowed: Vec::new(),
             sole_readers: Vec::new(),
+            arms_of: None,
             reading_through: false,
         };
         (rewrite, order)
@@ -593,18 +632,24 @@ impl Rewrite<'_> {
                 return self.then(value, locals, scope, then);
             }
             let binding = self.program.terms.binding(at);
-            if let Some(arm) = self.floats(binding, locals) {
-                then.push(Rest(body, at + 1, locals.mark()));
-                return self.floated(binding, arm, locals, then, scope);
+            let repeats = self.repeats_in_arms(body, at, locals.len());
+            if let Some(arms) = repeats.or_else(|| self.floats(binding, locals, false)) {
+                then.push(Rest {
+                    body,
+                    from: at + 1,
+                    before: locals.mark(),
+                    repeated: repeats.is_some(),
+                });
+                return self.floated(binding, arms, locals, &then, scope);
             }
             let value = self.expr(binding, locals, scope);
             self.read_checked(locals, value);
             locals.push(value);
         }
-        if !then.is_empty()
-            && let Some(arm) = self.floats(body.tail, locals)
+        if let Some(rest) = then.last()
+            && let Some(arms) = self.floats(body.tail, locals, rest.repeated)
         {
-            return self.floated(body.tail, arm, locals, then, scope);
+            return self.floated(body.tail, arms, locals, &then, scope);
         }
         let value = self.expr(body.tail, locals, scope);
         self.then(value, locals, scope, then)
@@ -617,22 +662,22 @@ impl Rewrite<'_> {
         scope: &mut Scope,
         mut then: Vec<Rest>,
     ) -> Atom {
-        let Some(Rest(body, from, before)) = then.pop() else {
+        let Some(rest) = then.pop() else {
             return value;
         };
-        locals.restore(before);
+        locals.restore(rest.before);
         locals.push(value);
-        self.rest_of(body, from, locals, scope, then)
+        self.rest_of(rest.body, rest.from, locals, scope, then)
     }
 
-    fn floats(&self, binding: ExprId, locals: &Locals) -> Option<Arm> {
+    /// The arms of `binding` where what follows it goes into them: its one
+    /// arm, or each where that is `repeated`.
+    fn floats(&self, binding: ExprId, locals: &Locals, repeated: bool) -> Option<Range> {
         let Expr::Match(value, arms) = self.program.expr(binding) else {
             return None;
         };
-        let &[arm] = self.program.arms(arms) else {
-            return None;
-        };
-        (!self.decided(locals.read(value))).then_some(arm)
+        let one = self.program.arms(arms).len() == 1;
+        ((one || repeated) && !self.decided(locals.read(value))).then_some(arms)
     }
 
     fn decided(&self, atom: Atom) -> bool {
@@ -647,33 +692,48 @@ impl Rewrite<'_> {
     fn floated(
         &mut self,
         binding: ExprId,
-        arm: Arm,
+        arms: Range,
         locals: &mut Locals,
-        then: Vec<Rest>,
+        then: &[Rest],
         scope: &mut Scope,
     ) -> Atom {
         let Expr::Match(value, _) = self.program.expr(binding) else {
             unreachable!("a floated binding is a match");
         };
         let scrutinee = locals.read(value);
+        let before = locals.clone();
+        let mut written = Vec::with_capacity(arms.range().len());
+        for arm in self.program.arms(arms).to_vec() {
+            locals.clone_from(&before);
+            let body = self.continued(scrutinee, arm, locals, then.to_vec(), scope);
+            written.push(Arm { body, ..arm });
+        }
+        self.written.truncate(scope.level);
+        let arms = self.program.terms.store_arms(&written);
+        self.push(Expr::Match(scrutinee, arms), scope)
+    }
+
+    /// `arm` of a match on `scrutinee`, then each of `then`.
+    fn continued(
+        &mut self,
+        scrutinee: Atom,
+        arm: Arm,
+        locals: &mut Locals,
+        then: Vec<Rest>,
+        scope: &Scope,
+    ) -> Body {
         let fields = self.program.fields(arm.ctor).len();
         let taken: Vec<_> = (0..fields)
             .map(|at| Atom(Local::at(scope.level + at)))
             .collect();
         self.written.truncate(scope.level);
-        let rest = self.known_as(scrutinee, arm.ctor, &taken, |rewrite| {
+        self.known_as(scrutinee, arm.ctor, &taken, |rewrite| {
             rewrite.body_with(scope.level + fields, |rewrite, arm_scope| {
                 locals.extend(taken.iter().copied());
                 let from = arm.body.bindings.range().start;
                 rewrite.rest_of(arm.body, from, locals, arm_scope, then)
             })
-        });
-        self.written.truncate(scope.level);
-        let arms = self.program.terms.store_arms(&[Arm {
-            ctor: arm.ctor,
-            body: rest,
-        }]);
-        self.push(Expr::Match(scrutinee, arms), scope)
+        })
     }
 
     fn expr(&mut self, id: ExprId, locals: &mut Locals, scope: &mut Scope) -> Atom {
@@ -789,6 +849,10 @@ impl Rewrite<'_> {
 
     fn evaluated_call(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
+        // Whatever else is worth evaluating was, when it was simplified.
+        if matches!(self.rules, Rules::Reread) && !self.recognised.is_recognised(called) {
+            return None;
+        }
         self.evaluated(Some(called), args, scope, |evaluator, args, budget| {
             evaluator.call(called, args, budget)
         })
@@ -822,7 +886,7 @@ impl Rewrite<'_> {
     fn counted(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
         let (Some(SequenceOperation::Length), &[sequence]) =
-            (self.recognised.sequences[called.index()], args)
+            (self.recognised.sequence(called), args)
         else {
             return None;
         };
@@ -850,39 +914,22 @@ impl Rewrite<'_> {
         Some((ctor, atoms))
     }
 
-    /// A known value's constructor and its fields, each a known value.
+    /// Returns the constructor and fields of a known value. A long list isn't
+    /// split, because each of its fields would be a copy.
     fn known_fields(
         &mut self,
         value: super::ConstId,
     ) -> Option<(super::CtorId, Vec<super::ConstId>)> {
         let constant = self.program.constant(value);
-        let ctor = constant.constructor();
-        let owner = constant.owner();
-        let fields: Vec<_> = match constant.view() {
-            super::ConstantView::Constructor(view) => {
-                let mut budget = Budget::new(FoldLimits::default());
-                let fields = view.fields_within(&mut budget).ok()?;
-                fields
-                    .into_iter()
-                    .map(|field| field.to_owned(&mut budget))
-                    .collect::<Result<Vec<_>, _>>()
-                    .ok()?
-                    .into_iter()
-                    .map(|value| self.program.intern_owned(&value))
-                    .collect()
-            }
-            super::ConstantView::Natural(number) => {
-                let number = number.to_biguint();
-                if number == num_bigint::BigUint::default() {
-                    Vec::new()
-                } else {
-                    let before = number - 1u8;
-                    vec![self.program.intern_natural(owner, &before).ok()?]
-                }
-            }
-            super::ConstantView::Spine(_) => return None,
-        };
-        Some((ctor, fields))
+        if matches!(constant.view(), super::ConstantView::Spine(_))
+            && constant.encoded_len() > LONG_REST
+        {
+            return None;
+        }
+        let mut budget = Budget::new(FoldLimits::default());
+        let DecodedConstructor { ctor, fields } = constant.parts(&mut budget).ok()?;
+        let fields = fields.iter().map(|field| self.program.intern_owned(field));
+        Some((ctor, fields.collect()))
     }
 
     /// The arm binds no fields, so its local levels already match the insertion
@@ -929,7 +976,7 @@ impl Rewrite<'_> {
         let Some(Expr::Call(called, args)) = self.written_as(value) else {
             return;
         };
-        if !super::split::as_length(self.program, called) {
+        if self.program.intrinsic(called) != Some(Intrinsic::AsLength) {
             return;
         }
         let unchecked = self.program.atoms(args)[0];
@@ -946,7 +993,9 @@ impl Rewrite<'_> {
             .chain(shadowed.map(|&(_, wrote)| wrote))
             .any(|wrote| match self.program.expr(wrote) {
                 Expr::Static(_) => true,
-                Expr::Call(called, _) => super::split::as_length(self.program, called),
+                Expr::Call(called, _) => {
+                    self.program.intrinsic(called) == Some(Intrinsic::AsLength)
+                }
                 _ => false,
             })
     }
@@ -954,10 +1003,12 @@ impl Rewrite<'_> {
     /// Keep argument bindings so simplifying a call preserves eager evaluation.
     fn identity(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
-        if super::split::as_length(self.program, called) && self.is_checked_length(args[0]) {
+        if self.program.intrinsic(called) == Some(Intrinsic::AsLength)
+            && self.is_checked_length(args[0])
+        {
             return Some(Done(args[0]));
         }
-        if let Some(op) = self.recognised.sequences[called.index()] {
+        if let Some(op) = self.recognised.sequence(called) {
             return self.sequence_identity(op, called, args, scope).map(Done);
         }
         let (op, &[a, b]) = (self.op(called)?, args) else {
@@ -995,6 +1046,7 @@ impl Rewrite<'_> {
         Some(match op {
             ReverseOnto | Prepend if empty(0) => args[1],
             Prepend if empty(1) => args[0],
+            Prepend => return self.one_joined(called, args, scope),
             ReverseOnto => return self.short_reverse(called, args, scope),
             Drop if self.small(args[1]) == Some(0) => args[0],
             Drop | Take | Replace if empty(0) => args[0],
@@ -1238,7 +1290,7 @@ impl Rewrite<'_> {
         let right = self.program.constant(right).to_owned(budget).ok()?;
         let value = Evaluator {
             program: self.program,
-            operations: &self.recognised.operations,
+            recognised: &self.recognised,
         }
         .arithmetic(
             op,
@@ -1297,7 +1349,7 @@ impl Rewrite<'_> {
         let given = self.budget.remaining;
         let evaluator = Evaluator {
             program: self.program,
-            operations: &self.recognised.operations,
+            recognised: &self.recognised,
         };
         let mut given_bytes = 0;
         let evaluation = self.budget.evaluate(|budget| {
@@ -1358,7 +1410,7 @@ impl Rewrite<'_> {
             .collect();
         let evaluator = Evaluator {
             program: self.program,
-            operations: &self.recognised.operations,
+            recognised: &self.recognised,
         };
         let value = self.budget.evaluate(|budget| {
             let mut env = Vec::with_capacity(known.len());
@@ -1390,7 +1442,7 @@ impl Rewrite<'_> {
             })
             .collect();
         if matches!(
-            self.recognised.operations[called.index()],
+            self.recognised.operation(called),
             Some(Add | Mul | And | Or | Xor | Equals { .. })
         ) {
             operands.sort();
@@ -1407,8 +1459,7 @@ impl Rewrite<'_> {
     /// builders separate so each buffer can still grow in place.
     fn shareable(&self, called: FnId) -> bool {
         let result = self.program.function(called).result;
-        self.pure.get(called.index()) == Some(&true)
-            && (!self.is_recursive(result) || self.program.branches(result))
+        self.pure.contains(called) && (!self.is_recursive(result) || self.program.branches(result))
     }
 
     fn is_recursive(&self, ty: super::TypeId) -> bool {
@@ -1515,7 +1566,7 @@ impl Rewrite<'_> {
     }
 
     fn op(&self, called: FnId) -> Option<Operation> {
-        self.recognised.operations[called.index()]
+        self.recognised.operation(called)
     }
 
     fn op_call(&self, scope: &Scope, atom: Atom) -> Option<BinaryCall> {

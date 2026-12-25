@@ -1,12 +1,14 @@
-//! Generate the entry point for `faun test`.
+//! Generates the entry point for `faun test`.
 //!
-//! Run expectations in module load order. A record contains a one-based test
-//! number and a status, `-` for failure or `+` for success, and ends at byte
-//! `0x1e`. See [`crate::Tests::parse_output`]. A second run prints what each
-//! failed expectation evaluated to. See [`crate::observe`].
+//! The expectations run in the order that their modules load. The result of
+//! each is a record: the number of the expectation, counted from one, then `+`
+//! if it is true or `-` if it is false, then the byte `0x1e`.
+//! [`crate::Tests::parse_output`] reads the records. A second run prints the
+//! values inside each expectation that failed. See [`crate::observe`].
 //!
-//! The default reports failures together. [`Reporting::Each`] streams every
-//! result so a runner can identify where execution stopped.
+//! By default, only failures are printed, all together at the end.
+//! [`Reporting::Each`] prints every result as soon as it is known, so that a
+//! runner can tell which expectation stopped the program.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -46,7 +48,7 @@ pub(crate) fn records(printed: &[u8]) -> impl Iterator<Item = Cow<'_, str>> {
         .map(String::from_utf8_lossy)
 }
 
-/// A space in the generated entry name prevents source references.
+/// The entry's name contains a space, so no source code can refer to it.
 pub(crate) fn main(loaded: &mut LoadedProgram) -> Main {
     let entry = loaded.module(loaded.entry);
     let name = format!("{}$$expect main!", loaded.symbols.text(entry.namespace));
@@ -97,11 +99,15 @@ impl Selection {
         cx: &Context,
     ) -> Result<Vec<Indexed>, Diagnostic> {
         let module = canonical(&self.module);
-        let named = (program.modules.iter())
-            .filter(|other| cx.package.contains(&other.source))
-            .any(|other| canonical(cx.source(other.source).name()) == module);
-        if !named {
-            return Err(foreign_module(&self.module));
+        let modules = || {
+            (program.modules.iter())
+                .filter(|other| cx.package.contains(&other.source))
+                .map(|other| canonical(cx.source(other.source).name()))
+        };
+        if !modules().any(|other| other == module) {
+            let file = self.module.with_extension("fn");
+            let is_module = file != self.module && modules().any(|other| other == canonical(&file));
+            return Err(foreign_module(&self.module, is_module.then_some(&*file)));
         }
         expectations.retain(|indexed| canonical(&indexed.expectation.location.path) == module);
         let Some(line) = self.line else {
@@ -176,8 +182,8 @@ fn collect_expectations(program: &h::Program, cx: &Context) -> Vec<Indexed> {
     expectations
 }
 
-/// The text of `span`, which may stop short of the `)` that closes a block,
-/// and what is left of that block.
+/// Returns the code at `span`. If the span stops before the `)` that closes a
+/// block, the code continues up to that `)`.
 fn closed(source: &str, span: Span) -> &str {
     let written = span.text(source);
     let mut open = 0_usize;
@@ -236,8 +242,8 @@ fn text(bytes: Vec<u8>) -> h::ExprKind {
     h::ExprKind::String(vec![h::StringPart::Text(bytes)])
 }
 
-/// The runner reads the results from records even when the program exits
-/// successfully.
+/// Exits with status 0. The runner reads the results from the records, so the
+/// status doesn't show whether an expectation failed.
 fn exiting(sites: &mut h::Sites, span: Span, exit: Symbol) -> h::Expr {
     let status = sites.expr(span, h::ExprKind::Number(0u8.into()));
     let receiver = sites.expr(span, h::ExprKind::Local(h::LocalId(0)));
@@ -293,11 +299,11 @@ fn entry(
     }
 }
 
-/// Bound the nesting of string joins for packages with many expectations.
 const GROUP: usize = 64;
 
-/// Join batches of [`GROUP`] records to reduce recursion depth without changing
-/// output.
+/// Joins the records in batches of [`GROUP`]. The joins are nested, so a
+/// package with many expectations would otherwise need deep recursion. The
+/// output is the same.
 fn grouped(sites: &mut h::Sites, span: Span, mut parts: Vec<h::StringPart>) -> Vec<h::StringPart> {
     while parts.len() > GROUP {
         let mut groups = Vec::with_capacity(parts.len().div_ceil(GROUP));

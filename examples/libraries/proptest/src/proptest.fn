@@ -1,18 +1,16 @@
-# Property-based testing: instead of asserting a function on hand-picked
-# inputs, state a law — "for all x, p(x)" — and hold it against many generated
-# ones. When a case fails, *shrinking* walks the counterexample down to a
-# smaller value that still fails. The result depends on the candidates the
-# shrinker produces and the budget; it need not be a global minimum.
+# Property-based testing. State a law that holds for every input, and check it
+# against many generated ones. When a value fails, shrinking replaces it with
+# smaller values that still fail. The result depends on the shrinker's
+# candidates and on a limit of steps, so it may not be the smallest value that
+# fails.
 #
-# Three ingredients, all supplied by the caller:
-#   a generator `Pcg32 -> (a Pcg32)` draws a value and threads the PCG state;
-#   a property  `a -> Bool` is the law under test;
-#   a shrinker  `a -> List(a)` proposes smaller candidates for a failing value.
+# The caller supplies three functions:
+#   a generator `Pcg32 -> (a, Pcg32)` draws a value and returns the next state;
+#   a property  `a -> Bool` is the law to test;
+#   a shrinker  `a -> List(a)` returns smaller candidates for a failing value.
 #
-# Shrinking spends explicit fuel. That a shrinker's candidates get *smaller* is
-# the shrinker author's promise, which nothing checks — so the descent is
-# bounded by a counter, and a shrinker that does not shrink runs out of it
-# rather than continuing forever.
+# Nothing checks that a shrinker's candidates are smaller. The limit ends the
+# search when they are not.
 
 package {uses: {random: "../../random/src/random"}}
 
@@ -21,9 +19,9 @@ import random {Pcg32}
 export {Verdict, gen_nat, gen_list, shrink_nat, shrink_list}
 
 Verdict(a) : [Passed, Falsified(a, a)].(
-  # Checks up to `trials` generated values and stops at the first failure.
-  # A failing verdict retains the original draw and the value reached by
-  # bounded shrinking. Use the same seed to repeat a run.
+  # Tests a property on up to a number of generated values, and stops at the
+  # first failure. A failing verdict has both the value that was drawn and the
+  # one that shrinking found. Use the same seed to repeat a run.
   forall : (Nat, Pcg32, Pcg32 -> (a, Pcg32), a -> Bool, a -> List(a)) -> Verdict(a)
   forall(0, _, _, _, _) -> Passed
   forall(left, state, gen, prop, shrink) -> (
@@ -31,8 +29,8 @@ Verdict(a) : [Passed, Falsified(a, a)].(
     forall_step(prop(value), value, next, left - 1, gen, prop, shrink)
   )
 
-  # The drawn value either upholds the law and the trials continue, or it is
-  # the counterexample to shrink. The verdict is computed, so it enters a head.
+  # Continues with the next trial when the property holds, and otherwise shrinks
+  # the value.
   forall_step :
     (Bool, a, Pcg32, Nat, Pcg32 -> (a, Pcg32), a -> Bool, a -> List(a)) -> Verdict(a)
   forall_step(True, _, next, rest, gen, prop, shrink) ->
@@ -44,22 +42,21 @@ Verdict(a) : [Passed, Falsified(a, a)].(
   passed(Passed) -> True
   passed(Falsified(_, _)) -> False
 
-  # The counterexample as the generator drew it, or `default` when the
-  # property held. This is the noise shrinking cleans up; a report shows it
-  # beside `smallest` so the reader sees what shrinking bought.
+  # Returns the counterexample as it was drawn, or `default` when the property
+  # held. Report it beside `smallest` to show what shrinking changed.
   found : (Verdict(a), a) -> a
   found(Passed, default) -> default
   found(Falsified(as_found, _), _) -> as_found
 
-  # The shrunk counterexample, or `default` when the property held.
+  # Returns the counterexample after shrinking, or `default` when the property
+  # held.
   smallest : (Verdict(a), a) -> a
   smallest(Passed, default) -> default
   smallest(Falsified(_, minimal), _) -> minimal
 )
 
-# Repeatedly replace the failing value with its first still-failing shrink
-# candidate; the value is minimal once every candidate passes. 1000 steps is
-# ample: the shrinkers below halve or decrement, so real descents are short.
+# Replaces the failing value with its first candidate that still fails, until
+# every candidate passes. After 1000 steps it returns the value it has reached.
 proptest_minimize : (a, a -> Bool, a -> List(a), Nat) -> a
 proptest_minimize(value, _, _, 0) -> value
 proptest_minimize(value, prop, shrink, left) -> (
@@ -67,20 +64,20 @@ proptest_minimize(value, prop, shrink, left) -> (
   proptest_minimize(smaller, prop, shrink, left - 1)
 )
 
-# The first candidate the property rejects, if any.
+# Returns the first candidate that the property rejects, or `Error(Exhausted)`.
 proptest_refute : (List(a), a -> Bool) -> Result(a, [Exhausted])
 proptest_refute([], _) -> Error(Exhausted)
 proptest_refute([c, *rest], prop) ->
   if prop(c) then proptest_refute(rest, prop) else Ok(c)
 
-# Draw a `Nat` in `0 ..= bound`.
+# Draws a `Nat` from zero to `bound`, both included.
 gen_nat : (Pcg32, Nat) -> (Nat, Pcg32)
 gen_nat(state, bound) -> (
   (value, next) = state.next()
   (value.to_nat() % (bound + 1), next)
 )
 
-# Draw a list of at most `longest` elements, each drawn by `element`.
+# Draws a list of at most `longest` elements, each drawn by `element`.
 gen_list : (Pcg32, Nat, Pcg32 -> (a, Pcg32)) -> (List(a), Pcg32)
 gen_list(state, longest, element) -> (
   (len, next) = gen_nat(state, longest)
@@ -95,15 +92,16 @@ proptest_elements(state, count, element) -> (
   (tail.prepend(head), after_tail)
 )
 
-# Candidates for a failing `Nat`: zero outright, half, one less. Halving makes
-# minimization a binary search down to the property's true boundary.
+# Returns the candidates for a failing `Nat`: zero, half of it, and one less.
+# When every number from some point up fails, halving stops at less than twice
+# the smallest one, and subtracting one covers the rest.
 shrink_nat : Nat -> List(Nat)
 shrink_nat(0) -> []
 shrink_nat(n) -> [0, n / 2, n - 1]
 
-# Candidates for a failing list: every one-element removal (shorter first),
-# then each element shrunk in place. Removals are tried before element
-# shrinks so minimization prefers *shorter* counterexamples.
+# Returns the candidates for a failing list: the list without each one of its
+# elements, and then the list with each element shrunk. The shorter lists come
+# first, so a counterexample loses elements before they shrink.
 shrink_list : (List(a), a -> List(a)) -> List(List(a))
 shrink_list(xs, element) ->
   proptest_removals(xs).concat(proptest_pointwise(xs, element))

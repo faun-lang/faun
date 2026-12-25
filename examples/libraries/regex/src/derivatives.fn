@@ -1,9 +1,9 @@
-# Patterns and their derivatives. The derivative of a pattern by a byte is
-# the pattern matching whatever may follow that byte.
+# Patterns and their derivatives. The derivative of a pattern by a byte is the
+# pattern that matches whatever may follow that byte.
 #
-# Every pattern met is kept once, in one normal form, and named by a number.
-# So equal patterns have equal numbers, and a derivative is computed once
-# however many patterns it is part of.
+# Each pattern is stored once, in a normal form, and has a number. Equal
+# patterns therefore have equal numbers, and a derivative is computed once, even
+# when many patterns contain it.
 
 import byte_set {ByteSet}
 import node {Node, Look, Kind.*, Around, holds}
@@ -43,7 +43,7 @@ bottom = 0
 epsilon : Id
 epsilon = 1
 
-# Every text.
+# The pattern that matches every text.
 top : Id
 top = 2
 
@@ -170,7 +170,7 @@ and(patterns, ids) -> (
   )
 )
 
-# The patterns with those that are classes made one by `combine`.
+# Combines the patterns that are classes into one class.
 merged : (
   Patterns, List(Id), ByteSet, (ByteSet, ByteSet) -> ByteSet
 ) -> (Patterns, List(Id))
@@ -184,7 +184,7 @@ merged(patterns, ids, start, combine) -> (
   (more, others.append(one))
 )
 
-# The numbers in order, each once.
+# Returns the numbers in order, each once.
 in_order : List(Id) -> List(Id)
 in_order(ids) -> without_repeats(ids.sort())
 expect in_order([3, 1, 3, 2, 1]) == [1, 2, 3]
@@ -196,7 +196,7 @@ without_repeats([]) -> []
 
 # -- Derivatives -------------------------------------------------------
 
-# Whether a pattern matches the empty text at a place.
+# Returns whether a pattern matches the empty text at a place.
 nullable : (Patterns, Id, Around) -> Bool
 nullable(patterns, id, around) -> shape_of(patterns, id) is (
   Bottom | Class(_) then False
@@ -208,11 +208,11 @@ nullable(patterns, id, around) -> shape_of(patterns, id) is (
   Not(part) then !nullable(patterns, part, around)
 )
 
-# A byte being read, by its class: a byte of the class, the kind of the byte
-# read before it, and the two in the order the text has them.
+# A byte that is being read: its class, a byte of that class, the kind of the
+# byte read before it, and those two in the order of the text.
 Reading = {class: U8, byte: U8, before: Kind, around: Around}
 
-# What may follow the byte being read.
+# Returns the pattern that matches what may follow the byte being read.
 derive : (Patterns, Id, Reading) -> (Patterns, Id)
 derive(patterns, id, reading) -> shape_of(patterns, id) is (
   Bottom | Epsilon | Assert(_) then (patterns, bottom)

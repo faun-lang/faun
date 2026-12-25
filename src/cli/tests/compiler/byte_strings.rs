@@ -1,14 +1,15 @@
-//! Lists of bytes reach the target's routines a byte to an element, on every
-//! target, whatever Barb's ranges say of their elements. A rotation is one
-//! whose ranges are wider than a byte: its result is the sum of two parts,
-//! each bounded alone.
+//! Tests that a list of bytes is stored one byte per element when it is passed
+//! to a target's routines, whatever ranges Barb computes for the elements.
+//!
+//! A rotated byte is a good test. Its result is a sum of two parts that are
+//! bounded separately, so its range is wider than a byte.
 
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{Executable, MACHINES, Package, Ran, faun};
 use faun_machine::ir::block::Match;
 
-/// The fuzzer's program, as its shrinker left it: a list of rotated bytes
-/// under a condition, beside the arguments that `stop` would report.
+/// A program found by the fuzzer, after shrinking. It has a list of rotated
+/// bytes under a condition, beside the arguments that `stop` would report.
 const FOUND: &str = r#"
     import faun {Succ}
 
@@ -33,10 +34,12 @@ const FOUND: &str = r#"
     )
 "#;
 
-/// Every way a list of bytes is made, each written, opened as a path and read
-/// into, beside rotated bytes: one rotated byte, a list built at run time from
-/// one, a list that holds none, an empty list, a known list, a view, and what
-/// a read filled.
+/// Makes a list of bytes in every way: one rotated byte, a list built from it
+/// at run time, a list without rotated bytes, an empty list, a constant list, a
+/// view, and the result of a read.
+///
+/// The program writes each list to standard output beside rotated bytes. It
+/// also opens a file whose name is made of rotated bytes.
 const EVERY_LIST: &str = r#"
     import faun.host {InputFile}
 
@@ -75,8 +78,8 @@ const EVERY_LIST: &str = r#"
     )
 "#;
 
-/// What a read filled, beside rotated bytes, with no routine reading bytes, so
-/// only the exit status says which byte was read.
+/// Reads bytes into a list beside rotated bytes. No routine reads the list, so
+/// only the exit status shows which byte was read.
 const READ_ONLY: &str = r"
     main!(host) -> (
       args = host.args!()
@@ -217,9 +220,11 @@ fn only_unit_steps_can_skip_to_the_first_matching_byte() {
     }
 }
 
-/// A miss that passes every other argument on unchanged, or adds one to a
-/// single counter, skips to the first match. One that changes anything else,
-/// or does anything before calling again, is a plain loop.
+/// A loop can skip to the first match if each miss passes the other arguments
+/// on unchanged, or adds one to a single counter.
+///
+/// If a miss changes anything else, or does other work first, the loop reads
+/// one byte at a time.
 #[test]
 fn misses_that_only_pass_the_rest_on_skip_to_the_first_matching_byte() {
     let source = r#"
@@ -251,9 +256,81 @@ fn misses_that_only_pass_the_rest_on_skip_to_the_first_matching_byte() {
     }
 }
 
-/// Runs `after`, whose miss calls `after(miss)`, on runs of misses of every
-/// length a vector meets, alone and followed by a match, and checks where
-/// each stops and what its arguments add up to.
+/// A search that stops at a few different bytes skips to the first, however the
+/// test is written. One that stops at many has short runs, so it reads byte by
+/// byte.
+///
+/// A loop that counts matches skips only for at most four different bytes.
+/// Starting a search costs more than counting one match.
+#[test]
+fn a_walk_skips_to_the_first_of_a_few_bytes() {
+    let is_mark = |byte: u8| b",;\n".contains(&byte);
+    let is_space = |byte: u8| byte == b' ' || (9..=13).contains(&byte);
+    let is_special = |byte: u8| byte < 32 || byte == b'"' || byte > 127;
+    let tests: [(&str, ByteTest); 7] = [
+        ("byte == ',' | byte == ';' | byte == '\\n'", is_mark),
+        ("byte is (';' | '\\n' | ',')", is_mark),
+        ("!(byte != ',' & (byte != ';' & byte != '\\n'))", is_mark),
+        ("byte < 60 & byte is (',' | ';' | '\\n')", is_mark),
+        ("byte == ' ' | byte >= 9 & byte <= 13", is_space),
+        ("byte < 32 | byte == '\"' | byte > 127", is_special),
+        ("byte > 127", |byte| byte > 127),
+    ];
+    let inputs = [
+        b"".to_vec(),
+        b",".to_vec(),
+        b"one two; three\n".to_vec(),
+        [&[b'x'; 40], "é \t\"".as_bytes()].concat(),
+        [&[b'x'; 63], b"\x7f;,".as_slice()].concat(),
+    ];
+    let searches = |test: &str| {
+        let source = SKIPPING.replace("TEST", test);
+        Emitted::of(Stage::Claims, &source).count(Pattern::Search)
+    };
+    let plain = searches("byte.is_ascii_letter()");
+    assert_eq!(searches("byte is ('a' | 'c' | 'e' | 'g' | 'i')"), plain);
+    for (test, stops) in tests {
+        let few = (0..=u8::MAX).filter(|&byte| stops(byte)).count() <= 4;
+        assert_eq!(searches(test), plain + 2 + usize::from(few), "{test}");
+        let program = Package::new("search", &SKIPPING.replace("TEST", test)).compile();
+        for input in &inputs {
+            let at = input.iter().position(|&byte| stops(byte));
+            let at = at.unwrap_or(input.len());
+            let count = input.iter().filter(|&&byte| stops(byte)).count();
+            assert_eq!(
+                program.run(input).written,
+                format!("{at} {} {count}\n", input.len() - at),
+                "{test} {input:?}"
+            );
+        }
+    }
+}
+
+type ByteTest = fn(u8) -> bool;
+
+const SKIPPING: &str = r#"
+    stops : U8 -> Bool
+    stops(byte) -> TEST
+
+    stop_count : (List(U8), Nat) -> Nat
+    stop_count([], count) -> count
+    stop_count([byte, *rest], count) if stops(byte) then stop_count(rest, count + 1)
+    stop_count([_, *rest], count) -> stop_count(rest, count)
+
+    main!(host) -> (
+      bytes = host.stdin.read_all!().ok_or([])
+      at = bytes.find_index(stops).ok_or(bytes.size())
+      left = bytes.drop_while(|byte| !stops(byte)).size()
+      host.println!("${at} ${left} ${stop_count(bytes, 0)}")
+      host.exit!(0)
+    )
+"#;
+
+/// Runs `after` on inputs with runs of misses, where each miss calls
+/// `after(miss)`. The lengths of the runs cover the edges of a vector.
+///
+/// Each run is tried alone and followed by a match, and the test checks the
+/// stopping place and the final arguments.
 fn runs_past_misses(program: &Executable, miss: &str) {
     let step = |name: &str, n: usize| {
         [1, 2]
@@ -282,9 +359,9 @@ fn runs_past_misses(program: &Executable, miss: &str) {
     }
 }
 
-/// A search for a byte a parameter holds skips to it as a search for a
-/// literal does, where every miss passes the parameter on unchanged. One
-/// that passes another byte on is a plain loop.
+/// The byte to find can be a parameter instead of a literal, as long as each
+/// miss passes it on unchanged. If a miss passes a different byte, the loop
+/// reads one byte at a time.
 #[test]
 fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
     let source = r#"
@@ -316,7 +393,8 @@ fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
                 "{key} {n}"
             );
             data.extend_from_slice(b"!!x");
-            // Passing each byte on stops at the first byte equal to the one before.
+            // When the misses pass `byte` as the next key, the search stops at
+            // the first byte that equals the one before it.
             let stops = if key == "key" || n == 0 { 7 + n } else { 8 + n };
             assert_eq!(
                 program.run(&data).written,
@@ -327,8 +405,112 @@ fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
     }
 }
 
-/// `Str.split` searches for the separator's first byte, read from input,
-/// and keeps every piece, an empty one at either end included.
+/// A walk that stops only where one byte follows another becomes a search for
+/// the pair, however it is written and wherever the two bytes come from.
+///
+/// A walk that continues differently after the first byte alone, or that tests
+/// a third byte, doesn't.
+#[test]
+fn a_walk_skips_to_two_bytes_side_by_side() {
+    let count = |source: &str| Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Pair));
+    let pairs = [
+        "['*', '/', *_] then at
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+        "[a, *rest] then (
+           if a == x & rest.first() == Ok(y) then at else find(rest, x, y, at + 1)
+         )
+         [] then at",
+        "[a, b, *_] if b == y & x == a then at
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+        "['*', *rest] then (
+           if rest is [==y, *_] then at else find(rest, x, y, at + 1)
+         )
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+    ];
+    for arms in pairs {
+        let source = PAIR.replace("ARMS", arms);
+        assert_eq!(count(&source), 1, "{arms}");
+        finds_pairs(&Package::new("pair", &source).compile(), arms);
+    }
+    let others = [
+        "['*', '/', *_] then at
+         ['*', _, *rest] then find(rest, x, y, at + 2)
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+        "['*', '/', c, *_] if c != x then at
+         ['*'] then at
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+        "['*', b, *_] if b < y then at
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+    ];
+    for arms in others {
+        assert_eq!(count(&PAIR.replace("ARMS", arms)), 0, "{arms}");
+    }
+}
+
+const PAIR: &str = r#"
+    find : (List(U8), U8, U8, Nat) -> Nat
+    find(bytes, x, y, at) -> bytes is (
+      ARMS
+    )
+    main!(host) -> (
+      host.stdin.read_all!().ok_or([]) is [x, y, *text] else return host.exit!(1)
+      host.println!("${find(text, x, y, 0)}")
+      host.exit!(0)
+    )
+"#;
+
+fn finds_pairs(program: &Executable, arms: &str) {
+    for times in [0, 1, 7, 8, 15, 16, 17, 32, 50] {
+        for before in ["x", "/*", "x*"] {
+            for end in ["", "*", "/", "*/", "**/", "*x/ */*/"] {
+                let text = format!("{}{end}", before.repeat(times));
+                let found = text.find("*/").unwrap_or(text.len());
+                let result = program.run(format!("*/{text}").as_bytes());
+                assert_eq!(result.written, format!("{found}\n"), "{arms}: {text}");
+            }
+        }
+    }
+}
+
+/// A walk becomes a search even if its counter starts from a number of any size.
+#[test]
+fn a_search_adds_to_a_count_past_a_word() {
+    let source = r#"
+        find : (List(U8), Nat) -> Nat
+        find([], at) -> at
+        find(['!', *_], at) -> at
+        find([_, *rest], at) -> find(rest, at + 1)
+        main!(host) -> (
+          text = host.stdin.read_all!().ok_or([])
+          host.println!("${find(text, 18446744073709551600 * text.size())}")
+          host.exit!(0)
+        )
+    "#;
+    assert_eq!(
+        Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Equal)),
+        1
+    );
+    let program = Package::new("counted", source).compile();
+    for (input, expected) in [
+        ("", "0"),
+        ("a", "18446744073709551601"),
+        ("ab!", "55340232221128654802"),
+    ] {
+        assert_eq!(
+            program.run(input.as_bytes()).written,
+            format!("{expected}\n")
+        );
+    }
+}
+
+/// The separator comes from input, and `Str.split` searches for its first two
+/// bytes. It keeps every piece, including empty ones at either end.
 #[test]
 fn split_searches_for_a_separator_read_from_input() {
     let source = r#"
@@ -341,7 +523,7 @@ fn split_searches_for_a_separator_read_from_input() {
           host.exit!(0)
         )
     "#;
-    assert!(Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Equal)) > 0);
+    assert!(Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Pair)) > 0);
     let program = Package::new("split", source).compile();
     for (input, expected) in [
         (",,", "[0]"),
@@ -358,7 +540,6 @@ fn split_searches_for_a_separator_read_from_input() {
     }
 }
 
-/// A search that prints each miss stays a loop of single bytes.
 #[test]
 fn misses_with_effects_do_not_skip() {
     let source = r#"

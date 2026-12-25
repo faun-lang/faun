@@ -1,18 +1,13 @@
-# A position of a game, and the moves that may be played from it. A
-# `Position` is the board, whose turn it is, the castling rights left,
-# the square a pawn may be taken on in passing, and the two clocks:
-# everything FEN writes, and everything the rules ask.
+# A position of a game, and the moves that can be played from it. A `Position`
+# has everything that a FEN has: the board, the side to move, the castling
+# rights, the en passant square and the two clocks.
 #
-# A move is legal where it is one the piece may make and leaves its own
-# king unattacked. The library finds each the plain way: every move the
-# pieces could make, each played, and those that leave the king attacked
-# dropped. Pins, checks, discovered checks and the en passant capture
-# that uncovers a king along its rank all fall out of that one test,
-# with none of them a case of its own. A `Move` is only two squares and a
-# promotion; `play` evaluates from the position which piece moves, what
-# it takes, and whether it castles or takes in passing, after checking
-# the move is legal, and `play_unchecked` trusts a move `legal_moves`
-# gave.
+# To find the legal moves, the library plays every move that the pieces could
+# make and drops those that leave the mover's own king attacked. That one test
+# covers pins, checks, discovered checks and the en passant capture that
+# uncovers a king along its rank. A `Move` is only two squares and a promotion,
+# so the position determines which piece moves, what it takes, and whether it is
+# a castle or an en passant capture.
 
 import faun.combinatorics {product2}
 import square {Square.*}
@@ -28,8 +23,8 @@ import bitboard {Bitboard}
 
 export {Position, FenError}
 
-# Why a FEN was rejected: the field that is wrong, or what makes the
-# position it writes one no game can reach.
+# The reason that a FEN was rejected: a field that is wrong, or a fact about the
+# position that the rules of chess do not allow.
 FenError = [
   WrongFieldCount,
   InvalidBoard,
@@ -42,9 +37,9 @@ FenError = [
   OpponentInCheck,
 ]
 
-# A game at one moment, as one of a game's positions: it can only be made
-# by `start`, `from_fen` and moves, so it always has a king on each side,
-# and the side not to move is never in check.
+# The state of a game at one moment. `start`, `from_fen` and legal moves give
+# positions with one king on each side, where the side not to move is not in
+# check.
 Position : {
   board: Board,
   turn: Color,
@@ -53,7 +48,7 @@ Position : {
   halfmoves: U16,
   fullmoves: U16,
 }.(
-  # The position a game starts from.
+  # The position from which a game starts.
   start : Position
   start = Position({
     board: Board.start,
@@ -67,14 +62,14 @@ Position : {
     == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
   expect Position.start.legal_moves().size() == 20
 
-  # The position a FEN writes: the board, the side to move, the castling
-  # rights, the en passant square, and the two clocks, parted by spaces.
-  # The clocks may be left out, as EPD leaves them, and are then 0 and 1.
-  # A FEN is rejected where a field is malformed, and where the position it
-  # writes is not one a game can reach: a side without exactly one king, a
-  # pawn on the first or last rank, a castling right whose king or rook has
-  # left its square, an en passant square no pawn just passed, or the side
-  # not to move in check.
+  # Parses a FEN: the board, the side to move, the castling rights, the en
+  # passant square and the two clocks, separated by spaces. The clocks can be
+  # left out, as in EPD, and are then 0 and 1.
+  #
+  # A malformed field is an error. So is a side without exactly one king, a pawn
+  # on the first or last rank, a castling right whose king or rook has left its
+  # square, an en passant square that no pawn just passed, or a check on the
+  # side not to move.
   from_fen : Str -> Result(Position, FenError)
   from_fen(text) -> (
     fields = text.trim().split(" ").drop_if(.is_empty())
@@ -123,7 +118,7 @@ Position : {
   expect Position.from_fen("4k3/8/8/8/8/8/8/4K3 w - e6 0 1") == Error(InvalidEnPassant)
   expect Position.from_fen("4k3/8/8/8/8/8/8/4R1K1 w - - 0 1") == Error(OpponentInCheck)
 
-  # The position as FEN writes it, all six fields.
+  # Returns the position as a FEN with all six fields.
   to_fen : Position -> Str
   to_fen(Position(position)) -> (
     passing = position.en_passant is (
@@ -136,29 +131,29 @@ Position : {
   expect Position.start.to_fen()
     == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
-  # What stands on `square`.
+  # Returns the piece on `square`, or `Error(Empty)` when there is none.
   piece_at : (Position, Square) -> Result(Piece, [Empty])
   piece_at(Position({board, *}), square) -> board.piece_at(square)
   expect Position.start.piece_at(E1) == Ok(Piece(White, King))
   expect Position.start.piece_at(E4) == Error(Empty)
 
-  # The squares holding a piece, either side's.
+  # Returns the squares that have a piece of either side.
   occupied : Position -> Bitboard
   occupied(Position({board, *})) -> board.occupied()
   expect Position.start.occupied().count() == 32
 
-  # The squares holding a piece of `color`.
+  # Returns the squares that have a piece of `color`.
   by_color : (Position, Color) -> Bitboard
   by_color(Position({board, *}), color) -> board.by_color(color)
   expect (Position.start.by_color(White) | Position.start.by_color(Black))
     == Position.start.occupied()
 
-  # The squares the piece on `square` attacks: those it could take an
-  # enemy piece on, whether or not one stands there and whether or not
-  # moving there is legal. A bishop's, rook's or queen's run to the first
-  # piece in the way, either side's, and take it in; a pawn's are the two
-  # squares diagonally ahead of it, not those it steps to. An empty square
-  # attacks nothing, the empty set.
+  # Returns the squares that the piece on `square` attacks, where it could take
+  # an enemy piece. They do not depend on whether an enemy is there or whether
+  # moving there is legal. A bishop, rook or queen attacks up to and including
+  # the first piece in its way, of either side. A pawn attacks the two squares
+  # diagonally ahead of it, and not those it steps to. An empty square returns
+  # the empty set.
   attacks_from : (Position, Square) -> Bitboard
   attacks_from(Position({board, *}), square) -> board.attacks_from(square)
   expect Position.start.attacks_from(G1).squares() == [E2, F3, H3]
@@ -170,18 +165,18 @@ Position : {
         == "........\n........\n...x.x..\n..x...x.\n........\n..x...x.\n...x.x..\n........"
   )
 
-  # The side to move.
+  # Returns the side to move.
   turn : Position -> Color
   turn(Position({turn, *})) -> turn
   expect Position.start.turn() == White
 
-  # Whether the side to move is in check.
+  # Returns whether the side to move is in check.
   is_check : Position -> Bool
   is_check(Position({board, turn, *})) -> board.is_attacked(board.king(turn), !turn)
   expect !Position.start.is_check()
 
-  # Whether the side to move is in check and has no move: the game is
-  # lost.
+  # Returns whether the side to move is in check and has no legal move, and so
+  # has lost.
   is_checkmate : Position -> Bool
   is_checkmate(position) -> position.is_check() & position.legal_moves().is_empty()
   expect (
@@ -191,8 +186,8 @@ Position : {
     mated is Ok(position) & position.is_checkmate()
   )
 
-  # Whether the side to move is not in check and has no move: the game is
-  # drawn.
+  # Returns whether the side to move is not in check and has no legal move,
+  # which is a draw.
   is_stalemate : Position -> Bool
   is_stalemate(position) -> !position.is_check() & position.legal_moves().is_empty()
   expect (
@@ -200,8 +195,7 @@ Position : {
     stuck is Ok(position) & position.is_stalemate()
   )
 
-  # Every legal move of the side to move: those its pieces may make that
-  # leave its own king unattacked.
+  # Returns every legal move of the side to move.
   legal_moves : Position -> List(Move)
   legal_moves(position) ->
     candidates(position).keep_if(|move| leaves_king_safe(position, move))
@@ -209,12 +203,10 @@ Position : {
   expect Position.start.legal_moves().map(Move.to_uci).keep(3)
     == ["b1a3", "b1c3", "g1f3"]
 
-  # The position after `move`, where it is one of this position's legal
-  # moves, and `IllegalMove` holding the move where it is not: no piece of
-  # the side to move on its square, a move that piece cannot make, or one
-  # that would leave the mover's king attacked. Castling, taking in
-  # passing and a pawn's double step are evaluated from the position: a
-  # castle is the king moving two files, `e1g1`.
+  # Returns the position after `move`, or `Error(IllegalMove(move))` when the
+  # move is not one of this position's `legal_moves`. The position determines
+  # whether the move is a castle, an en passant capture or a pawn's double step.
+  # A castle is the king's move of two files, such as `e1g1`.
   play : (Position, Move) -> Result(Position, [IllegalMove(Move)])
   play(position, move) ->
     if position.legal_moves().contains(move) then Ok(position.play_unchecked(move))
@@ -226,12 +218,11 @@ Position : {
     Position.start.play(move) == Error(IllegalMove(move))
   ) == Ok(True)
 
-  # The position after `move`, without asking whether it is legal: for a
-  # move `legal_moves` just gave, which needs no asking again. The move
-  # must be one of this position's `legal_moves`. Any other is still
-  # played, and returns a position, since nothing in Faun panics, but one
-  # no game reaches, a king taken or the side not to move in check, and
-  # nothing asked of it then means anything.
+  # Returns the position after `move` without checking that it is legal. The
+  # move must be one of this position's `legal_moves`. Any other move still
+  # returns a position, but perhaps one that no game reaches, such as one
+  # without a king. The other methods give meaningless results for such a
+  # position.
   play_unchecked : (Position, Move) -> Position
   play_unchecked(position, move) -> played(position, move)
   expect (
@@ -247,8 +238,8 @@ Position : {
   equals : (Position, Position) -> Bool
 )
 
-# `position`, where a game could reach it: the checks `from_fen` makes
-# past each field's own.
+# Returns `position` if it passes the checks that `from_fen` makes after those
+# of each field.
 checked : Position -> Result(Position, FenError)
 checked(position is Position({board, turn, castling, en_passant, *})) -> (
   pieces = board.pieces()
@@ -269,8 +260,8 @@ checked(position is Position({board, turn, castling, en_passant, *})) -> (
   Ok(position)
 )
 
-# Whether `color`'s king and its rook on `side` stand where they start, as
-# a right to castle there needs.
+# Returns whether `color`'s king and its rook on `side` are where they start, as
+# a right to castle needs.
 castle_ready : (Board, Color, CastlingSide) -> Bool
 castle_ready(board, color, side) -> (
   castle = castle_squares(color, side)
@@ -278,9 +269,9 @@ castle_ready(board, color, side) -> (
     & board.piece_at(castle.rook_from) == Ok(Piece(color, Rook))
 )
 
-# Whether a pawn of the side not to move, `turn`'s other, has just passed
-# over `square`: it stands beyond it, and the square and the one it came
-# from are empty.
+# Returns whether a pawn of the side not to move has just passed over `square`.
+# The pawn must be one step beyond it, and the square and the one that the pawn
+# came from must be empty.
 passed_over : (Board, Color, Square) -> Bool
 passed_over(board, turn, square) -> (
   mover = !turn
@@ -293,8 +284,7 @@ passed_over(board, turn, square) -> (
     & board.piece_at(start) == Error(Empty)
 )
 
-# A clock's count, as a FEN writes it: one a 16-bit word holds, which any
-# game's is.
+# Parses a clock's count, which must fit in 16 bits. Any game's does.
 clock : Str -> Result(U16, [Malformed])
 clock(text) -> (
   count = Nat.from_str(text)?
@@ -302,8 +292,8 @@ clock(text) -> (
   Ok(U16.wrap(count))
 )
 
-# Every move the side to move's pieces may make, before asking whether
-# each leaves its king attacked.
+# Returns every move that the pieces of the side to move could make, including
+# those that leave its king attacked.
 candidates : Position -> List(Move)
 candidates(position is Position({board, turn, *})) -> board
   .by_color(turn)
@@ -314,9 +304,9 @@ candidates(position is Position({board, turn, *})) -> board
   ))
   .concat(castles(position))
 
-# The moves of the piece of `role` on `from`, castles aside: a pawn's
-# its own, and any other piece's to each square it attacks that no piece
-# of its own stands on.
+# Returns the moves of the piece of `role` on `from`, except castles. A pawn has
+# moves of its own. Any other piece moves to each square it attacks that has no
+# piece of its own side.
 moves_of : (Position, Square, Role) -> List(Move)
 moves_of(position, from, Pawn) -> pawn_moves(position, from)
 moves_of(Position({board, turn, *}), from, _) ->
@@ -326,10 +316,10 @@ moves_of(Position({board, turn, *}), from, _) ->
 plain : (Square, Square) -> Move
 plain(from, to) -> Move.of_squares(from, to)
 
-# A pawn's moves: a step forward onto an empty square, two from its start
-# where both are empty, a step forward to either side onto a piece of the
-# other side or onto the en passant square, and on the last rank, each as
-# every role it may become.
+# Returns a pawn's moves. It steps forward to an empty square, or two squares
+# from its start when both are empty. It takes a piece diagonally ahead of it,
+# or moves there when that is the en passant square. On the last rank there is a
+# move for each role that it can become.
 pawn_moves : (Position, Square) -> List(Move)
 pawn_moves(Position({board, turn, en_passant, *}), from) -> (
   ahead = forward(turn)
@@ -356,18 +346,18 @@ pawn_moves(Position({board, turn, en_passant, *}), from) -> (
   pushes.concat(takes)
 )
 
-# A pawn's move from `from` to `to`, as each role it may become where `to`
-# is on the last rank.
+# Returns a pawn's move from `from` to `to`, once for each role that it can
+# become when `to` is on the last rank.
 promoting : (Square, Square) -> List(Move)
 promoting(from, to)
   if to.rank() == 0 | to.rank() == 7 then
     promotions.map(|role| Move.of_promotion(from, to, role))
   else [plain(from, to)]
 
-# The castles the side to move may make: where it has the right, the
-# squares between king and rook are empty, and the king is not in check
-# and crosses no attacked square. Whether it lands in check is asked of
-# every move alike.
+# Returns the castles that the side to move can make. It must have the right,
+# the squares between king and rook must be empty, and the king must not be in
+# check or cross an attacked square. The square where the king lands is checked
+# with every other move, in `leaves_king_safe`.
 castles : Position -> List(Move)
 castles(Position({board, turn, castling, *})) -> CastlingSide.all
   .keep_if(|side| castling.has(turn, side))
@@ -378,21 +368,19 @@ castles(Position({board, turn, castling, *})) -> CastlingSide.all
   )
   .map(|(_, castle)| plain(castle.king_from, castle.king_to))
 
-# Whether `move` leaves the mover's king unattacked: the move played, and
-# the king looked at.
+# Returns whether the mover's king is not attacked after `move`.
 leaves_king_safe : (Position, Move) -> Bool
 leaves_king_safe(position is Position({turn, *}), move) -> (
   Position({board, *}) = played(position, move)
   !board.is_attacked(board.king(turn), !turn)
 )
 
-# The position `move` leads to: its piece moved, and what it takes
-# removed; a castle's rook moved too; the rights its king or rooks lose
-# gone; the en passant square of a pawn's double step; the clocks moved
-# on; and the other side to move. A castle is the king moving two files,
-# taking in passing a pawn moving across a file onto the en passant
-# square, and a double step a pawn moving two ranks. With no piece of the
-# side to move on `move`'s square, the position is returned as it was.
+# Returns the position after `move`, which updates every field: the board, the
+# side to move, the castling rights, the en passant square and the clocks. A
+# king that moves two files is castling, and its rook moves too. A pawn that
+# moves to the en passant square on another file takes the pawn that passed it.
+# When no piece of the side to move is on the first square, the position is
+# returned unchanged.
 played : (Position, Move) -> Position
 played(position is Position(fields), move) -> (
   turn = fields.turn

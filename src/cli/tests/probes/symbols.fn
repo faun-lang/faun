@@ -1,6 +1,6 @@
-# A block's symbols as a list of tags, a literal byte or a match's length
-# and distance, `n` of them gathered and then counted, as deflate.fn gathers
-# a block.
+# Collects `n` symbols in a list, as a DEFLATE decoder collects a block, and
+# then adds up what they hold. A symbol is a tag that holds a literal byte, or
+# the length and distance of a match.
 
 package {}
 

@@ -1,0 +1,37 @@
+# Renaming and removing by path. The directory of each path is opened first,
+# because only opening can be limited to the working directory.
+
+import shared.types {OpenError}
+import calls {
+  Handle, outcome, open_beneath!, path, folder_flags, open_error, rename_error
+}
+
+export {rename_beneath!, remove_beneath!}
+
+rename_beneath! : (Str, Str) => Result({}, OpenError)
+rename_beneath!(from, to) -> in_folder!(from, |source, name|
+  in_folder!(to, |destination, new_name|
+    outcome(source.rename_in!(name, destination, new_name))
+      .map(|_| {})
+      .map_error(rename_error)
+  )
+)
+
+remove_beneath! : Str => Result({}, OpenError)
+remove_beneath!(name) -> in_folder!(name, |folder, last|
+  outcome(folder.remove_in!(last)).map(|_| {}).map_error(open_error)
+)
+
+# Calls `use!` with the directory that contains `name`, open, and the last part
+# of `name`.
+in_folder! : (Str, (Handle, List(U8)) => Result({}, OpenError)) => Result({}, OpenError)
+in_folder!(name, use!) -> (
+  bytes = path(name)?
+  last = name.split("/").last().ok_or("")
+  (before, after) = bytes.split_at(name.size() - last.size())
+  place = if before.is_empty() then ['.', 0] else before.append(0)
+  folder = open_beneath!(place, folder_flags, 0).map_error(open_error)?
+  used = use!(folder, after)
+  folder.close!()
+  used
+)

@@ -1,5 +1,5 @@
-# A scanner run `n` steps: its widest state has ten numbers, and the loop
-# that steps it calls nothing.
+# Runs a scanner for `n` steps. Its widest state holds ten numbers, and the loop
+# that steps it makes no calls.
 
 package {}
 

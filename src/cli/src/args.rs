@@ -7,7 +7,7 @@ use bpaf::{
     Args, Doc, OptionParser, ParseFailure, Parser, choice, construct, long, positional, short,
 };
 use faun_diagnostics::commands;
-use faun_frontend::Selection;
+use faun_frontend::{Selection, closest};
 use faun_machine::targets::{SymbolTable, Target};
 
 use crate::diagnostics::report_diagnostic;
@@ -117,8 +117,8 @@ pub(crate) fn parse() -> Invocation {
     }
 }
 
-/// The exit status for misuse, as cargo, go and clap's tools use; a program
-/// that fails to compile exits 1.
+/// The exit status for wrong arguments. Cargo, go and tools built with clap use
+/// it too. A program that fails to compile exits with 1.
 const MISUSED: i32 = 2;
 
 enum ParseOutcome {
@@ -133,6 +133,9 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
         return ParseOutcome::Misused(help(&parser, &["--help"]));
     }
     let separated = help_asked(given).unwrap_or_else(|| separate_program_arguments(given));
+    if let Some(command) = separated.first().and_then(|first| unknown_command(first)) {
+        return ParseOutcome::Misused(command);
+    }
     match parser.run_inner(Args::from(&separated[..]).set_name("faun")) {
         Ok(invocation) => ParseOutcome::Command(invocation),
         Err(ParseFailure::Stdout(doc, full)) => {
@@ -149,13 +152,13 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
             let message = message.trim_end();
             ParseOutcome::Misused(
                 describe_missing_stage(&parser, message)
-                    .unwrap_or_else(|| commands::misused(message, given_file(&given[0]))),
+                    .unwrap_or_else(|| commands::misused(message, &given[0].to_string_lossy())),
             )
         }
     }
 }
 
-/// `faun help run` as `faun run --help`.
+/// Reads `faun help run` as `faun run --help`.
 fn help_asked(given: &[OsString]) -> Option<Vec<OsString>> {
     let (first, about) = given.split_first()?;
     (first == "help").then(|| [about, &["--help".into()]].concat())
@@ -166,8 +169,9 @@ const ROOT_MODULE: &str = "main.fn";
 /// The options of `run` and `census` whose value is the next argument.
 const VALUED: [&str; 4] = ["--target", "--level", "--output", "-o"];
 
-/// What follows the source file of `run` and `census` is the program's, as if
-/// written after `--`.
+/// Marks what follows the source file of `run` and `census` as the program's
+/// own arguments, by inserting `--` before it. If the arguments start with
+/// `--`, inserts `main.fn` as the source file.
 fn separate_program_arguments(given: &[OsString]) -> Vec<OsString> {
     let mut separated = given.to_vec();
     if !given
@@ -205,7 +209,8 @@ fn parser() -> OptionParser<Invocation> {
     ])
     .group_help("Work on a program:");
     let publishing = choice([docs().boxed(), bundle().boxed()]).group_help("Publish a package:");
-    // For work on the compiler, which `docs/architecture.md` describes.
+    // Commands for work on the compiler, which `docs/architecture.md`
+    // describes.
     let internal = choice([emit().boxed(), census().boxed()]).hide();
     construct!([everyday, publishing, internal])
         .to_options()
@@ -255,8 +260,8 @@ fn examples() -> Doc {
     let mut doc = Doc::default();
     doc.emphasis("Examples:");
     for Example { invocation, what } in EXAMPLES {
-        // A newline then a space is a line break to bpaf, which a newline
-        // then four spaces would make a code block, left out of short help.
+        // For bpaf, a newline and one space make a line break. With four spaces
+        // it would be a code block, which the short help leaves out.
         doc.text("\n ");
         doc.literal(&format!("    {invocation:width$}  "));
         doc.text(what);
@@ -282,11 +287,34 @@ fn describe_missing_stage(parser: &OptionParser<Invocation>, message: &str) -> O
     })
 }
 
-/// The file that was given where a command goes.
+const COMMANDS: [&str; 8] = [
+    "run", "build", "test", "check", "docs", "bundle", "emit", "census",
+];
+
+/// The error of a first argument that is neither a command nor an option.
+fn unknown_command(first: &OsStr) -> Option<String> {
+    let written = first.to_string_lossy();
+    if written.starts_with('-') || COMMANDS.contains(&&*written) {
+        return None;
+    }
+    if let Some(file) = given_file(first) {
+        return Some(commands::file_as_command(file));
+    }
+    let meant = match &*written {
+        "compile" => Some("build"),
+        "exec" => Some("run"),
+        "version" => Some("--version"),
+        _ => closest(&written, COMMANDS),
+    };
+    Some(commands::unknown_command(&written, meant))
+}
+
+/// Returns `first` as a path if it's a source file rather than a command, as in
+/// `faun hello.fn`.
 fn given_file(first: &OsStr) -> Option<&Path> {
     let path = Path::new(first);
     let is_file = path.extension().is_some_and(|extension| extension == "fn") || path.is_file();
-    (is_file && !first.to_string_lossy().starts_with('-')).then_some(path)
+    is_file.then_some(path)
 }
 
 fn check() -> impl Parser<Invocation> {
@@ -361,18 +389,25 @@ fn test() -> impl Parser<Invocation> {
     .command("test")
 }
 
-/// The source file `PATH` names, which is a folder's `main.fn`. Without one, it
-/// is the `main.fn` here.
+/// Reads the source file from `PATH`. For a folder, this is its `main.fn`.
+/// Without a `PATH`, it's the `main.fn` in the current folder.
 fn source(role: &str) -> impl Parser<PathBuf> {
     let help = format!("{role}, or a folder with a `main.fn`; by default the folder you are in");
     positional::<PathBuf>("PATH")
         .help(&help[..])
-        .map(|path| {
-            if path.is_dir() {
-                path.join(ROOT_MODULE)
-            } else {
-                path
+        .parse(|path| {
+            if !path.is_dir() {
+                return Ok(path);
             }
+            let root = path.join(ROOT_MODULE);
+            if root.is_file() {
+                return Ok(root);
+            }
+            let folder = path
+                .file_name()
+                .map(|name| path.join(name).with_extension("fn"));
+            let module = folder.filter(|module| module.is_file());
+            Err(commands::no_source_file_in(&path, module.as_deref()))
         })
         .fallback_with(|| {
             let root = PathBuf::from(ROOT_MODULE);
@@ -465,8 +500,8 @@ fn bundle() -> impl Parser<Invocation> {
     .command("bundle")
 }
 
-/// The root modules of one package, in the order of their targets, each of
-/// which has one.
+/// Sorts the root modules of one package by target. Each target can have only
+/// one.
 fn one_for_each_target(mut roots: Vec<DocsRoot>) -> Result<Vec<DocsRoot>, String> {
     roots.sort_by_key(|root| targets::place(root.target));
     let twice = roots
@@ -525,7 +560,7 @@ fn with_warnings(command: impl Parser<Command>) -> impl Parser<Invocation> {
                 OnWarnings::Continue
             }
         });
-    // Options go before what a subcommand takes positionally.
+    // bpaf needs options to come before positional arguments.
     construct!(Invocation {
         on_warnings,
         command
@@ -554,7 +589,7 @@ fn target_at_level() -> impl Parser<&'static dyn Target> {
         .help("Instructions to assume the processor has, which change speed, never results: x86-64-v1, which every x86-64 processor runs, to x86-64-v4, or native for this machine's. The default is x86-64-v3")
         .argument::<String>("LEVEL")
         .optional()
-        // Kept out of the usage line, which it would wrap; `--help` lists it.
+        // This would make the usage line wrap. `--help` still lists it.
         .hide_usage();
     construct!(target, level).parse(|(target, level)| {
         level.map_or(Ok(target), |level| targets::at_level(target, &level))

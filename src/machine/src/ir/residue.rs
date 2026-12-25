@@ -1,10 +1,9 @@
-//! Counts what the passes leave in a program that a reader, and sometimes a
-//! target, would rather not find: values nothing reads, conversions that
-//! change nothing, work written twice.
+//! Counts what the passes leave behind in a program that they could have
+//! removed, such as unused values, conversions without effect and repeated
+//! calculations.
 //!
 //! Enter through [`Residue::of`]. Nothing here changes a program. The counts
-//! are a diagnostic to run between passes, and a regression check where a
-//! count is pinned.
+//! are for diagnosis between passes, and for tests that fix a count.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -48,7 +47,7 @@ pub struct Residue {
 }
 
 impl Residue {
-    /// The kinds a cleaned program has none of, by name.
+    /// The name of each count.
     pub const NAMES: [&str; 16] = [
         "instructions",
         "regions",
@@ -91,7 +90,7 @@ impl Residue {
         ]
     }
 
-    /// Count what every function body of `program` contains.
+    /// Counts what every function body of `program` contains.
     ///
     /// # Panics
     /// If the program is not valid.
@@ -115,8 +114,7 @@ impl Residue {
     }
 }
 
-/// How many instructions without effects write results nothing reads:
-/// [`Residue::unused_values`] alone, for a check that runs in every debug
+/// Counts only [`Residue::unused_values`], for a check that runs in every debug
 /// build.
 #[must_use]
 pub(super) fn unused_values(program: &Program) -> usize {
@@ -137,7 +135,7 @@ struct Count<'a> {
     uses: Vec<usize>,
 }
 
-/// The results an enclosing `if` and an enclosing loop give their exits.
+/// The results of the enclosing `if` and of the enclosing loop.
 #[derive(Clone, Copy, Default)]
 struct Enclosing<'a> {
     yields: &'a [ValueId],
@@ -156,11 +154,11 @@ enum Kind {
     Count(barb::BitCount),
 }
 
-/// What a region has written so far.
+/// The constants and calculations that a region has computed so far.
 #[derive(Default)]
 struct Written {
     constants: HashMap<(Class, u64), ValueId>,
-    /// The first constant equal to a later one.
+    /// For each repeated constant, the first one with that value.
     same: HashMap<ValueId, ValueId>,
     calculations: HashSet<Calculation>,
 }
@@ -204,8 +202,8 @@ impl<'a> Count<'a> {
         }
     }
 
-    /// Marks what is read, last instruction first, so that every read of a
-    /// value is seen before the instruction that wrote it.
+    /// Marks the values that are read. It starts at the last instruction, so
+    /// every read of a value comes before the instruction that computes it.
     fn reads(&mut self, region: RegionId, enclosing: Enclosing<'_>) {
         let program = self.program;
         self.leaves(region, enclosing);
@@ -347,8 +345,8 @@ impl<'a> Count<'a> {
         }
     }
 
-    /// Whether the region leaves with exactly what its last instruction
-    /// wrote, or cannot leave because that instruction does not return.
+    /// Returns whether the region ends in a call, `if` or loop and passes on
+    /// exactly its results, or has no exit because that never returns.
     fn wraps(&self, region: RegionId) -> bool {
         let program = self.program;
         let Some((op, results)) = program.walk(region).next_back() else {

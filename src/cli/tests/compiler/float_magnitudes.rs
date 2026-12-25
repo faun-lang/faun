@@ -1,6 +1,8 @@
-//! Tests that Barb bounds the magnitudes of floats: from constants, a
-//! constant list's elements, a natural converted to a float, and a test of
-//! a float's exponent field, through what each operation returns.
+//! Tests that Barb bounds the magnitudes of floats, as seen in what each
+//! operation returns.
+//!
+//! The bounds come from constants, the elements of a constant list, a natural
+//! converted to a float, and a test of a float's exponent field.
 
 use crate::support::{Package, Ran, faun};
 
@@ -12,7 +14,8 @@ table : List(U64)
 table = [0x3ff0000000000000, 0x4000000000000000, 0xc010000000000000]
 ";
 
-/// What `emit barb --facts` prints of a program of `HELPERS` and `rest`.
+/// Returns what `emit barb --facts` prints for a program made of `HELPERS` and
+/// `rest`.
 fn facts(name: &str, rest: &str) -> String {
     let package = Package::verbatim(name, &format!("{HELPERS}\n{rest}"));
     let Ran {
@@ -24,8 +27,9 @@ fn facts(name: &str, rest: &str) -> String {
     stdout
 }
 
-/// The magnitudes `emit barb --facts` gives the float operations of a
-/// program whose `main!` prints `computed(x, y)` for floats it reads.
+/// Returns the magnitudes that `emit barb --facts` gives to the float
+/// operations of a program. Its `main!` prints `computed(x, y)` for floats that
+/// it reads.
 fn magnitudes(name: &str, computed: &str) -> Vec<String> {
     let rest = format!(
         "\
@@ -101,9 +105,9 @@ fn bounds_a_natural_converted_to_a_float() {
     );
 }
 
-/// A definition is passed the join of what its calls pass, here what a
-/// test of the field leaves, and keeps it through the recursion that
-/// passes it on unchanged.
+/// The bound of a parameter is the join of what all the calls pass. Here that
+/// is what the test of the exponent field leaves. The recursion passes `x` on
+/// unchanged, so the bound is kept.
 #[test]
 fn passes_a_definition_what_its_calls_pass() {
     let stdout = facts(
@@ -128,8 +132,9 @@ main!(host) -> (
     );
 }
 
-/// The lines of `emit barb --facts` computing a product's error, of a
-/// program whose `main!` prints `computed(x)` for a float it reads.
+/// Returns the lines of `emit barb --facts` that compute the error of a
+/// product. The program's `main!` prints `computed(x)` for a float that it
+/// reads.
 fn product_errors(name: &str, computed: &str) -> Vec<String> {
     let rest = format!(
         "\
@@ -151,8 +156,8 @@ main!(host) -> (
         .collect()
 }
 
-/// Both factors are normal and their exponents sum to within Dekker's
-/// range, so lowering needs no test.
+/// Both factors are normal, and the sum of their exponents is within Dekker's
+/// range. So lowering doesn't have to add a test.
 #[test]
 fn proves_a_split_exact_where_both_factors_are_in_range() {
     let found = product_errors(
@@ -165,8 +170,8 @@ fn proves_a_split_exact_where_both_factors_are_in_range() {
     );
 }
 
-/// A factor up to `2^1024` can overflow Veltkamp's split, so the split is
-/// left to lowering's test.
+/// Veltkamp's split can overflow for a factor of up to `2^1024`, so lowering
+/// has to add a test.
 #[test]
 fn leaves_a_split_whose_factor_can_be_too_large() {
     let found = product_errors(

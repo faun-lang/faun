@@ -1,7 +1,8 @@
-//! The routines each machine performs itself, each expanded where a program
-//! calls it. A machine's table is the only list of them: acceptance asks it
-//! for a routine by name, planning reads from it what each needs before any
-//! body is lowered, and lowering finds each call's body in it.
+//! The system routines of each machine, such as `write!` and `poke!`.
+//!
+//! A program declares these routines without a body. The compiler writes the
+//! code of a routine at each place that calls it. Each machine has one table of
+//! its routines, and a program that calls any other routine is rejected.
 
 #![allow(
     clippy::redundant_closure_for_method_calls,
@@ -13,20 +14,20 @@ use crate::nes::SHOW_FRAME;
 use crate::{ARGC, HOOK_READ, HOOK_WRITE};
 use faun_machine::targets::find_routine;
 
-/// What performs a system routine where a program calls it.
+/// Writes the code of a routine at one of its calls.
 pub(crate) type Body = fn(&mut Site<'_, '_>);
 
-/// A routine's body, and what the program must settle for it before any body
-/// is lowered.
+/// A routine and what must be known about it before any function is lowered.
 #[derive(Clone, Copy)]
 pub(crate) struct Routine {
     pub(crate) body: Body,
-    /// How many low bits of each operand the body reads.
+    /// The number of low bits that the routine reads from each operand.
     pub(crate) reads: u16,
-    /// Whether the body reads the arguments, which the start asks the hook
-    /// for.
+    /// Whether the routine reads the program's arguments. The program then
+    /// fetches them from the simulator when it starts.
     pub(crate) arguments: bool,
-    /// Whether the body answers where the heap is, so that memory keeps one.
+    /// Whether the routine returns the heap's address or size. Memory is set
+    /// aside for a heap only if the program calls such a routine.
     pub(crate) heap: bool,
 }
 
@@ -39,7 +40,6 @@ const fn performs(body: Body) -> Routine {
     }
 }
 
-/// A routine that reads only the low byte of each operand, from `A`.
 const fn reads_a_byte(body: Body) -> Routine {
     Routine {
         reads: 8,
@@ -47,7 +47,6 @@ const fn reads_a_byte(body: Body) -> Routine {
     }
 }
 
-/// A routine that answers from the arguments the start keeps.
 const fn reads_arguments(body: Body) -> Routine {
     Routine {
         arguments: true,
@@ -55,7 +54,6 @@ const fn reads_arguments(body: Body) -> Routine {
     }
 }
 
-/// A routine that answers with where the heap is or how large.
 const fn places_heap(body: Body) -> Routine {
     Routine {
         heap: true,
@@ -63,12 +61,12 @@ const fn places_heap(body: Body) -> Routine {
     }
 }
 
-/// Each routine's name, in the machine's Faun package or as the compiler
-/// calls it, and what performs it.
+/// Routines and their names. A name is either declared in the machine's Faun
+/// package or used by the compiler itself, like `heap_start`.
 pub(crate) type Table = [(&'static str, Routine)];
 
 pub(crate) const SIM65: &Table = &[
-    // sim65 handles a `jsr` to one of its hooks itself.
+    // sim65 runs its hooks itself when a program calls their addresses.
     ("write!", performs(|site| site.stream(HOOK_WRITE))),
     ("read!", performs(|site| site.stream(HOOK_READ))),
     ("open!", performs(|site| site.open())),
@@ -84,25 +82,23 @@ pub(crate) const NES: &Table = &[
     EXIT,
     HEAP_START,
     HEAP_BYTES,
-    // The console exposes all its hardware through memory.
+    // The console's hardware is controlled through memory addresses.
     ("poke!", performs(poke)),
     ("peek!", performs(peek)),
-    // Waits for the cartridge's routine to show the next frame.
+    // Returns after the next frame is shown.
     ("frame_shown!", performs(|site| site.call(SHOW_FRAME))),
 ];
 
-/// Ends the program with its status, by a jump to where the machine takes
-/// it: sim65's exit hook, or the cartridge's halt. Both take only its low
-/// byte.
+/// Jumps to the address that ends the program, with the status in `A`. The
+/// status is one byte.
 const EXIT: (&str, Routine) = ("exit!", reads_a_byte(|site| site.exit()));
 
-/// The heap is the memory between the image or the globals and the frames,
-/// which lowering splits.
+/// The heap is between the image and the frames on sim65, and between the
+/// globals and the frames on the NES.
 const HEAP_START: (&str, Routine) = ("heap_start", places_heap(|site| site.heap_start()));
 const HEAP_BYTES: (&str, Routine) = ("heap_bytes", places_heap(|site| site.heap_bytes()));
 
-/// The program asks the hook for its arguments as it starts, and keeps how
-/// many there are and where their addresses are.
+/// The start of the program stored the number of arguments in `ARGC`.
 fn argument_count(site: &mut Site) {
     site.pair(ARGC);
 }
@@ -111,7 +107,8 @@ fn argument_byte(site: &mut Site) {
     site.argument_byte();
 }
 
-/// Reads the byte exactly once.
+/// Reads the byte exactly once, because reading a hardware register can change
+/// it.
 fn peek(site: &mut Site) {
     match site.known_address(site.operands()[0]) {
         Some(at) => site.load_absolute(at),
@@ -119,8 +116,10 @@ fn peek(site: &mut Site) {
     }
 }
 
-/// A store through a pointer reads the byte first, and several console
-/// registers count reads, so only memory may be written through one.
+/// `sta (pair),y` reads the byte before it writes it, and some of the console's
+/// registers change when they are read. An address known at compile time is
+/// therefore written with `sta address`. An address computed at run time should
+/// only be one of ordinary memory.
 fn poke(site: &mut Site) {
     match site.known_address(site.operands()[0]) {
         Some(at) => site.store_absolute(at),
@@ -128,7 +127,6 @@ fn poke(site: &mut Site) {
     }
 }
 
-/// The routines in `table` that `program` calls.
 pub(crate) fn called<'t>(
     table: &'t Table,
     program: &'t faun_machine::ir::Program,

@@ -25,7 +25,8 @@ pub fn equality_of_equality(first: &str, second: &str, operands: Operands<'_>) -
     ))
 }
 
-/// Which of two comparisons side by side puts its operands in order.
+/// The position of the ordering, such as `<`, when it is beside an equality. In
+/// `a < b == c` it is first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ordering {
     First,
@@ -55,8 +56,8 @@ pub fn operators_need_parentheses(first: &str, second: &str, operands: Operands<
     ))
 }
 
-/// A shift takes one operand on its right, so a run of one shift groups one
-/// way.
+/// `a << b << c`. The right operand of a shift is a count, so the help groups
+/// the shifts from the left.
 #[must_use]
 pub fn repeated_shift(shift: &str, operands: Operands<'_>) -> Message {
     let [a, b, c] = operands.unwrap_or(LETTERS);
@@ -82,7 +83,7 @@ pub fn lambda_outside_call() -> Message {
         .help("define a function, and call it here: `name(x) -> …`")
 }
 
-/// The member of a section outside a call.
+/// The member in a section, such as `.name`, that is not an argument of a call.
 #[derive(Clone, Copy, Debug)]
 pub enum Member<'a> {
     Field(&'a str),
@@ -110,7 +111,8 @@ pub fn section_by_position(position: &str) -> Message {
         .help(format!("name the member in a lambda: `|{pattern}| {name}`"))
 }
 
-/// The lambda that says what a section with an operator meant.
+/// The lambda to write in place of a section that contains an operator, such as
+/// `|x| x.size + 1` for `.size + 1`.
 #[derive(Clone, Copy, Debug)]
 pub struct SectionLambda<'a> {
     pub parameter: &'a str,
@@ -139,10 +141,10 @@ pub fn tuple_of_one(alone: Option<&str>) -> Message {
     }
 }
 
-/// The end of a range that no number, character or `_` is.
+/// An end of a range that is not a number, a character or `_`.
 #[derive(Clone, Copy, Debug)]
 pub enum RangeEnd<'a> {
-    /// `m..9`, whose other end is known where it was read.
+    /// `m..9`. `last` is `None` if the other end could not be read.
     First {
         first: &'a str,
         last: Option<&'a str>,
@@ -151,7 +153,8 @@ pub enum RangeEnd<'a> {
     Last { first: &'a str, last: &'a str },
 }
 
-/// `is_listed` where the range is alone in a list, `[0..n]`.
+/// `is_listed` is true where the range was probably meant as a list of numbers,
+/// such as `[0..n]`.
 #[must_use]
 pub fn range_of_values(end: RangeEnd<'_>, is_listed: bool) -> Message {
     let error = match end {
@@ -190,8 +193,7 @@ pub fn field_needs_value(path: &str) -> Message {
         .help(format!("write its value after `:`: `{path}: …`"))
 }
 
-/// Adds how to write a builder's `_` field to the error for what follows its
-/// `_`.
+/// Adds a help to the error for a builder's field `_` that has no value.
 pub fn help_with_wild_field(error: &mut Message) {
     let help = "write a value after `_`, as any other field has: `_: …`";
     error.advice.help.push(help.to_owned());

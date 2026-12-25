@@ -1,4 +1,5 @@
-//! Preserve sequence order and live snapshots when fusing short joins.
+//! Tests that fusing short joins keeps the order of the elements, and keeps
+//! older versions of a list that are still in use.
 
 use super::{BigUint, Binary, Class, Op, Program, count, returns, settled};
 use crate::ir::test_support::{self, BUFFERS};
@@ -12,9 +13,10 @@ enum Ownership {
 
 #[test]
 fn prepends_reversed_fresh_elements_directly() {
-    // Each case builds [1, 2, ..., n], takes a view, reverses it onto [9],
-    // then reads back the result as decimal digits. A shared group also
-    // contributes its original head, so that snapshot has to stay live.
+    // Each case builds [1, 2, ..., n], takes a slice of it, and puts that in
+    // reverse order before [9]. The result is read back as decimal digits. If
+    // the list is shared, its first element is added at the end, so the
+    // original list must survive.
     for (size, skip, len, ownership, expected, fused) in [
         (1, 0, 1, Ownership::Unique, 19u64, true),
         (4, 0, 4, Ownership::Unique, 43_219, true),

@@ -33,7 +33,8 @@ pub fn mismatch(literal: Literal, expected: &str) -> Message {
     })
 }
 
-/// The marked code has a numeral's type through a name or a generic function.
+/// The marked code has the type of a numeral that it gets through a name or a
+/// generic function, and `expected` is not a number's type.
 #[must_use]
 pub fn carried_mismatch(expected: &str) -> Message {
     Message::new(MISMATCHED).label(format!("expected `{expected}`, found a number"))
@@ -70,6 +71,18 @@ pub fn needs_point(numeral: &str, float: &str) -> Message {
 #[must_use]
 pub fn would_be(error: PassError, ModuleSite { module, span }: ModuleSite, ty: &str) -> PassError {
     let label = format!("this number would be {}", with_article(ty));
+    error.also(module, span, label)
+}
+
+/// `definition` is called at the marked place, where its numeral is a `ty`.
+#[must_use]
+pub fn because_of_call(
+    error: PassError,
+    ModuleSite { module, span }: ModuleSite,
+    definition: &str,
+    ty: &str,
+) -> PassError {
+    let label = format!("this uses `{definition}` with {}", with_article(ty));
     error.also(module, span, label)
 }
 
@@ -114,8 +127,9 @@ pub fn quoted_character(character: char) -> Rewrite {
     }
 }
 
-/// A numeral's type is a type variable, which `None` leaves unnamed. The caller
-/// chooses the type, so only a value or a member it supplies has it.
+/// A numeral is used where the type is a type variable, which may have no name.
+/// The caller chooses that type, so the value has to be a parameter or a member
+/// that a bound names.
 #[must_use]
 pub fn integer_on_variable(variable: Option<&str>, value: Option<usize>) -> Message {
     const WORDS: [&str; 11] = [
@@ -132,7 +146,7 @@ pub fn decimal_on_variable(variable: Option<&str>) -> Message {
     take_as_parameter(error, variable, "half")
 }
 
-/// The code is a `noun` where a type variable's type is needed.
+/// The code is a `noun`, such as a number, where the type is a type variable.
 fn beyond_variable(noun: &str, variable: Option<&str>) -> Message {
     let error = Message::new(variable.map_or_else(
         || format!("this {noun} cannot have a type that the caller chooses"),

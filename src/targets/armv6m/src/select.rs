@@ -11,9 +11,9 @@ use crate::system;
 use barb::index::{Pool, Range};
 use faun_machine::ir::{
     Binary, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program, RegionId,
-    Relation, Terminator as SourceTerminator, ValueId, Width,
+    Relation, Terminator as SourceTerminator, ValueFacts, ValueId, Width,
 };
-use faun_regalloc::registers::{self, BlockId, Constraint, InstId, Role, Timing, VReg};
+use faun_regalloc::registers::{self, BlockId, Constraint, InstId, VReg};
 use faun_regalloc::selection::stack_argument_room;
 use faun_regalloc::{FunctionId as Owner, RegSet};
 
@@ -128,14 +128,6 @@ impl Operation {
             RegSet::EMPTY
         }
     }
-
-    /// The call's later results stay in their registers until each is named.
-    fn scratch(self) -> RegSet {
-        match self {
-            Self::CallResult(at) => RegSet::of(&CALL_REGISTERS[at..]),
-            _ => RegSet::EMPTY,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -235,7 +227,7 @@ struct Selector<'a> {
     /// A conversion that changes no bit reads as the value it converts.
     forwarded: Vec<Option<ValueId>>,
     /// A conversion whose value an enclosing comparison already bounds.
-    whole: Vec<bool>,
+    facts: ValueFacts,
     branch_comparisons: Vec<Option<Comparison>>,
     values: usize,
     operands: Vec<VReg>,
@@ -252,7 +244,7 @@ fn push_block(code: &mut registers::Code<Reg>, draft: &BlockDraft) {
     let specs: Vec<OperandSpec> = draft
         .constraints
         .iter()
-        .map(|&constraint| spec(Role::Def, constraint))
+        .map(|&constraint| spec(constraint))
         .collect();
     append(&mut code.block_param_specs, &specs);
     code.blocks.push(Block {
@@ -281,7 +273,7 @@ pub(crate) fn select(source: &Program) -> Selected {
         source,
         constants: constants(source),
         forwarded: vec![None; source.values_count()],
-        whole: faun_machine::ir::conversions_taking_nothing(source),
+        facts: ValueFacts::of(source),
         branch_comparisons: branch_comparisons(source),
         values: source.values_count(),
         operands: Vec::new(),
@@ -618,7 +610,7 @@ impl Selector<'_> {
             Some(Literal::Number(number)) => kept >= 32 || number >> kept == 0,
             _ => false,
         };
-        if constant || bits(value) <= kept || self.whole[result.index()] {
+        if constant || bits(value) <= kept || self.facts.is_lossless(result) {
             self.forwarded[result.index()] = Some(value);
             return;
         }
@@ -811,7 +803,7 @@ impl Selector<'_> {
             blocks: Pool::default(),
             functions: self.functions,
             registers: ALLOCATABLE.to_vec(),
-            copy_scratch: Some(crate::assembler::SCRATCH),
+            copy_scratch: crate::assembler::SCRATCH,
             deferred: Vec::with_capacity(self.blocks.len()),
             rounds: Vec::new(),
         };
@@ -824,6 +816,9 @@ impl Selector<'_> {
             );
             push_block(&mut code, &draft);
         }
+        code.reserve_call_results(|id| {
+            matches!(self.instructions[id].operation, Operation::CallResult(_))
+        });
         Selected {
             reads: reads(&code),
             instructions: self.instructions,
@@ -849,13 +844,8 @@ fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
     range
 }
 
-fn spec(role: Role, constraint: Constraint<Reg>) -> OperandSpec {
+fn spec(constraint: Constraint<Reg>) -> OperandSpec {
     OperandSpec {
-        role,
-        timing: match role {
-            Role::Def => Timing::Late,
-            Role::Use => Timing::Early,
-        },
         constraint,
         allowed: RegSet::of(&ALLOCATABLE),
     }
@@ -864,16 +854,14 @@ fn spec(role: Role, constraint: Constraint<Reg>) -> OperandSpec {
 fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
     let start = specs.len();
     if inst.result.is_some() {
-        specs.push(spec(Role::Def, inst.operation.result_constraint()));
+        specs.push(spec(inst.operation.result_constraint()));
     }
-    specs.extend(
-        (0..inst.operands.len()).map(|at| spec(Role::Use, inst.operation.operand_constraint(at))),
-    );
+    specs.extend((0..inst.operands.len()).map(|at| spec(inst.operation.operand_constraint(at))));
     registers::Inst {
         operands: inst.operands,
         result: inst.result,
         specs: Range::of(start, specs.len() - start),
-        scratch: inst.operation.scratch(),
+        scratch: RegSet::EMPTY,
         clobbers: inst.operation.clobbers(),
         calls: None,
     }

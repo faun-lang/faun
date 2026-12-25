@@ -2,6 +2,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+use crate::ir::ownership::OwnedParameters;
 use crate::ir::{
     Binary, Class, Exit, FunctionId, Op, Program, RegionId, Relation, ShapeId, Terminator, ValueId,
 };
@@ -83,18 +84,18 @@ impl Map {
     // owner. Only empty lists, fresh rooms and appends can create one.
     // The sole permitted claim is the child this very map transfers
     // directly from its slot when the parent is unique.
-    pub(in crate::ir) fn private(&self, p: &Program, owned: &[Vec<bool>]) -> bool {
+    pub(in crate::ir) fn private(&self, p: &Program, owned: &OwnedParameters) -> bool {
         isolated(p, p.class(self.child)) && self.transfers_only(p, owned)
     }
 
-    fn transfers_only(&self, p: &Program, owned: &[Vec<bool>]) -> bool {
+    fn transfers_only(&self, p: &Program, owned: &OwnedParameters) -> bool {
         let tree = |v| p.class(v) == p.class(self.child);
         let transfers = |id: FunctionId, args| {
             p.function(id).body().is_some()
                 && p.values(args)
                     .iter()
                     .enumerate()
-                    .all(|(at, &v)| !tree(v) || owned[id.index()][at])
+                    .all(|(at, &v)| !tree(v) || owned[id][at])
         };
         for region in &p.regions {
             if let Some(end) = region.terminator
@@ -413,6 +414,7 @@ impl<'a> Step<'a> {
             | Op::Select { .. }
             | Op::Float { .. }
             | Op::Count { .. }
+            | Op::SwapBytes { .. }
             | Op::Truncate { .. } => self
                 .source
                 .operands(&op)

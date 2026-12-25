@@ -1,6 +1,6 @@
-//! Loops tested where they go round rather than where they begin.
+//! Moves the test of a loop from its start to its end.
 //!
-//! A loop lowering writes asks whether it is done first, every time round:
+//! Lowering writes a loop that first tests whether it is done:
 //!
 //! ```text
 //! loop(p):                          h = header(p)
@@ -12,37 +12,34 @@
 //!                                           else continue(n)
 //! ```
 //!
-//! Written the second way it asks the same questions in the same order, but
-//! where it goes round: a machine then jumps back only when it does, rather
-//! than jumping back to ask and over the answer to go on. The header runs as
-//! often as before, once before the first time round and once at the end of
-//! each; the step may read only its constants, written again where the step
-//! begins, so what goes round is what went round before. The answer is written twice, so only a loop whose
-//! header and answer hold no regions, and whose answer is a few
-//! instructions, is written again.
+//! With the test at the end, each round takes one jump: the conditional jump
+//! back to the start. With the test at the start, each round jumps back and
+//! also tests and skips the answer. The tests are the same and run in the same
+//! order, and the header runs as often as before.
 //!
-//! The step may leave the loop too, from a branch of its own: a search
-//! that stops at what it was looking for, or at the end. It leaves by
-//! answering where the question's answer does, which inside the loop
-//! written again is leaving it with that.
+//! The header and the answer are written twice. A loop is therefore only
+//! changed if neither contains a branch or a loop and both are short. The step
+//! may read constants of the header, which are written again at its start. If
+//! it reads anything else from the header, the loop is left alone.
 //!
-//! A loop started with what its question is certain to send round is
-//! begun without asking: it is a body and a question after it, as one
-//! written to run at least once is, and nothing is written twice. A loop
-//! whose step may leave is written again only then. Its header is the
-//! longer for what the step reads, and written twice it made every
-//! program a little larger for a gain only a search of known length
-//! showed.
+//! If the test is known to continue in the first round, the copy before the
+//! loop isn't needed, and nothing is written twice.
+//!
+//! A step may also leave the loop from a branch of its own, as a search does
+//! when it finds its element. Such a loop is only changed if the first test is
+//! known. Its header is longer, because the step reads from it too. When such
+//! headers were written twice, every program grew a little and only searches of
+//! a known length ran faster.
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
 
-/// The most instructions a result written twice may hold.
+/// The most instructions that an answer may have to be written twice.
 const MAX_EXIT_OPS: usize = 4;
-/// The most instructions a header written twice may hold.
+/// The most instructions that a header may have to be written twice.
 const HEADER: usize = 8;
 
-/// Rewrite every loop of that shape in `source`.
+/// Moves the test to the end of each loop in `source` that has the right form.
 #[must_use]
 pub fn rotate(source: &Program) -> Program {
     let mut pass = Rotate {
@@ -74,11 +71,12 @@ impl ValueBounds {
     }
 }
 
-/// The least and the most each value can be: by its class, or, where it is
-/// a number known before the program runs, or one read at a class that
-/// holds all it can be, by that. A count started at zero is passed to
-/// its loop at the class the count iterates at, which says only how far
-/// it gets.
+/// Returns the least and greatest number that each value can be.
+///
+/// They usually come from the value's class. A constant has its own value for
+/// both, and a conversion keeps the bounds of its operand if its class can hold
+/// them. A counter starts as a constant zero but is converted to the class it
+/// counts in, and that class only says how far it can get.
 fn known(source: &Program) -> Vec<Option<ValueBounds>> {
     let mut known = vec![None; source.values_count()];
     for body in source.bodies() {
@@ -112,7 +110,7 @@ fn known(source: &Program) -> Vec<Option<ValueBounds>> {
     known
 }
 
-/// A loop's body read as a header, a question, a result and a step.
+/// A loop body split into its header, test, answer and step.
 #[derive(Clone)]
 struct Shape {
     body: RegionId,
@@ -120,12 +118,13 @@ struct Shape {
     header: Vec<(Op, Vec<ValueId>)>,
     condition: ValueId,
     arms: LoopArms,
-    /// Whether the step may leave the loop itself, by answering.
+    /// Whether the step may leave the loop itself, by yielding.
     leaves: bool,
-    /// The header's constants the step reads, written again where it
-    /// begins: anything else of the header it reads would have to iterate
-    /// with it, which a machine with few registers to carry a loop in may
-    /// not have room for.
+    /// The constants of the header that the step reads, which are written again
+    /// at its start.
+    ///
+    /// Any other value would have to be passed from round to round, and a
+    /// machine may not have enough registers for that.
     constants: Vec<(Op, Vec<ValueId>)>,
 }
 
@@ -154,14 +153,13 @@ struct ActiveLoop {
     shape: Shape,
 }
 
-/// Each loop being written again, by how deep it is in loops and its step
-/// in branches, and how deep the walk is in each.
+/// The loops being rewritten, and how many loops and branches the walk is in.
 #[derive(Default)]
 struct Rotate {
     rotating: Vec<ActiveLoop>,
     depth: usize,
     branches: usize,
-    /// What [`known`] found of the program being read.
+    /// The bounds that [`known`] found for the source program.
     known: Vec<Option<ValueBounds>>,
 }
 
@@ -189,8 +187,8 @@ impl Pass for Rotate {
             (shape, test)
         });
         match found {
-            // A step that may leave is written again only where nothing
-            // is written twice for it: where the loop is begun unasked.
+            // If the step may leave, only rewrite the loop when the first test
+            // is known, so that nothing is written twice.
             Some((shape, test)) if test == EntryTest::Proven || !shape.leaves => {
                 let initial = rebuild.args(initial);
                 let fresh = self.rotated(rebuild, b, &shape, &initial, test, results);
@@ -223,7 +221,7 @@ impl Pass for Rotate {
                 self.bottom(rebuild, b, &shape, &next);
                 true
             }
-            // The step itself answering, which is the loop leaving.
+            // The step yields from its outermost region, which leaves the loop.
             Exit::Yield if *branches == self.branches => {
                 b.break_(&rebuild.args(terminator.values));
                 true
@@ -234,13 +232,11 @@ impl Pass for Rotate {
 }
 
 impl Rotate {
-    /// What the question of `shape` comes to for a loop started with
-    /// `initial`, where what is known of the numbers it compares says: the
-    /// least and the most each can be, a parameter's being what starts it.
+    /// Returns the result of the first test if the bounds of the compared
+    /// values decide it. A parameter has the bounds of its value in `initial`.
     ///
-    /// A count from zero to a length that is never zero is below it
-    /// the first time, whatever the length is; so the loop is a body and a
-    /// question after it, as one written to run at least once is.
+    /// For example, a count that starts at zero is below a length that is never
+    /// zero. The loop then runs at least once.
     fn test_initial_condition(
         &self,
         source: &Program,
@@ -287,11 +283,12 @@ impl Rotate {
         bounds(left)?.compare(relation, bounds(right)?)
     }
 
-    /// Where the step iterates with `next`: the header and question
-    /// again, then the result, leaving, or iterating.
+    /// Writes the end of a round, which continues with `next`: the header and
+    /// the test, then the answer or the next round.
     fn bottom(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, shape: &Shape, next: &[ValueId]) {
-        // What the header and the result read is what iterates, here; the
-        // rest of the step, written before or after, reads what came in.
+        // The header and the answer read the next round's values here. The rest
+        // of the step still reads this round's, so those are restored
+        // afterwards.
         let saved: Vec<_> = shape
             .params
             .iter()
@@ -327,9 +324,9 @@ impl Rotate {
         }
     }
 
-    /// The loop `shape` describes, started with `initial`: its header and
-    /// question once, then the result, or the loop iterating with its
-    /// question at the end. What it answers.
+    /// Writes the rewritten loop, started with `initial`, and returns its
+    /// results. The header and the test come first unless the first test is
+    /// known.
     fn rotated(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -340,9 +337,6 @@ impl Rotate {
         results: &[ValueId],
     ) -> Vec<ValueId> {
         let initial = at_classes(rebuild.source(), b, initial, &shape.params);
-        // Started with what the question is certain to send round, the
-        // loop is begun without asking: there is nothing to guard against,
-        // and nothing to answer before the first time round.
         if test == EntryTest::Proven {
             let classes = rebuild.classes(results);
             return self.going_round(rebuild, b, shape, &initial, &classes);
@@ -355,7 +349,8 @@ impl Rotate {
         }
         let condition = rebuild.value(shape.condition);
         let classes = rebuild.classes(results);
-        // What the guard evaluated, which an arm built after the loop reads.
+        // The values computed before the loop. An arm written after the loop
+        // reads them, so they are restored.
         let guard: Vec<_> = shape
             .params
             .iter()
@@ -382,9 +377,8 @@ impl Rotate {
         }
     }
 
-    /// The loop iterating from `initial`, answering at `classes`: the
-    /// header's constants the step reads, then the step, whose iterating
-    /// [`Self::bottom`] writes.
+    /// Writes the loop itself: the constants that the step reads, then the
+    /// step. [`Self::bottom`] writes the end of each round.
     fn going_round(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -393,7 +387,8 @@ impl Rotate {
         initial: &[ValueId],
         classes: &[super::Class],
     ) -> Vec<ValueId> {
-        b.loop_(initial, classes, |b, params| {
+        let held = rebuild.held(shape.body);
+        b.loop_at(&held, initial, classes, |b, params| {
             b.ends(rebuild.source().region(shape.body).termination);
             for (&param, &value) in shape.params.iter().zip(params) {
                 rebuild.stands_for(param, value);
@@ -412,9 +407,8 @@ impl Rotate {
     }
 }
 
-/// `values`, each at the class of the parameter it starts: a loop iterates
-/// at the classes it was written with, however much narrower what now
-/// starts it is.
+/// Converts each value to the class of the parameter it starts. The loop keeps
+/// its parameters' classes even if the new starting values have narrower ones.
 fn at_classes(
     source: &Program,
     b: &mut Builder,
@@ -435,9 +429,12 @@ fn at_classes(
         .collect()
 }
 
-/// Whether `body` reads as a header of no regions, then a question whose
-/// one arm answers in a few instructions and whose other iterates, the
-/// loop leaving with what the result gives: and if so, its parts.
+/// Splits `body` into its parts, or returns `None` if it doesn't have the right
+/// form.
+///
+/// The body must have a header without regions, then a test with one arm that
+/// answers in a few instructions and one that continues. The loop must break
+/// with the results of the test.
 fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     let region = source.region(body);
     let mut ops = source.walk(body);
@@ -464,8 +461,8 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     let constants = constants(source, &header, arms.step)?;
     let header = without_step_constants(source, &header, condition, arms.exit);
     let leaves = source.yielded(arms.step).is_some();
-    // A step that neither iterates nor returns ends the program, and the
-    // loop written again would have nowhere to leave from.
+    // If the step neither continues nor yields, it ends the program. The
+    // rewritten loop would then have no exit.
     if !leaves && source.exits(arms.step, Exit::Continue).is_empty() {
         return None;
     }
@@ -480,10 +477,9 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     })
 }
 
-/// Which of an `if`'s arms answers -- a few instructions holding no
-/// region, then a yield -- and which iterates, yielding only where a
-/// branch of its own may iterate instead; and whether the result is the
-/// first.
+/// Finds the arm that answers and the arm that continues. The first yields
+/// after a few instructions and contains no region. The second only yields if a
+/// branch inside it may continue instead.
 fn arms(source: &Program, then_region: RegionId, else_region: RegionId) -> Option<LoopArms> {
     let results = |arm: RegionId| {
         source.yielded(arm).is_some()
@@ -510,8 +506,8 @@ fn arms(source: &Program, then_region: RegionId, else_region: RegionId) -> Optio
     }
 }
 
-/// The header's constants `step` reads, where it reads nothing else the
-/// header evaluates.
+/// Returns the constants of the header that `step` reads, or `None` if it reads
+/// anything else from the header.
 fn constants(
     source: &Program,
     header: &[(Op, Vec<ValueId>)],
@@ -536,9 +532,8 @@ fn constants(
     Some(constants)
 }
 
-/// `header` without the constants only the step reads: the step begins
-/// with its own, so the header written before the loop and where it
-/// iterates would write them for nothing to read.
+/// Removes the constants that only the step reads. The step has its own copies,
+/// so nothing would read these.
 fn without_step_constants(
     source: &Program,
     header: &[(Op, Vec<ValueId>)],
@@ -561,7 +556,8 @@ fn without_step_constants(
         .collect()
 }
 
-/// What every region within `region`, and it, leaves with.
+/// Returns the values passed on by the terminators of `region` and of all
+/// regions inside it.
 fn within_exits(source: &Program, region: RegionId) -> Vec<ValueId> {
     let mut regions = vec![region];
     let mut leaving = Vec::new();

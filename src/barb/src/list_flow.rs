@@ -1,4 +1,5 @@
-//! Find every place a program stores a list, and how long each can be.
+//! Finds every place where a program stores a list, and bounds the length of
+//! each.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -199,10 +200,10 @@ impl Flow<'_> {
         let ConstantView::Spine(spine) = bare.view() else {
             return Bounds::ANY;
         };
-        spine.length().to_u64().map_or(Bounds::ANY, |size| Bounds {
-            low: size,
-            high: Some(size),
-        })
+        spine
+            .length()
+            .to_u64()
+            .map_or(Bounds::ANY, |size| Bounds::new(size, Some(size)))
     }
 
     fn constant_fields(&mut self, value: Constant<'_>, at: At) {
@@ -257,7 +258,8 @@ impl Flow<'_> {
         }
     }
 
-    /// Every list inside a value from outside the program can have any length.
+    /// Records that every list inside a value from outside the program can have
+    /// any length.
     fn unknown(&mut self, ty: TypeId, at: At, seen: &mut BTreeSet<TypeId>) {
         if !seen.insert(ty) {
             return;

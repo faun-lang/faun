@@ -1,15 +1,15 @@
-//! The library functions and operators the generator calls, as a table: a
-//! new one is an entry saying what it is spelled as and, for a type wanted,
-//! what its operands are.
+//! The table of library functions and operators that the generator calls. To
+//! add one, write an entry with its source text and a function that returns its
+//! operands for a wanted type.
 
 use crate::program::{Ty, Word};
 use crate::rng::Rng;
 
-/// What stands at one of an entry's operands.
+/// An operand of an entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Slot {
     Value(Ty),
-    /// A lambda of these parameters returning this type.
+    /// A lambda with these parameter types and this result type.
     Lambda(Vec<Ty>, Ty),
     /// A length to build: small enough that the program ends.
     Count,
@@ -19,7 +19,7 @@ pub(crate) enum Slot {
     Amount,
 }
 
-/// How a call of an entry changes how much there is to walk.
+/// How long a call's result can be, compared with its operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Growth {
     Same,
@@ -27,8 +27,8 @@ pub(crate) enum Growth {
     Grows,
 }
 
-/// Whether a call returns its first operand, a list, with an element
-/// replaced: a program may rule that out for a list type.
+/// Whether a call returns its first operand, a list, with one element replaced.
+/// A program may rule out such calls for some list types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Replaces {
     Nothing,
@@ -36,18 +36,20 @@ pub(crate) enum Replaces {
 }
 
 pub(crate) struct Entry {
-    /// The call, with `{0}`, `{1}` for its operands and `{T}` for its type.
+    /// The source of the call. `{0}` and `{1}` are its operands, and `{T}` is
+    /// its type.
     pub(crate) template: &'static str,
     pub(crate) growth: Growth,
     pub(crate) replaces: Replaces,
-    /// The operands of a call returning `wanted`, where it can return one.
+    /// Returns the operands of a call that returns `wanted`, or `None` if the
+    /// entry can't return that type.
     pub(crate) operands: fn(&Ty, &mut Types<'_>) -> Option<Vec<Slot>>,
 }
 
 /// Chooses the types an entry leaves open, such as a mapped list's elements.
 pub(crate) struct Types<'a> {
     pub(crate) rng: &'a mut Rng,
-    /// How many types the program declares.
+    /// The number of types the program declares.
     pub(crate) declared: usize,
 }
 
@@ -149,7 +151,6 @@ fn list_of(ty: &Ty) -> Slot {
     Slot::Value(Ty::list(ty.clone()))
 }
 
-/// Two operands of a number's own type.
 fn arithmetic(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
     wanted
         .is_number()
@@ -215,7 +216,7 @@ fn negated(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
     (*wanted == Ty::Bool).then(|| vec![value(wanted)])
 }
 
-/// A list of any elements, for what asks only how many there are.
+/// A list of any type, for a call that only counts elements.
 fn of_any_list(wanted: &Ty, types: &mut Types<'_>, result: &Ty) -> Option<Vec<Slot>> {
     let element = types.element();
     (wanted == result).then(|| vec![list_of(&element)])
@@ -454,7 +455,8 @@ fn of_texts(wanted: &Ty, _: &mut Types<'_>, result: &Ty) -> Option<Vec<Slot>> {
     (wanted == result).then(|| vec![Slot::Value(Ty::Str), Slot::Value(Ty::Str)])
 }
 
-/// A record whose field `at` is of the type wanted, among a few others.
+/// A record whose field `at` has the wanted type. The other fields have random
+/// types.
 fn field_read(wanted: &Ty, types: &mut Types<'_>, at: usize) -> Vec<Slot> {
     let fields = (0..=at + types.rng.below(2))
         .map(|field| {
@@ -468,7 +470,7 @@ fn field_read(wanted: &Ty, types: &mut Types<'_>, at: usize) -> Vec<Slot> {
     vec![Slot::Value(Ty::Record(fields))]
 }
 
-/// A record wanted, and a new value of its field `at`.
+/// The wanted record, and a new value for its field `at`.
 fn field_update(wanted: &Ty, _: &mut Types<'_>, at: usize) -> Option<Vec<Slot>> {
     let Ty::Record(fields) = wanted else {
         return None;
@@ -476,8 +478,8 @@ fn field_update(wanted: &Ty, _: &mut Types<'_>, at: usize) -> Option<Vec<Slot>> 
     Some(vec![value(wanted), value(fields.get(at)?)])
 }
 
-/// A record wanted whose first field is a record, and a new value of the
-/// inner record's first field.
+/// The wanted record, whose first field is also a record, and a new value for
+/// the first field of that inner record.
 fn path_update(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
     let Ty::Record(fields) = wanted else {
         return None;
@@ -488,7 +490,7 @@ fn path_update(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
     Some(vec![value(wanted), value(inner.first()?)])
 }
 
-/// Any value that is written out as a string.
+/// A value of any type, for a call that returns it as a string.
 fn stringified(wanted: &Ty, types: &mut Types<'_>) -> Option<Vec<Slot>> {
     let shown = types.any(1);
     (*wanted == Ty::Str).then(|| vec![value(&shown)])
@@ -596,8 +598,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.keep({1})", cut),
     entry("{0}.drop({1})", cut),
     entry("{0}.slice({1}, {2})", sliced),
-    entry("{0}.step_by({1})", cut),
-    // A list cut, often past its end, and then added to.
+    // These cut a list, often past its end, and then add an element.
     entry("[{2}, *{0}.drop({1})]", replaced),
     entry("{0}.drop({1}).prepend({2})", replaced),
     entry("{0}.drop({1}).append({2})", replaced),

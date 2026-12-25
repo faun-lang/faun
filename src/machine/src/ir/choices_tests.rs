@@ -16,7 +16,8 @@ fn returned(p: &Program, args: &[u64]) -> Vec<BigUint> {
     evaluation.returned().expect("a return").to_vec()
 }
 
-/// The byte at `at` of a table of every byte, which no processor predicts.
+/// Loads the byte at `at` of a table. A branch on a loaded byte counts as
+/// unpredictable.
 fn loaded(b: &mut Builder, table: DataId, at: ValueId) -> ValueId {
     let start = b.address_of(table);
     let start = b.convert(Class::Word, start);
@@ -30,8 +31,8 @@ fn every_byte() -> Vec<u8> {
     (0..=255).collect()
 }
 
-/// What `body` computes, within a loop that runs once: a branch outside
-/// any loop is never chosen.
+/// Puts `body` in a loop that runs once, because branches outside loops are
+/// never replaced by a choice.
 fn looped(b: &mut Builder, class: Class, body: impl FnOnce(&mut Builder) -> ValueId) -> ValueId {
     b.loop_(&[], &[class], |b, _| {
         let value = body(b);
@@ -39,8 +40,9 @@ fn looped(b: &mut Builder, class: Class, body: impl FnOnce(&mut Builder) -> Valu
     })[0]
 }
 
-/// `x + 1` where `x`, a byte loaded from a table, is below `limit`, else
-/// `x`: an arm whose sum is narrowed by the test it would run without.
+/// Returns `x + 1` if the loaded byte `x` is below `limit`, and otherwise `x`.
+/// The sum has a class that only holds it if the test is true, but a choice
+/// computes it in both cases.
 fn bumped(limit: u64, place: Place) -> Program {
     let byte = Class::fixed(8);
     let (mut p, main) = Program::new_with_params("main", &[("at", Class::Word)]);
@@ -96,8 +98,8 @@ fn keeps_a_branch_outside_any_loop() {
     assert_eq!(selects(&choose(&program)), 0);
 }
 
-/// Counting the odd bytes of a table leaves each iteration by one of two
-/// continues that differ only in the count.
+/// A loop that counts the odd bytes of a table has two `Continue` exits, which
+/// only differ in the count.
 #[test]
 fn chooses_between_continues_that_differ_in_values() {
     let (mut p, main) = Program::new_with_params("main", &[("n", Class::fixed(8))]);
@@ -137,8 +139,8 @@ fn chooses_between_continues_that_differ_in_values() {
     }
 }
 
-/// A call may not finish, so an arm that makes one runs only where the
-/// branch takes it: choosing would run it on the other path too.
+/// A call may never return. A choice would also make the call if the other arm
+/// is taken.
 #[test]
 fn keeps_the_branch_around_work_that_may_not_finish() {
     let (mut p, main) = Program::new_with_params("main", &[("x", Class::Word)]);
@@ -173,7 +175,7 @@ fn keeps_the_branch_around_work_that_may_not_finish() {
     assert_eq!(returned(&chosen, &[0]), vec![BigUint::from(0u8)]);
 }
 
-/// Loading may fault where the test guarded the address.
+/// The test guards the address, and loading it without the test may fault.
 #[test]
 fn keeps_the_branch_around_a_load() {
     let (mut p, main) = Program::new_with_params("main", &[("at", Class::Address)]);
@@ -199,7 +201,7 @@ fn keeps_the_branch_around_a_load() {
     assert_eq!(selects(&choose(&p)), 0);
 }
 
-/// A test of a parameter is one a processor predicts, so the branch stays.
+/// A test of a parameter counts as predictable, so the branch stays.
 #[test]
 fn keeps_a_branch_on_what_was_not_loaded() {
     let byte = Class::fixed(8);
@@ -338,8 +340,8 @@ fn branches(p: &Program) -> usize {
         .count()
 }
 
-/// Loads the byte at the program's argument and answers what `body` makes
-/// of it, in a loop.
+/// Builds a loop that loads the byte at the program's argument and returns
+/// `body` of it.
 fn of_a_byte(body: impl FnOnce(&mut Builder, ValueId) -> ValueId) -> Program {
     let (mut p, main) = Program::new_with_params("main", &[("at", Class::Word)]);
     p.bind_word(WordWidth::new(64)).unwrap();
@@ -356,7 +358,8 @@ fn of_a_byte(body: impl FnOnce(&mut Builder, ValueId) -> ValueId) -> Program {
     p
 }
 
-/// Choosing leaves no branch in `p` and the same answer for every byte.
+/// Checks that choosing removes every branch in `p`, and that the result stays
+/// the same for every byte.
 fn assert_chosen(p: &Program, choices: usize) {
     let chosen = choose(p);
     validate(&chosen).unwrap_or_else(|error| panic!("{error}"));
@@ -367,15 +370,12 @@ fn assert_chosen(p: &Program, choices: usize) {
     }
 }
 
-/// How far a byte is from 128: each arm's difference falls below zero, or
-/// stops there, where the other is taken.
+/// The distance of a byte from 128. For each difference, there are inputs that
+/// only the other arm handles, where it would be negative or stop at zero.
 #[test]
 fn chooses_between_differences_only_one_of_which_fits() {
     let byte = Class::fixed(8);
-    let above_zero = Class::Bounded(barb::Bounds {
-        low: 1,
-        high: Some(127),
-    });
+    let above_zero = Class::Bounded(barb::Bounds::new(1, Some(127)));
     for (op, class) in [
         (Binary::Sub, byte),
         (Binary::Monus, byte),
@@ -401,17 +401,14 @@ fn chooses_between_differences_only_one_of_which_fits() {
     }
 }
 
-/// A conversion to a class the test narrowed keeps its low bits.
+/// A conversion to the narrower class that the test proves keeps the low bits.
 #[test]
 fn chooses_a_number_the_test_narrowed() {
     let byte = Class::fixed(8);
     let p = of_a_byte(|b, x| {
         let limit = b.constant(byte, 128);
         let below = b.compare(Relation::Less, x, limit);
-        let low = Class::Bounded(barb::Bounds {
-            low: 0,
-            high: Some(127),
-        });
+        let low = Class::Bounded(barb::Bounds::new(0, Some(127)));
         b.if_(
             below,
             &[low],
@@ -462,8 +459,7 @@ fn chooses_a_branch_whose_arm_held_a_choice() {
     assert_chosen(&p, 2);
 }
 
-/// An arm of more than a few operations costs more than a misprediction
-/// saves.
+/// An arm with more than a few operations costs more than a wrong prediction.
 #[test]
 fn keeps_the_branch_around_a_long_arm() {
     for (steps, choices) in [(4, 1), (5, 0)] {
@@ -488,7 +484,8 @@ fn keeps_the_branch_around_a_long_arm() {
     }
 }
 
-/// Reads `value` in a branch that stays one: its arm divides.
+/// Reads `value` in a branch that is never replaced by a choice, because its
+/// arm divides.
 fn tested_later(b: &mut Builder, value: ValueId) -> ValueId {
     let ten = b.constant(b.class(value), 10);
     let small = b.compare(Relation::Less, value, ten);
@@ -504,8 +501,9 @@ fn tested_later(b: &mut Builder, value: ValueId) -> ValueId {
     )[0]
 }
 
-/// Tested again, a distance is chosen and what says more about either number
-/// is not: there the later branch may follow from the one before it.
+/// If a later branch tests the result, a distance between two numbers is still
+/// chosen. A choice between other values isn't, because a processor may
+/// predict the later branch from the first one.
 #[test]
 fn chooses_a_distance_that_a_later_branch_tests() {
     let byte = Class::fixed(8);
@@ -540,7 +538,7 @@ fn chooses_a_distance_that_a_later_branch_tests() {
     }
 }
 
-/// A distance of numbers that were not loaded is one a processor predicts.
+/// A distance between numbers that weren't loaded counts as predictable.
 #[test]
 fn keeps_the_branch_of_a_distance_between_parameters() {
     let byte = Class::fixed(8);
@@ -568,8 +566,8 @@ fn keeps_the_branch_of_a_distance_between_parameters() {
     assert!(choose_if_needed(&p).is_none());
 }
 
-/// Only the arm taken knows that a number fits, so the other path must not
-/// lose the bits the arm's class has no place for.
+/// The number only fits in the arm's class if the arm is taken. For other
+/// inputs, the choice must not drop the bits that don't fit.
 #[test]
 fn chooses_a_number_that_fits_only_where_its_arm_is_taken() {
     let digit = Class::fixed(4);
@@ -596,7 +594,7 @@ fn chooses_a_number_that_fits_only_where_its_arm_is_taken() {
     assert_chosen(&p, 1);
 }
 
-/// The sum of two loaded floats is as hard to predict as either.
+/// The sum of two loaded floats counts as unpredictable too.
 #[test]
 fn chooses_between_floats_computed_from_what_was_loaded() {
     use barb::float::{Float, Format, Operation};

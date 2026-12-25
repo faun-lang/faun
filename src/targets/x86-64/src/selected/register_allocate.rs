@@ -5,16 +5,11 @@
 
 mod lower;
 
-use super::{
-    Constraint, FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg,
-    Selected,
-};
+use super::{Constraint, FramePointers, Inst, Opcode, OperandSpec, Placed, Reg, Selected};
 use crate::Options;
 use crate::machine::Allocated;
 use crate::system::System;
 use barb::index::Range;
-use faun_regalloc as codegen;
-use faun_regalloc::FunctionId;
 use faun_regalloc::layout;
 use faun_regalloc::registers::{self, Code};
 use lower::COPY_SCRATCH;
@@ -22,7 +17,6 @@ use lower::COPY_SCRATCH;
 pub(super) use registers::{BlockPoints, InstPoints, Liveness, Point};
 
 type Allocation = registers::Allocation<Reg>;
-type Location = registers::Location<Reg>;
 
 /// Nothing outside the program calls into it, so no register needs
 /// preserving for a caller. `r11` and `rsp` have their own jobs.
@@ -60,12 +54,12 @@ const ALLOCATABLE_REGISTERS: [Reg; 30] = [
 ];
 
 pub(super) fn allocate(
-    selected: &Selected,
+    selection: &crate::system::Selection,
     source: &faun_machine::ir::Program,
-    entry: FunctionId,
     options: Options,
     system: &mut dyn System,
 ) -> Result<Allocated, String> {
+    let selected = &selection.selected;
     let code = code(selected, options.frame_pointers);
     let (liveness, allocation) = registers::allocate(&code)?;
     let order = layout::order(&code);
@@ -73,12 +67,13 @@ pub(super) fn allocate(
         lower::Assignment {
             selected,
             chunks: source.byte_chunks(),
-            nonzero_divisors: &faun_machine::ir::nonzero_divisors(source),
+            source,
+            facts: &selection.facts,
             liveness: &liveness,
             allocation: &allocation,
             order: &order,
         },
-        entry,
+        selection.entry,
         options,
         system,
     )
@@ -105,7 +100,7 @@ fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
             entry: function.entry,
         })
         .collect();
-    Code {
+    let mut code = Code {
         values: selected.widths.len(),
         operands: selected.operands.clone(),
         instructions,
@@ -119,10 +114,12 @@ fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
             .into_iter()
             .filter(|&reg| !(frame_pointers == FramePointers::Kept && reg == Reg::Rbp))
             .collect(),
-        copy_scratch: Some(COPY_SCRATCH),
+        copy_scratch: COPY_SCRATCH,
         deferred: selected.call_blocks(),
         rounds: selected.rounds.clone(),
-    }
+    };
+    code.reserve_call_results(|id| selected.instructions[id].opcode == Opcode::CallResult);
+    code
 }
 
 /// Whether a constant writes each value.
@@ -160,22 +157,9 @@ fn allocator_inst(inst: &Inst, commutes: bool, specs: &mut Vec<OperandSpec>) -> 
         operands: inst.operands,
         result: inst.result,
         specs: Range::of(start, count),
-        scratch: inst.scratch().union(call_result_scratch(inst)),
+        scratch: inst.scratch(),
         clobbers: inst.clobbers(),
         calls: inst.calls(),
-    }
-}
-
-/// Between the call and where this result is named, nothing else may be
-/// placed in the registers of this result and the results after it. It
-/// would overwrite what the call left there.
-fn call_result_scratch(inst: &Inst) -> codegen::RegSet {
-    match (inst.opcode, inst.immediate) {
-        (Opcode::CallResult, Immediate::Integer(place)) => {
-            let place = usize::try_from(place).unwrap_or(usize::MAX);
-            codegen::RegSet::of(RESULT_REGISTERS.get(place..).unwrap_or_default())
-        }
-        _ => codegen::RegSet::EMPTY,
     }
 }
 
@@ -184,15 +168,17 @@ mod tests {
     use super::*;
     use crate::selected::select_plain as select;
     use faun_machine::ir::{Binary, Builder, Class, FunctionId, Program, Relation, ValueId};
+    use faun_regalloc::parallel_copy::Place;
 
     #[test]
-    fn loops_record_results_and_edge_costs() {
+    fn loops_record_results_and_edge_moves() {
         let program = faun_machine::programs::carries_a_total_into_an_arm(3);
         let selected = select(&program).unwrap();
         let (_, allocation) =
             registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
         assert!(allocation.results.iter().any(Option::is_some));
-        assert!(allocation.edges > 0);
+        let blocks = || selected.blocks.ids();
+        assert!(blocks().any(|from| blocks().any(|to| allocation.moves_on(from, to).is_some())));
     }
 
     #[test]
@@ -217,7 +203,7 @@ mod tests {
             allocation.operands[selected.instructions[registers::InstId::at(multiply)]
                 .operands
                 .range()],
-            [Location::Register(Reg::Rax), Location::Register(Reg::Rcx)]
+            [Place::Register(Reg::Rax), Place::Register(Reg::Rcx)]
         );
         let uses = selected.instructions[registers::InstId::at(multiply)]
             .operands
@@ -252,7 +238,7 @@ mod tests {
         let selected = select(&program).unwrap();
         let (_, allocation) =
             registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
-        assert!(allocation.spill_slots.iter().any(|&slots| slots > 0));
+        assert!(allocation.slots(faun_regalloc::FunctionId::at(0)) > 0);
     }
 
     /// Seven values live across a call to `helper`, more than the registers
@@ -305,9 +291,9 @@ mod tests {
             let selected = select(&values_across_call(recursive)).unwrap();
             let (_, allocation) =
                 registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
-            let spilled = allocation.transitions.iter().any(|transition| {
-                matches!(transition.from, Location::Register(_))
-                    && matches!(transition.to, Location::Spill(_))
+            let spilled = allocation.transitions().iter().any(|transition| {
+                matches!(transition.from, Place::Register(_))
+                    && matches!(transition.to, Place::Frame(_))
             });
             assert_eq!(spilled, recursive);
         }

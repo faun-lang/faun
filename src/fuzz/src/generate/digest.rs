@@ -1,14 +1,13 @@
-//! A `Nat` computed from every part of a program's values, so that a
-//! program can say what it computed in its exit status alone.
+//! Computes a `Nat` from a program's values. The program exits with a status
+//! made from it, so that it can report its results without printing them.
 
 use super::Generator;
 use crate::program::{Arm, Binding, Expr, Kind, Pattern, Ty, constructor_name};
 
-/// How deep into lists, tuples and trees a digest looks.
+/// The number of nested lists and trees that a digest looks into.
 const DEEPEST: usize = 2;
 
 impl Generator {
-    /// A digest of all of `variables`.
     pub(super) fn digest_of(&mut self, variables: &[(String, Ty)]) -> Expr {
         let parts: Vec<Expr> = variables
             .iter()
@@ -89,8 +88,8 @@ impl Generator {
         Expr::new(Ty::Nat, Kind::Match(Box::new(value.clone()), arms))
     }
 
-    /// Which variant `tree` is, and a digest of its fields, those of its
-    /// own type left out.
+    /// A digest of `tree`'s variant and its fields. Fields of the tree's own
+    /// type are left out.
     fn digest_tree(&mut self, tree: &Expr, declared: usize, depth: usize) -> Expr {
         let variants = self.types[declared].variants.clone();
         let arms = variants

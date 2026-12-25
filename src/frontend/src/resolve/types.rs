@@ -125,8 +125,8 @@ fn resolve_representation(
                     Ok(h::ConstructorDecl { name, fields })
                 })
                 .collect::<Result<Vec<h::ConstructorDecl>, PassError>>()?;
-            // `T : [T(X)]` is what `T : X` is short for, so the two are one
-            // declaration: a wrapper, whose record fields read through.
+            // `T : X` is short for `T : [T(X)]`, so both declare a wrapper. The
+            // fields of a record in a wrapper can be read directly.
             let own = binding
                 .constructors
                 .get(&symbols.intern(data.name.text(source)));
@@ -196,7 +196,7 @@ pub(super) fn resolve_signature(
     scope: &Scope,
     symbols: &mut Symbols,
 ) -> Result<h::SignatureDecl, PassError> {
-    let parameters = &tree[signature.parameters];
+    let parameters = &tree[signature.ty.parameters];
     let is_alias = |name: &str| {
         symbols
             .find(name)
@@ -207,22 +207,21 @@ pub(super) fn resolve_signature(
         tree[signature.constraints]
             .iter()
             .filter_map(|constraint| match constraint {
-                s::Constraint::Member {
-                    parameters, result, ..
-                } => Some((*parameters, *result)),
+                s::Constraint::Member { ty, .. } => Some(ty),
                 s::Constraint::Alias { .. } => None,
             });
     let rest = parameters
         .iter()
         .find_map(|&ty| handed_out_rest(tree, source, &is_alias, ty, Flow::In))
-        .or_else(|| handed_out_rest(tree, source, &is_alias, signature.result, Flow::Out))
+        .or_else(|| handed_out_rest(tree, source, &is_alias, signature.ty.result, Flow::Out))
         .or_else(|| {
-            // The caller supplies what a bound requires, as it does a callback.
-            constraints.into_iter().find_map(|(parameters, result)| {
-                tree[parameters]
+            // The caller supplies the member that a bound requires, as it
+            // supplies a callback.
+            constraints.into_iter().find_map(|required| {
+                tree[required.parameters]
                     .iter()
                     .find_map(|&ty| handed_out_rest(tree, source, &is_alias, ty, Flow::Out))
-                    .or_else(|| handed_out_rest(tree, source, &is_alias, result, Flow::In))
+                    .or_else(|| handed_out_rest(tree, source, &is_alias, required.result, Flow::In))
             })
         });
     if let Some(span) = rest {
@@ -240,18 +239,18 @@ pub(super) fn resolve_signature(
             .iter()
             .map(|&ty| resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols))
             .collect::<Result<_, _>>()?,
-        arrow: signature.arrow.map_or(Arrow::Pure, |written| written.arrow),
+        arrow: signature.ty.arrow(),
         result: resolve_type(
             module,
-            signature.result,
+            signature.ty.result,
             ModuleSyntax { source, tree },
             scope,
             symbols,
         )?,
         source: h::SignatureSource::Written {
             parameters: parameters.iter().map(|&ty| tree[ty].span()).collect(),
-            arrow: signature.arrow.map(|written| written.span),
-            result: tree[signature.result].span(),
+            arrow: signature.ty.arrow.map(|written| written.span),
+            result: tree[signature.ty.result].span(),
             constraints: tree[signature.constraints]
                 .iter()
                 .map(s::Constraint::span)
@@ -279,11 +278,8 @@ pub(super) fn resolve_constraint(
     scope: &Scope,
     symbols: &mut Symbols,
 ) -> Result<h::Constraint, PassError> {
-    if let s::Constraint::Member {
-        member,
-        arrow: Some(written),
-        ..
-    } = constraint
+    if let s::Constraint::Member { member, ty, .. } = constraint
+        && let Some(written) = ty.arrow
         && written.arrow != Arrow::of_name(member.text(source))
     {
         return Err(
@@ -294,24 +290,22 @@ pub(super) fn resolve_constraint(
         s::Constraint::Member {
             variable,
             member,
-            parameters,
-            arrow,
-            result,
+            ty: required,
             ..
         } => h::Constraint::Member {
             variable: symbols.intern(variable.text(source)),
             member: symbols.intern(member.text(source)),
             ty: h::Type::Function(
-                tree[*parameters]
+                tree[required.parameters]
                     .iter()
                     .map(|&ty| {
                         written_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
                     })
                     .collect::<Result<_, _>>()?,
-                arrow.map_or(Arrow::Pure, |written| written.arrow),
+                required.arrow(),
                 Box::new(written_type(
                     module,
-                    *result,
+                    required.result,
                     ModuleSyntax { source, tree },
                     scope,
                     symbols,
@@ -360,7 +354,8 @@ pub(super) fn resolve_constraint(
     })
 }
 
-/// Only a function signature may contain a hole for its clauses to infer.
+/// Resolves a type that can't contain `_`. Only the signature of a function can
+/// leave a type for its clauses to infer.
 pub(super) fn written_type(
     module: ModuleId,
     ty: s::TypeId,
@@ -374,7 +369,7 @@ pub(super) fn written_type(
     resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
 }
 
-/// Which way a value crosses the definition's boundary.
+/// The direction in which a value passes between a definition and its caller.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Flow {
     /// The caller gives the value to the definition.
@@ -384,7 +379,8 @@ pub(super) enum Flow {
 }
 
 impl Flow {
-    /// A function's parameters cross the other way from the function.
+    /// The parameters of a function pass in the opposite direction to the
+    /// function itself.
     pub(super) const fn reversed(self) -> Self {
         match self {
             Self::In => Self::Out,
@@ -393,9 +389,11 @@ impl Flow {
     }
 }
 
-/// Find a row with `*` that the definition gives out: in its result, or in
-/// what it passes to a callback. An alias's arguments are left to the check
-/// after expansion, since the alias may pass them the other way.
+/// Finds a row with `*` in a type that the definition gives out, in its result
+/// or in an argument to a callback.
+///
+/// The arguments of an alias are skipped, because the alias may pass them in
+/// the other direction. They are checked after expansion.
 fn handed_out_rest(
     tree: &s::Tree,
     source: &str,

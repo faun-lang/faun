@@ -1,14 +1,17 @@
-//! Specialize counted loops for narrow operands on the target.
+//! Splits a counted loop into a copy for small numbers and the original.
 //!
-//! A guard at the call can avoid allocating large naturals on each iteration.
-//! Only innermost loops are split, where that tradeoff saves work on each step.
+//! A test before the loop checks that its counts are small, and then calls the
+//! copy, where a target can use narrower numbers. This saves work in every
+//! round, such as allocating large naturals. Only innermost loops are split,
+//! because the test runs once for each time the loop starts.
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::{Comparison, Recognised};
+use super::scoped::{self, Origin};
 use super::{
-    Arm, Atom, Body, ConstId, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
-    Range, SequenceOperation, TypeId, TypeShape, type_shape, walk,
+    Arm, Atom, Body, ConstId, ConstantView, Expr, ExprId, FnId, Intrinsic, Local, Operation,
+    Program, Range, SequenceOperation, TypeShape, type_shape, walk,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +41,7 @@ struct GuardedWalk {
 
 #[must_use]
 pub(crate) fn counted(program: &Program, options: Counted) -> Option<Program> {
-    let recognised = program.recognition();
+    let recognised = program.recognised();
     let found: Vec<_> = (0..program.functions().len())
         .map(FnId::at)
         .filter(|&id| id != program.entry())
@@ -51,8 +54,8 @@ pub(crate) fn counted(program: &Program, options: Counted) -> Option<Program> {
     let walks: Vec<Walk> = found
         .into_iter()
         .filter_map(|found| {
-            // A list builder cannot complete more steps than a list can contain
-            // elements.
+            // A loop that builds a list can't take more steps than a list can
+            // have elements.
             let most = match found.fallback {
                 Fallback::Original => options.most,
                 Fallback::OutOfMemory => options.longest?,
@@ -87,7 +90,7 @@ fn declared(
         .iter()
         .map(|&at| {
             let ty = split.params(id)[at];
-            let less = less_than(split, recognised, ty)?;
+            let less = recognised.less_than(split, ty)?;
             let bound = split.intern_number(ty, below).ok()?;
             Some(Test { at, less, bound })
         })
@@ -97,8 +100,8 @@ fn declared(
     let result = split.function(id).result;
     let copy = split.declare(&name, &params, result);
     let dispatch = split.declare(&format!("{name}.asked"), &params, result);
-    let fails =
-        (found.fallback == Fallback::OutOfMemory).then(|| split.declare(TOO_LONG, &[], result));
+    let fails = (found.fallback == Fallback::OutOfMemory)
+        .then(|| split.declare(Intrinsic::TooLong.symbol(), &[], result));
     Some(Walk {
         id,
         copy,
@@ -109,7 +112,8 @@ fn declared(
     })
 }
 
-/// Read all bodies before replacing any to preserve the original call sites.
+/// Read every body before replacing any, so that all the original calls are
+/// found.
 fn redirect_calls(
     split: &mut Program,
     recognised: &Recognised,
@@ -125,7 +129,7 @@ fn redirect_calls(
             continue;
         }
         let arity = split.params(id).len();
-        let known = known_arguments(split, body, arity);
+        let known = known_arguments(split, FunctionBody::new(id, body));
         let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
         let mut edit = |program: &mut Program, scope: &mut Scope, from: ExprId, expr: Expr| {
             let Expr::Call(callee, args) = expr else {
@@ -149,7 +153,8 @@ fn redirect_calls(
     bodies
 }
 
-/// What a call of `walk` with `args` becomes, where it changes.
+/// Returns the replacement for a call of `walk` with `args`, or nothing if the
+/// call stays.
 fn redirected(
     program: &mut Program,
     scope: &mut Scope,
@@ -158,8 +163,8 @@ fn redirected(
     args: Range,
 ) -> Option<Expr> {
     Some(match check {
-        // Tested where it is called, a count that stops the program past
-        // the test is known to fit after the call as well.
+        // If the count is too large, the test stops the program. Testing in the
+        // caller lets the code after the call rely on the count being small.
         DispatchCheck::Unknown if walk.fails.is_some() => {
             let args = program.atoms(args).to_vec();
             let tests: Vec<&Test> = walk.tests.iter().collect();
@@ -199,40 +204,19 @@ fn dispatch(split: &mut Program, walk: &Walk) -> FunctionBody {
 struct Walk {
     id: FnId,
     copy: FnId,
-    /// A separate guard function lets the specialized loop receive its narrow
-    /// inputs as parameters.
+    /// Tests the inputs before calling `copy`. It is a separate definition so
+    /// that `copy` gets its small inputs as parameters.
     dispatch: FnId,
     tests: Vec<Test>,
     most: u64,
-    /// A list builder with a count beyond the maximum list length cannot
-    /// complete.
+    /// The call to make if the count is too large for a list, when the loop
+    /// builds one. Such a loop can't finish.
     fails: Option<FnId>,
-}
-
-/// Lowering reports allocation failure, and analysis gives the call no result.
-pub const TOO_LONG: &str = "faun.too_long";
-
-/// Fusion removes the list, but the original length must still fit on the
-/// target. Lowering reports allocation failure when it does not.
-pub const AS_LENGTH: &str = "faun.as_length";
-
-pub(crate) fn as_length(program: &Program, id: FnId) -> bool {
-    match &program.function(id).definition {
-        super::Definition::External { symbol } => program.name(*symbol) == AS_LENGTH,
-        super::Definition::Body(_) => false,
-    }
-}
-
-pub(crate) fn never_returns(program: &Program, id: FnId) -> bool {
-    match &program.function(id).definition {
-        super::Definition::External { symbol } => program.name(*symbol) == TOO_LONG,
-        super::Definition::Body(_) => false,
-    }
 }
 
 struct Test {
     at: usize,
-    less: (FnId, CtorId, CtorId),
+    less: Comparison,
     bound: ConstId,
 }
 
@@ -282,11 +266,11 @@ fn build_dispatch(
         return Expr::Call(walk.copy, operands);
     };
     let bound = copy::push(program, scope, Expr::Static(test.bound));
-    let (less, yes, no) = test.less;
+    let Comparison { callee, yes, no } = test.less;
     let compared = program
         .terms
         .store_atoms([args[test.at], bound].into_iter());
-    let below = copy::push(program, scope, Expr::Call(less, compared));
+    let below = copy::push(program, scope, Expr::Call(callee, compared));
     let mut inner = Scope::at(scope.level);
     let result = build_dispatch(program, &mut inner, walk, rest, args);
     let result = copy::push(program, &mut inner, result);
@@ -323,62 +307,26 @@ fn calls_a_walk(program: &Program, body: Body, id: FnId, walks: &[Walk]) -> bool
 
 fn known_arguments(
     program: &Program,
-    body: Body,
-    arity: usize,
+    FunctionBody { function: id, body }: FunctionBody,
 ) -> Vec<(ExprId, Vec<Option<ConstId>>)> {
     let mut found = Vec::new();
-    scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
+    let mut origins = scoped::parameters(program, id);
+    scoped::visit(program, body, &mut origins, &mut |expr, origins| {
         if let Expr::Call(_, args) = program.expr(expr) {
             let known = program
                 .atoms(args)
                 .iter()
-                .map(|atom| match bound.get(atom.0.index()) {
-                    Some(Some(binding)) => match program.expr(*binding) {
+                .map(
+                    |atom| match program.expr(origins[atom.0.index()].binding()?) {
                         Expr::Static(value) => Some(value),
                         _ => None,
                     },
-                    _ => None,
-                })
+                )
                 .collect();
             found.push((expr, known));
         }
     });
     found
-}
-
-pub(super) fn scoped(
-    program: &Program,
-    body: Body,
-    bound: &mut Vec<Option<ExprId>>,
-    visit: &mut impl FnMut(ExprId, &[Option<ExprId>]),
-) {
-    let depth = bound.len();
-    for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
-        visit(expr, bound);
-        if let Expr::Match(_, arms) = program.expr(expr) {
-            for arm in program.arms(arms) {
-                let fields = program.fields(arm.ctor).len();
-                bound.extend(std::iter::repeat_n(None, fields));
-                scoped(program, arm.body, bound, visit);
-                bound.truncate(bound.len() - fields);
-            }
-        }
-        bound.push(Some(expr));
-    }
-    bound.truncate(depth);
-}
-
-fn less_than(
-    program: &Program,
-    recognised: &Recognised,
-    ty: TypeId,
-) -> Option<(FnId, CtorId, CtorId)> {
-    (0..program.functions().len()).map(FnId::at).find_map(|id| {
-        let Some(Operation::LessThan { yes, no }) = recognised.operations[id.index()] else {
-            return None;
-        };
-        (program.params(id) == [ty, ty]).then_some((id, yes, no))
-    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -388,7 +336,7 @@ enum Role {
     Up(Stride),
 }
 
-/// What a count stepped up is stepped by.
+/// The amount that a count goes up by.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stride {
     Constant,
@@ -423,8 +371,8 @@ fn guarded(
     if calls.is_empty() {
         return None;
     }
-    // A loop that retains a sequence can count its positions, which already
-    // have a length bound.
+    // A loop that passes a sequence on unchanged may be counting its positions,
+    // which the sequence's length already limits.
     let keeps_a_sequence = (0..params.len()).any(|at| {
         let original = RecursiveArgument::Local(at);
         matches!(type_shape(program, params[at]), TypeShape::Sequence { .. })
@@ -458,7 +406,8 @@ fn guarded_positions(
     down: Option<usize>,
     roles: &[Option<Role>],
 ) -> Option<Vec<usize>> {
-    // A count stepped by a kept parameter is bounded only with its step.
+    // A count that goes up by an unchanged parameter is limited only if that
+    // parameter is too.
     let mut guarded: Vec<usize> = (0..roles.len())
         .flat_map(|at| match roles[at] {
             Some(Role::Down | Role::Up(Stride::Constant)) => vec![at],
@@ -494,13 +443,14 @@ fn grows_a_list(program: &Program, recognised: &Recognised, id: FnId, body: Body
     let params = program.params(id);
     let arity = params.len();
     let mut grown: Vec<Vec<bool>> = Vec::new();
-    scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
+    let mut origins = scoped::parameters(program, id);
+    scoped::visit(program, body, &mut origins, &mut |expr, origins| {
         if let Expr::Call(callee, args) = program.expr(expr)
             && callee == id
         {
             let args = program.atoms(args);
             let pushed = (0..arity)
-                .map(|at| pushes_onto(program, recognised, bound, args[at], at))
+                .map(|at| pushes_onto(program, recognised, origins, args[at], at))
                 .collect();
             grown.push(pushed);
         }
@@ -511,15 +461,15 @@ fn grows_a_list(program: &Program, recognised: &Recognised, id: FnId, body: Body
 fn pushes_onto(
     program: &Program,
     recognised: &Recognised,
-    bound: &[Option<ExprId>],
+    origins: &[Origin],
     atom: Atom,
     at: usize,
 ) -> bool {
-    let Some(Some(expr)) = bound.get(atom.0.index()) else {
+    let Some(expr) = origins[atom.0.index()].binding() else {
         return false;
     };
-    let is_param = |atom: Atom| atom.0.index() == at && matches!(bound.get(at), Some(None));
-    match program.expr(*expr) {
+    let is_param = |atom: Atom| atom.0.index() == at;
+    match program.expr(expr) {
         Expr::Con(ctor, fields) => {
             let owner = program.ctor(ctor).owner;
             let TypeShape::Sequence {
@@ -531,7 +481,7 @@ fn pushes_onto(
             ctor == push && is_param(program.atoms(fields)[recursive])
         }
         Expr::Call(callee, args) => {
-            recognised.sequences.get(callee.index()) == Some(&Some(SequenceOperation::Append))
+            recognised.sequence(callee) == Some(SequenceOperation::Append)
                 && is_param(program.atoms(args)[0])
         }
         Expr::Atom(_) | Expr::Static(_) | Expr::Match(..) => false,
@@ -567,15 +517,15 @@ pub(super) fn self_calls(
     body: Body,
 ) -> Vec<Vec<RecursiveArgument>> {
     let mut calls = Vec::new();
-    let arity = program.params(id).len();
-    scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
+    let mut origins = scoped::parameters(program, id);
+    scoped::visit(program, body, &mut origins, &mut |expr, origins| {
         if let Expr::Call(callee, args) = program.expr(expr)
             && callee == id
         {
             let arguments = program
                 .atoms(args)
                 .iter()
-                .map(|&atom| argument_source(program, recognised, bound, atom))
+                .map(|&atom| argument_source(program, recognised, origins, atom))
                 .collect();
             calls.push(arguments);
         }
@@ -610,7 +560,8 @@ fn roles(
 ) -> Vec<Option<Role>> {
     let params = program.params(id);
     let natural = |at: usize| matches!(type_shape(program, params[at]), TypeShape::Natural { .. });
-    // A sum can add a field a match bound, which is past the parameters.
+    // `at` can be a field that a match bound. Its level is after the
+    // parameters.
     let kept = |at: usize| {
         at < params.len()
             && natural(at)
@@ -634,8 +585,9 @@ fn roles(
         .collect()
 }
 
-/// How every recursive call steps parameter `at` up: by a constant, or by
-/// the one parameter it adds that each call passes on unchanged.
+/// Returns the amount that every recursive call adds to parameter `at`. This is
+/// a constant, or the same parameter in every call if the loop passes that
+/// parameter on unchanged.
 fn stepped_up(
     calls: &[Vec<RecursiveArgument>],
     at: usize,
@@ -663,29 +615,32 @@ fn stepped_up(
 fn argument_source(
     program: &Program,
     recognised: &Recognised,
-    bound: &[Option<ExprId>],
+    origins: &[Origin],
     atom: Atom,
 ) -> RecursiveArgument {
     let level = atom.0.index();
-    let Some(Some(expr)) = bound.get(level) else {
+    let binding = |atom: Atom| origins[atom.0.index()].binding();
+    let Some(expr) = binding(atom) else {
         return RecursiveArgument::Local(level);
     };
-    let Expr::Call(callee, args) = program.expr(*expr) else {
+    let Expr::Call(callee, args) = program.expr(expr) else {
         return RecursiveArgument::Other;
     };
-    if recognised.operations[callee.index()] != Some(Operation::Add) {
+    if recognised.operation(callee) != Some(Operation::Add) {
         return RecursiveArgument::Other;
     }
     let constant = |atom: Atom| {
-        matches!(bound.get(atom.0.index()), Some(Some(expr))
-            if matches!(program.expr(*expr), Expr::Static(_)))
+        binding(atom).is_some_and(|expr| matches!(program.expr(expr), Expr::Static(_)))
     };
-    let param =
-        |atom: Atom| matches!(bound.get(atom.0.index()), Some(None)).then_some(atom.0.index());
+    let unbound = |atom: Atom| binding(atom).is_none().then_some(atom.0.index());
     match *program.atoms(args) {
-        [a, b] if constant(b) => param(a).map_or(RecursiveArgument::Other, RecursiveArgument::Step),
-        [a, b] if constant(a) => param(b).map_or(RecursiveArgument::Other, RecursiveArgument::Step),
-        [a, b] => match (param(a), param(b)) {
+        [a, b] if constant(b) => {
+            unbound(a).map_or(RecursiveArgument::Other, RecursiveArgument::Step)
+        }
+        [a, b] if constant(a) => {
+            unbound(b).map_or(RecursiveArgument::Other, RecursiveArgument::Step)
+        }
+        [a, b] => match (unbound(a), unbound(b)) {
             (Some(a), Some(b)) => RecursiveArgument::StepBy(a, b),
             _ => RecursiveArgument::Other,
         },
@@ -706,7 +661,7 @@ fn compared(
             continue;
         };
         if !matches!(
-            recognised.operations[callee.index()],
+            recognised.operation(callee),
             Some(Operation::LessThan { .. })
         ) {
             continue;
@@ -854,8 +809,8 @@ mod tests {
         );
     }
 
-    /// `stride(j, p, max, total)`: the sum of `j`, `j + p` and on while at
-    /// most `max`, with `p` stepped by one on each call where it `grows`.
+    /// `stride(j, p, max, total)` adds `j`, `j + p` and so on to `total`, up to
+    /// `max`. If `grows` is set, `p` goes up by one in each call.
     fn strided(grows: bool) -> (Program, FnId) {
         let mut lib = Library::new();
         let (nat, one) = (lib.nat, lib.number(1));
@@ -912,8 +867,8 @@ mod tests {
         assert!(counted(&program, options).is_none(), "a stride that grows");
     }
 
-    /// `sums(total, n)`: `total` stepped by the field of `n` a match binds,
-    /// past the parameters, which is no stride the walk passes on.
+    /// `sums(total, n)` adds a field of its match on `n` to `total`. The field
+    /// isn't a parameter that the loop passes on unchanged.
     #[test]
     fn steps_by_no_field_of_a_match() {
         let mut lib = Library::new();
@@ -998,8 +953,8 @@ mod tests {
             },
         )
         .expect("a counted walk to split");
-        // The caller tests the count itself, so what follows the call
-        // knows that it fits.
+        // The caller tests the count itself, so the code after the call can
+        // rely on the count being small.
         assert_eq!(
             called(&split, callers[0]),
             ["less_than", "faun.too_long", "repeat.counted"]

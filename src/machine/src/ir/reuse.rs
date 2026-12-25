@@ -1,25 +1,25 @@
-//! Build a cell in the block of one just given up.
+//! Builds a new cell in the memory of one that the function has just released.
 //!
-//! A function taking a cell apart and building another, as an insert into a
-//! tree does at each node on its way down, gives up one block and asks for
-//! another as large. Each cell given up is paired here with the first one
-//! built after it that fits its block, on every way there: its block is kept
-//! where nothing else held it, and the new cell is written there, where the
-//! fields it keeps already lie. Where a branch builds none, the block is
-//! given up as the branch is entered.
+//! For example, a tree insert takes a cell apart at each node on its way down
+//! and builds another of the same size. This pass pairs each released cell with
+//! the first cell built after it that fits, on every path. If the released cell
+//! was unshared, its block is kept and the new cell is written there. Fields
+//! that the new cell keeps are already in place. On a path that builds no cell,
+//! the block is freed at the start of the branch.
 //!
-//! A value is only held once if whoever passes it on hands over its claim.
-//! So [`wanted`] says which values are worth owning: those taken apart and
-//! rebuilt, and those whose parts are.
+//! A cell can only be unshared if its caller passes its claim along. [`wanted`]
+//! finds the values that a function should own for this reason: those that it
+//! takes apart and rebuilds, and those that contain them.
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{Exit, FunctionId, Op, Program, RegionId, ShapeId, ValueId};
+use super::{Exit, FunctionId, Op, Program, Range, RegionId, ShapeId, ValueId};
 
 mod map;
 pub(in crate::ir) use map::{Map, is_step, maps, tail_loop};
 
-/// Where a cell is given up: a region, and the instruction's place in it.
+/// The place where a cell is released: a region and the instruction's index in
+/// it.
 pub(super) type Site = (RegionId, usize);
 
 pub(super) type Maps = HashMap<FunctionId, Map>;
@@ -27,20 +27,34 @@ pub(super) type Maps = HashMap<FunctionId, Map>;
 #[derive(Default)]
 pub(super) struct Reuse {
     pub(super) maps: Maps,
-    /// The shape of each cell given up whose block is kept.
+    /// The shape of each released cell whose block is kept.
     pub(super) kept: HashMap<Site, ShapeId>,
-    /// The block each of these cells is built in.
+    /// The released cell whose block each of these new cells uses.
     pub(super) built: HashMap<ValueId, Site>,
-    /// The blocks given up on entering a region.
+    /// The blocks to free at the start of a region, because it builds no cell.
     pub(super) unused: HashMap<RegionId, Vec<Site>>,
+    /// Releases where a shared cell is copied whole, and the cell that is then
+    /// built in the copy.
+    pub(super) copied: Vec<(Site, BuiltCell)>,
+}
+
+/// A test of a field, by its index.
+pub(super) type OfField<'a> = dyn Fn(usize) -> bool + 'a;
+
+/// The rules for reusing a block, from the target's layouts.
+pub(super) struct Rules<'a> {
+    /// Returns whether a cell of the second shape fits in a block of the first.
+    pub(super) fits: &'a dyn Fn(ShapeId, ShapeId) -> bool,
+    /// Returns whether to copy a shared cell whole and then overwrite the copy.
+    /// The test says which fields stay the same.
+    pub(super) copies: &'a dyn Fn(ShapeId, &OfField<'_>) -> bool,
 }
 
 impl Reuse {
-    /// Pair the cells `source` gives up with those it builds. `fits` says
-    /// whether a cell of the second shape can lie in a block of the first.
+    /// Pairs the cells that `source` releases with those it builds.
     pub(super) fn of(
         source: &Program,
-        fits: &dyn Fn(ShapeId, ShapeId) -> bool,
+        rules: &Rules<'_>,
         skipped: &dyn Fn(FunctionId) -> bool,
     ) -> Self {
         let mut reuse = Self::default();
@@ -48,7 +62,7 @@ impl Reuse {
             if let Some(body) = function.body()
                 && !skipped(id)
             {
-                reuse.region(source, body, fits, &mut Shapes::default());
+                reuse.region(source, body, rules, &mut Shapes::default());
             }
         }
         reuse
@@ -58,16 +72,24 @@ impl Reuse {
         &mut self,
         source: &Program,
         region: RegionId,
-        fits: &dyn Fn(ShapeId, ShapeId) -> bool,
+        rules: &Rules<'_>,
         shapes: &mut Shapes,
     ) {
         let outside = shapes.read.len();
-        for (at, (op, _)) in source.walk(region).enumerate() {
+        for (at, (op, results)) in source.walk(region).enumerate() {
             match *op {
-                Op::CellField { cell, shape, .. } => shapes.read.push((cell, shape)),
+                Op::CellField { cell, index, shape } => {
+                    shapes.read.push((cell, shape));
+                    shapes.fields.insert(results[0], (cell, index));
+                }
                 Op::Release { value } => {
                     if let Some(shape) = shapes.of(value) {
-                        self.pair(source, (region, at), shape, fits);
+                        let given = Given {
+                            site: (region, at),
+                            cell: value,
+                            shape,
+                        };
+                        self.pair(source, given, rules, shapes);
                     }
                 }
                 Op::If {
@@ -75,44 +97,62 @@ impl Reuse {
                     else_region,
                     ..
                 } => {
-                    self.region(source, then_region, fits, shapes);
-                    self.region(source, else_region, fits, shapes);
+                    self.region(source, then_region, rules, shapes);
+                    self.region(source, else_region, rules, shapes);
                 }
-                Op::Loop { body, .. } => self.region(source, body, fits, shapes),
+                Op::Loop { body, .. } => self.region(source, body, rules, shapes),
                 _ => {}
             }
         }
         shapes.read.truncate(outside);
     }
 
-    fn pair(
-        &mut self,
-        source: &Program,
-        site: Site,
-        shape: ShapeId,
-        fits: &dyn Fn(ShapeId, ShapeId) -> bool,
-    ) {
+    fn pair(&mut self, source: &Program, given: Given, rules: &Rules<'_>, shapes: &Shapes) {
+        let Given { site, cell, shape } = given;
         let search = Search {
             source,
-            accepts: &|built, at| fits(shape, at) && !self.built.contains_key(&built),
+            accepts: &|built, at| (rules.fits)(shape, at) && !self.built.contains_key(&built),
         };
         let Some(found) = search.after(site.0, site.1 + 1) else {
             return;
         };
         self.kept.insert(site, shape);
+        let copies = |built: &BuiltCell| {
+            let fields = source.values(built.fields);
+            let left = |at: usize| {
+                shapes
+                    .fields
+                    .get(&fields[at])
+                    .is_some_and(|&(of, index)| of == cell && usize::try_from(index) == Ok(at))
+            };
+            built.shape == shape && (rules.copies)(shape, &left)
+        };
+        if found.unused.is_empty() && found.built.iter().all(copies) {
+            self.copied.push((site, found.built[0]));
+        }
         self.built
-            .extend(found.built.into_iter().map(|cell| (cell, site)));
+            .extend(found.built.into_iter().map(|built| (built.cell, site)));
         for region in found.unused {
             self.unused.entry(region).or_default().push(site);
         }
     }
 }
 
-/// The shape each cell is known to have: reading a field of one says which
-/// constructor made it, wherever the reading has happened.
+/// A released cell.
+#[derive(Clone, Copy)]
+struct Given {
+    site: Site,
+    cell: ValueId,
+    shape: ShapeId,
+}
+
+/// The known shapes of cells. Reading a field of a cell shows which constructor
+/// built it, and that stays true for the rest of the region.
 #[derive(Default)]
 struct Shapes {
     read: Vec<(ValueId, ShapeId)>,
+    /// The cell and field index that each value was read from.
+    fields: HashMap<ValueId, (ValueId, u32)>,
 }
 
 impl Shapes {
@@ -122,12 +162,20 @@ impl Shapes {
     }
 }
 
-/// The cells built in one block, one on each way that builds any, and the
-/// regions entered by the other ways.
+/// The cells that can use one block, at most one on each path, and the regions
+/// that start the paths that build none.
 #[derive(Default)]
 struct Found {
-    built: Vec<ValueId>,
+    built: Vec<BuiltCell>,
     unused: Vec<RegionId>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BuiltCell {
+    pub(super) cell: ValueId,
+    pub(super) tag: u32,
+    pub(super) shape: ShapeId,
+    fields: Range,
 }
 
 impl Found {
@@ -143,18 +191,17 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    /// The first cells accepted from instruction `from` of `region` on.
-    /// A loop can use the block only to build the cell it breaks with.
+    /// Finds the first accepted cell on each path from instruction `from` of
+    /// `region`. A loop can use the block only for the cell that it breaks
+    /// with.
     fn after(&self, region: RegionId, from: usize) -> Option<Found> {
         let mut found = Found::default();
         for (op, results) in self.source.walk(region).skip(from) {
+            if let Some(built) = self.accepted(op, results) {
+                found.built.push(built);
+                return Some(found);
+            }
             match *op {
-                Op::Cell { fields, shape, .. }
-                    if !fields.is_empty() && (self.accepts)(results[0], shape) =>
-                {
-                    found.built.push(results[0]);
-                    return Some(found);
-                }
                 Op::If {
                     then_region,
                     else_region,
@@ -187,7 +234,21 @@ impl Search<'_> {
         None
     }
 
-    fn built_at_break(&self, body: RegionId) -> Option<Vec<ValueId>> {
+    fn accepted(&self, op: &Op, results: &[ValueId]) -> Option<BuiltCell> {
+        let Op::Cell { tag, fields, shape } = *op else {
+            return None;
+        };
+        let cell = results[0];
+        let accepted = !fields.is_empty() && (self.accepts)(cell, shape);
+        accepted.then_some(BuiltCell {
+            cell,
+            tag,
+            shape,
+            fields,
+        })
+    }
+
+    fn built_at_break(&self, body: RegionId) -> Option<Vec<BuiltCell>> {
         if self.source.word().bits() < 32 {
             return None;
         }
@@ -223,14 +284,12 @@ impl Search<'_> {
         })
     }
 
-    fn builds_result(&self, region: RegionId, value: ValueId, built: &mut Vec<ValueId>) -> bool {
+    fn builds_result(&self, region: RegionId, value: ValueId, built: &mut Vec<BuiltCell>) -> bool {
         for (op, results) in self.source.walk(region).rev() {
             let at = results.iter().position(|&result| result == value);
             match (*op, at) {
-                (Op::Cell { fields, shape, .. }, Some(_))
-                    if !fields.is_empty() && (self.accepts)(value, shape) =>
-                {
-                    built.push(value);
+                (Op::Cell { .. }, Some(_)) if let Some(cell) = self.accepted(op, results) => {
+                    built.push(cell);
                     return true;
                 }
                 (
@@ -258,8 +317,11 @@ impl Search<'_> {
         false
     }
 
-    /// The arms within `arm`, or it, that leave for further than the branch.
-    /// False where a loop in it does, which may have been round before.
+    /// Adds `arm` to `out` if it leaves the branch without yielding, and
+    /// otherwise the arms inside it that do.
+    ///
+    /// Returns false if a loop inside can return from the function, because it
+    /// may already have run some rounds.
     fn leaving(&self, arm: RegionId, out: &mut Vec<RegionId>) -> bool {
         let terminator = self.source.region(arm).terminator;
         if terminator.is_none_or(|terminator| terminator.exit != Exit::Yield) {
@@ -277,7 +339,8 @@ impl Search<'_> {
         })
     }
 
-    /// Whether a loop may leave for further than what follows it.
+    /// Returns whether `region` can return from the function. A region without
+    /// a terminator counts too.
     fn returns(&self, region: RegionId) -> bool {
         let terminator = self.source.region(region).terminator;
         terminator.is_none_or(|terminator| terminator.exit.is_leaving())
@@ -293,10 +356,12 @@ impl Search<'_> {
     }
 }
 
-/// Which cells are worth owning: each taken apart where one like it is then
-/// built, each passed on to become one, and each holding one. A function
-/// borrowing such a cell would leave its block, and the cells below it,
-/// held by its caller, and build copies of them all.
+/// Returns which cells a function should own.
+///
+/// These are the cells taken apart where a cell of the same shape is then
+/// built, the values that become them, and the cells that contain them. If a
+/// function borrowed one, the caller would still hold the cell and everything
+/// below it, so rebuilding would copy them all.
 pub(super) fn wanted(source: &Program) -> Vec<bool> {
     let builds = |op: &Op| matches!(op, Op::Cell { fields, .. } if !fields.is_empty());
     if !source.ops.iter().any(builds) {
@@ -320,16 +385,18 @@ pub(super) fn wanted(source: &Program) -> Vec<bool> {
 
 struct Wanted<'a> {
     source: &'a Program,
-    /// The last instruction of each region reading each cell, or the number
-    /// of them where the region's exit does. A claim counted reads nothing,
-    /// so that this is the same before and after claims are placed.
+    /// The last instruction in each region that reads each cell. If the
+    /// region's exit reads it, this is the number of instructions.
+    ///
+    /// Claims and releases don't count as reads, so the result is the same
+    /// before and after claims are placed.
     last: Vec<HashMap<ValueId, usize>>,
-    /// The values each value is passed on from, or is a part of.
+    /// The values that each value is passed on from or was read out of.
     becomes: Vec<Vec<ValueId>>,
     found: Vec<bool>,
 }
 
-/// The loop an instruction lies in: its body's parameters and its results.
+/// The parameters and results of the loop that a region is in.
 #[derive(Clone, Copy)]
 struct Within<'a> {
     params: &'a [ValueId],
@@ -357,7 +424,7 @@ impl<'a> Wanted<'a> {
         self.last[region.index()] = last;
     }
 
-    /// Note what each value in `region` is passed on from.
+    /// Records in `becomes` where each cell in `region` comes from.
     fn flow(&mut self, region: RegionId, within: Option<Within<'a>>) {
         let source = self.source;
         for (op, results) in source.walk(region) {
@@ -412,8 +479,8 @@ impl<'a> Wanted<'a> {
         }
     }
 
-    /// Note each cell first met in `region`, or a region in it, that is
-    /// taken apart where one like it is then built.
+    /// Marks each cell defined in `region`, or in a region inside it, that is
+    /// taken apart where a cell of the same shape is then built.
     fn rebuilt_in(&mut self, region: RegionId) {
         let source = self.source;
         let params = source.values(source.region(region).params);
@@ -457,7 +524,7 @@ impl<'a> Wanted<'a> {
         }
     }
 
-    /// Every cell found, and those it comes from.
+    /// Returns the marked cells and all those that they come from.
     fn spread(mut self) -> Vec<bool> {
         let found = self.found.iter().enumerate().filter(|&(_, &found)| found);
         let mut pending: Vec<_> = found.map(|(at, _)| at).collect();
@@ -472,7 +539,6 @@ impl<'a> Wanted<'a> {
     }
 }
 
-/// The regions an instruction holds.
 pub(super) fn regions(op: &Op) -> impl Iterator<Item = RegionId> + use<> {
     let held = match *op {
         Op::If {

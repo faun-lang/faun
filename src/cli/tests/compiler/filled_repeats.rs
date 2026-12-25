@@ -1,14 +1,18 @@
-//! A value repeated onto an empty list, as `List.repeat` does, is one fresh
-//! buffer and one fill, for an element of one byte or for a wider one that
-//! is zero, a natural among them.
+//! Tests that repeating a value onto an empty list, as `List.repeat` does,
+//! allocates one buffer and fills it once.
+//!
+//! This works for any one-byte element, and for a wider element that is zero,
+//! including a zero natural.
 
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// `count` flags and bytes, some struck out, read back. The naturals are
-/// written with one too large for a word, in place and in a copy made
-/// while the first list is still read.
-/// `led` repeats onto a list that may or may not have an element.
+/// A program that repeats flags, bytes and naturals `count` times, overwrites
+/// some and reads them back.
+///
+/// It writes a natural too large for a word both in place and into a copy,
+/// while the first list is still in use. `led` repeats onto a list that may
+/// already have an element.
 const REPEATED: &str = r#"
 import faun {Succ}
 
@@ -80,7 +84,7 @@ fn fills_a_repeated_byte() {
     assert!(emitted.count(Pattern::BufferRepeat) > 0);
 }
 
-/// A zero word is every byte zero, which a fill writes.
+/// Every byte of a zero word is zero, so a byte fill can write it.
 #[test]
 fn fills_repeated_zero_words() {
     let emitted = Emitted::of(
@@ -96,11 +100,11 @@ fn fills_repeated_zero_words() {
     );
     let main = emitted.function("main!");
     assert!(main.count(Pattern::BufferRepeat) > 0);
-    // The list repeated onto is known to be empty, so there is no loop.
+    // The list is known to be empty, so the fill needs no loop.
     assert_eq!(main.count_in_loops(Pattern::BufferRepeat), 0);
 }
 
-/// A word that is not zero has bytes a single fill cannot write.
+/// The bytes of this word differ, so a byte fill can't write it.
 #[test]
 fn pushes_a_repeated_word_that_is_not_zero() {
     let emitted = Emitted::of(
@@ -117,7 +121,7 @@ fn pushes_a_repeated_word_that_is_not_zero() {
     assert_eq!(emitted.count(Pattern::BufferRepeat), 0);
 }
 
-/// A natural that is zero is the zero word and holds no claim.
+/// A zero natural is stored as a zero word and holds no claim.
 #[test]
 fn fills_repeated_zero_naturals() {
     let emitted = Emitted::of(
@@ -134,7 +138,6 @@ fn fills_repeated_zero_naturals() {
     assert!(emitted.count(Pattern::BufferRepeat) > 0);
 }
 
-/// A natural that is not zero is not the zero word.
 #[test]
 fn pushes_a_repeated_natural_that_is_not_zero() {
     let emitted = Emitted::of(
@@ -151,7 +154,7 @@ fn pushes_a_repeated_natural_that_is_not_zero() {
     assert_eq!(emitted.count(Pattern::BufferRepeat), 0);
 }
 
-/// A natural takes a word, which a byte fill does not write.
+/// A natural takes a whole word, so a byte fill can't write this one.
 #[test]
 fn pushes_a_repeated_natural() {
     let emitted = Emitted::of(

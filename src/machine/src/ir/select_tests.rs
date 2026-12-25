@@ -9,8 +9,8 @@ fn returned(p: &Program) -> Vec<BigUint> {
     evaluation.returned().expect("a return").to_vec()
 }
 
-/// A program whose entry chooses between `values` of `class` by `condition`
-/// of `condition_class`, with its error, if validation finds one.
+/// Validates a program that selects between two values of `class` with a
+/// condition of `condition_class`.
 fn checked(condition_class: Class, class: Class) -> Result<(), String> {
     let (mut p, main) = crate::programs::program("main");
     let f = p.declare("f", &[condition_class, class, class], &[]);
@@ -67,7 +67,7 @@ fn rejects_choices_of_objects_and_wide_conditions() {
     assert!(validate(&p).is_err(), "values of two classes were accepted");
 }
 
-/// Interpreted, and interpreted again once each select is a branch.
+/// Runs each program as it is, and again with each select replaced by a branch.
 #[test]
 fn interprets_choices_and_their_branches_alike() {
     for (name, p, status) in selects::all() {
@@ -86,8 +86,7 @@ fn interprets_choices_and_their_branches_alike() {
     }
 }
 
-/// A known condition chooses its value, and so do two values that are one;
-/// an unknown condition between two values stays a choice.
+/// A select is folded if its condition is known or if both values are the same.
 #[test]
 fn folds_choices_known_before_they_run() {
     for (condition, same, folded) in [
@@ -105,7 +104,7 @@ fn folds_choices_known_before_they_run() {
             let chosen = b.select(flag, three, other);
             b.ret(&[chosen]);
         });
-        let simplified = simplify(&p, Optimization::Unspecified);
+        let simplified = simplify(&p, Optimization::Lowered);
         let selects = simplified
             .ops
             .iter()
@@ -121,8 +120,8 @@ fn prints_a_choice() {
     assert!(text.contains("select "), "{text}");
 }
 
-/// A rewrite copies a choice at the class it was written with, though the
-/// first value it chooses from is narrower than the second.
+/// Copying a select keeps its class, even if the first value is narrower than
+/// the second.
 #[test]
 fn copies_a_choice_at_its_own_class() {
     let (mut p, main) =
@@ -133,12 +132,12 @@ fn copies_a_choice_at_its_own_class() {
         b.ret(&[chosen]);
     });
     validate(&p).unwrap_or_else(|error| panic!("{error}"));
-    let copied = simplify(&p, Optimization::Unspecified);
+    let copied = simplify(&p, Optimization::Lowered);
     validate(&copied).unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The value chosen fits the result, so a number may be chosen from wider
-/// ones held in a register.
+/// The value that is chosen always fits the result, so the result's class can
+/// be narrower than that of the other value.
 #[test]
 fn chooses_a_byte_from_words() {
     let (mut p, main) =

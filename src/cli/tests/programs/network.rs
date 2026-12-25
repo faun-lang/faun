@@ -1,4 +1,5 @@
-//! Sockets and the poller, as programs run on this machine.
+//! Tests programs that use sockets and the poller, on the machine that runs the
+//! tests.
 
 #![cfg(any(
     all(target_arch = "x86_64", target_os = "linux"),
@@ -14,8 +15,8 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Accepts each connection without the poller, and then waits on it with the one
-/// poller.
+/// Accepts each connection without the poller, then waits for it with a poller
+/// that is used for all of them.
 const REUSED_ID: &str = "import faun {Ip}
 import faun.host {TcpListener, TcpStream}
          import poller {Poller, Source.*, Event.*, Next.*}
@@ -42,20 +43,44 @@ import faun.host {TcpListener, TcpStream}
          )
 
          echoed! : (Poller({}), TcpStream) => Poller({})
-         echoed!(poller, stream) -> poller.watch!(stream) is (
-           (watching, Ok(watched)) then watching.add!(Receive(watched, [], 64, Duration.of_seconds(5), {})).wait!() is (
-             Fired(next, Received(received, bytes, _, _)) then (
-               _ = received.write_some!(bytes)
-               _ = received.close!()
-               next
-             )
-             Fired(next, event) then (
-               event.close!()
-               next
-             )
-             Empty(next) then next
+         echoed!(poller, connected) -> (
+           (watching, added) = poller.add_stream!(connected)
+           added is Ok(stream) else return watching
+           within = Duration.of_seconds(5)
+           receiving = watching.add!(Receive({stream, onto: [], most: 64, within}, {})).wait!()
+           sent = receiving is (
+             Fired(next, Received(_, bytes, _, _)) then
+               next.add!(Send({stream, pieces: [bytes], within}, {})).wait!()
+             other then other
            )
-           (watching, Error(_)) then watching
+           sent is ((Fired(next, _) | Empty(next)) then next.close_socket!(stream))
+         )";
+
+/// Waits for a connection and for standard input, and receives on no stream.
+const CONNECTION_OR_INPUT: &str = "import faun {Ip}
+         import faun.host {Host}
+         import poller {Poller, Source.*, Event.*, Next.*}
+
+         main!(host) -> (
+           host.listeners.open!({ip: Ip.loopback, port: 0}) is Ok(opened) else return host.exit!(1)
+           Poller.open!(host.watchers, host.monotonic_clock) is Ok(poller) else return (
+             _ = opened.close!()
+             host.exit!(2)
+           )
+           (watching, added) = poller.add_listener!(opened)
+           accepting = added is (
+             Ok(listener) then watching.add!(Accept(listener, {}))
+             Error(_) then watching
+           )
+           waiting = accepting.add!(ReadInput({input: host.stdin, onto: [], most: 9}, {}))
+           (last, said) = waiting.wait!() is (
+             Fired(next, InputRead(bytes, _, _)) then (next, \"${bytes}\")
+             Fired(next, _) then (next, \"another event\")
+             Empty(next) then (next, \"nothing\")
+           )
+           _ = last.close!()
+           host.println!(said)
+           host.exit!(0)
          )";
 
 const MAP_CONNECTION: &str = r#"import faun {Ip}
@@ -80,7 +105,7 @@ import faun.host {TcpListener, TcpStream, AcceptError, Reader}
           if greeting == Ok(Line("hello".to_utf8())) & done == Ok({}) then 0 else 3
         )"#;
 
-fn find_free_port() -> u16 {
+pub(crate) fn find_free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -88,10 +113,10 @@ fn find_free_port() -> u16 {
         .port()
 }
 
-struct Server(Child);
+pub(crate) struct Server(pub(crate) Child);
 
 impl Server {
-    fn start(program: &Path, args: &[String], directory: &Path, port: u16) -> Self {
+    pub(crate) fn start(program: &Path, args: &[String], directory: &Path, port: u16) -> Self {
         let child = Command::new(program)
             .args(args)
             .current_dir(directory)
@@ -109,12 +134,20 @@ impl Server {
         Self(child)
     }
 
-    fn interrupt(&self) {
-        let interrupted = Command::new("kill")
-            .args(["-INT", &self.0.id().to_string()])
+    pub(crate) fn interrupt(&self) {
+        self.signal("-INT");
+    }
+
+    pub(crate) fn wait(&mut self) -> std::process::ExitStatus {
+        self.0.wait().unwrap()
+    }
+
+    fn signal(&self, name: &str) {
+        let sent = Command::new("kill")
+            .args([name, &self.0.id().to_string()])
             .status()
             .unwrap();
-        assert!(interrupted.success());
+        assert!(sent.success());
     }
 }
 
@@ -125,11 +158,14 @@ impl Drop for Server {
     }
 }
 
-/// `source` with the poller library to use.
+/// Adds a header to `source` that imports the poller library.
 fn with_poller(name: &str, source: &str) -> support::Package {
     let poller = support::library("poller").join("src/poller");
+    let package = support::Package::new(name, source);
+    let program = std::fs::read_to_string(package.entry()).unwrap();
     let header = format!("package {{uses: {{poller: \"{}\"}}}}\n\n", poller.display());
-    support::Package::new(name, &format!("{header}{source}"))
+    package.write("main.fn", &format!("{header}{program}"));
+    package
 }
 
 fn build_program(package: &support::Package) -> std::path::PathBuf {
@@ -148,7 +184,7 @@ fn build_program(package: &support::Package) -> std::path::PathBuf {
     output
 }
 
-fn connect(port: u16) -> TcpStream {
+pub(crate) fn connect(port: u16) -> TcpStream {
     let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -181,9 +217,10 @@ fn blocking_sockets_exchange() {
     assert_eq!(
         ran.stdout,
         format!(
-            "streams Ok({{}}) Ok({{}}) Ok(\"one two;\") Ok({{}}) True Ok(End)\n\
+            "streams Ok({{}}) Ok({{}}) Ok(\"one two;\") Ok({{}}) True Ok(End) [True, True]\n\
              refused Refused\n\
              datagrams Ok({{}}) Ok({{}}) Ok([104, 101, 108, 108, 111]) True Ok([])\n\
+             lengths Ok([1, 2]) Error(TooLong) Ok([4]) Error(TooLong)\n\
              version six {}\n",
             if has_version_six { "True" } else { "none" }
         ),
@@ -200,19 +237,29 @@ fn poller_waits_for_each_source() {
         "timers: never Error(Cancelled);soon Ok({});late Ok({}); True\n\
          unused: nothing\n\
          refused: nobody Refused;\n\
-         datagrams: Ok({}) self Ok([1, 2]);\n\
-         ended: Ok({}) [1, 2, 3] Ok({});then [1, 2, 3] Error(End);later Ok({});\n\
+         failing: timer Ok({})\n\
+         datagrams: Ok({}) self Ok([1, 2]);none Error(TimedOut);\n\
+         ended: send Ok({});[1, 2, 3] Ok({});then [1, 2, 3] Error(End);later Ok({});\n\
          silent: receive [7] Error(TimedOut);\n\
-         cancelled: Error(Cancelled) Ok(1);again [7, 8] Ok({});\n\
+         cancelled: receive [7] Error(Cancelled);send Ok({});again [7, 8] Ok({});\n\
          both ways: [True, True]\n\
+         closed: second [7] Error(Busy);Error(Closed);late [7] Error(Closed);client [] Error(End);\n\
+         in turn: first Ok({});second Ok({});long Error(TimedOut);after Error(Cancelled);\n\
          input: input [104, 101, 121] Error(End)\n",
         "{}",
         ran.stderr
     );
 }
 
-/// A connection is answered line by line: a greeting through a reader, then
-/// each line as it arrives.
+#[test]
+fn poller_waits_for_connection_or_input() {
+    let package = with_poller("connection-or-input", CONNECTION_OR_INPUT);
+    let ran = support::faun(&["run"], &package.entry(), &[], b"hey");
+    assert_eq!(ran.stdout, "[104, 101, 121]\n", "{}", ran.stderr);
+}
+
+/// The server reads a greeting through a reader, then answers each line as it
+/// arrives.
 #[test]
 fn blocking_server_maps_lines() {
     let package = support::Package::new("map-connection", MAP_CONNECTION);
@@ -227,7 +274,8 @@ fn blocking_server_maps_lines() {
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     stream.write_all(b"hello\n").unwrap();
-    // The reader would keep a line that arrived with the greeting.
+    // The test waits for the answer before it sends more lines, because the
+    // reader would keep any that arrived with the greeting.
     let mut answer = [0; 5];
     stream.read_exact(&mut answer).unwrap();
     assert_eq!(&answer, b"ready");
@@ -246,7 +294,7 @@ struct Echo {
     _built: support::BuiltExamples,
 }
 
-/// The poller's `echo` example, which may open `most` descriptors.
+/// Starts the poller's `echo` example with a limit of `most` open descriptors.
 fn start_echo(most: u32) -> Echo {
     let built = support::BuiltExamples::new("poller", &["echo"]);
     let port = find_free_port();
@@ -287,8 +335,8 @@ fn echo_serves_many_clients() {
     }
 }
 
-/// A client that reads nothing at first leaves the server with writes that the
-/// system takes only part of.
+/// The client reads nothing at first, so the system accepts only part of some
+/// of the server's writes.
 #[test]
 fn echo_sends_every_byte() {
     let echo = start_echo(256);
@@ -309,8 +357,8 @@ fn echo_sends_every_byte() {
     assert!(echoed == sent, "{} bytes came back", echoed.len());
 }
 
-/// Clients whose sockets are always ready keep no other waiting, nor a request to
-/// stop.
+/// Clients whose sockets are always ready must not keep the server from serving
+/// others or from handling a request to stop.
 #[test]
 fn busy_clients_starve_nothing() {
     let mut echo = start_echo(256);
@@ -336,7 +384,28 @@ fn busy_clients_starve_nothing() {
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
-/// A server with no descriptors left accepts again once some are closed.
+/// A read stops at what a client marked as urgent, so what was sent after it is
+/// read though the system says nothing more. macOS does not report urgent data.
+#[cfg(target_os = "linux")]
+#[test]
+fn echo_reads_past_urgent_data() {
+    use rustix::net::SendFlags;
+
+    let echo = start_echo(256);
+    let mut client = connect(echo.port);
+    assert_echoes(&mut client, "first");
+    echo.server.signal("-STOP");
+    client.write_all(b"before").unwrap();
+    rustix::net::send(&client, b"!", SendFlags::OOB).unwrap();
+    client.write_all(b"after").unwrap();
+    echo.server.signal("-CONT");
+    let mut echoed = [0; 11];
+    client.read_exact(&mut echoed).unwrap();
+    assert_eq!(&echoed, b"beforeafter");
+}
+
+/// A server that has run out of descriptors must accept connections again once
+/// some are closed.
 #[test]
 fn echo_outlasts_its_descriptors() {
     let echo = start_echo(16);
@@ -349,9 +418,11 @@ fn echo_outlasts_its_descriptors() {
     assert_echoes(&mut connect(echo.port), "served again");
 }
 
-/// Ends what `client` sends, and waits for the server to close its side, so that
-/// the server has the descriptor again. Linux keeps a connection waiting that a
-/// server has no descriptor for, but macOS closes it.
+/// Closes the client's sending side and waits until the server closes its own,
+/// which frees the server's descriptor.
+///
+/// When the server has no descriptor for a connection, Linux keeps the
+/// connection waiting and macOS closes it.
 fn end_and_wait(client: &mut TcpStream) {
     let _ = client.shutdown(std::net::Shutdown::Write);
     match client.read(&mut [0]) {
@@ -360,97 +431,9 @@ fn end_and_wait(client: &mut TcpStream) {
     }
 }
 
-struct Response {
-    status: String,
-    body: Vec<u8>,
-}
-
-fn read_response(stream: &mut TcpStream) -> Response {
-    let mut head = Vec::new();
-    let mut byte = [0];
-    while !head.ends_with(b"\r\n\r\n") {
-        stream.read_exact(&mut byte).unwrap();
-        head.push(byte[0]);
-    }
-    let head = String::from_utf8(head).unwrap();
-    let length = head
-        .lines()
-        .find_map(|line| line.strip_prefix("Content-Length: "))
-        .map_or(0, |n| n.trim().parse().unwrap());
-    let mut body = vec![0; length];
-    stream.read_exact(&mut body).unwrap();
-    Response {
-        status: head.lines().next().unwrap().to_owned(),
-        body,
-    }
-}
-
-#[test]
-fn hello_server_keeps_alive() {
-    let build_program = support::BuiltExamples::new("http", &["hello"]);
-    let port = find_free_port();
-    let directory = std::env::temp_dir();
-    let _server = Server::start(
-        &build_program.0.join("hello"),
-        &[port.to_string()],
-        &directory,
-        port,
-    );
-    let mut stream = connect(port);
-    for _ in 0..3 {
-        stream
-            .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
-            .unwrap();
-        let Response { status, body } = read_response(&mut stream);
-        assert_eq!(status, "HTTP/1.1 200 OK");
-        assert_eq!(body, b"Hello, world!");
-    }
-    let mut bad = connect(port);
-    bad.write_all(b"nonsense\r\n\r\n").unwrap();
-    assert_eq!(read_response(&mut bad).status, "HTTP/1.1 400 Bad Request");
-}
-
-/// The site counts requests by path, without the query.
-#[test]
-fn site_serves_and_counts() {
-    let build_program = support::BuiltExamples::new("http", &["site"]);
-    let port = find_free_port();
-    let directory = support::library("http").join("examples/site");
-    let _server = Server::start(
-        &build_program.0.join("site"),
-        &[port.to_string()],
-        &directory,
-        port,
-    );
-    let get = |path: &str| {
-        let mut stream = connect(port);
-        stream
-            .write_all(
-                format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
-                    .as_bytes(),
-            )
-            .unwrap();
-        read_response(&mut stream)
-    };
-    let Response { status, body } = get("/");
-    assert_eq!(status, "HTTP/1.1 200 OK");
-    assert!(String::from_utf8(body).unwrap().contains("Served by Faun"));
-    assert_eq!(get("/style.css").status, "HTTP/1.1 200 OK");
-    assert_eq!(
-        get("/hello/J%C3%BCrgen?from=test").body,
-        "Hello, Jürgen!\n".as_bytes()
-    );
-    assert_eq!(get("/missing").status, "HTTP/1.1 404 Not Found");
-    assert_eq!(get("/..").status, "HTTP/1.1 404 Not Found");
-    let counted = get("/stats").body;
-    assert_eq!(
-        String::from_utf8(counted).unwrap(),
-        "{\"requests\": 6, \"paths\": {\"/\": 1, \"/..\": 1, \"/hello/Jürgen\": 1, \"/missing\": 1, \"/stats\": 1, \"/style.css\": 1}}"
-    );
-}
-
-/// A socket's id is used again once it is closed, so a poller must tell its watcher
-/// of a new one that has an id it knows.
+/// The system reuses a socket's id after the socket is closed. The poller must
+/// register the new socket with the system's watcher, even though it has seen
+/// the id before.
 #[test]
 fn poller_watches_reused_ids() {
     let package = with_poller("reused-id", REUSED_ID);
@@ -468,44 +451,138 @@ fn poller_watches_reused_ids() {
     }
 }
 
-#[test]
-fn ctrl_c_stops_site() {
-    let build_program = support::BuiltExamples::new("http", &["site"]);
-    let port = find_free_port();
-    let directory = support::library("http").join("examples/site");
-    let child = Command::new(build_program.0.join("site"))
-        .arg(port.to_string())
-        .current_dir(&directory)
-        .stdout(Stdio::piped())
-        .spawn()
+/// Opens a WebSocket, checking the accept key that RFC 6455 gives for its own.
+fn open_websocket(port: u16) -> TcpStream {
+    let mut client = connect(port);
+    client
+        .write_all(
+            b"GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+              Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
         .unwrap();
-    let started = Instant::now();
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "the site listens"
-        );
-        std::thread::sleep(Duration::from_millis(10));
+    let mut response = Vec::new();
+    while !response.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        client.read_exact(&mut byte).unwrap();
+        response.push(byte[0]);
     }
-    let mut kept = connect(port);
-    for _ in 0..2 {
-        kept.write_all(b"GET /hello/ada HTTP/1.1\r\nHost: test\r\n\r\n")
-            .unwrap();
-        assert_eq!(read_response(&mut kept).status, "HTTP/1.1 200 OK");
-    }
-    let interrupted = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(interrupted.success());
-    let mut nothing = [0; 8];
-    assert_eq!(
-        kept.read(&mut nothing).unwrap(),
-        0,
-        "its connection is closed"
+    let response = String::from_utf8(response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 101 "), "{response}");
+    assert!(
+        response.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+        "{response}"
     );
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    let said = String::from_utf8(output.stdout).unwrap();
-    assert!(said.contains("stopped after 2 requests"), "{said}");
+    client
+}
+
+/// A final frame of at most 125 bytes, masked with zeros.
+fn masked_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let size = u8::try_from(payload.len()).unwrap();
+    [&[0x80 | opcode, 0x80 | size, 0, 0, 0, 0], payload].concat()
+}
+
+fn assert_receives(client: &mut TcpStream, opcode: u8, payload: &[u8]) {
+    let mut frame = vec![0; 2 + payload.len()];
+    client.read_exact(&mut frame).unwrap();
+    let size = u8::try_from(payload.len()).unwrap();
+    assert_eq!(frame, [&[0x80 | opcode, size], payload].concat());
+}
+
+const TEXT: u8 = 1;
+const CLOSE: u8 = 8;
+
+/// A frame sent byte by byte is echoed, then a bad one fails the connection
+/// with its code, 1002.
+#[test]
+fn websocket_echo_reads_any_split_and_closes_on_a_bad_frame() {
+    let built = support::BuiltExamples::new("websocket", &["echo"]);
+    let port = find_free_port();
+    let _server = Server::start(
+        &built.0.join("echo"),
+        &[port.to_string()],
+        &std::env::temp_dir(),
+        port,
+    );
+    let mut client = open_websocket(port);
+    client.set_nodelay(true).unwrap();
+    for byte in masked_frame(TEXT, b"hello") {
+        client.write_all(&[byte]).unwrap();
+    }
+    assert_receives(&mut client, TEXT, b"hello");
+    client.write_all(&[0x81, 0x01, b'x']).unwrap();
+    assert_receives(&mut client, CLOSE, &1002_u16.to_be_bytes());
+    let mut rest = Vec::new();
+    client.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest, []);
+}
+
+/// What one client sends goes to the others, and each is told as the server
+/// stops.
+#[test]
+fn websocket_chat_sends_to_the_other_clients() {
+    let built = support::BuiltExamples::new("websocket", &["chat"]);
+    let port = find_free_port();
+    let mut server = Server::start(
+        &built.0.join("chat"),
+        &[port.to_string()],
+        &std::env::temp_dir(),
+        port,
+    );
+    let mut first = open_websocket(port);
+    let mut second = open_websocket(port);
+    assert_receives(&mut first, TEXT, b"guest 2 is here");
+    second.write_all(&masked_frame(TEXT, b"hi")).unwrap();
+    assert_receives(&mut first, TEXT, b"guest 2: hi");
+    server.interrupt();
+    for client in [&mut first, &mut second] {
+        assert_receives(client, CLOSE, &1001_u16.to_be_bytes());
+        client.write_all(&masked_frame(CLOSE, b"")).unwrap();
+    }
+    assert_eq!(server.0.wait().unwrap().code(), Some(0));
+}
+
+/// What was read from a client is released once it is answered, though the
+/// client stays. Neither the buffer it was read into nor its message is kept.
+#[test]
+fn websocket_keeps_nothing_of_an_answered_message() {
+    let built = support::BuiltExamples::new("websocket", &["echo"]);
+    let port = find_free_port();
+    let server = Server::start(
+        &built.0.join("echo"),
+        &[port.to_string()],
+        &std::env::temp_dir(),
+        port,
+    );
+    let payload = [7; 16_000];
+    let size = u16::try_from(payload.len()).unwrap().to_be_bytes();
+    let sent = [&[0x82, 0xfe], &size[..], &[0; 4], &payload].concat();
+    let converse = |_| {
+        let mut client = open_websocket(port);
+        client.write_all(&sent).unwrap();
+        let mut answer = vec![0; 4 + payload.len()];
+        client.read_exact(&mut answer).unwrap();
+        assert_eq!(answer[4..], payload);
+        client
+    };
+    let first = converse(0);
+    let with_one = resident_kilobytes(server.0.id());
+    let others: Vec<_> = (0..200).map(converse).collect();
+    let grown = resident_kilobytes(server.0.id()).saturating_sub(with_one);
+    // Their messages alone are 3,200 kB.
+    assert!(grown < 2_000, "{grown} kB for 200 clients");
+    // They stayed until their server was measured.
+    drop((first, others));
+}
+
+fn resident_kilobytes(process: u32) -> usize {
+    let id = process.to_string();
+    let ran = Command::new("ps")
+        .args(["-o", "rss=", "-p", &id])
+        .output()
+        .unwrap();
+    String::from_utf8(ran.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
 }

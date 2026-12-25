@@ -1,0 +1,11 @@
+error: this callback takes 2 parameters, but the call passes 1 argument
+  --> a_callback_passed_a_tuple_of_what_it_takes.fn:4:23
+   |
+4  | expect [(1, "a")].map(f) == [1]
+   |                       ^
+  ::: faun/list.fn:90:3
+   |
+90 |   map : (List(a), a -> b) -> List(b)
+   |   ---------------------------------- method defined here
+   |
+   = help: take the tuple apart: `|(a, b)| f(a, b)`

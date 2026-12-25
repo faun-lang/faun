@@ -1,4 +1,4 @@
-# Each alias names the last twice, so the last is a type of 2^20 parts.
+# Each alias uses the one before it twice, so `A20` has 2^20 parts.
 A0 = Nat
 A1 = (A0, A0)
 A2 = (A1, A1)

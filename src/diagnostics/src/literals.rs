@@ -1,5 +1,5 @@
-//! What can be wrong with a numeral or a character where its type is known,
-//! and with a list too long for its target.
+//! Mistakes with a numeral or a character whose type is known, and with a list
+//! that is too long for the target.
 
 use crate::diagnostic::{Advised, Message, ModuleSite, PassError, with_article};
 use crate::numerals::{DECIMAL_NOTE, NUMERAL_NOTE};
@@ -42,7 +42,10 @@ impl From<&LiteralElaborationError> for Message {
                 "this negative number cannot be {}",
                 with_article(name)
             ))
-            .help(NEGATIVE_NUMBERS),
+            .note(NEGATIVE_NUMBERS_NOTE)
+            .help(format!(
+                "to wrap one around, call `{name}.wrap`: `{name}.wrap(-1)`"
+            )),
             E::TooLarge {
                 written,
                 character,
@@ -65,6 +68,7 @@ impl From<&LiteralElaborationError> for Message {
 }
 
 const NEGATIVE_NUMBERS: &str = "use `Int`, which has negative numbers";
+const NEGATIVE_NUMBERS_NOTE: &str = "of the integer types, only `Int` has negative numbers";
 
 fn not_one_byte(scalar: char, name: &str) -> Message {
     let mut encoded = [0; 4];
@@ -87,7 +91,8 @@ fn not_one_byte(scalar: char, name: &str) -> Message {
     })
 }
 
-/// Arithmetic between numbers in the source, which must be exact in its type.
+/// Arithmetic on numbers in the source, such as `200 + 100`. The compiler
+/// computes the exact result, and it is outside the range of the type.
 #[derive(Clone, Copy, Debug)]
 pub struct OutOfRange<'a> {
     /// Its result, in decimal.
@@ -101,7 +106,7 @@ impl OutOfRange<'_> {
     #[must_use]
     pub fn at(self, at: ModuleSite) -> PassError {
         let Self { exact, name, most } = self;
-        // More digits than this say no more than that it is far too large.
+        // A longer number would only show that it is far too large.
         let error = if exact.len() <= 24 {
             Message::new(format!("`{exact}` is out of range for `{name}`"))
                 .label(format!("this is `{exact}`"))
@@ -121,7 +126,7 @@ impl OutOfRange<'_> {
     }
 }
 
-/// `used` is what made `value`, a number in the source, a `ty`.
+/// The code at `used` gave `value`, the name of a number, the type `ty`.
 #[must_use]
 pub fn decided_by(error: PassError, value: &str, ty: &str, used: ModuleSite) -> PassError {
     let label = format!("this use makes `{value}` a `{ty}`");
@@ -130,14 +135,15 @@ pub fn decided_by(error: PassError, value: &str, ty: &str, used: ModuleSite) -> 
         .help(format!("give `{value}` a signature"))
 }
 
-/// How a numeral is written, which decides the types it can have.
+/// The notation of a numeral, which limits the types that it can have.
 #[derive(Clone, Copy, Debug)]
 pub enum NumeralForm {
     Whole,
     Decimal,
 }
 
-/// A numeral used at a type that is not a number, `name` where it has one.
+/// A numeral is used at a type that is not a number. `name` is the type's name,
+/// if it has one.
 #[must_use]
 pub fn not_numeric(name: Option<&str>, form: NumeralForm) -> Message {
     let error = name.map_or_else(
@@ -152,7 +158,8 @@ pub fn not_numeric(name: Option<&str>, form: NumeralForm) -> Message {
 
 const EVALUATED_CONVERSION: &str = "the compiler evaluates it to read the number";
 
-/// Each `conversion` below is a type's own, as `Percent.from_nat`.
+/// `conversion` here and below is a function that the type itself defines, such
+/// as `Percent.from_nat`.
 #[must_use]
 pub fn conversion_needs_run_time(conversion: &str, written: &str) -> Message {
     Message::new(format!(

@@ -1,4 +1,4 @@
-//! A sign branch whose two answers are decimal bytes.
+//! A branch on the sign of an integer, whose arms both format it in decimal.
 
 use super::super::{
     Binary, BufferSlice, Builder, Class, Direction, FunctionId, KnownLeaves, Op, Program, RegionId,

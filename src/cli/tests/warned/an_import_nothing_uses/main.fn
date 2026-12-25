@@ -5,7 +5,7 @@ import checks
 
 export {area}
 
-# Only the import of `Box` names whose `lid` this is.
+# This uses the import of `Box`, which is the type that `lid` belongs to.
 lids : Nat
 lids = [].map(|box| Box.lid(box)).sum()
 

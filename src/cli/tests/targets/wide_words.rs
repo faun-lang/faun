@@ -1,13 +1,15 @@
-//! A number wider than a 16-bit or a 32-bit word, beside a word, is on every
-//! target what it is where a word holds it: as an operand, a count, an index,
-//! an argument and a result of a recursive call, loop state, a record's
-//! field, a list's element and a 64-bit number, and as a count or an index
-//! that is sometimes within a list and sometimes past the word.
+//! Tests that a number too large for a 16-bit or 32-bit word gives the same
+//! results on every target when it is used beside a word.
+//!
+//! The programs use such a number as an operand, count, index, argument,
+//! recursive result, loop state, record field, list element and 64-bit number.
+//! As a count or an index, it is within a list in some runs and larger than a
+//! word in others.
 
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// A program printing what a word `w` and a number `v`, `LIMIT + w`, come
-/// to, each reached a different way.
+/// A program that combines a word `w` and a larger number `v`, which is
+/// `LIMIT + w`, in several ways and prints the results.
 const SOURCE: &str = r#"
         step : (Nat, Nat, Nat) -> Nat
         step(acc, 0, w) -> acc + w
@@ -53,7 +55,6 @@ const SOURCE: &str = r#"
         )
         "#;
 
-/// What the program prints for a list of `steps + 3` elements.
 fn expected(limit: u128, steps: u128) -> String {
     let w = steps + 3;
     let v = limit + w;
@@ -86,8 +87,9 @@ fn expected(limit: u128, steps: u128) -> String {
     format!("{first}\n{second}")
 }
 
-/// A count and an index that are one where the list is short and past the
-/// word where it is not, consumed an element at a time.
+/// `k` is 1 when the list is short and larger than a word otherwise. The
+/// program uses it as a count and an index, and reads the resulting lists one
+/// element at a time.
 const COUNTED: &str = r#"
         main!(host) -> (
           args = host.args!()
@@ -111,8 +113,8 @@ fn counted(limit: u128, steps: u128) -> String {
     format!("{dropped} {taken} {indexed}")
 }
 
-/// A list whose length is known to be past the word where it is built, in
-/// a branch the run does not take: found by the fuzzer.
+/// In a branch that doesn't run, the program builds a list whose constant
+/// length is larger than a word. The fuzzer found this case.
 const KNOWN: &str = r#"
         main!(host) -> (
           args = host.args!()

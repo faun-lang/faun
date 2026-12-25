@@ -43,6 +43,10 @@ faun-machine = { workspace = true, features = ["test-support"] }
 libtest-mimic = "0.8"
 num-bigint.workspace = true
 
+# One test sends urgent data.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["net"] }
+
 # Each refused program is its own test, which libtest cannot list.
 [[test]]
 name = "refused"

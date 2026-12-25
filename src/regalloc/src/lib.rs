@@ -1,9 +1,8 @@
-//! Parts of code generation that a target with a register file uses.
+//! The parts of code generation that targets with registers share.
 //!
-//! A new target of that kind provides a description of itself rather than an
-//! allocator. Enter at [`registers`]. An allocation leaves moves on edges and
-//! operands: [`parallel_copy`] orders them, and [`lowering`] says where they
-//! go and where each function's frame is open.
+//! [`registers`] assigns registers to a target's code, and [`lowering`]
+//! combines the result with the code, ready to be emitted. [`parallel_copy`]
+//! orders the moves between registers and stack slots.
 
 pub mod layout;
 #[cfg(test)]
@@ -15,37 +14,116 @@ pub mod selection;
 
 use barb::index::index;
 
-// Blocks of the same function share a frame.
 index!(pub FunctionId);
 
-/// A target numbers its registers below 64 so that they can be put in sets.
+/// A register of a target. Its number must be less than 64, so that it fits
+/// in a [`RegSet`].
 pub trait Register: Copy + Eq + core::fmt::Debug + 'static {
     fn number(self) -> u8;
 }
 
+/// A set of registers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RegSet(pub u64);
+pub struct RegSet(u64);
 
 impl RegSet {
     pub const EMPTY: Self = Self(0);
+    pub const ALL: Self = Self(u64::MAX);
 
     #[must_use]
     pub fn of<R: Register>(regs: &[R]) -> Self {
-        Self(regs.iter().fold(0, |bits, reg| bits | (1 << reg.number())))
+        regs.iter().copied().collect()
+    }
+
+    #[must_use]
+    pub fn just<R: Register>(reg: R) -> Self {
+        Self(1 << reg.number())
+    }
+
+    /// The registers numbered `first` to `last`, inclusive.
+    #[must_use]
+    pub const fn numbered(first: u8, last: u8) -> Self {
+        Self((u64::MAX >> (63 - last)) & (u64::MAX << first))
     }
 
     #[must_use]
     pub fn contains<R: Register>(self, reg: R) -> bool {
-        self.0 & (1 << reg.number()) != 0
+        self.intersects(Self::just(reg))
+    }
+
+    pub fn insert<R: Register>(&mut self, reg: R) {
+        *self |= Self::just(reg);
+    }
+
+    pub fn remove<R: Register>(&mut self, reg: R) {
+        *self = self.without(Self::just(reg));
     }
 
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
+
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    #[must_use]
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    #[must_use]
+    pub const fn is_subset(self, of: Self) -> bool {
+        self.0 & !of.0 == 0
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The number of registers in the set.
+    ///
+    /// # Panics
+    ///
+    /// Never panics, because a set has at most 64 registers.
+    #[must_use]
+    pub fn len(self) -> usize {
+        usize::try_from(self.0.count_ones()).expect("at most 64 registers")
+    }
 }
 
-/// A target determines each slot's offset from the frame's base.
+impl std::ops::BitOrAssign for RegSet {
+    fn bitor_assign(&mut self, other: Self) {
+        *self = self.union(other);
+    }
+}
+
+impl std::ops::BitAndAssign for RegSet {
+    fn bitand_assign(&mut self, other: Self) {
+        *self = self.intersection(other);
+    }
+}
+
+impl<R: Register> FromIterator<R> for RegSet {
+    fn from_iter<I: IntoIterator<Item = R>>(regs: I) -> Self {
+        let mut set = Self::EMPTY;
+        for reg in regs {
+            set.insert(reg);
+        }
+        set
+    }
+}
+
+/// A numbered stack slot in a function's frame. Values that are never live
+/// together can share one. The target computes its offset in the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameSlot(u32);
 
@@ -61,11 +139,10 @@ impl FrameSlot {
     }
 }
 
-/// Where a function's spill slots and the registers it saves for its caller
-/// lie in its frame, in words past its outgoing area.
+/// The order of a function's spill slots and saved registers in its frame.
+/// Positions are in words from the start of this part of the frame.
 ///
-/// The slots read and written most come first, so that they take the
-/// shortest offsets.
+/// The most used slots come first, so that they get the smallest offsets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameOrder {
     slots: u32,
@@ -82,7 +159,7 @@ impl FrameOrder {
         }
     }
 
-    /// Slot zero breaks cycles of copies and is seldom used, so it is last.
+    /// The word of `slot`. Slot zero is rarely used, so it comes last.
     #[must_use]
     pub const fn slot(self, slot: FrameSlot) -> u32 {
         let at = match slot.number().checked_sub(1) {
@@ -96,7 +173,7 @@ impl FrameOrder {
         }
     }
 
-    /// The word of the saved register at position `at`.
+    /// The word of the saved register at index `at`.
     #[must_use]
     pub const fn saved(self, at: u32) -> u32 {
         self.saved_at + at
@@ -111,6 +188,18 @@ impl FrameOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_of_registers_includes_both_ends() {
+        let numbers = |set: RegSet| {
+            (0..64)
+                .filter(|at| set.0 >> at & 1 == 1)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(numbers(RegSet::numbered(3, 5)), [3, 4, 5]);
+        assert_eq!(numbers(RegSet::numbered(63, 63)), [63]);
+        assert_eq!(RegSet::numbered(0, 63), RegSet::ALL);
+    }
 
     #[test]
     fn frame_order_puts_saved_registers_among_slots_and_slot_zero_last() {

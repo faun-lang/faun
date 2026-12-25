@@ -1,0 +1,164 @@
+# Look up what the domain name system has for a name. `Lookup` says what to send
+# and what has come back means, and the program sends and waits.
+
+import faun {Ip.*}
+import faun.host {Address}
+import name {Name}
+import message {
+  Kind.*, Data.*, Record, Response, Status, addresses, encode_query, parse_response
+}
+
+export {
+  Lookup,
+  LookupError,
+  Step.*,
+  Kind.*,
+  Data.*,
+  Name,
+  Record,
+  Response,
+  Status,
+  addresses,
+  encode_query,
+  longest_response,
+  parse_response,
+}
+
+# Why a lookup ended without records.
+#
+# - `NoSuchName`: the name has no record of any kind.
+# - `Truncated`: the records do not fit in a datagram, so they must be asked for
+#   over a stream.
+# - `NoResponse`: no server sent one it could use.
+LookupError = [NoSuchName, Truncated, NoResponse]
+
+# The bytes of the longest response a query says can come back.
+longest_response : Nat
+longest_response = 1232
+
+# A lookup of one name, which asks each server in turn. A lookup is over once a
+# function returns its result.
+Lookup : [Lookup({
+  name: Name, kind: Kind, id: U16, server: Address, others: List(Address)
+})].(
+  # Starts a lookup, which asks each of the servers once. To ask them again, list
+  # them again. Returns `Error(NoResponse)` if there are none.
+  #
+  # The id must be random and new for each lookup, and the socket's port one that
+  # the system picked. Who can guess both can answer in the server's place.
+  start : (Name, Kind, List(Address), U16) -> Result(Lookup, [NoResponse])
+  start(_, _, [], _) -> Error(NoResponse)
+  start(name, kind, [server, *others], id) ->
+    Ok(Lookup({name, kind, id, server, others}))
+
+  # Returns the server to send the query to, and the query. Send it when the
+  # lookup starts and after each `Asked`.
+  query : Lookup -> (Address, List(U8))
+  query(Lookup({name, kind, id, server, *})) -> (server, encode_query(id, name, kind))
+
+  # Reads a datagram that came from an address. What is not the server's response
+  # to the query changes nothing, since anyone can send one. If the server could
+  # not look the name up, the next is asked.
+  receive : (Lookup, Address, List(U8)) -> Step
+  receive(lookup, from, bytes) -> parse_response(bytes) is (
+    Ok(response) if is_expected(lookup, from, response) then settled(lookup, response)
+    _ then Waiting(lookup)
+  )
+
+  # Asks the next server, once the one asked has taken too long or could not be
+  # reached.
+  give_up : Lookup -> Step
+  give_up(Lookup({others: [], *})) -> Done(Error(NoResponse))
+  give_up(Lookup({name, kind, id, others: [server, *others], *})) ->
+    Asked(Lookup({name, kind, id, server, others}))
+
+  equals : (Lookup, Lookup) -> Bool
+
+  inspect : Lookup -> Str
+)
+
+# What to do next: wait for a datagram, send the query to another server, or take
+# the result.
+Step : [Waiting(Lookup), Asked(Lookup), Done(Result(List(Record), LookupError))].(
+  equals : (Step, Step) -> Bool
+  inspect : Step -> Str
+)
+
+is_expected : (Lookup, Address, Response) -> Bool
+is_expected(Lookup({name, kind, id, server, *}), from, response) ->
+  from == server & response.id == id & response.name == name & response.kind == kind
+
+settled : (Lookup, Response) -> Step
+settled(lookup, response) -> response.status is (
+  Answered if response.is_truncated then Done(Error(Truncated))
+  Answered then Done(Ok(response.records))
+  NoSuchName then Done(Error(NoSuchName))
+  _ then lookup.give_up()
+)
+
+# A lookup of `a.io` with two servers, and what each could send back.
+first : Address
+first = {ip: V4(1), port: 53}
+
+second : Address
+second = {ip: V4(2), port: 53}
+
+sample : Lookup
+sample = Lookup({
+  name: Name.from_str("a.io").ok_or(Name.root),
+  kind: Ipv4,
+  id: 258,
+  server: first,
+  others: [second],
+})
+
+# The response to the query with an id, flags in its third and fourth bytes, and
+# one address.
+response : (List(U8), Nat, Nat) -> List(U8)
+response(id, third, fourth) -> [
+  id,
+  [
+    U8.wrap(third),
+    U8.wrap(fourth),
+    0,
+    1,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    97,
+    2,
+    105,
+    111,
+    0,
+    0,
+    1,
+    0,
+    1,
+  ],
+  [192, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 0, 7],
+].flatten()
+
+expect sample.receive(first, response([1, 2], 129, 128)) is Done(Ok([{
+  data: Address(V4(0x0a000007)), seconds: 60,
+* }]))
+expect sample.receive(first, response([1, 2], 129, 131)) == Done(Error(NoSuchName))
+expect sample.receive(first, response([1, 2], 131, 128)) == Done(Error(Truncated))
+
+# Another server, another id, a query and bytes that are no message change nothing.
+expect sample.receive(second, response([1, 2], 129, 128)) == Waiting(sample)
+expect sample.receive(first, response([1, 3], 129, 128)) == Waiting(sample)
+expect sample.receive(first, response([1, 2], 1, 0)) == Waiting(sample)
+expect sample.receive(first, [1, 2, 3]) == Waiting(sample)
+
+# A server that fails is followed by the next, and the last by no response.
+expect sample.receive(first, response([1, 2], 129, 130)) is (
+  Asked(next) then
+    next.query()
+      == (second, encode_query(258, Name.from_str("a.io").ok_or(Name.root), Ipv4))
+      & next.give_up() == Done(Error(NoResponse))
+  _ then False
+)

@@ -9,9 +9,13 @@ pub fn expectation_tries() -> Message {
         .help("compare the whole `Result`: `result.map(f) == Ok(value)`")
 }
 
-/// A body with a `?` returns `returned`, which is no `Result`.
+/// A body with a `?` returns `returned`, which is not a `Result`.
 #[must_use]
 pub fn body_without_result(returned: &str) -> Message {
+    if returned == "[]" {
+        return Message::new("`?` can return an `Error` early, but this body never returns")
+            .help("leave with an exit instead: `result is Ok(value) else return host.exit!(1)`");
+    }
     Message::new(format!(
         "`?` can return an `Error` early, but this body returns `{returned}`"
     ))
@@ -63,7 +67,17 @@ pub fn because_of_question_mark(
 pub fn return_result_itself(error: PassError) -> PassError {
     error
         .unrewritten()
+        .retitled("`?` can return an `Error` early, so this body returns a `Result`")
         .help("remove the `?` to return the `Result` itself")
+}
+
+/// The error of `result` has a tag that the signature does not name.
+#[must_use]
+pub fn name_or_convert_error(error: PassError, result: Span) -> PassError {
+    error.rewritten(Rewrite {
+        help: "name the tag in the signature, or replace the error".to_owned(),
+        code: vec![Piece::Receiver(result), Piece::text(".set_error(…)?")],
+    })
 }
 
 /// A line that is only `value?` drops the value.
@@ -72,7 +86,7 @@ pub fn bind_value(error: PassError) -> PassError {
     error.help("bind the value, to `_` where nothing reads it: `_ = …`")
 }
 
-/// A value is given where the type is `[]`.
+/// A body returns a value, but its type is `[]`, so it should never return.
 #[must_use]
 pub fn end_without_returning(error: PassError) -> PassError {
     error.help("end the body with a call that never returns, such as `host.exit!(0)`")

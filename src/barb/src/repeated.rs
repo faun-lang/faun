@@ -1,13 +1,17 @@
-//! A counted walk adding a fixed natural to its state can multiply once.
-//! Invariant lifting can supply the addend. Unread parameters can
-//! expose a range fold whose index is only passed around.
+//! Turns a loop that adds the same natural in every round into one
+//! multiplication.
+//!
+//! Other passes expose this form. Lifting moves the computation of the natural
+//! out of the loop. Dropping unread parameters removes the index of a fold over
+//! a range, if the fold never uses it.
 
 use crate::{
-    Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, arithmetic, facts::Recognised, walk,
+    Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, arithmetic, recognised::Recognised,
+    walk,
 };
 
 pub(super) fn reduce(p: &mut Program) {
-    let known = p.recognised().clone();
+    let known = p.recognised();
     for id in p.function_ids() {
         if !known.is_recognised(id)
             && let Some(sum) = repeated(p, &known, id)
@@ -35,8 +39,9 @@ impl Sum {
             });
             return;
         }
-        // Keep computation of a local addend inside the nonempty arm.
-        // The product takes the sum's slot, and the tail adds the seed.
+        // The addend is computed in the step, so the product must stay in the
+        // arm for a count above zero. The product replaces the sum, and the
+        // tail adds the starting state.
         let body = p.function(id).body().unwrap();
         let sum = *p.bindings(self.step.bindings).last().unwrap();
         let product = p.params(id).len() + self.step.bindings.len();
@@ -76,7 +81,7 @@ fn repeated(p: &Program, known: &Recognised, id: FnId) -> Option<Sum> {
         return None;
     }
     let (add, by) = advance(p, id, step.body, *one, count, state)?;
-    if known.operations[add.index()] != Some(Operation::Add) || changing.contains(&by) {
+    if known.operation(add) != Some(Operation::Add) || changing.contains(&by) {
         return None;
     }
     let mul = known.operation_over(p, Operation::Mul, &[ty, ty], ty)?;
@@ -90,12 +95,13 @@ fn repeated(p: &Program, known: &Recognised, id: FnId) -> Option<Sum> {
     })
 }
 
-// Every binding can depend on earlier fixed bindings. Reject reads of
-// the countdown, its predecessor and the state, even indirectly.
+// Returns whether the bindings compute the same values in every round. None may
+// read the count, its predecessor or the state. A binding may read an earlier
+// one, which has passed the same test.
 fn fixed(p: &Program, known: &Recognised, prefix: &[ExprId], changing: [usize; 3]) -> bool {
     prefix.iter().all(|&expr| match p.expr(expr) {
         Expr::Static(_) => true,
-        Expr::Call(f, args) if known.operations[f.index()].is_some() => p
+        Expr::Call(f, args) if known.operation(f).is_some() => p
             .atoms(args)
             .iter()
             .all(|a| !changing.contains(&a.0.index())),

@@ -6,7 +6,7 @@ use faun_machine::ir::{
 };
 use faun_regalloc::FrameSlot;
 
-const XMMS: [Reg; 16] = [
+pub(super) const XMMS: [Reg; 16] = [
     Reg::Xmm0,
     Reg::Xmm1,
     Reg::Xmm2,
@@ -152,7 +152,7 @@ fn multiply_by_two_becomes_addition() {
             }
             b.ret(&[passed]);
         });
-        let optimized = faun_machine::ir::optimize(&program);
+        let optimized = faun_machine::ir::optimize(&program, 64);
         let body = optimized.function(twice).body().unwrap();
         assert!(
             !optimized
@@ -788,7 +788,7 @@ fn binary32_sqrt_clears_destination_keeps_source() {
     );
 }
 
-fn capture(mut b: Assembler, slots: u32) -> Vec<u8> {
+pub(super) fn capture(mut b: Assembler, slots: u32) -> Vec<u8> {
     b.mov_imm32(Reg::Rax, 1);
     b.mov_imm32(Reg::Rdi, 1);
     b.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
@@ -801,7 +801,7 @@ fn capture(mut b: Assembler, slots: u32) -> Vec<u8> {
 }
 
 fn execute(mut program: Allocated) -> Vec<u8> {
-    use faun_machine::targets::write_image;
+    use faun_machine::targets::ImageFile;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
@@ -816,7 +816,7 @@ fn execute(mut program: Allocated) -> Vec<u8> {
         &data,
         faun_machine::targets::SymbolTable::Omitted,
     );
-    write_image(&path, "", &image, true).unwrap();
+    ImageFile::Executable("").write(&image, &path).unwrap();
     let mut command = std::process::Command::new(&path);
     let output = unless_busy(|| command.output()).unwrap();
     std::fs::remove_file(path).unwrap();
@@ -873,7 +873,7 @@ fn xmm_memory_and_narrowing_keep_widths() {
     reason = "one simultaneous cycle across both banks and two spill slots"
 )]
 fn mixed_copy_cycles_preserve_nan_payloads() {
-    use faun_regalloc::parallel_copy::{Copy, CopySource, Place, plan, temporary};
+    use faun_regalloc::parallel_copy::{Move, Place, plan};
     let mut b = Assembler::default();
     b.open_frame(6);
     let places = [
@@ -900,12 +900,11 @@ fn mixed_copy_cycles_preserve_nan_payloads() {
         }
     }
     let copies: Vec<_> = (0..places.len())
-        .map(|at| Copy::between(places[at], places[(at + 1) % places.len()]))
+        .map(|at| Move::between(places[at], places[(at + 1) % places.len()]))
         .collect();
-    let moves = plan(&copies, Some(temporary(&copies, Some(Reg::R11)))).unwrap();
+    let moves = plan(&copies, Reg::R11).unwrap();
     for movement in moves.moves() {
-        let CopySource::Place(source) = movement.source();
-        match (source, movement.destination()) {
+        match (movement.source, movement.destination) {
             (Place::Register(src), Place::Register(dst)) => {
                 b.mov_reg(dst, src, RegisterWidth::Word);
             }
@@ -956,7 +955,7 @@ fn rejects_wrong_register_banks() {
 
 /// Reading the bit pattern as input keeps every operand live in the frontend.
 fn difference_program(format: Format, expression: &str) -> Program {
-    use faun_machine::targets::Target;
+    use faun_machine::targets::prepare;
     let bits = format.bits();
     let bytes = if bits == 32 {
         "a,b,c,d"
@@ -984,9 +983,9 @@ main!(host) -> (
         bits / 8
     );
     let target = crate::X86_64_LINUX;
-    target
-        .prepare(&super::faun::lower(&source, &target).unwrap())
+    prepare(&target, &super::faun::lower(&source, &target).unwrap())
         .unwrap()
+        .into_program()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-//! Backend instruction sequences and their labels.
+//! A backend's instructions, with their labels and source lines.
 
 use barb::index::index;
 
@@ -9,12 +9,12 @@ index!(pub Label);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Code<I> {
     insts: Vec<I>,
-    /// Where source wrote each instruction.
     lines: Vec<Line>,
-    /// The line of each instruction pushed meanwhile.
+    /// The source line that the next pushed instructions get.
     writing: Line,
     labels: Vec<Option<usize>>,
-    /// Labels are bound at the end in instruction order.
+    /// The highest position that a label is bound to. It lets rewrites skip the
+    /// labels if none is far enough along.
     last_bound: Option<usize>,
 }
 
@@ -37,7 +37,7 @@ impl<I> Code<I> {
         label
     }
 
-    /// A new target in already assembled code.
+    /// Creates a label at a position in code that is already written.
     ///
     /// # Panics
     /// If the position is beyond the end.
@@ -49,7 +49,7 @@ impl<I> Code<I> {
         label
     }
 
-    /// Bind a label at the current end of the instruction sequence.
+    /// Binds a label at the current end of the instructions.
     ///
     /// # Panics
     /// If the label is already bound or belongs to another sequence.
@@ -65,13 +65,13 @@ impl<I> Code<I> {
         self.lines.push(self.writing);
     }
 
-    /// Push what follows for what source wrote at `line`.
+    /// Sets the source line of the instructions pushed from now on.
     pub const fn write_at(&mut self, line: Line) {
         self.writing = line;
     }
 
-    /// Where source wrote each instruction. An instruction that replaces
-    /// another is at its line.
+    /// Returns the source line of each instruction. An instruction that
+    /// replaces another gets that one's line.
     #[must_use]
     pub fn lines(&self) -> &[Line] {
         &self.lines
@@ -82,13 +82,14 @@ impl<I> Code<I> {
         &self.insts
     }
 
-    /// Rewriting in place cannot change the instruction count.
+    /// Returns the instructions for rewriting in place. Their number can't
+    /// change.
     #[must_use]
     pub fn insts_mut(&mut self) -> &mut [I] {
         &mut self.insts
     }
 
-    /// Return the bound instruction position, if any.
+    /// Returns the position that a label is bound to, if it is bound.
     ///
     /// # Panics
     /// If the label belongs to another sequence.
@@ -97,10 +98,18 @@ impl<I> Code<I> {
         self.labels[label.index()]
     }
 
-    /// A rewrite must preserve labels into its replaced suffix.
+    /// Returns whether a label is bound at `at` or later. A rewrite that
+    /// replaces the end of the code must keep such labels valid.
     #[must_use]
     pub fn labelled_from(&self, at: usize) -> bool {
         self.last_bound.is_some_and(|last| last >= at)
+    }
+
+    /// The instructions after the last label. A jump can only land on the
+    /// first of them.
+    #[must_use]
+    pub fn since_label(&self) -> &[I] {
+        &self.insts[self.last_bound.unwrap_or(0)..]
     }
 
     pub fn labels(&self) -> impl ExactSizeIterator<Item = (Label, Option<usize>)> + '_ {
@@ -110,14 +119,14 @@ impl<I> Code<I> {
             .map(|(at, &position)| (Label::at(at), position))
     }
 
-    /// Remove an instruction and move any later labels.
+    /// Removes an instruction and moves the labels after it.
     ///
     /// # Panics
     /// If there is no instruction at `at`.
     pub fn remove(&mut self, at: usize) -> I {
         let inst = self.insts.remove(at);
         self.lines.remove(at);
-        // A peephole removal cannot leave labels after the last bound label.
+        // No label is bound after `last_bound`, so usually none has to move.
         if self.last_bound.is_none_or(|last| last <= at) {
             return inst;
         }
@@ -134,7 +143,8 @@ impl<I> Code<I> {
         inst
     }
 
-    /// Keep a label at the replacement position before the new instructions.
+    /// Replaces one instruction. A label bound to it stays before the first of
+    /// the new instructions.
     ///
     /// # Panics
     /// If there is no instruction at `at`.
@@ -156,7 +166,8 @@ impl<I> Code<I> {
         self.insts.splice(at..=at, with);
     }
 
-    /// Replace several instructions in one pass so each label moves once.
+    /// Replaces several instructions in one pass, so that each label moves only
+    /// once.
     ///
     /// # Panics
     /// If two runs replace one instruction or a replacement position has none.
@@ -190,7 +201,8 @@ impl<I> Code<I> {
         self.lines = lines;
     }
 
-    /// Replacement positions must be sorted.
+    /// Returns the new position of each old one, and how many more instructions
+    /// there are. The runs must be sorted by position.
     fn moved_by(count: usize, runs: &[(usize, Vec<I>)]) -> (Vec<usize>, usize) {
         let mut moved = Vec::with_capacity(count + 1);
         let (mut added, mut removed) = (0, 0);
@@ -208,9 +220,9 @@ impl<I> Code<I> {
         (moved, added.saturating_sub(removed))
     }
 
-    /// Replace instructions with slices of the original code, in layout order.
-    /// Copy unchanged stretches in bulk. A label at a replaced instruction
-    /// still names the start of its replacement.
+    /// Replaces instructions with ranges of the original code. A label at a
+    /// replaced instruction moves to the start of its replacement. Unchanged
+    /// instructions are copied in bulk.
     ///
     /// # Panics
     /// If positions are not strictly increasing or a position or range is invalid.
@@ -244,8 +256,9 @@ impl<I> Code<I> {
         self.lines = lines;
     }
 
-    /// Lay out runs of the code in a new order. A label at a run's start
-    /// moves with that run, and one past the last instruction stays there.
+    /// Puts ranges of the code in a new order. A label moves with the
+    /// instruction it is bound to. A label after the last instruction stays at
+    /// the end.
     ///
     /// # Panics
     /// If the runs do not cover every instruction exactly once.
@@ -281,20 +294,12 @@ impl<I> Code<I> {
         }
     }
 
-    /// Keep selected instructions and move their labels.
+    /// Removes the instructions that `kept` marks false. A label at one of them
+    /// moves to the next instruction that is kept.
     ///
     /// # Panics
     /// If `kept` does not have one entry per instruction.
     pub fn keep(&mut self, kept: &[bool]) {
-        self.keep_indexed(kept, &mut Vec::new());
-    }
-
-    /// Keep selected instructions and update a list of instruction positions
-    /// alongside their labels. Removed instructions leave the list as well.
-    ///
-    /// # Panics
-    /// If a position is invalid or the mask has the wrong length.
-    pub fn keep_indexed(&mut self, kept: &[bool], positions: &mut Vec<usize>) {
         assert_eq!(kept.len(), self.insts.len(), "a keep for every instruction");
         if kept.iter().all(|&retain| retain) {
             return;
@@ -307,11 +312,6 @@ impl<I> Code<I> {
         }
         moved.push(at);
         self.move_labels(&moved);
-        positions.retain_mut(|at| {
-            let keep = kept[*at];
-            *at = moved[*at];
-            keep
-        });
         let mut remaining = kept.iter();
         self.insts
             .retain(|_| *remaining.next().expect("a keep for every instruction"));
@@ -341,7 +341,7 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// A layout already known, such as runs of another moved whole.
+    /// Creates a layout from widths and offsets that are already known.
     ///
     /// # Panics
     /// If there is not one offset more than there are widths.
@@ -351,7 +351,7 @@ impl Layout {
         Self { widths, offsets }
     }
 
-    /// Return the branch width for an instruction position.
+    /// Returns the branch width of an instruction.
     ///
     /// # Panics
     /// If the instruction is outside this layout.
@@ -371,7 +371,9 @@ impl Layout {
     }
 }
 
-/// Branches can widen only once, which bounds layout iteration.
+/// Chooses a width for each branch and returns the layout. Every branch starts
+/// short and becomes long if it can't reach its target. It never becomes short
+/// again, so this always ends.
 pub fn settle(
     count: usize,
     len: impl Fn(usize, BranchWidth) -> usize,
@@ -380,8 +382,9 @@ pub fn settle(
     settle_aligned(count, |_, offset| offset, len, misses)
 }
 
-/// Recompute instruction starts after every widening, including any padding
-/// before the instruction. Labels refer to the instruction itself.
+/// Does the same as [`settle`] for code with padding. `align` takes an
+/// instruction and an offset, and returns the offset after padding. A label
+/// refers to the instruction, after the padding.
 pub fn settle_aligned(
     count: usize,
     align: impl Fn(usize, usize) -> usize,
@@ -444,7 +447,7 @@ mod tests {
         assert!(code.labelled_from(1) && !code.labelled_from(2));
     }
 
-    /// The instructions `a` to `e`, each at the line of its place from 1.
+    /// Returns the instructions `a` to `e` on the lines 1 to 5.
     fn lined() -> Code<char> {
         let (program, _) = crate::ir::Program::new("main");
         let mut code = Code::default();
@@ -503,25 +506,6 @@ mod tests {
     }
 
     #[test]
-    fn positions_follow_surviving_instructions_while_labels_follow_gaps() {
-        let mut code = Code::default();
-        let label = code.label();
-        code.push('a');
-        code.bind(label);
-        code.push('b');
-        code.push('c');
-        code.push('d');
-        let mut sites = vec![0, 1, 3];
-        code.keep_indexed(&[true, false, false, true], &mut sites);
-        assert_eq!(code.insts(), ['a', 'd']);
-        assert_eq!(code.position(label), Some(1));
-        assert_eq!(sites, [0, 1]);
-        code.keep_indexed(&[false, true], &mut sites);
-        assert_eq!(sites, [0]);
-        assert_eq!(code.position(label), Some(0));
-    }
-
-    #[test]
     fn overlapping_copies_read_the_original_and_move_every_label_once() {
         let mut code = Code::default();
         for inst in ['a', 'b', 'c', 'd', 'e'] {
@@ -555,7 +539,6 @@ mod tests {
         assert_eq!(positions, [Some(1), Some(2), Some(0), Some(3)]);
     }
 
-    /// The order of replacements does not change label placement.
     #[test]
     fn groups_instruction_replacements_without_changing_output() {
         let build = || {

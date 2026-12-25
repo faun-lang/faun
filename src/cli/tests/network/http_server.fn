@@ -1,0 +1,53 @@
+# A server with small limits that says what each request was: its method, its
+# path, how many requests came before it, and its body.
+
+package {
+  uses: {
+    http: "../../../../examples/libraries/http/src/http",
+  },
+}
+
+import faun {Ip}
+import faun.host {with_shared!}
+import http {Request, Response, serve_with!, ServerSettings, text, with_header}
+
+main!(host) -> (
+  port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
+  (served, count) = with_shared!(0, |count|
+    serve_with!(host, {ip: Ip.loopback, port}, settings, |request| (
+      _ = if request.path == "/slow" then
+          host.monotonic_clock.sleep!(Duration.of_milliseconds(300))
+        else Ok({})
+      describe(count.change!(|before| (before + 1, before)), request)
+    ))
+  )
+  served is (
+    Ok(_) then (
+      host.println!("${count} requests")
+      host.exit!(0)
+    )
+    Error(error) then (
+      host.println!("${error}")
+      host.exit!(1)
+    )
+  )
+)
+
+settings : ServerSettings
+settings = {
+  clients: 100,
+  limits: {head: 300, body: 100000},
+  idle: Duration.of_seconds(5),
+  receive: Duration.of_milliseconds(500),
+  respond: Duration.of_seconds(5),
+  send: Duration.of_seconds(5),
+}
+
+describe : (Nat, Request) -> Response
+describe(before, request) -> (
+  body = Str.from_utf8(request.body).ok_or("?")
+  response = text(200, "${request.method} ${request.path} ${before} ${body}")
+  if request.path == "/split" then
+    with_header(response, "X-Path", "a\r\nSet-Cookie: b")
+  else response
+)

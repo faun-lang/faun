@@ -8,8 +8,8 @@ use super::{
 };
 use crate::spelling::lone_parameter;
 
-/// A replacement in a path update, whose value is bound to `value` before
-/// the update reads its base.
+/// One replacement in a path update such as `{a.b: v, *base}`. `value` is the
+/// local that holds `v`, which is evaluated before `base`.
 struct PathUpdate<'a> {
     path: &'a [s::Name],
     value: h::LocalId,
@@ -26,7 +26,8 @@ impl ClauseResolver<'_> {
         Ok(resolved)
     }
 
-    /// A hole in place of an expression in error, where uses are recorded.
+    /// Replaces an expression in error with a hole if the uses of names are
+    /// being recorded, so that the rest of the code is recorded too.
     pub(super) fn or_hole(
         &mut self,
         span: s::Span,
@@ -40,8 +41,9 @@ impl ClauseResolver<'_> {
 
     fn expr_or_error(&mut self, expression: s::ExprId) -> Result<h::Expr, PassError> {
         let tree = self.tree;
-        // Keep the outer span for a parenthesized value, unless an error would
-        // mark no more of it than a `(` at a line's end.
+        // Keep the outer span for a parenthesized value, so that an error marks
+        // the parentheses too. If a line break follows the `(`, keep the inner
+        // span, since an error would mark only the `(`.
         if let s::ExprKind::Paren(inner) = tree[expression].kind {
             let mut grouped = self.expr(inner)?;
             let outer = tree[expression].span;
@@ -54,7 +56,8 @@ impl ClauseResolver<'_> {
             }
             return Ok(grouped);
         }
-        // A standalone test's bindings do not escape it.
+        // The names bound by a test that isn't a condition go out of scope
+        // here.
         if let s::ExprKind::Is(..) = tree[expression].kind {
             let before = self.locals.clone();
             let tested = self.condition(expression);
@@ -65,9 +68,10 @@ impl ClauseResolver<'_> {
         self.written(&tree[expression])
     }
 
-    /// Lower `[a, *front, b, *back, c]` to
-    /// `[a, *front.append(b).concat(back).append(c)]`: a run of elements is
-    /// appended, one element by `append`, and each list copied is joined.
+    /// Desugars `[a, *front, b, *back, c]` to
+    /// `[a, *front.append(b).concat(back).append(c)]`. A single element is
+    /// added with `append`. Several elements in a row become a list, which
+    /// `concat` joins.
     fn list_rest(&mut self, rest: s::ExprId) -> Result<h::Expr, PassError> {
         let tree = self.tree;
         let s::ExprKind::Ending(front, last) = tree[rest].kind else {
@@ -88,8 +92,8 @@ impl ClauseResolver<'_> {
         Ok(self.appended(built, run))
     }
 
-    /// `[*list]`, so `list` is checked as a list before a method is chosen
-    /// by its type.
+    /// `[*list]`. This makes the checker require a list before it chooses a
+    /// method by the type of `list`.
     fn copied(&mut self, list: s::ExprId) -> Result<h::Expr, PassError> {
         let span = self.tree[list].span;
         let list = self.expr(list)?;
@@ -122,7 +126,6 @@ impl ClauseResolver<'_> {
         )
     }
 
-    /// See [`Self::expr`].
     #[expect(
         clippy::too_many_lines,
         reason = "one arm for each expression, saying what it reads and binds"
@@ -211,9 +214,9 @@ impl ClauseResolver<'_> {
                     let fields = self.record_fields(&fields)?;
                     h::ExprKind::Update(Box::new(self.expr(base)?), fields)
                 } else {
-                    // Lower `{a.b: v, *base}` to `{a: {b: v, *base.a}, *base}`
-                    // with one evaluation of each value, then of the base, in
-                    // the order written.
+                    // Desugar `{a.b: v, *base}` to
+                    // `{a: {b: v, *base.a}, *base}`. Each value is evaluated
+                    // once in the order written, and then the base.
                     let mut bindings = Vec::new();
                     let mut paths = Vec::new();
                     for field in &tree[fields] {
@@ -261,8 +264,9 @@ impl ClauseResolver<'_> {
                 },
                 body,
             )?,
-            // A section's dot supplies the lambda parameter used as its first
-            // receiver. Nobody names it, so a section in a section binds it anew.
+            // A section is a lambda whose parameter is the receiver of its
+            // first dot. The parameter is bound to the name `.`, so a section
+            // inside a section binds that name again.
             s::ExprKind::Section(body) => self.lambda(
                 |resolver| {
                     let start = usize::try_from(expression.span.start).expect("u32 fits usize");
@@ -288,10 +292,10 @@ impl ClauseResolver<'_> {
                     || matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
                         && self.is_value_reference(&applied.kind)
                 {
-                    return Err(self.called_value(tree[head].span));
+                    return Err(self.called_value(tree[head].span, tree[arguments].len()));
                 }
                 let mut arguments = self.parts(tree[arguments].iter().copied())?;
-                // A tag's identity follows its values.
+                // The identity of the tag's label comes after the tag's values.
                 if let h::ExprKind::Tag(_) = applied.kind {
                     let label = self.scope.label_at(applied.site);
                     arguments.extend(label.map(|label| label.value(applied.span, self.sites)));
@@ -336,7 +340,7 @@ impl ClauseResolver<'_> {
                     let found = found?;
                     if matches!(found, h::ExprKind::Global(global) if self.values.contains(&global))
                     {
-                        return Err(self.called_value(tree[head].span.through(member.0)));
+                        return Err(self.called_value(tree[head].span.through(member.0), 0));
                     }
                     let arguments = self.parts(tree[arguments].iter().copied())?;
                     h::ExprKind::Call(
@@ -459,12 +463,13 @@ impl ClauseResolver<'_> {
         let before = self.locals.clone();
         let condition = self.condition(condition);
         let yes = condition.and_then(|condition| {
-            let yes = self.apart(|resolver| resolver.body(yes, &before))?;
+            let yes =
+                self.apart(|resolver| resolver.branch(|resolver| resolver.body(yes, &before)))?;
             Ok((condition, yes))
         });
         self.hide(&before, HiddenPlace::If);
         self.locals.clone_from(&before);
-        let no = yes.and_then(|yes| Ok((yes, self.expr(no)?)));
+        let no = yes.and_then(|yes| Ok((yes, self.branch(|resolver| resolver.expr(no))?)));
         self.locals = before;
         let ((condition, yes), no) = no?;
         Ok(h::ExprKind::If(
@@ -515,7 +520,7 @@ impl ClauseResolver<'_> {
             let constructor = constructors.into_iter().next();
             return Err(self.type_as_value(name, constructor));
         }
-        // An undeclared capitalized name denotes a structural tag in no module.
+        // An undeclared capitalized name is a tag, which belongs to no module.
         if capitalised(name.text(self.source)) {
             self.scope.label(name, spelling, self.symbols);
             return Ok(h::ExprKind::Tag(spelling));
@@ -542,7 +547,7 @@ impl ClauseResolver<'_> {
         Ok(self.report_unknown(name, problem))
     }
 
-    /// `place` is what the name last went out of scope with.
+    /// `place` is the construct in which the name was last in scope.
     fn untested_name(&self, name: s::Name, spelling: Symbol, place: HiddenPlace) -> PassError {
         let place = if self.hidden_in_arguments.contains(&spelling) {
             HiddenPlace::Arguments
@@ -572,22 +577,22 @@ impl ClauseResolver<'_> {
             return h::ExprKind::Hole;
         }
         let spelling = self.symbols.intern(name.text(self.source));
-        // Nothing follows from an empty tuple in a clause that is rejected.
+        // The clause is rejected, so nothing uses this empty tuple.
         if self.unknown.insert(spelling) {
             self.errors.add(problem);
         }
         h::ExprKind::Tuple(Vec::new())
     }
 
-    /// Whether `name`, which names no value, can be no type variable either.
-    /// One letter may be meant as one.
+    /// Returns whether `name`, which names no value, can't be a type variable
+    /// either. A single letter may be meant as one.
     fn is_no_variable(&self, name: s::Name) -> bool {
         let text = name.text(self.source);
         text.len() > 1 && !self.type_variables.contains(text)
     }
 
-    /// A bare name in a type's block that names both a member of the type
-    /// and a definition outside the block.
+    /// The error for a bare name in a type's block that is both a member of the
+    /// type and a definition outside the block.
     fn sibling_and_global(&self, name: s::Name, owner: Symbol, global: Symbol) -> PassError {
         let prefix = |symbol| {
             let text = self.symbols.text(symbol);
@@ -610,8 +615,9 @@ impl ClauseResolver<'_> {
         )
     }
 
-    /// The import to write for `name`, where a module imported whole exports
-    /// it: the module bound as `from`, or any.
+    /// The import to suggest for `name`, if a module that is imported whole
+    /// exports it. If `from` is given, only the module bound to that name is
+    /// considered.
     fn import_by_name(&self, name: Symbol, from: Option<Symbol>) -> Option<String> {
         let syntax = &self.modules[self.module.index()].syntax;
         syntax.items.iter().find_map(|item| {
@@ -635,7 +641,6 @@ impl ClauseResolver<'_> {
         })
     }
 
-    /// Rejects `module.member`.
     fn reject_module_head(
         &mut self,
         head: s::ExprId,
@@ -666,7 +671,8 @@ impl ClauseResolver<'_> {
         ))
     }
 
-    /// Referencing a value calls its nullary definition.
+    /// Turns a reference to a value into a call, since a value is a definition
+    /// without parameters.
     pub(super) fn value_or(&mut self, span: s::Span, found: h::ExprKind) -> h::ExprKind {
         match found {
             h::ExprKind::Global(global) if self.values.contains(&global) => {
@@ -683,17 +689,18 @@ impl ClauseResolver<'_> {
                 && matches!(definition.kind, h::ExprKind::Global(global) if self.values.contains(&global)))
     }
 
-    pub(super) fn called_value(&self, span: s::Span) -> PassError {
+    pub(super) fn called_value(&self, span: s::Span, arguments: usize) -> PassError {
         error(
             self.module,
             span,
             NameError::CalledValue {
                 written: span.text(self.source).to_owned(),
+                arguments,
             },
         )
     }
 
-    /// The name in `a.zero`, where `a` is a type variable of the signature or
+    /// The name `a` in `a.zero`, if it is a type variable of the signature or
     /// names nothing else.
     pub(super) fn type_variable(&self, head: s::ExprId) -> Option<s::Name> {
         let s::ExprKind::Name(name) = self.tree[self.tree.bare(head)].kind else {
@@ -739,8 +746,9 @@ impl ClauseResolver<'_> {
             .chain(methods)
     }
 
-    /// Coalesce updates that share a path prefix. A whole-field replacement
-    /// cannot also update one of its nested fields.
+    /// Builds the update from `paths`, with one nested update for all the paths
+    /// that start with the same field. It is an error to replace a field and
+    /// also update one of its nested fields.
     fn path_update(
         &mut self,
         base: h::Expr,
@@ -820,8 +828,8 @@ impl ClauseResolver<'_> {
         Ok(h::ExprKind::Update(Box::new(base), fields))
     }
 
-    /// Give each repeated access a fresh site so type checking can distinguish
-    /// its uses.
+    /// Copies a read of the base. Each copy gets a new site, so that type
+    /// checking can tell the uses apart.
     pub(super) fn read_again(&mut self, base: &h::Expr) -> h::Expr {
         let kind = match &base.kind {
             h::ExprKind::Local(local) => h::ExprKind::Local(*local),
@@ -836,8 +844,9 @@ impl ClauseResolver<'_> {
         read
     }
 
-    /// Only a builder's record keeps a field named `_`, which it passes to
-    /// its function and leaves out.
+    /// Rejects a field named `_`. Only the record of a builder can have one,
+    /// whose value is passed to the builder's function and left out of the
+    /// result.
     fn reject_wild_fields(&self, fields: &[s::Field]) -> Result<(), PassError> {
         let wild = fields
             .iter()
@@ -867,9 +876,9 @@ impl ClauseResolver<'_> {
         Ok(resolved)
     }
 
-    /// The constructor a bare word names: the block's own where the word
-    /// is written in its type's block, and otherwise the one constructor in
-    /// scope that owns it.
+    /// The constructor that a bare word names. In a type's block, this is the
+    /// type's own constructor if it has one with that name. Otherwise only one
+    /// constructor in scope can have the name.
     pub(super) fn owned(
         &self,
         name: s::Name,
@@ -938,8 +947,8 @@ impl ClauseResolver<'_> {
         )
     }
 
-    /// A qualified name always selects a declared constructor and still obeys
-    /// its visibility.
+    /// Resolves a constructor written as `Owner.Member`. It must be declared
+    /// and visible here.
     pub(super) fn qualified(
         &mut self,
         owner: s::Name,

@@ -184,14 +184,14 @@ impl Class {
 
     #[must_use]
     pub const fn fixed(bits: u16) -> Self {
-        Self::Bounded(Bounds {
-            low: 0,
-            high: Some(if bits >= 64 {
+        Self::Bounded(Bounds::new(
+            0,
+            Some(if bits >= 64 {
                 u64::MAX
             } else {
                 (1u64 << bits) - 1
             }),
-        })
+        ))
     }
 
     /// Every number this class has and every one below them: what a value
@@ -199,7 +199,7 @@ impl Class {
     #[must_use]
     pub const fn down_to_zero(self) -> Self {
         match self {
-            Self::Bounded(bounds) => Self::Bounded(Bounds { low: 0, ..bounds }),
+            Self::Bounded(bounds) => Self::Bounded(Bounds::new(0, bounds.high)),
             class => class,
         }
     }
@@ -661,6 +661,12 @@ pub enum Op {
         count: barb::BitCount,
         value: ValueId,
     },
+    /// The low `bits` of `value`, 16, 32 or 64, with their bytes in the opposite
+    /// order.
+    SwapBytes {
+        bits: u16,
+        value: ValueId,
+    },
     /// The integer part, rounded toward zero, of the pattern `value` of
     /// `format`, whose magnitude is below 2^63 and so fits a signed word: at
     /// [`Class::Word`] that word, and at any other class of a pattern that
@@ -733,6 +739,7 @@ impl Op {
             | Self::Convert { value }
             | Self::Shift { value, .. }
             | Self::Count { value, .. }
+            | Self::SwapBytes { value, .. }
             | Self::Truncate { value, .. }
             | Self::If {
                 condition: value, ..

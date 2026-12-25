@@ -1,7 +1,4 @@
-use super::{
-    Binary, Class, Offset, Program, Relation, ValueId, Width, conversions_taking_nothing,
-    nonzero_divisors,
-};
+use super::{Binary, Class, Offset, Program, Relation, ValueFacts, ValueId, Width};
 
 #[test]
 fn keeps_a_proven_fit_without_eliding_an_unproven_conversion() {
@@ -14,13 +11,13 @@ fn keeps_a_proven_fit_without_eliding_an_unproven_conversion() {
         truncated = Some(b.convert(Class::fixed(4), count));
         b.ret(&[count]);
     });
-    let whole = conversions_taking_nothing(&program);
-    assert!(whole[proven.unwrap().index()]);
-    assert!(!whole[truncated.unwrap().index()]);
+    let facts = ValueFacts::of(&program);
+    assert!(facts.is_lossless(proven.unwrap()));
+    assert!(!facts.is_lossless(truncated.unwrap()));
 }
 
-/// `v < 4` bounds `v` in the arm where it holds, so two bits keep all of
-/// it there; in the other arm, and before the branch, they need not.
+/// `count < 4` proves that `count` fits in two bits, but only in the arm where
+/// it holds.
 #[test]
 fn bounds_operands_in_true_branch() {
     let (mut program, main) = Program::new_with_params("main", &[("count", Class::Word)]);
@@ -48,10 +45,10 @@ fn bounds_operands_in_true_branch() {
         let wide = b.convert(Class::Word, kept[0]);
         b.ret(&[wide]);
     });
-    let whole = conversions_taking_nothing(&program);
-    assert!(!whole[before.unwrap().index()]);
-    assert!(whole[under.unwrap().index()]);
-    assert!(!whole[over.unwrap().index()]);
+    let facts = ValueFacts::of(&program);
+    assert!(!facts.is_lossless(before.unwrap()));
+    assert!(facts.is_lossless(under.unwrap()));
+    assert!(!facts.is_lossless(over.unwrap()));
 }
 
 #[test]
@@ -80,15 +77,13 @@ fn bounds_operands_in_false_branch() {
         let wide = b.convert(Class::Word, kept[0]);
         b.ret(&[wide]);
     });
-    let whole = conversions_taking_nothing(&program);
-    assert!(!whole[above.unwrap().index()]);
-    assert!(whole[at_most.unwrap().index()]);
+    let facts = ValueFacts::of(&program);
+    assert!(!facts.is_lossless(above.unwrap()));
+    assert!(facts.is_lossless(at_most.unwrap()));
 }
 
-/// A byte a load read is below what eight bits keep, wherever it is read,
-/// and a word it read is not.
-/// Whether converting `any & below` and `below + step` to a byte takes
-/// nothing off, where the two have as many bits as given.
+/// Returns whether converting `any & below` and `below + step` to a byte keeps
+/// the whole number. `below` and `step` have the given numbers of bits.
 fn whole_masked_and_summed(below: u16, step: u16) -> [bool; 2] {
     let number = Class::fixed(64);
     let (mut program, main) = Program::new_with_params(
@@ -110,12 +105,12 @@ fn whole_masked_and_summed(below: u16, step: u16) -> [bool; 2] {
         let wide = b.convert(Class::Word, bytes);
         b.ret(&[wide]);
     });
-    let whole = conversions_taking_nothing(&program);
-    converted.unwrap().map(|value| whole[value.index()])
+    let facts = ValueFacts::of(&program);
+    converted.unwrap().map(|value| facts.is_lossless(value))
 }
 
-/// An index into a table of a power of two is a hash masked by its size
-/// less one, which the size bounds.
+/// The index into a table with a power of two entries is a hash masked by the
+/// size minus one. The mask bounds the index.
 #[test]
 fn bounds_a_mask_by_either_side_and_a_sum_by_its_total() {
     assert_eq!(whole_masked_and_summed(7, 7), [true, true]);
@@ -137,14 +132,14 @@ fn bounds_subword_load() {
         let wide = b.convert(Class::Word, byte.unwrap());
         b.ret(&[wide]);
     });
-    let whole = conversions_taking_nothing(&program);
-    assert!(whole[byte.unwrap().index()]);
-    assert!(!whole[word.unwrap().index()]);
+    let facts = ValueFacts::of(&program);
+    assert!(facts.is_lossless(byte.unwrap()));
+    assert!(!facts.is_lossless(word.unwrap()));
 }
 
-/// Euclid's loop, `gcd(a, b) = if b == 0 then a else gcd(b, a % b)`: the
-/// remainder is taken only where `b` is not zero. Before the loop, the
-/// same remainder by `b` may divide by zero.
+/// In Euclid's loop, `gcd(a, b) = if b == 0 then a else gcd(b, a % b)`, the
+/// remainder is only calculated if `b` isn't zero. The same remainder
+/// calculated before the loop may divide by zero.
 #[test]
 fn a_divisor_tested_against_zero_is_not_zero_in_the_other_arm() {
     let (mut program, main) =
@@ -169,13 +164,14 @@ fn a_divisor_tested_against_zero_is_not_zero_in_the_other_arm() {
         let total = b.binary(Binary::Add, answer[0], before.unwrap());
         b.ret(&[total]);
     });
-    let nonzero = nonzero_divisors(&program);
-    assert!(nonzero[inside.unwrap().index()]);
-    assert!(!nonzero[before.unwrap().index()]);
+    let facts = ValueFacts::of(&program);
+    assert!(facts.divides_by_nonzero(inside.unwrap()));
+    assert!(!facts.divides_by_nonzero(before.unwrap()));
 }
 
-/// A loop dividing by its parameter, which starts at `start` and is passed
-/// on as `next` where `next` is tested and found not zero, or as itself.
+/// A loop that divides by its first parameter, which starts at `start` and is
+/// one less in each round. With `tests_next`, the loop leaves before passing on
+/// a zero.
 fn divides_by_a_parameter(start: u64, tests_next: bool) -> (Program, ValueId) {
     let (mut program, main) = Program::new_with_params("main", &[("n", Class::Word)]);
     let mut divided = None;
@@ -201,15 +197,15 @@ fn divides_by_a_parameter(start: u64, tests_next: bool) -> (Program, ValueId) {
     (program, divided.unwrap())
 }
 
-/// A count down that stops before zero is never zero, so dividing by it
-/// needs no test; one that starts at zero, or that the loop passes on
-/// without testing it, may be zero.
+/// A loop that counts down and stops before zero can divide by its count
+/// without a test. The count may be zero if it starts at zero, or if the loop
+/// passes it on without testing it.
 #[test]
 fn a_loop_parameter_never_passed_zero_is_not_zero() {
     let (program, divided) = divides_by_a_parameter(10, true);
-    assert!(nonzero_divisors(&program)[divided.index()]);
+    assert!(ValueFacts::of(&program).divides_by_nonzero(divided));
     let (program, divided) = divides_by_a_parameter(0, true);
-    assert!(!nonzero_divisors(&program)[divided.index()]);
+    assert!(!ValueFacts::of(&program).divides_by_nonzero(divided));
     let (program, divided) = divides_by_a_parameter(10, false);
-    assert!(!nonzero_divisors(&program)[divided.index()]);
+    assert!(!ValueFacts::of(&program).divides_by_nonzero(divided));
 }

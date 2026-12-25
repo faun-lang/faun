@@ -1,6 +1,9 @@
-//! Resolve module-local source names into canonical globals and compact locals.
+//! Gives each name in a module its identity: a symbol for a definition or a
+//! type, and a number for a local. Also expands aliases and desugars some
+//! syntax.
 
-// Keeping each exhaustive match together exposes omitted syntax variants.
+// A match over every form of syntax stays in one function. Splitting it would
+// need a catch-all arm, which would hide a form that was left out.
 #![allow(
     clippy::too_many_lines,
     reason = "functions here predate the 40-line limit and are still to split"
@@ -30,7 +33,8 @@ use faun_diagnostics::names::{
 };
 use faun_diagnostics::warnings::{UnusedBinding, Warning};
 
-/// Incremental resolution reuses globals and aliases from earlier modules.
+/// The names of the modules resolved so far. Later modules are resolved with
+/// the same globals and aliases.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Resolution {
     resolved_modules: usize,
@@ -91,10 +95,11 @@ struct ExpandedAliases<'a> {
 }
 
 impl Resolution {
-    /// Resolve new modules in the scope of those already resolved.
+    /// Resolves the modules loaded since the last call, in the scope of those
+    /// already resolved.
     ///
-    /// Given `recording`, adds a recorder for each module resolved, whose
-    /// errors leave holes in the program.
+    /// With `recording`, adds a recorder for each of these modules. An error in
+    /// their code then leaves a hole in the program and resolution continues.
     ///
     /// # Errors
     /// Reports every module's unknown or duplicate names at their source spans.
@@ -193,7 +198,8 @@ impl Resolution {
         );
         match recording {
             Some(recording) => {
-                // An alias left in a type cannot be checked.
+                // The checker can't handle a type that still contains an alias,
+                // so it gets no modules.
                 if expanded.is_err() {
                     resolved.clear();
                 }
@@ -271,8 +277,8 @@ struct ConstraintAlias {
 
 type ConstraintAliases = HashMap<Symbol, ConstraintAlias>;
 
-/// Examples in a type's method block resolve after the type, inside its
-/// block.
+/// An item, or an example in a type's method block. An example comes after its
+/// type and is resolved with the names of the block in scope.
 #[derive(Clone, Copy)]
 enum Step<'a> {
     Item(&'a s::Item),
@@ -536,8 +542,9 @@ impl ModuleResolver<'_> {
     }
 }
 
-/// Every parameter of a transparent alias must occur in its definition. An
-/// unused parameter would identify distinct instantiations.
+/// Returns the parameters of an alias, after checking that its definition uses
+/// each one. If `Id(a) = Nat` were allowed, `Id(Str)` and `Id(Nat)` would be
+/// the same type.
 fn alias_parameters(
     module: ModuleId,
     alias: &s::AliasDecl,
@@ -577,7 +584,7 @@ fn alias_parameters(
     Ok(parameters)
 }
 
-/// What declares type parameters.
+/// The declaration that has the type parameters.
 #[derive(Clone, Copy)]
 struct ParameterOwner {
     kind: OwnerKind,
@@ -594,8 +601,8 @@ impl From<TypeKind> for OwnerKind {
     }
 }
 
-/// The parameters `owner` declares, each once, and every type variable
-/// `written` in its definition among them.
+/// Returns the parameters that `owner` declares. It is an error if one is
+/// repeated, or if a type in `written` has a variable that isn't one of them.
 fn declared_parameters(
     module: ModuleId,
     owner: ParameterOwner,
@@ -696,7 +703,8 @@ fn substituted(ty: &h::Type, replacements: &HashMap<Symbol, h::Type>) -> h::Type
 }
 
 impl Resolution {
-    /// Transparent aliases denote the same type as their definitions.
+    /// Replaces each alias in the modules with the type or the constraints it
+    /// stands for.
     fn expand_aliases(
         &mut self,
         modules: &mut [h::Module],
@@ -707,8 +715,8 @@ impl Resolution {
         symbols: &mut Symbols,
     ) -> Result<(), PassErrors> {
         let (aliases, constraint_aliases) = (&self.aliases, &self.constraint_aliases);
-        // Validate every constraint alias, including unused ones. Source order
-        // makes the first validation error reproducible.
+        // Check every constraint alias, even one that nothing uses. Source
+        // order makes the first error the same in every run.
         let mut written: Vec<_> = fresh_constraints
             .iter()
             .map(|name| (name, &constraint_aliases[name]))
@@ -726,8 +734,8 @@ impl Resolution {
             expand_constraints(&[applied], constraint_aliases, symbols)
                 .map_err(|(_, problem)| error(alias.module, alias.span, problem))?;
         }
-        // Expand unused aliases too, so a recursive alias fails at its
-        // declaration.
+        // Expand unused aliases too, so that a recursive alias is reported
+        // where it is declared.
         let mut written: Vec<_> = fresh.iter().map(|name| (name, &aliases[name])).collect();
         written.sort_by_key(|(_, alias)| (alias.module, alias.span));
         for (&name, alias) in written {
@@ -861,9 +869,11 @@ fn expand_signature(
     Ok(())
 }
 
-/// Find a `*` that an alias, or a constraint alias, writes where the
-/// definition gives a value out. Resolution already refused one written in
-/// the signature itself, outside an alias's arguments.
+/// Finds a `*` that is part of a value the definition gives out, but is written
+/// in an alias or a constraint alias.
+///
+/// Resolution has already rejected a `*` that is written in the signature
+/// itself, except in the arguments of an alias.
 fn handed_out_through_alias(
     signature: &h::SignatureDecl,
     aliases: &Aliases,
@@ -891,7 +901,8 @@ fn handed_out_through_alias(
                 .constraints
                 .iter()
                 .filter_map(|constraint| match constraint {
-                    // The caller supplies what a bound requires, as it does a callback.
+                    // The caller supplies the member that a bound requires, as
+                    // it supplies a callback.
                     h::Constraint::Member { ty, .. } => Some((ty, Flow::In, signature.span)),
                     h::Constraint::Alias { .. } => None,
                 }),
@@ -908,13 +919,14 @@ fn handed_out_through_alias(
     None
 }
 
-/// Where a `*` that crosses out of the definition came from.
+/// Where the `*` is written, in a type that the definition gives out.
 enum HandedOut {
     Written,
     ThroughAlias(Symbol),
 }
 
-/// Find a row with `*` in `ty` that crosses out of the definition.
+/// Finds a `*` in the parts of `ty` that the definition gives out. `flow` is
+/// the direction of `ty` itself.
 fn handed_out_rest(
     ty: &h::Type,
     flow: Flow,
@@ -923,7 +935,7 @@ fn handed_out_rest(
 ) -> Option<HandedOut> {
     match ty {
         h::Type::Named(name, _) if aliases.contains_key(name) => {
-            // A broken alias is reported by its expansion.
+            // A broken alias is reported when the alias itself is expanded.
             let expanded = expand(ty, aliases, symbols, &mut Vec::new()).ok()?;
             handed_out_rest(&expanded, flow, &HashMap::default(), symbols)
                 .map(|_| HandedOut::ThroughAlias(*name))
@@ -942,9 +954,11 @@ fn handed_out_rest(
     }
 }
 
-/// Repeated applications of an alias with the same arguments share the same
-/// fresh variables. Conflicting requirements for one member are rejected. An
-/// error has the position in `written` of the constraint it is about.
+/// Replaces each constraint alias in `written` with the members it requires.
+///
+/// Applying an alias twice with the same arguments gives the same fresh
+/// variables. It is an error if one member gets two different requirements. An
+/// error comes with the index in `written` of the constraint that caused it.
 fn expand_constraints(
     written: &[h::Constraint],
     aliases: &ConstraintAliases,
@@ -979,8 +993,8 @@ struct AppliedAlias {
     variable: Symbol,
 }
 
-/// `member` is a [`h::Constraint::Member`], and `source` the position of the
-/// written constraint it is from.
+/// `member` is a [`h::Constraint::Member`]. `source` is the index of the
+/// written constraint that it comes from.
 struct ExpandedConstraint {
     member: h::Constraint,
     source: usize,
@@ -1102,8 +1116,8 @@ impl Expansion<'_> {
             }
         }
         for variable in own {
-            // A quote prevents a generated variable name from colliding with a
-            // source name.
+            // A name in the source can't contain a quote, so the new name can't
+            // clash with one.
             substitution.entry(variable).or_insert_with(|| {
                 let renamed = format!("{}'{index}", symbols.text(variable));
                 h::Type::Variable(symbols.intern(&renamed))
@@ -1166,8 +1180,9 @@ fn type_variables(ty: &h::Type, out: &mut Vec<Symbol>) {
     }
 }
 
-/// The limit keeps aliases that duplicate their arguments from growing
-/// exponentially.
+/// The most parts that an expanded alias may have, and the most aliases that
+/// expanding a list of constraints may apply. Without a limit, aliases that
+/// repeat their arguments could grow exponentially.
 const ALIAS_PARTS: usize = 10_000;
 
 fn parts(ty: &h::Type) -> usize {
@@ -1207,8 +1222,8 @@ fn expand(
             expanding.push(*name);
             let definition = expand(&alias.ty, aliases, symbols, expanding)?;
             expanding.pop();
-            // Check the expanded size before constructing an alias that could
-            // duplicate its arguments.
+            // Compute the size before building the type, because an alias can
+            // repeat its arguments.
             let made = alias.parameters.iter().zip(&arguments).fold(
                 parts(&definition),
                 |made, (&parameter, argument)| {
@@ -1256,8 +1271,8 @@ fn named_whole(tree: &s::Tree, pattern: s::PatternId) -> Option<s::Span> {
         .err()
 }
 
-/// Each branch of a clause becomes a clause of its own. A parameter is unused
-/// where no branch reads it.
+/// Makes a clause of each branch of `clause`. A parameter is reported as unused
+/// only if no branch reads it.
 fn resolve_clause(
     module: ModuleId,
     clause: &s::Clause,
@@ -1369,6 +1384,7 @@ fn resolve_branch(
         locals: HashMap::default(),
         bound_at: HashMap::default(),
         block: BlockNumber(0),
+        branch: None,
         blocks: 1,
         lambda: BlockNumber(0),
         next_local: 0,
@@ -1376,6 +1392,7 @@ fn resolve_branch(
         compared: Some(Vec::new()),
         alternatives: PatternAlternatives::Outside,
         hidden: HashMap::default(),
+        bound_in_block: HashSet::default(),
         tested: Vec::new(),
         untested: HashSet::default(),
         hidden_in_arguments: Vec::new(),
@@ -1397,7 +1414,6 @@ fn resolve_branch(
 }
 
 impl ClauseResolver<'_> {
-    /// Record which of the parameters just bound are named with a `!`.
     fn mark_effects(&mut self, bound: &HashMap<Symbol, h::LocalId>) {
         let mut marked: Vec<_> = bound
             .iter()
@@ -1423,14 +1439,15 @@ impl ClauseResolver<'_> {
         let parameters = std::mem::take(&mut self.bound);
         let compared = self.compared.take().unwrap_or_default();
         self.mark_effects(&self.locals.clone());
-        // Bindings from a clause guard are visible in its body.
+        // Resolve the guard first, because the body can use the names it binds.
         let written = branch
             .guard
             .map(|guard| self.condition(guard))
             .transpose()?;
         let guard = prepend_equalities(compared, written, self.sites);
         let body = self.clause_body(branch.result)?;
-        // An unknown name may be a misspelled read of a local.
+        // Report unknown names before unused locals. An unknown name may be a
+        // misspelled use of a local that then looks unused.
         std::mem::take(&mut self.errors).finish()?;
         self.warn_of_unused(branch.result);
         let unread = self.unread_parameters(parameters, branch.result);
@@ -1455,8 +1472,8 @@ impl ClauseResolver<'_> {
     }
 }
 
-/// Equality tests in a head use the matched type's
-/// `equals`.
+/// Puts the tests for `==name` in the patterns before the written guard. Each
+/// test calls the `equals` of the type it compares.
 fn prepend_equalities(
     compared: Vec<Compared>,
     written: Option<h::Expr>,
@@ -1513,25 +1530,28 @@ enum PatternAlternatives {
     Inside,
 }
 
-/// A block of lines, numbered in the order they are opened, so that a block
-/// has a greater number than those it is in.
+/// The number of a block of lines. Blocks are numbered in the order they open,
+/// so a block has a greater number than the blocks around it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct BlockNumber(u32);
 
 #[derive(Clone, Copy)]
 struct BoundAt {
     span: s::Span,
-    /// The block whose lines may give the name its next value. A parameter's
-    /// is the body.
+    /// The block whose lines may give the name its next value, as `n = n + 1`
+    /// does. For a parameter, that is the block of the body.
     block: BlockNumber,
 }
 
-/// The line whose pattern is being resolved, once its value is.
+/// The line whose pattern is being resolved. Its value has already been
+/// resolved.
 struct Line {
     /// The locals its value reads.
     read: HashSet<h::LocalId>,
     /// The first local that its pattern may bind.
     first: h::LocalId,
+    /// Whether the pattern is only a name.
+    binds_whole: bool,
 }
 
 struct Alternatives {
@@ -1548,8 +1568,8 @@ struct ClauseResolver<'a> {
     modules: &'a [LoadedModule],
     package: &'a [ModuleId],
     methods: Option<&'a TypeBinding>,
-    /// The type variables of the definition's written signature, which no
-    /// local may be named.
+    /// The type variables of the definition's written signature. A local can't
+    /// have the name of one.
     type_variables: HashSet<String>,
     symbols: &'a mut Symbols,
     sites: &'a mut h::Sites,
@@ -1557,18 +1577,25 @@ struct ClauseResolver<'a> {
     locals: HashMap<Symbol, h::LocalId>,
     bound_at: HashMap<h::LocalId, BoundAt>,
     block: BlockNumber,
+    /// The block of the branch of an `if` that is being resolved.
+    branch: Option<BlockNumber>,
     blocks: u32,
     /// The block of the innermost lambda's body.
     lambda: BlockNumber,
     next_local: u32,
-    /// Later pattern alternatives reuse the first alternative's local IDs.
+    /// The locals that the first alternative of a pattern binds, or the left
+    /// side of `|` in a condition. Later alternatives reuse their IDs.
     alternative: Option<HashMap<Symbol, h::LocalId>>,
-    /// The names that a test bound, and what they went out of scope with.
+    /// The names that tests and arms bound and that are now out of scope, with
+    /// the kind of code that bound each.
     hidden: HashMap<Symbol, HiddenPlace>,
+    /// The names bound on the lines of blocks that have ended.
+    bound_in_block: HashSet<Symbol>,
     tested: Vec<Symbol>,
-    /// The names that a test bound where it is not known to have succeeded.
+    /// The names bound by a test that may have failed.
     untested: HashSet<Symbol>,
-    /// A test in one argument cannot introduce a local into another argument.
+    /// The names that a test in an earlier argument bound. They aren't in scope
+    /// in the other arguments of the call.
     hidden_in_arguments: Vec<Symbol>,
     /// The call whose function is being resolved.
     named_call: Option<NamedCall>,
@@ -1579,14 +1606,16 @@ struct ClauseResolver<'a> {
     /// Whether the clause's parameters are being resolved.
     in_parameters: bool,
     line: Option<Line>,
-    /// What the pattern of a line or of a lambda's parameter is written in.
+    /// The code around the pattern of a line or of a lambda's parameter.
     within: Alone,
-    /// The names that the parameters bind, then those that lines bind, with `=`.
+    /// The names that the parameters bind. Once the parameters are resolved,
+    /// the names that lines bind with `=`.
     bound: Vec<WrittenBinding>,
     read: HashSet<h::LocalId>,
-    /// Each unknown name is reported at its first use in the clause.
+    /// The unknown names found so far. Each is reported only at its first use
+    /// in the clause.
     unknown: HashSet<Symbol>,
-    /// The parameters named with a `!`, of the clause and of its lambdas.
+    /// The parameters of the clause and of its lambdas whose names end in `!`.
     effects: Vec<h::EffectParameter>,
     errors: PassErrors,
 }
@@ -1661,7 +1690,6 @@ fn similar<'a>(
     closest(name, spelled).map(str::to_owned)
 }
 
-/// Two names that are spelled alike.
 struct Repeated {
     first: s::Name,
     again: s::Name,

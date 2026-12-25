@@ -1,10 +1,8 @@
-# The composition root, and the one place that knows every bot. The arena is
-# generic over a player type, and a tournament needs a list, so the bots must
-# share one type: `Bot` is that type, a sum whose methods forward to each
-# bot's own. `Bot(bot)` matches whichever constructor holds the bot and binds
-# it; `Bot(next)` puts that same constructor back on the state it returned. So
-# each operation is one clause however many bots there are, and adding a bot
-# adds one constructor here and nothing else in the program moves.
+# Runs a tournament between all the bots. `tournament` takes a list, so the bots
+# must share one type. `Bot` is that type: a union whose methods call the
+# methods of the bot inside, and `rewrap` puts the bot's next state back in its
+# constructor. A new bot needs a constructor, a clause in each method and a
+# place in the lineup.
 #
 # Usage: main SEED [ROUNDS]
 
@@ -51,8 +49,8 @@ Bot : [
 rewrap : ((Throw, a), (a -> Bot)) -> (Throw, Bot)
 rewrap((throw, next), wrap) -> (throw, wrap(next))
 
-# Every bot is built through its `start`, even the two whose constructor is
-# already a value, so the lineup reads the same for all of them.
+# Every bot is created through its `start`, even the two that have no state, so
+# the lineup reads the same for all of them.
 lineup : Nat -> List(Bot)
 lineup(seed) -> [
   AlwaysRock(AlwaysRock.start),
@@ -104,8 +102,8 @@ left(value) -> "${value}".pad_end(12)
 
 right(value) -> "${value}".pad_start(7)
 
-# The table on standard output, or the usage on standard error and status
-# two. A write that fails leaves nothing more to say.
+# Prints the table to standard output and exits with status zero, or prints the
+# usage to standard error and exits with status two. A failed write is ignored.
 main!(host) -> (
   said = configure(host.args!()).map(report)
   host.exit!(finish!(host, said))
@@ -117,33 +115,33 @@ finish!(host, Ok(table)) -> (
   0
 )
 finish!(host, Error(message)) -> (
-  _ = host.stderr.write!("${message}\n".to_utf8())
+  host.eprintln!(message)
   2
 )
 
-# Two bots of different types meet without any union: beat_last opens with
-# Rock against a wall of Rock, draws once, then wins every round.
+# Two bots of different types meet without the union. `BeatLast` opens with Rock
+# against Rock, draws once, then wins every round.
 expect play(AlwaysRock.start, BeatLast.start, 5) == {left: 0, right: 4, draws: 1}
 
-# Against the cycle, beat_last's answer to the previous throw is exactly the
-# cycle's next throw, so they draw forever.
+# `Rotate` always throws what beats its previous throw, and so does `BeatLast`
+# after the opening, so every round is a draw.
 expect play(BeatLast.start, Rotate.start, 30) == {left: 0, right: 0, draws: 30}
 
 # The union plays the same game as the bare types.
 expect play(AlwaysRock(AlwaysRock.start), BeatLast(BeatLast.start), 5)
   == {left: 0, right: 4, draws: 1}
 
-# The counter reads a wall of Rock after one round and returns Paper from
-# then on.
+# `Freq` has counted only Rock after the first round, and throws Paper from then
+# on.
 expect play(AlwaysRock.start, Freq.start, 5) == {left: 0, right: 4, draws: 1}
 
-# Against the cycle the tally keeps tying, so the counter keeps returning
-# Rock's counter and meets each throw of the cycle in turn.
+# Rock is always first or tied in the counts of the cycle, so `Freq` throws
+# Paper after its opening Rock and meets each throw of the cycle in turn.
 expect play(Freq.start, Rotate.start, 6) == {left: 1, right: 2, draws: 3}
 
 expect tournament(lineup(1), 3).map(.name)
   == ["always_rock", "beat_last", "rotate", "random", "freq"]
 
-# Two bots of one name keep a line each: a wall of Rock against itself draws
-# every round, and both lines count it.
+# Two bots with one name have a line each. Rock against Rock draws every round,
+# and both lines count the draws.
 expect tournament([AlwaysRock.start, AlwaysRock.start], 3).map(.draws) == [3, 3]

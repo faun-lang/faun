@@ -1,21 +1,17 @@
-//! Walking a module's tree.
+//! Visits what a module contains, in the order written.
 //!
-//! A [`Visit`] is called on each item, clause, expression and pattern a
-//! module contains, in the order they are written, and by default walks into
-//! each. An implementation overrides the methods it needs and calls the
-//! `walk_` function of the same name to continue inside. Only what the items
-//! contain is walked: the tree may contain nodes no item does, such as an
-//! expression that was parsed before its line showed it was a pattern.
+//! To find each lambda, implement [`Visit`] with an `expr` that checks its
+//! argument and then calls [`walk_expr`], which visits what is inside. A
+//! method that isn't implemented only visits what is inside.
 
 use super::ast::{Clause, ExprId, ExprKind, Item, MethodItem, Module, PatternId, Statement, Tree};
 
-/// See the [module](self) for the order and the defaults.
 pub trait Visit {
     fn item(&mut self, tree: &Tree, item: &Item) {
         walk_item(self, tree, item);
     }
 
-    /// Also called on a method's clause and on an `expect`'s clause.
+    /// Visits a clause of a function, of a method, or of an `expect`.
     fn clause(&mut self, tree: &Tree, clause: &Clause) {
         walk_clause(self, tree, clause);
     }

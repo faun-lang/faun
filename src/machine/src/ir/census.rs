@@ -1,5 +1,9 @@
-//! Trace physical blocks. Releases include direct returns from regions and
-//! cell runs. Record acquisitions at the caller so fast and slow paths agree.
+//! Instruments a program so that it writes an [`Event`] each time its heap
+//! hands out, takes back or extends a block.
+//!
+//! Releases include direct returns from regions and cell runs. The caller of
+//! the allocator records an acquisition, so its fast and slow paths write the
+//! same event.
 
 pub mod code;
 
@@ -9,15 +13,80 @@ use super::{
     Binary, Builder, Class, Exit, FunctionId, Offset, Op, Program, Relation, Returns, Terminator,
     ValueId, Width,
 };
-use crate::targets::Target;
+use crate::targets::{Accepted, Legalized, Target};
 use Class::{Address as A, Word as W};
 
-pub const END: u64 = 0;
-pub const ACQUIRE: u64 = 1;
-pub const RELEASE: u64 = 2;
-pub const EXTEND: u64 = 3;
-pub const ARENA: u64 = 4;
+/// What an instrumented program writes. Each event is five little-endian
+/// words: its kind, then its fields in order, then zeros.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The program has ended. No event follows it.
+    End,
+    /// `site` is an index into the names that [`prepare`] returns.
+    Acquire {
+        site: u64,
+        block: u64,
+        requested: u64,
+        granted: u64,
+    },
+    Release {
+        block: u64,
+    },
+    /// `extended` is the block's new address, or `None` if the heap couldn't
+    /// extend it.
+    Extend {
+        block: u64,
+        extended: Option<u64>,
+        requested: u64,
+        granted: u64,
+    },
+    /// The heap took `bytes` from the system to divide into blocks.
+    Arena {
+        bytes: u64,
+    },
+}
+
+const END: u64 = 0;
+const ACQUIRE: u64 = 1;
+const RELEASE: u64 = 2;
+const EXTEND: u64 = 3;
+const ARENA: u64 = 4;
+
+impl Event {
+    pub const WORDS: usize = 5;
+    pub const BYTES: usize = 8 * Self::WORDS;
+
+    /// Reads one event. Returns `None` if no program writes these bytes.
+    #[must_use]
+    pub fn decode(bytes: &[u8; Self::BYTES]) -> Option<Self> {
+        let mut words = [0; Self::WORDS];
+        for (word, bytes) in words.iter_mut().zip(bytes.as_chunks().0) {
+            *word = u64::from_le_bytes(*bytes);
+        }
+        Some(match words {
+            [END, 0, 0, 0, 0] => Self::End,
+            [ACQUIRE, site, block, requested, granted] => Self::Acquire {
+                site,
+                block,
+                requested,
+                granted,
+            },
+            [RELEASE, block, 0, 0, 0] => Self::Release { block },
+            [EXTEND, block, extended, requested, granted] => Self::Extend {
+                block,
+                extended: (extended != 0).then_some(extended),
+                requested,
+                granted,
+            },
+            [ARENA, bytes, 0, 0, 0] => Self::Arena { bytes },
+            _ => return None,
+        })
+    }
+}
+
+/// The size from which a block has a mapping of its own.
 pub const MAPPED: u64 = super::natural::LARGE_BYTES;
+/// A mapping is a whole number of pages.
 pub const PAGE: u64 = super::natural::PAGE;
 const BUFFER: u64 = 4000;
 
@@ -26,40 +95,38 @@ const BUFFER: u64 = 4000;
 /// # Errors
 /// Returns target preparation or validation errors.
 pub fn prepare(
-    mut program: Program,
     target: &dyn Target,
+    mut program: Program,
     fd: u64,
-) -> Result<(Program, Vec<String>), String> {
+) -> Result<(Accepted<'_>, Vec<String>), String> {
     if target.name() != "x86_64-linux" {
         return Err("census requires x86_64-linux".into());
     }
     let emit = writer(&mut program, fd);
     program.census = Some(emit);
-    let mut sites = Vec::new();
-    let out = crate::targets::prepare_watching(target, &program, None, None, Some(&mut sites))?;
-    Ok((out, sites))
+    let watch: super::Watch<'_> = &mut |_, _| {};
+    let mut legalized = Legalized::of(target, &program, None, &mut *watch)?;
+    let (program, sites) = instrument(&legalized.program, emit);
+    legalized.program = program;
+    Ok((legalized.optimize(watch)?, sites))
 }
 
-pub(crate) fn instrument(source: &Program, sites: &mut Vec<String>) -> Program {
-    let Some(emit) = source.census else {
-        return source.clone();
-    };
+fn instrument(source: &Program, emit: FunctionId) -> (Program, Vec<String>) {
     let mut pass = Census {
         caller: source.entry(),
         sites: Vec::new(),
         emit,
     };
     let out = rewrite::rebuild(source, &mut pass);
-    *sites = pass.sites;
-    out
+    (out, pass.sites)
 }
 
-// Five little-endian words per event. A batch fits in Linux PIPE_BUF.
+// A batch of events fits in Linux PIPE_BUF.
 fn writer(p: &mut Program, fd: u64) -> FunctionId {
     let write = p.external("write!", &[W, A, W], Returns::Values(&[W]));
     let exit = p.external("exit!", &[W], Returns::Never);
     let buffer = p.global(&[0; 4008]);
-    let record = p.declare("census.record", &[W; 5], &[]);
+    let record = p.declare("census.record", &[W; Event::WORDS], &[]);
     p.define(record, |b, args| {
         let base = b.address_of(buffer);
         let used = b.load(Width::Word, base, Offset::Words(0));
@@ -109,12 +176,11 @@ impl Builder<'_> {
             });
         }
     }
-    pub(super) fn census_arena(&mut self, page: ValueId, bytes: ValueId) {
+    pub(super) fn census_arena(&mut self, bytes: ValueId) {
         if let Some(emit) = self.census() {
             let kind = self.constant(W, ARENA);
-            let ptr = self.convert(W, page);
             let zero = self.constant(W, 0);
-            self.call(emit, &[kind, ptr, bytes, zero, zero]);
+            self.call(emit, &[kind, bytes, zero, zero, zero]);
         }
     }
 }
@@ -134,7 +200,7 @@ struct Census {
 impl Census {
     fn finish(&self, b: &mut Builder) {
         let zero = b.constant(W, END);
-        b.call(self.emit, &[zero; 5]);
+        b.call(self.emit, &[zero; Event::WORDS]);
     }
 
     fn call(

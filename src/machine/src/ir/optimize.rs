@@ -1,34 +1,31 @@
-//! A deliberately small, bounded schedule over machine IR.
+//! The passes over machine IR that run right after lowering.
 //!
-//! Lowering answers one question at a time -- what a value can be, what a
-//! constructor is, what a routine reads -- and a tier that answers one
-//! question at a time writes things a tier reading the whole program would
-//! not. Recognising those here keeps lowering saying one thing per place,
-//! and keeps every target from finding the same shapes out for itself.
+//! Lowering handles one expression at a time, so it repeats work that is easy
+//! to see when the whole program is available. These passes remove that work
+//! once, for every target, and keep lowering simple.
 //!
-//! Each stage runs at most once, in the order of the tables below. Nothing
-//! here is a fixed point, and nothing here changes what a program means.
+//! The passes run in the order of the tables below, and each stage runs at most
+//! once. They don't repeat until nothing changes. None of them changes what a
+//! program computes.
 //!
-//! Preparation for a target runs some of these passes again once
-//! legalization has written the runtime: its offsets are arithmetic on sizes
-//! known before the program runs, which only then is at a width the program
-//! says.
+//! Preparation for a target runs some of these passes again after legalization.
+//! The runtime's code is only added then, and it computes offsets from sizes
+//! that are known at compile time.
 
 use super::{Program, Watch, common, prune, simplify};
+use crate::platform::Routines;
 
-/// The most times branches are threaded through what decides them.
+/// The most times the `thread` pass runs.
 const THREADS: usize = 4;
 
-/// The narrowest word of a machine whose loops of a few known rounds are
-/// written out. Written out they cost their size, which a smaller machine
-/// cannot spare.
+/// The narrowest word for which loops with a few known rounds are unrolled.
+/// Unrolling makes the code larger, which a smaller machine has no room for.
 const UNROLLING_WORD: u16 = 32;
 
-/// The name a pass is watched by, and the pass. `M` is all it is told of the
+/// A pass, with the name that a [`Watch`] receives. `M` describes the target
 /// machine.
 pub(crate) type Pass<M> = (&'static str, fn(Program, &M) -> Program);
 
-/// `program` after each of `passes`, in order.
 pub(crate) fn run<M>(
     mut program: Program,
     machine: &M,
@@ -42,8 +39,7 @@ pub(crate) fn run<M>(
     program
 }
 
-/// `program` as `rewrite` leaves it, which answers nothing where it changes
-/// nothing.
+/// Applies `rewrite`, which returns `None` if it changes nothing.
 pub(crate) fn rewritten(
     program: Program,
     rewrite: impl FnOnce(&Program) -> Option<Program>,
@@ -51,7 +47,8 @@ pub(crate) fn rewritten(
     rewrite(&program).unwrap_or(program)
 }
 
-/// [`rewritten`], without what the rewrite left unread.
+/// Applies `rewrite` like [`rewritten`], and then removes values that nothing
+/// reads any more.
 pub(crate) fn swept(
     program: Program,
     rewrite: impl FnOnce(&Program) -> Option<Program>,
@@ -59,103 +56,117 @@ pub(crate) fn swept(
     rewrite(&program).map_or(program, prune)
 }
 
-/// What the passes over a program just lowered are told of its target.
-#[derive(Clone, Copy, Debug, Default)]
+/// The facts about the target that the passes after lowering use. The program
+/// itself has the size of a word.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Lowered {
-    /// How wide its word is, which no layout says yet.
-    pub(crate) word: Option<u16>,
-    pub(crate) longest_list: Option<u64>,
+    /// The most elements that a list can have.
+    pub(crate) longest_list: u64,
 }
 
-impl Lowered {
-    /// The word of a machine that can spare code for time.
-    fn ample(&self) -> Option<u16> {
-        self.word.filter(|&word_bits| word_bits >= UNROLLING_WORD)
-    }
+/// The size of a word in bits, if the target has room to trade code size for
+/// speed.
+fn ample_word(program: &Program) -> Option<u16> {
+    let word = program.word().bits();
+    (word >= UNROLLING_WORD).then_some(word)
+}
 
-    fn optimization(&self) -> Optimization {
-        self.word.map_or(Optimization::Unspecified, |word_bits| {
-            Optimization::Lowered { word_bits }
-        })
-    }
+/// Runs only for 64-bit words. The pieces are added one at a time, and there
+/// the total length of several lists always fits in a word.
+fn unnest_joins(program: Program) -> Program {
+    rewritten(program, |p| {
+        let is_wide = p.word().bits() == 64;
+        is_wide.then(|| super::unnest_joins::unnest_joins(p))?
+    })
 }
 
 const SHAPES: &[Pass<Lowered>] = &[
     ("unbuilt-joins", |program, machine| {
         rewritten(program, |p| {
-            super::unbuilt_joins::limit_lengths(p, machine.longest_list?)
+            super::unbuilt_joins::limit_lengths(p, machine.longest_list)
         })
     }),
+    ("unnest-joins", |program, _| unnest_joins(program)),
     ("fronts", |program, machine| {
         rewritten(program, |p| {
-            super::fronts::fronts(p, machine.word, machine.longest_list)
+            super::fronts::fronts(p, p.word().bits(), machine.longest_list)
         })
     }),
 ];
 
-/// Each region without the work it repeats or never reads, then each branch
-/// answered where an earlier one decided it, and what a branch finds read as
-/// narrow as it proves.
+/// The main passes. They first remove repeated and unread work in each region.
+/// Then they resolve branches that an earlier branch decides, and narrow values
+/// to the ranges that branches prove.
 const REDUCTION: &[Pass<Lowered>] = &[
-    ("simplify", |program, machine| {
-        simplify(&program, machine.optimization())
+    ("simplify", |program, _| {
+        simplify(&program, Optimization::Lowered)
     }),
-    // What every arm of a branch comes to is worked out before it.
-    ("arm-sums", |program, machine| {
-        rewritten(program, |p| super::arm_sums::arm_sums(p, machine.word?))
+    // If every arm of a branch computes the same sum or product, it is computed
+    // before the branch.
+    ("arm-sums", |program, _| {
+        rewritten(program, |p| super::arm_sums::arm_sums(p, p.word().bits()))
     }),
-    // A natural a loop carries unchanged is converted to a word before it.
-    ("steady-words", |program, machine| {
+    // A natural that a loop doesn't change is converted to a word before the
+    // loop.
+    ("steady-words", |program, _| {
         rewritten(program, |p| {
-            super::steady_words::steady_words(p, machine.word?)
+            super::steady_words::steady_words(p, p.word().bits())
         })
     }),
-    // A sum only asked whether it is a small index is one of words.
-    ("index-sums", |program, machine| {
-        rewritten(program, |p| super::index_sums::index_sums(p, machine.word?))
+    // A sum only compared with a number is not added.
+    ("word-sums", |program, _| {
+        swept(program, |p| super::word_sums::word_sums(p, p.word().bits()))
+    }),
+    // A sum of naturals that is only compared with small numbers is computed in
+    // a word.
+    ("index-sums", |program, _| {
+        rewritten(program, |p| {
+            super::index_sums::index_sums(p, p.word().bits())
+        })
     }),
     ("common", |program, _| common(program)),
-    // What a loop's rounds work out alike is worked out before it.
-    ("hoist", |program, machine| {
+    // Work that is the same in every round of a loop moves before the loop.
+    ("hoist", |program, _| {
         rewritten(program, |p| {
-            super::hoist::hoist(p, machine.ample()?).map(|hoisted| common(prune(hoisted)))
+            super::hoist::hoist(p, ample_word(p)?).map(|hoisted| common(prune(hoisted)))
         })
     }),
     ("prefixes", |program, _| {
         rewritten(program, super::counters::prefix::remove)
     }),
-    // What a call hands back unchanged is read from what was passed.
+    // If a call returns an argument unchanged, the caller reads the argument
+    // instead.
     ("echoes", |program, _| {
         rewritten(program, super::echoes::forward_echoes)
     }),
     ("prune", |program, _| prune(program)),
-    // What a function or a loop passes only to itself goes.
+    // Parameters that a function or a loop only passes to itself are removed.
     ("unread-params", |program, _| {
         swept(program, super::unread_params::unread_params)
     }),
-    // What an arm builds only to be appended goes straight after the list.
+    // If a branch builds a short list only to append it, each arm appends its
+    // elements directly.
     ("append-arms", |program, _| {
         swept(program, super::append_arms::append_arms)
     }),
-    // Simplifying first lays bare a float's order for this to read, and
-    // the thresholds it becomes bound what a branch answers.
-    ("orders", |program, machine| {
+    // This simplifies first, which exposes how float comparisons order their
+    // operands. The thresholds that it finds then bound the results of
+    // branches.
+    ("orders", |program, _| {
         swept(program, |p| {
-            simplify::simplify_orders(p, machine.optimization())
+            simplify::simplify_orders(p, Optimization::Lowered)
         })
     }),
-    // A branch on what one before it answered is taken in its arms, which
-    // leaves the answers unread. What only one arm reads is sunk into it
-    // first, so that it no longer stands between two branches.
-    ("join-ifs", |mut program, machine| match machine.word {
-        Some(word_bits) => {
-            super::sink::sink(&mut program);
-            prune(super::merge_ifs(&program, usize::MAX, word_bits))
-        }
-        None => program,
+    // Consecutive branches on the same condition become one branch, and results
+    // passed between them are no longer read. Values that only one arm reads
+    // are first moved into that arm, so that they don't separate two branches.
+    ("join-ifs", |mut program, _| {
+        super::sink::sink(&mut program);
+        let word = program.word().bits();
+        prune(super::merge_ifs(&program, usize::MAX, word))
     }),
-    // Taking a branch can put another right after what decides it, so this
-    // is done again, a few times at most.
+    // Resolving one branch can put another right after the branch that decides
+    // it, so this pass repeats a few times.
     ("thread", |mut program, _| {
         for _ in 0..THREADS {
             let Some(threaded) = super::thread::thread(&program) else {
@@ -165,35 +176,37 @@ const REDUCTION: &[Pass<Lowered>] = &[
         }
         program
     }),
-    // A natural a branch found small is a number in the arm it took.
-    ("guarded-naturals", |program, machine| {
+    // A natural that a branch found to be small is a plain number in that arm.
+    ("guarded-naturals", |program, _| {
         swept(program, |p| {
-            super::guarded_naturals::guarded_naturals(p, machine.word?)
+            super::guarded_naturals::guarded_naturals(p, p.word().bits())
         })
     }),
-    // A branch's results are held as narrow as what its arms answer.
-    ("branch-bounds", |program, machine| {
+    // A branch's results get the narrowest class that fits what its arms yield.
+    ("branch-bounds", |program, _| {
         swept(program, |p| {
-            super::branch_bounds::narrow_branches(p, machine.word)
+            super::branch_bounds::narrow_branches(p, p.word().bits())
         })
     }),
-    // A chain of tests of one value is asked as one test.
+    // A chain of tests of one value becomes a single test.
     ("chains", |program, _| swept(program, super::chain::chains)),
-    // A count tested once an element is first asked if it is a whole round.
-    ("whole-rounds", |program, machine| {
+    // Code that tests a count once for each of several elements first tests
+    // whether the count is enough for all of them.
+    ("whole-rounds", |program, _| {
         swept(program, |p| {
-            machine.ample()?;
+            ample_word(p)?;
             super::whole_rounds::ask_totals(p)
         })
     }),
-    // A test of a clamp against a number it cannot answer is of the value.
+    // A clamped value that is compared with a number is replaced by the value
+    // before the clamp, if the clamp can't produce that number.
     ("select-compares", |program, _| {
         swept(program, super::select_compare::select_compares)
     }),
 ];
 
-/// The passes of [`REDUCTION`] run again once loops are written out. The
-/// others then find next to nothing for what they cost.
+/// The passes of [`REDUCTION`] that run again after loops are unrolled. The
+/// others would find too little to be worth their time.
 const AFTER_WRITING_OUT: [&str; 8] = [
     "simplify",
     "steady-words",
@@ -205,18 +218,18 @@ const AFTER_WRITING_OUT: [&str; 8] = [
     "guarded-naturals",
 ];
 
-/// The program with some of its loops written out, if any pay for it.
+/// A pass that writes out some of a program's loops or calls, or returns `None`
+/// if none is worth it.
 type WriteOut = fn(&Program) -> Option<Program>;
 
-/// The loops of a few known rounds, written out. Each is weighed as it will
-/// run, once what reduction removes is gone.
+/// These run after reduction, so that each one measures the code that will
+/// really run.
 const ROUNDS: [(&str, WriteOut); 3] = [
     ("in-range", super::in_range::in_range),
     ("short-calls", super::short_calls::short_calls),
     ("unroll", super::unroll::unroll),
 ];
 
-/// The passes [`optimize_lowering`] runs, in order.
 pub(crate) fn pass_names() -> impl Iterator<Item = &'static str> {
     let named = |passes: &'static [Pass<Lowered>]| passes.iter().map(|&(name, _)| name);
     named(SHAPES)
@@ -225,35 +238,30 @@ pub(crate) fn pass_names() -> impl Iterator<Item = &'static str> {
         .chain(["reduce", "accumulate", "signed-words"])
 }
 
-/// Rewrite a validated program: simplify lowering's shapes, share repeated
-/// scalar calculations within each region, then drop what nothing reads.
+/// Optimizes a program that has been validated.
 ///
-/// Validation must precede this: a pass reads a program as structurally
-/// sound and says nothing useful about one that is not. Values, instructions
-/// and regions are renumbered, so nothing held across this call names the
-/// same thing afterwards. Data, globals, names and function IDs do.
+/// The passes assume that the program is well formed, so validate it first.
+/// They renumber values, instructions and regions, so an ID of one of those is
+/// not valid afterwards. The IDs of data, globals, names and functions stay the
+/// same.
+///
+/// # Panics
+/// If the program was lowered for a word of another size.
 #[must_use]
-pub fn optimize(program: &Program) -> Program {
-    reduced(program.clone(), Lowered::default(), &mut |_, _| {})
-}
-
-/// [`optimize`], for a program just lowered for a target whose word is
-/// `word_bits` wide, which no layout says yet.
-#[must_use]
-pub fn optimize_lowered(program: &Program, word_bits: u16) -> Program {
+pub fn optimize(program: &Program, word_bits: u16) -> Program {
     let machine = Lowered {
-        word: Some(word_bits),
-        longest_list: None,
+        longest_list: Routines::default().with_word(word_bits).longest_list(),
     };
-    reduced(program.clone(), machine, &mut |_, _| {})
+    let mut program = program.clone();
+    program
+        .bind_word(super::WordWidth::new(word_bits))
+        .unwrap_or_else(|error| panic!("optimized for another target: {error}"));
+    reduced(program, machine, &mut |_, _| {})
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Optimization {
-    Unspecified,
-    Lowered {
-        word_bits: u16,
-    },
+    Lowered,
     Legalized {
         constant_division_bits: u16,
         software_division: bool,
@@ -264,9 +272,9 @@ pub(crate) fn optimize_lowering(program: Program, machine: Lowered, watch: Watch
     let reduced = reduced(program, machine, &mut *watch);
     let accumulated = rewritten(reduced, super::accumulate_if_needed);
     watch("accumulate", &accumulated);
-    // Last, since each branch it finds is written twice.
+    // This comes last because it writes each branch it finds twice.
     let in_words = rewritten(accumulated, |p| {
-        let fits = machine.word == Some(64);
+        let fits = p.word().bits() == 64;
         let mut written = prune(fits.then(|| super::signed_words::signed_words(p))??);
         super::drop_unwritten(&mut written);
         Some(written)
@@ -280,7 +288,7 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
     let mut program = run(shaped, &machine, REDUCTION, &mut *watch);
     let mut is_written_out = false;
     for (name, write_out) in ROUNDS {
-        if machine.ample().is_some()
+        if ample_word(&program).is_some()
             && let Some(written) = write_out(&program)
         {
             program = written;
@@ -294,6 +302,8 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
                 program = pass(program, &machine);
             }
         }
+        // Unrolling a loop over a few pieces leaves one join for each piece.
+        program = prune(unnest_joins(program));
     }
     super::drop_unwritten(&mut program);
     watch("reduce", &program);
@@ -301,8 +311,8 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
     program
 }
 
-/// A legalized program with each parameter and result that is one constant
-/// read as it, and the parameters nothing reads any more taken out.
+/// Replaces each parameter and result that is always the same constant in a
+/// legalized program, and removes parameters that nothing reads any more.
 pub(crate) fn settle_constants(program: Program) -> Program {
     let Some(agreed) = super::agreed(&program) else {
         return program;
@@ -310,11 +320,12 @@ pub(crate) fn settle_constants(program: Program) -> Program {
     rewritten(prune(agreed), super::unread_params::unread_params)
 }
 
-/// In a build with debug assertions, say on standard error how many values
-/// pruning left that nothing reads. None is expected, so a count is a pass
-/// gone wrong, but not one that makes a program wrong: it is reported, and
-/// the tests that read standard error fail, where a panic would stop work
-/// on something else.
+/// Prints a message to standard error if pruning left values that nothing
+/// reads. It only runs with debug assertions.
+///
+/// No such values are expected, so any count means that a pass has a bug. The
+/// program is still correct, though. So this doesn't panic, which would stop
+/// unrelated work. The tests that read standard error fail instead.
 pub(crate) fn report_unused(pruned: &Program) {
     if !cfg!(debug_assertions) {
         return;

@@ -20,6 +20,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::natural::ReferenceCounts;
 use super::tail::{Lent, Site};
 use super::{Class, Function, FunctionId, Op, Program, RegionId, Returns, ValueId};
 
@@ -98,31 +99,102 @@ impl Addresses {
     }
 }
 
-/// Which parameters of each function are owned, by function and position.
-/// External declarations own nothing.
-pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
-    owned_with_maps(source, &super::reuse::maps(source))
+/// Which parameters each function owns. `owned[function][at]` is whether
+/// `function` owns its parameter at `at`. An external function owns none.
+#[derive(Clone)]
+pub(super) struct OwnedParameters {
+    by_function: Vec<Vec<bool>>,
+    counts: ReferenceCounts,
 }
 
-pub(super) fn owned_with_maps(source: &Program, maps: &super::reuse::Maps) -> Vec<Vec<bool>> {
-    let mut inference = Inference {
-        source,
-        wanted: super::reuse::wanted(source),
-        cycles: super::tail::cycles(source),
-        owned: initial_passing(source, maps),
-        borrows: Borrows::none(source),
-        lent: Lent::none(source),
-    };
-    let calls: Vec<_> = source
-        .functions()
-        .iter()
-        .map(|function| callees(source, function))
-        .collect();
-    for round in barb::rounds(&calls) {
-        let recursive = round.len() > 1 || calls[round[0].index()].contains(&round[0]);
-        inference.round(&round, recursive);
+impl std::ops::Index<FunctionId> for OwnedParameters {
+    type Output = [bool];
+
+    fn index(&self, function: FunctionId) -> &[bool] {
+        &self.by_function[function.index()]
     }
-    inference.owned
+}
+
+impl std::ops::IndexMut<FunctionId> for OwnedParameters {
+    fn index_mut(&mut self, function: FunctionId) -> &mut [bool] {
+        &mut self.by_function[function.index()]
+    }
+}
+
+impl OwnedParameters {
+    /// Finds them for a target that counts references by `counts`.
+    pub(super) fn of(source: &Program, counts: ReferenceCounts) -> Self {
+        Self::with_maps(source, &super::reuse::maps(source), counts)
+    }
+
+    /// [`Self::of`], where `maps` is already known to be the functions that
+    /// rewrite a list in place.
+    pub(super) fn with_maps(
+        source: &Program,
+        maps: &super::reuse::Maps,
+        counts: ReferenceCounts,
+    ) -> Self {
+        let mut inference = Inference {
+            source,
+            wanted: super::reuse::wanted(source),
+            cycles: super::tail::cycles(source),
+            owned: Self {
+                by_function: initial_passing(source, maps),
+                counts,
+            },
+            borrows: Borrows::none(source),
+            lent: Lent::none(source),
+        };
+        let calls: Vec<_> = source
+            .functions()
+            .iter()
+            .map(|function| callees(source, function))
+            .collect();
+        for round in barb::rounds(&calls) {
+            let recursive = round.len() > 1 || calls[round[0].index()].contains(&round[0]);
+            inference.round(&round, recursive);
+        }
+        inference.owned
+    }
+
+    /// Reads them from the parameters of `program`, where
+    /// [`super::contract::decide_passing`] stored them.
+    ///
+    /// # Panics
+    /// If they were not stored for a function.
+    pub(super) fn stored(program: &Program, counts: ReferenceCounts) -> Self {
+        let ids = program.functions.ids();
+        Self {
+            by_function: ids
+                .map(|id| super::contract::owned_by(program, id))
+                .collect(),
+            counts,
+        }
+    }
+
+    /// The `values` that `function` owns, where they are its parameters or
+    /// the arguments of a call to it.
+    pub(super) fn among<'a>(
+        &'a self,
+        function: FunctionId,
+        values: &'a [ValueId],
+    ) -> impl Iterator<Item = ValueId> + 'a {
+        values
+            .iter()
+            .zip(&self[function])
+            .filter(|&(_, &owned)| owned)
+            .map(|(&value, _)| value)
+    }
+
+    /// Whether a loop over a chain of cells, such as a list, can read them
+    /// without counting references.
+    ///
+    /// No cell is then freed until the loop ends, and the whole chain may be
+    /// freed at once. Only a runtime that counts inline does that without a
+    /// stack that grows with the chain.
+    fn loops_over_uncounted(&self) -> bool {
+        self.counts == ReferenceCounts::Inline
+    }
 }
 
 /// The functions `function` calls, in tail position or not, as often as it
@@ -152,7 +224,7 @@ struct Inference<'a> {
     wanted: Vec<bool>,
     /// The calls in cycles of tail calls, by caller.
     cycles: HashMap<FunctionId, Vec<Site>>,
-    owned: Vec<Vec<bool>>,
+    owned: OwnedParameters,
     borrows: Borrows,
     lent: Lent,
 }
@@ -188,7 +260,7 @@ impl Inference<'_> {
         };
         consumed_in(source, body, ownership, &mut consumed);
         let params = source.values(source.region(body).params);
-        for (&param, owns) in params.iter().zip(&mut self.owned[id.index()]) {
+        for (&param, owns) in params.iter().zip(&mut self.owned[id]) {
             if managed(source.class(param))
                 && !*owns
                 && (self.wanted[param.index()] || consumed.contains(&param))
@@ -210,11 +282,11 @@ impl Inference<'_> {
             return false;
         };
         self.lent
-            .infer(source, body, &self.owned[caller.index()], &self.borrows);
+            .infer(source, body, &self.owned[caller], &self.borrows);
         let mut changed = false;
         for site in sites {
             let args = source.values(site.args);
-            for (&arg, owns) in args.iter().zip(&mut self.owned[site.function.index()]) {
+            for (&arg, owns) in args.iter().zip(&mut self.owned[site.function]) {
                 if !*owns && managed(source.class(arg)) && !self.lent.is(arg) {
                     *owns = true;
                     changed = true;
@@ -269,7 +341,7 @@ impl Unclaimed {
     /// `immortal` is the values laid out before the program runs.
     pub(super) fn of(
         source: &Program,
-        owned: &[Vec<bool>],
+        owned: &OwnedParameters,
         borrows: &Borrows,
         immortal: Vec<bool>,
     ) -> Self {
@@ -285,7 +357,7 @@ impl Unclaimed {
             for (&param, &owns) in source
                 .values(source.region(body).params)
                 .iter()
-                .zip(taken(owned, id))
+                .zip(&owned[id])
             {
                 unclaimed.borrowed[param.index()] = held_by_address(source.class(param)) && !owns;
             }
@@ -411,7 +483,7 @@ pub(super) fn sequence_taken(op: &Op, operands: &[ValueId], out: &mut Vec<ValueI
 
 #[derive(Clone, Copy)]
 pub(super) struct Ownership<'a> {
-    pub(super) owned: &'a [Vec<bool>],
+    pub(super) owned: &'a OwnedParameters,
     pub(super) borrows: &'a Borrows,
 }
 
@@ -474,18 +546,12 @@ fn consumed_in(
 pub(super) fn leaving_taken(
     source: &Program,
     terminator: super::Terminator,
-    owned: &[Vec<bool>],
+    owned: &OwnedParameters,
     out: &mut Vec<ValueId>,
 ) {
     let leaving = source.values(terminator.values);
     match terminator.exit {
-        super::Exit::TailCall(function) => out.extend(
-            leaving
-                .iter()
-                .zip(taken(owned, function))
-                .filter(|&(_, &owned)| owned)
-                .map(|(&arg, _)| arg),
-        ),
+        super::Exit::TailCall(function) => out.extend(owned.among(function, leaving)),
         _ => out.extend_from_slice(leaving),
     }
 }
@@ -516,14 +582,9 @@ pub(super) fn taken_by(
         Op::Convert { value } if source.class(value) == source.class(results[0]) => {
             out.push(value);
         }
-        Op::Call { function, args, .. } => out.extend(
-            source
-                .values(args)
-                .iter()
-                .zip(taken(owned, function))
-                .filter(|&(_, &owned)| owned)
-                .map(|(&arg, _)| arg),
-        ),
+        Op::Call { function, args, .. } => {
+            out.extend(owned.among(function, source.values(args)));
+        }
         Op::Loop { initial, body } => out.extend(
             source
                 .values(initial)
@@ -618,7 +679,7 @@ fn loop_reads(
         taken_by(source, op, results, ownership, reads.consumed);
         match *op {
             Op::CellField { cell: holder, .. } | Op::BufferField { buffer: holder, .. }
-                if source.walks_borrow
+                if ownership.owned.loops_over_uncounted()
                     && matches!(continuation, Continuation::Tracked)
                     && held_by_address(source.class(results[0])) =>
             {
@@ -672,7 +733,7 @@ fn leaving_reads(
             .or_else(|| reads.walked.get(&value).copied());
         match from {
             Some(from) if from == at => {}
-            Some(from) if source.walks_borrow && at < params.len() => {
+            Some(from) if ownership.owned.loops_over_uncounted() && at < params.len() => {
                 reads.crossed.push(Crossing {
                     into: at,
                     from,
@@ -689,18 +750,13 @@ fn leaving_reads(
     }
 }
 
-/// Whether each parameter of `function` is owned.
-pub(super) fn taken(owned: &[Vec<bool>], function: FunctionId) -> &[bool] {
-    &owned[function.index()]
-}
-
 /// Which parameters each loop borrows, by its body, evaluated once for
 /// the whole program: a loop's after every loop within it, which reading
 /// it asks of.
 pub(super) struct Borrows(Vec<Option<Loan>>);
 
 impl Borrows {
-    pub(super) fn of(source: &Program, owned: &[Vec<bool>]) -> Self {
+    pub(super) fn of(source: &Program, owned: &OwnedParameters) -> Self {
         let mut borrows = Self::none(source);
         for function in source.functions() {
             if let Some(body) = function.body() {
@@ -716,7 +772,7 @@ impl Borrows {
     }
 
     /// Infer the loops within `region`.
-    fn visit(&mut self, source: &Program, region: RegionId, owned: &[Vec<bool>]) {
+    fn visit(&mut self, source: &Program, region: RegionId, owned: &OwnedParameters) {
         for (op, _) in source.walk(region) {
             match *op {
                 Op::If {

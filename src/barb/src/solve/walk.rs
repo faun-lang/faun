@@ -15,7 +15,7 @@ use crate::numeric::{
 };
 use crate::packs::{Layout, PackPosition};
 
-use super::state::{Joined, Record, Scope, Shape, State};
+use super::state::{CaseField, Joined, Record, Scope, Shape, State};
 use super::steps::Pair;
 use super::{Argument, PendingCall, RecordedBounds};
 use super::{
@@ -23,6 +23,7 @@ use super::{
     Propagation, SPECIALIZATION_BUDGET, WalkResult, started,
 };
 
+mod cases;
 mod grid;
 mod list_elements;
 pub(super) use grid::{has_coordinates, reads_coordinates};
@@ -118,6 +119,7 @@ enum Said {
     Holds(Constraint),
     Shift(Constraint),
     Within(usize, Bounds),
+    Case(CaseField),
     Differ(usize, usize),
 }
 
@@ -127,6 +129,10 @@ impl Said {
         match self {
             Self::Holds(Constraint { x, y, .. }) => Self::Holds(Constraint::difference(x, y, 0)),
             Self::Within(level, _) => Self::Within(level, Bounds::ANY),
+            Self::Case(field) => Self::Case(CaseField {
+                bounds: Bounds::ANY,
+                ..field
+            }),
             Self::Shift(_) | Self::Differ(..) => self,
         }
     }
@@ -140,6 +146,10 @@ impl Said {
             (Self::Within(level, first), Self::Within(_, second)) => {
                 Self::Within(level, first.and(second))
             }
+            (Self::Case(first), Self::Case(second)) => Self::Case(CaseField {
+                bounds: first.bounds.and(second.bounds),
+                ..first
+            }),
             _ => self,
         }
     }
@@ -168,6 +178,14 @@ fn both_said(first: &[Said], second: impl Iterator<Item = Said>) -> Vec<Said> {
 }
 
 fn join_said(first: &[Said], second: &[Said]) -> Vec<Said> {
+    let ruled_out = |field: &CaseField, said: &[Said]| {
+        said.iter().any(
+            |said| matches!(*said, Said::Within(at, tags) if at == field.value && field.is_ruled_out(tags)),
+        )
+    };
+    let only_second = second
+        .iter()
+        .filter(|said| matches!(said, Said::Case(field) if ruled_out(field, first)));
     first
         .iter()
         .filter_map(|&said| match said {
@@ -186,8 +204,17 @@ fn join_said(first: &[Said], second: &[Said]) -> Vec<Said> {
                 }
                 _ => None,
             }),
+            Said::Case(field) if ruled_out(&field, second) => Some(said),
+            Said::Case(field) => second.iter().find_map(|other| match other {
+                Said::Case(other) if other.is_with(&field) => Some(Said::Case(CaseField {
+                    bounds: field.bounds.or(other.bounds),
+                    ..field
+                })),
+                _ => None,
+            }),
             Said::Shift(_) | Said::Differ(..) => second.contains(&said).then_some(said),
         })
+        .chain(only_second.copied())
         .collect()
 }
 
@@ -242,6 +269,14 @@ struct Destructured {
 enum Continuation {
     Return,
     Resume,
+}
+
+/// An arm of `on` just walked, and the state it was entered from.
+#[derive(Clone, Copy)]
+struct Left<'a> {
+    on: Var,
+    arm: &'a Arm,
+    outer: &'a State,
 }
 
 struct FunctionWalk<'a> {
@@ -329,7 +364,7 @@ impl FunctionWalk<'_> {
             let least =
                 Bound::from(self.state.values[a].low) + Bound::from(self.state.values[b].low);
             for (anchor, low) in pair.anchors_past(starting, least) {
-                if !self.narrow(anchor, Bounds { low, high: None }) {
+                if !self.narrow(anchor, Bounds::new(low, None)) {
                     return false;
                 }
             }
@@ -719,12 +754,11 @@ impl FunctionWalk<'_> {
                     true
                 }
                 Said::Within(level, bounds) => self.narrow(level, bounds),
-                Said::Differ(a, b) => {
-                    let (first, second) = (self.state.values[a], self.state.values[b]);
-                    self.narrow(a, exclude(first, second))
-                        && self.narrow(b, exclude(second, first))
-                        && self.order_strictly(a, b)
+                Said::Case(field) => {
+                    self.state.keep_case(field);
+                    true
                 }
+                Said::Differ(a, b) => self.differ(a, b),
             };
             if !holds {
                 return false;
@@ -740,6 +774,13 @@ impl FunctionWalk<'_> {
             }
         }
         true
+    }
+
+    fn differ(&mut self, a: Var, b: Var) -> bool {
+        let (first, second) = (self.state.values[a], self.state.values[b]);
+        self.narrow(a, exclude(first, second))
+            && self.narrow(b, exclude(second, first))
+            && self.order_strictly(a, b)
     }
 
     /// Numbers that differ, one of them no greater than the other, are
@@ -779,6 +820,12 @@ impl FunctionWalk<'_> {
             (shift.x < level && shift.y < level && !outer.shifts.contains(&shift))
                 .then_some(Said::Shift(shift))
         }));
+        let cases = self.state.cases.iter();
+        said.extend(
+            cases
+                .filter(|field| field.value < level && !outer.cases.contains(field))
+                .map(|&field| Said::Case(field)),
+        );
         for pack in 0..outer.packs.len() {
             let (now, before) = (&self.state.packs[pack], &outer.packs[pack]);
             if Rc::ptr_eq(now, before) || now == before {
@@ -1035,10 +1082,7 @@ impl FunctionWalk<'_> {
             && let Ok(greatest) = u64::try_from(divisor.saturating_sub(1))
             && divisor > 0
         {
-            computed = computed.and(Bounds {
-                low: 0,
-                high: Some(greatest),
-            });
+            computed = computed.and(Bounds::new(0, Some(greatest)));
         }
         if let Some(count) = call.count
             && let [input] = stored.as_slice()
@@ -1131,7 +1175,7 @@ impl FunctionWalk<'_> {
             .get(callee)
             .copied()
             .flatten();
-        let bounds = length.bounds(inputs).and(Bounds { low: 0, high: cap });
+        let bounds = length.bounds(inputs).and(Bounds::new(0, cap));
         if callee == self.id {
             bounds.and(length.induction_bounds(self.plan.loops[callee].as_ref(), self.induction))
         } else {
@@ -1162,13 +1206,10 @@ impl FunctionWalk<'_> {
                 } else if self.no_more(atom, at) && !values[at].is_nothing() {
                     values[at] = Bounds::at(values[at].low);
                 } else if self.no_more(at, atom) && !values[at].is_nothing() {
-                    values[at] = values[at].high.map_or(
-                        Bounds {
-                            low: self.state.values[at].low,
-                            high: None,
-                        },
-                        Bounds::at,
-                    );
+                    values[at] = values[at]
+                        .high
+                        .map_or_else(|| Bounds::new(self.state.values[at].low, None), Bounds::at)
+                        .among(values[at]);
                 }
             }
         }
@@ -1480,14 +1521,14 @@ impl FunctionWalk<'_> {
 
     fn division_bounds(&self, args: &[Var]) -> Bounds {
         let high = self.counter_quotient(args[0], args[1]);
-        let mut bounds = Bounds { low: 0, high };
+        let mut bounds = Bounds::new(0, high);
         if let Some((low, high)) = self.midpoint(args) {
-            bounds = bounds.and(Bounds {
-                low: self.state.values[low].low,
-                high: self.state.values[high]
+            bounds = bounds.and(Bounds::new(
+                self.state.values[low].low,
+                self.state.values[high]
                     .high
                     .and_then(|high| high.checked_sub(1)),
-            });
+            ));
         }
         bounds
     }
@@ -1592,7 +1633,7 @@ impl FunctionWalk<'_> {
             (None, Some(SequenceOperation::Drop), &[length, index])
                 if stored.low == 0 && self.below_product(index, length) =>
             {
-                Bounds { low: 1, high: None }
+                Bounds::new(1, None)
             }
             (
                 Some(ArithmeticRecognition {
@@ -1640,7 +1681,7 @@ impl FunctionWalk<'_> {
             (Some(op @ (Operation::Mul | Operation::Div)), _) => {
                 if let Some(limit) = self.scale_limit(op, args) {
                     let high = self.state.values[limit].high;
-                    return stored.and(Bounds { low: 0, high });
+                    return stored.and(Bounds::new(0, high));
                 }
                 if op != Operation::Div {
                     return stored;
@@ -1782,13 +1823,13 @@ impl FunctionWalk<'_> {
                 continue;
             }
             if matches!(mode, MatchImplications::Track) {
-                let earlier = implications.len();
-                self.gather(&mut implications, found, result_shape, &outer, level);
-                // An arm whose result cannot occur adds nothing, and what its
-                // tail equals says nothing of the arms before it.
-                if let Some((_, said)) = implications[earlier..].last_mut() {
+                let outer = &outer;
+                let mut said = self.gather(found, result_shape, Left { on, arm, outer });
+                // An arm whose result cannot occur adds nothing.
+                if let Some((_, said)) = said.last_mut() {
                     said.extend(self.collect_implications(&arm.body.tail, level));
                 }
+                implications.append(&mut said);
             }
             self.state.truncate(level);
             if let Some(surviving) = &mut surviving {
@@ -1823,41 +1864,45 @@ impl FunctionWalk<'_> {
             .rev()
             .find(|arm| arm.scrutinee == value)
         else {
-            return self.records[value].clone();
+            let mut record = self.records[value].clone();
+            for field in self.state.cases.iter() {
+                if field.value == value
+                    && let Some(record) = &mut record
+                {
+                    Rc::make_mut(record).narrow_field(field.ctor, field.at, field.bounds);
+                }
+            }
+            return record;
         };
         let mut record = self.record_with_fields(*ctor, fields);
         record.elements = self.elements(value);
         Some(Rc::new(record))
     }
 
+    /// What each result `arm` can have says, where it answers `found`.
     fn gather(
         &self,
-        implications: &mut Implications,
         found: Bounds,
         result_shape: Option<Rc<Implications>>,
-        outer: &State,
-        level: usize,
-    ) {
+        Left { on, arm, outer }: Left<'_>,
+    ) -> Implications {
+        let level = outer.values.len();
         let said = self.said_since(outer, level);
         let Some(result_shape) = result_shape else {
-            implications.push((found, said));
-            return;
+            return vec![(found, said)];
         };
-        let before = |said: &Said| match *said {
-            Said::Holds(Constraint { x, y, .. }) | Said::Shift(Constraint { x, y, .. }) => {
-                x < level && y < level
-            }
-            Said::Within(at, _) => at < level,
-            Said::Differ(a, b) => a < level && b < level,
-        };
+        let mut implications = Vec::new();
         for (tags, inner) in result_shape.iter() {
             let tags = tags.and(found);
             if tags.is_nothing() {
                 continue;
             }
-            let inner = inner.iter().copied().filter(before);
+            let inner = inner
+                .iter()
+                .filter_map(|&said| self.outlasting(said, on, arm, level));
             implications.push((tags, both_said(&said, inner)));
         }
+        implications
     }
 
     fn collect_implications(&self, tail: &Term, level: usize) -> Vec<Said> {
@@ -1908,9 +1953,9 @@ impl FunctionWalk<'_> {
     fn ordered_product(&mut self, a: Var, b: Var, product: Bounds) -> bool {
         for (small, large) in [(a, b), (b, a)] {
             if self.difference(small, large) <= 0 {
-                let Bounds { low, high } = crate::backward::square_root(product);
-                return self.narrow(small, Bounds { low: 0, high })
-                    && self.narrow(large, Bounds { low, high: None });
+                let Bounds { low, high, .. } = crate::backward::square_root(product);
+                return self.narrow(small, Bounds::new(0, high))
+                    && self.narrow(large, Bounds::new(low, None));
             }
         }
         true
@@ -1968,7 +2013,7 @@ impl FunctionWalk<'_> {
                 self.bind_fields(on, arm, Bounds::NOTHING, Bounds::NOTHING);
             }
             Test::Step(rest) => {
-                if !self.narrow(on, Bounds { low: 1, high: None }) {
+                if !self.narrow(on, Bounds::new(1, None)) {
                     return false;
                 }
                 let less = self.state.values[on].down();
@@ -2061,14 +2106,10 @@ impl FunctionWalk<'_> {
                         .copied()
                         .or(within)
                         .unwrap_or_else(|| self.slot_bounds(on, arm, at, slot));
-                    tags.map_or(built, |count| {
-                        built.and(Bounds {
-                            low: 0,
-                            high: Some(count - 1),
-                        })
-                    })
+                    tags.map_or(built, |count| built.and(Bounds::new(0, Some(count - 1))))
                 }
             };
+            let stored = self.state.case_field((on, arm.ctor, at), stored);
             let place = self.layout().place(site);
             self.push(stored, place);
             self.records.push(nested);
@@ -2119,7 +2160,7 @@ pub(super) fn bounds_of(least: Option<Bound>, most: Option<Bound>) -> Bounds {
         Some(most) if most < 0 => return Bounds::NOTHING,
         Some(most) => u64::try_from(most).ok(),
     };
-    Bounds { low, high }
+    Bounds::new(low, high)
 }
 
 fn fewer(a: Bounds, b: Bounds) -> Bounds {
@@ -2131,10 +2172,7 @@ fn fewer(a: Bounds, b: Bounds) -> Bounds {
         (Some(high), None) | (None, Some(high)) => Some(high),
         (None, None) => None,
     };
-    Bounds {
-        low: a.low.min(b.low),
-        high,
-    }
+    Bounds::new(a.low.min(b.low), high)
 }
 
 fn operation(
@@ -2184,16 +2222,10 @@ fn exclude(stored: Bounds, other: Bounds) -> Bounds {
         return stored;
     }
     if stored.low == other.low {
-        return stored.and(Bounds {
-            low: stored.low.saturating_add(1),
-            high: None,
-        });
+        return stored.and(Bounds::new(stored.low.saturating_add(1), None));
     }
     if stored.high == Some(other.low) {
-        return stored.and(Bounds {
-            low: 0,
-            high: other.low.checked_sub(1),
-        });
+        return stored.and(Bounds::new(0, other.low.checked_sub(1)));
     }
     stored
 }
@@ -2204,15 +2236,7 @@ mod tests {
 
     #[test]
     fn says_both_once_of_each_subject() {
-        let within = |level, low, high| {
-            Said::Within(
-                level,
-                Bounds {
-                    low,
-                    high: Some(high),
-                },
-            )
-        };
+        let within = |level, low, high| Said::Within(level, Bounds::new(low, Some(high)));
         let holds = |x, y, bound| Said::Holds(Constraint::difference(x, y, bound));
         let first = [within(0, 2, 9), holds(0, 1, 0), Said::Differ(0, 1)];
         let second = [

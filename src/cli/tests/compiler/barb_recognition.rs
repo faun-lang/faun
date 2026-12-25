@@ -1,4 +1,5 @@
-//! Tests recognition through the frontend and the public Barb facts API.
+//! Tests which definitions Barb recognizes, using the frontend and Barb's
+//! public facts.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -67,14 +68,7 @@ const fn bit_count(count: barb::Count, bits: u16) -> barb::BitCount {
 fn every_bit_count() -> Package {
     let mut calls = String::new();
     for word in ["U8", "U16", "U32", "U64"] {
-        for method in [
-            "count_ones",
-            "count_zeros",
-            "trailing_zeros",
-            "trailing_ones",
-            "leading_zeros",
-            "leading_ones",
-        ] {
+        for method in ["count_ones", "trailing_zeros", "leading_zeros"] {
             write!(calls, " + {word}.wrap(n).{method}()").unwrap();
         }
     }
@@ -100,14 +94,15 @@ fn recognizes_bit_counts_at_each_width() {
             expected.insert(format!("U{bits}.{method}"), bit_count(count, bits));
         }
     }
-    // Each complement count counts the complement, so it is a call of a
-    // recognized count and not a count of its own.
     assert_eq!(found, expected);
 }
 
-/// Recognition is by shape, so x86-64, whose baseline has `bsf` and `bsr` but
-/// no `popcnt`, and the 6502, which has none, get the same counts. The
-/// machine tier decides which counts become instructions.
+/// Barb recognizes a bit count from the shape of its code, so every target gets
+/// the same facts. The machine tier later decides which counts become
+/// instructions.
+///
+/// Baseline x86-64 has `bsf` and `bsr` but no `popcnt`, and the 6502 has none
+/// of them.
 #[test]
 fn reports_same_counts_on_every_target() {
     let package = every_bit_count();
@@ -229,7 +224,7 @@ fn near_misses_run_their_bodies() {
     for name in names {
         assert!(!found.contains_key(name), "{name}: {found:?}");
     }
-    // With an argc of one, `w` is 0x58000.
+    // `w` is 0x58000 when the program has one argument, its own name.
     let w: u32 = 0x5_8000;
     let swar = |mask: u32, by: u32| {
         let a = w.wrapping_sub((w >> 1) & mask);
@@ -272,8 +267,9 @@ fn float_sign_keeps_signed_zero() {
     }
 }
 
-/// A complete binary tree built from a seed, and summed eight times, each
-/// pass mixing in its number: built once and read by a fold of its own.
+/// Builds a complete binary tree from a seed and sums it eight times. Each pass
+/// mixes its own number into the sum, so the tree is built once and read by a
+/// separate fold.
 const TREE: &str = r#"
     Tree : [Leaf(Nat), Node(Nat, Tree, Tree)].(
       new : (Nat, Nat) -> Tree
@@ -299,8 +295,8 @@ const TREE: &str = r#"
     )
 "#;
 
-/// Binary trees made and checked, a node at a time, as the benchmarks game's
-/// binary-trees does.
+/// Builds and checks binary trees one node at a time, like the binary-trees
+/// program of the benchmarks game.
 const CHECKED: &str = r#"
     Node : [Leaf, Node(Node, Node)]
 
@@ -344,7 +340,7 @@ fn private_folds_need_no_tree() {
 
 #[test]
 fn tree_facts_name_builder_and_reader() {
-    // The small target keeps the loop over the tree.
+    // The 6502 build keeps the loop over the tree.
     let roles = tree_roles("tree-roles-6502", TREE, &faun_mos6502::Mos6502Sim65);
     assert!(roles.contains(&barb::TreeRole::Builder));
     assert!(roles.contains(&barb::TreeRole::Reader));
@@ -413,7 +409,8 @@ const fn spelled(faun: &'static str, barb: &'static str) -> Spelling {
     Spelling { faun, barb }
 }
 
-/// These cover every float operation the standard has, at both formats.
+/// The two float formats. With `OPERATIONS` and `WIDE_OPERATIONS`, they cover
+/// every float operation in the standard library.
 const FLOATS: [Spelling; 2] = [spelled("F64", "Binary64"), spelled("F32", "Binary32")];
 const OPERATIONS: [Spelling; 10] = [
     spelled("add", "Add"),
@@ -427,10 +424,9 @@ const OPERATIONS: [Spelling; 10] = [
     spelled("ceil", "Integral(Up)"),
     spelled("truncate", "Integral(Toward)"),
 ];
-/// What only `F64` has, as `sin` and `cos` need it.
+/// The operations that only `F64` has. `sin` and `cos` use them.
 const WIDE_OPERATIONS: [Spelling; 1] = [spelled("product_error", "ProductError")];
 
-/// The operations of the float spelled `float`.
 fn operations(float: &str) -> impl Iterator<Item = Spelling> {
     let wide: &[Spelling] = if float == "F64" {
         &WIDE_OPERATIONS
@@ -440,13 +436,14 @@ fn operations(float: &str) -> impl Iterator<Item = Spelling> {
     OPERATIONS.into_iter().chain(wide.iter().copied())
 }
 
-/// An operation of a format, or `None` for the format's truncation.
+/// An operation on a format. `None` means the format's truncation.
 struct Recognized {
     operation: Option<&'static str>,
     format: &'static str,
 }
 
-/// Each format's truncation of a pattern to its integer part's magnitude.
+/// For each format, the function that turns a float's bit pattern into the
+/// magnitude of its integer part.
 const TRUNCATIONS: [Spelling; 2] = [
     spelled("truncated64", "Binary64"),
     spelled("truncated32", "Binary32"),
@@ -492,8 +489,8 @@ fn reference_fingerprints() -> BTreeMap<u128, Recognized> {
     known
 }
 
-/// Records the fingerprint of each of the standard's float operations and
-/// truncations in `program` in `known`, with what it is recognized as.
+/// Adds the fingerprint of each standard float operation and truncation to
+/// `known`, with the operation it stands for.
 fn record_standard(program: &barb::Program, known: &mut BTreeMap<u128, Recognized>) {
     for Spelling {
         faun: float,
@@ -528,7 +525,6 @@ fn record_standard(program: &barb::Program, known: &mut BTreeMap<u128, Recognize
     }
 }
 
-/// The fingerprint of the standard's definition called `name`.
 fn fingerprint(program: &barb::Program, name: &str) -> u128 {
     let id = program
         .function_ids()
@@ -625,9 +621,11 @@ fn program_calling(float: &str, method: &str) -> Package {
     )
 }
 
-/// Without this test, a library edit that changes a routine's code without
-/// blessing the table would silently leave float code on the software
-/// routines.
+/// The table of fingerprints must be regenerated when an edit to the library
+/// changes a routine's code.
+///
+/// Without this test, forgetting to do so would silently make float code use
+/// the slow software routines.
 #[test]
 fn recognizes_every_float_operation() {
     for Spelling {
@@ -643,8 +641,8 @@ fn recognizes_every_float_operation() {
             let name = format!("{float}.{method}");
             let optimized = optimize_package(&program_calling(float, method));
             let (program, facts) = (optimized.program(), optimized.facts());
-            // A recognized definition is never inlined, so one swept from a
-            // program that calls it was not recognized either.
+            // A recognized definition is never inlined. If a program calls one
+            // and the definition is gone, it wasn't recognized.
             let recognized = program
                 .function_ids()
                 .find(|&id| program.name(program.function(id).name) == name)
@@ -664,8 +662,9 @@ fn recognizes_every_float_operation() {
     }
 }
 
-/// The conversions of a program naming `cases` in turn, the last also what
-/// a number past them all becomes.
+/// Compiles functions that convert each case to its number and back, and
+/// returns the conversions Barb recognizes. Any number past the last becomes
+/// `H`.
 fn tag_conversions(name: &str, cases: &[(&str, u32)]) -> Vec<barb::TagConversion> {
     let (mut index, mut at) = (String::new(), String::new());
     for (case, number) in cases {
@@ -756,8 +755,8 @@ main!(host) -> (
 )
 "#;
 
-/// Arms a wildcard stands for are one, but not where they differ by which
-/// case each knows it is of.
+/// The cases that a wildcard covers normally share one arm. In `weighed`, the
+/// arm uses the case it matched, so sharing it would give wrong results.
 #[test]
 fn wildcard_arms_keep_their_cases() {
     let package = Package::new("wildcard-arms", WILDCARDS);
@@ -801,8 +800,9 @@ main!(host) -> (
 )
 "#;
 
-/// Only a walk answering one unit for each unit it reads, from zero, is the
-/// number it was passed.
+/// `of_nat` and `to_nat` rebuild a number unit by unit, so their result equals
+/// their argument. The other functions count two per unit, start from one, or
+/// skip units.
 #[test]
 fn recognizes_naturals_rebuilt_as_another_type() {
     let package = Package::new("own-natural", OWN_NATURAL);
@@ -856,8 +856,9 @@ main!(host) -> (
 )
 "#;
 
-/// `same` and the equality `differs` negates compare two cases; `close`
-/// also holds of two different ones, and runs its body.
+/// `same` and the generated `equals` hold only for equal cases, so they compile
+/// to a comparison of tags. `close` also holds for `A` and `B`, so its body
+/// must run.
 #[test]
 fn recognizes_comparisons_of_cases() {
     let package = Package::new("compared-cases", COMPARISONS);
@@ -884,10 +885,11 @@ fn recognizes_comparisons_of_cases() {
     );
 }
 
-/// Narrowing that has not settled can leave a definition's parameter
-/// bounds short of what a call passes it: here what is reversed onto,
-/// which grows a byte at a time to the text's length. Every call passes
-/// what its callee's bounds hold.
+/// The optimizer narrows the bounds of parameters. If narrowing stops before it
+/// settles, a parameter's bounds may exclude a value that a call passes.
+///
+/// Here that parameter is the list that a reversal builds up, which grows one
+/// byte at a time to the length of the text.
 #[test]
 fn every_call_passes_what_its_callee_holds() {
     let package = Package::new(
@@ -911,10 +913,12 @@ fn every_call_passes_what_its_callee_holds() {
     assert_eq!(barb::test_support::unheld_call(&optimized, &target), None);
 }
 
-/// A call in code never reached passes nothing, so what its other
-/// arguments are said to hold is not held against its callee: a case of
-/// `T1` never built, whose text printing it escapes, and a list of more
-/// elements than any can have, flattened.
+/// A call that can never run passes no values, so its arguments don't have to
+/// fit the callee's bounds.
+///
+/// The first program has a case of `T1` that is never built, though the code
+/// that prints it escapes its string. The second flattens a list longer than
+/// any list can be.
 #[test]
 fn calls_never_reached_pass_nothing() {
     let never_built = r#"
@@ -959,8 +963,8 @@ fn calls_never_reached_pass_nothing() {
     }
 }
 
-/// Each walk's name, equations, the two lists it is called with, and
-/// whether it passes over their common prefix.
+/// The name of each walk, its equations, the two lists it is called with, and
+/// whether it can skip their common prefix.
 const WALKS: [(&str, &str, &str, bool); 4] = [
     (
         "order",
@@ -1011,9 +1015,9 @@ const WALKS: [(&str, &str, &str, bool); 4] = [
     ),
 ];
 
-/// A function of two sequences passes over their common first elements
-/// only where equal first elements lead to the call on both rests and
-/// nothing else.
+/// A function of two lists can skip their common prefix only if two equal first
+/// elements lead straight to the call on both rests. `counted` also adds one,
+/// and `unequal` stops at the first equal pair.
 #[test]
 fn recognizes_walks_past_common_prefixes() {
     for (name, source, lists, recognized) in WALKS {
@@ -1142,10 +1146,7 @@ fn recursive_children_keep_their_own_count() {
     let ctor = program.ctor_at(<barb::TypeId as barb::index::Id>::at(tree), 0);
     assert_eq!(
         facts.field_bounds(program, ctor, 0),
-        barb::Bounds {
-            low: 0,
-            high: Some(3)
-        }
+        barb::Bounds::new(0, Some(3))
     );
     assert!(
         program
@@ -1304,7 +1305,6 @@ fn a_second_tree_match_keeps_the_original_tree() {
     assert_eq!(package.compile().run(&[3]).written, "leaf");
 }
 
-/// The standard's truncation of each format is recognized.
 #[test]
 fn recognizes_the_standard_truncation() {
     for Spelling {
@@ -1336,8 +1336,9 @@ fn recognizes_the_standard_truncation() {
     }
 }
 
-/// A definition that answers the shape of a truncation by other code is
-/// not recognized as one.
+/// `cut` handles a float's bits the way the standard truncation does, but
+/// rounds where the standard cuts. Recognizing it by its shape alone would
+/// change its result.
 #[test]
 fn declines_code_shaped_like_a_truncation() {
     let lookalike = Package::new(

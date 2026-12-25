@@ -1,4 +1,4 @@
-//! A number stepped to the next is stepped after its last read.
+//! Moves the step of a counter after the last read of its old value.
 //!
 //! ```text
 //! next = at + by              store(base + at, 0)
@@ -6,14 +6,14 @@
 //! again(next)                 again(next)
 //! ```
 //!
-//! On the left both numbers are held across the store, so each needs a
-//! register, and one is copied to the other for the next time round. On the
-//! right the step takes over the register of what it steps.
+//! On the left, both numbers are in use during the store. Each needs a
+//! register, and one is copied to the other for the next round. On the right,
+//! the step can reuse the register of the old value.
 //!
-//! A sum or a difference waits for the last read of an operand its region
-//! writes, if nothing reads the step before then and its other operand is
-//! held as long anyway. A comparison keeps its place before the branch on
-//! it, so the step goes after both.
+//! A sum or a difference moves after the last read of an operand that its
+//! region defines. Nothing may read the step before then, and its other operand
+//! must stay in use that long anyway. If the last read is a comparison, the
+//! step goes after the branch on it, so that the two stay together.
 
 use super::{Binary, Op, Program, RegionId, ValueId};
 
@@ -45,15 +45,17 @@ pub(crate) fn late_steps(mut program: Program) -> Program {
     program
 }
 
-/// Where each value is read, as places in the region that writes it. What a
-/// branch or a loop reads inside is read where it stands, and what a region
-/// ends with is read past its last instruction.
+/// The first and last read of each value, as positions in the region that
+/// defines it.
+///
+/// A read inside a branch or a loop counts at the position of that branch or
+/// loop. A read by the region's exit counts after its last instruction.
 struct Reads {
     home: Vec<Option<RegionId>>,
     first: Vec<usize>,
     last: Vec<usize>,
     constant: Vec<bool>,
-    /// Whether memory is read or written at each value, or at a sum of it.
+    /// Whether each value, or a sum with it, is used as an address.
     addresses: Vec<bool>,
 }
 
@@ -74,7 +76,7 @@ impl Reads {
         reads
     }
 
-    /// `standing` is the place reached in each region around `id`.
+    /// `standing` has the current position in each region around `id`.
     fn visit(&mut self, program: &Program, id: RegionId, standing: &mut [usize]) {
         let region = program.region(id);
         for &param in program.values(region.params) {
@@ -120,8 +122,9 @@ impl Reads {
         *last = at.max(*last);
     }
 
-    /// A number is still held where its conversion is read, and where the
-    /// address made from it is: a target reads `base + at` as one operand.
+    /// Extends the last read of each value to that of its conversion, and to
+    /// that of an address computed from it. A target reads `base + at` as one
+    /// operand, so `at` stays in use until then.
     fn follow(&mut self, program: &Program, region: RegionId) {
         for at in program.region(region).ops.range().rev() {
             let op = &program.ops[at];
@@ -153,7 +156,7 @@ impl Reads {
         }
     }
 
-    /// The place the step at `at` in `region` moves past, if it moves.
+    /// Returns the position that the step at `at` moves behind, if it moves.
     fn waits_until(&self, program: &Program, region: RegionId, at: usize) -> Option<usize> {
         let Op::Binary {
             op: step @ (Binary::Add | Binary::Sub),

@@ -4,12 +4,12 @@ use super::{
     Signature, Specializer, Symbol, Type, TypeKind, View, defect, match_signature, match_type,
     scheme_result, substitute_type, t,
 };
-use crate::diagnostic::Message;
 use faun_diagnostics::literals::{LiteralElaborationError, NumeralForm, not_numeric};
+use faun_diagnostics::numerals::because_of_call;
 
 impl<'a> Specializer<'a> {
-    /// A numeral at its type here: elaborated by checking where that type
-    /// was known there, and here where it was generic.
+    /// Builds a numeral that was generic when it was checked, at the type it
+    /// has in this specialization. Checking has already built the others.
     pub(super) fn numeral(
         &mut self,
         module: ModuleId,
@@ -24,7 +24,9 @@ impl<'a> Specializer<'a> {
                 }
                 _ => None,
             }
-            .ok_or_else(|| self.not_numeric(ty, NumeralForm::Decimal).at(module, span))?;
+            .ok_or_else(|| {
+                self.not_numeric(ty, NumeralForm::Decimal, ModuleSite { module, span })
+            })?;
             let literal =
                 crate::blessed::decimal(numeral.magnitude.clone(), scale, numeral.sign, float);
             return self.literal(module, span, &literal, ty);
@@ -41,9 +43,8 @@ impl<'a> Specializer<'a> {
         )
     }
 
-    /// A numeral with no point, `magnitude` negated or not and written as
-    /// a character literal or not, at `ty`, which must be one a numeral can
-    /// be.
+    /// Builds a whole numeral of type `ty`, which may be negative or written as
+    /// a character. It is an error if a numeral can't have that type.
     pub(super) fn natural_numeral(
         &mut self,
         module: ModuleId,
@@ -53,7 +54,7 @@ impl<'a> Specializer<'a> {
     ) -> Result<Expr, PassError> {
         let kind = self
             .numeral_type(ty)
-            .ok_or_else(|| self.not_numeric(ty, NumeralForm::Whole).at(module, span))?;
+            .ok_or_else(|| self.not_numeric(ty, NumeralForm::Whole, ModuleSite { module, span }))?;
         if numeral.notation == Notation::Character {
             crate::blessed::character(&numeral.magnitude, kind, self.prelude)
                 .map_err(|failure| failure.at(module, span))?;
@@ -78,15 +79,22 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    fn not_numeric(&self, ty: Type, form: NumeralForm) -> Message {
+    fn not_numeric(&self, ty: Type, form: NumeralForm, at: ModuleSite) -> PassError {
         let name = match ty.kind() {
             TypeKind::Named(name, _) => Some(self.symbols.spelling(*name)),
             _ => None,
         };
-        not_numeric(name, form)
+        let error = not_numeric(name, form).at(at.module, at.span);
+        match (self.work.current_call(), name) {
+            (Some((definition, called)), Some(name)) => {
+                because_of_call(error, called, self.symbols.spelling(definition), name)
+            }
+            _ => error,
+        }
     }
 
-    /// `low <= high` at `ty`: the `le` view of what `ty`'s `compare` answers.
+    /// Builds the test `low <= high` for values of type `ty`. It calls the
+    /// type's `compare`, and then `le` on the `Order` that this returns.
     pub(super) fn at_most(
         &mut self,
         site: ModuleSite,
@@ -241,8 +249,8 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// The literal building what `from_nat` answers `Ok` with for the
-    /// number `written` at `expected`, rejected where it answers `Error`.
+    /// Returns a literal for the value in the `Ok` that `from_nat` returns for
+    /// the number `written`. It is an error if `from_nat` returns an `Error`.
     pub(super) fn narrowed(
         &self,
         module: ModuleId,
@@ -280,7 +288,7 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// What `from_nat` answers for `written` at `expected`.
+    /// Runs `from_nat` on `written`, for the type `expected`.
     pub(super) fn converted(
         &self,
         site: ModuleSite,

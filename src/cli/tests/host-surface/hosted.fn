@@ -1,17 +1,21 @@
-# What an operating-system host provides beyond streams: places in files, the
-# generator, the monotonic clock and the wall clock, each field's and
-# method's type spelled out.
+# Checks the types of what an operating-system host provides beyond streams:
+# reading and writing at a position in a file, renaming files, random bytes, the
+# monotonic clock, the wall clock and the environment. Each definition writes
+# out the type of one field or method.
 
 import faun.host {
   Host,
+  Environment,
   Files,
   InputFile,
   EditFile,
   EditMode.*,
   Chunk,
+  OutputFile,
   OpenError,
   ReadError,
   WriteError,
+  SyncError,
   CloseError,
   Entropy,
   MonotonicClock,
@@ -22,6 +26,18 @@ import faun.host {
 
 files_open_edit! : (Files, Str, EditMode) => Result(EditFile, OpenError)
 files_open_edit!(files, name, mode) -> files.open_edit!(name, mode)
+
+files_rename! : (Files, Str, Str) => Result({}, OpenError)
+files_rename!(files, from, to) -> files.rename!(from, to)
+
+files_remove! : (Files, Str) => Result({}, OpenError)
+files_remove!(files, name) -> files.remove!(name)
+
+output_sync! : OutputFile => Result({}, SyncError)
+output_sync!(file) -> file.sync!()
+
+edit_sync! : EditFile => Result({}, SyncError)
+edit_sync!(file) -> file.sync!()
 
 edit_modes : List(EditMode)
 edit_modes = [Existing, ExistingOrNew]
@@ -53,10 +69,10 @@ entropy_bytes!(entropy, count) -> entropy.bytes!(count)
 monotonic_now! : MonotonicClock => Instant
 monotonic_now!(clock) -> clock.now!()
 
-monotonic_sleep_until! : (MonotonicClock, Instant) => {}
+monotonic_sleep_until! : (MonotonicClock, Instant) => Result({}, [Stopped])
 monotonic_sleep_until!(clock, deadline) -> clock.sleep_until!(deadline)
 
-monotonic_sleep! : (MonotonicClock, Duration) => {}
+monotonic_sleep! : (MonotonicClock, Duration) => Result({}, [Stopped])
 monotonic_sleep!(clock, duration) -> clock.sleep!(duration)
 
 host_wall_clock : Host -> WallClock
@@ -64,5 +80,29 @@ host_wall_clock(host) -> host.wall_clock
 
 wall_clock_now! : WallClock => Timestamp
 wall_clock_now!(clock) -> clock.now!()
+
+host_environment! : Host => Environment
+host_environment!(host) -> host.environment!()
+
+environment_empty : Environment
+environment_empty = Environment.empty
+
+environment_of_entries : List(List(U8)) -> Environment
+environment_of_entries(entries) -> Environment.of_entries(entries)
+
+environment_entries : Environment -> List(List(U8))
+environment_entries(environment) -> environment.entries()
+
+environment_get : (Environment, Str) -> Result(List(U8), [Missing])
+environment_get(environment, name) -> environment.get(name)
+
+environment_insert : (Environment, Str, List(U8)) -> Environment
+environment_insert(environment, name, value) -> environment.insert(name, value)
+
+environment_remove : (Environment, Str) -> Environment
+environment_remove(environment, name) -> environment.remove(name)
+
+environment_keep : (Environment, List(Str)) -> Environment
+environment_keep(environment, names) -> environment.keep(names)
 
 main!(host) -> host.exit!(0)

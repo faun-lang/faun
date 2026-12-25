@@ -1,4 +1,4 @@
-//! Fold a list while it is read, without holding it.
+//! Fold a list while it is being read, so the list is never built.
 //!
 //! ```text
 //! lines(from, acc) = match read!(from)     carry(from, state) = match read!(from)
@@ -9,15 +9,16 @@
 //!   Ok(xs) => fold(xs, state) .. }           Ok(folded) => folded .. }
 //! ```
 //!
-//! [`super::fuse`] joins a producer that is pure and whose result is the
-//! list. Here the producer is the library's own loop whose only effects are
-//! reads, as the language lets pure work on what a read returned run while
-//! the reading goes on. It returns without its list only where a read failed
-//! or the bytes are not text, which drops the steps so far.
+//! [`super::fuse`] combines a pure producer that returns the list itself. The
+//! producer here is a loop from the standard library whose only effects are
+//! reads. The language allows pure work on the data of a read to run while
+//! reading continues. The loop returns without its list only if a read fails or
+//! the bytes aren't text. The steps already done are then dropped.
 //!
-//! The fold has to run whenever the loop returns its list: a condition of the
-//! program between them may be what keeps a step from running. Nor may an
-//! effect come between them, but for closing what was read.
+//! The fold must run whenever the loop returns its list. If the program tests
+//! something in between, that test may exist to prevent a step from running. No
+//! effect may come between the loop and the fold either, except closing what
+//! was read.
 
 use super::together::{field, projection};
 use super::{
@@ -26,7 +27,8 @@ use super::{
 };
 use crate::{CtorId, Range, TypeId};
 
-/// Join each such loop to its fold, late, when both are simplified.
+/// Combines each such loop with its fold. This runs late, when both are
+/// simplified.
 pub(crate) fn carry(program: &mut Program) {
     let mut carrying = Carrying {
         fusion: Fusion::new(program, None),
@@ -46,13 +48,14 @@ pub(crate) fn carry(program: &mut Program) {
     }
 }
 
-/// A loop that reads, only appends to one parameter and returns it in a field.
+/// A loop that reads, only appends to one parameter, and returns that parameter
+/// in a field of its result.
 #[derive(Clone)]
 struct Loop {
     list: usize,
     append: ExprId,
     returned: Returned,
-    /// The results without the list.
+    /// The results that don't contain the list.
     failures: Vec<ExprId>,
 }
 
@@ -62,21 +65,23 @@ struct Returned {
     field: usize,
 }
 
-/// A call of a loop, the match on its result and the fold of its list.
+/// A call of a loop, the match on its result, and the fold of its list.
 struct Site {
     build: FnId,
     fold: FnId,
     matched: ExprId,
     folded: ExprId,
-    /// The calls that measure the list, where the fold then counts it too.
+    /// The calls that return the list's length. If there are any, the fold also
+    /// counts the elements.
     sizes: Vec<ExprId>,
-    /// The fold's first state, and what wrote each local down to there.
+    /// The arguments of the fold after the list, and the expression that bound
+    /// each local in scope there.
     states: Vec<Atom>,
     written: Vec<Option<ExprId>>,
 }
 
-/// The locals in scope: what stands for each in the body being written, and
-/// what wrote it.
+/// The locals in scope: the atom that replaces each in the new body, and the
+/// expression that bound it.
 #[derive(Clone)]
 struct Locals {
     atoms: Vec<Atom>,
@@ -86,8 +91,15 @@ struct Locals {
 struct Carrying<'a> {
     fusion: Fusion<'a>,
     loops: HashMap<FnId, Option<Loop>>,
-    /// Each loop with a fold's state in place of its list.
+    /// The copies of loops in which a fold's state replaces the list, by loop
+    /// and fold.
     carried: HashMap<(FnId, FnId), FnId>,
+}
+
+/// Whether `id` is the routine every target that provides it calls `name`.
+fn provided(program: &Program, id: FnId, name: &str) -> bool {
+    let provider = program.function(id).provider();
+    provider.is_some_and(|provider| program.name(provider) == name)
 }
 
 fn local(level: usize) -> Atom {
@@ -121,7 +133,8 @@ impl Carrying<'_> {
         self.loops.remove(&id);
     }
 
-    /// `body` with its first site rewritten, where it has one.
+    /// Returns `body` with its first site rewritten, or `None` if it has no
+    /// site.
     fn body(&mut self, body: Body, mut locals: Locals, level: usize) -> Option<Body> {
         let mut scope = Scope::at(level);
         let mut exprs = self.fusion.program.bindings(body.bindings).to_vec();
@@ -147,7 +160,7 @@ impl Carrying<'_> {
         changed.then(|| copy::close(self.fusion.program, scope, result))
     }
 
-    /// A match with a site in one of its arms, rewritten there.
+    /// Rewrites the first site in the arms of a match.
     fn arms(&mut self, expr: ExprId, locals: &Locals, scope: &mut Scope) -> Option<Atom> {
         let Expr::Match(on, arms) = self.fusion.program.expr(expr) else {
             return None;
@@ -170,7 +183,8 @@ impl Carrying<'_> {
         Some(copy::push(self.fusion.program, scope, matched))
     }
 
-    /// The site that starts with the first of `exprs`, the rest of a body.
+    /// Returns the site whose loop is called by the first of `exprs`. The
+    /// others are the expressions that follow in the same body.
     fn site(&mut self, exprs: &[ExprId], locals: &Locals) -> Option<Site> {
         let (&call, after) = exprs.split_first()?;
         let Expr::Call(build, args) = self.fusion.program.expr(call) else {
@@ -213,7 +227,8 @@ impl Carrying<'_> {
         })
     }
 
-    /// `fold`, counting the elements too where `sizes` measure the list.
+    /// Returns `fold`, or a version that also counts the elements if `sizes`
+    /// isn't empty.
     fn counting(&mut self, fold: FnId, sizes: &[ExprId]) -> Option<FnId> {
         self.fusion.fold(fold)?;
         let Some(&size) = sizes.first() else {
@@ -223,10 +238,12 @@ impl Carrying<'_> {
         self.fusion.counted(fold, length)
     }
 
-    /// The one expression that reads `level`, where it runs whenever `exprs`
-    /// do and before any effect but closing one of `read`, and those after it
-    /// that measure `level`. `written` is extended to what it has in scope, and
-    /// `read` to the fields of those.
+    /// Returns the one expression that uses the list `level`, and the calls
+    /// that take its length.
+    ///
+    /// The expression must run whenever `exprs` do. No effect may come before
+    /// it, except closing a local in `read`. `written` and `read` are extended
+    /// with the locals that are in scope at the expression.
     fn only_reader(
         &self,
         exprs: &[ExprId],
@@ -275,7 +292,7 @@ impl Carrying<'_> {
         None
     }
 
-    /// `id` and every definition that it calls, however far down.
+    /// Returns `id` and every definition it can reach through calls.
     fn reached(&self, id: FnId) -> Vec<FnId> {
         let program = &*self.fusion.program;
         let mut reached = vec![id];
@@ -294,37 +311,39 @@ impl Carrying<'_> {
         reached
     }
 
-    /// Whether `expr` closes one of `read`, as `close!` does wherever a
-    /// target provides it.
+    /// Returns whether `expr` calls the target's `close!` on a local in `read`.
     fn closes(&self, expr: ExprId, read: &[usize]) -> bool {
         let program = &*self.fusion.program;
         let Expr::Call(callee, args) = program.expr(expr) else {
             return false;
         };
-        let provider = program.function(callee).provider();
-        provider.is_some_and(|name| program.name(name) == "close!")
+        provided(program, callee, "close!")
             && matches!(program.atoms(args), [handle] if read.contains(&handle.0.index()))
     }
 
-    /// Whether every effect of `id` is a target's read.
+    /// Returns whether the only effects that `id` can have are reads by the
+    /// target and waits until there is something to read. Such a wait only
+    /// takes time.
     fn only_reads(&self, id: FnId) -> bool {
         let program = &*self.fusion.program;
         self.reached(id).into_iter().all(|id| {
-            self.fusion.pure[id.index()]
+            self.fusion.pure.contains(id)
                 || program.function(id).body().is_some()
                 || crate::filled::filled_parameter(program, id).is_some()
+                || provided(program, id, "poll!")
+                || provided(program, id, "wait_readable!")
         })
     }
 
     fn observable(&self, expr: ExprId) -> bool {
         let program = &*self.fusion.program;
         walk::nested(program, [expr]).any(|expr| {
-            matches!(program.expr(expr), Expr::Call(callee, _) if !self.fusion.pure[callee.index()])
+            matches!(program.expr(expr), Expr::Call(callee, _) if !self.fusion.pure.contains(callee))
         })
     }
 
-    /// Write `exprs`, whose first is the call of the loop at `site`, with the
-    /// fold's result in place of the list.
+    /// Writes `exprs` with the fold's result in place of the list. The first of
+    /// `exprs` is the call of the loop at `site`.
     fn join(
         &mut self,
         exprs: &[ExprId],
@@ -366,7 +385,8 @@ impl Carrying<'_> {
         result
     }
 
-    /// The call of `carried` for `call`, starting from the fold's first state.
+    /// Returns the call of `carried` that replaces `call`, starting from the
+    /// fold's first state.
     fn call(
         &mut self,
         call: ExprId,
@@ -434,7 +454,6 @@ impl Carrying<'_> {
         };
         let body = copy::body(program, body, locals, params.len(), Some(&mut edit));
         program.replace_body(id, body);
-        self.fusion.pure.push(false);
         self.carried.insert((build, fold), id);
         id
     }
@@ -450,7 +469,7 @@ impl Carrying<'_> {
     fn find_loop(&self, id: FnId) -> Option<Loop> {
         let program = &*self.fusion.program;
         let body = program.function(id).body()?;
-        let reads = program.function(id).in_library && !self.fusion.pure[id.index()];
+        let reads = program.function(id).in_library && !self.fusion.pure.contains(id);
         if !reads || !walk::calls(program, body, id) || !self.only_reads(id) {
             return None;
         }
@@ -490,7 +509,8 @@ impl Carrying<'_> {
     }
 }
 
-/// A loop being written as `id`, with a fold's state in place of its list.
+/// A copy of the loop `build`, declared as `id`, in which the state of `fold`
+/// replaces the list.
 struct Writing {
     read: Loop,
     build: FnId,
@@ -532,7 +552,8 @@ impl Writing {
         }
     }
 
-    /// The fold's step on `element`, going on to the next round with `next`.
+    /// Writes the fold's step on `element`. Its recursive call becomes the
+    /// loop's next iteration, with the arguments `next`.
     fn advance(
         &self,
         program: &mut Program,
@@ -553,12 +574,14 @@ impl Writing {
         let mut locals = self.fold_locals();
         locals.extend(fields);
         copy::into(program, self.step.item, locals, scope, Some(&mut edit));
-        // The step ends in a call or a match, which has to stay a tail.
+        // The step's last expression must stay in tail position, so it is
+        // returned instead of bound.
         scope.level -= 1;
         program.expr(scope.bindings.pop().expect("the step's result"))
     }
 
-    /// The fold's parameters, whose first is the list.
+    /// Returns the atoms for the fold's parameters. The first is the list,
+    /// which nothing may read.
     fn fold_locals(&self) -> Vec<Atom> {
         let mut locals = vec![UNREAD];
         locals.extend(&self.states);
@@ -567,7 +590,8 @@ impl Writing {
 }
 
 impl Locals {
-    /// What is passed as `args`, itself or in a type that wraps it.
+    /// Returns the locals passed as `args`, and the fields of any that were
+    /// constructed here.
     fn reached_by(&self, program: &Program, args: Range) -> Vec<usize> {
         let mut reached = Vec::new();
         for atom in program.atoms(args) {
@@ -585,8 +609,8 @@ impl Locals {
         self.written.push(written);
     }
 
-    /// The locals in `arm` of a match that takes `level`, and the level its
-    /// first binding takes.
+    /// Returns the locals in scope in `arm`, and the level of the arm's first
+    /// binding. `level` is the level that the match binds.
     fn within(&self, program: &Program, arm: &Arm, level: usize) -> (Self, usize) {
         let mut inner = self.clone();
         let fields = program.fields(arm.ctor).len();
@@ -604,7 +628,6 @@ fn callee(program: &Program, expr: ExprId) -> Option<FnId> {
     }
 }
 
-/// The arm for `ctor`, where `expr` is a match with one.
 fn arm_of(program: &Program, expr: ExprId, ctor: CtorId) -> Option<Arm> {
     let Expr::Match(_, arms) = program.expr(expr) else {
         return None;
@@ -622,7 +645,8 @@ fn exprs_of(program: &Program, body: Body) -> Vec<ExprId> {
     exprs
 }
 
-/// Whether `atom` was in scope before `level`, or is known at any point.
+/// Returns whether `atom` was in scope before `level`, or is built from
+/// constants and such atoms alone.
 fn known(program: &Program, atom: Atom, level: usize, written: &[Option<ExprId>]) -> bool {
     atom.0.index() < level
         || written[atom.0.index()].is_some_and(|expr| match program.expr(expr) {
@@ -635,7 +659,7 @@ fn known(program: &Program, atom: Atom, level: usize, written: &[Option<ExprId>]
         })
 }
 
-/// Write what is [`known`] where only `atoms` are in scope.
+/// Writes an atom that is [`known`] into a scope that has only `atoms`.
 fn copy_known(
     program: &mut Program,
     atom: Atom,
@@ -661,30 +685,31 @@ fn copy_known(
     copy::push(program, scope, expr)
 }
 
-/// Reading a definition as a [`Loop`] that builds the parameter `list`.
+/// Checks that a definition is a [`Loop`] that builds the parameter `list`.
 struct Building<'a> {
     fusion: &'a Fusion<'a>,
     id: FnId,
     list: usize,
     append: Option<ExprId>,
-    /// How many calls pass the longer list on.
+    /// The number of recursive calls that pass the longer list.
     pushed: usize,
     returned: Option<Returned>,
     failures: Vec<ExprId>,
 }
 
 impl Building<'_> {
-    /// Whether `body`, whose first binding takes `level`, ends every path
-    /// with the loop again or the list in one field. `longer` is the local
-    /// that has the list with one more element.
+    /// Returns whether every path of `body` ends in a recursive call, returns
+    /// the list in a single field, or returns a result without the list.
+    ///
+    /// `level` is the level of the first binding. `longer` is the local that
+    /// contains the list with one more element.
     fn body(&mut self, body: Body, mut level: usize, mut longer: Option<usize>) -> bool {
         let program = &*self.fusion.program;
         let list = local(self.list);
         for &expr in program.bindings(body.bindings) {
             if self.append.is_none()
                 && let Expr::Call(callee, args) = program.expr(expr)
-                && self.fusion.recognised.sequences.get(callee.index())
-                    == Some(&Some(SequenceOperation::Append))
+                && self.fusion.recognised.sequence(callee) == Some(SequenceOperation::Append)
                 && let &[first, element] = program.atoms(args)
                 && first == list
                 && element != list

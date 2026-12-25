@@ -1,5 +1,5 @@
-//! Carry the address a counter reaches in place of the counter, where a loop
-//! uses it for nothing else.
+//! Replaces a loop counter with the address it reaches, if the counter has no
+//! other use.
 //!
 //! ```text
 //! loop(i = 0):                            loop(at = base):
@@ -19,8 +19,9 @@ use crate::ir::{
     ValueId,
 };
 
-/// `indexed` says whether a load reaches a base plus an index scaled by up to
-/// eight in one instruction, so that such an address need not be carried.
+/// Rewrites the loops of `source`. If `indexed` is set, a load can add an index
+/// scaled by up to eight to a base in one instruction, so those addresses
+/// aren't carried.
 pub(in crate::ir) fn carry(source: &Program, indexed: bool) -> Option<Program> {
     let loops: Vec<_> = source
         .ops
@@ -56,8 +57,9 @@ pub(in crate::ir) fn carry(source: &Program, indexed: bool) -> Option<Program> {
     })
 }
 
-/// Whether a loop tests a parameter before its round. One that tests the next
-/// index at the end keeps its index, which the 6502 steps in `Y`.
+/// Returns whether the loop tests a parameter before the rest of the iteration.
+/// A loop that tests the next index at its end keeps the index, because the
+/// 6502 steps it in `Y`.
 fn tests_first(source: &Program, body: RegionId) -> bool {
     let params = source.values(source.region(body).params);
     source.ops(body).iter().any(|op| {
@@ -66,8 +68,8 @@ fn tests_first(source: &Program, body: RegionId) -> bool {
     })
 }
 
-/// What an address adds to a multiple of the index: values known before the
-/// loop, each with what it is multiplied by.
+/// The part of an address that doesn't depend on the index. Each value is known
+/// before the loop and has a factor.
 #[derive(Default, PartialEq, Eq)]
 struct Base(Vec<(ValueId, u64)>);
 
@@ -101,16 +103,18 @@ struct Sum {
     offset: u64,
 }
 
-/// A loop parameter replaced by the address it reaches.
+/// A loop parameter that is replaced by the address it reaches.
 struct Cursor {
     at: usize,
     base: Base,
     stride: u64,
-    /// Each address of the loop this one reaches, and how far past it.
+    /// The loop's addresses that this one reaches, each with its constant
+    /// offset.
     reached: Map<ValueId, u64>,
-    /// What only the addresses and the index's own step read.
+    /// The values that are only read by these addresses or by the index's own
+    /// step.
     dead: Set<ValueId>,
-    /// What each round adds to the index.
+    /// The amount each iteration adds to the index.
     step: u64,
     end: Option<End>,
 }
@@ -120,18 +124,19 @@ struct End {
     limit: ValueId,
 }
 
-/// The addresses a loop reads and writes at, one for each time it does.
+/// The addresses that a loop loads from or stores to. An address is listed once
+/// for each access.
 struct Accesses<'a> {
     reading: &'a Reading<'a>,
-    /// The values written in the loop, and its parameters.
+    /// The loop's parameters and the values computed in it.
     local: Set<ValueId>,
-    /// The parameters every round passes on as they are.
+    /// The parameters that every iteration passes on unchanged.
     steady: Set<ValueId>,
     addresses: Vec<ValueId>,
 }
 
 impl<'a> Accesses<'a> {
-    /// None for a loop that calls or has a loop within.
+    /// Returns `None` if the loop contains a call or another loop.
     fn of(reading: &'a Reading<'a>) -> Option<Self> {
         let source = reading.source;
         let params = source.values(source.region(reading.body).params);
@@ -194,8 +199,8 @@ impl<'a> Accesses<'a> {
         })
     }
 
-    /// The constant every round adds to `index`, each sum read by nothing but
-    /// that round.
+    /// Returns the constant that every iteration adds to `index`. Each of these
+    /// sums must have no other use.
     fn step(&self, at: usize, index: ValueId) -> Option<u64> {
         let source = self.reading.source;
         let fits = |value| source.class(value).fits(Class::Word, source.word());
@@ -221,8 +226,8 @@ impl<'a> Accesses<'a> {
         (fits(index) && steps.all(|other| other == Some(step))).then_some(step)
     }
 
-    /// The addresses that reach memory from `index`, all at one base and
-    /// stride.
+    /// Returns the loop's addresses that depend on `index`. They must all have
+    /// the same base and stride.
     fn reached(&self, index: ValueId) -> Option<(Base, u64, Map<ValueId, u64>)> {
         let mut shared = None;
         let mut reached = Map::default();
@@ -243,8 +248,9 @@ impl<'a> Accesses<'a> {
         (!base.0.is_empty()).then_some((base, stride, reached))
     }
 
-    /// Add `value`, taken `times`, to `out`, and whether it could be: each
-    /// sum and multiple a word holds, down to what is known before the loop.
+    /// Adds `times * value` to `out`. Returns whether `value` could be broken
+    /// down into sums and multiples of the index, constants and values known
+    /// before the loop, all of which fit in a word.
     fn affine(&self, value: ValueId, index: ValueId, times: u64, out: &mut Sum, depth: u8) -> bool {
         let source = self.reading.source;
         if value == index {
@@ -267,8 +273,8 @@ impl<'a> Accesses<'a> {
         true
     }
 
-    /// How often the addresses `reached` read each value, and the values only
-    /// they do.
+    /// Counts how often the addresses in `reached` read each value. Also
+    /// returns the values that nothing else reads.
     fn read_by(&self, reached: &Map<ValueId, u64>) -> (Map<ValueId, usize>, Set<ValueId>) {
         let mut reads = Map::<ValueId, usize>::default();
         let mut dead = Set::default();
@@ -290,9 +296,9 @@ impl<'a> Accesses<'a> {
         (reads, dead)
     }
 
-    /// What `value` passes on: the step it converts, where it is a
-    /// conversion that takes nothing off, as a counter narrowed by its
-    /// bounds is passed on, and the only reader of that step.
+    /// If `value` is a conversion that doesn't change its source, and nothing
+    /// else reads the source, returns the source. A counter that was narrowed
+    /// to its bounds is passed on this way.
     fn through_fit(&self, value: ValueId) -> ValueId {
         match self.reading.definitions.op(value) {
             Some(Op::Convert { value: step })
@@ -305,8 +311,8 @@ impl<'a> Accesses<'a> {
         }
     }
 
-    /// Whether each round that goes on has read or written at one of
-    /// `reached`.
+    /// Returns whether every path that continues the loop has used one of the
+    /// addresses in `reached`.
     fn reads_each_round(&self, reached: &Map<ValueId, u64>) -> bool {
         let source = self.reading.source;
         let reads = |op: &Op| {
@@ -317,7 +323,7 @@ impl<'a> Accesses<'a> {
         while let Some(region) = open.pop() {
             let mut read = false;
             for (op, _) in source.walk(region) {
-                // Every arm after one has read it.
+                // The branches after an access don't need to be checked.
                 read = reads(op);
                 if read {
                     break;
@@ -342,10 +348,13 @@ impl<'a> Accesses<'a> {
         true
     }
 
-    /// The test that ends the walk, asked of addresses instead: they are
-    /// equal only where the indices are. An address that came around to the
-    /// last one early would have stepped through every address there is, so
-    /// a walk that reads one each round never does.
+    /// Returns the test that ends the loop if it can compare addresses instead
+    /// of indices.
+    ///
+    /// Equal addresses must mean equal indices. This holds if multiplying the
+    /// index by the stride can't wrap. It also holds if every iteration uses an
+    /// address. A wrapped address could only reach the end early after the loop
+    /// had used every address there is.
     fn end(&self, index: ValueId, stride: u64, reached: &Map<ValueId, u64>) -> Option<End> {
         let p = self.reading.source;
         let (test, limit) = p
@@ -363,13 +372,15 @@ impl<'a> Accesses<'a> {
                 } if right == index => Some((results[0], left)),
                 _ => None,
             })?;
-        // Multiplication by the stride is injective modulo the word on this width.
+        // For indices of this many bits, multiplying by the stride gives
+        // different words for different indices.
         let bits = p.word().bits() - u16::try_from(stride.trailing_zeros()).ok()?;
         let fits = |value| {
             p.class(value).fits(Class::fixed(bits), p.word())
                 || (bits == p.word().bits() && p.class(value).fits(Class::Word, p.word()))
         };
-        // An end address replaces the old limit's register.
+        // The end address replaces the limit in its register, so the limit must
+        // have no other use.
         ((fits(index) && fits(limit) || self.reads_each_round(reached))
             && p.class(limit).fits(Class::Word, p.word())
             && !self.local.contains(&limit)
@@ -380,14 +391,14 @@ impl<'a> Accesses<'a> {
 
 struct Carry {
     cursors: Map<RegionId, Vec<Cursor>>,
-    /// The cursors of the loop being written: it has no loop within.
+    /// The cursors of the loop being written, which contains no other loop.
     open: Vec<Open>,
 }
 
 struct Open {
     cursor: Cursor,
     address: ValueId,
-    /// The address at the index's limit, where the loop tests for it.
+    /// The address at the index's limit, if the loop tests for it.
     end: Option<ValueId>,
 }
 
@@ -465,6 +476,7 @@ impl Carry {
                 .map_or_else(|| rebuild.value(value), |at| before[at])
         };
         let mut initial = before.clone();
+        let mut held = rebuild.held(body);
         for cursor in cursors {
             let base = cursor.base.sum(b, entry);
             let mut reach = |index| {
@@ -473,13 +485,14 @@ impl Carry {
             };
             initial[cursor.at] = reach(before[cursor.at]);
             let end = cursor.end.as_ref().map(|end| reach(entry(end.limit)));
+            held[cursor.at] = b.class(initial[cursor.at]);
             self.open.push(Open {
                 cursor,
                 address: base,
                 end,
             });
         }
-        let fresh = b.loop_(&initial, &rebuild.classes(results), |b, params| {
+        let fresh = b.loop_at(&held, &initial, &rebuild.classes(results), |b, params| {
             for open in &mut self.open {
                 open.address = params[open.cursor.at];
             }
@@ -490,7 +503,6 @@ impl Carry {
     }
 }
 
-/// `address + offset`.
 fn past(b: &mut Builder, address: ValueId, offset: ValueId) -> ValueId {
     if b.known_number(offset) == Some(0) {
         address

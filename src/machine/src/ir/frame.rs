@@ -1,33 +1,35 @@
-//! Addressable stack memory. [`Op::Frame`] reserves bytes of the frame of
-//! the function it is in, and a function's frame is laid out when it is
-//! compiled: [`FrameLayout`] gives each such operation a fixed offset among
-//! the function's slots, and the function a fixed number of bytes of them.
+//! Memory in a function's stack frame.
+//!
+//! [`Op::Frame`] reserves bytes in the frame of the function that contains it.
+//! [`FrameLayout`] gives each such reservation, called a slot, a fixed offset,
+//! so the total size is known when the function is compiled.
 
-use super::{Op, Program, RegionId, ValueId};
+use super::{Class, Exit, Op, Program, RegionId, ValueId};
 
-/// The most bytes of slots one function's frame may have.
+/// The most bytes of slots that one function's frame can have.
 ///
-/// x86-64 Linux reports a stack overflow for a fault at most 64 KiB above
-/// the stack pointer. A cap well below that keeps the whole frame, with its
-/// spills and call area, within reach, so deep recursion still faults on the
-/// guard and is reported, only a little sooner than without slots.
+/// x86-64 Linux reports a stack overflow if the faulting address is at most 64
+/// KiB above the stack pointer. This limit is far below that, so that the whole
+/// frame is in reach, including its spills and call area. Deep recursion then
+/// still faults on the guard page and is reported, only slightly earlier than
+/// without slots.
 pub const FRAME_LIMIT: u32 = 4096;
 
-/// Whose frame a frame address points into.
+/// The frame that a slot's address points into.
 ///
-/// A function's own slot may be passed to a call, where the callee's
-/// parameter borrows it, but never to a call that leaves the function, as a
-/// jump does: that would pop the frame it points into. A borrowed address
-/// lies in an outer frame and may be passed on to any call.
+/// A function can pass its own slot to a call, and the callee's parameter then
+/// borrows it. It can't pass its own slot to a tail call, which removes the
+/// frame that the slot is in. A borrowed slot is in an outer frame, so it can
+/// be passed to any call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
-    /// In the frame of the function the value is in.
+    /// The frame of the function that has the value.
     Own,
-    /// In a caller's frame, received as a parameter.
+    /// A caller's frame. The address was received as a parameter.
     Borrowed,
 }
 
-/// A power of two, in bytes.
+/// An alignment in bytes, which is always a power of two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Alignment {
     log2: u8,
@@ -36,7 +38,8 @@ pub struct Alignment {
 impl Alignment {
     pub const BYTE: Self = Self { log2: 0 };
 
-    /// `bytes`, where it is a power of two.
+    /// Creates an alignment of `bytes`, or returns `None` if that isn't a power
+    /// of two.
     ///
     /// # Panics
     /// Never: a power of two of 32 bits has fewer than 32 zeros below its one.
@@ -53,7 +56,7 @@ impl Alignment {
     }
 }
 
-/// Where each [`Op::Frame`] of one function lies among its slots.
+/// The offset of each [`Op::Frame`] of one function.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FrameLayout {
     /// Sorted by value.
@@ -62,26 +65,50 @@ pub struct FrameLayout {
 }
 
 impl FrameLayout {
-    /// The slots of the function whose body is `body`, in the order they are
-    /// written. The first is at offset zero, which a target aligns to its word.
+    /// Lays out the slots of the function whose body is `body`, in the order
+    /// they appear. The first is at offset zero, which a target aligns to its
+    /// word.
+    ///
+    /// Only one arm of a branch runs, so the slots of both take the same bytes,
+    /// unless an address may leave the arm that made it.
     #[must_use]
     pub fn of(program: &Program, body: RegionId) -> Self {
         let mut layout = Self::default();
-        for (op, results) in program.walk_within(body) {
-            let (&Op::Frame { bytes, align }, &[slot]) = (op, results) else {
-                continue;
-            };
-            let at = (layout.bytes)
-                .checked_next_multiple_of(align.bytes())
-                .unwrap_or(u32::MAX);
-            layout.offsets.push((slot, at));
-            layout.bytes = at.saturating_add(bytes);
-        }
+        layout.bytes = layout.place(program, body, 0);
         layout.offsets.sort_unstable_by_key(|&(slot, _)| slot);
         layout
     }
 
-    /// The offset of the slot whose address is `slot`.
+    /// Places the slots of a region from `at` on, and returns where they end.
+    fn place(&mut self, program: &Program, region: RegionId, mut at: u32) -> u32 {
+        for (op, results) in program.walk(region) {
+            match *op {
+                Op::Frame { bytes, align } => {
+                    let start = at
+                        .checked_next_multiple_of(align.bytes())
+                        .unwrap_or(u32::MAX);
+                    self.offsets.push((results[0], start));
+                    at = start.saturating_add(bytes);
+                }
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    let end = self.place(program, then_region, at);
+                    let is_shared = end == at
+                        || [then_region, else_region].map(|arm| keeps(program, arm)) == [true; 2];
+                    let start = if is_shared { at } else { end };
+                    at = end.max(self.place(program, else_region, start));
+                }
+                Op::Loop { body, .. } => at = self.place(program, body, at),
+                _ => {}
+            }
+        }
+        at
+    }
+
+    /// Returns the offset of the slot whose address is `slot`.
     ///
     /// # Panics
     /// If no [`Op::Frame`] of this function returns `slot`.
@@ -94,9 +121,40 @@ impl FrameLayout {
         self.offsets[at].1
     }
 
-    /// How many bytes the slots take, at most [`FRAME_LIMIT`] in a valid program.
+    /// Returns the total size of the slots, which is at most [`FRAME_LIMIT`] in
+    /// a valid program.
     #[must_use]
     pub const fn bytes(&self) -> u32 {
         self.bytes
     }
+}
+
+/// Whether no address of a slot leaves the arm of a branch, as its value or to
+/// a loop that the branch is in.
+fn keeps(program: &Program, arm: RegionId) -> bool {
+    let passes_none = |region| {
+        let mut passed = program.outgoing(region).iter();
+        !passed.any(|&value| program.class(value) == Class::Frame(Slot::Own))
+    };
+    passes_none(arm) && keeps_from_loops(program, arm, &passes_none)
+}
+
+/// Whether nothing under `region` passes a slot to a loop outside it.
+fn keeps_from_loops(
+    program: &Program,
+    region: RegionId,
+    passes_none: &impl Fn(RegionId) -> bool,
+) -> bool {
+    program.walk(region).all(|(op, _)| match *op {
+        Op::If {
+            then_region,
+            else_region,
+            ..
+        } => [then_region, else_region].into_iter().all(|arm| {
+            let exit = program.region(arm).terminator.map(|last| last.exit);
+            (exit == Some(Exit::Yield) || passes_none(arm))
+                && keeps_from_loops(program, arm, passes_none)
+        }),
+        _ => true,
+    })
 }

@@ -1,83 +1,77 @@
-//! Recognize an enumeration turned into numbers, or numbers into one, where
-//! each constructor stands for its own place among them.
+//! Recognizes conversions between an enumeration and numbers.
 //!
-//! An enumeration is held as that place, so a definition answering it case
-//! by case, `index(A1) -> 0`, `index(B1) -> 1` and so on, works out what it
-//! was passed. So does one going back, `at(0) -> A1`, `at(1) -> B1`, but for
-//! the numbers past those it names, which all go to one constructor.
+//! A constructor of an enumeration is stored as its position in the type.
+//! `index(A1) -> 0`, `index(B1) -> 1` and so on therefore returns the number
+//! that is already stored. The reverse, `at(0) -> A1`, `at(1) -> B1` and so on,
+//! does the same up to the last number it names. All greater numbers give one
+//! constructor.
 //!
-//! What a definition answers is read by running its body on each case. For a
-//! number, what is run on one holds up to the next it is compared with, so
-//! the last run says what becomes of every number past it. Nothing is
-//! recognized by its name.
+//! A definition is recognized by running its body on each case. For a number,
+//! the run also finds the next greater number for which any comparison would
+//! turn out differently. If there is none, the result holds for all greater
+//! numbers too.
 
 use num_traits::ToPrimitive;
 
+use super::recognised::Recognised;
 use super::{
     Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Operation, Program, TypeShape,
     single_field, single_field_constant, type_shape,
 };
 
-/// What a definition computes from the places of the constructors passed.
+/// The conversion that a definition computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TagConversion {
-    /// The place of the constructor passed, counted from zero.
+    /// Returns the position of a constructor, counted from zero.
     Number,
-    /// The constructor at the place passed, below `named`, and the one at
-    /// `past` from there on.
+    /// Returns the constructor at a position below `named`. Every other number
+    /// gives the constructor at position `past`.
     Constructor { named: u32, past: u32 },
-    /// The natural passed, as the same number of another natural type.
+    /// Returns the same number in another natural type.
     Natural,
-    /// `yes` where the two passed are the same constructor, and `no`
+    /// Returns `yes` if both arguments are the same constructor, and `no`
     /// otherwise.
     Same { yes: CtorId, no: CtorId },
 }
 
-/// An enumeration of fewer constructors is better matched where it is read,
-/// which shows what is known of each case.
+/// The fewest constructors of an enumeration that is recognized. A match on a
+/// smaller one is better inlined, because each arm then shows what is known in
+/// that case.
 const FEWEST: usize = 8;
 
-/// The most expressions read of a definition for one case.
+/// The most expressions that are evaluated for one case.
 const WORK: usize = 1024;
 
-pub(super) fn recognize(
+pub(super) fn recognise(
     program: &Program,
-    operations: &[Option<Operation>],
-) -> Vec<Option<TagConversion>> {
-    (0..program.functions().len())
-        .map(|at| {
-            let id = FnId::at(at);
-            if operations[at].is_some() {
-                return None;
-            }
-            let to = program.function(id).result;
-            let body = program.function(id).body()?;
-            if super::arithmetic::is_conversion(program, id, operations) {
-                return Some(TagConversion::Natural);
-            }
-            let enumerates = |ty| {
-                matches!(type_shape(program, ty), TypeShape::Enumeration)
-                    && program.ctors(ty).len() >= FEWEST
-            };
-            let from = match *program.params(id) {
-                [from] => from,
-                [left, right] if left == right => {
-                    return same(program, operations, left, body);
-                }
-                _ => return None,
-            };
-            if enumerates(from) {
-                numbers(program, operations, from, body)
-            } else if enumerates(to) && counts(program, from) {
-                constructors(program, operations, to, body)
-            } else {
-                None
-            }
-        })
-        .collect()
+    recognised: &Recognised,
+    id: FnId,
+) -> Option<TagConversion> {
+    let to = program.function(id).result;
+    let body = program.function(id).body()?;
+    if super::arithmetic::is_conversion(program, id, recognised) {
+        return Some(TagConversion::Natural);
+    }
+    let enumerates = |ty| {
+        matches!(type_shape(program, ty), TypeShape::Enumeration)
+            && program.ctors(ty).len() >= FEWEST
+    };
+    let from = match *program.params(id) {
+        [from] => from,
+        [left, right] if left == right => {
+            return same(program, recognised, left, body);
+        }
+        _ => return None,
+    };
+    if enumerates(from) {
+        numbers(program, recognised, from, body)
+    } else if enumerates(to) && counts(program, from) {
+        constructors(program, recognised, to, body)
+    } else {
+        None
+    }
 }
 
-/// Whether `ty` is a natural, or wraps one.
 fn counts(program: &Program, mut ty: super::TypeId) -> bool {
     while let Some(single) = single_field(program, ty) {
         ty = single.field;
@@ -87,12 +81,12 @@ fn counts(program: &Program, mut ty: super::TypeId) -> bool {
 
 fn numbers(
     program: &Program,
-    operations: &[Option<Operation>],
+    recognised: &Recognised,
     from: super::TypeId,
     body: Body,
 ) -> Option<TagConversion> {
     for tag in 0..u32::try_from(program.ctors(from).len()).ok()? {
-        let mut case = Case::of(program, operations);
+        let mut case = Case::of(program, recognised);
         let result = case.body(body, vec![Value::Case(program.ctor_at(from, tag))])?;
         let Value::Number(Number { at, .. }) = result else {
             return None;
@@ -104,12 +98,12 @@ fn numbers(
     Some(TagConversion::Number)
 }
 
-/// A comparison of fewer constructors is left as its matches.
+/// A comparison of enumerations with fewer constructors keeps its matches.
 const FEWEST_COMPARED: usize = 3;
 
 fn same(
     program: &Program,
-    operations: &[Option<Operation>],
+    recognised: &Recognised,
     of: super::TypeId,
     body: Body,
 ) -> Option<TagConversion> {
@@ -121,7 +115,7 @@ fn same(
     }
     let run = |left, right| {
         let passed = [left, right].map(|tag| Value::Case(program.ctor_at(of, tag)));
-        match Case::of(program, operations).body(body, passed.to_vec())? {
+        match Case::of(program, recognised).body(body, passed.to_vec())? {
             Value::Case(ctor) => Some(ctor),
             Value::Number(_) => None,
         }
@@ -136,12 +130,12 @@ fn same(
 
 fn constructors(
     program: &Program,
-    operations: &[Option<Operation>],
+    recognised: &Recognised,
     to: super::TypeId,
     body: Body,
 ) -> Option<TagConversion> {
     for number in 0..=u32::try_from(program.ctors(to).len()).ok()? {
-        let mut case = Case::of(program, operations);
+        let mut case = Case::of(program, recognised);
         let passed = Number {
             at: u64::from(number),
             moves: true,
@@ -151,7 +145,8 @@ fn constructors(
         };
         let tag = program.tag(ctor);
         if case.end.is_none() {
-            // The last may stand for its own place as well as all past it.
+            // This constructor may be at its own position as well as being the
+            // one for all greater numbers.
             return Some(TagConversion::Constructor {
                 named: number + u32::from(tag == number),
                 past: tag,
@@ -170,28 +165,29 @@ enum Value {
     Case(CtorId),
 }
 
-/// A number, and whether it is the one passed less some amount, and so goes
-/// up as that does.
+/// A number in a run. `moves` is set if it is the argument, possibly less a
+/// constant, so that it goes up when the argument does.
 #[derive(Clone, Copy)]
 struct Number {
     at: u64,
     moves: bool,
 }
 
-/// One run of a body. `end` is how many steps up the number passed takes
-/// before something in the run comes out another way, where it ever does.
+/// One run of a body. `end` is the smallest amount by which the argument can go
+/// up before a comparison in the run turns out differently. It is `None` if
+/// that never happens.
 struct Case<'a> {
     program: &'a Program,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     end: Option<u64>,
     work: usize,
 }
 
 impl<'a> Case<'a> {
-    const fn of(program: &'a Program, operations: &'a [Option<Operation>]) -> Self {
+    const fn of(program: &'a Program, recognised: &'a Recognised) -> Self {
         Self {
             program,
-            operations,
+            recognised,
             end: None,
             work: WORK,
         }
@@ -233,7 +229,7 @@ impl<'a> Case<'a> {
                 let (Value::Number(left), Value::Number(right)) = (read(left), read(right)) else {
                     return None;
                 };
-                let (holds, yes, no) = match self.operations[callee.index()]? {
+                let (holds, yes, no) = match self.recognised.operation(callee)? {
                     Operation::LessThan { yes, no } => (self.less(left, right), yes, no),
                     Operation::Equals { yes, no } => (self.equal(left, right), yes, no),
                     _ => return None,
@@ -244,7 +240,8 @@ impl<'a> Case<'a> {
         }
     }
 
-    /// A constructor holding nothing, or zero.
+    /// Returns the value of a constructor without fields, which is a case of an
+    /// enumeration or zero.
     fn case(&self, ctor: CtorId) -> Option<Value> {
         match type_shape(self.program, self.program.ctor(ctor).owner) {
             TypeShape::Enumeration => Some(Value::Case(ctor)),
@@ -289,7 +286,7 @@ impl<'a> Case<'a> {
         self.body(arm.body, scope)
     }
 
-    /// Whether `left` is below `right`, noting when that changes.
+    /// Returns whether `left` is below `right`, and records when that changes.
     fn less(&mut self, left: Number, right: Number) -> bool {
         let less = left.at < right.at;
         match (left.moves, right.moves) {

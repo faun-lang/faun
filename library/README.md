@@ -1,9 +1,9 @@
 # The standard library
 
-`faun.fn` is the public API, `prelude.fn` chooses what every module sees
-without an import, and `targets/` holds each target's
-[host](../docs/targets.md). The source is the reference: the `expect` lines
-under a definition are its examples and its tests.
+`faun.fn` is the public API, `prelude.fn` lists the names that every module can
+use without an import, and `targets/` holds each target's
+[host](../docs/targets.md). The API is documented in the source, where the
+`expect` lines under a definition are its examples and its tests.
 
 The library is built into the compiler. To test an edit without rebuilding
 it, name this directory:

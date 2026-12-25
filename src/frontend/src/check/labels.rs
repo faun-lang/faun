@@ -1,8 +1,10 @@
-//! Finds which of the written labels are one, for an editor.
+//! Finds which written labels are the same label, for an editor. A label is the
+//! name of a record's field or a tag.
 //!
-//! [`crate::resolve::labels`] puts the identity of each label into the types
-//! that hold the label. Two identities that inference has to make equal belong
-//! to one label, so they are noted here rather than refused.
+//! [`crate::resolve::labels`] gives each written label an identity and puts it
+//! into the types that hold the label. If inference has to make two identities
+//! equal, they belong to one label. The pair is recorded here, and inference
+//! continues without an error.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -11,14 +13,14 @@ use super::{Checker, Environment, FieldImpl, PassError, PendingMethod, Ty, View,
 use crate::resolve::labels::{Label, UNWRITTEN, beside};
 use crate::{Symbol, Symbols};
 
-/// Present only where an editor asks about labels.
+/// The labels, present only if an editor asks about them.
 #[derive(Debug, Default)]
 pub(crate) struct Labels {
     identities: HashSet<Symbol>,
     sites: HashMap<h::SiteId, Label>,
-    /// Identities of one label, two at a time.
+    /// Pairs of identities that belong to the same label.
     pub(crate) merged: Vec<(Symbol, Symbol)>,
-    /// Whether a label was read where no place of it is known.
+    /// Whether a field was read whose label has no known place.
     pub(crate) is_missed: bool,
 }
 
@@ -36,7 +38,8 @@ impl Labels {
 }
 
 impl Infer {
-    /// Whether both are identities, which are then of one label.
+    /// Records that two types are the same label, if both are identities.
+    /// Returns whether they are.
     pub(super) fn merge_labels(&mut self, left: Ty, right: Ty) -> bool {
         let Some(labels) = &mut self.labels else {
             return false;
@@ -62,9 +65,10 @@ impl Infer {
         Some(Ty::named(label.identity, Vec::new()))
     }
 
-    /// Whether every field and tag in `types` has an identity. An open row
-    /// absorbs one that a single side has, so its labels would be taken for
-    /// two.
+    /// Returns whether every field and tag in `types` has an identity.
+    ///
+    /// If only one side of a unification has an identity, an open row absorbs
+    /// it. The labels would then be taken for two different ones.
     pub(super) fn are_labelled(&self, types: impl IntoIterator<Item = Ty>) -> bool {
         let mut waiting: Vec<_> = types.into_iter().collect();
         let mut seen = HashSet::default();
@@ -97,8 +101,9 @@ impl Infer {
 }
 
 impl Environment {
-    /// Give an identity to each label, and one to all those of the program
-    /// checked before, which has no places for them.
+    /// Adds the identities of labels to the checked types. The labels in the
+    /// part of the program that was checked before have no known places, so
+    /// they all get the same identity.
     pub(crate) fn identify(&mut self, mut labels: Labels, symbols: &mut Symbols) {
         let unwritten = symbols.intern(UNWRITTEN);
         let mut identified = |ty: &mut Ty| *ty = with_identities(*ty, unwritten, symbols);
@@ -170,7 +175,8 @@ fn with_identities(ty: Ty, identity: Symbol, symbols: &mut Symbols) -> Ty {
 }
 
 impl Checker<'_> {
-    /// A field read's label is the record's.
+    /// Unifies the label of a field read with the label of that field in the
+    /// record.
     pub(super) fn merge_read(&mut self, pending: &PendingMethod) -> Result<(), PassError> {
         let label = pending.site.and_then(|site| self.env.infer.label_at(site));
         let Some(label) = label else {

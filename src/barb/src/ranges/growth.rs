@@ -1,9 +1,10 @@
-//! Bound the elements of an accumulator across a walk.
+//! Bounds the elements of a list that a loop updates.
 //!
-//! If an iteration raises the greatest item by at most d, consuming n
-//! inputs raises it by at most n*d. A walk replacing item i using at most
-//! its old value plus d and advancing i has the stronger bound d for
-//! the entire walk: the next item read has never been written.
+//! If each step raises the largest element by at most `d`, then `n` steps raise
+//! it by at most `n * d`. There is a better bound for a loop that replaces
+//! element `i` with at most its old value plus `d` and then moves on to
+//! `i + 1`. It never reads an element that it wrote, so the whole loop raises
+//! the largest element by at most `d`.
 
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{Arm, Block, Built, Call, Evaluation, Kind, Numeric, Test, Var};
@@ -28,10 +29,7 @@ impl Growth {
             Some(at) => inputs[at].and(limit?).high?,
         };
         let high = seed.high?.checked_add(self.by.checked_mul(n)?)?;
-        Some(Bounds {
-            low: 0,
-            high: Some(high),
-        })
+        Some(Bounds::new(0, Some(high)))
     }
 }
 

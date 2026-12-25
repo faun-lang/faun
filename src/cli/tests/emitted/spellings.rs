@@ -1,16 +1,16 @@
-//! Tests that the way a program is written does not decide how well it
-//! compiles, read from `faun emit target`: each case is one program in
-//! several spellings, which must all be compiled as the first is.
+//! Tests that several ways of writing the same program compile equally well.
+//! Each test compares them using the output of `faun emit target`.
 
 use crate::support::assert_gap;
 use crate::support::emitted::{Emitted, Pattern, Stage};
+use crate::support::step_cost::{STEPS, StepCost};
 use faun_machine::ir::Binary;
 use faun_machine::ir::block::Match;
 
-/// A blur of each element of a grid `n` across.
+/// A program that blurs each element of a grid `n` elements wide.
 struct Blur {
     element: &'static str,
-    /// The mean of the elements at four indices.
+    /// Returns an expression for the mean of the elements at four indices.
     mean: fn([&str; 4]) -> String,
 }
 
@@ -37,7 +37,7 @@ const NEIGHBOURS: [&str; 4] = ["i - 1", "i + 1", "i - n", "i + n"];
 const COORDINATES: &str = "(x, y) = (i % n, i / n)";
 
 impl Blur {
-    /// Whether the blur works out several elements at a time.
+    /// Returns whether the compiled blur computes several elements at a time.
     fn batches(&self, coordinates: &str, chosen: &str, indices: [&str; 4]) -> bool {
         let Self { element, mean, .. } = self;
         let chosen = chosen.replace("MEAN", &mean(indices));
@@ -76,7 +76,7 @@ impl Blur {
     }
 }
 
-/// Each asks whether a pixel is off the border of the grid.
+/// Each condition checks that a pixel isn't on the border of the grid.
 #[test]
 fn a_blur_batches_however_its_border_is_written() {
     for blur in [BYTES, FLOATS] {
@@ -113,7 +113,8 @@ fn a_blur_batches_however_its_column_is_written() {
     }
 }
 
-/// The choice is part of what a pixel is, not a test of where it is.
+/// This `if` picks a pixel's value and doesn't depend on its position, so it
+/// doesn't prevent batching.
 #[test]
 fn a_difference_kept_above_zero_batches() {
     let difference = Blur {
@@ -128,7 +129,8 @@ fn a_difference_kept_above_zero_batches() {
     assert!(difference.batches(COORDINATES, chosen, NEIGHBOURS));
 }
 
-/// A border inside the row changes which pixels are blurred along it.
+/// These conditions leave out a column inside the row, so the blurred pixels
+/// don't match the grid's border.
 #[test]
 fn a_blur_does_not_batch_across_a_test_within_the_row() {
     for blur in [BYTES, FLOATS] {
@@ -157,9 +159,11 @@ fn gap_a_blur_reading_by_coordinates_is_not_batched() {
     assert_gap(BYTES.batches(COORDINATES, chosen, indices), &chosen);
 }
 
-/// Whether `made`, a list of bytes made from `from`, `onto` and `k`, is
-/// worked out several at a time. Nothing says how long the lists are but
-/// that memory holds them.
+/// Returns whether `made` is computed several bytes at a time. `made` is an
+/// expression for a list of bytes that may use the lists `from` and `onto` and
+/// the byte `k`.
+///
+/// The lengths of the lists have no known bound except the size of memory.
 fn maps(made: &str) -> bool {
     repeats(
         made,
@@ -167,8 +171,7 @@ fn maps(made: &str) -> bool {
     )
 }
 
-/// As [`maps`], where `result` says how the program goes from one list to
-/// the next.
+/// Like [`maps`], but `result` is the code that applies `made` repeatedly.
 fn repeats(made: &str, result: &str) -> bool {
     let emitted = Emitted::of_level(
         Stage::Target,
@@ -182,7 +185,7 @@ fn repeats(made: &str, result: &str) -> bool {
           from = host.stdin.read_all!().ok_or([])
           k = U8.wrap(host.args!().size())
           {result}
-          host.exit!(if result.fold(0, |sum, p| sum + p.to_nat()) == 9 then 1 else 0)
+          host.exit!(if result == from then 1 else 0)
         )
         "
         ),
@@ -227,8 +230,8 @@ fn an_average_of_two_lists_batches_however_they_are_read() {
     }
 }
 
-/// A lane of 16 bits does not hold the first product. It holds the second,
-/// but only products by a number are batched.
+/// The first product can overflow a 16-bit lane. The second fits, but only
+/// products with a constant are batched.
 #[test]
 fn a_map_of_products_lanes_cannot_make_is_not_batched() {
     for each in [
@@ -240,7 +243,77 @@ fn a_map_of_products_lanes_cannot_make_is_not_batched() {
     }
 }
 
-/// A count of the bytes of a list that `step` keeps.
+/// Returns whether `total` is computed several bytes at a time. `total` is an
+/// expression for a number that may use the byte lists `from` and `onto`.
+fn totals(total: &str) -> bool {
+    let emitted = Emitted::of_level(
+        Stage::Target,
+        "x86-64-v3",
+        &format!(
+            "
+        total : (List(U8), List(U8)) -> Nat
+        total(from, onto) -> {total}
+
+        main!(host) -> (
+          from = host.stdin.read_all!().ok_or([])
+          host.exit!(U8.wrap(total(from, from.drop(1))))
+        )
+        "
+        ),
+    );
+    emitted.batches() > 0
+}
+
+#[test]
+fn a_total_of_bytes_batches_however_it_is_written() {
+    for total in [
+        "from.fold(0, |sum, p| sum + p.to_nat())",
+        "from.fold(0, |sum, p| p.to_nat() + sum)",
+        "from.map(|p| p.to_nat()).sum()",
+        "from.fold(U32.wrap(0), |sum, p| sum + U32.of_u8(p)).to_nat()",
+        "from.fold(0, |sum, p| if p < 100 then sum + 1 else sum)",
+        "from.fold(0, |sum, p| if p >= 100 then sum else 1 + sum)",
+        "from.fold(0, |sum, p| if p >= 48 & p <= 57 then sum + 1 else sum)",
+        "from.fold(U8.wrap(0), |most, p| most.max(p)).to_nat()",
+        "from.fold(U8.wrap(0), |most, p| if p > most then p else most).to_nat()",
+        "from.fold(U8.wrap(0), |odd, p| p ^ odd).to_nat()",
+        "List.map2(from, onto, |p, q| p.to_nat() * q.to_nat()).sum()",
+        "List.map2(from, onto, |p, q| if p < q then q - p else p - q).fold(0, |sum, d| sum + d.to_nat())",
+    ] {
+        assert!(totals(total), "{total}");
+    }
+}
+
+/// Adler-32 keeps a sum of the bytes and a sum of those sums.
+#[test]
+fn a_sum_of_sums_batches_whichever_comes_first() {
+    for step in [
+        "(low + U32.of_u8(p), high + low)",
+        "(low + U32.of_u8(p), high + (low + U32.of_u8(p)))",
+        "(U32.of_u8(p) + low, U32.of_u8(p) + low + high)",
+    ] {
+        let sums = format!("from.fold((U32.wrap(1), U32.wrap(0)), |(low, high), p| {step})");
+        let total = format!(
+            "(\n          (low, high) = {sums}\n          (low ^ high).to_nat()\n        )"
+        );
+        assert!(totals(&total), "{step}");
+    }
+}
+
+/// Each byte changes the effect of the next, so the bytes can't be taken
+/// together.
+#[test]
+fn a_fold_that_depends_on_the_order_of_its_bytes_is_not_batched() {
+    for total in [
+        "from.fold(U32.wrap(0), |sum, p| (sum << 1) ^ U32.of_u8(p)).to_nat()",
+        "from.fold(U32.wrap(0), |sum, p| sum * 31 + U32.of_u8(p)).to_nat()",
+        "from.fold(0, |sum, p| if sum < 1000 then sum + p.to_nat() else sum)",
+    ] {
+        assert!(!totals(total), "{total}");
+    }
+}
+
+/// Folds over a list of bytes with `step`, which returns the next `total`.
 fn counted(step: &str) -> Emitted {
     Emitted::of(
         Stage::Target,
@@ -258,7 +331,8 @@ fn counted(step: &str) -> Emitted {
     )
 }
 
-/// A list's length bounds a count whichever arm adds to it.
+/// Each byte adds at most a constant, so the list's length bounds the count
+/// whichever branch is taken.
 #[test]
 fn a_count_fits_a_word_however_its_step_is_chosen() {
     for step in [
@@ -271,14 +345,15 @@ fn a_count_fits_a_word_however_its_step_is_chosen() {
     }
 }
 
-/// Doubling is not bounded by how many times it is done.
+/// Doubling grows the total exponentially, so the list's length doesn't keep it
+/// within a word.
 #[test]
 fn a_total_one_arm_doubles_is_a_natural_of_any_size() {
     let emitted = counted("if byte > 9 then total + total else total + 1");
     assert_ne!(emitted.count(Pattern::CallPrefix("nat.add")), 0);
 }
 
-/// How many searches skip to the next byte that is counted.
+/// Counts the searches that skip to the next byte equal to a given one.
 fn searches(step: &str) -> usize {
     counted(step).count(Pattern::Find(Match::Equal))
 }
@@ -297,7 +372,7 @@ fn a_count_of_one_byte_searches_for_it_however_it_is_written() {
     }
 }
 
-/// Skipping bytes would lose what each adds.
+/// Every byte changes the total here, so a search can't skip any.
 #[test]
 fn a_count_does_not_skip_bytes_that_each_change_it_otherwise() {
     for step in [
@@ -309,7 +384,21 @@ fn a_count_does_not_skip_bytes_that_each_change_it_otherwise() {
     }
 }
 
-/// Splits each number of a list by a divisor and puts it back together.
+/// Half of all byte values are outside ASCII. A search that stops that often
+/// costs many times more than testing each byte.
+#[test]
+fn a_count_searches_only_for_bytes_that_are_few() {
+    for step in [
+        "if byte < 100 then total + 1 else total",
+        "if byte >= 100 then total + 1 else total",
+        "if byte < 128 then total else total + byte.to_nat()",
+    ] {
+        assert_eq!(counted(step).count(Pattern::Search), 0, "{step}");
+    }
+}
+
+/// Counts the multiplications in a program that divides each number of a list
+/// and puts it back together with `whole`.
 fn rebuilt(whole: &str) -> usize {
     let emitted = Emitted::of(
         Stage::Target,
@@ -339,4 +428,124 @@ fn a_number_is_its_quotients_multiple_and_its_remainder() {
     ] {
         assert!(rebuilt(whole) < split, "{whole}");
     }
+}
+
+/// Reads three fields of a record and keeps a list of the keys that were read.
+const NOTED_KEYS: &str = r#"
+    Read(a) : [Read(a, List(Str)), Missing(Str)]
+
+    field : (List(U8), Nat, Str) -> Read(U8)
+    field(row, at, key) -> row.get(at) is (
+      Ok(value) then Read(value, [key])
+      Error(_) then Missing(key)
+    )
+
+    concat : (Read(a), Read(b), (a, b) -> c) -> Read(c)
+    concat(Missing(key), _, _) -> Missing(key)
+    concat(_, Missing(key), _) -> Missing(key)
+    concat(Read(x, xs), Read(y, ys), combine) -> Read(combine(x, y), xs.concat(ys))
+
+    known : List(U8) -> Nat
+    known(row) ->
+      concat.{a: field(row, 0, "a"), b: field(row, 1, "b"), c: field(row, 2, "c")} is (
+        Read({a, b, c}, keys) then a.to_nat() + b.to_nat() * c.to_nat() + (if keys.contains("c") then 1 else 0)
+        Missing(key) then key.size()
+      )
+
+    app : {stdin: List(U8), *} -> Str
+    app({stdin, *}) -> List.range(stdin.size()).map(|at| known(stdin.drop(at))).sum().inspect()
+"#;
+
+/// Each field adds a list with one constant key. The compiler joins the lists
+/// before the program runs.
+#[test]
+fn joining_lists_of_known_keys_joins_nothing() {
+    let step = StepCost::of(NOTED_KEYS);
+    assert_eq!(step.calls_to("seq.join") / STEPS, 0);
+    assert_eq!(step.allocations() / STEPS, 0);
+}
+
+/// Counts the allocations each search makes. `kept` defines a function that
+/// picks some elements of a list, and the search looks for a key among them.
+fn blocks_a_search(kept: &str) -> u64 {
+    let step = StepCost::of(&format!(
+        "
+    Slot : [Full(Nat, Nat), Gone]
+
+    kept : List(Slot) -> List((Nat, Nat))
+    {kept}
+
+    has : (List(Slot), Nat) -> Bool
+    has(slots, wanted) -> kept(slots).map(|(key, _)| key).any(|key| key == wanted)
+
+    app : {{stdin: List(U8), *}} -> Str
+    app({{stdin, *}}) -> (
+      slots = List.range(20).map(|n| if n == stdin.size() % 7 then Gone else Full(n, n))
+      (stdin.with_index().count(|(at, _)| has(slots, at % 30)) > 0).inspect()
+    )"
+    ));
+    step.allocations() / STEPS
+}
+
+/// These are different ways to write the filter. Its result is only searched,
+/// so the list is never built.
+#[test]
+fn keeping_some_elements_builds_no_list_to_search() {
+    for kept in [
+        "kept(slots) -> slots.flat_map(|slot| slot is (
+          Full(key, value) then [(key, value)]
+          Gone then []
+        ))",
+        "kept(slots) -> slots.fold([], |built, slot| slot is (
+          Full(key, value) then built.append((key, value))
+          Gone then built
+        ))",
+        "kept(slots) -> slots.fold([], |built, slot| (
+          slot is Full(key, value) else return built
+          if key == 3 then built else [*built, (key, value)]
+        ))",
+        "kept(slots) -> onto(slots, [])
+
+        onto : (List(Slot), List((Nat, Nat))) -> List((Nat, Nat))
+        onto([], built) -> built
+        onto([slot, *rest], built) -> onto(rest, slot is (
+          Full(key, value) then built.concat([(key, value)])
+          Gone then built
+        ))",
+    ] {
+        assert_eq!(blocks_a_search(kept), 0, "{kept}");
+    }
+}
+
+/// The loop reads the new list twice, once for its size and once to pass it on,
+/// so the list must be built.
+#[test]
+fn a_kept_list_read_as_it_grows_is_built() {
+    let kept = "kept(slots) -> onto(slots, [], 0)
+
+    onto : (List(Slot), List((Nat, Nat)), Nat) -> List((Nat, Nat))
+    onto([], built, _) -> built
+    onto([slot, *rest], built, seen) -> (
+      next = slot is (
+        Full(key, value) then built.append((key, value + seen))
+        Gone then built
+      )
+      onto(rest, next, next.size())
+    )";
+    assert!(blocks_a_search(kept) > 0);
+}
+
+/// The search reads the keys from the map's own entries.
+#[test]
+fn searching_the_keys_of_a_map_builds_no_list() {
+    let step = StepCost::of(
+        "
+    app : {stdin: List(U8), *} -> Str
+    app({stdin, *}) -> (
+      table = Map.of_list(List.range(12).map(|n| (n, n * stdin.size())))
+      found = stdin.with_index().count(|(at, _)| table.keys().any(|key| key == at % 30))
+      found.inspect()
+    )",
+    );
+    assert_eq!(step.allocations() / STEPS, 0);
 }

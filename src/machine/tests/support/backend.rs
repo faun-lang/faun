@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 
 use faun_driver::test_support as faun;
 use faun_machine::ir::{Binary, Class, Op, Program, ValueId};
-use faun_machine::programs;
+use faun_machine::programs::{self, image};
 use faun_machine::targets::Target;
 
 use super::{RUNNER, TARGET};
@@ -182,7 +182,8 @@ const EXAMPLES: [&str; 10] = [
 ///
 /// A print that cannot be written ends the program with status 1, so
 /// "hello" checks its write and calls `exit`: 1 byte on x86-64, 11 on the
-/// 6502 and 65 on wasm32.
+/// 6502 and 65 on wasm32. Waiting where standard output is full and never
+/// waits is another 43 on x86-64.
 ///
 /// Two programs are baselines, and the programs that read what they read
 /// are recorded by what they add to them. The rungs that read the count
@@ -194,8 +195,8 @@ const EXAMPLES: [&str; 10] = [
 const SIZES: &[(&str, [isize; 3])] = &[
     // Targets with ample code space build the argument list with a buffer
     // begun for its first element, managed queue compaction and inline append.
-    ("reading the count", [6408, 3378, 4556]),
-    ("an empty write", [179, 64, 203]),
+    ("reading the count", [6312, 3378, 4556]),
+    ("an empty write", [278, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
     // a rung's arm that leaves early now lies past the loop that builds the
@@ -203,14 +204,14 @@ const SIZES: &[(&str, [isize; 3])] = &[
     // guarded rungs and the count down are larger than when the count came
     // straight from the host.
     ("a constant", [127, 17, 36]),
-    ("the count", [8, 8, 16]),
-    ("the count and a constant", [8, 11, 19]),
-    ("the low bits of a sum", [8, 9, 19]),
-    ("the count under a guard", [8, 27, 26]),
-    ("the count and more", [8, 29, 29]),
-    ("a shared intermediate", [8, 37, 41]),
-    ("a count down", [64, 67, 95]),
-    ("a greeting", [178, 51, 137]),
+    ("the count", [0, 8, 16]),
+    ("the count and a constant", [0, 11, 19]),
+    ("the low bits of a sum", [0, 9, 19]),
+    ("the count under a guard", [0, 27, 26]),
+    ("the count and more", [0, 29, 29]),
+    ("a shared intermediate", [0, 37, 41]),
+    ("a count down", [40, 67, 95]),
+    ("a greeting", [249, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
     ("hello world", [179, 61, 138]),
@@ -218,11 +219,11 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("recursion", [302, 255, 141]),
     ("values across a call", [181, 237, 168]),
     ("a global", [224, 109, 132]),
-    ("a computed length", [236, 108, 152]),
+    ("a computed length", [234, 108, 152]),
     ("eight bits", [133, 41, 104]),
     ("a flag", [203, 90, 124]),
     ("a carried total", [149, 75, 152]),
-    ("a step first", [203, 79, 165]),
+    ("a step first", [194, 79, 165]),
     // On x86-64 each of the forty additions of one carries its byte rather
     // than reading a register that already holds the number.
     ("a long arm", [300, 559, 237]),
@@ -236,12 +237,12 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("width", [12, 35, 15]),
     ("argc", [14, 41, 28]),
     ("expressions", [14, 39, 21]),
-    ("hello", [232, 201, 311]),
+    ("hello", [306, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
-    ("runtime Mul", [167, 209, 142]),
-    ("runtime Div", [181, 247, 150]),
-    ("runtime Mod", [176, 245, 148]),
+    ("runtime Mul", [166, 209, 142]),
+    ("runtime Div", [180, 247, 150]),
+    ("runtime Mod", [175, 245, 148]),
 ];
 
 /// The `src` directory, found from whichever crate includes this file:
@@ -291,14 +292,11 @@ pub(super) fn execute_with_input(program: &Program, input: &[u8]) -> (i32, Strin
 fn execute_cases(program: &Program, cases: &[(u16, &[u8])]) -> Vec<(i32, String)> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-    faun_machine::ir::validate(program).expect("a well-formed program");
-    TARGET
-        .accepts(program)
-        .expect("this target must support the test program");
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = scratch("faun");
     let path = TARGET
-        .write(&TARGET.emit(program), &dir.join("program"))
+        .image_file()
+        .write(&image(&TARGET, program), &dir.join("program"))
         .expect("somewhere to write it");
     let results = cases
         .iter()
@@ -359,7 +357,8 @@ fn execute_among(program: &Program, files: &Directory) -> (i32, Directory) {
         fs::write(work.join(name), bytes).expect("a file to start with");
     }
     let path = TARGET
-        .write(&TARGET.emit(program), &dir.join("program"))
+        .image_file()
+        .write(&image(&TARGET, program), &dir.join("program"))
         .expect("somewhere to write it");
     let mut command = RUNNER.map_or_else(
         || Command::new(&path),
@@ -428,17 +427,12 @@ pub(super) fn scratch(prefix: &str) -> PathBuf {
 /// "what does a backend do with this"; a shape only the passes produce has
 /// to be asked for separately.
 fn optimized(program: &Program) -> Program {
-    faun_machine::ir::optimize(program)
+    faun_machine::ir::optimize(program, TARGET.word())
 }
 
-/// The image of a program this target accepts as it stands: emitting one it
-/// does not, such as one holding a list not yet prepared, would panic inside
-/// the target rather than say so.
+/// The image of a program that needs no preparation for this target.
 pub(super) fn bytes(program: &Program) -> Vec<u8> {
-    TARGET
-        .accepts(program)
-        .expect("this target must support the test program");
-    TARGET.emit(program)
+    image(&TARGET, program)
 }
 
 pub(super) fn wide(value: u64) -> Program {
@@ -453,8 +447,9 @@ pub(super) fn wide(value: u64) -> Program {
 pub(super) fn narrow(bits: u16) -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
-        let value = b.constant(Class::fixed(bits), 1);
-        b.ret(&[value]);
+        b.constant(Class::fixed(bits), 1);
+        let status = b.constant(Class::Word, 0);
+        b.ret(&[status]);
     });
     program
 }

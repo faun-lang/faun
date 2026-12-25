@@ -1,3 +1,4 @@
+use crate::sequence::fixture as lists;
 use crate::{Atom, Bounds, Builder, CtorId, FnId, Program, TypeId, constructor, fixture};
 
 #[derive(Clone, Copy)]
@@ -107,9 +108,7 @@ fn bounds_each_element_across_a_walk_and_an_appended_outlier() {
         mut program, nat, ..
     } = fixture::Library::new();
     let list = List::new(&mut program, "Numbers", nat);
-    let reverse = crate::sequence::write_reverse_onto(&mut program, list.ty);
-    let prepend = crate::sequence::write_prepend(&mut program, list.ty, reverse);
-    let append = crate::sequence::write_append(&mut program, list.ty, nat, prepend);
+    let append = lists::append(&mut program, list.ty);
     let walk = program.declare("walk", &[list.ty, nat], nat);
     program.define(walk, |b, args| {
         b.match_(args[0], list.ty, |b, ctor, fields| {
@@ -133,9 +132,6 @@ fn bounds_each_element_across_a_walk_and_an_appended_outlier() {
     program.set_entry(main);
     assert_eq!(
         program.analyze().parameter_bounds(walk)[1],
-        Bounds {
-            low: 97,
-            high: Some(128)
-        }
+        Bounds::new(97, Some(128))
     );
 }

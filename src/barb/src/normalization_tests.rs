@@ -303,9 +303,9 @@ fn folds_comparison_below_zero() {
     assert!(matches!(tail(one), Expr::Call(id, _) if id == library.less_than));
 }
 
-/// `main`, rendered after the whole schedule, where it takes a byte's
-/// number apart, orders it against a number, and asks whether the order
-/// is one `answers` says yes to.
+/// Renders `main` after all the passes. It unwraps a byte, compares it with a
+/// number to get an `Order`, and tests whether that is one that `answers`
+/// accepts.
 #[expect(
     clippy::too_many_lines,
     reason = "the byte, the order and the question are each built by hand"
@@ -374,10 +374,9 @@ fn asks_above_as_one_comparison() {
     assert!(!body.contains("equals"), "{body}");
 }
 
-/// `main(a, b, x, y, z)`: whether `a` is below `b` and, where not and
-/// asked inside that arm, whether they are equal, each answer going on to
-/// an unknown call of `x`, `y` or `z` by `arms`, for below, equal and
-/// above.
+/// Renders `main(a, b, x, y, z)`, which tests `a < b` and then, if that is
+/// false, `a == b`. It passes `x`, `y` or `z` to an unknown call. `arms`
+/// chooses which one for below, equal and above.
 fn ordered_calls(arms: [usize; 3]) -> String {
     let library = super::fixture::Library::new();
     let (nat, bool_, true_) = (library.nat, library.bool_, library.true_);
@@ -402,11 +401,11 @@ fn ordered_calls(arms: [usize; 3]) -> String {
 
 #[test]
 fn asks_one_comparison_where_two_answers_go_on_alike() {
-    // Below or equal is not above.
+    // The same call for below and equal, so one test for above is enough.
     let body = ordered_calls([0, 0, 1]);
     assert_eq!(body.matches("less_than(v1, v0)").count(), 1, "{body}");
     assert!(!body.contains("equals"), "{body}");
-    // Below is not equal.
+    // The same call for below and above, so one test for equality is enough.
     let body = ordered_calls([0, 1, 0]);
     assert_eq!(body.matches("equals(v0, v1)").count(), 1, "{body}");
     assert!(!body.contains("less_than"), "{body}");
@@ -425,8 +424,8 @@ enum Carried {
     Sum,
 }
 
-/// `r = if flag then Some(a) else None`, or `Some(a + a)`, read by two
-/// matches.
+/// Defines a function that reads an option in two matches. The option is
+/// `if flag then Some(a) else None`, or has `Some(a + a)`.
 fn option_read_twice(carried: Carried) -> (Program, FnId) {
     let library = super::fixture::Library::new();
     let (nat, bool_, add, true_) = (library.nat, library.bool_, library.add, library.true_);
@@ -465,30 +464,32 @@ fn option_read_twice(carried: Carried) -> (Program, FnId) {
     (program, main)
 }
 
-/// Whether anything reads the option, bound after the three parameters.
+/// Returns whether anything reads the option, which is bound after the three
+/// parameters.
 fn option_read(program: &Program, function: FnId) -> bool {
     let body = program.function(function).body().unwrap();
     super::walk::reads(program, super::walk::within(program, body), 3) > 0
 }
 
-/// Each read of an option a match built asks that match's question, so
-/// nothing reads the option and cleanup drops it.
+/// Each read of the option matches on the flag instead. Nothing then reads the
+/// option, so cleanup removes it.
 #[test]
 fn reads_through_match_building_constructors() {
     let (program, main) = option_read_twice(Carried::Argument);
     assert!(!option_read(&program, main), "{}", program.render());
 }
 
-/// Where building it evaluates a call, reading through would evaluate the
-/// call again, so the option is built once and read.
+/// Building this option evaluates a call. Matching on the flag at each read
+/// would repeat that call, so the option is kept.
 #[test]
 fn keeps_constructor_built_after_a_call() {
     let (program, main) = option_read_twice(Carried::Sum);
     assert!(option_read(&program, main), "{}", program.render());
 }
 
-/// `Ok(Data(n))`, `Ok(End)` or `Error`, as a read returns, taken apart by an
-/// arm for `Ok` that calls a definition: for `Data` alone, or for either.
+/// Defines a function that builds `Ok(Data(n))`, `Ok(End)` or `Error`, as a
+/// read does, and then matches on it. The arm for `Ok` calls a definition,
+/// either for `Data` only or for both.
 #[expect(
     clippy::too_many_lines,
     reason = "one definition per type and function, as a frontend writes them"
@@ -560,8 +561,8 @@ fn read_taken_apart(called_for_either: bool) -> (Program, usize) {
     (program, calls)
 }
 
-/// The arm for `Ok` is reached from two places, but only `Data` reaches the
-/// call in it, so the call is written once.
+/// The arm for `Ok` is reached from two places. Only `Data` reaches the call in
+/// it, so the call is written once.
 #[test]
 fn reads_through_an_arm_whose_call_one_constructor_reaches() {
     let (program, calls) = read_taken_apart(false);
@@ -570,7 +571,7 @@ fn reads_through_an_arm_whose_call_one_constructor_reaches() {
     assert_eq!(calls, 1, "{text}");
 }
 
-/// A call both constructors reach would be written twice.
+/// Both constructors reach the call, so copying the arm would write it twice.
 #[test]
 fn keeps_a_constructor_whose_copied_arm_would_repeat_a_call() {
     let (program, calls) = read_taken_apart(true);
@@ -579,8 +580,8 @@ fn keeps_a_constructor_whose_copied_arm_would_repeat_a_call() {
     assert_eq!(calls, 2, "{text}");
 }
 
-/// A known value the program takes apart itself is passed whole where it
-/// was, so a loop started from one keeps its shape.
+/// The program matches on a known value that it didn't build. The value stays
+/// whole, so that a loop that starts from it keeps its shape.
 #[test]
 fn rereading_leaves_a_known_value_it_did_not_build() {
     let (mut program, nat, _, _) = super::tests::types();
@@ -601,9 +602,9 @@ fn rereading_leaves_a_known_value_it_did_not_build() {
     assert_eq!(program.render(), before);
 }
 
-/// A word in the only wrapper its type has, chosen by a match and then
-/// taken out, is chosen once: reading through would write what follows in
-/// both arms for a wrapper that costs nothing to build.
+/// A match returns a word in a wrapper, which is then unwrapped. Building the
+/// wrapper is free, so copying the rest of the code into both arms wouldn't
+/// save anything.
 #[test]
 fn keeps_a_wrapper_chosen_by_a_match() {
     let library = super::fixture::Library::new();
@@ -644,11 +645,13 @@ fn declare_result(
     (result, [0, 1].map(|at| program.ctor_at(result, at)))
 }
 
-/// `main(a, b, c)`: a `Result` decided as a call would decide it, `Ok(a)`
-/// where `a` is below `b`, else `Ok(c)` where `a` is `c`, else `Error` of
-/// `b` less `a` as many times as `steps`, then taken apart by `reads` matches, the first adding its value
-/// to `c` or multiplying it by `c`, the second doing so with `b`, the
-/// answers added: `main` as the whole schedule leaves it.
+/// Renders `main(a, b, c)` after all the passes. It builds a `Result` and then
+/// reads it in `reads` matches.
+///
+/// The result is `Ok(a)` if `a < b`, `Ok(c)` if `a == c`, and otherwise `Error`
+/// of `b` less `a`, subtracted `steps` times. The first match adds its value to
+/// `c` or multiplies it by `c`. The second does the same with `b`. `main`
+/// returns the sum.
 fn result_read(reads: usize, steps: usize) -> String {
     let library = super::fixture::Library::new();
     let (nat, bool_, true_) = (library.nat, library.bool_, library.true_);
@@ -684,7 +687,7 @@ fn result_read(reads: usize, steps: usize) -> String {
     scheduled_main(program, main)
 }
 
-/// `main` as the whole schedule leaves it.
+/// Renders `main` after all the passes.
 fn scheduled_main(mut program: Program, main: FnId) -> String {
     program.set_entry(main);
     validate(&program).unwrap();
@@ -698,9 +701,9 @@ fn scheduled_main(mut program: Program, main: FnId) -> String {
         .to_owned()
 }
 
-/// A `Result` matched once, right where it was decided, is never built:
-/// each arm that decided it goes on to what the match does with it,
-/// with what it evaluated before building, however much that is.
+/// A `Result` that is matched once, right after it is chosen, is never built.
+/// The code of the match is copied into each arm that chooses the result. The
+/// amount of work before that doesn't matter.
 #[test]
 fn reads_through_a_result_decided_after_work() {
     for steps in [1, 20] {
@@ -710,8 +713,8 @@ fn reads_through_a_result_decided_after_work() {
     }
 }
 
-/// Read twice, working out again what the arms worked out would work it
-/// out twice, so the `Result` is built and read.
+/// Two matches read this `Result`. Copying the arms for both would repeat their
+/// work, so the `Result` is built.
 #[test]
 fn builds_a_result_read_twice_after_work() {
     let body = result_read(2, 1);
@@ -719,10 +722,9 @@ fn builds_a_result_read_twice_after_work() {
     assert_eq!(body.matches("sub(").count(), 1, "{body}");
 }
 
-/// `main(a, b, c)`: whether `a` is below `b` and `b` is not `c`, decided by two
-/// questions and built as a `Bool`, then read once, adding `a` to `c` where
-/// it holds and multiplying `b` by `c` where not: `main` as the whole
-/// schedule leaves it.
+/// Renders `main(a, b, c)` after all the passes. It builds a `Bool` for
+/// `a < b and b != c` from two tests, and reads it once. It returns `a + c` if
+/// that is true and `b * c` if not.
 fn both_hold() -> String {
     let library = super::fixture::Library::new();
     let (nat, bool_, true_, false_) = (library.nat, library.bool_, library.true_, library.false_);
@@ -750,29 +752,28 @@ fn both_hold() -> String {
     scheduled_main(program, main)
 }
 
-/// A `Bool` costs nothing to build, and a target asks a condition built as
-/// one in a single test, so the arm reached from two places is not copied
-/// to read through it.
+/// A `Bool` is free to build, and a target tests such a condition in one step.
+/// The arm that two places reach is therefore not copied.
 #[test]
 fn builds_a_bool_whose_arm_would_be_copied() {
     let body = both_hold();
     assert_eq!(body.matches("mul(").count(), 1, "{body}");
 }
 
-/// Say that source wrote `value` on `line` of `file`.
+/// Records that `value` was written on `line` of `file`.
 fn note(b: &mut Builder, value: Atom, file: &str, line: u32) {
     let place = b.places().on_line(file, line);
     b.note_expression(value, place);
 }
 
-/// The file and line of `expr`.
 fn line_of(program: &Program, expr: ExprId) -> Option<(String, u32)> {
     let line = program.places().line(program.place(expr)?)?;
     Some((program.places().path(line.file).to_string(), line.line))
 }
 
-/// Where `main` calls `effect` once `helper`, which calls it, is inlined:
-/// `helper` wrote its call at `written`, and `main` calls `helper` at line 9.
+/// Returns the line of the call of `effect` after `helper` is inlined into
+/// `main`. `helper` has its call on the line `written`, and `main` calls
+/// `helper` on line 9.
 fn inlined_call_line(written: Option<u32>) -> Option<(String, u32)> {
     let (mut program, nat, _, _) = super::tests::types();
     let effect = program.declare("effect", &[], nat);
@@ -817,8 +818,8 @@ fn an_inlined_call_written_at_no_line_is_at_its_caller_line() {
     assert_eq!(inlined_call_line(None), Some(("main.fn".to_owned(), 9)));
 }
 
-/// The line of the one call `main` keeps of two alike, written at the
-/// lines `first` and `second`.
+/// Returns the line of the call that `main` keeps when it has two equal calls,
+/// on the lines `first` and `second`.
 fn shared_call_line(first: u32, second: u32) -> Option<u32> {
     let (mut program, nat, _, _) = super::tests::types();
     let truth = program.declare_type("Bool");
@@ -857,15 +858,15 @@ fn shared_call_line(first: u32, second: u32) -> Option<u32> {
     line_of(&program, *call).map(|(_, line)| line)
 }
 
-/// The second call is never made: the first, at its line, is the one that
-/// runs.
+/// Only the first call runs, so its line is kept.
 #[test]
 fn one_call_written_for_two_is_at_the_line_of_the_first() {
     assert_eq!(shared_call_line(4, 5), Some(4));
 }
 
-/// A definition written whole while an expression is rewritten is no part
-/// of that expression, so that inlined it is at the line of each call.
+/// A definition can be created while an expression is being rewritten. Its code
+/// doesn't belong to that expression's line, so after inlining it gets the line
+/// of each call.
 #[test]
 fn a_definition_written_while_rewriting_a_line_is_not_at_it() {
     let (mut program, nat, _, _) = super::tests::types();

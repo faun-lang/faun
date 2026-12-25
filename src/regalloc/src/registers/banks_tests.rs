@@ -1,4 +1,10 @@
+use barb::index::{Pool, Range};
+
+use super::states::Spot;
+use super::tests::{Recorded, allocate_recording};
 use super::*;
+use crate::parallel_copy::Place;
+use crate::{FunctionId, RegSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reg {
@@ -21,13 +27,11 @@ impl Register for Reg {
     }
 }
 
-const GP: RegSet = RegSet(3);
-const FP: RegSet = RegSet(3 << 32);
+const GP: RegSet = RegSet::numbered(0, 1);
+const FP: RegSet = RegSet::numbered(32, 33);
 
 fn spec(allowed: RegSet, constraint: Constraint<Reg>) -> OperandSpec<Reg> {
     OperandSpec {
-        role: Role::Use,
-        timing: Timing::Early,
         constraint,
         allowed,
     }
@@ -48,7 +52,7 @@ fn code(values: usize) -> Code<Reg> {
             entry: BlockId::at(0),
         }],
         registers: vec![Reg::G0, Reg::G1, Reg::F0, Reg::F1],
-        copy_scratch: Some(Reg::Copy),
+        copy_scratch: Reg::Copy,
         deferred: Vec::new(),
         rounds: Vec::new(),
     }
@@ -65,11 +69,6 @@ fn inst(
     code.operands.extend(uses.iter().copied().map(VReg::at));
     let spec_range = Range::of(code.specs.len(), specs.len());
     code.specs.extend_from_slice(specs);
-    if result.is_some() {
-        let def = &mut code.specs[spec_range.range().start];
-        def.role = Role::Def;
-        def.timing = Timing::Late;
-    }
     let id = code.instructions.push(Inst {
         operands,
         result: result.map(VReg::at),
@@ -92,10 +91,7 @@ fn block(
     let range = Range::of(code.block_params.len(), params.len());
     for &(value, allowed) in params {
         code.block_params.push(VReg::at(value));
-        code.block_param_specs.push(OperandSpec {
-            role: Role::Def,
-            ..spec(allowed, Constraint::Any)
-        });
+        code.block_param_specs.push(spec(allowed, Constraint::Any));
     }
     code.blocks.push(Block {
         owner: FunctionId::at(0),
@@ -136,7 +132,7 @@ fn tied_cross_bank_input_survives_overwrite() {
         &[0, 1],
         &[
             spec(FP, Constraint::Any),
-            spec(FP, Constraint::Tied(0)),
+            spec(FP, Constraint::Tied),
             spec(FP, Constraint::Any),
         ],
         RegSet::EMPTY,
@@ -157,16 +153,16 @@ fn tied_cross_bank_input_survives_overwrite() {
     assert!(
         allocation.operands[code.instructions[float].operands.range()]
             .iter()
-            .all(|location| matches!(location, Location::Register(reg) if FP.contains(*reg)))
+            .all(|location| matches!(location, Place::Register(reg) if FP.contains(*reg)))
     );
     assert!(
         allocation.operands[code.instructions[integer].operands.range()]
             .iter()
-            .all(|location| matches!(location, Location::Register(reg) if GP.contains(*reg)))
+            .all(|location| matches!(location, Place::Register(reg) if GP.contains(*reg)))
     );
     let points = &live.blocks[0].instructions[2];
     assert_eq!(
-        states.location(&live, points.late, VReg::at(2)),
+        allocation.results[float.index()],
         Some(allocation.operands[code.instructions[float].operands.range()][0])
     );
     assert_ne!(
@@ -208,7 +204,7 @@ fn repeated_operand_gets_copy_per_bank() {
     let places = &allocation.operands[code.instructions[uses].operands.range()];
     assert_ne!(places[0], places[1]);
     assert_ne!(places[0], places[2]);
-    assert!(matches!(places[1], Location::Register(reg) if FP.contains(reg)));
+    assert!(matches!(places[1], Place::Register(reg) if FP.contains(reg)));
 }
 
 #[test]
@@ -246,11 +242,12 @@ fn fixed_duplicate_copies_are_not_shared() {
 fn written_from(allocation: &Allocation<Reg>) -> Vec<Reg> {
     allocation
         .stores
+        .all()
         .iter()
         .map(|store| store.register)
-        .chain(allocation.transitions.iter().filter_map(|transition| {
+        .chain(allocation.transitions().iter().filter_map(|transition| {
             match (transition.from, transition.to) {
-                (Location::Register(reg), Location::Spill(_)) => Some(reg),
+                (Place::Register(reg), Place::Frame(_)) => Some(reg),
                 _ => None,
             }
         }))
@@ -292,10 +289,12 @@ fn call_clobber_spills_and_reloads_floats() {
     for at in 0..5 {
         assert!(matches!(
             states.location(&live, after_call, VReg::at(at)),
-            Some(Location::Spill(_))
+            Some(Spot::Memory)
         ));
     }
-    assert!(allocation.transitions.iter().any(|t| matches!((t.from, t.to), (Location::Spill(_), Location::Register(reg)) if FP.contains(reg))));
+    assert!(allocation.transitions().iter().any(
+        |t| matches!((t.from, t.to), (Place::Frame(_), Place::Register(reg)) if FP.contains(reg))
+    ));
 }
 
 #[test]
@@ -352,7 +351,7 @@ fn back_edge_and_condition_cross_banks() {
         states,
     } = allocate_recording(&code).unwrap();
     assert!(
-        matches!(states.location(&live, live.blocks[1].terminator, VReg::at(3)), Some(Location::Register(reg)) if GP.contains(reg))
+        matches!(states.location(&live, live.blocks[1].terminator, VReg::at(3)), Some(Spot::Register(reg)) if GP.contains(reg))
     );
     assert!(
         allocation
@@ -377,11 +376,11 @@ fn rejects_unsatisfiable_masks_and_ties() {
         ),
         (
             spec(GP, Constraint::Fixed(Reg::G0)),
-            spec(FP, Constraint::Tied(0)),
+            spec(FP, Constraint::Tied),
         ),
         (
             spec(GP, Constraint::Any),
-            spec(RegSet(1 << 63), Constraint::Any),
+            spec(RegSet::numbered(63, 63), Constraint::Any),
         ),
     ] {
         let mut code = code(2);
@@ -407,7 +406,7 @@ fn rejects_unsatisfiable_masks_and_ties() {
 #[test]
 fn tied_chain_takes_consumer_bank() {
     let mut code = code(3);
-    let both = RegSet(GP.0 | FP.0);
+    let both = GP.union(FP);
     inst(
         &mut code,
         Some(0),
@@ -419,7 +418,7 @@ fn tied_chain_takes_consumer_bank() {
         &mut code,
         Some(1),
         &[0],
-        &[spec(both, Constraint::Any), spec(both, Constraint::Tied(0))],
+        &[spec(both, Constraint::Any), spec(both, Constraint::Tied)],
         RegSet::EMPTY,
     );
     inst(
@@ -437,20 +436,21 @@ fn tied_chain_takes_consumer_bank() {
     } = allocate_recording(&code).unwrap();
     for (at, value) in [0, 1, 2].into_iter().enumerate() {
         assert!(
-            matches!(states.location(&live, live.blocks[0].instructions[at].late, VReg::at(value)), Some(Location::Register(reg)) if FP.contains(reg))
+            matches!(states.location(&live, live.blocks[0].instructions[at].late, VReg::at(value)), Some(Spot::Register(reg)) if FP.contains(reg))
         );
     }
 }
 
-/// A value either bank can hold, passed to a parameter that float
-/// instructions read, unless an integer instruction reads it too.
+/// `v0` can be in either bank and is passed to a parameter that float
+/// instructions read. It should be loaded into a float register, unless an
+/// integer instruction also reads it.
 #[expect(
     clippy::too_many_lines,
     reason = "one two-block fixture, its jump argument and its location"
 )]
-fn passed_to_a_float_parameter(read_as_integer: bool) -> Option<Location<Reg>> {
+fn passed_to_a_float_parameter(read_as_integer: bool) -> Option<Spot<Reg>> {
     let mut code = code(2);
-    let both = RegSet(GP.0 | FP.0);
+    let both = GP.union(FP);
     inst(
         &mut code,
         Some(0),
@@ -501,16 +501,17 @@ fn passed_to_a_float_parameter(read_as_integer: bool) -> Option<Location<Reg>> {
 fn an_argument_takes_its_parameter_bank() {
     assert!(matches!(
         passed_to_a_float_parameter(false),
-        Some(Location::Register(reg)) if FP.contains(reg)
+        Some(Spot::Register(reg)) if FP.contains(reg)
     ));
     assert!(matches!(
         passed_to_a_float_parameter(true),
-        Some(Location::Register(reg)) if GP.contains(reg)
+        Some(Spot::Register(reg)) if GP.contains(reg)
     ));
 }
 
-/// The place of a value made in `made` that `reads` read in turn.
-fn made_and_read(made: RegSet, reads: &[RegSet]) -> Option<Location<Reg>> {
+/// Defines a value in `made`, reads it once in each bank of `reads`, and
+/// returns where it was defined.
+fn made_and_read(made: RegSet, reads: &[RegSet]) -> Option<Spot<Reg>> {
     let mut code = code(1);
     let made = [spec(made, Constraint::Any)];
     inst(&mut code, Some(0), &[], &made, RegSet::EMPTY);
@@ -527,11 +528,13 @@ fn made_and_read(made: RegSet, reads: &[RegSet]) -> Option<Location<Reg>> {
     states.location(&live, live.blocks[0].instructions[0].late, VReg::at(0))
 }
 
-/// A float compared as a number, and as bits only where that does not tell,
-/// would otherwise cross over at every comparison.
+/// A value that fits both banks is kept in the bank of the first read that
+/// only allows one. A float comparison reads its operand as a float first and
+/// rarely as bits. If the operand were kept in an integer register, every
+/// comparison would copy it.
 #[test]
 fn a_value_is_made_in_the_bank_its_first_read_takes() {
-    let both = RegSet(GP.0 | FP.0);
+    let both = GP.union(FP);
     for (made, reads, kept) in [
         (both, &[FP, GP][..], FP),
         (both, &[GP, FP], GP),
@@ -541,15 +544,15 @@ fn a_value_is_made_in_the_bank_its_first_read_takes() {
     ] {
         let place = made_and_read(made, reads);
         assert!(
-            matches!(place, Some(Location::Register(reg)) if kept.contains(reg)),
+            matches!(place, Some(Spot::Register(reg)) if kept.contains(reg)),
             "{made:?} {reads:?}: {place:?}"
         );
     }
 }
 
-/// The loop needs both general registers, and the floating-point registers
-/// give no room for what it creates. A value not in memory from the head is
-/// moved out of the way and brought back each time the loop repeats.
+/// The loop needs both general registers for its own values. If the outer
+/// value stayed in one of them, it would be moved out and back on every
+/// iteration.
 #[test]
 #[expect(clippy::too_many_lines, reason = "one loop and its banks")]
 fn loop_head_spills_unread_mixed_bank_value() {
@@ -558,7 +561,7 @@ fn loop_head_spills_unread_mixed_bank_value() {
         &mut code,
         Some(0),
         &[],
-        &[spec(RegSet(GP.0 | FP.0), Constraint::Any)],
+        &[spec(GP.union(FP), Constraint::Any)],
         RegSet::EMPTY,
     );
     inst(
@@ -603,7 +606,7 @@ fn loop_head_spills_unread_mixed_bank_value() {
         &mut code,
         None,
         &[0, 1],
-        &[spec(RegSet(GP.0 | FP.0), Constraint::Any); 2],
+        &[spec(GP.union(FP), Constraint::Any); 2],
         RegSet::EMPTY,
     );
     block(&mut code, &[], 3, 4, Terminator::Halt);
@@ -614,7 +617,7 @@ fn loop_head_spills_unread_mixed_bank_value() {
     } = allocate_recording(&code).unwrap();
     let head = states.location(&live, live.blocks[1].entry, VReg::at(0));
     assert!(
-        !matches!(head, Some(Location::Register(reg)) if GP.contains(reg)),
+        !matches!(head, Some(Spot::Register(reg)) if GP.contains(reg)),
         "{head:?}"
     );
     assert_eq!(
@@ -642,9 +645,9 @@ fn branch(condition: usize, allowed: RegSet, targets: [(usize, Range); 2]) -> Te
     }
 }
 
-/// `v0` lives across a call in rare block 2 of a loop and is read after
-/// the loop, and also far on in block 3 where `read_in_loop`. Block 3 joins
-/// the rare arm and the arm run often.
+/// `v0` is live across a call in block 2, which rarely runs and is inside a
+/// loop. It is read after the loop, and with `read_in_loop` also late in
+/// block 3. Block 3 follows both block 2 and the arm that usually runs.
 fn loop_calling_on_rare_arm(bank: RegSet, read_in_loop: bool) -> Code<Reg> {
     let mut code = code(2);
     let to = |target| (target, Range::EMPTY);
@@ -654,10 +657,10 @@ fn loop_calling_on_rare_arm(bank: RegSet, read_in_loop: bool) -> Code<Reg> {
     }
     block(&mut code, &[], 0, 2, jump(1, Range::EMPTY));
     block(&mut code, &[], 2, 2, branch(1, bank, [to(2), to(4)]));
-    inst(&mut code, None, &[], &[], RegSet(GP.0 | FP.0));
+    inst(&mut code, None, &[], &[], GP.union(FP));
     block(&mut code, &[], 2, 3, jump(3, Range::EMPTY));
     if read_in_loop {
-        for _ in 0..ENTRY_RELOAD_DISTANCE {
+        for _ in 0..scan::SOON {
             inst(&mut code, None, &[], &[], RegSet::EMPTY);
         }
         inst(&mut code, None, &[0], &read[..1], RegSet::EMPTY);
@@ -671,8 +674,8 @@ fn loop_calling_on_rare_arm(bank: RegSet, read_in_loop: bool) -> Code<Reg> {
     code
 }
 
-/// Where `value` is as `block` starts.
-fn at_entry(code: &Code<Reg>, block: usize, value: usize) -> Option<Location<Reg>> {
+/// Returns where `value` is at the start of `block`.
+fn at_entry(code: &Code<Reg>, block: usize, value: usize) -> Option<Spot<Reg>> {
     let Recorded {
         liveness, states, ..
     } = allocate_recording(code).unwrap();
@@ -681,31 +684,31 @@ fn at_entry(code: &Code<Reg>, block: usize, value: usize) -> Option<Location<Reg
 
 #[test]
 fn loop_keeps_register_past_rare_spill() {
-    let kept = at_entry(&loop_calling_on_rare_arm(RegSet(GP.0 | FP.0), true), 3, 0);
-    assert!(matches!(kept, Some(Location::Register(_))), "{kept:?}");
+    let kept = at_entry(&loop_calling_on_rare_arm(GP.union(FP), true), 3, 0);
+    assert!(matches!(kept, Some(Spot::Register(_))), "{kept:?}");
 }
 
 #[test]
 fn rare_spill_stays_in_memory_without_a_spare_register() {
     let left = at_entry(&loop_calling_on_rare_arm(GP, true), 3, 0);
-    assert!(matches!(left, Some(Location::Spill(_))), "{left:?}");
+    assert!(matches!(left, Some(Spot::Memory)), "{left:?}");
 }
 
-/// Every register is overwritten in the loop. A value it reads starts in
-/// one all the same.
+/// The loop overwrites every register. A value that it reads should still
+/// start in one.
 #[test]
 fn value_unread_in_a_loop_overwriting_its_register_starts_in_memory() {
     let head = |read_in_loop| {
-        let code = loop_calling_on_rare_arm(RegSet(GP.0 | FP.0), read_in_loop);
+        let code = loop_calling_on_rare_arm(GP.union(FP), read_in_loop);
         at_entry(&code, 1, 0)
     };
-    assert!(matches!(head(false), Some(Location::Spill(_))));
-    assert!(matches!(head(true), Some(Location::Register(_))));
+    assert!(matches!(head(false), Some(Spot::Memory)));
+    assert!(matches!(head(true), Some(Spot::Register(_))));
 }
 
-/// Loop head 1 takes `v2`. Block 2 passes on another value, made in `made`,
-/// and block 3 passes on `v2`, or its own value from `made` where
-/// `both_make`. They join in block 4, which goes round with what it takes.
+/// Loop head 1 has the parameter `v2`. Block 2 passes on a new value defined
+/// in `made`. Block 3 passes on `v2`, or with `both_make` another new value.
+/// They join in block 4, which jumps back to the head.
 fn loop_joining_what_goes_round(made: Reg, both_make: bool) -> Code<Reg> {
     let mut code = code(6);
     inst(
@@ -754,13 +757,13 @@ fn what_goes_round_a_loop_joins_in_the_register_an_edge_has_it_in() {
         let passed = loop_joining_what_goes_round(made, false);
         assert_eq!(at_entry(&passed, 4, 5), at_entry(&passed, 1, 2));
         let made_anew = loop_joining_what_goes_round(made, true);
-        assert_eq!(at_entry(&made_anew, 4, 5), Some(Location::Register(made)));
+        assert_eq!(at_entry(&made_anew, 4, 5), Some(Spot::Register(made)));
     }
 }
 
-/// `v0` is made in `G0` and read by the loop of block 1, in each bank of
-/// `reads`, and after it in those of `after`. Where `calls`, the loop
-/// overwrites every float register.
+/// `v0` is defined in `G0`. The loop in block 1 reads it in each bank of
+/// `reads`, and the code after the loop in each bank of `after`. With
+/// `calls`, the loop overwrites every float register.
 fn loop_reading_an_integer(reads: &[RegSet], after: &[RegSet], calls: bool) -> Code<Reg> {
     let mut code = code(2);
     let made = [spec(GP, Constraint::Fixed(Reg::G0))];
@@ -787,12 +790,13 @@ fn loop_reading_an_integer(reads: &[RegSet], after: &[RegSet], calls: bool) -> C
     code
 }
 
-/// It would otherwise cross over and back on every round.
+/// The value would otherwise be copied to the other bank and back on every
+/// iteration.
 #[test]
 fn a_loop_starts_with_a_value_in_the_bank_that_reads_it() {
     let bank = |reads: &[RegSet], after: &[RegSet], calls| {
         let kept = at_entry(&loop_reading_an_integer(reads, after, calls), 1, 0);
-        let Some(Location::Register(reg)) = kept else {
+        let Some(Spot::Register(reg)) = kept else {
             panic!("{kept:?}");
         };
         if FP.contains(reg) { FP } else { GP }

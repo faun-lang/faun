@@ -45,8 +45,8 @@ use std::collections::BTreeSet;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::target::Recursions;
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, Range, TypeId, TypeShape, type_shape,
@@ -76,7 +76,7 @@ pub(super) fn leaves(program: &mut Program) {
 }
 
 fn rewrite(program: &mut Program, recursions: Recursions) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let graph = program.graph();
     let calls = Calls {
         recognised: &recognised,
@@ -208,7 +208,7 @@ impl Short {
         let body = program.function(id).body()?;
         let before = program.bindings(body.bindings);
         let evaluates_little = |&expr: &ExprId| match program.expr(expr) {
-            Expr::Call(callee, _) => recognised.operations[callee.index()].is_some(),
+            Expr::Call(callee, _) => recognised.operation(callee).is_some(),
             Expr::Match(..) => false,
             Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => true,
         };

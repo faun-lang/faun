@@ -9,7 +9,8 @@ use faun_diagnostics::numerals::{self, Literal};
 use faun_diagnostics::returns;
 use faun_diagnostics::types::{self, Alike};
 
-/// The character that `numeral` writes, if a string can contain it as it is.
+/// The character that `numeral` stands for, if a string can contain it without
+/// an escape.
 fn plain_character(numeral: &PendingNumeral) -> Option<char> {
     let scalar = u32::try_from(&numeral.magnitude).ok()?;
     let character = char::from_u32(scalar)?;
@@ -36,8 +37,9 @@ fn without_point(numeral: &PendingNumeral, float: &str) -> PassError {
 }
 
 impl Checker<'_> {
-    /// Mark unresolved receivers that this numeral's default may decide. Retain
-    /// the numeral's location for any resulting method error.
+    /// Marks each method whose receiver is still unknown, because this
+    /// numeral's default type may decide it. If the method then fails, the
+    /// error can show the numeral.
     pub(in crate::check) fn mark_defaulted(
         &mut self,
         start: usize,
@@ -64,7 +66,7 @@ impl Checker<'_> {
         marked
     }
 
-    /// Clear marks on receivers left unresolved after defaulting.
+    /// Clears the marks of methods whose receiver the default didn't decide.
     pub(in crate::check) fn unmark(&mut self, marked: &[usize]) {
         for &index in marked {
             if matches!(
@@ -79,7 +81,8 @@ impl Checker<'_> {
         }
     }
 
-    /// A pending `round_of_decimal` makes this receiver default to a float.
+    /// Returns whether a decimal numeral has the type of `receiver`, which then
+    /// defaults to a float.
     pub(in crate::check) fn requires_decimal(&self, start: usize, receiver: &Ty) -> bool {
         let receiver = self.env.infer.resolve(receiver);
         self.work.pending_methods[start..].iter().any(|pending| {
@@ -88,9 +91,9 @@ impl Checker<'_> {
         })
     }
 
-    /// The integer in the marked code that makes the decimal beside it an
-    /// integer too, as `1` does in `1 + 1.5`, and `n` in `n * 1.5`. One that is
-    /// written there lacks its decimal point.
+    /// The error for a decimal that must be an integer because of the operand
+    /// beside it, as in `1 + 1.5` or `n * 1.5`. If that operand is a numeral,
+    /// the error is that it lacks a decimal point.
     pub(in crate::check) fn point_left_out(
         &self,
         ModuleSite { module, span }: ModuleSite,
@@ -136,7 +139,7 @@ impl Checker<'_> {
         }
     }
 
-    /// The right operand of the operator whose left one is at the site.
+    /// The right operand of the operator whose left operand is at `left`.
     fn right_operand(&self, left: ModuleSite) -> Option<TypedSpan> {
         self.work.pending_methods.iter().find_map(|pending| {
             let places = pending.places.as_ref()?;
@@ -151,7 +154,8 @@ impl Checker<'_> {
         })
     }
 
-    /// `integer` is the other operand of an operator on `decimal`, a `float`.
+    /// The error for an operator with an integer on one side and a decimal on
+    /// the other. `float` is the type that the decimal needs.
     fn integer_beside_decimal(
         &self,
         integer: TypedSpan,
@@ -164,9 +168,9 @@ impl Checker<'_> {
         types::because_of_value(error, decimal, Some(&show(float, &self.names)))
     }
 
-    /// A numeral of a type that is not a number's. Where the numeral reaches
-    /// the use that needs the type through a name or a generic function, the
-    /// use is what is wrong.
+    /// The error for a numeral whose type isn't a number's. A name or a generic
+    /// function may carry the numeral to the use that needs this type. The
+    /// error then marks that use.
     fn misplaced_numeral(&self, numeral: &PendingNumeral, ty: Ty) -> PassError {
         let shown = show(ty, &self.names);
         let at = ModuleSite {
@@ -189,7 +193,8 @@ impl Checker<'_> {
         numerals::mismatch(literal(numeral.notation), &shown).at(numeral.module, numeral.span)
     }
 
-    /// Write a numeral used as text as a string.
+    /// The error for a numeral used as text. It suggests a string if the
+    /// numeral can be written as one.
     fn numeral_as_text(&self, numeral: &PendingNumeral, ty: Ty) -> PassError {
         if let Some(sum) = self.sum_of(ty) {
             return self.lacking(sum, &ty);
@@ -265,8 +270,8 @@ impl Checker<'_> {
                     .expect("guarded");
                 NumeralType::Word(word)
             }
-            // Only prelude integers accept numeral syntax here. Mention a
-            // conversion only if the type provides it.
+            // A numeral can't have any other type. The error suggests a
+            // conversion only if the type has one.
             _ if self.is_text(ty) => return Err(self.numeral_as_text(numeral, ty)),
             _ => {
                 let shown = show(ty, &self.names);
@@ -343,7 +348,6 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Whether the package declares the type `ty`.
     fn is_own_type(&self, ty: Ty) -> bool {
         let View::Named(owner, _) = ty.view() else {
             return false;
@@ -352,7 +356,8 @@ impl Checker<'_> {
         declared.is_some_and(|data| self.package.contains(&data.module))
     }
 
-    /// Leave pending work that later bindings in the definition can resolve.
+    /// Resolves the numerals whose types are known. The others are left,
+    /// because later bindings in the definition can decide their types.
     pub(in crate::check) fn finish_binding(&mut self, marks: Marks) -> Result<(), PassError> {
         for index in marks.numerals..self.work.pending_numerals.len() {
             let numeral = self.work.pending_numerals[index].clone();
@@ -371,7 +376,9 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Generalization quantifies only variables local to the component.
+    /// The variables in `types` that the component can generalize. Variables
+    /// that definitions outside it use, or that a top-level value holds, stay
+    /// as they are.
     pub(in crate::check) fn generic_variables(
         &self,
         types: &[Ty],
@@ -387,9 +394,12 @@ impl Checker<'_> {
         generic
     }
 
-    /// The unknown types of the top-level values, and of what the members
-    /// waiting on them, from `start` or held earlier, are called with and
-    /// answer. They are decided by uses anywhere in the program.
+    /// The unknown types that any use in the program can decide. They are in
+    /// the types of top-level values, and in the types of the methods that
+    /// depend on such a value.
+    ///
+    /// The methods considered are those from `start` on, and those already
+    /// held.
     pub(in crate::check) fn held_variables(&self, start: usize) -> HashSet<u32> {
         let types = |pending: &PendingMethod| {
             [pending.receiver, pending.result]
@@ -443,14 +453,49 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether `ty` is one of `held`'s unknown types.
     pub(in crate::check) fn is_held(&self, ty: Ty, held: &HashSet<u32>) -> bool {
         matches!(self.env.infer.resolve(ty).view(), View::Var(variable) if held.contains(&variable))
     }
 
-    /// Use the method shape common to all candidates before defaulting. In
-    /// `double(x) -> x.mul(2)`, that shape makes the numeral share the receiver
-    /// type.
+    /// The type variables of numerals that have a method whose result is in
+    /// `generic`, unless the numeral's own type is in `generic` too.
+    pub(in crate::check) fn numerals_of_generic_results(
+        &self,
+        marks: Marks,
+        generic: &HashSet<u32>,
+    ) -> HashSet<u32> {
+        let variable = |ty: Ty| match self.env.infer.resolve(ty).view() {
+            View::Var(variable) => Some(variable),
+            _ => None,
+        };
+        let generic: HashSet<u32> = generic
+            .iter()
+            .filter_map(|&generic| variable(Ty::var(generic)))
+            .collect();
+        let numerals_of = |is_decimal: bool| -> HashSet<u32> {
+            self.work.pending_numerals[marks.numerals..]
+                .iter()
+                .filter(|numeral| !numeral.resolved && numeral.scale.is_some() == is_decimal)
+                .filter_map(|numeral| variable(numeral.ty))
+                .collect()
+        };
+        let (integers, decimals) = (numerals_of(false), numerals_of(true));
+        // No type takes both, so `7 / 2.0` is left to be reported.
+        let is_numeral = |ty: &u32| integers.contains(ty) != decimals.contains(ty);
+        self.work.pending_methods[marks.methods..]
+            .iter()
+            .filter(|pending| !pending.resolved && pending.numeral.is_none())
+            .filter(|pending| variable(pending.result).is_some_and(|ty| generic.contains(&ty)))
+            .filter_map(|pending| variable(pending.receiver))
+            .filter(|receiver| is_numeral(receiver) && !generic.contains(receiver))
+            .collect()
+    }
+
+    /// Applies what the visible methods with a name have in common, before
+    /// numerals get their default types.
+    ///
+    /// In `double(x) -> x.mul(2)`, every `mul` takes an argument of its
+    /// receiver's type, so `2` gets the type of `x`.
     pub(in crate::check) fn link_shapes(&mut self, start: usize, generic: &HashSet<u32>) {
         for index in start..self.work.pending_methods.len() {
             let pending = self.work.pending_methods[index].clone();
@@ -530,8 +575,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Lift a generic numeral's conversions into bounds and evaluate them
-    /// during specialization.
+    /// Turns the conversions of a generic numeral into bounds. Specialization
+    /// evaluates them when it knows the type.
     pub(in crate::check) fn defer_numeral(
         &mut self,
         numeral: &PendingNumeral,

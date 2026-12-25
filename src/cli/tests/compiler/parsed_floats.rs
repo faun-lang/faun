@@ -1,13 +1,15 @@
-//! A float read from decimal text: the digits of a short number are summed
-//! in a machine word and rounded by one float multiplication or division,
-//! and a longer number is rounded on naturals. Both are the nearest float.
+//! Tests that parsing a decimal gives the nearest float.
+//!
+//! The digits of a short number are summed in a machine word, then rounded by
+//! one float multiplication or division. A longer number is rounded using
+//! naturals.
 
 use std::fmt::Write as _;
 
 use crate::support::{self, Called, Package, Ran, faun, run_counting_calls};
 
-/// A program printing the pattern each line of its input reads as, as an
-/// `F64` and as an `F32`.
+/// A program that parses each line of its input as an `F64` and an `F32`, and
+/// prints their bit patterns.
 fn program() -> Package {
     Package::new(
         "parsed-floats",
@@ -33,7 +35,7 @@ fn program() -> Package {
     )
 }
 
-/// The classes machine IR gives the parameters of the definition `name`.
+/// Returns the machine IR classes of the parameters of the definition `name`.
 fn parameter_classes(package: &Package, name: &str) -> String {
     let Ran {
         status,
@@ -56,9 +58,9 @@ fn parameter_classes(package: &Package, name: &str) -> String {
 
 #[test]
 fn digits_of_a_short_number_are_a_word() {
-    // The loop passes its sum on only where `n < word_digits` held, so every
-    // sum is below ten times that. Past it `parse_long_digits` takes over,
-    // whose sum nothing bounds.
+    // The loop passes its sum on only when `n < word_digits` holds, so every
+    // sum is below ten times `word_digits`. Beyond that, `parse_long_digits`
+    // takes over, and its sum has no bound.
     let package = program();
     let short = parameter_classes(&package, "parse_digits");
     assert!(!short.contains("natural"), "{short}");
@@ -66,8 +68,8 @@ fn digits_of_a_short_number_are_a_word() {
     assert!(long.contains("natural"), "{long}");
 }
 
-/// The line the program prints for `text`, by the host's own parsing, which
-/// rounds a decimal once to the nearest float of either width.
+/// The line the program should print for `text`. Rust's parser rounds a decimal
+/// once to the nearest float of either width.
 fn expected(text: &str) -> String {
     let pattern64 = match text {
         "NaN" => Some(f64::NAN.to_bits()),
@@ -83,9 +85,9 @@ fn expected(text: &str) -> String {
     }
 }
 
-/// Zeros of both signs, zeros before and after the digits, each spelling of
-/// a sign, a point and an exponent, values past each end of the range, and
-/// texts that are no number.
+/// Both zeros, zeros before and after the digits, every way to write a sign, a
+/// point and an exponent, values beyond each end of the range, and texts that
+/// aren't numbers.
 const SPELLINGS: [&str; 36] = [
     "NaN",
     "Infinity",
@@ -125,9 +127,11 @@ const SPELLINGS: [&str; 36] = [
     " 1",
 ];
 
-/// Texts at the edges of the fast path of each width: digits at `2^53` and
-/// `2^24` and beside them, over powers of ten up to the last exact one and
-/// past it, both ways, and with a point among them.
+/// Decimals at the limits of the fast path for each width. The digits are at or
+/// next to `2^53` and `2^24`.
+///
+/// The powers of ten go up to the last exact one and past it, in both
+/// directions, and some digits contain a point.
 fn edges() -> Vec<String> {
     let mut found = Vec::new();
     for limit in [1_u64 << 53, 1 << 24] {
@@ -145,8 +149,8 @@ fn edges() -> Vec<String> {
     found
 }
 
-/// A walk of decimals of one to twenty digits, most with a point and some
-/// with an exponent of either sign.
+/// Pseudorandom decimals of one to twenty digits. Most have a point, and some
+/// have an exponent of either sign.
 fn walked() -> Vec<String> {
     let mut state: u64 = 0x2545_F491_4F6C_DD1D;
     let mut next = |below: u64| {
@@ -204,8 +208,8 @@ fn every_text_reads_as_the_nearest_float() {
     );
 }
 
-/// Calls of the routines that multiply, divide and shift a natural no word
-/// contains.
+/// Counts the calls to routines that multiply, divide or shift naturals too
+/// large for a word.
 fn wide_arithmetic(called: &Called) -> u64 {
     ["nat.mul", "nat.div", "nat.mod", "nat.shift_up"]
         .iter()
@@ -215,8 +219,8 @@ fn wide_arithmetic(called: &Called) -> u64 {
 
 #[test]
 fn a_short_decimal_is_rounded_in_words() {
-    // Digits below `2^24` over a power of ten up to `10^10` take the fast
-    // path at both widths, where every number is a word or a float.
+    // Digits below `2^24` with a power of ten up to `10^10` take the fast path
+    // at both widths. Every number there is a word or a float.
     let package = program();
     let short = run_counting_calls(&package.entry(), b"23.75\n-0.001\n16777215e10\n1e-10\n");
     assert_eq!(short.status, 0);
@@ -225,8 +229,9 @@ fn a_short_decimal_is_rounded_in_words() {
 
 #[test]
 fn a_long_decimal_is_rounded_in_words() {
-    // `10^23` is no `F64`, and the digits of the rest are past `2^53`. The
-    // top 128 bits of the product decide each.
+    // `10^23` isn't exact as an `F64`, and the digits of the other two are at
+    // or above `2^53`. The top 128 bits of the product are enough to round each
+    // one.
     let package = program();
     for text in ["1e-23", "0.30000000000000004", "9007199254740992e-22"] {
         let long = run_counting_calls(&package.entry(), format!("{text}\n").as_bytes());
@@ -237,8 +242,8 @@ fn a_long_decimal_is_rounded_in_words() {
 
 #[test]
 fn a_decimal_128_bits_leave_open_is_rounded_on_naturals() {
-    // The first is too small to be normal, and the second has more digits
-    // than a word.
+    // The first is too small to be a normal float. The second has more digits
+    // than fit in a word.
     let package = program();
     for text in ["5e-324", "123456789012345678901234567890e-22"] {
         let long = run_counting_calls(&package.entry(), format!("{text}\n").as_bytes());

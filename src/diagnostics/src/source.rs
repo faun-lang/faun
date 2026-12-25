@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Some editors begin a UTF-8 file with it. It is space there, and an error
-/// anywhere else.
+/// Some editors write this character at the start of a UTF-8 file. The lexer
+/// skips it there and rejects it anywhere else.
 pub const BYTE_ORDER_MARK: char = '\u{feff}';
 
 /// A half-open byte range in one source file.

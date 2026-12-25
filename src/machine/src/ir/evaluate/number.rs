@@ -1,11 +1,12 @@
-//! The interpreter's numbers: a word held in place while it fits one, and
-//! a `BigUint` only past that. Almost every value a program makes is a word,
-//! and a `BigUint` for each is an allocation at every read.
+//! Numbers for the interpreter.
+//!
+//! Almost every value in a program fits in a word. A `BigUint` allocates, so it
+//! is only used for a larger number.
 
 use num_bigint::BigUint;
 
-/// `Big` holds only what `Small` cannot, so that a number has one form and
-/// the derived order is the numeric one: every `Small` is below every `Big`.
+/// `Big` only holds numbers that don't fit in `Small`. Each number then has one
+/// form, and the derived order is the numeric one.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Number {
     Small(u64),
@@ -55,7 +56,7 @@ impl Number {
         }
     }
 
-    /// `self - other`, where `other` is no greater.
+    /// Returns `self - other`. `other` must not be larger.
     pub(super) fn sub(&self, other: &Self) -> Self {
         match (self, other) {
             (Self::Small(a), Self::Small(b)) => Self::Small(a - b),
@@ -70,7 +71,7 @@ impl Number {
         }
     }
 
-    /// `self / other`, where `other` is not zero.
+    /// Returns `self / other`. `other` must not be zero.
     pub(super) fn div(&self, other: &Self) -> Self {
         match (self, other) {
             (Self::Small(a), Self::Small(b)) => Self::Small(a / b),
@@ -79,7 +80,7 @@ impl Number {
         }
     }
 
-    /// `self % other`, where `other` is not zero.
+    /// Returns `self % other`. `other` must not be zero.
     pub(super) fn rem(&self, other: &Self) -> Self {
         match (self, other) {
             (Self::Small(a), Self::Small(b)) => Self::Small(a % b),
@@ -88,7 +89,8 @@ impl Number {
         }
     }
 
-    /// A bitwise operation, `small` on two words and `big` otherwise.
+    /// Applies a bitwise operation, using `small` if both numbers fit in a word
+    /// and `big` if not.
     pub(super) fn bits_with(
         &self,
         other: &Self,
@@ -115,7 +117,7 @@ impl Number {
         }
     }
 
-    /// The low `bits` bits, which is the number modulo two to the `bits`.
+    /// Returns the low `bits` bits.
     pub(super) fn low(&self, bits: u16) -> Self {
         match self {
             Self::Small(n) if bits >= 64 => Self::Small(*n),

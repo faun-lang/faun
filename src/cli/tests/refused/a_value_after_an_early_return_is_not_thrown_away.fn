@@ -1,0 +1,6 @@
+f : (Nat, Nat) -> Nat
+f(a, b) -> (
+  if a > 3 return 1
+  a + 5
+  b
+)

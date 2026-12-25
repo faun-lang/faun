@@ -2,8 +2,8 @@ import faun.host {OutputFile, Files, OutputMode.*}
 
 main!(host) -> host.exit!(0)
 
-# Reading `pair.a` takes only that file: `pair.b` is still held where
-# `program!` returns, so its caller would get back a pair with one closed.
+# `program!` closes `pair.a` but still holds `pair.b` when it returns. Its
+# caller would then have a pair in which one file is closed.
 program! : {a: OutputFile, b: OutputFile} => Nat
 program!(pair) -> (
   closed = pair.a.close!()

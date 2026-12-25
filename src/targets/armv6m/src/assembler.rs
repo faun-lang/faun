@@ -1,22 +1,26 @@
-//! `ARMv6-M` Thumb instructions and their layout in memory.
+//! Encodes `ARMv6-M` Thumb instructions and lays them out in memory.
 //!
-//! Enter at [`Assembler`]. Branches start short and grow until each reaches
-//! its target. A number no instruction encodes is loaded from a pool of
-//! literals placed after an unconditional branch, within 1020 bytes of the
-//! load.
+//! Use this module through [`Assembler`]. Each branch starts in its shortest
+//! encoding and grows until it reaches its target.
+//!
+//! A constant that no instruction can encode is loaded from memory with
+//! `ldr r0, [pc, #n]`. Such constants are gathered into pools, which are placed
+//! between instructions. The load reaches at most 1020 bytes ahead, so a pool
+//! has to follow its first load within that distance.
 
 use faun_machine::targets::bytes::Bytes;
 use faun_machine::targets::code::{Code, Label};
+use faun_machine::targets::jumps::{self, Flow, Transfer};
 use faun_regalloc::Register;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Reg(u8);
 
 impl Reg {
-    /// Only these reach every instruction.
+    /// Returns one of `r0` to `r7`. Most instructions can encode only these.
     ///
     /// # Panics
-    /// If `number` is not below eight.
+    /// Panics if `number` isn't below eight.
     pub(crate) const fn low(number: u8) -> Self {
         assert!(number < 8, "a low register");
         Self(number)
@@ -36,18 +40,18 @@ impl Register for Reg {
 /// The allocator never assigns this register, so any instruction sequence
 /// may overwrite it.
 pub(crate) const SCRATCH: Reg = Reg::low(7);
-/// This holds [`Reg::low`]'s value while a frame too large for one
-/// instruction is addressed.
+/// Holds the value of a low register while that register is used to address a
+/// stack slot beyond the reach of one instruction.
 pub(crate) const HIGH_SCRATCH: Reg = Reg(12);
 pub(crate) const STACK: Reg = Reg(13);
-/// Where a call leaves the address it returns to.
+/// A call writes its return address to this register.
 pub(crate) const LINK: Reg = Reg(14);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
     Data,
     Globals,
-    /// The initial bytes of the globals, in flash.
+    /// The initial values of the globals, in flash.
     GlobalsImage,
 }
 
@@ -58,8 +62,8 @@ pub(crate) enum Literal {
         section: Section,
         offset: u32,
     },
-    /// The target chooses these two once it knows what the stack and the
-    /// globals take.
+    /// The start of the heap. The image module chooses it and the heap's size
+    /// once it knows the sizes of the stack and the globals.
     HeapStart,
     HeapBytes,
 }
@@ -68,7 +72,8 @@ pub(crate) enum Literal {
 pub(crate) enum Cond {
     Equal,
     NotEqual,
-    /// An unsigned comparison's carry is set if the left is not below.
+    /// Holds when the carry flag is set. After an unsigned comparison, that
+    /// means the left operand is at least the right one.
     NotBelow,
     Below,
 }
@@ -84,7 +89,7 @@ impl Cond {
     }
 }
 
-/// Every one reads and writes its destination.
+/// Operations that read their destination register and then write it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Alu {
     And,
@@ -136,8 +141,8 @@ pub(crate) enum Inst {
         dst: Reg,
         number: u8,
     },
-    /// Leaves the flags alone, so a move may separate a comparison from its
-    /// branch.
+    /// Leaves the flags unchanged, so a move can come between a comparison and
+    /// its branch.
     Move {
         dst: Reg,
         src: Reg,
@@ -173,7 +178,7 @@ pub(crate) enum Inst {
         dst: Reg,
         src: Reg,
     },
-    /// `by` is from 1 to 31.
+    /// `by` is from 1 to 31, and so is `ShiftDown`'s.
     ShiftUp {
         dst: Reg,
         src: Reg,
@@ -190,7 +195,7 @@ pub(crate) enum Inst {
         src: Reg,
         size: Size,
     },
-    /// `offset` is a multiple of `size` below 32 times `size`.
+    /// `offset` is a multiple of `size` and less than 32 times `size`.
     Memory {
         access: Access,
         size: Size,
@@ -205,33 +210,34 @@ pub(crate) enum Inst {
         base: Reg,
         index: Reg,
     },
-    /// `offset` is a multiple of four up to 1020.
+    /// `offset` is a multiple of four and at most 1020.
     StackMemory {
         access: Access,
         reg: Reg,
         offset: u32,
     },
-    /// `dst` is low, and `offset` a multiple of four up to 1020.
+    /// `dst` is a low register. `offset` is a multiple of four and at most
+    /// 1020.
     StackAddress {
         dst: Reg,
         offset: u32,
     },
-    /// `bytes` is a multiple of four up to 508.
+    /// `bytes` is a multiple of four and at most 508.
     MoveStack {
         op: Sum,
         bytes: u32,
     },
-    /// Adds without touching the flags. Either register may be high.
+    /// Leaves the flags unchanged. Either register may be a high one.
     AddAny {
         dst: Reg,
         src: Reg,
     },
-    /// The link register is always pushed with `regs`.
+    /// Also pushes the link register.
     Push {
         regs: LowRegs,
     },
-    /// Returns, since the saved link register is popped to the program
-    /// counter.
+    /// Pops the link register that [`Self::Push`] saved into the program
+    /// counter, which returns from the function.
     PopReturn {
         regs: LowRegs,
     },
@@ -252,11 +258,12 @@ pub(crate) enum Inst {
     Call {
         target: Label,
     },
-    /// Finishes every store before the next instruction.
+    /// `dsb sy`, which waits for every earlier store to finish.
     SyncBarrier,
-    /// Keeps a pending interrupt from running its handler.
+    /// `cpsid i`, which stops interrupts from running their handlers.
     MaskInterrupts,
-    /// Stops the processor until an interrupt is pending, masked or not.
+    /// `wfi`, which stops the processor until an interrupt is pending. A masked
+    /// interrupt also wakes it.
     WaitForInterrupt,
     Pool {
         literals: Vec<Literal>,
@@ -264,11 +271,36 @@ pub(crate) enum Inst {
     },
 }
 
+impl Transfer for Inst {
+    fn flow(&self) -> Flow {
+        match *self {
+            Self::Jump { target } => Flow::Jump(target),
+            Self::JumpIf { target, .. } => Flow::Branch(target),
+            Self::Call { target } => Flow::Names(target),
+            Self::Return | Self::PopReturn { .. } => Flow::Leaves,
+            _ => Flow::Next,
+        }
+    }
+
+    fn retarget(&mut self, label: Label) {
+        if let Self::Jump { target } | Self::JumpIf { target, .. } = self {
+            *target = label;
+        }
+    }
+
+    fn invert(&mut self) {
+        if let Self::JumpIf { cond, .. } = self {
+            *cond = cond.invert();
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PoolEntry {
-    /// Execution never reaches the pool.
+    /// The instruction before the pool never continues into it.
     Never,
-    /// The pool starts with a branch past itself.
+    /// Execution would run into the pool, so the pool starts with a branch past
+    /// its own end.
     Skipped,
 }
 
@@ -285,22 +317,23 @@ impl LowRegs {
     }
 }
 
-/// How far a branch is encoded to reach. Each is longer than the last.
+/// The encoding of a branch, by the distance it can cover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reach {
-    /// 256 bytes for a conditional branch and 2 KiB for a jump.
+    /// One instruction. It reaches 256 bytes if conditional and 2 KiB if not.
     Near,
-    /// A conditional branch over a 2 KiB jump.
+    /// The inverted condition skips a jump, which reaches 2 KiB.
     Middle,
-    /// Through a register, anywhere.
+    /// Loads the full address into a register and branches to that.
     Far,
 }
 
 const FAR_JUMP_BYTES: usize = 10;
 const LONGEST_BRANCH_BYTES: usize = 2 + FAR_JUMP_BYTES;
 const LITERAL_REACH: usize = 1020;
-/// A pool this far from its first load is worth writing at the next place
-/// execution does not reach.
+/// When a pool's first load is this many bytes back, the pool is written at the
+/// next place that execution doesn't reach. No branch is needed around it
+/// there.
 const LITERAL_PATIENCE: usize = 400;
 
 #[derive(Debug, Default)]
@@ -328,7 +361,6 @@ impl Assembler {
         self.code.push(inst);
     }
 
-    /// Whether any instruction loads `literal`.
     pub(crate) fn loads(&self, literal: Literal) -> bool {
         self.code.insts().iter().any(|inst| match inst {
             Inst::LoadLiteral {
@@ -354,7 +386,7 @@ impl Assembler {
         }
     }
 
-    /// Unlike [`Self::number`], this leaves the flags alone.
+    /// Leaves the flags unchanged, unlike [`Self::number`].
     pub(crate) fn literal(&mut self, dst: Reg, literal: Literal) {
         self.push(Inst::LoadLiteral { dst, literal });
     }
@@ -369,12 +401,13 @@ impl Assembler {
         self.push(Inst::Alu { op, dst, src });
     }
 
-    /// `entered` are the labels reached from outside the code.
+    /// Lays the code out. `entered` lists the labels that are reached from
+    /// outside the code.
     ///
     /// # Panics
-    /// If a label something jumps to was never bound.
+    /// Panics if a branch names a label that was never bound.
     pub(crate) fn lay_out(mut self, entered: &[Label]) -> Laid {
-        while tidy_jumps(&mut self.code, entered) {}
+        jumps::tidy(&mut self.code, entered);
         place_pools(&mut self.code);
         let mut reaches = vec![Reach::Near; self.code.insts().len()];
         loop {
@@ -396,74 +429,6 @@ impl Assembler {
             }
         }
     }
-}
-
-/// Removes what jumps make needless, and returns whether anything changed.
-fn tidy_jumps(code: &mut Code<Inst>, entered: &[Label]) -> bool {
-    let mut insts = code.insts().to_vec();
-    for inst in &mut insts {
-        if let Inst::Jump { target } | Inst::JumpIf { target, .. } = inst {
-            *target = final_target(code, *target);
-        }
-    }
-    let mut reached = vec![false; insts.len() + 1];
-    let targets = insts
-        .iter()
-        .filter_map(target)
-        .chain(entered.iter().copied());
-    for label in targets {
-        reached[position(code, label)] = true;
-    }
-    let mut kept = vec![true; insts.len()];
-    let mut live = true;
-    for at in 0..insts.len() {
-        live |= reached[at];
-        kept[at] = live;
-        if !live {
-            continue;
-        }
-        match (insts[at].clone(), insts.get(at + 1).cloned()) {
-            (Inst::Jump { target }, _) if position(code, target) == at + 1 => kept[at] = false,
-            (Inst::JumpIf { cond, target }, Some(Inst::Jump { target: other }))
-                if position(code, target) == at + 2 && !reached[at + 1] =>
-            {
-                kept[at] = false;
-                insts[at + 1] = Inst::JumpIf {
-                    cond: cond.invert(),
-                    target: other,
-                };
-            }
-            (inst, _) => live = !ends_path(&inst),
-        }
-    }
-    let changed = insts != code.insts() || kept.contains(&false);
-    code.insts_mut().clone_from_slice(&insts);
-    code.keep(&kept);
-    changed
-}
-
-const fn target(inst: &Inst) -> Option<Label> {
-    match *inst {
-        Inst::Jump { target } | Inst::JumpIf { target, .. } | Inst::Call { target } => Some(target),
-        _ => None,
-    }
-}
-
-/// A chain this long is a loop of jumps, which is already as short as it
-/// can be.
-const LONGEST_CHAIN: usize = 16;
-
-fn final_target(code: &Code<Inst>, label: Label) -> Label {
-    let mut at = label;
-    for _ in 0..LONGEST_CHAIN {
-        match code.insts().get(position(code, at)) {
-            Some(&Inst::Jump { target }) if position(code, target) != position(code, at) => {
-                at = target;
-            }
-            _ => return at,
-        }
-    }
-    label
 }
 
 const fn rank(reach: Reach) -> u8 {
@@ -495,7 +460,8 @@ fn position(code: &Code<Inst>, label: Label) -> usize {
     code.position(label).expect("every label is bound")
 }
 
-/// The program counter reads as four bytes past its instruction.
+/// Returns the distance that a branch at `from` encodes to reach `to`. The
+/// program counter reads as four bytes past the instruction.
 fn distance(from: usize, to: usize) -> i64 {
     i64::try_from(to).expect("an offset in flash") - i64::try_from(from + 4).expect("the same")
 }
@@ -531,8 +497,8 @@ const fn pool_branch_bytes(entered: PoolEntry) -> usize {
     }
 }
 
-/// Every branch is taken at its longest, so a load reaches its pool whatever
-/// the branches between them become.
+/// Inserts the pools of literals. Every branch is counted at its longest here,
+/// so a load still reaches its pool after some of the branches have grown.
 fn place_pools(code: &mut Code<Inst>) {
     let insts = code.insts().to_vec();
     let mut pending: Vec<Literal> = Vec::new();
@@ -549,7 +515,7 @@ fn place_pools(code: &mut Code<Inst>) {
         }
         waited += longest(inst);
         let last = at + 1 == insts.len();
-        let unreached = ends_path(inst);
+        let unreached = inst.flow().ends_path();
         let full = waited + 4 * pending.len() + 2 * LONGEST_BRANCH_BYTES > LITERAL_REACH;
         if last || full || (unreached && waited > LITERAL_PATIENCE) {
             let entered = if unreached {
@@ -563,13 +529,6 @@ fn place_pools(code: &mut Code<Inst>) {
         }
     }
     code.replace_all(pools);
-}
-
-const fn ends_path(inst: &Inst) -> bool {
-    matches!(
-        inst,
-        Inst::Jump { .. } | Inst::Return | Inst::PopReturn { .. }
-    )
 }
 
 const fn longest(inst: &Inst) -> usize {
@@ -589,11 +548,11 @@ impl Laid {
         self.offsets[position(&self.code, label)]
     }
 
-    /// `base` is the address the code is at, a multiple of four.
+    /// Encodes the code to run at the address `base`, a multiple of four.
     ///
     /// # Panics
-    /// If the code is not within reach of itself, which no flash is large
-    /// enough for.
+    /// Panics if a branch or load doesn't reach its target. That can't happen
+    /// in an image that fits in flash.
     pub(crate) fn encode(&self, base: u32, address: impl Fn(Literal) -> u32) -> Vec<u8> {
         let mut out = Bytes::default();
         for (at, inst) in self.code.insts().iter().enumerate() {
@@ -648,8 +607,9 @@ impl Laid {
             return;
         }
         let end = out.len() + FAR_JUMP_BYTES;
-        // An instruction at an address two past a multiple of four reads the
-        // counter rounded down, so a padding half precedes the address.
+        // A load rounds the program counter down to a multiple of four. If this
+        // code starts two bytes past a multiple of four, a `nop` is needed
+        // before the address to align it.
         let padded = !out.len().is_multiple_of(4);
         out.le16(0x4800 | SCRATCH.bits() << 8 | u16::from(padded));
         out.le16(0x4700 | SCRATCH.bits() << 3);
@@ -681,7 +641,8 @@ impl Laid {
 }
 
 const NOP: u16 = 0x46C0;
-/// A branch to a register reads its lowest bit as the instruction set.
+/// Added to an address that is branched to through a register. The lowest bit
+/// selects the instruction set, and one means Thumb.
 pub(crate) const THUMB: u32 = 1;
 
 fn write_pool(
@@ -711,7 +672,7 @@ const fn condition(cond: Cond) -> u16 {
     }
 }
 
-/// Encodes a distance in bytes as a signed count of halves.
+/// Encodes a distance in bytes as a signed number of 2-byte units.
 fn halves(distance: i64, bits: u32) -> u16 {
     let halves = distance / 2;
     let most = 1i64 << (bits - 1);
@@ -831,7 +792,7 @@ fn shift_distance(by: u8) -> u16 {
     u16::from(by)
 }
 
-/// The two low registers of most instructions.
+/// Encodes two low registers, as most instructions do.
 fn pair(dst: Reg, src: Reg) -> u16 {
     assert!(dst.0 < 8 && src.0 < 8, "two low registers");
     src.bits() << 3 | dst.bits()

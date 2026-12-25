@@ -19,7 +19,7 @@ fn expects_type_after_arrow() {
     );
 }
 
-/// The one body of `source`'s one clause, and the tree it is in.
+/// The body of the only clause in `source`, with the tree that contains it.
 fn body(source: &str) -> (Tree, ExprId) {
     let mut module = parse(source).unwrap();
     match module.items.pop() {
@@ -31,7 +31,7 @@ fn body(source: &str) -> (Tree, ExprId) {
     }
 }
 
-/// The lines of the block `body` is, or none where it is no block.
+/// The lines of a block. Any other expression has none.
 fn lines(tree: &Tree, body: ExprId) -> Vec<Statement> {
     match tree[body].kind {
         ExprKind::Block(lines) => tree[lines].to_vec(),
@@ -90,8 +90,8 @@ fn parses_nested_field_updates() {
     };
     let lengths: Vec<_> = tree[fields].iter().map(|field| field.path.len()).collect();
     assert_eq!(lengths, [2, 1]);
-    // A field alone puns its name; a path is no name, so it is given its
-    // value.
+    // `depth` alone is short for `depth: depth`. A path such as `asm.macros`
+    // has no short form, so it needs a value.
     let error = parse("f(c, macros) -> {asm.macros, *c}\n").unwrap_err();
     assert!(
         error
@@ -202,8 +202,8 @@ fn requires_commas_between_elements() {
         ExprKind::List(elements, None) if elements.len() == 3
             && tree[elements].iter().all(|&element| matches!(tree[element].kind, ExprKind::Binary { .. }))
     ));
-    // Space means nothing: a spaced prefix or operator reads as a tight one,
-    // so a missing comma before `-b` makes one subtraction.
+    // Spaces don't change how a prefix or an operator is read. If the comma
+    // before `-b` is missing, the elements become one subtraction.
     for source in [
         "f(a, b) -> [a -b]\n",
         "f(a) -> - a\n",
@@ -236,16 +236,16 @@ fn parses_deep_parentheses() {
     let types = parse("f : ((a, b) -> c, (a, b), (a)) -> {x: a, *}\n").unwrap();
     assert!(matches!(
         &types.items[0],
-        Item::Signature(signature) if signature.parameters.len() == 3
+        Item::Signature(signature) if signature.ty.parameters.len() == 3
     ));
 }
 
-/// Each tag row a signature's parameters are, as how many tags it holds
-/// and whether it is open.
+/// The number of tags in each tag row among a signature's parameters, and
+/// whether the row is open.
 fn rows(source: &str) -> Vec<(usize, bool)> {
     let mut module = parse(source).unwrap();
     match module.items.pop() {
-        Some(Item::Signature(signature)) => module.tree[signature.parameters]
+        Some(Item::Signature(signature)) => module.tree[signature.ty.parameters]
             .iter()
             .map(|&ty| match module.tree[ty] {
                 super::ast::Type::Variants {
@@ -258,8 +258,8 @@ fn rows(source: &str) -> Vec<(usize, bool)> {
     }
 }
 
-/// A tag row may end in `*`, as a record does: last, once, unnamed, with
-/// or without a comma after it, and alone.
+/// A tag row can end in one `*`, alone or after a comma. A trailing comma may
+/// follow it.
 #[test]
 fn accepts_open_tag_rows() {
     assert_eq!(
@@ -275,7 +275,7 @@ fn accepts_open_tag_rows() {
     );
     for (source, said) in [
         ("f : [*, A] -> Nat\n", "cannot have tags after its `*`"),
-        ("f : [A, *r] -> Nat\n", "expected `]`, found `r`"),
+        ("f : [A, *r] -> Nat\n", "this tag row cannot include `r`"),
         ("f : [A, *, *] -> Nat\n", "cannot have a second `*`"),
     ] {
         let error = parse(source).unwrap_err();
@@ -289,7 +289,6 @@ fn accepts_open_tag_rows() {
     assert_eq!(error.message.text, "this `[` needs a closing `]`");
 }
 
-/// The patterns of `source`'s one clause.
 fn patterns(source: &str) -> Vec<Pattern> {
     let mut module = parse(source).unwrap();
     match module.items.pop() {
@@ -390,8 +389,7 @@ fn reports_multiple_parse_errors() {
     assert!(messages[2].1.contains("no opening `(`"), "{messages:?}");
 }
 
-/// Each source is rejected with the message and help given: a row's `*`
-/// misplaced is told with the row written as it should be.
+/// Checks that each source is rejected with the given message and help.
 fn assert_errors(cases: &[(&str, &str, &str)]) {
     for &(source, message, help) in cases {
         let error = parse(source).unwrap_err();
@@ -400,9 +398,8 @@ fn assert_errors(cases: &[(&str, &str, &str)]) {
     }
 }
 
-/// A tag row's `*` is one rest, after a comma and its tags: a second `*`,
-/// one with no comma before it, or tags after it, is told so with the row
-/// written as it should be, not with a list's advice.
+/// A tag row can have one `*`, at the end and after a comma. For any other `*`,
+/// the help shows the corrected tag row.
 #[test]
 fn validates_tag_row_rest() {
     let any = "for these tags or any others";
@@ -440,8 +437,8 @@ fn validates_tag_row_rest() {
     ]);
 }
 
-/// A signature written with a definition's parameters is told to name the
-/// function alone, rather than read as a type's head.
+/// `parse(text) : Str -> Nat` is rejected because a signature can't name
+/// parameters. The help shows the signature without them.
 #[test]
 fn rejects_signature_parameter_names() {
     assert_errors(&[
@@ -493,17 +490,18 @@ fn validates_record_type_rest() {
             &format!("write `{{x: Nat, *}}` {any}"),
         ),
     ]);
-    // A rest named where a record type has none is not a field after it.
+    // A record type can't name its rest. This has its own message, although
+    // `*r` comes after a comma as a field does.
     let error = parse("f : {x: Nat, *r} -> Nat\n").unwrap_err();
     assert!(
-        error.message.text.contains("found `r`"),
+        error.message.text.contains("cannot include `r`"),
         "{}",
         error.message.text
     );
 }
 
-/// A file that is not Faun is read for its first twenty errors and no
-/// further, each of which would otherwise cost as much as the text before it.
+/// The parser stops after 20 errors, because reporting each one takes time in
+/// proportion to the text before it. A file that isn't Faun can have thousands.
 #[test]
 fn caps_parse_errors_at_twenty() {
     let error = parse(&"x = )\n".repeat(25)).unwrap_err();
@@ -521,8 +519,8 @@ fn caps_parse_errors_at_twenty() {
     );
 }
 
-/// An error inside a block passes over the rest of the line holding it,
-/// so the block's later lines are not read as lines of the file.
+/// After an error in a block, the parser skips the rest of the definition that
+/// contains the block. The block's later lines then aren't read as definitions.
 #[test]
 fn recovers_after_bad_block_line() {
     let error = parse(
@@ -543,7 +541,6 @@ fn first_branch(tree: &Tree, clause: &Clause) -> Branch {
     branch.expect("a clause has a result")
 }
 
-/// The clauses of `source`, in order, and the tree they are in.
 fn clauses(source: &str) -> (Tree, Vec<Clause>) {
     let module = parse(source).unwrap();
     let clauses = module
@@ -701,8 +698,8 @@ fn requires_effect_for_discard() {
     }
 }
 
-/// An `if` takes everything after its `else`, so as an operand it is
-/// rejected, saying to put it in parentheses, and in parentheses it is read.
+/// An `if` takes everything after its `else`, so it needs parentheses as an
+/// operand.
 #[test]
 fn requires_parenthesized_if_operand() {
     let error = parse("offset(late) -> 1 + if late then 10 else 0").unwrap_err();
@@ -710,8 +707,8 @@ fn requires_parenthesized_if_operand() {
     assert!(parse("offset(late) -> 1 + (if late then 10 else 0)").is_ok());
 }
 
-/// A test answers a `Bool`, so testing it again or comparing it is rejected,
-/// each saying what to write instead.
+/// A pattern test returns a `Bool`. Testing or comparing that result needs
+/// parentheses.
 #[test]
 fn rejects_chained_pattern_tests() {
     let error = parse("f(x) -> x is A is B").unwrap_err();
@@ -721,9 +718,9 @@ fn rejects_chained_pattern_tests() {
     assert!(parse("f(x) -> (x is 3) == y").is_ok());
 }
 
-/// `^` has no order with `&` or `|`: beside either unparenthesized it is
-/// rejected at the second operator, offering both groupings, which are
-/// read.
+/// `^` has no precedence over `&` or `|`, nor they over it. An expression that
+/// mixes them without parentheses is rejected at the second operator, and the
+/// help shows both groupings.
 #[test]
 fn requires_grouped_xor() {
     for (source, first, second) in [
@@ -755,9 +752,9 @@ fn requires_grouped_xor() {
     }
 }
 
-/// An error of `^` beside `&` or `|` shows the operands as written, the
-/// nearest operator on the left being the one it stands beside, and falls
-/// on a line beginning with the second, which continues with the line before.
+/// The help groups the second operator with the nearest one on its left, and
+/// shows the operands as written. The error is at the second operator, even if
+/// its right operand is on the next line.
 #[test]
 fn suggests_xor_groupings() {
     let error = parse("f(x, y) -> x == 1 ^ y < 2 ^ !x & y").unwrap_err();
@@ -775,8 +772,8 @@ fn suggests_xor_groupings() {
     assert_eq!((error.line, error.column), (1, 21), "{error}");
 }
 
-/// `&` binds tighter than `|` without parentheses, and each of `&`, `|`
-/// and `^` chains with itself, left first.
+/// `&` binds tighter than `|`. Each of `&`, `|` and `^` groups from the left
+/// when repeated.
 #[test]
 fn and_binds_before_or() {
     for (source, outer, inner_left) in [
@@ -820,9 +817,8 @@ fn and_binds_before_or() {
     }
 }
 
-/// `&`, `|` and `^` are looser than comparisons and arithmetic, so
-/// conditions join without parentheses, and parenthesized and broken
-/// across lines they are read.
+/// `&`, `|` and `^` bind looser than comparisons and arithmetic, so they can
+/// join conditions without parentheses.
 #[test]
 fn combines_comparisons_with_connectives() {
     for source in [
@@ -864,9 +860,11 @@ fn combines_comparisons_with_connectives() {
     ));
 }
 
-/// A shift has no order with arithmetic, `&`, `|`, `^` or the other shift:
-/// beside any of them unparenthesized it is rejected at the second
-/// operator, either way round, offering both groupings, which are read.
+/// A shift has no precedence relative to arithmetic, `&`, `|`, `^` or the other
+/// shift.
+///
+/// An expression that mixes them without parentheses is rejected at the second
+/// operator, and the help shows both groupings.
 #[test]
 fn requires_grouped_shift() {
     for shift in ["<<", ">>"] {
@@ -901,8 +899,8 @@ fn requires_grouped_shift() {
     }
 }
 
-/// A shift does not chain: `x << a << b` is rejected at the second, which
-/// offers the grouping a chain would read.
+/// `x << a << b` is rejected at the second shift. The help shows the grouping
+/// from the left.
 #[test]
 fn rejects_chained_shifts() {
     for shift in ["<<", ">>"] {
@@ -928,10 +926,9 @@ fn rejects_chained_shifts() {
     }
 }
 
-/// An error of a shift shows the operands as written, the operator it
-/// stands beside being the nearest, across a call, a prefix or a line
-/// beginning with it; one a comparison takes in is ordered by it, on
-/// either side.
+/// The help groups a shift with the nearest operator beside it, and shows the
+/// operands as written. The error is at the second operator, even if an operand
+/// is on another line.
 #[test]
 fn suggests_shift_groupings() {
     for (source, help) in [
@@ -984,9 +981,8 @@ const SHIFTS_BESIDE_COMPARISONS: [&str; 13] = [
     "f(x, y) -> x <<\n  3 ==\n  y",
 ];
 
-/// A shift binds tighter than a comparison and looser than a call or a
-/// prefix, so a comparison of shifts, and shifts joined by comparisons,
-/// need no parentheses, and parenthesized shifts mix with anything.
+/// A shift binds tighter than a comparison, and looser than a call or a prefix.
+/// Shifts and comparisons mix without parentheses.
 #[test]
 fn shifts_bind_before_comparisons() {
     for source in SHIFTS_BESIDE_COMPARISONS {
@@ -1023,8 +1019,8 @@ fn shifts_bind_before_comparisons() {
     ));
 }
 
-/// A block answers its last line where that is a value, and `{}` where it
-/// is a binding or a leaving line.
+/// A block returns the value of its last line. If the last line is a binding or
+/// an early return, it returns `{}`.
 #[test]
 fn accepts_blocks_without_tail_value() {
     for source in [
@@ -1033,8 +1029,8 @@ fn accepts_blocks_without_tail_value() {
         "f(x) -> (\n  y = x\n  y > 0 else return 0\n)",
         "f(x) -> (\n  y = x\n  if y return 0\n)",
     ] {
-        // As written, the block's last line is no value; it answers `{}`
-        // once resolved.
+        // The parser leaves these blocks without a last value. Name resolution
+        // adds the `{}`.
         let (tree, read) = clauses(source);
         let written = lines(&tree, first_branch(&tree, &read[0]).result);
         assert!(
@@ -1044,9 +1040,8 @@ fn accepts_blocks_without_tail_value() {
     }
 }
 
-/// A parenthesis holds lines; a tuple's member and an arm's pattern are
-/// values, so a binding, a leaving line or a loop before a `,` or `->` is
-/// rejected, saying where it stands.
+/// A binding or an early return is a line of a block. A member of a tuple and
+/// the pattern of an arm must be values, so a line is rejected there.
 #[test]
 fn rejects_statements_in_value_positions() {
     for source in [
@@ -1071,8 +1066,8 @@ fn rejects_statements_in_value_positions() {
     assert!(parse("f(x) -> (if x then 1 else 2, 3)").is_ok());
 }
 
-/// A lambda stands only as an argument, with a parameter or more, and a
-/// list pattern holds one rest; each refusal says what to write instead.
+/// A lambda must be an argument of a call and needs a parameter. A list pattern
+/// can have one rest.
 #[test]
 fn validates_lambdas_and_list_rests() {
     let error = parse("f(n) -> (|x| x + 1)(n)\n").unwrap_err();
@@ -1090,9 +1085,9 @@ fn validates_lambdas_and_list_rests() {
     assert!(parse("f(xs) -> [[*xs], *xs]\n").is_ok());
 }
 
-/// A line beginning `==` carries on the one before, so `==name` cannot
-/// begin an arm; in parentheses it reads as a pattern, which the checker
-/// then refuses with how to compare the whole value.
+/// A line that begins with `==` continues the line before it, so an arm can't
+/// begin with `==name`. The parser accepts `(==name)` as a pattern, and the
+/// checker rejects it.
 #[test]
 fn continues_a_line_beginning_with_equality() {
     let error = parse("f(n) -> n is (\n  0 then 1\n  ==limit then 2\n  _ then 3\n)").unwrap_err();
@@ -1105,8 +1100,9 @@ fn continues_a_line_beginning_with_equality() {
     assert!(parse("f(n) -> n is (\n  0 then 1\n    == 2\n  _ then 3\n)").is_ok());
 }
 
-/// A body leaves only by a leaving line, whose `else` is followed by a
-/// leave: `return` stands nowhere else, and an `else` continuing is rejected.
+/// `return` needs a condition, as in `if done return n` or
+/// `n > 0 else return 0`. An `else` in a line like the second must be followed
+/// by `return`.
 #[test]
 fn rejects_misplaced_returns() {
     let error = parse("f(n) -> return n").unwrap_err();
@@ -1125,9 +1121,9 @@ fn rejects_misplaced_returns() {
     );
 }
 
-/// An arm's value follows `then`, or the arm leaves, where the `is` is a
-/// line's value or a body's answer; on a line of its own, arms go on with
-/// `{}`.
+/// An arm has a value after `then`, or returns early. Arms can return early if
+/// the `is` is a line, a binding's value or the body's result. In an `is` on a
+/// line of its own, an arm that goes on gives `{}`.
 #[test]
 fn parses_arm_values_and_returns() {
     let bound = "f(r) -> (\n  y = r is (\n    Ok(v) then v\n    Error(e) return 0\n  )\n  y\n)\n";

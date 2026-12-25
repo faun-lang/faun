@@ -1,0 +1,9 @@
+size(word) -> (
+  n = word is (
+    "one" then Ok(1)
+    _ then Error(Unknown)
+  )?
+  Ok(n)
+)
+
+next(x) -> x is (1 then 1 _ then 2).add(1)

@@ -1,5 +1,6 @@
-# Writes `n` 9-bit codes, least significant bit first, through a bit writer
-# holding fewer than 8 bits in a natural, as deflate.fn's does.
+# Writes `n` 9-bit codes, least significant bit first. Like the bit writer of a
+# DEFLATE compressor, it keeps the fewer than 8 bits that don't fill a byte in a
+# natural.
 
 package {}
 

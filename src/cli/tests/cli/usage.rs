@@ -1,6 +1,6 @@
-//! Tests what `faun` prints for help, its version and misuse: help and the
-//! version go to standard output with exit 0, every misuse to standard error
-//! with exit 2.
+//! Tests what `faun` prints for help, its version and misuse. Help and the
+//! version go to standard output with exit code 0. Misuse goes to standard
+//! error with exit code 2.
 
 use std::path::Path;
 use std::process::Command;
@@ -66,7 +66,7 @@ fn help_examples_work() {
     );
     let directory = package.entry().parent().unwrap().to_owned();
     let hello = include_str!("../../../../examples/hello.fn");
-    // An error shows a reader with no program this one.
+    // An error message shows this same program to a reader who has none.
     assert_eq!(hello.trim_end(), faun_diagnostics::programs::FIRST_PROGRAM);
     std::fs::write(directory.join("hello.fn"), hello).unwrap();
     let Ran { stdout: help, .. } = faun(&["--help"]);
@@ -104,8 +104,8 @@ fn source_as_command_shows_run() {
     assert!(out.is_empty(), "{out}");
     assert_eq!(
         said,
-        "error: expected `COMMAND ...`, got `hello.fn`. Pass `--help` for usage information\n\n\
-         help: did you mean `faun run hello.fn`?\n"
+        "error: `hello.fn` is a file, not a command\n  \
+         = help: did you mean `faun run hello.fn`?\n"
     );
     let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
     let Ran { stderr: said, .. } = faun(&[manifest]);
@@ -116,17 +116,61 @@ fn source_as_command_shows_run() {
 }
 
 #[test]
-fn suggests_nearest_command() {
-    let Ran {
-        status,
-        stderr: said,
-        ..
-    } = faun(&["rnu"]);
-    assert_eq!(status, Some(2));
-    assert_eq!(
-        said,
-        "error: no such command or positional: `rnu`, did you mean `run`?\n"
-    );
+fn explains_an_unknown_command() {
+    for (args, help) in [
+        (&["rnu"][..], "did you mean `faun run`?"),
+        (&["compile", "main.fn"], "did you mean `faun build`?"),
+        (&["version"], "did you mean `faun --version`?"),
+        (&["rnu", "--help"], "did you mean `faun run`?"),
+        (&["help", "rnu"], "did you mean `faun run`?"),
+        (&["init"], "see every command with `faun --help`"),
+    ] {
+        let Ran { status, stderr, .. } = faun(args);
+        assert_eq!(status, Some(2), "{args:?}");
+        let written = args.iter().find(|arg| **arg != "help").unwrap();
+        assert_eq!(
+            stderr,
+            format!("error: unknown command `{written}`\n  = help: {help}\n")
+        );
+    }
+}
+
+#[test]
+fn names_the_argument_that_a_command_does_not_take() {
+    for (args, error) in [
+        (
+            &["run", "--relase", "b.fn"][..],
+            "error: `faun run` takes no option `--relase`\n  \
+             = help: see what it takes with `faun run --help`\n",
+        ),
+        (
+            &["check", "a.fn", "b.fn"],
+            "error: `faun check` takes no argument `b.fn`\n  \
+             = help: see what it takes with `faun check --help`\n",
+        ),
+    ] {
+        let Ran { status, stderr, .. } = faun(args);
+        assert_eq!((status, stderr.as_str()), (Some(2), error));
+    }
+}
+
+#[test]
+fn folder_without_a_root_module_names_the_module_like_it() {
+    let package = Package::empty("folder-root");
+    for folder in ["empty", "json"] {
+        std::fs::create_dir(package.root().join(folder)).unwrap();
+    }
+    std::fs::write(package.root().join("json/json.fn"), "x = 1\n").unwrap();
+    for (folder, error) in [
+        ("empty", "error: folder `empty` has no `main.fn`\n"),
+        (
+            "json",
+            "error: folder `json` has no `main.fn`, did you mean `json/json.fn`?\n",
+        ),
+    ] {
+        let Ran { status, stderr, .. } = faun_in(package.root(), &["check", folder]);
+        assert_eq!((status, stderr.as_str()), (Some(2), error));
+    }
 }
 
 #[test]
@@ -219,7 +263,8 @@ fn output_keeps_sources() {
             .starts_with("export")
     );
 
-    // A program without the suffix has no shorter name to suggest.
+    // The file `main` has no `.fn` suffix to remove, so there is no shorter
+    // output name to suggest.
     std::fs::rename(&entry, package.root().join("main")).unwrap();
     let Ran { status, stderr, .. } = faun_in(package.root(), &["build", "-o", "main", "main"]);
     assert_eq!(status, Some(1));
@@ -280,7 +325,7 @@ fn closed_output_ends_quietly() {
     assert_eq!(status.code(), Some(1), "an error with nowhere to go");
 }
 
-/// A pipe that nothing reads.
+/// Returns the writing end of a pipe whose reading end is closed.
 #[cfg(target_os = "linux")]
 fn closed_pipe() -> std::process::Stdio {
     let (_, writer) = std::io::pipe().unwrap();

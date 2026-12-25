@@ -6,7 +6,8 @@ pub(crate) const CALLBACK_NOTE: &str = "only a parameter whose type has `=>` tak
 pub(crate) const CALLBACK_HELP: &str =
     "pass it to a definition with such a parameter, such as `List.each!`";
 
-/// The arrow in the type of `name` is not the one its name asks for.
+/// The arrow in the type of `name` does not fit the name. A name that ends with
+/// `!` needs `=>`, and any other name needs `->`.
 #[must_use]
 pub fn wrong_arrow(name: &str) -> Message {
     if name.ends_with('!') {
@@ -33,11 +34,11 @@ pub fn named_as_effect(error: PassError, ModuleSite { module, span }: ModuleSite
     error.also(module, span, "named as an effect here")
 }
 
-/// What makes a parameter an effectful callback.
+/// The code that shows that a parameter is a callback with effects.
 #[derive(Clone, Copy, Debug)]
 pub enum CallbackMark<'a> {
     Type,
-    /// Another clause names the parameter so.
+    /// Another clause gives the parameter this name, which ends with `!`.
     Name(&'a str),
 }
 
@@ -101,7 +102,9 @@ pub fn in_pure_code(effect: &str, by: EffectUse, code: PureCode<'_>) -> Message 
                     EffectUse::Call => {
                         format!("rename it to `{name}!`, here and where it is called")
                     }
-                    // What takes the effect now is a pure function's parameter.
+                    // The effect is now passed to a function that takes only
+                    // pure callbacks, so the help names an effect to use
+                    // instead.
                     EffectUse::Pass => {
                         format!("rename it to `{name}!`, and pass `{effect}` to an effect such as `List.each!`")
                     }

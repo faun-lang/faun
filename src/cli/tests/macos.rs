@@ -8,10 +8,20 @@
 //! ```
 mod support;
 
-// Sockets and the poller, which build for this machine's own target.
+// Sockets, the poller, HTTP, tasks and the standard streams, which build for this
+// machine's own target.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "programs/http.rs"]
+mod http;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "programs/network.rs"]
 mod network;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "programs/streams.rs"]
+mod streams;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "programs/tasks.rs"]
+mod tasks;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -30,7 +40,6 @@ fn run(entry: &Path, args: &[&str], input: &[u8]) -> Ran {
     support::faun(&["run", "--target", TARGET], entry, args, input)
 }
 
-/// Starts `faun run` in the package's own directory.
 fn run_within(package: &Package) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_faun"));
     command
@@ -59,8 +68,7 @@ fn expectations_hold() {
         "syntax/main.fn",
         "floats/f64.fn",
         "floats/f32.fn",
-        "libraries/datetime/src/datetime.fn",
-        "libraries/flate/src/flate.fn",
+        "libraries/select/src/select.fn",
     ] {
         let entry = repository("examples").join(package);
         let tested = support::faun(&["test", "--target", TARGET], &entry, &[], b"");
@@ -250,10 +258,22 @@ act!(host, ["edit", name, *rest]) -> (
   host.println!(said)
   act!(host, rest)
 )
+act!(host, ["rename", names, *rest]) -> (
+  names = names.split_once(">").ok_or({before: "", after: ""})
+  said = host.files.rename!(names.before, names.after)
+  host.println!("${said}")
+  act!(host, rest)
+)
+act!(host, ["remove", name, *rest]) -> (
+  said = host.files.remove!(name)
+  host.println!("${said}")
+  act!(host, rest)
+)
 act!(_, _) -> {}
 "#;
 
-/// Runs each step, as a word and a name, where `package` is.
+/// Passes each step to the program as a word and a name, and returns what the
+/// program prints. It runs in the package's directory.
 fn act(package: &Package, steps: &[(&str, &str)]) -> Vec<String> {
     let args = steps.iter().flat_map(|&step| <[&str; 2]>::from(step));
     let output = run_within(package).arg("--").args(args).output().unwrap();
@@ -266,7 +286,26 @@ fn act(package: &Package, steps: &[(&str, &str)]) -> Vec<String> {
     said.lines().map(str::to_owned).collect()
 }
 
-/// A file's size is what it is read by, so a big one reads whole.
+/// Runs each step and checks what it prints.
+fn check(package: &Package, cases: &[(&str, &str, &str)]) {
+    let steps = cases
+        .iter()
+        .map(|&(act, name, _)| (act, name))
+        .collect::<Vec<_>>();
+    let said = act(package, &steps);
+    for (&(act, name, expected), said) in cases.iter().zip(&said) {
+        // macOS 15 rejects a name that leads out of the directory with
+        // `EACCES`. That error also covers files that can't be read, so the
+        // program prints `Denied`.
+        if expected.replace("Escapes", "Denied") == *said {
+            continue;
+        }
+        assert_eq!(said, expected, "{act} {name}");
+    }
+    assert_eq!(said.len(), cases.len());
+}
+
+/// A file is read using its size, so a large file must arrive whole.
 #[test]
 #[cfg_attr(
     not(all(target_os = "macos", target_arch = "aarch64")),
@@ -297,16 +336,86 @@ fn files_open_by_mode_and_name() {
         ("get", "sub/../../a.txt", "Escapes"),
         ("get", "/a.txt", "Escapes"),
     ];
-    let steps = cases.map(|(act, name, _)| (act, name));
-    let said = act(&package, &steps);
-    for ((act, name, expected), said) in cases.into_iter().zip(&said) {
-        // macOS 15 refuses a name reaching above with `EACCES`, which says
-        // no more than that the file may not be read.
-        if expected == "Escapes" && said == "Denied" {
-            continue;
-        }
-        assert_eq!(said, expected, "{act} {name}");
-    }
-    assert_eq!(said.len(), cases.len());
+    check(&package, &cases);
     assert!(directory.join(wide).exists());
+}
+
+/// A rename step has both names in one argument, separated by `>`.
+#[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "runs only on an Apple Silicon Mac"
+)]
+fn files_are_renamed_and_removed() {
+    let package = Package::new("macos-renaming", FILES);
+    let directory = package.entry().parent().unwrap().to_owned();
+    std::fs::create_dir(directory.join("sub")).unwrap();
+    let cases = [
+        ("new", "a.txt", "Ok({})"),
+        ("rename", "a.txt>sub/b.txt", "Ok({})"),
+        ("get", "a.txt", "Missing"),
+        ("overwrite", "a.txt", "Ok({})"),
+        ("append", "a.txt", "Ok({})"),
+        ("rename", "a.txt>sub/b.txt", "Ok({})"),
+        ("get", "sub/b.txt", "Ok(\"abab\")"),
+        ("rename", "sub/b.txt>b", "Ok({})"),
+        ("rename", "none>c", "Error(Missing)"),
+        ("rename", "b>no/b", "Error(Missing)"),
+        ("rename", "b>../b", "Error(Escapes)"),
+        ("rename", "../b>b", "Error(Escapes)"),
+        ("rename", "b>/b", "Error(Escapes)"),
+        ("remove", "sub/../../b", "Error(Escapes)"),
+        ("remove", "none", "Error(Missing)"),
+        ("remove", "sub", "Error(Denied)"),
+        ("remove", "b", "Ok({})"),
+        ("get", "b", "Missing"),
+        ("rename", "sub>moved", "Ok({})"),
+    ];
+    check(&package, &cases);
+    assert!(directory.join("moved").is_dir());
+}
+
+/// The flag that has the system refuse it is newer than any other call a
+/// program makes, and an older system ignores it.
+#[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "runs only on an Apple Silicon Mac"
+)]
+fn links_never_leave_the_directory() {
+    let package = Package::new("macos-links", FILES);
+    std::fs::create_dir(package.entry().with_file_name("sub")).unwrap();
+    let link = package.entry().with_file_name("above");
+    std::os::unix::fs::symlink("..", link).unwrap();
+    let steps = [
+        ("overwrite", "above/out"),
+        ("remove", "above/out"),
+        ("rename", "above/out>in"),
+        ("rename", "in>above/out"),
+    ];
+    for said in act(&package, &steps) {
+        let refused = ["Denied", "Escapes", "Error(Denied)", "Error(Escapes)"];
+        assert!(refused.contains(&said.as_str()), "{said}");
+    }
+}
+
+#[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "runs only on an Apple Silicon Mac"
+)]
+fn environment_is_what_was_passed() {
+    let program = repository("src/cli/tests/processes/environment.fn");
+    let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .args(["run", "--target", TARGET])
+        .arg(program)
+        .envs([("A", "one"), ("EMPTY", ""), ("TWICE", "1")])
+        .output()
+        .unwrap();
+    let written = String::from_utf8(ran.stdout).unwrap();
+    let (_, values) = written.split_once(' ').unwrap();
+    assert_eq!(
+        values,
+        "[Ok([111, 110, 101]), Ok([]), Error(Missing), Error(Missing), Ok([49])]\n"
+    );
 }

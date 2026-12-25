@@ -1,4 +1,5 @@
-//! What can be wrong with the cases a definition or an `is` handles.
+//! Values that no clause, arm or pattern handles, and clauses and arms that can
+//! never run.
 
 use std::fmt;
 
@@ -30,7 +31,7 @@ impl fmt::Display for Branch {
     }
 }
 
-/// What has one pattern, with no other to match what it leaves out.
+/// Code with only one pattern, which has to match every value.
 #[derive(Clone, Copy, Debug)]
 pub enum Alone {
     Binding {
@@ -45,21 +46,21 @@ pub enum Alone {
         body: Span,
         name: ParameterName,
     },
-    /// A lambda with several.
+    /// A lambda with several parameters.
     Parameters,
 }
 
-/// What to call the value that a lambda's pattern matches.
+/// The name to give a lambda's parameter in the suggested code.
 #[derive(Clone, Copy, Debug)]
 pub enum ParameterName {
     /// The pattern names it, as in `shape is Circle(r)`.
     Written(Span),
-    /// No name in the lambda is this one.
+    /// The pattern has no name for it. The lambda does not use this name.
     Free(&'static str),
 }
 
 impl Alone {
-    /// Adds the test that replaces the pattern.
+    /// Adds a help that tests the value in place of matching it here.
     pub(crate) fn advise(self, error: PassError) -> PassError {
         match self {
             Self::Binding {
@@ -122,7 +123,7 @@ impl fmt::Display for Alone {
     }
 }
 
-/// Every value there is to match.
+/// All the values that the patterns have to match.
 #[derive(Clone, Debug)]
 pub enum Whole {
     Lists,
@@ -149,7 +150,7 @@ impl fmt::Display for Whole {
 
 #[derive(Clone, Debug)]
 pub enum Case {
-    /// Whatever the other cases listed leave out.
+    /// Every value that the other cases in the list leave out.
     Others,
     Pattern(String),
     /// Lists of `least` elements or more, which `pattern` matches.
@@ -178,7 +179,8 @@ pub enum Missing {
     One(Case),
     Several {
         shown: Vec<Case>,
-        /// How many more there are, where all of them were counted.
+        /// The number of cases that are not shown, or `None` if the cases were
+        /// not all counted.
         more: Option<usize>,
     },
 }
@@ -224,7 +226,7 @@ impl Missing {
     }
 }
 
-/// What a pattern that does not match every value matches.
+/// The values that a pattern matches, if it does not match every value.
 #[derive(Clone, Debug)]
 pub enum Matched {
     /// Lists of this many elements or more.
@@ -268,7 +270,8 @@ impl fmt::Display for Matched {
     }
 }
 
-/// A condition that keeps a clause or an arm from covering what it matches.
+/// A condition that can fail. Its clause or arm then does not run for the
+/// values that the patterns match, so they still need to be handled elsewhere.
 #[derive(Clone, Copy, Debug)]
 pub enum Condition {
     /// `==` in a clause's head.
@@ -289,15 +292,16 @@ impl Condition {
     }
 }
 
-/// What clauses or arms leave out.
+/// The values that the clauses of a function or the arms of an `is` leave out.
 #[derive(Clone, Debug)]
 pub struct Gap {
     pub whole: Whole,
     pub missing: Missing,
     pub condition: Option<Condition>,
-    /// The caller may add tags to those matched.
+    /// Whether the type is a row with a `*`, where the caller can add tags.
     pub is_open_row: bool,
-    /// The last clause or arm would match everything but for its guard.
+    /// Whether the last clause or arm has a guard and patterns that match every
+    /// value.
     pub needs_else: bool,
 }
 
@@ -317,7 +321,7 @@ impl Gap {
     }
 }
 
-/// What the error of a function with a gap marks.
+/// The code that the error marks in a function that leaves out values.
 #[derive(Clone, Debug)]
 pub enum Marked {
     /// The patterns of its only clause.
@@ -373,24 +377,35 @@ pub fn uncovered_alone(
     alone.advise(error.at(module, span))
 }
 
-/// How the values that a clause or an arm matches compare to those of the
-/// earlier ones, which match all of them.
+/// How the values of a clause or an arm that cannot run compare to the values
+/// of the earlier ones. The earlier ones together match all of its values.
 #[derive(Clone, Copy, Debug)]
 pub enum Overlap {
     /// One earlier clause matches the same values.
-    Same,
-    /// One earlier clause matches these and more.
-    Narrower,
-    /// It matches all that an earlier one does, which could not run after it.
+    Same(Earlier),
+    /// One earlier clause matches these values and more.
+    Narrower(Earlier),
+    /// Several earlier clauses together match its values. It matches every value
+    /// of one of them, so that one could not run if it came later.
     Wider,
     Partial,
 }
 
-/// The one earlier clause or arm that matches all that a later one does.
+impl Overlap {
+    const fn earlier(self) -> Option<Earlier> {
+        match self {
+            Self::Same(earlier) | Self::Narrower(earlier) => Some(earlier),
+            Self::Wider | Self::Partial => None,
+        }
+    }
+}
+
+/// The earlier clause or arm that matches every value of a later one.
 #[derive(Clone, Copy, Debug)]
 pub struct Earlier {
     pub span: Span,
-    /// The constructor its name was meant to be, as `True` for `true`.
+    /// The constructor that its name was meant to be. In a pattern, `true` is a
+    /// name that matches every value, and the author probably meant `True`.
     pub meant: Option<&'static str>,
 }
 
@@ -398,12 +413,12 @@ pub struct Earlier {
 pub fn unreachable(
     branch: Branch,
     ModuleSite { module, span }: ModuleSite,
-    earlier: Option<Earlier>,
     overlap: Overlap,
 ) -> PassError {
     let error = Message::new(format!("this {branch} cannot run"))
         .label(format!("earlier {branch}s match all of these values"))
         .at(module, span);
+    let earlier = overlap.earlier();
     let error = match earlier {
         Some(earlier) => error.also(module, earlier.span, "this matches them"),
         None => error,
@@ -416,8 +431,8 @@ pub fn unreachable(
             ))
             .help(format!("match the constructor: `{constructor}`")),
         None => error.help(match overlap {
-            Overlap::Same => format!("remove one of the two {branch}s"),
-            Overlap::Narrower => {
+            Overlap::Same(_) => format!("remove one of the two {branch}s"),
+            Overlap::Narrower(_) => {
                 format!("move this {branch} above the one that matches them, or remove it")
             }
             Overlap::Wider => format!("remove this {branch}"),

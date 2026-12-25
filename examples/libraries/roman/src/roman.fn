@@ -1,16 +1,15 @@
-# Roman numerals, from I to MMMCMXCIX: 1 to 3,999.
+# Roman numerals from I to MMMCMXCIX, which is 1 to 3,999.
 #
-# A `RomanNumeral` holds a number a numeral can write, and its constructor
-# is private, so no other value can be made. Classical numerals have no
-# zero, and write a letter at most three times running, which is why 3,999
-# is the largest. A numeral is written in capitals, `XVI`, or small letters,
-# `xvi`, and read in either, so long as it is all one case and written the
-# one way `from_nat` would write it: `IIII` and `IC` are rejected.
+# A `RomanNumeral` always contains a number in that range, because its
+# constructor is private. Classical numerals have no zero and repeat a letter at
+# most three times, so 3,999 is the largest. A numeral can be written and read
+# in capitals, `XVI`, or in small letters, `xvi`. It must be all one case and in
+# the standard form, so `IIII` and `IC` are rejected.
 
 export {RomanNumeral}
 
-# Each value a numeral writes, largest first, the subtractive pairs among
-# them, so writing a number takes the largest that fits, again and again.
+# The value of each letter and subtractive pair, largest first. A number is
+# written by taking the largest value that fits, again and again.
 numerals : List((Nat, Str))
 numerals = [
   # fmt: off
@@ -29,11 +28,13 @@ RomanNumeral : Nat.(
   max : RomanNumeral
   max = RomanNumeral(3999)
 
-  # The numeral for `n`, where one writes it: 1 to 3,999.
+  # Returns the numeral for `n`, or `Error(OutOfRange)` when it is not from 1 to
+  # 3,999.
   from_nat : Nat -> Result(RomanNumeral, [OutOfRange])
   from_nat(n) -> if fits(n) then Ok(RomanNumeral(n)) else Error(OutOfRange)
 
-  # The numeral `text` writes, in capitals or small letters.
+  # Parses a numeral in capitals or small letters, or returns
+  # `Error(Malformed)`.
   from_str : Str -> Result(RomanNumeral, [Malformed])
   from_str(text) -> (
     n = read(ascii(text, U8.to_ascii_upper), numerals, 0)
@@ -43,15 +44,15 @@ RomanNumeral : Nat.(
     else Error(Malformed)
   )
 
-  # The number it writes.
+  # Returns the number that the numeral stands for.
   to_nat : RomanNumeral -> Nat
   to_nat(RomanNumeral(n)) -> n
 
-  # The numeral in capitals, `XVI`.
+  # Returns the numeral in capitals, such as `XVI`.
   to_upper : RomanNumeral -> Str
   to_upper(RomanNumeral(n)) -> written(n, numerals)
 
-  # The numeral in small letters, `xvi`.
+  # Returns the numeral in small letters, such as `xvi`.
   to_lower : RomanNumeral -> Str
   to_lower(numeral) -> ascii(numeral.to_upper(), U8.to_ascii_lower)
 
@@ -61,12 +62,12 @@ RomanNumeral : Nat.(
 fits : Nat -> Bool
 fits(n) -> n is 1..3999
 
-# `text` with `change` made to each of its ASCII letters; a numeral is
-# all ASCII, and anything else is left as it was.
+# Returns `text` with `change` applied to each byte, or unchanged when the
+# result is not ASCII.
 ascii : (Str, U8 -> U8) -> Str
 ascii(text, change) -> Str.from_ascii(text.to_utf8().map(change)).ok_or(text)
 
-# `n` written with the largest numerals that fit.
+# Returns `n` written with the largest numerals that fit.
 written : (Nat, List((Nat, Str))) -> Str
 written(0, _) -> ""
 written(_, []) -> ""
@@ -74,8 +75,9 @@ written(n, [(value, letters), *rest]) if n >= value then
   letters.concat(written(n - value, [(value, letters), *rest]))
 written(n, [_, *rest]) -> written(n, rest)
 
-# What `text` adds up to, taking the largest numerals it starts with;
-# whether it is written as `written` would write it is the caller's to check.
+# Returns the sum of the numerals in `text`, taking the largest first. It
+# ignores what it cannot read, so the caller must check that `text` is in the
+# standard form.
 read : (Str, List((Nat, Str)), Nat) -> Nat
 read(_, [], total) -> total
 read(text, [(value, letters), *rest], total) if text.starts_with(letters) then

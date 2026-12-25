@@ -1,0 +1,16 @@
+size(n) | n > 10 = "large"
+
+colour(n) when n > 10 -> "red"
+
+kind(n)
+  | n > 10 = "large"
+  | otherwise = "small"
+
+parsed(text) -> (
+  if Ok(n) = Nat.from_str(text) then n else 0
+)
+
+larger(a, b) -> if (a > b) a else b
+
+# This condition has a `then` further on, so the help doesn't add one.
+smaller(a, b) -> if a < b b then a else b

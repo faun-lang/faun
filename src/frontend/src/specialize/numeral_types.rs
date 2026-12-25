@@ -1,13 +1,13 @@
-//! Find the types of the numerals that only inferred bounds mention.
+//! Finds the types of the numerals that only inferred bounds mention.
 //!
-//! In `f(x) -> x.map(|_| 1).sum()` the numeral's type may come from `x`, from
-//! its `map` or from the result, so checking leaves it generic. A numeral is
-//! always one of a few known types. At a specialization it has the only one of
-//! them that its bounds allow or, once nothing more can be determined, its
-//! default.
+//! In `f(x) -> x.map(|_| 1).sum()`, the type of `1` may come from `x`, from its
+//! `map` or from the result, so checking leaves it generic. A numeral can only
+//! have one of a few known types. If the bounds at a specialization allow only
+//! one of them, the numeral has that type. Once nothing more can be determined,
+//! it has its default.
 //!
-//! All defaults are taken at once, so the order of the bounds cannot matter.
-//! If a bound does not hold then, the numeral stays undetermined.
+//! All defaults are chosen together, so the order of the bounds can't matter.
+//! If a bound doesn't hold with the defaults, the numeral stays undetermined.
 
 use super::members::{Undischarged, equate_implementation};
 use super::{
@@ -16,12 +16,13 @@ use super::{
 };
 use rustc_hash::FxHashSet as HashSet;
 
-/// The bounds of implementations can require each other without end.
+/// A limit, because the bounds of implementations can require each other
+/// without end.
 const MAX_MET_BOUNDS: usize = 1000;
 
 impl Specializer<'_> {
-    /// Solve `bounds`, of which `undetermined` cannot be met without choosing a
-    /// numeral's type.
+    /// Solves `bounds`. One of them, `undetermined`, can't be met until the
+    /// type of a numeral is chosen, and is the one reported if that fails.
     pub(super) fn solve_numerals<'b>(
         &self,
         bounds: &'b [InferredBound],
@@ -85,7 +86,8 @@ impl Specializer<'_> {
         }
     }
 
-    /// The member `bound` requires of `owner`, whose arguments may be unknown.
+    /// Returns the member that `bound` requires of `owner`. The type arguments
+    /// of `owner` may be unknown.
     fn known_member(&self, owner: Ty, bound: &InferredBound) -> KnownMember<'_> {
         let structural = |is_structural| {
             if is_structural {
@@ -95,7 +97,7 @@ impl Specializer<'_> {
             }
         };
         match owner.view() {
-            // An open record's other fields are the caller's.
+            // An open record can have more fields, which the caller chooses.
             View::Var(_) | View::Rigid(_) | View::Record(_, Some(_)) => KnownMember::Undetermined,
             View::Function(..) => KnownMember::Missing,
             View::Tuple(_) | View::Record(_, None) => {
@@ -112,8 +114,11 @@ impl Specializer<'_> {
         }
     }
 
-    /// The types `bound`'s owner can have if a numeral requires it, the
-    /// default first. A negation adds nothing to the bound it stands beside.
+    /// Returns the types that the owner of `bound` can have if a numeral
+    /// requires the bound. The default comes first.
+    ///
+    /// A negation returns `None`, because its numeral has another bound that
+    /// gives the types.
     fn numeral_types(&self, bound: &InferredBound) -> Option<Vec<Ty>> {
         let named = |name| Ty::named(name, Vec::new());
         let prelude = self.prelude;
@@ -133,7 +138,7 @@ impl Specializer<'_> {
 }
 
 enum Applied {
-    /// The implementation has bounds of its own.
+    /// The bounds that the implementation requires in turn.
     Agrees(Vec<InferredBound>),
     Contradicts,
     Undetermined,
@@ -154,7 +159,8 @@ struct Requirement<'b> {
 #[derive(Clone, Copy)]
 enum RequirementSource<'b> {
     Definition(&'b InferredBound),
-    /// The implementation's own specialization must determine its types.
+    /// A bound that an implementation requires. The implementation's own
+    /// specialization determines any types that are left.
     Implementation,
 }
 
@@ -240,8 +246,8 @@ impl<'b> Solver<'_, '_, 'b> {
         Ok(true)
     }
 
-    /// The types that the bounds determine, or every default if they
-    /// determine none.
+    /// Returns the types that the bounds determine. If they determine none,
+    /// returns the default of every numeral.
     fn choices(&mut self) -> Vec<Choice> {
         let mut determined = Vec::new();
         let mut defaults = Vec::new();
@@ -264,7 +270,7 @@ impl<'b> Solver<'_, '_, 'b> {
         }
     }
 
-    /// Each undetermined numeral with the types it can have.
+    /// Returns each undetermined numeral with the types it can have.
     fn numerals(&self) -> Vec<(Ty, Vec<Ty>)> {
         let mut numerals: Vec<(Ty, Vec<Ty>)> = Vec::new();
         for Requirement { bound, .. } in &self.unmet {
@@ -280,7 +286,7 @@ impl<'b> Solver<'_, '_, 'b> {
         numerals
     }
 
-    /// Whether every bound on `numeral` allows `ty`.
+    /// Returns whether every bound on `numeral` allows `ty`.
     fn fits(&mut self, numeral: Ty, ty: Ty) -> bool {
         let Self {
             specializer,

@@ -1,21 +1,22 @@
-//! A reader matching a few exact lengths needs only those prefixes.
-//! The producer is written once for each length up to the longest, so a
-//! small one can serve longer patterns than a large one.
-//! Once the last length is exceeded, keep running the producer but
-//! discard its elements. This preserves even effectful producers. Readers
-//! of as many elements share one producer.
+//! Builds only the first elements of a list that is matched against a few exact
+//! lengths.
+//!
+//! The producer is copied once for each length, up to the longest. A smaller
+//! producer can therefore be copied for longer patterns. After it passes the
+//! longest length, the producer keeps running but drops its elements, so its
+//! effects still happen. Readers with the same longest length share the copies.
 use super::{Change, Origin, Walk, scoped};
 use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, copy, walk};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-/// The largest that a producer may be over all the times it is written.
+/// The size limit for one set of copies of a producer.
 const WRITTEN: usize = 2304;
 
 fn at(i: usize) -> Atom {
     Atom(Local::at(i))
 }
 
-/// A match on what the walk answers, reading no more than a few elements.
+/// A match on the result of the walk that reads at most a few elements.
 struct Reader {
     base: usize,
     branches: Vec<Body>,
@@ -24,13 +25,13 @@ struct Reader {
     source: ExprId,
 }
 
-/// What holds a prefix, and the walk that answers one, by the length of the
-/// longest.
+/// The type that holds a prefix and the walk that returns it, for each longest
+/// length.
 type Workers = HashMap<usize, (TypeId, FnId)>;
 
-/// Rewrite each of `callers` that matches a few exact lengths of what
-/// `builder` answers, adding it to `rewritten`. Whether no call of
-/// `builder` is left.
+/// Rewrites each of `callers` that matches the result of `builder` against a
+/// few exact lengths, and adds it to `rewritten`. Returns whether no calls of
+/// `builder` are left.
 pub(super) fn fuse(
     p: &mut Program,
     callers: &[FnId],
@@ -85,7 +86,8 @@ fn safe(p: &Program, builder: &Walk) -> bool {
             .count()
 }
 impl Reader {
-    /// The first in `caller` that tells at most `most` lengths apart.
+    /// Finds the first match in `caller` that distinguishes at most `most`
+    /// lengths.
     fn next(p: &Program, caller: FnId, builder: &Walk, most: usize) -> Option<Self> {
         let body = p.function(caller).body()?;
         let mut found = None;
@@ -144,8 +146,8 @@ impl Reader {
         })
     }
 
-    /// What is done for no element, for one and so on, and last for more,
-    /// where that is at most `most` cases.
+    /// Returns the body for each length from zero up, and then the body for all
+    /// greater lengths. Returns nothing if there are more than `most` of them.
     fn branches(
         p: &Program,
         base: usize,
@@ -221,8 +223,9 @@ impl Reader {
 
         let mut base = p.params(builder.id).to_vec();
         base.remove(builder.accumulator);
-        // A skip stays in this loop. An append transfers to the next
-        // one, with one more item passed as an ordinary parameter.
+        // A step that adds nothing calls the same copy again. A step that
+        // appends an element calls the next copy and passes the element as a
+        // parameter.
         let mut workers = vec![];
         for n in 0..=overflow {
             let mut inputs = base.clone();
@@ -296,8 +299,9 @@ impl Reader {
         for (n, &branch) in self.branches.iter().enumerate() {
             let ctor = p.ctor_at(ty, u32::try_from(n).expect("bounded length"));
             let mut locals = (0..self.base).map(at).collect::<Vec<_>>();
-            // Each nested pair of fields becomes a single item. The
-            // tails are unread, as is the extra head in the overflow arm.
+            // Each pair of a head and a tail becomes one element. The tails are
+            // never read, and neither is the extra head in the arm for greater
+            // lengths.
             for i in 0..n {
                 locals.extend([at(self.base + i), at(0)]);
             }

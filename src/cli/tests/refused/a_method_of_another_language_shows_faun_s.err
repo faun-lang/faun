@@ -1,0 +1,59 @@
+error: `List(_)` has no method `iter`
+ --> a_method_of_another_language_shows_faun_s.fn:1:5
+  |
+1 | x = [1, 2].iter().map(|x| x + 1).collect()
+  |     ^^^^^^^^^^^^^
+  |
+  = help: remove the call, as a list has the methods itself: `[1, 2]`
+
+error: `Str` has no method `join`
+ --> a_method_of_another_language_shows_faun_s.fn:3:5
+  |
+3 | y = ", ".join(["a", "b"])
+  |     ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: call it on the list: `["a", "b"].join(", ")`
+
+error: `Str` has no method `toUpperCase`
+ --> a_method_of_another_language_shows_faun_s.fn:5:5
+  |
+5 | a = "abc".toUpperCase()
+  |     ^^^^^^^^^^^^^^^^^^^
+
+error: `Str` has no method `chars`
+ --> a_method_of_another_language_shows_faun_s.fn:6:5
+  |
+6 | b = "abc".chars()
+  |     ^^^^^^^^^^^^^
+  |
+  = help: work on its UTF-8 bytes, a `List(U8)`: `"abc".to_utf8()`
+
+error: `Str` has no method `get`
+ --> a_method_of_another_language_shows_faun_s.fn:7:5
+  |
+7 | c = "abc".get(0)
+  |     ^^^^^^^^^^^^
+  |
+  = help: work on its UTF-8 bytes, a `List(U8)`: `"abc".to_utf8()`
+
+error: `Str` has no method `replace`
+ --> a_method_of_another_language_shows_faun_s.fn:8:5
+  |
+8 | d = "abc".replace("a", "b")
+  |     ^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: split it, and join the parts: `"abc".split("a").join("b")`
+
+error: `Str` has no method `upper`
+ --> a_method_of_another_language_shows_faun_s.fn:9:5
+  |
+9 | e = "abc".upper()
+  |     ^^^^^^^^^^^^^
+
+error: `[Math, *]` has no method `sqrt`
+  --> a_method_of_another_language_shows_faun_s.fn:11:5
+   |
+11 | w = Math.sqrt(2.0)
+   |     ^^^^^^^^^^^^^^
+   |
+   = help: call it on the value: `2.0.sqrt()`

@@ -33,8 +33,9 @@ pub fn read_here(
     error.also(module, span, format!("this reads `{field}`"))
 }
 
-/// An update copies a value of the type `owner`, a record that `constructor`
-/// wraps, outside of a call of `constructor`.
+/// An update such as `{x: 1, *point}` copies a value of the type `owner`, a
+/// record that is wrapped in `constructor`. The update is not inside a call of
+/// `constructor`.
 #[derive(Clone, Copy, Debug)]
 pub struct WrapperCopy<'a> {
     pub owner: &'a str,
@@ -42,7 +43,7 @@ pub struct WrapperCopy<'a> {
     pub copied: ModuleSite,
 }
 
-/// `update` is the whole of an update that no constructor takes.
+/// The update is not inside a call of any constructor. `update` is its code.
 #[must_use]
 pub fn unnamed_wrapper(copy: WrapperCopy<'_>, update: Span) -> PassError {
     let WrapperCopy {
@@ -67,7 +68,7 @@ pub fn unnamed_wrapper(copy: WrapperCopy<'_>, update: Span) -> PassError {
     )
 }
 
-/// The constructor of the type `built` takes the update.
+/// The update is inside a call of a constructor of another type, `built`.
 #[must_use]
 pub fn other_wrapper(copy: WrapperCopy<'_>, built: &str) -> PassError {
     let WrapperCopy {
@@ -91,7 +92,7 @@ pub fn other_wrapper(copy: WrapperCopy<'_>, built: &str) -> PassError {
     )
 }
 
-/// An update writes a path such as `a.b` through a field that is no record.
+/// An update writes a path such as `a.b` through a field that is not a record.
 #[must_use]
 pub fn path_through(field: &str, ty: &str) -> Message {
     Message::new(format!(
@@ -100,8 +101,8 @@ pub fn path_through(field: &str, ty: &str) -> Message {
     ))
 }
 
-/// The same for a field of the type `ty`, which `constructor` builds from a
-/// record.
+/// An update writes a path through a field of the type `ty`, which
+/// `constructor` builds from a record.
 #[must_use]
 pub fn path_through_wrapper(field: &str, ty: &str, constructor: &str) -> Message {
     Message::new(format!(
@@ -114,8 +115,18 @@ pub fn path_through_wrapper(field: &str, ty: &str, constructor: &str) -> Message
     ))
 }
 
-/// A field is read from the type `owner`, whose one constructor has another
-/// name.
+/// A field is read from a type whose only constructor contains `count` values.
+/// The value at position `at`, from zero, is the record with the field.
+#[must_use]
+pub fn take_record_out(error: PassError, constructor: &str, at: usize, count: usize) -> PassError {
+    let mut held = vec!["_"; count];
+    held[at] = "fields";
+    error.help(format!(
+        "take the record out of `{constructor}` first: `{constructor}({}) = …`",
+        held.join(", ")
+    ))
+}
+
 #[must_use]
 pub fn misnamed_wrapper(error: PassError, owner: &str, constructor: &str) -> PassError {
     error

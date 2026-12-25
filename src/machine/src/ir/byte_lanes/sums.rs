@@ -1,6 +1,9 @@
-//! Sum a run of small integers in independent lanes of one word.
-//! Flush each lane before it can carry into the next. Only low bits
-//! of the total survive, just as in the original fixed-width addition.
+//! Adds up a run of small integers several at a time, in separate lanes of one
+//! word.
+//!
+//! The lanes are added together before any of them can carry into the next.
+//! Only the low bits of the total are kept, as in the original fixed-width
+//! addition.
 
 use super::{
     Binary, Builder, Class, Definitions, Direction, Offset, Op, Program, Rebuild, RegionId,
@@ -52,7 +55,8 @@ impl Sum {
         end: ValueId,
         item: ValueId,
     ) -> Option<Self> {
-        // At least eight word loads must fit between horizontal sums.
+        // The lanes must have room for at least eight loads before they are
+        // added together.
         let bits = p.class(item).width()?;
         if !matches!(bits, 1 | 9..=12) || !Self::safe(p, body, item) {
             return None;
@@ -135,12 +139,12 @@ impl Sum {
 
     const fn group_size(&self) -> u64 {
         if self.bits == 1 {
-            // Eight flags per load. The whole sum must fit in one byte
-            // for multiplication by repeated ones to collect it.
+            // Each load reads eight flags. The lanes are added by multiplying
+            // with repeated ones, which needs the whole sum to fit in one byte.
             128
         } else {
-            // Four lanes per load. Reserve one bit for adding pairs
-            // so neither a lane nor a pair can reach 65536.
+            // Each load reads four lanes. One bit is kept free for adding pairs
+            // of lanes, so neither a lane nor a pair can reach 65536.
             4 << (15 - self.bits)
         }
     }

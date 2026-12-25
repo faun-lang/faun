@@ -1,0 +1,7 @@
+error: this alternative is outside the `is` before it
+ --> a_grouped_test_groups_its_alternatives.fn:1:20
+  |
+1 | f(x) -> (x is A) | B
+  |                    ^ this is read as a condition
+  |
+  = help: group the alternatives: `x is (A | B)`

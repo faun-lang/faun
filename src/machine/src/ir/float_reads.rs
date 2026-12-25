@@ -1,13 +1,13 @@
-//! Which values float instructions read, themselves or in a function or a
-//! loop they are passed to.
+//! Finds the values that float instructions read, either directly or in a
+//! function or loop that the values are passed to.
 //!
-//! A class says how wide a value is and not whether it is a float, since a
-//! pattern is a number like any other. A target with registers of its own
-//! for floats passes a parameter in one where this says it is read there.
+//! A float is held as its bit pattern, so its class gives its width but doesn't
+//! say that it is a float. A target with separate float registers uses this
+//! analysis to pass a parameter in one of them.
 
 use super::{Exit, Op, Program, Range, RegionId, Relation};
 
-/// Whether a float instruction reads each value, by value.
+/// Returns, for each value, whether a float instruction reads it.
 #[must_use]
 pub fn float_reads(program: &Program) -> Vec<bool> {
     let mut floats = vec![false; program.values_count()];
@@ -44,8 +44,8 @@ pub fn float_reads(program: &Program) -> Vec<bool> {
     floats
 }
 
-/// The values passed at each call or start of a loop, and the body whose
-/// parameters they become.
+/// Returns the values passed at each call, tail call or start of a loop, with
+/// the body whose parameters receive them.
 fn passes(program: &Program) -> Vec<(Range, RegionId)> {
     let body = |function| program.function(function).body();
     let entered = program.ops.iter().filter_map(|op| match *op {

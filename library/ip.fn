@@ -69,8 +69,8 @@ decimal_byte(text) -> Nat.from_str(text) is (
   _ then Error(Malformed)
 )
 
-# `::` stands for one group of zeros or more, and is written once at most. Only
-# the end of an address may be in dotted decimal.
+# Parses an IPv6 address. `::` stands for one or more groups of zeros and can
+# appear only once. Only the last 32 bits may be in dotted decimal.
 v6 : Str -> Result(Ip, [Malformed])
 v6(text) -> text.split_once("::") is (
   Ok({before, after}) then (
@@ -123,21 +123,12 @@ last_groups([last]) if last.to_utf8().contains('.') then
 last_groups([first, *rest]) ->
   hex_group(first).try_map(|group| last_groups(rest).map(.prepend(group)))
 
-# Sixteen bits, in one to four hexadecimal digits.
+# Parses 16 bits from one to four hexadecimal digits.
 hex_group : Str -> Result(Nat, [Malformed])
 hex_group(text) -> (
   digits = text.to_utf8()
-  if digits.is_empty() | digits.size() > 4 then Error(Malformed)
-  else
-    digits.try_fold(0, |group, digit| hex_value(digit).map(|value| group * 16 + value))
+  if digits.size() > 4 then Error(Malformed) else Nat.from_digits(digits, 16)
 )
-
-hex_value : U8 -> Result(Nat, [Malformed])
-hex_value(digit)
-  if digit.is_ascii_digit() then Ok(digit.to_nat() - 48)
-  if digit is 'a'..'f' then Ok(digit.to_nat() - 87)
-  if digit is 'A'..'F' then Ok(digit.to_nat() - 55)
-  else Error(Malformed)
 
 v6_text : List(Nat) -> Str
 v6_text(groups) -> (
@@ -160,7 +151,7 @@ expect [
 written : List(Nat) -> Str
 written(groups) -> groups.map(hex16).join(":")
 
-# The longest run of zeros, the first where two are as long.
+# Finds the longest run of zero groups, or the first of several equally long.
 longest_zeros : List(Nat) -> {start: Nat, count: Nat}
 longest_zeros(groups) -> (
   (_, longest) = groups
@@ -180,7 +171,7 @@ longest_zeros(groups) -> (
 )
 expect longest_zeros([1, 0, 0, 2, 0, 0, 0, 3]) == {start: 4, count: 3}
 
-# Sixteen bits in hexadecimal, without leading zeros.
+# Formats 16 bits in hexadecimal, without leading zeros.
 hex16 : Nat -> Str
 hex16(value)
   if value < 16 then Str.from_ascii([hex_digit(value)]).ok_or("")

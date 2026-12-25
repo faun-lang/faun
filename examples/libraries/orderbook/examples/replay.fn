@@ -1,9 +1,10 @@
-# Replay a trace of submissions, cancellations and reductions, as lobster's
-# synthetic benchmarks generate them, and print a checksum of what the book
-# returned, the checksum lobster's benchmarks compute. The resting orders come first, then a line `-`, then the actions:
-# `B id quantity price` and `S id quantity price` submit, `C id` cancels and
-# `R id quantity` reduces. The argument repeats the replay from the same
-# starting book, so the time it takes can be told from the time to read.
+# Replays a trace of orders in the format of lobster's synthetic benchmarks, and
+# prints the checksum of the results that those benchmarks compute. The trace
+# has the resting orders, then a line `-`, then the actions.
+# `B id quantity price` and `S id quantity price` submit an order, `C id`
+# cancels one and `R id quantity` reduces one. The argument is the number of
+# times to replay the actions from the same starting book, which separates the
+# time they take from the time to read them.
 
 package {uses: {orderbook: "../src/orderbook"}}
 
@@ -84,10 +85,10 @@ replayed(lines, rounds) -> (
   )
 )
 
-# A partial fill counts one fill, then the maker's identifier and the
-# quantity executed; the cancel counts its identifier, and the reduction of
-# an order no longer resting counts nothing. Each round starts its sum from
-# its own number, so no round is the same computation as another.
+# A partial fill counts one fill, then the maker's identifier and the quantity
+# executed. A cancel counts its identifier. A reduction of an order that no
+# longer rests counts nothing. The sum of each round starts from the round's
+# number, so that no two rounds are the same computation.
 expect replayed(["B 1 5 100", "-", "S 2 3 100", "C 1", "R 1 1"], 1) == 36
 expect replayed(["B 1 5 100", "-", "S 2 3 100", "C 1", "R 1 1"], 2) == 103
 

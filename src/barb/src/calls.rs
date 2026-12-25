@@ -1,23 +1,21 @@
-//! Which definitions call which: the call graph, the rounds it goes in, and
-//! an order reading each definition after what it calls.
+//! The call graph: which functions call which.
 //!
-//! A round is every definition that reaches every other through calls, so
-//! one that calls itself, or several calling each other. Inlining copies a
-//! definition into its callers only where that leaves no round without a
-//! breaker, a definition kept whole; folding reads each definition after
-//! what it calls, so a caller meets its callees' answers.
+//! It is split into rounds. A round is a group of functions that all call each
+//! other, directly or through one another, such as `is_even` and `is_odd`. A
+//! function that isn't part of such a group is a round alone.
 
-use super::facts::Recognised;
 use super::index::Id;
 use super::model::{Body, Expr, FnId};
 use super::program::Program;
+use super::recognised::Recognised;
 
-/// The definitions expanding a call of must not, so that expanding every
-/// other one ends: in each round of calls, one that calls itself, and
-/// enough of the rest that no way round is left among the others. Each of
-/// the others can then be copied into its caller, which is how two
-/// definitions calling each other become one that calls itself, and a call
-/// of itself in tail position becomes a loop below.
+/// The functions that must not be inlined, so that inlining all the others comes
+/// to an end.
+///
+/// These are the functions that call themselves, and enough of the others that
+/// no cycle of calls is left without one. Of `is_even` and `is_odd`, one is
+/// returned. Inlining the other into it makes a function that calls itself,
+/// which can become a loop.
 pub(super) fn breakers(calls: &[Vec<FnId>]) -> Vec<bool> {
     let mut breaker = vec![false; calls.len()];
     for round in rounds(calls) {
@@ -29,8 +27,7 @@ pub(super) fn breakers(calls: &[Vec<FnId>]) -> Vec<bool> {
         if round.len() == 1 {
             continue;
         }
-        // Among the rest, break each way round still left, one definition
-        // at a time, until none is.
+        // Take one function out of each cycle that is left, until there are none.
         loop {
             let left: Vec<Vec<FnId>> = calls
                 .iter()
@@ -62,13 +59,14 @@ pub(super) fn breakers(calls: &[Vec<FnId>]) -> Vec<bool> {
     breaker
 }
 
-/// Which definitions call which, as [`Program::graph`] keeps it until one is
-/// rewritten.
+/// The calls between a program's functions. [`Program::graph`] keeps it until a
+/// function changes.
 #[derive(Debug)]
 pub(super) struct Graph {
-    /// What each definition calls, once for each call.
+    /// The functions that each function calls. One that it calls twice is listed
+    /// twice.
     pub(super) calls: Vec<Vec<FnId>>,
-    /// See [`rounds`].
+    /// The rounds, in the order that [`rounds`] returns them.
     pub(super) rounds: Vec<Vec<FnId>>,
 }
 
@@ -79,14 +77,13 @@ impl Graph {
         Self { calls, rounds }
     }
 
-    /// Every definition, each after everything it calls, but for those
-    /// calling each other, which come together in no particular order.
+    /// Every function, after all the functions that it calls. Functions in one round
+    /// are next to each other, in the order they were declared.
     pub(super) fn callees_first(&self) -> impl Iterator<Item = FnId> + '_ {
         self.rounds.iter().flatten().copied()
     }
 
-    /// Which definitions can call themselves again before they answer: each
-    /// in a round with others, and each calling itself.
+    /// Which functions can call themselves, directly or through other functions.
     pub(super) fn recursive(&self) -> Vec<bool> {
         let mut recursive = vec![false; self.calls.len()];
         for round in &self.rounds {
@@ -97,61 +94,47 @@ impl Graph {
         recursive
     }
 
-    /// Which definitions are pure: what they return is all they do, so a call
-    /// may be shared, made later on only the paths that read its result, or left
-    /// out where nothing does. A definition is pure where it is a recognized
-    /// operation, or where it has a body and everything it calls is pure or in
-    /// its own round. An external routine whose name ends in `!`, and anything
-    /// reaching one, is not: the name of any other says that it does nothing
-    /// but return.
-    ///
-    /// A pure call may never return. One that nothing reads is still not
-    /// needed, as no pass over Barb replaces a read of a result by what is
-    /// known of it. A definition named with `!` that reaches a recursion is not
-    /// pure, though it reaches no routine, since a program may call one to stop
-    /// there.
-    pub(super) fn pure(&self, program: &Program, recognised: &Recognised) -> Vec<bool> {
-        let calls = &self.calls;
-        let returns = std::cell::OnceCell::new();
-        let may_stop = |id: FnId| {
-            let function = program.function(id);
-            // Fusion joins with `+` the names of definitions it found pure. A
-            // lambda's name says where it is written: "lambda in main!".
-            let name = program.name(function.name).split('+').next();
-            let name = name.unwrap_or_default();
-            function.body().is_some()
-                && name.contains('!')
-                && !name.starts_with("lambda in ")
-                && !returns.get_or_init(|| self.returns(recognised, |_| false))[id.index()]
-        };
-        let mut pure = vec![false; calls.len()];
-        let mut within = vec![false; calls.len()];
-        // Each round comes after every round it calls into.
-        for round in &self.rounds {
-            for id in round {
-                within[id.index()] = true;
-            }
-            let clean = round.iter().all(|&id| {
-                recognised.is_recognised(id)
-                // A number checked as a list's length does nothing else.
-                || super::split::as_length(program, id)
-                || is_pure_routine(program, id)
-                || (program.function(id).body().is_some()
-                    && calls[id.index()]
-                        .iter()
-                        .all(|callee| within[callee.index()] || pure[callee.index()]))
-            }) && !round.iter().any(|&id| may_stop(id));
-            for id in round {
-                within[id.index()] = false;
-                pure[id.index()] = clean;
+    /// Which functions `entry` calls, directly or through other functions. It
+    /// counts as one of them.
+    pub(super) fn reached(&self, entry: FnId) -> Vec<bool> {
+        let mut reached = vec![false; self.calls.len()];
+        let mut waiting = vec![entry];
+        while let Some(id) = waiting.pop() {
+            if !std::mem::replace(&mut reached[id.index()], true) {
+                waiting.extend(&self.calls[id.index()]);
             }
         }
-        pure
+        reached
     }
 
-    /// Which definitions are known to return whatever they are passed, given
-    /// those that count something down at every call to themselves. One in a
-    /// round with others is not known to, however it recurses.
+    /// Which functions run at most once each time the program runs `entry`.
+    ///
+    /// A function does if there is one call to it, in a function that runs at
+    /// most once. A loop is a function that calls itself, so nothing in a loop
+    /// runs at most once.
+    pub(super) fn run_once(&self, entry: FnId) -> Vec<bool> {
+        let reached = self.reached(entry);
+        let mut calls_to = vec![0_usize; self.calls.len()];
+        for (_, calls) in self.calls.iter().enumerate().filter(|&(at, _)| reached[at]) {
+            for callee in calls {
+                calls_to[callee.index()] += 1;
+            }
+        }
+        let mut once = vec![false; self.calls.len()];
+        let mut waiting = vec![entry];
+        while let Some(id) = waiting.pop() {
+            once[id.index()] = true;
+            let calls = self.calls[id.index()].iter().copied();
+            waiting
+                .extend(calls.filter(|&callee| callee != entry && calls_to[callee.index()] == 1));
+        }
+        once
+    }
+
+    /// Which functions are known to return for any arguments. `counts_down` says
+    /// whether a function that calls itself passes something smaller each time.
+    ///
+    /// Functions that call each other are never known to return.
     pub(super) fn returns(
         &self,
         recognised: &Recognised,
@@ -171,19 +154,11 @@ impl Graph {
     }
 }
 
-fn is_pure_routine(program: &Program, id: FnId) -> bool {
-    program.function(id).provider().is_some_and(|provider| {
-        let name = program.name(provider);
-        !name.ends_with('!') && name != super::split::TOO_LONG
-    })
-}
-
-/// The rounds that calls make, each after every round it calls into, given
-/// the functions each function calls.
+/// The strongly connected components of a graph, such as the rounds of a call
+/// graph. `calls` has the functions that each function calls.
 ///
-/// A round is a strongly connected component: each function in it reaches
-/// every other through calls. A function in no cycle of calls is a round
-/// alone. Finding them all takes one walk over the calls.
+/// Each round comes after the rounds that it calls into. This visits each call
+/// once.
 #[must_use]
 pub fn rounds<I: Id>(calls: &[Vec<I>]) -> Vec<Vec<I>> {
     let mut state = Rounds {
@@ -203,15 +178,16 @@ pub fn rounds<I: Id>(calls: &[Vec<I>]) -> Vec<Vec<I>> {
     state.components
 }
 
-/// Tarjan's walk, with its own stack rather than the machine's: a program
-/// may call deeper than there is room to recurse.
+/// Tarjan's algorithm. It isn't recursive, because a long chain of calls in a
+/// program would overflow the compiler's stack.
 struct Rounds<'a, I> {
     calls: &'a [Vec<I>],
-    /// When each function was first reached, and the earliest anything it
-    /// reaches was.
+    /// The position of each function in the order they were reached, or
+    /// `usize::MAX` if it hasn't been.
     reached: Vec<usize>,
+    /// The lowest position of a function on the stack that each one can reach.
     lowest: Vec<usize>,
-    /// Which are on the stack, since only those can close a round.
+    /// Which functions are on the stack.
     within: Vec<bool>,
     stack: Vec<I>,
     next: usize,
@@ -220,7 +196,7 @@ struct Rounds<'a, I> {
 
 impl<I: Id> Rounds<'_, I> {
     fn walk(&mut self, from: I) {
-        // Where the walk is, and which call out of it comes next.
+        // The functions being visited, each with the index of its next call.
         let mut going = vec![(from, 0)];
         self.enter(from);
 
@@ -253,8 +229,8 @@ impl<I: Id> Rounds<'_, I> {
         self.stack.push(at);
     }
 
-    /// A function reaching no further back than itself is where a round
-    /// ends, and everything above it on the stack is in that round.
+    /// If `at` can't reach a function that was reached before it, then `at` and
+    /// everything above it on the stack are one round.
     fn close(&mut self, at: I) {
         if self.lowest[at.index()] != self.reached[at.index()] {
             return;
@@ -267,17 +243,15 @@ impl<I: Id> Rounds<'_, I> {
                 break;
             }
         }
-        // In the order they were written.
         round.sort_unstable_by_key(|member| member.index());
         self.components.push(round);
     }
 }
 
-/// Which definitions each one calls.
+/// The functions that each function calls.
 fn calls(program: &Program) -> Vec<Vec<FnId>> {
-    // Scan bindings in place. Only matches need a stack, shared across
-    // definitions. Resume the enclosing body after visiting its arms so
-    // calls (including duplicates) stay in the same order as walk::within.
+    // The calls are in the same order as `walk::within` visits them. That
+    // function allocates for each body, and this one doesn't.
     let expressions = |body: Body| {
         program
             .bindings(body.bindings)
@@ -312,4 +286,36 @@ fn calls(program: &Program) -> Vec<Vec<FnId>> {
             calls
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_what_the_entry_reaches_and_what_runs_once() {
+        let [entry, setup, helper, walk, step] = [0, 1, 2, 3, 4].map(FnId::at);
+        let graph = Graph {
+            calls: vec![
+                vec![setup, walk, helper], // entry
+                vec![helper],              // setup
+                vec![],                    // helper, which is called twice
+                vec![step, walk],          // walk, which is a loop
+                vec![],                    // step, which the loop calls
+                vec![setup],               // a function that nothing calls
+            ],
+            rounds: Vec::new(),
+        };
+        let functions = |which: Vec<bool>| -> Vec<_> {
+            (which.iter().enumerate())
+                .filter(|&(_, &is)| is)
+                .map(|(at, _)| FnId::at(at))
+                .collect()
+        };
+        assert_eq!(
+            functions(graph.reached(entry)),
+            [entry, setup, helper, walk, step]
+        );
+        assert_eq!(functions(graph.run_once(entry)), [entry, setup]);
+    }
 }

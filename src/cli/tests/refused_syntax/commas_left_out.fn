@@ -1,0 +1,10 @@
+called(x, y) -> called(x y)
+
+listed = [1 2, 3]
+
+rows = [
+  "a"
+  "b"
+]
+
+rest(xs) -> xs is ([] then 0 [x | xs] then x)

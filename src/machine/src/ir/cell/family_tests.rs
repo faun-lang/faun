@@ -2,8 +2,8 @@ use super::{Built, Families};
 use crate::ir::test_support::{self, CELLS};
 use crate::ir::{BufferPosition, BufferSlice, Builder, Class, Holds, Program, ValueId};
 
-/// Trees of two types, each built of the same shapes and returned by a
-/// function of its own, and what `meet` makes of them in `main`.
+/// Builds a tree of each of two types from the same shapes, each in a function
+/// of its own. `meet` combines the two in `main`.
 fn two_trees(meet: fn(&mut Builder<'_>, [ValueId; 2]) -> ValueId) -> (Program, [ValueId; 3]) {
     let (mut source, main) = Program::new_with_params("main", &[("which", Class::Word)]);
     let mut seen = [ValueId::at(0); 3];
@@ -37,8 +37,8 @@ fn keeps_types_apart_where_nothing_joins_them() {
     assert_ne!(families.of_value(expr), families.of_value(named));
 }
 
-/// Two constructors laid out alike hold trees of two types at one leaf:
-/// what the leaf holds is of a family of both.
+/// Two constructors of a type have the same shape, but one holds a tree of one
+/// type and one a tree of the other. The leaf's family then covers both types.
 #[test]
 fn leaf_holding_two_types_has_a_family_of_both() {
     let (mut source, [expr, named, held]) = two_trees(|b, trees| {
@@ -62,8 +62,8 @@ fn leaf_holding_two_types_has_a_family_of_both() {
     assert!(!overlapping.contains(&named));
 }
 
-/// A value that is one of two shapes built with tag 0 gives each a
-/// variant; one of a tag built of one shape has none.
+/// A value has tag 0 with one of two shapes, so each shape gets a variant.
+/// Another tag has only one shape and gets none.
 #[test]
 fn numbers_the_shapes_one_tag_is_built_of() {
     let (mut source, main) = test_support::program_with_params("main", &[("which", Class::Word)]);
@@ -103,8 +103,8 @@ fn numbers_the_shapes_one_tag_is_built_of() {
     assert_eq!(families.greatest_variant(), 1);
 }
 
-/// Cells of two types each in a list of their own stay apart, and so do
-/// the two lists, each of which says what it holds.
+/// Each of two lists holds cells of its own type. Neither the cells nor the
+/// lists share a family.
 #[test]
 fn lists_of_two_types_keep_their_cells_apart() {
     let (source, [expr, named, _]) = two_trees(|b, trees| {
@@ -139,9 +139,9 @@ fn lists_of_two_types_keep_their_cells_apart() {
     assert_eq!(held, trees);
 }
 
-/// A string, a list of strings, and a value that is either, as a slot of a
-/// sum held by value is: the string's family holds strings alone, and the
-/// slot's holds both, numbered together.
+/// A slot of a sum can hold a string or a list of strings. The string's family
+/// contains only strings. The slot's family contains both, with their variants
+/// numbered together.
 #[test]
 fn member_of_a_slot_keeps_a_family_of_its_own() {
     let (mut source, main) = Program::new_with_params("main", &[("which", Class::Word)]);

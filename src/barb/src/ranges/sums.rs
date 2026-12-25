@@ -1,8 +1,9 @@
-//! Bound an additive accumulator by what starts it and the number of steps
-//! left in a list or a countdown. The numeric projection carries the proof
-//! to the existing solver, so calls and storage can use the same bound.
-//! The solver joins bounds on incoming counts, initial totals and increments
-//! as it walks the reduction.
+//! Bounds a total that a loop adds to.
+//!
+//! The bound comes from the initial total, the increments and the number of
+//! steps left in a list or a countdown. The solver joins their ranges over all
+//! calls. The numeric projection stores what it needs for this, so calls and
+//! storage use the same bound.
 
 use crate::facts::Operation;
 use crate::numeric::{
@@ -73,10 +74,7 @@ impl Initial {
         }
         let terms = self.count?.checked_mul(term.high?)?;
         let high = self.total?.checked_add(terms)?;
-        Some(Bounds {
-            low: 0,
-            high: Some(high),
-        })
+        Some(Bounds::new(0, Some(high)))
     }
 }
 
@@ -84,7 +82,7 @@ fn larger(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     Some(a?.max(b?))
 }
 
-/// Each definition's sums, which all count the same steps.
+/// Returns the totals of each definition. They all count the same steps.
 pub(super) fn recognize(program: &Program, numeric: &Numeric) -> Vec<Vec<Reduction>> {
     (0..numeric.functions.len())
         .map(|id| reductions(program, numeric, id))
@@ -141,9 +139,9 @@ impl Reduction {
         let Some((empty, nonempty)) = counted_arms(arms) else {
             return Vec::new();
         };
-        // Fusion can return a total beside another accumulator, and a fold
-        // can keep several totals. Each is bounded by its own updates and
-        // the decreasing count, whatever the others do.
+        // A definition can return several totals or other accumulators. Each
+        // total is bounded by its own increments and the count, so the others
+        // don't matter.
         let outputs = match &empty.body.tail.kind {
             Kind::Copy(total) => std::slice::from_ref(total),
             Kind::Build { args, .. } => args.as_slice(),
@@ -179,8 +177,8 @@ impl Reduction {
             returns: 0,
         };
         let mut locals: Vec<_> = (0..counts.len()).map(Origin::Parameter).collect();
-        // Prefix bindings run on the empty arm as well, so their additions
-        // cannot consume one of the nonempty arm's steps.
+        // The bindings before the match also run when no steps are left, so an
+        // addition there isn't covered by the count.
         locals.extend(body.statements.iter().map(|_| Origin::Unknown));
         locals.extend(nonempty.fields.iter().map(|field| match field.field {
             Field::Rest => Origin::Rest,

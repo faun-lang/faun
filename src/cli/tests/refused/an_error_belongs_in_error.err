@@ -1,0 +1,7 @@
+error: type `Result` has no constructor `NotFound`
+ --> an_error_belongs_in_error.fn:2:35
+  |
+2 | f(x) -> if x == 1 then Ok(1) else NotFound
+  |                                   ^^^^^^^^
+  |
+  = help: return it in an `Error`: `Error(NotFound)`

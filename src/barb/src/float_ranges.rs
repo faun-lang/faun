@@ -1,13 +1,15 @@
-//! Infer the magnitudes each float can have.
+//! Infers the magnitudes that each float can have.
 //!
-//! A float is a pattern, as everywhere in Barb, so a value has a magnitude
-//! as a binary32 and another as a binary64. A definition starts from the
-//! join of what every call passes it, as with integer ranges. Constants, a
-//! constant list's elements and the result of each recognized operation
-//! have known magnitudes, and a test of a float's exponent field narrows
-//! the float in each arm. Lowering reads them to compute a product's
-//! error by Dekker's product, with no test, where both factors are proven
-//! to be in its range. See docs/ranges.md#floats.
+//! In Barb a float is a natural that holds its bits, so each value gets two
+//! magnitudes, one if read as a binary32 and one if read as a binary64. As with
+//! integer ranges, a parameter can have the magnitude of any argument that a
+//! call passes.
+//!
+//! Constants, the elements of constant lists and the results of recognized
+//! operations have known magnitudes. A test of a float's exponent field narrows
+//! the float in each arm. Lowering uses the results for `F64.product_error`: if
+//! both factors are proven to be in range, it computes Dekker's product without
+//! testing them ([floats](../../../docs/ranges.md#floats)).
 
 mod magnitude;
 
@@ -15,14 +17,16 @@ use std::collections::{HashMap, VecDeque};
 
 pub(crate) use magnitude::Magnitude;
 
-use super::facts::{Operation, Recognised, SequenceOperation};
+use super::facts::{Operation, SequenceOperation};
 use super::model::{Arm, Body, ConstId, Expr, ExprId, FnId, Local, Range, TypeId};
 use super::program::Program;
+use super::recognised::{Meaning, Recognised};
 use super::{Bounds, ConstantView, TypeShape};
 use crate::float::{Float, Format, Operation as FloatOp};
 
-/// What is known of floats: what each float operation returns, what each
-/// definition is passed, and which products' errors split exactly.
+/// The inferred facts about floats: the result of each float operation, the
+/// arguments of each definition, and the calls of `product_error` that Dekker's
+/// product computes exactly.
 #[derive(Clone, Debug, Default)]
 pub struct FloatRanges {
     results: Vec<Option<(Format, Magnitude)>>,
@@ -30,45 +34,52 @@ pub struct FloatRanges {
     splits: Vec<Option<ExactSplit>>,
 }
 
-/// A product's error whose factors are proven to be where Dekker's product
-/// computes it exactly.
+/// A call of `product_error` whose factors are proven to be in the range where
+/// Dekker's product is exact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExactSplit {
-    /// A local in scope holding the product, rounded.
+    /// A local in scope that holds the rounded product.
     pub product: Option<Local>,
 }
 
 impl FloatRanges {
-    /// Whether the product's error `id` computes splits exactly.
+    /// Returns the split for the call `id` of `product_error`, if its factors
+    /// are proven to be in range.
     #[must_use]
     pub fn exact_split(&self, id: ExprId) -> Option<ExactSplit> {
         self.splits.get(id.index()).copied().flatten()
     }
 
-    /// What the float operation `id` calls returns, and its format.
+    /// Returns the format and the possible results of the float operation that
+    /// `id` calls.
     pub(crate) fn result(&self, id: ExprId) -> Option<(Format, Magnitude)> {
         self.results.get(id.index()).copied().flatten()
     }
 
-    /// What the parameter at `at` of `id` is passed, where it is a float.
+    /// Returns the format and the possible values of parameter `at` of `id`, if
+    /// it is a float.
     pub(crate) fn parameter(&self, id: FnId, at: usize) -> Option<(Format, Magnitude)> {
         *self.parameters.get(id.index())?.get(at)?
     }
 }
 
-/// What is known of the floats of `program`, given the integer ranges of
-/// its expressions.
+/// Infers the magnitudes of the floats in `program`. `bounds` gives the integer
+/// range of each expression.
 pub(crate) fn analyze(
     program: &Program,
     recognised: &Recognised,
     bounds: &dyn Fn(ExprId) -> Bounds,
 ) -> FloatRanges {
-    if recognised.floats.iter().all(Option::is_none) {
+    if !recognised
+        .iter()
+        .any(|(_, meaning)| matches!(meaning, Meaning::Float(_)))
+    {
         return FloatRanges::default();
     }
     let mut analysis = Analysis::new(program, recognised, bounds);
     analysis.settle();
-    // An expression can stand in more than one place, and holds for all.
+    // An expression can be evaluated in more than one context, so its result
+    // must cover all of them.
     let mut results: Vec<Option<(Format, Magnitude)>> = vec![None; program.exprs_count()];
     let mut splits: Vec<Option<Option<ExactSplit>>> = vec![None; program.exprs_count()];
     for id in program.function_ids() {
@@ -96,21 +107,16 @@ pub(crate) fn analyze(
     }
 }
 
-/// The magnitude each float parameter is passed.
+/// Returns the magnitude of each float parameter.
 fn parameters(
     program: &Program,
     recognised: &Recognised,
     passed: &[Vec<Inferred>],
 ) -> Vec<Vec<Option<(Format, Magnitude)>>> {
-    // A type is a float where a float operation returns it.
+    // A type is a float if a float operation returns it.
     let formats: HashMap<TypeId, Format> = program
         .function_ids()
-        .filter_map(|id| {
-            Some((
-                program.function(id).result,
-                recognised.floats[id.index()]?.format,
-            ))
-        })
+        .filter_map(|id| Some((program.function(id).result, recognised.float(id)?.format)))
         .collect();
     program
         .function_ids()
@@ -128,7 +134,7 @@ fn parameters(
         .collect()
 }
 
-/// A value's magnitude as each format.
+/// The magnitudes of one value, read in each format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Magnitudes {
     binary32: Magnitude,
@@ -164,7 +170,7 @@ impl Magnitudes {
         }
     }
 
-    /// Only `magnitude` as `format`, and anything as the other.
+    /// Returns magnitudes that limit only `format`.
     const fn only(format: Format, magnitude: Magnitude) -> Self {
         match format {
             Format::Binary32 => Self {
@@ -186,9 +192,9 @@ impl Magnitudes {
     }
 }
 
-/// How many times a parameter or result may grow before it is taken to
-/// be anything, which bounds the walks of a recursion that keeps
-/// growing a float.
+/// The number of times that a parameter or result may grow before it is taken
+/// to be any float. Without a limit, a recursion that keeps increasing a float
+/// would be analyzed again and again.
 const GROWTH: u8 = 8;
 
 #[derive(Clone, Debug)]
@@ -205,7 +211,7 @@ impl Inferred {
         }
     }
 
-    /// Join `more`, and whether that grew it.
+    /// Joins `more` into the magnitudes and returns whether they grew.
     fn grow(&mut self, more: Magnitudes) -> bool {
         let joined = self.magnitudes.join(more);
         if joined == self.magnitudes {
@@ -247,8 +253,9 @@ impl<'a> Analysis<'a> {
                 }
             }
         }
-        // Lowering calls a recognized definition's body with operands
-        // no call here passes, and something outside calls an entry.
+        // These definitions can get arguments that no call here passes. The
+        // entry is called from outside, and lowering calls the bodies of
+        // recognized definitions.
         let parameters = program
             .function_ids()
             .map(|id| {
@@ -370,12 +377,13 @@ fn constant_elements(program: &Program, list: ConstId) -> Magnitudes {
 enum Value {
     Number(u128),
     Natural(Operation, usize, usize),
-    /// The results of a match's arms, by index into the walk's choices.
+    /// The result of a match. This is an index into `Walk::choices`, which
+    /// holds the results of the arms.
     Choice(usize),
     List(ConstId),
-    /// What is left of a constant list after dropping some of its elements.
+    /// The rest of a constant list after some elements were dropped.
     Dropped(ConstId),
-    /// The rounded product of two values, as a format.
+    /// The rounded product of two values in a format.
     Product(Format, usize, usize),
     Other,
 }
@@ -393,18 +401,18 @@ struct Walk<'a, 'b> {
     values: Vec<Value>,
     magnitudes: Vec<Magnitudes>,
     choices: Vec<Vec<usize>>,
-    /// The definitions being walked where they are called, innermost last.
+    /// The definitions being analyzed at a call of them, innermost last.
     inlining: Vec<FnId>,
     walked: Walked,
 }
 
-/// How large a definition walked where it is called may be, in the
-/// program's own measure of code, and how many may be within each other.
+/// The largest size of a definition that is analyzed at each call, as
+/// `Program::code_size` measures, and the greatest nesting of such calls.
 const INLINED_SIZE: usize = 96;
 const INLINED_DEPTH: usize = 4;
 
-/// A test of a float's exponent field: the float, and the fields an arm
-/// passes.
+/// The range of exponent fields for which an arm is taken. `pattern` is the
+/// float that was tested.
 struct Narrowing {
     pattern: usize,
     format: Format,
@@ -462,8 +470,8 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// `value`, which `id` just computed, within the patterns the integer
-    /// ranges bound `id` to.
+    /// Narrows `value`, the result of `id`, to the patterns within the integer
+    /// range of `id`.
     fn bounded(&mut self, value: usize, id: ExprId) -> usize {
         let bounds = (self.analysis.bounds)(id);
         let (Some(most), least) = (bounds.high, bounds.low) else {
@@ -505,15 +513,15 @@ impl<'a> Walk<'a, '_> {
             .map(|atom| scope[atom.0.index()])
             .collect();
         let recognised = self.analysis.recognised;
-        if let Some(float) = recognised.floats[callee.index()] {
+        if let Some(float) = recognised.float(callee) {
             return self.float(id, float, &args, scope);
         }
-        if let (Some(operation), &[a, b]) = (recognised.operations[callee.index()], &args[..]) {
+        if let (Some(operation), &[a, b]) = (recognised.operation(callee), &args[..]) {
             let value = self.add(Value::Natural(operation, a, b), Magnitudes::ANY);
             self.magnitudes[value] = self.preserved(value);
             return value;
         }
-        if recognised.sequences[callee.index()] == Some(SequenceOperation::Drop)
+        if recognised.sequence(callee) == Some(SequenceOperation::Drop)
             && let Value::List(list) | Value::Dropped(list) = self.values[args[0]]
         {
             return self.add(Value::Dropped(list), Magnitudes::ANY);
@@ -552,7 +560,7 @@ impl<'a> Walk<'a, '_> {
         self.add(value, Magnitudes::only(float.format, result))
     }
 
-    /// The local in scope holding the product of `factors`.
+    /// Returns a local in scope that holds the product of `factors`.
     fn product(&self, format: Format, factors: &[usize], scope: &[usize]) -> Option<Local> {
         let &[x, y] = factors else { return None };
         let at = scope.iter().position(|&value| {
@@ -562,9 +570,10 @@ impl<'a> Walk<'a, '_> {
         Some(Local::at(at))
     }
 
-    /// The result of a small definition walked where it is called, on the
-    /// values passed to it, so that a test made through a helper, such as
-    /// an exponent field read by a call, narrows what the caller passed.
+    /// Analyzes the body of a small definition with the arguments of this call.
+    ///
+    /// A helper may read an exponent field for its caller. Analyzing it here
+    /// lets a test of that field narrow the float that the caller passed.
     fn inlined(&mut self, callee: FnId, args: Vec<usize>) -> Option<usize> {
         let body = self.program().function(callee).body()?;
         if self.inlining.len() >= INLINED_DEPTH
@@ -586,9 +595,11 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// The value `value` has the magnitude of as `format`, where it keeps
-    /// every bit below the sign of it: a mask that clears no more than the
-    /// sign, or a remainder by a power of two past it or by a number past
+    /// Returns the value that has the same magnitude as `value` in `format`, if
+    /// `value` keeps all its bits below the sign.
+    ///
+    /// It does if it is a mask that clears at most the sign, a remainder by a
+    /// power of two above those bits, or a remainder by a number greater than
     /// the value.
     fn kept(&self, value: usize, format: Format) -> Option<usize> {
         let low = (1u128 << (format.bits() - 1)) - 1;
@@ -623,7 +634,8 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// A bound on a number, where a mask gives one.
+    /// Returns the greatest possible number, if it is a constant or a mask
+    /// limits it.
     fn below(&self, value: usize) -> Option<u128> {
         match self.values[value] {
             Value::Number(number) => Some(number),
@@ -655,7 +667,8 @@ impl<'a> Walk<'a, '_> {
         self.add(Value::Choice(self.choices.len() - 1), joined)
     }
 
-    /// Narrow each float, and what each was before.
+    /// Narrows the values that a test limits. Returns their earlier magnitudes,
+    /// so that the caller can restore them.
     fn narrow(&mut self, narrowing: Option<Narrowing>) -> Vec<(usize, Magnitudes)> {
         let Some(narrowing) = narrowing else {
             return Vec::new();
@@ -684,8 +697,9 @@ impl<'a> Walk<'a, '_> {
             .collect()
     }
 
-    /// The values `arm` binds: a wrapper's field is the wrapped value, and
-    /// the element of a constant list is any of its elements.
+    /// Returns the values that `arm` binds. The field of a wrapper is the
+    /// wrapped value. An element taken from a constant list can be any of its
+    /// elements.
     fn fields(&mut self, on: usize, arm: Arm) -> Vec<usize> {
         let program = self.analysis.program;
         let owner = program.ctor(arm.ctor).owner;
@@ -717,8 +731,8 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// What matching a comparison of a float's exponent field with a
-    /// number says of the float in `arm`.
+    /// Returns the limits that `arm` puts on a float, if the match is on a
+    /// comparison of its exponent field with a number.
     fn narrowing(&self, on: usize, arm: Arm) -> Option<Narrowing> {
         let Value::Natural(comparison, left, right) = self.values[on] else {
             return None;
@@ -744,7 +758,6 @@ impl<'a> Walk<'a, '_> {
             (Operation::LessThan { .. }, true, false) => (number + 1, top),
             (Operation::LessThan { .. }, false, false) => (0, number),
             (_, true, _) => (number, number),
-            // Unequal to an end of the fields leaves the rest.
             (_, false, _) if number == 0 => (1, top),
             (_, false, _) if number == top => (0, top - 1),
             (_, false, _) => return None,
@@ -757,8 +770,9 @@ impl<'a> Walk<'a, '_> {
         })
     }
 
-    /// The float whose exponent field `value` is: its pattern shifted
-    /// down past the fraction, and masked or below the sign.
+    /// Returns the float whose exponent field is `value`. The field is computed
+    /// by dividing the pattern by the size of the fraction, with a mask that
+    /// removes the sign or a pattern known to be below it.
     fn field(&self, value: usize) -> Option<Field> {
         let format_of = |divisor: usize| match self.number(divisor)? {
             0x10_0000_0000_0000 => Some(Format::Binary64),
@@ -793,10 +807,14 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// The pattern narrowed, and each it was computed from that has the
-    /// same exponent field there: one it keeps the bits of, or the one a
-    /// choice returns where its other arms are constants outside the
-    /// fields, or outside what is already known of the choice.
+    /// Returns the values that a test of a pattern's exponent field narrows:
+    /// the pattern, and the values it was computed from that have the same
+    /// field.
+    ///
+    /// If the pattern comes from [`Self::kept`], that is the value it kept. If
+    /// it comes from a match, it is the result of the only arm that can have
+    /// been taken. An arm is ruled out if it returns a constant that fails the
+    /// test or that the match is known not to return.
     fn chain(&self, narrowing: &Narrowing) -> Vec<usize> {
         let format = narrowing.format;
         let outside = |pattern: u128, choice: usize| {

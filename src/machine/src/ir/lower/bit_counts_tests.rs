@@ -1,5 +1,5 @@
-//! A count wider than a word reads every word of what it counts, however
-//! few bits the value is known to fit.
+//! A count wider than a word must read every word, even if the value is known
+//! to need fewer bits.
 
 use num_bigint::BigUint;
 
@@ -8,8 +8,8 @@ use crate::ir::evaluate::{self, RejectHost};
 use crate::ir::split_tests::program;
 use crate::ir::{Class, Layout, split, validate};
 
-/// The `count` of `value`, which is known to fit `known` bits, as the
-/// machine `plan` is for computes it.
+/// Runs the code that `plan` gives for `count` on `value`, which is known to
+/// fit in `known` bits.
 fn counted(count: barb::BitCount, plan: CountPlan, known: u16, value: u64) -> BigUint {
     let (whole, test) = program(&[Class::fixed(known)], &[Class::fixed(7)], |b, args| {
         vec![bits_counted(b, count, args[0], plan)]

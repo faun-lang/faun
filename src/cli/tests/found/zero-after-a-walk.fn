@@ -1,5 +1,5 @@
-# A word compared with zero after a walk over an empty list and a print: the
-# x86-64 build read flags the walk had left (#340).
+# The program compares a word with zero after a walk over an empty list and a
+# print. The x86-64 build read the flags that the walk had left (#340).
 
 package {}
 

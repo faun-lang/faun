@@ -1,8 +1,9 @@
-//! What to type instead, where one error has many likely causes.
+//! Suggestions for errors that have many likely causes.
 //!
-//! The parser finds the [`Fix`] apart from the error it helps, which another
-//! function here words. Code it passes is the reader's own, written as Faun
-//! would write it, and is `None` where that is too long to show.
+//! The parser chooses the [`Fix`] separately from the error's message, which
+//! comes from another function in this crate. The code that it passes is the
+//! reader's own, rewritten as Faun. The code is `None` if it is too long to
+//! show.
 
 use crate::diagnostic::{Advised, Message};
 
@@ -23,7 +24,7 @@ impl Fix {
 
 // Definitions.
 
-/// `def f(x)`, which is `head` without its keyword.
+/// `def f(x)`. `head` is the code without the keyword.
 pub fn start_with_function(head: &str, body: Option<&str>) -> Fix {
     let body = body.unwrap_or("…");
     Fix(format!(
@@ -66,7 +67,26 @@ pub fn start_with_record(name: &str, fields: Option<&str>) -> Fix {
     ))
 }
 
+/// `impl T` or `extend T`.
+pub fn define_methods(name: &str) -> Fix {
+    Fix(format!(
+        "write a type's methods in parentheses after it: `{name} : ….( … )`"
+    ))
+}
+
+/// `trait T` or `interface T`.
+pub fn name_bounds(name: &str) -> Fix {
+    Fix(format!(
+        "name the methods that a type needs: `{name}(a) = where a.method : …`"
+    ))
+}
+
 // Imports and exports.
+
+/// `module Main`.
+pub fn remove_module_name() -> Fix {
+    Fix::new("remove the line: a module's name is its file's")
+}
 
 /// `from module`.
 pub fn import_names(module: &str, names: Option<&str>) -> Fix {
@@ -97,7 +117,7 @@ pub fn write_one_colon(name: &str, ty: Option<&str>) -> Fix {
     Fix(format!("write one `:`: `{name} : {ty}`"))
 }
 
-/// `name += …`, whose new `value` is written whole.
+/// `name += …`. `value` is the whole new value, such as `name + 1`.
 pub fn bind_again(name: &str, value: &str) -> Fix {
     Fix(format!("bind the name again: `{name} = {value}`"))
 }
@@ -116,6 +136,14 @@ pub fn bind_with_one_equals(name: &str) -> Fix {
 
 pub fn remove_or_bind() -> Fix {
     Fix::new("remove the line, or bind the value to a name")
+}
+
+/// `let name = value in …` or `… where name = value`.
+pub fn bind_in_block(bound: Option<&str>) -> Fix {
+    Fix(bound.map_or_else(
+        || "bind the names above the result, in a block: `-> ( … )`".to_owned(),
+        |bound| format!("bind the name above the result, in a block: `-> ( {bound} … )`"),
+    ))
 }
 
 // Tests and failures.
@@ -143,6 +171,14 @@ pub fn match_result() -> Fix {
     )
 }
 
+/// `try value`.
+pub fn return_early_after(value: Option<&str>) -> Fix {
+    let value = value.unwrap_or("value");
+    Fix(format!(
+        "return an `Error` early with `?` after the value: `{value}?`"
+    ))
+}
+
 /// `new Point(…)`.
 pub fn remove_new(call: Option<&str>) -> Fix {
     let left = call.map_or_else(String::new, |call| format!(": `{call}`"));
@@ -164,7 +200,7 @@ pub fn write_another_if() -> Fix {
     Fix::new("write `if`: conditions are tried in order")
 }
 
-/// What `for x in xs` goes through, and names each time.
+/// The parts of `for x in xs`: the name `x` and the code of the list.
 #[derive(Clone, Debug)]
 pub struct Loop<'a> {
     pub item: &'a str,
@@ -182,7 +218,8 @@ pub fn map_or_fold(written: Option<Loop<'_>>) -> Fix {
     ))
 }
 
-/// `[… for x in xs]`, as `written` with a method.
+/// `[… for x in xs]`. `written` is the call of a method, such as
+/// `xs.map(|x| …)`.
 pub fn map_list(written: Option<&str>) -> Fix {
     let written = written.unwrap_or("xs.map(|x| …)");
     Fix(format!("call a list's method: `{written}`"))
@@ -192,7 +229,8 @@ pub fn write_recursion() -> Fix {
     Fix::new("write a function that calls itself")
 }
 
-// Operators. Each takes the whole expression with Faun's operator in it.
+// Operators. Each function takes the whole expression, already rewritten with
+// Faun's operator.
 
 pub fn write_not(written: Option<&str>) -> Fix {
     let written = written.unwrap_or("!a");
@@ -272,6 +310,24 @@ pub fn call_concat(written: Option<&str>) -> Fix {
     ))
 }
 
+/// `a in first..last`.
+pub fn test_range(written: Option<&str>) -> Fix {
+    let written = written.unwrap_or("a is 0..9");
+    Fix(format!("test the value with `is`: `{written}`"))
+}
+
+/// `a in list`.
+pub fn call_contains(written: Option<&str>) -> Fix {
+    let written = written.unwrap_or("list.contains(a)");
+    Fix(format!("call `contains`: `{written}`"))
+}
+
+/// `a as T`. `written` is the conversion as a call, such as `a.to_int()`.
+pub fn convert_with_call(written: Option<&str>) -> Fix {
+    let written = written.unwrap_or("a.to_int()");
+    Fix(format!("convert with a call: `{written}`"))
+}
+
 /// `before::after`.
 pub fn write_dot(before: &str, after: &str) -> Fix {
     Fix(format!("write `.`: `{before}.{after}`"))
@@ -284,6 +340,12 @@ pub fn write_list_with_rest(written: Option<&str>) -> Fix {
 }
 
 // Calls.
+
+/// `a b` between brackets. `written` is the same code with a comma.
+pub fn write_comma(written: Option<&str>) -> Fix {
+    let written = written.map_or_else(String::new, |written| format!(": `{written}`"));
+    Fix(format!("write a comma between them{written}"))
+}
 
 /// `` a `function` b ``.
 pub fn call_function(call: &str) -> Fix {
@@ -304,6 +366,11 @@ pub fn pass_as_argument(call: Option<&str>) -> Fix {
 /// An effect's name on a line of its own.
 pub fn call_effect(effect: &str) -> Fix {
     Fix(format!("call the effect: `{effect}(…)`"))
+}
+
+/// `xs.map(…)` on a line of its own, with an effect in its function.
+pub fn run_on_each() -> Fix {
+    Fix::new("run an effect on each element with `each!`: `.each!(|x| …)`")
 }
 
 // Lambdas and strings.

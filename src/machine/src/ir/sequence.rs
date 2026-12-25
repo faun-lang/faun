@@ -1,15 +1,17 @@
 //! Runtime support for sequence buffers.
-//! A slice shares its buffer and can change its start and length without
-//! copying.
-//! The buffer shares the natural allocator header, and word 2 is capacity.
-//! Where elements hold claims, words 3 and 4 bound the slots counted as
-//! holding them, and word 5 says which of its family's elements a buffer
-//! holds, where the family has several.
-//! Elements follow in [`super::packing`] layout: see [`Header`].
-//! Only an unshared buffer permits writes in place.
-//! Growth at the front copies the sequence to the end of the new buffer.
-//! At least [`MINIMUM_CAPACITY`] elements keep copying bounded over repeated
-//! pushes.
+//!
+//! A buffer starts with the two words of the allocator's header, its block size
+//! and its count. Word 2 is its capacity. If the elements hold claims, words 3
+//! and 4 give the range of slots counted as holding them. Word 5 is then the
+//! variant, which says which of its family's element types the buffer holds, if
+//! the family has several. The elements follow, laid out as in
+//! [`super::packing`]. See [`Header`].
+//!
+//! A slice shares its buffer, so its start and length can change without a
+//! copy. Only an unshared buffer is written in place. Growth at the front
+//! copies the sequence to the end of the new buffer. A new buffer has room for
+//! at least [`MINIMUM_CAPACITY`] elements, or fewer if they are wide, so that
+//! repeated pushes copy a bounded amount.
 
 mod runtime;
 use super::data_layout::element_at;
@@ -56,7 +58,7 @@ pub(super) const DECIMAL_TAG: u64 = 1 << 63;
 pub(super) const NEGATIVE_TAG: u64 = 1 << 62;
 pub(super) const DECIMAL_FLAGS: u64 = DECIMAL_TAG | NEGATIVE_TAG;
 
-/// A minimum capacity avoids repeated copies of very short sequences.
+/// Keeps very short sequences from being copied again and again as they grow.
 const MINIMUM_CAPACITY: u64 = 8;
 
 /// The byte limit keeps short sequences of wide elements in the small-block
@@ -67,15 +69,17 @@ fn minimum_capacity(size: u64) -> u64 {
     (MINIMUM_BYTES / size.max(1)).clamp(1, MINIMUM_CAPACITY)
 }
 
-/// Above this limit, a call releases the old element.
+/// The most claims an element can hold for them to be released inline when it
+/// is replaced. Above this, a call releases the old element.
 const INLINE_GIVING: usize = 2;
 
-/// The limit where the new element keeps some of the old one's claims: the
-/// call would give those up too, for each to be taken back.
+/// The limit where the new element keeps some of the old one's claims. It is
+/// higher because the call would release those too, and each would have to be
+/// taken again.
 const INLINE_GIVING_BESIDE_KEPT: usize = 3;
 
-/// What a sequence's elements are: how one is laid out, and what gives up
-/// its buffer and the claims it holds.
+/// How a sequence's elements are laid out, and the routines that release its
+/// buffer and the claims they hold.
 #[derive(Clone, Copy)]
 pub(super) struct Element<'a> {
     pub form: ListForm,
@@ -83,20 +87,19 @@ pub(super) struct Element<'a> {
     pub held: &'a Held,
 }
 
-/// What gives up a buffer and the claims an element of it holds.
+/// The routines that release a buffer and the claims an element of it holds.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Held {
-    /// What gives up the buffer where its claim may be the last.
+    /// Releases the buffer when its claim may be the last.
     pub buffer: FunctionId,
-    /// What gives up each leaf holding a claim, in the layout's order.
+    /// The routine for each leaf that holds a claim, in the layout's order.
     leaves: Vec<Last>,
-    /// Which of its family's elements holding claims these are, where
-    /// the family has several.
+    /// The position of this element type among those of its family that hold
+    /// claims. `None` if it holds none or is the only one.
     variant: Option<u64>,
 }
 
 impl Held {
-    /// What gives up the buffer.
     const fn last(&self) -> Last {
         Last {
             routine: self.buffer,
@@ -119,10 +122,9 @@ pub(super) enum Growth {
     Prepend,
     Extend,
     Replace,
-    /// Two sequences joined by a routine growing whichever is cheaper, the
-    /// second at its front where the first has no room after it. Asked for
-    /// only where the target has room for it and calls carry what a join
-    /// does.
+    /// Joins two sequences by growing whichever is cheaper. The second grows at
+    /// its front if the first has no room after it. Used only if the target
+    /// includes join routines, and `Extend` otherwise.
     Join,
 }
 
@@ -154,8 +156,9 @@ impl Writer {
     }
 
     fn total(&self, b: &mut Builder, parts: &[BufferSlice], dynamic: u32) -> ValueId {
-        // The sum fits a word. Expose it to constant folding and reuse
-        // instead of loading the lengths back from the descriptor table.
+        // Add the lengths here so that constant folding can use the sum. The
+        // routine would have to load them back from the descriptor table. The
+        // sum fits a word.
         let mut total = number(b, 0);
         for (at, part) in parts.iter().enumerate() {
             let len = if dynamic & (1 << at) == 0 {
@@ -192,35 +195,29 @@ struct Copies {
 
 #[derive(Clone, Copy)]
 pub(super) enum JoinBuffer {
-    /// An inline slice has no header to inspect or claim to transfer.
+    /// Both slices are borrowed bytes, with no header to read and no claim to
+    /// transfer.
     BothViews,
     FirstView,
     LastView,
-    /// The second slice is one or two bytes of immutable static data, which
-    /// is not known before the program runs.
+    /// The second slice is one or two bytes of immutable static data. Its
+    /// length is only known at run time.
     ShortStatic,
     Separate,
     Shared,
 }
 
 #[derive(Clone, Copy)]
-enum ClaimRelease {
-    WhenTrue,
-    WhenFalse,
-}
-
-#[derive(Clone, Copy)]
 enum Joining {
     After,
     Either,
-    /// The second, a run of the first's buffer, written after the first
-    /// where it lies.
+    /// The second sequence is part of the first's buffer. It is copied to the
+    /// space after the first.
     Run,
 }
 
-/// Where a grown buffer puts the sequence it copies: at its end, with room
-/// before for what is put in front, or at its start, with room after for
-/// what follows.
+/// The end of a grown buffer that the sequence is copied to. `AtEnd` leaves
+/// room for elements added in front, and `AtStart` for those added after.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Placed {
     AtEnd,
@@ -228,9 +225,8 @@ pub(super) enum Placed {
 }
 
 impl Placed {
-    /// Only a sequence put before another needs its room there. A copy that
-    /// always starts its buffer leaves its start a constant to whatever
-    /// reads it.
+    /// Only a sequence that grows at its front needs room there. Any other copy
+    /// starts at zero, a constant that later reads can fold.
     const fn of(growth: Growth) -> Self {
         if matches!(growth, Growth::Extend | Growth::Replace) {
             Self::AtStart
@@ -259,7 +255,8 @@ impl<'a> Element<'a> {
         self.packed.managed().zip(self.held.leaves.iter().copied())
     }
 
-    /// The same, each with its index among the element's leaves.
+    /// Returns [`Self::claims`], each with its index among the element's
+    /// leaves.
     pub(super) fn claims_at(self) -> impl Iterator<Item = (usize, ((u64, u64), Last))> + 'a {
         let leaves = self.packed.leaves.iter().enumerate();
         leaves
@@ -268,8 +265,9 @@ impl<'a> Element<'a> {
             .zip(self.claims())
     }
 
-    /// What taking a claim to what an element holds depends on: how it is
-    /// laid out, and the code the address of each cell it holds has.
+    /// Returns everything that the code taking an element's claims depends on:
+    /// its size, the leaves that hold claims, and the code in each cell's
+    /// address. Elements that agree on these share a routine.
     fn taken(self) -> (u64, Vec<(u64, u64)>, Vec<Option<u64>>) {
         let (managed, codes) = self.claims().map(|(leaf, last)| (leaf, last.code)).unzip();
         (self.packed.size, managed, codes)
@@ -287,7 +285,7 @@ fn key(element: Element<'_>) -> Key {
 }
 
 impl Library {
-    /// Reserve a managed buffer. Its initialized interval starts empty.
+    /// Reserves a managed buffer with no slots counted as holding claims.
     pub(super) fn empty_room(
         &self,
         b: &mut Builder,
@@ -298,9 +296,9 @@ impl Library {
         self.fresh_room(b, element, count, zero)
     }
 
-    /// A managed buffer of `count` elements, every slot counted as holding
-    /// claims. The caller writes each slot, before anything reads the
-    /// buffer, with a value that holds none.
+    /// Reserves a managed buffer of `count` elements, with every slot counted
+    /// as holding claims. Before anything reads the buffer, the caller must
+    /// write each slot with a value that holds none.
     pub(super) fn counted_room(
         &self,
         b: &mut Builder,
@@ -310,8 +308,8 @@ impl Library {
         self.fresh_room(b, element, count, count)
     }
 
-    /// A managed buffer with room for `count` elements, the first `counted`
-    /// slots counted as holding claims.
+    /// Reserves a managed buffer for `count` elements and counts the first
+    /// `counted` slots as holding claims.
     fn fresh_room(
         &self,
         b: &mut Builder,
@@ -336,8 +334,8 @@ impl Library {
         fresh
     }
 
-    /// What gives up a buffer of `family` holding elements of `shape`, and
-    /// what they hold.
+    /// Returns the routines that release a buffer of `family` holding elements
+    /// of `shape`.
     ///
     /// # Panics
     /// If the program writes no element of the shape to the family.
@@ -345,15 +343,14 @@ impl Library {
         &self.held[&(family, shape)]
     }
 
-    /// Room for one element of `element` before the sequence of `len` from
-    /// `start` of `buffer`, whose claim this takes: a buffer nothing else
-    /// holds, and the element it is to be written at, where the longer
-    /// sequence starts.
+    /// Makes room for one element before the sequence, consuming the claim to
+    /// its buffer. Returns an unshared buffer and the index to write the
+    /// element at, which is where the longer sequence starts.
     ///
-    /// Where no leaf holds a claim, the common case is written here rather
-    /// than called: a buffer nothing else holds with room in front is
-    /// written in place, and a scalar left there by a longer sequence holds
-    /// no claim to give up. Anything else is the routine's.
+    /// If the elements hold no claims, the common case is inlined: an unshared
+    /// buffer with room in front is used as it is. A scalar that a longer
+    /// sequence left there needs no release. Every other case calls the
+    /// routine.
     ///
     /// # Panics
     /// If the layout was not declared when the library was appended.
@@ -400,13 +397,13 @@ impl Library {
         [result[0], result[1]]
     }
 
-    /// The sequence of `len` from `start` of `buffer`, whose claim this
-    /// takes, with its element `index`, below `len`, free to write: a
-    /// buffer nothing else holds, where the sequence starts in it, and where
-    /// the element lies. What the element held is given up.
+    /// Prepares element `index`, which must be below the sequence's length, to
+    /// be overwritten. Consumes the claim to the buffer and releases what the
+    /// element held.
     ///
-    /// Where no leaf holds a claim, a buffer nothing else holds is written
-    /// here rather than called for, as [`Library::room`] does.
+    /// Returns an unshared buffer, where the sequence starts in it, and the
+    /// address of the element. If the elements hold no claims, the case of an
+    /// unshared buffer is inlined, as in [`Library::room`].
     ///
     /// # Panics
     /// If the layout was not said to be written over.
@@ -445,9 +442,9 @@ impl Library {
         )
     }
 
-    /// Where the sequence starts in `owned`, the buffer written, and where
-    /// its element `index` lies: as it was in the buffer it was, and from
-    /// the start of a copy.
+    /// Returns `owned`, where the sequence starts in it, and the address of
+    /// element `index`. The start only changes if `owned` is a copy, which
+    /// starts at zero.
     fn replaced_at(
         &self,
         b: &mut Builder<'_>,
@@ -471,9 +468,9 @@ impl Library {
         [owned, front, written]
     }
 
-    /// Whether [`Library::replace_keeping`] can write a replacement of
-    /// `element` whose leaves `kept` keep the claim the element held:
-    /// where the others are few enough to give up here.
+    /// Returns whether [`Library::replace_keeping`] can replace an element
+    /// whose leaves `kept` keep the old element's claims. The other leaves must
+    /// be few enough to release inline.
     pub(super) fn keeps_claims(&self, element: Element<'_>, kept: &[usize]) -> bool {
         let others = element.claims_at().filter(|(leaf, _)| !kept.contains(leaf));
         self.giving == SmallPaths::Inline
@@ -501,12 +498,14 @@ impl Library {
         }
     }
 
-    /// As [`Library::replace`], where the new element's leaves `kept` are
-    /// what the element replaced held there, and no claim was taken for
-    /// them: in a buffer nothing else holds, the claim the old element
-    /// held is the new one's, so only its other leaves are given up. A
-    /// shared buffer is copied by the routine, which gives up the copy's
-    /// claims to every leaf, and `reclaim` takes back each kept one's.
+    /// Does what [`Library::replace`] does, for a new element whose leaves
+    /// `kept` hold the same values as the old element's. The caller has taken
+    /// no claim for those leaves.
+    ///
+    /// In an unshared buffer, the new element takes over the old one's claims
+    /// to them, and only the other leaves are released. A shared buffer is
+    /// copied by the routine, which releases the copy's claim to every leaf of
+    /// the element. `reclaim` then takes each kept one again.
     pub(super) fn replace_keeping(
         &self,
         b: &mut Builder<'_>,
@@ -546,11 +545,12 @@ impl Library {
         )
     }
 
-    /// The buffer to write element `index` of the sequence in, whose
-    /// leaves hold claims: in a buffer nothing else holds, what the element
-    /// held is given up here, leaf by leaf as its layout says, rather than
-    /// by the routine walking a descriptor; a shared buffer is copied by
-    /// the routine, which gives up the copy's.
+    /// Returns the buffer to write element `index` in, for elements that hold
+    /// claims.
+    ///
+    /// In an unshared buffer, the old element's claims are released here, one
+    /// leaf at a time, which avoids calling the routine. A shared buffer is
+    /// copied by the routine, which releases the copy's claims.
     fn replace_existing(
         &self,
         b: &mut Builder<'_>,
@@ -583,8 +583,9 @@ impl Library {
         )[0]
     }
 
-    /// The same, where nothing else holds the buffer, which is known before
-    /// the program runs: written where it lies, and nothing asked.
+    /// Does what [`Library::replace`] does for a buffer known to be unshared at
+    /// compile time, so there is no test and no copy. The caller releases what
+    /// the element held.
     pub(super) fn replace_unique(
         &self,
         b: &mut Builder<'_>,
@@ -597,10 +598,11 @@ impl Library {
         [buffer, start, written]
     }
 
-    /// The sequence of `len` from `start` of `buffer`, whose claim this
-    /// takes, in a buffer nothing else holds: the same one where that is
-    /// so, and otherwise a copy, as replacing an element would make. The
-    /// buffer and where the sequence starts in it.
+    /// Makes the sequence's buffer unshared, consuming the claim to it. A
+    /// shared buffer is copied, as it is before an element is replaced. Returns
+    /// the buffer and where the sequence starts in it.
+    ///
+    /// The elements must hold no claims.
     pub(super) fn own(
         &self,
         b: &mut Builder<'_>,
@@ -617,8 +619,8 @@ impl Library {
             &[A, W],
             |b| b.yield_(&[buffer, start]),
             |b| {
-                // Scalar copies have no claim range. The routine makes room
-                // for what it copies beside the total, so none is asked for.
+                // The routine makes room for `len` elements beyond the total it
+                // is passed. A total of zero gives a copy without spare room.
                 let zero = number(b, 0);
                 let fresh = b.call_one(grow, &[buffer, start, len, zero]);
                 b.yield_(&[fresh, zero]);
@@ -627,8 +629,8 @@ impl Library {
         [owned[0], owned[1]]
     }
 
-    /// [`Self::own`], for scalar elements to be appended after: a copy is
-    /// made as appending makes one, at the start of its room.
+    /// Does what [`Self::own`] does for scalar elements that will be appended
+    /// to. A copy has spare room after it, as an append would leave.
     pub(super) fn own_to_append(
         &self,
         b: &mut Builder<'_>,
@@ -652,12 +654,14 @@ impl Library {
         [owned[0], owned[1]]
     }
 
-    /// The `count` elements from `from_start` of `from`, last first, put
-    /// before the sequence of `len` from `start` of `buffer`, the claims to
-    /// both of which this takes: the buffer and where the joined sequence
-    /// starts. Put before nothing, a `from` nothing else holds is turned
-    /// round where it lies, so a walk building its result backwards and
-    /// turning it round at the end builds one buffer, not two.
+    /// Prepends the reverse of `from` to the sequence in `buffer`, consuming
+    /// the claims to both. Returns the buffer and where the joined sequence
+    /// starts in it.
+    ///
+    /// `from` is reversed in place if the sequence is empty and nothing else
+    /// holds `from`. A loop that builds its result backwards and then reverses
+    /// it therefore needs one buffer. The same happens if `from` is directly in
+    /// front of the sequence in the same buffer and nothing else holds that.
     ///
     /// # Panics
     /// If the layout was not said to be prepended to.
@@ -698,7 +702,8 @@ impl Library {
         [joined[0], joined[1]]
     }
 
-    /// Reverse copying avoids building a second sequence just to prepend it.
+    /// Prepends the reverse of `from` by copying its last element first, so the
+    /// reversed sequence is never built on its own.
     pub(super) fn prepend_copied(
         &self,
         b: &mut Builder<'_>,
@@ -744,8 +749,8 @@ impl Library {
         [room, front]
     }
 
-    /// `count` elements of one scalar each, `stride` bytes apart, copied
-    /// front to back from `from` to `to`.
+    /// Copies elements of one scalar each, `stride` bytes apart, starting with
+    /// the first.
     fn copy_forward(
         &self,
         b: &mut Builder<'_>,
@@ -769,10 +774,10 @@ impl Library {
         }
     }
 
-    /// Whether a sequence of `element` is turned round a byte at a time
-    /// where it is turned: on a 16-bit machine, whose exchange of a byte is
-    /// short, while the routine's general stride walks a word loop and a
-    /// byte loop for each pair.
+    /// Returns whether a sequence of bytes is reversed by an inline loop.
+    ///
+    /// A 16-bit machine can swap two bytes in little code, while the routine
+    /// handles any stride and runs a word loop and a byte loop for each pair.
     const fn bytes_turned_here(&self, element: Element<'_>) -> bool {
         self.word_bits == 16 && element.form.step(element.packed) == 1
     }
@@ -787,14 +792,15 @@ impl Library {
         scalar_width(element.size, self.word_bits)
     }
 
-    /// A prepend of runs of one buffer, whose one claim for the two this
-    /// takes, that is not turned where it lies, for an element
-    /// [`Library::copied_width`] gives a width: a fresh buffer with room
-    /// before, as
-    /// growing one makes, holding the front last first and the rest after
-    /// it, each copied here, and the claim given up. Nothing need be
-    /// claimed again first, as [`Library::prepend_copied`] needs, since
-    /// nothing is written in the buffer the runs are read from.
+    /// Prepends the reverse of one run of `buffer` to another run of it, by
+    /// copying both to a new buffer with room in front. The two runs have one
+    /// claim between them, which this consumes.
+    ///
+    /// [`Library::copied_width`] must give the element a width.
+    ///
+    /// [`Library::prepend_copied`] needs a claim for each run. One is enough
+    /// here, because nothing is written to the buffer that the runs are read
+    /// from.
     pub(super) fn prepend_fresh(
         &self,
         b: &mut Builder<'_>,
@@ -860,13 +866,12 @@ impl Library {
         })
     }
 
-    /// The `count` elements from `from_start` of `buffer` turned round
-    /// where they lie: an element of one word, a number or a handle, is
-    /// exchanged a word at a time here, as a few are, a flip of a short
-    /// front costing less than the call, and so is any other
-    /// [`Library::copied_width`] gives a width, or
-    /// [`Library::bytes_turned_here`] says is turned here; any other
-    /// through the routine.
+    /// Reverses the `count` elements from `from_start` of `buffer` in place.
+    ///
+    /// Elements of one word are swapped by a loop inlined here, because
+    /// reversing a few elements costs less than the call. The same goes for
+    /// elements that [`Library::copied_width`] gives a width, and for bytes if
+    /// [`Library::bytes_turned_here`] is true. The routine reverses any others.
     pub(super) fn turn(
         &self,
         b: &mut Builder<'_>,
@@ -891,8 +896,8 @@ impl Library {
             b.call(copies.reverse, &[first, count, stride]);
             return;
         };
-        // An empty sequence leaves the last index below the first, avoiding an
-        // extra join.
+        // For an empty sequence the last address is below the first, so the
+        // loop exits at once and needs no test of its own.
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
         let at = b.binary(Binary::Sub, past, one);
@@ -913,20 +918,22 @@ impl Library {
         });
     }
 
-    /// The sequence `first` followed by `then`, each a buffer, a start and
-    /// a length, whose buffers' claims this takes: the other where one is
-    /// empty, the first written after where its buffer has room and nothing
-    /// else holds it, and otherwise both copied to the start of a buffer
-    /// with room after. The buffer and where the joined sequence starts.
+    /// Joins `first` and `then`, consuming the claims to both buffers. Returns
+    /// the buffer and where the joined sequence starts in it.
     ///
-    /// Where the layout has a join routine, that is called instead, and it
-    /// also writes the first before the second where nothing else holds the
-    /// second and it has room before or is strictly longer, so a sequence built
-    /// by joining pieces before it is copied a bounded number of times.
+    /// If one is empty, the result is the other. If the buffer of `first` is
+    /// unshared and has room, `then` is written after it. Otherwise both are
+    /// copied to the start of a buffer with room after.
     ///
-    /// Where `run` says both are held in the same buffer value, as
-    /// `out.concat(out.drop(k).take(n))` holds them, the join is written
-    /// out as [`Library::joined_run`] does it.
+    /// If the layout has a join routine, this calls it. The routine can also
+    /// write `first` before `then`. It does so if nothing else holds `then`,
+    /// and `then` has room in front or is strictly longer. A sequence built by
+    /// joining pieces in front of it is therefore copied a bounded number of
+    /// times.
+    ///
+    /// [`JoinBuffer::Shared`] means that both are in the same buffer value, as
+    /// in `out.concat(out.drop(k).keep(n))`. This then consumes one claim for
+    /// the two and joins them inline, as [`Library::joined_run`] does.
     ///
     /// # Panics
     /// If the layout was not said to be extended.
@@ -970,8 +977,9 @@ impl Library {
         }
     }
 
-    /// Reserve at the writable end of the owned slice before copying
-    /// borrowed byte ranges. The holder lives through the copy.
+    /// Makes room at `end` of the owned slice, then copies the borrowed bytes
+    /// of `parts` there in order. Whatever owns those bytes must live until
+    /// they are copied.
     pub(super) fn place(
         &self,
         b: &mut Builder,
@@ -1005,8 +1013,8 @@ impl Library {
         [room, start]
     }
 
-    // Copy both ends. A one-byte slice writes the same byte twice.
-    // The source is immortal and cannot alias the writable destination.
+    // Copies the first and the last byte, which are the same byte if there is
+    // only one. The source is static data, so it can't overlap the destination.
     fn append_short(
         &self,
         b: &mut Builder,
@@ -1029,9 +1037,12 @@ impl Library {
         [room, start]
     }
 
-    /// A short native copy becomes loads and stores. A longer template
-    /// saves enough descriptor stores to pay for a second decimal loop
-    /// and up to two variable copies alongside the short pieces.
+    /// Returns whether to write the pieces inline. The alternative is to store
+    /// a table of them and call a routine. A short copy of known length is only
+    /// a few loads and stores.
+    ///
+    /// With four or more of those, the stores saved also pay for a second
+    /// decimal loop and up to two copies of unknown length.
     fn short_pieces(&self, b: &Builder, parts: &[BufferSlice]) -> bool {
         if matches!(self.moving, Mover::Routine(_)) {
             return false;
@@ -1099,7 +1110,8 @@ impl Library {
                     let digit = b.binary(Binary::Add, zero, part.buffer);
                     b.store(Width::Byte, cursor, Offset::Bytes(0), digit);
                 } else {
-                    // Each quotient is at most the input, but may be zero.
+                    // The decimal loop divides the value until it may be zero,
+                    // so its class must include zero.
                     let class = b.class(part.buffer).down_to_zero();
                     let class = if class.fits(W, b.word()) { class } else { W };
                     let value = b.convert(class, part.buffer);
@@ -1166,8 +1178,8 @@ impl Library {
         }
     }
 
-    /// [`Library::extend`] written out, `joining` saying how two sequences
-    /// neither of which is empty are joined.
+    /// Does what [`Library::extend`] does, inline. `joining` says how to join
+    /// two sequences if neither is empty.
     fn extended(
         &self,
         b: &mut Builder<'_>,
@@ -1190,7 +1202,9 @@ impl Library {
             no_first,
             &[A, W],
             |b| {
-                b.call(element.held.buffer, &[first]);
+                if !matches!(joining, Joining::Run) {
+                    b.call(element.held.buffer, &[first]);
+                }
                 b.yield_(&[then, then_start]);
             },
             |b| {
@@ -1199,7 +1213,9 @@ impl Library {
                     no_then,
                     &[A, W],
                     |b| {
-                        b.call(element.held.buffer, &[then]);
+                        if !matches!(joining, Joining::Run) {
+                            b.call(element.held.buffer, &[then]);
+                        }
                         b.yield_(&[first, first_start]);
                     },
                     |b| {
@@ -1219,11 +1235,12 @@ impl Library {
         [joined[0], joined[1]]
     }
 
-    /// Room for one element of `element` after the sequence of `len` from
-    /// `start` of `buffer`, whose claim this takes: a buffer nothing else
-    /// holds, where the longer sequence starts in it, and the element to be
-    /// written. One nothing else holds with room after is written in place;
-    /// otherwise the sequence is copied to the start of one with room.
+    /// Makes room for one element after the sequence, consuming the claim to
+    /// its buffer. Returns an unshared buffer, where the sequence starts in it,
+    /// and the address to write the element at.
+    ///
+    /// An unshared buffer with room after the sequence is used as it is.
+    /// Otherwise the routine makes room, and moves the sequence if it has to.
     ///
     /// # Panics
     /// If the layout was not said to be extended.
@@ -1245,8 +1262,9 @@ impl Library {
                 has_room_after(b, sequence, element.header(), self.word_bits)
             });
             if managed {
-                // Only extend the claimed range at its end. A shortened
-                // slice can leave live references in the next slot.
+                // Only extend the range of slots that hold claims at its end.
+                // After a `keep`, the next slot can still hold a claim, which
+                // the routine has to release.
                 let end = b.binary(Binary::Add, sequence.start, sequence.len);
                 let high = Offset::Words(HIGH);
                 let fits = b.both(room, |b| {
@@ -1276,8 +1294,8 @@ impl Library {
         [room, front, into]
     }
 
-    /// [`Self::after`], for scalar elements in a buffer known to be one
-    /// nothing else holds, so nothing asks.
+    /// Does what [`Self::after`] does for scalar elements in a buffer known to
+    /// be unshared, so its count isn't tested.
     pub(super) fn after_unique(
         &self,
         b: &mut Builder<'_>,
@@ -1293,9 +1311,9 @@ impl Library {
         [room, front, into]
     }
 
-    /// A buffer nothing else holds with room for `count` more elements of
-    /// `element`, which hold no claims, at `end` of the sequence, whose
-    /// claim this takes; and where the sequence starts in it.
+    /// Makes room for `count` more elements at `end` of the sequence, consuming
+    /// the claim to its buffer. The elements must hold no claims. Returns an
+    /// unshared buffer and where the sequence starts in it.
     pub(super) fn reserved(
         &self,
         b: &mut Builder<'_>,
@@ -1340,9 +1358,9 @@ impl Library {
         [result[0], result[1]]
     }
 
-    /// A new buffer to write `count` elements of `element` to, from the
-    /// `end` they are added at, and where a sequence of none starts in it.
-    /// The slots for them are counted as holding claims.
+    /// Allocates a buffer for `count` elements that will be added at `end`.
+    /// Returns it and where the empty sequence starts in it. The slots are
+    /// counted as holding claims.
     pub(super) fn begun(
         &self,
         b: &mut Builder<'_>,
@@ -1362,8 +1380,10 @@ impl Library {
         self.runtime.placed(b, room, none, layout, end.placed())
     }
 
-    /// Start a short, empty byte builder after the space its consumer
-    /// may need. Keep the ordinary growth path for larger reservations.
+    /// Allocates a buffer for a short byte builder that starts empty. The first
+    /// `prefix` bytes are left free for whatever consumes the result.
+    ///
+    /// Returns `None` for larger reservations, which grow in the ordinary way.
     pub(super) fn prefixed(
         &self,
         b: &mut Builder,
@@ -1401,8 +1421,8 @@ impl Library {
         [room, start]
     }
 
-    /// Two sequences neither of which is empty, joined as
-    /// [`Library::extend`] joins them.
+    /// Joins two sequences, neither of them empty, by copying the second after
+    /// the first.
     fn joined(
         &self,
         b: &mut Builder<'_>,
@@ -1433,94 +1453,66 @@ impl Library {
         [room, start]
     }
 
-    /// Two sequences neither of which is empty, held in the same buffer
-    /// value, joined as [`Library::extend`] joins them.
+    /// Joins two sequences, neither of them empty, that are in the same buffer
+    /// value and have one claim between them.
     ///
-    /// Where the second is a run of the first, as
-    /// `out.concat(out.drop(k).take(n))` is, its claim is given up
-    /// first, which never frees the buffer, since the first holds it too;
-    /// so where nothing else holds the buffer the first is written after
-    /// where it lies, its run read from before where the writing starts,
-    /// rather than the whole of it copied because two claims hold it. Where
-    /// the first is copied to a new buffer, its run is read from the copy.
+    /// In `out.concat(out.drop(k).keep(n))`, the second is a run of the first,
+    /// and one claim is enough. If nothing else holds the buffer and it has
+    /// room, the run is copied to the space after the first. Otherwise the
+    /// first is copied and the run is read from the copy.
+    ///
+    /// A second sequence that is not such a run could be overwritten by that.
+    /// This then takes a claim for it, which makes the buffer shared, so the
+    /// first is copied to a new one.
     fn joined_run(
         &self,
         b: &mut Builder<'_>,
         element: Element<'_>,
-        BufferSlice {
-            buffer: first,
-            start: first_start,
-            len: first_len,
-        }: BufferSlice,
-        BufferSlice {
-            buffer: then,
-            start: then_start,
-            len: then_len,
-        }: BufferSlice,
+        first: BufferSlice,
+        then: BufferSlice,
     ) -> [ValueId; 2] {
-        let after = self.routines[&(Growth::Extend, key(element))];
-        let inside = run_of(
-            b,
-            BufferSlice::new(first, first_start, first_len),
-            BufferSlice::new(then, then_start, then_len),
-        );
-        Self::release_where(
-            b,
-            inside,
-            ClaimRelease::WhenTrue,
-            (element.held.buffer, then),
-        );
-        let [room, start] = extended_start(
-            b,
-            after,
-            BufferSlice::new(first, first_start, first_len),
-            then_len,
-        );
-        let end = b.binary(Binary::Add, start, first_len);
-        let into = element.address(b, room, end, self.word_bits);
-        let source = b.if_(
-            inside,
+        let before = b.compare(Relation::Less, then.start, first.start);
+        let outside = b.if_(
+            before,
+            &[W],
+            |b| b.yield_(&[before]),
+            |b| {
+                let first_end = b.binary(Binary::Add, first.start, first.len);
+                let then_end = b.binary(Binary::Add, then.start, then.len);
+                let past = b.compare(Relation::Less, first_end, then_end);
+                b.yield_(&[past]);
+            },
+        )[0];
+        let joined = b.if_(
+            outside,
             &[A, W],
             |b| {
-                let offset = b.binary(Binary::Sub, then_start, first_start);
-                let at = b.binary(Binary::Add, start, offset);
-                b.yield_(&[room, at]);
+                self.claims
+                    .retain(b, super::packing::BUFFER, then.buffer, None);
+                let joined = self.joined(b, element, first, then);
+                b.yield_(&joined);
             },
-            |b| b.yield_(&[then, then_start]),
+            |b| {
+                let after = self.routines[&(Growth::Extend, key(element))];
+                let [room, start] = extended_start(b, after, first, then.len);
+                let end = b.binary(Binary::Add, start, first.len);
+                let into = element.address(b, room, end, self.word_bits);
+                let offset = b.binary(Binary::Sub, then.start, first.start);
+                let at = b.binary(Binary::Add, start, offset);
+                let from = element.address(b, room, at, self.word_bits);
+                self.copy(b, element, BufferMove::new(from, then.len, into));
+                b.yield_(&[room, start]);
+            },
         );
-        let from = element.address(b, source[0], source[1], self.word_bits);
-        self.copy(b, element, BufferMove::new(from, then_len, into));
-        Self::release_where(
-            b,
-            inside,
-            ClaimRelease::WhenFalse,
-            (element.held.buffer, then),
-        );
-        [room, start]
+        [joined[0], joined[1]]
     }
 
-    /// Give up `buffer`'s claim, by `release`, where `condition` is `yes`.
-    fn release_where(
-        b: &mut Builder<'_>,
-        condition: ValueId,
-        release_on: ClaimRelease,
-        (release, buffer): (FunctionId, ValueId),
-    ) {
-        let release = |b: &mut Builder<'_>| {
-            b.call(release, &[buffer]);
-            b.yield_(&[]);
-        };
-        match release_on {
-            ClaimRelease::WhenTrue => b.if_(condition, &[], release, |b| b.yield_(&[])),
-            ClaimRelease::WhenFalse => b.if_(condition, &[], |b| b.yield_(&[]), release),
-        };
-    }
-
-    /// Two sequences neither of which is empty, the second grown at its
-    /// front where the first has no room after it, nothing else holds the
-    /// second, and the second has room before or is strictly longer: a long
-    /// sequence built by joining pieces before it grows at its front, as
-    /// one built by joining pieces after it grows at its end.
+    /// Joins two sequences, neither of them empty. The first is extended in
+    /// place if its buffer is unshared and has room. Otherwise
+    /// [`Library::joined_elsewhere`] may grow the second at its front.
+    ///
+    /// A long sequence built by joining pieces in front of it then grows there,
+    /// as one built by joining pieces after it grows at its end.
     fn joined_either(
         &self,
         b: &mut Builder<'_>,
@@ -1542,7 +1534,8 @@ impl Library {
             after,
             &[A, W],
             |b| {
-                // Slots holding claims are claimed by the extending routine.
+                // The extending routine also counts the new slots as holding
+                // claims.
                 if element.claims().next().is_some() {
                     let joined = self.joined(b, element, first, then);
                     b.yield_(&joined);
@@ -1563,9 +1556,9 @@ impl Library {
         [joined[0], joined[1]]
     }
 
-    /// `first` and `then` joined where `first` has no room after it: before
-    /// `then`, where nothing else holds that and it has room or is the
-    /// longer, and otherwise in a copy of `first` with room.
+    /// Joins `first` and `then` if `first` can't be extended in place. Writes
+    /// `first` before `then` if nothing else holds `then`, and `then` has room
+    /// or is longer. Otherwise extends a copy of `first`.
     fn joined_elsewhere(
         &self,
         b: &mut Builder<'_>,
@@ -1579,8 +1572,9 @@ impl Library {
         let then_alone = b.compare(Relation::Equal, refs, one);
         let cramped = b.compare(Relation::Less, then.start, first.len);
         let roomy = b.binary(Binary::Sub, one, cramped);
-        // Equal lengths extend the first sequence so streamed chunks grow one
-        // end without leaving blocks of each size behind.
+        // If the lengths are equal, extend the first sequence. A stream of
+        // equal chunks then grows one end, without leaving blocks of each size
+        // behind.
         let longer = b.compare(Relation::Less, first.len, then.len);
         let either = b.binary(Binary::Add, roomy, longer);
         let grows = b.compare(Relation::Less, zero, either);
@@ -1600,8 +1594,8 @@ impl Library {
         [joined[0], joined[1]]
     }
 
-    /// `first` written before `then`, whose buffer nothing else holds: in
-    /// room before it, or in a copy of it with room before.
+    /// Writes `first` before `then`, whose buffer must be unshared. If there is
+    /// no room in front, `then` is copied to a buffer that has it.
     fn joined_before(
         &self,
         b: &mut Builder<'_>,
@@ -1633,8 +1627,8 @@ impl Library {
         [room, front]
     }
 
-    /// Copy `count` elements to `to`, in a buffer nothing else holds, taking
-    /// another claim to what each holds.
+    /// Copies `count` elements to `to`, in an unshared buffer, and takes
+    /// another claim to whatever each one holds.
     fn copy(
         &self,
         b: &mut Builder<'_>,
@@ -1674,10 +1668,12 @@ impl Library {
         [owned, front]
     }
 
-    /// Where a sequence of `len` from `start` starts once `added` elements are
-    /// put before it and its buffer has become `room`: `added` before, in the
-    /// buffer it was, and otherwise as far from the new one's end as it is now
-    /// long, which is where growing leaves it.
+    /// Returns where a sequence starts after `added` elements are put before it
+    /// and its buffer has become `room`. In the same buffer, that is `added`
+    /// slots earlier.
+    ///
+    /// A new buffer is filled from its end, so the start is its capacity less
+    /// the new length.
     fn started(
         &self,
         b: &mut Builder<'_>,
@@ -1706,33 +1702,7 @@ impl Library {
     }
 }
 
-fn run_of(
-    b: &mut Builder<'_>,
-    BufferSlice {
-        start: first_start,
-        len: first_len,
-        ..
-    }: BufferSlice,
-    BufferSlice {
-        start: then_start,
-        len: then_len,
-        ..
-    }: BufferSlice,
-) -> ValueId {
-    let one = number(b, 1);
-    let before = b.compare(Relation::Less, then_start, first_start);
-    let from_first = b.binary(Binary::Sub, one, before);
-    let first_end = b.binary(Binary::Add, first_start, first_len);
-    let then_end = b.binary(Binary::Add, then_start, then_len);
-    let past = b.compare(Relation::Less, first_end, then_end);
-    let to_end = b.binary(Binary::Sub, one, past);
-    b.binary(Binary::Mul, from_first, to_end)
-}
-
-/// Where a sequence of `start` in `buffer` starts once room after it is
-/// made in `room`: where it did, in the same buffer, and at the start of a
-/// new one it was copied to.
-/// Whether the buffer has a slot after the sequence.
+/// Returns whether the buffer has a slot after the sequence.
 fn has_room_after(
     b: &mut Builder<'_>,
     BufferSlice { buffer, start, len }: BufferSlice,
@@ -1744,15 +1714,14 @@ fn has_room_after(
     b.compare(Relation::Less, end, capacity)
 }
 
-/// The extending routine, and the one element it is asked room for.
 #[derive(Clone, Copy)]
 struct Growing {
     after: FunctionId,
     one: ValueId,
 }
 
-/// The buffer and its start where `fits`, and otherwise one `after` makes
-/// with room for one more, the sequence at its start.
+/// Returns the buffer and its start if `fits`. Otherwise calls `after` for a
+/// buffer with room for one more element, with the sequence at its start.
 fn in_place_or_after(
     b: &mut Builder<'_>,
     Growing { after, one }: Growing,
@@ -1772,8 +1741,8 @@ fn in_place_or_after(
     [result[0], result[1]]
 }
 
-// Managed elements can slide to the front of their own buffer.
-// Scalar extensions keep the original start whenever the buffer stays.
+// The routine can move managed elements to the front of their own buffer, so it
+// returns where they start. Scalars keep their start unless they are copied.
 fn extended_start(
     b: &mut Builder,
     after: FunctionId,
@@ -1789,6 +1758,8 @@ fn extended_start(
     [room, start]
 }
 
+/// Returns where a sequence starts after room is made behind it: at `start` in
+/// the same buffer, and at zero in the new one it was copied to.
 fn kept_start(b: &mut Builder<'_>, buffer: ValueId, room: ValueId, start: ValueId) -> ValueId {
     let was = b.convert(W, buffer);
     let is = b.convert(W, room);
@@ -1804,7 +1775,6 @@ fn kept_start(b: &mut Builder<'_>, buffer: ValueId, room: ValueId, start: ValueI
     )[0]
 }
 
-/// What a program's buffers hold, and what gives each object up.
 #[derive(Clone, Copy)]
 pub(super) struct Objects<'a> {
     pub families: &'a Families,
@@ -1813,8 +1783,8 @@ pub(super) struct Objects<'a> {
 }
 
 impl Objects<'_> {
-    /// The shapes of the elements holding claims written to the buffers
-    /// of `family`, in order.
+    /// Returns the shapes of the elements written to buffers of `family`, in
+    /// order, leaving out those that hold no claims.
     fn claimed(self, family: Family) -> impl Iterator<Item = ShapeId> {
         self.families
             .elements(family)
@@ -1838,8 +1808,8 @@ impl Objects<'_> {
     }
 
     fn held(self, family: Family, shape: ShapeId) -> Held {
-        // A buffer says which element it holds among those of every type
-        // it shares a family with, since a value of any of them may be it.
+        // Buffers of every type that shares a family with this one may be the
+        // same value, so the variants are numbered across all of them.
         let alike = || {
             self.families
                 .elements_alike(family)
@@ -1851,8 +1821,8 @@ impl Objects<'_> {
             .filter(|_| several)
             .map(|at| u64::try_from(at).expect("a variant fits a word"));
         let leaves = self.claims(family, shape).collect();
-        // A buffer known to hold elements holding nothing is given up as
-        // its block, whatever else its family's buffers hold.
+        // If its elements hold no claims, a buffer is released as a plain
+        // block, even if other buffers of its family hold some.
         let family = self.holds_claims(family, shape).then_some(family);
         Held {
             buffer: self.releases.of(family).routine,
@@ -1862,8 +1832,6 @@ impl Objects<'_> {
     }
 }
 
-/// What gives up each family's buffers and what their elements hold, by
-/// family and the shape of the elements.
 type HeldElements = BTreeMap<(Family, ShapeId), Held>;
 
 impl<'a> Objects<'a> {
@@ -1885,8 +1853,8 @@ impl<'a> Objects<'a> {
     }
 }
 
-/// The routines walking the claims of each layout of element that holds
-/// any.
+/// Defines the routines that walk the claims of an element, once for each
+/// layout that has any.
 fn define_all_walkers(
     program: &mut Program,
     runtime: Runtime,
@@ -1910,7 +1878,7 @@ fn define_all_walkers(
     walkers
 }
 
-/// Define each routine `objects` declares to give up buffers.
+/// Defines the routines that `objects` declares for releasing buffers.
 fn define_releases(
     program: &mut Program,
     runtime: Runtime,
@@ -1935,8 +1903,8 @@ fn define_releases(
     }
 }
 
-/// Define the routines that give up buffers, which `objects` declares, and
-/// those that grow the sequences `needed` names: each a way of growing, the
+/// Defines the routines that release buffers, which `objects` declares, and
+/// those that grow sequences. Each entry of `needed` is a kind of growth, the
 /// family of the buffer and the shape of its elements.
 pub(super) fn append(
     program: &mut Program,
@@ -1989,7 +1957,7 @@ pub(super) fn append(
     library
 }
 
-/// `nat.extend`, where a sequence grows at its end and the heap grows.
+/// Defines `nat.extend` if any sequence grows at its end and the heap grows.
 fn extend_where_appended(
     program: &mut Program,
     naturals: &NaturalLibrary,
@@ -2051,8 +2019,6 @@ fn define_growths<'a>(
     }
 }
 
-/// The copies the growth `routines` call, where any grows by another
-/// sequence's elements.
 fn copies_needed(
     program: &mut Program,
     runtime: Runtime,
@@ -2087,7 +2053,8 @@ fn define_join(
     id
 }
 
-/// A growth routine's number, and what it calls for a larger buffer.
+/// The number in a growth routine's name, and the routine it calls for a larger
+/// buffer.
 struct Numbered {
     n: usize,
     grow: FunctionId,

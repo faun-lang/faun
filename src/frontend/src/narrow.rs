@@ -1,7 +1,7 @@
-//! Evaluate numeral conversions at compile time.
+//! Evaluates the conversions of numerals at compile time.
 //!
-//! Specialize each `from_nat` with its dependencies and lower it to Barb once.
-//! Use Barb's constant evaluator for each requested numeral.
+//! Each `from_nat` is specialized with everything it calls and lowered to Barb
+//! once. Barb's constant evaluator then runs it for each numeral that needs it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,8 +24,8 @@ use faun_diagnostics::literals::{
 pub(crate) struct Narrowings<'a> {
     program: &'a t::Program,
     cx: &'a Context,
-    /// An empty cache entry marks a function being compiled and detects a
-    /// conversion that reaches itself.
+    /// An entry is `None` while its function is being compiled. Finding such an
+    /// entry means that the conversion needs itself.
     compiled_functions: RefCell<HashMap<FunctionKey, Option<Rc<Narrowing>>>>,
     results: RefCell<HashMap<(FunctionKey, BigUint), Narrowed>>,
 }
@@ -39,7 +39,7 @@ struct Narrowing {
 #[derive(Clone, Debug)]
 pub(crate) enum Narrowed {
     Value(LiteralExpr),
-    /// Render the conversion's `Error` in source notation.
+    /// The conversion returned this `Error`, shown as Faun code.
     Rejected(String),
 }
 
@@ -53,7 +53,7 @@ impl<'a> Narrowings<'a> {
         }
     }
 
-    /// Evaluate a numeral's conversion.
+    /// Runs the conversion `key` on the numeral `written`.
     ///
     /// # Errors
     /// Reports recursive conversion, calls outside the program, or work beyond
@@ -147,7 +147,8 @@ impl<'a> Narrowings<'a> {
 }
 
 impl Narrowing {
-    /// Convert only values composed of naturals and declared constructors.
+    /// Returns the value as a literal, if it consists only of naturals and
+    /// declared constructors.
     fn literal(&self, value: Constant<'_>) -> Option<LiteralExpr> {
         match value.view() {
             ConstantView::Natural(natural) => Some(LiteralExpr::Natural(natural.to_biguint())),

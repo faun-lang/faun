@@ -1,5 +1,5 @@
-# `n` runs of six squares, each built as a list and joined to the lists
-# before it.
+# Builds `n` runs of six squares. Each run is a list of its own, which is then
+# joined to the lists before it.
 
 package {}
 

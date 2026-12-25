@@ -1,7 +1,7 @@
 //! Conformance cases for targets whose programs an operating system or WASI
 //! runs, with arguments, floats and selects. `backend.rs` has every target's.
 
-use faun_machine::targets::Target as _;
+use faun_machine::targets::{Accepted, prepare};
 use faun_machine::{ir, programs, targets};
 
 use super::{RUNNER, TARGET, shared};
@@ -13,7 +13,9 @@ mod runtime_naturals;
 
 /// Runs `program` as written and as preparation leaves it.
 fn check_status(name: &str, program: ir::Program, status: u8) {
-    let prepared = TARGET.prepare(&program).expect("an accepted program");
+    let prepared = prepare(&TARGET, &program)
+        .expect("an accepted program")
+        .into_program();
     for program in [program, prepared] {
         let expected = (i32::from(status), String::new());
         assert_eq!(shared::execute(&program), expected, "{name}");
@@ -29,11 +31,11 @@ fn runs_frame_programs() {
 
 #[test]
 fn accepts_fixed_widths_up_to_64_bits() {
-    assert!(TARGET.accepts(&shared::wide(70_000)).is_ok());
-    assert!(TARGET.accepts(&shared::wide(4)).is_ok());
-    assert!(TARGET.accepts(&shared::narrow(32)).is_ok());
-    assert!(TARGET.accepts(&shared::narrow(33)).is_ok());
-    assert!(TARGET.accepts(&shared::narrow(64)).is_ok());
+    assert!(Accepted::by(&TARGET, shared::wide(70_000)).is_ok());
+    assert!(Accepted::by(&TARGET, shared::wide(4)).is_ok());
+    assert!(Accepted::by(&TARGET, shared::narrow(32)).is_ok());
+    assert!(Accepted::by(&TARGET, shared::narrow(33)).is_ok());
+    assert!(Accepted::by(&TARGET, shared::narrow(64)).is_ok());
 }
 
 /// Choices without a branch.

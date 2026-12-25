@@ -11,7 +11,8 @@ use super::data_layout::{packed, regions};
 use super::inactive::Inactive;
 use super::legalize::immortal;
 use super::liveness::{Liveness, Readings};
-use super::ownership::{self, managed};
+use super::natural::Config;
+use super::ownership::{self, OwnedParameters, managed};
 use super::region::{Candidates, Plan};
 use super::rewrite::{Declarations, Rebuild, skeleton};
 use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
@@ -19,29 +20,15 @@ use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, 
 mod lent;
 use lent::Lent;
 
-/// Insert claims.
-/// `walks_borrow` says whether the target gives up a chain of cells in no
-/// stack, which a loop walking down cells it borrows relies on.
-pub(crate) fn insert(
-    source: &Program,
-    word_bits: u16,
-    heap: super::natural::Heap,
-    walks_borrow: bool,
-    watch: super::Watch<'_>,
-) -> Program {
-    let mut source = source.clone();
-    source.walks_borrow = walks_borrow;
-    let source = &source;
-    let placed = place(source, word_bits, heap);
-    watch("place", &placed);
-    placed
-}
-
-/// Make ownership transfers explicit before legalizing managed values.
+/// Adds the operations that count references to `source`, which still holds
+/// naturals, cells and buffers as values.
 #[must_use]
-pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Program {
+pub(crate) fn insert(source: &Program, config: &Config) -> Program {
+    let &Config {
+        word_bits, heap, ..
+    } = config;
     let maps = super::reuse::maps(source);
-    let owned = ownership::owned_with_maps(source, &maps);
+    let owned = OwnedParameters::with_maps(source, &maps, config.reference_counts);
     let packed = packed(source, word_bits, &maps);
     let source = &contract::decide_passing(source, &owned);
     let mut allowed: Option<HashSet<FunctionId>> = None;
@@ -70,17 +57,16 @@ pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Pr
 /// `source` with its claims placed for `plan`, and the plan's constructors.
 fn place_planned(
     source: &Program,
-    owned: &[Vec<bool>],
+    owned: &OwnedParameters,
     plan: Plan,
     maps: &super::reuse::Maps,
     word_bits: u16,
 ) -> (Program, HashSet<FunctionId>) {
-    let owned = owned.to_vec();
-    let borrows = ownership::Borrows::of(source, &owned);
+    let borrows = ownership::Borrows::of(source, owned);
     let numbers = numbers(source, word_bits);
     let immortal = immortal(source).into_iter().zip(numbers);
     let immortal = immortal.map(|(laid_out, number)| laid_out || number);
-    let unclaimed = ownership::Unclaimed::of(source, &owned, &borrows, immortal.collect());
+    let unclaimed = ownership::Unclaimed::of(source, owned, &borrows, immortal.collect());
     let placing = Placing {
         inactive: Inactive::of(source, &unclaimed),
         unclaimed,
@@ -91,7 +77,7 @@ fn place_planned(
         constructing: Cell::new(false),
         lends: Cell::new(false),
         plan,
-        owned,
+        owned: owned.clone(),
     };
     let mut output = skeleton(source, Declarations::of(source));
     super::rewrite::reserve_body_storage(source, &mut output);
@@ -118,22 +104,6 @@ enum ScopeKind {
     Ordinary,
     /// Each iteration owns the claims on its carried parameters.
     Loop,
-}
-
-#[derive(Clone, Copy)]
-enum JoinKind {
-    Prepend,
-    Extend,
-}
-
-impl JoinKind {
-    const fn from_op(op: Op) -> Self {
-        if matches!(op, Op::BufferPrepend { .. }) {
-            Self::Prepend
-        } else {
-            Self::Extend
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -179,7 +149,7 @@ struct Placing<'a> {
     rebuild: Rebuild<'a>,
     borrows: ownership::Borrows,
     plan: Plan,
-    owned: Vec<Vec<bool>>,
+    owned: OwnedParameters,
     unclaimed: ownership::Unclaimed,
     /// Slots of a tagged union holding a filler where a branch knows its tag.
     inactive: Inactive,
@@ -198,12 +168,10 @@ impl Placing<'_> {
     }
 
     fn owned_parameters(&self, id: FunctionId, body: RegionId) -> Vec<ValueId> {
-        self.source()
-            .values(self.source().region(body).params)
-            .iter()
-            .zip(ownership::taken(&self.owned, id))
-            .filter(|&(&param, &owned)| owned && !self.region_cell(param))
-            .map(|(&param, _)| param)
+        let params = self.source().values(self.source().region(body).params);
+        self.owned
+            .among(id, params)
+            .filter(|&param| !self.region_cell(param))
             .collect()
     }
 
@@ -384,10 +352,9 @@ impl Placing<'_> {
         scopes: &mut [Scope],
         live: &Liveness<'_>,
         at: usize,
-        join: JoinKind,
         buffers: [ValueId; 2],
     ) {
-        if matches!(join, JoinKind::Prepend) && buffers[0] == buffers[1] {
+        if buffers[0] == buffers[1] {
             self.take_times(b, scopes, live, at, 2, buffers[0]);
         } else {
             self.take_all(b, scopes, live, at, &buffers);
@@ -467,7 +434,7 @@ impl Placing<'_> {
                 .any(|&(place, param)| place == at && (param == old || self.is_borrowed(old))),
             Exit::Yield => self.unclaimed.is_yielded(left.region, at),
             Exit::Return | Exit::Break => false,
-            Exit::TailCall(function) => !ownership::taken(&self.owned, function)[at],
+            Exit::TailCall(function) => !self.owned[function][at],
         }
     }
 
@@ -544,8 +511,7 @@ impl Placing<'_> {
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = source.values(operands);
-                let join = JoinKind::from_op(op);
-                self.take_joined(b, scopes, live, at, join, [operands[0], operands[3]]);
+                self.take_joined(b, scopes, live, at, [operands[0], operands[3]]);
                 return;
             }
             Op::Convert { value }
@@ -556,19 +522,14 @@ impl Placing<'_> {
             {
                 vec![value]
             }
-            Op::Call { function, args, .. } => self.owned_arguments(function, source.values(args)),
+            Op::Call { function, args, .. } => {
+                self.owned.among(function, source.values(args)).collect()
+            }
             _ => Vec::new(),
         };
         for old in taken {
             self.take(b, scopes, live, at, old);
         }
-    }
-
-    /// The `args` of a call to `function` that it owns.
-    fn owned_arguments(&self, function: FunctionId, args: &[ValueId]) -> Vec<ValueId> {
-        let owned = ownership::taken(&self.owned, function);
-        let owned = args.iter().zip(owned).filter(|&(_, &owns)| owns);
-        owned.map(|(&old, _)| old).collect()
     }
 
     /// Each arm takes ownership of values whose last use is the branch.
@@ -650,21 +611,15 @@ impl Placing<'_> {
             .map(|(&param, _)| param)
             .collect();
         let mut start = Vec::new();
-        for ((&old, &param), &borrowed) in source.values(initial).iter().zip(params).zip(&borrowed)
-        {
+        for (&old, &borrowed) in source.values(initial).iter().zip(&borrowed) {
             if !borrowed {
                 self.take(b, scopes, live, at, old);
             }
-            let value = self.rebuild.value(old);
-            let class = source.class(param);
-            start.push(if b.class(value) == class {
-                value
-            } else {
-                b.convert(class, value)
-            });
+            start.push(self.rebuild.value(old));
         }
         let outer: &[Scope] = scopes;
-        b.loop_(&start, &self.rebuild.classes(results), |b, now| {
+        let held = self.rebuild.held(body);
+        b.loop_at(&held, &start, &self.rebuild.classes(results), |b, now| {
             let mut scopes = outer.to_vec();
             self.region(b, body, &mut scopes, ScopeKind::Loop, now, carried.clone());
         })
@@ -781,6 +736,7 @@ fn region_bits(source: &Program, region: RegionId, nonzero: &[bool], bits: &mut 
             Op::Constant { value } => Some(value.bit_width()),
             Op::Convert { value } => value_bits(source, bits, value),
             Op::Count { count, .. } => Some(count.bits.bit_width()),
+            Op::SwapBytes { bits, .. } => Some(u32::from(bits)),
             Op::Truncate { .. } => Some(63),
             Op::Binary { op, left, right } => {
                 // A remainder by zero is the dividend, however narrow the divisor.

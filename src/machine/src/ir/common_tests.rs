@@ -98,8 +98,8 @@ fn confines_local_values_to_their_branches() {
     }
 }
 
-/// Two leaves packed in one word each read it, and nothing between them
-/// writes memory: the second read is the first.
+/// Two values packed in one word each read that word. Nothing writes memory
+/// between the two reads, so the first one can serve both.
 #[test]
 fn shares_a_load_nothing_writes_between() {
     let (mut p, main) = Program::new("main");
@@ -195,7 +195,8 @@ fn distinguishes_float_operand_order() {
     assert_eq!(count(&optimized, |op| matches!(op, Op::Float { .. })), 2);
 }
 
-/// How many of `3 * 5 - n` for each `n` of `subtracted` stay after sharing.
+/// Counts the instructions left after sharing `3 * 5 - n` for each `n` in
+/// `subtracted`.
 fn fused_products(subtracted: [f64; 2]) -> usize {
     use barb::float::{Float, Format, Operation};
     let fused = Float {
@@ -222,8 +223,8 @@ fn shares_a_fused_product_only_with_an_equal_third_operand() {
     assert_eq!(fused_products([1.0, 2.0]), 2);
 }
 
-/// `first = value OP value`, a branch whose first arm computes the same
-/// again, then the same once more after the branch.
+/// Computes `value OP value` three times: before a branch, in its first arm,
+/// and after it.
 fn repeated_around_a_branch(op: Binary) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -249,15 +250,15 @@ fn count_binary(p: &Program, wanted: Binary) -> usize {
     count(p, |op| matches!(*op, Op::Binary { op, .. } if op == wanted))
 }
 
-/// Holding a sum across a branch costs a register for what one
-/// instruction computes again.
+/// Keeping a sum across a branch takes a register, but one instruction can
+/// compute it again.
 #[test]
 fn computes_a_sum_again_past_a_branch() {
     let optimized = checked(&repeated_around_a_branch(Binary::Add));
     assert_eq!(count_binary(&optimized, Binary::Add), 3);
 }
 
-/// A sum the arm reads anyway is held in a register there already.
+/// The arm reads the first sum anyway, so it is already in a register there.
 #[test]
 fn shares_a_sum_with_the_region_around_that_reads_it() {
     let (mut p, main) = Program::new("main");
@@ -286,8 +287,9 @@ fn shares_a_product_with_the_region_around() {
     assert_eq!(count_binary(&optimized, Binary::Mul), 1);
 }
 
-/// The address of an element is a product of a sum: the sum is not held for
-/// the arm, but what it is multiplied by is still the same number.
+/// The address of an element is `(value + offset) * stride`. The arm computes
+/// the sum again, but the product of the two equal sums is still recognized as
+/// the same number.
 #[test]
 fn shares_a_product_of_a_sum_computed_again() {
     let products = |offset| {

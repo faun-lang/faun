@@ -1,10 +1,10 @@
-//! Checks that a list of small tags or tuples of small numbers packs each
-//! element's numbers by their bits in the list's own buffer.
+//! Checks that a list of small tags or tuples packs each element's numbers into
+//! as few bits as they need, inside the list's own buffer.
 //!
-//! A block's symbols, a literal byte or a match's length and distance, take
-//! four bytes each, as the same numbers packed manually into a `U32` do.
-//! Every target reads back what was written, through matching, equality,
-//! joins, replacing, reversing and sorting.
+//! A symbol of a compressed block is either a literal byte or a match's length
+//! and distance. It takes four bytes, the same as packing the numbers into a
+//! `U32` by hand. The tests read the elements back on every target by matching,
+//! comparing, joining, replacing, reversing and sorting.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -59,8 +59,8 @@ fn small_tags_round_trip() {
     }
 }
 
-/// Two lists of one type in one record: `powers` grows without limit and
-/// `columns` stays below a thousand.
+/// Two lists of the same type in one record. The numbers in `powers` grow
+/// without limit, and those in `columns` stay below a thousand.
 const BESIDE: &str = r#"
     Table = {powers: List(Nat), columns: List(Nat)}
 
@@ -78,8 +78,8 @@ const BESIDE: &str = r#"
     )
 "#;
 
-/// The bounded list takes two bytes an element beside one of naturals, and
-/// is still built by appending to it in place.
+/// The bounded list takes two bytes per element, although the list beside it
+/// holds naturals. Appending still builds it in place.
 #[test]
 fn a_small_number_is_stored_as_one_beside_a_list_of_large_ones() {
     let package = Package::new("element-layout-beside", BESIDE);
@@ -97,8 +97,8 @@ fn a_small_number_is_stored_as_one_beside_a_list_of_large_ones() {
     assert_eq!(stdout.trim_end(), of(91).to_string());
 }
 
-/// Slots kept in a list built as the program runs and in one laid out
-/// ahead, joined, replaced, reversed and compared, and `last` put at the end.
+/// A program with one list of slots built at run time and one constant list. It
+/// joins, replaces, reverses and compares them, and appends `last`.
 fn slots(last: &str) -> String {
     format!(
         r#"
@@ -124,8 +124,8 @@ fn slots(last: &str) -> String {
     )
 }
 
-/// A tag that is the same in every element takes no room, and is one again
-/// for the whole program where a single element has another.
+/// A tag that is the same in every element isn't stored. If a single element
+/// has a different tag, every list of that type in the program stores it.
 #[test]
 fn a_tag_every_element_shares_is_not_stored() {
     for (last, tag, shown) in [("Filled(5, \"five\")", 0, "5five"), ("Removed", 1, "-")] {
@@ -152,8 +152,8 @@ fn a_tag_every_element_shares_is_not_stored() {
     }
 }
 
-/// The program waits on its input before it ends, so its peak memory can
-/// be read while it runs.
+/// The program waits for input before it exits, so the test can read its peak
+/// memory while it is still running.
 fn write_gathering_program(
     symbol: &str,
     every_third: &str,
@@ -257,16 +257,16 @@ fn small_tags_pack_tightly() {
         printed: packed_output,
     } = measure_peak(&packed.entry());
     assert_eq!(said, packed_output);
-    // Six bytes a symbol, each number in bytes of its own, would need half
-    // as much again.
+    // Storing each number in its own bytes would take six bytes per symbol,
+    // which is half as much again.
     assert!(
         tags * 10 < words * 11,
         "the symbols held {tags} kB, the words {words} kB"
     );
 }
 
-// Read individual elements too. A fold and a length query alone can
-// now fuse away the very buffers whose layouts these tests inspect.
+// The program also reads single elements. With only a fold and a length, the
+// compiler would fuse the buffers away and leave no layouts to check.
 const APART: &str = r#"
     small : Nat -> List(Nat)
     small(n) -> List.range(n).map(|i| i % 16)
@@ -303,8 +303,8 @@ const PAIRS_APART: &str = r#"
     )
 "#;
 
-/// Pairs are followed where lists of one type are laid out apart, so the
-/// program builds two such lists too.
+/// The compiler tracks the layouts of pairs only when lists of the same type
+/// have different layouts, so the program builds two such lists too.
 #[test]
 fn separate_pairs_keep_own_layout() {
     let package = Package::new("pair-layout-apart", PAIRS_APART);
@@ -369,8 +369,8 @@ const PAIR_AFTER_NEVER: &str = r#"
     )
 "#;
 
-/// Matching a list's last element is written with an arm that never
-/// returns first, which returns no pair.
+/// A match on a list's last element, such as `[*_, last]`, is lowered with a
+/// first arm that never returns. That arm has no pair to take a layout from.
 #[test]
 fn pair_beside_diverging_arm() {
     let package = Package::new("pair-after-never", PAIR_AFTER_NEVER);

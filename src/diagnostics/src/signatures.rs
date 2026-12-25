@@ -11,7 +11,7 @@ pub fn miscounted_parameters(name: &str, expected: usize, written: usize) -> Mes
     ))
 }
 
-/// What decides how many parameters every clause has.
+/// The code that sets how many parameters every clause of a definition has.
 #[derive(Clone, Copy, Debug)]
 pub enum ParameterCount {
     FirstClause(usize),
@@ -41,7 +41,8 @@ pub fn parameters_or_tuple(error: PassError) -> PassError {
     error.note("`(A, B) -> C` takes 2 parameters, and `((A, B)) -> C` takes one tuple")
 }
 
-/// `member` is how a clause of the definition `name` is written.
+/// The definition `name` has a signature but no clause. `member` is the name
+/// that a clause is written with.
 #[must_use]
 pub fn needs_clause(name: &str, member: &str, parameters: usize) -> Message {
     let clause = match parameters {
@@ -54,6 +55,22 @@ pub fn needs_clause(name: &str, member: &str, parameters: usize) -> Message {
         return error;
     }
     error.note("the compiler derives only `equals`, `compare`, `inspect` and `hash_into`")
+}
+
+/// The clauses below the signature of `name` are named `similar`.
+#[must_use]
+pub fn clauses_named_otherwise(name: &str, similar: &str) -> Message {
+    Message::new(format!("`{name}` needs a clause")).help(format!(
+        "name its clauses alike: `{similar}` has no signature"
+    ))
+}
+
+/// The definition `name!` has a signature without parameters.
+#[must_use]
+pub fn effect_without_parameters(name: &str, member: &str) -> Message {
+    Message::new(format!("effect `{name}` needs a parameter"))
+        .note("a value runs nothing, so only a function can be an effect")
+        .help(format!("give it one, and define it: `{member}(host) -> …`"))
 }
 
 /// The definition `name` is `T.to_str`.

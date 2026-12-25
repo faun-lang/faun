@@ -6,11 +6,11 @@
 //! instructions it selects for everything else, around a `syscall`, and the
 //! vDSO's clock where the start found it. The start learns what the program
 //! needs from the raw instructions selected: it ignores `SIGPIPE` where one
-//! writes, finds the vDSO's clock where one reads it, and keeps where the
+//! writes, has the programs it starts waited for, finds the vDSO's clock where one reads it, and keeps where the
 //! arguments are where one reads them.
 
-use crate::emitter::Emitter;
-use crate::linux::{start, vdso};
+use crate::linux::{child, start, threads, vdso};
+use crate::machine::Assembler;
 use crate::machine::{MemoryWidth, Reg};
 use crate::system::{Builder, FMA, ProgramUses, Raw, Routines, Selection, System};
 use faun_machine::ir::{DataId, Program, Width};
@@ -20,6 +20,8 @@ pub(super) const SYS_WRITE: u16 = 1;
 /// What `write_pieces!` calls.
 const SYS_WRITEV: u16 = 20;
 pub(super) const SYS_EXIT: u64 = 60;
+/// Ends every thread, where `SYS_EXIT` ends the one that calls it.
+const SYS_EXIT_GROUP: u64 = 231;
 
 /// The number the start keeps the address of the vDSO's `clock_gettime`
 /// under, where a program reads a clock.
@@ -37,6 +39,7 @@ pub(crate) struct Linux {
     /// arguments' addresses above it.
     arguments: Option<DataId>,
     writes: bool,
+    starts_programs: bool,
     /// Where the handler of a stack overflow runs. In the globals its pages
     /// are touched only by an overflow; in the start's frame they would push
     /// every other frame a page further from the top of the stack.
@@ -45,12 +48,24 @@ pub(crate) struct Linux {
     fma: Option<DataId>,
     /// Where [`huge_pages`] records that the kernel had none to give.
     no_huge_pages: Option<DataId>,
+    /// What a program with threads keeps for them.
+    threads: Option<threads::Threads>,
+    /// The words that every thread shares.
+    shared_words: Option<DataId>,
 }
 
 impl Linux {
     /// What the start of `program`, selected as `selection`, must do, with
     /// the data it keeps added to `program`.
     pub(crate) fn for_selection(selection: &Selection, program: &mut Program) -> Self {
+        // What is a thread's own is what the program itself has, so it comes
+        // before what the start keeps, which the threads share.
+        let threads = selection
+            .selects(Raw::Clone)
+            .then(|| threads::Threads::in_program(program));
+        let shared_words = selection
+            .selects(Raw::Kept(threads::SHARED))
+            .then(|| program.global(&[0; threads::SHARED_BYTES]));
         let vdso = selection
             .selects(Raw::Kept(CLOCK))
             .then(|| program.global(&[0; 8]));
@@ -70,9 +85,12 @@ impl Linux {
             writes: selection
                 .raw()
                 .any(|raw| matches!(raw, Raw::SystemCall(SYS_WRITE | SYS_WRITEV))),
+            starts_programs: selection.selects(Raw::Child),
             signal_stack,
             fma,
             no_huge_pages,
+            threads,
+            shared_words,
         }
     }
 }
@@ -94,26 +112,47 @@ impl SignalStack {
     }
 }
 
+impl Linux {
+    /// The system call that ends the whole program.
+    const fn exit_number(&self) -> u64 {
+        if self.threads.is_some() {
+            SYS_EXIT_GROUP
+        } else {
+            SYS_EXIT
+        }
+    }
+}
+
 impl System for Linux {
-    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {
+    fn start(&mut self, uses: ProgramUses, asm: &mut Assembler) {
+        if let Some(threads) = &self.threads {
+            threads.start_first(asm);
+        }
         if let Some(slot) = self.arguments {
-            out.load_data_address(Reg::Rax, slot);
-            out.asm.store(MemoryWidth::Word, Reg::Rsp, Reg::Rax, 0);
+            asm.load_data_address(Reg::Rax, slot);
+            asm.store(MemoryWidth::Word, Reg::Rsp, Reg::Rax, 0);
         }
         if let Some(slot) = self.vdso {
-            vdso::find_vdso_clock(out, slot);
+            vdso::find_vdso_clock(asm, slot);
         }
         if uses.recursion {
-            start::report_stack_overflow(out, &self.signal_stack);
+            start::report_stack_overflow(asm, &self.signal_stack, self.exit_number());
         }
         if self.writes {
-            start::ignore_broken_pipes(out);
+            start::ignore_broken_pipes(asm);
+        }
+        if self.starts_programs {
+            start::keep_ended_programs(asm);
         }
     }
 
-    fn exit(&mut self, out: &mut Emitter) {
-        out.materialize(Reg::Rax, SYS_EXIT);
-        out.asm.syscall();
+    fn exit(&mut self, asm: &mut Assembler) {
+        asm.materialize(Reg::Rax, self.exit_number());
+        asm.syscall();
+    }
+
+    fn own_to_thread(&self, program: &Program, data: DataId) -> Option<i32> {
+        self.threads.as_ref()?.offset(program, data)
     }
 
     fn kept(&self, id: u8) -> DataId {
@@ -122,6 +161,8 @@ impl System for Linux {
             CLOCK => self.vdso,
             ARGUMENTS => self.arguments,
             NO_HUGE_PAGES => self.no_huge_pages,
+            threads::TEMPLATE => self.threads.as_ref().map(|threads| threads.template),
+            threads::SHARED => self.shared_words,
             _ => None,
         }
         .unwrap_or_else(|| panic!("Linux keeps nothing under {id}"))
@@ -136,6 +177,8 @@ pub(crate) const ROUTINES: Routines = &[
     ("close!", system_call::<3>),
     ("open!", open),
     ("open_in!", open_in),
+    ("rename_in!", rename_in),
+    ("remove_in!", remove_in),
     ("status!", status),
     ("seek!", system_call::<8>),
     ("read_directory!", system_call::<217>),
@@ -147,6 +190,7 @@ pub(crate) const ROUTINES: Routines = &[
     ("exit!", exit),
     ("argument_count!", argument_count),
     ("argument_byte!", argument_byte),
+    ("has_environment_entry!", has_environment_entry),
     ("environment_byte!", environment_byte),
     (
         faun_machine::platform::FMA_AVAILABLE,
@@ -173,16 +217,55 @@ pub(crate) const ROUTINES: Routines = &[
     ("write_words_at!", system_call::<18>),
     ("connect!", system_call::<42>),
     ("shut!", system_call::<48>),
-    ("wait_ready!", wait_ready),
+    ("poll!", poll),
+    ("wait_readable!", wait_for::<POLLIN>),
+    ("wait_writable!", wait_for::<POLLOUT>),
+    ("wait_for_message!", wait_for_event),
+    ("wait_for_room!", wait_for_event),
+    ("receive_now!", receive_now),
+    ("send_now!", send_now),
+    ("send_pieces_now!", send_pieces_now),
     ("connection_error!", connection_error),
-    ("address!", address),
+    ("address!", address::<SYS_GETSOCKNAME>),
+    ("peer_address!", address::<SYS_GETPEERNAME>),
     ("send_to!", send_to),
     ("receive_from!", receive_from),
     ("read_at!", read_at),
     ("write_at!", system_call::<18>),
     ("resize!", system_call::<77>),
+    ("sync!", system_call::<74>),
     ("send_handle!", send_handle),
     ("memory_file!", memory_file),
+    ("open_pipe!", open_pipe),
+    ("open_null!", open_null),
+    ("probe!", probe),
+    ("start_program!", child::start_program),
+    ("wait_program!", wait_program),
+    ("signal!", signal),
+    ("poll_any!", poll_any),
+    ("start_thread!", threads::start_thread),
+    ("restart!", threads::restart),
+    ("end_thread!", threads::end),
+    ("desk!", threads::desk),
+    ("shared_words!", threads::shared_words),
+    ("processors!", processors),
+    ("worker!", threads::worker),
+    ("parcel!", threads::parcel),
+    ("map_memory!", grow),
+    ("unmap_memory!", system_call::<11>),
+    ("load!", threads::load),
+    ("store!", threads::store),
+    ("exchange!", threads::exchange),
+    ("copy_out!", threads::copy_out),
+    ("copy_in!", threads::copy_in),
+    ("release!", threads::release),
+    ("size_in_bytes", threads::size_in_bytes),
+    ("append_numbers", threads::copy_numbers),
+    ("count_words", threads::count_numbers::<3>),
+    ("words_of_bytes", threads::copy_numbers),
+    ("count_half_words", threads::count_numbers::<2>),
+    ("half_words_of_bytes", threads::copy_numbers),
+    ("event_fd!", system_call::<290>),
 ];
 
 /// Passes the call's words to the system call `NUMBER`, where the kernel
@@ -219,6 +302,18 @@ fn argument_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
     let array = builder.add(count, eight);
     let argument = builder.load_indexed(Width::Word, array, args[0], 3);
     builder.load_indexed(Width::Byte, argument, args[1], 0)
+}
+
+/// Whether the environment has an entry at the operand's place, as its
+/// address or zero. The entries' addresses follow the arguments' and the zero
+/// that ends them, and a zero ends the entries too.
+fn has_environment_entry(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let addresses = arguments(builder);
+    let count = builder.load(Width::Word, addresses, 0);
+    let two = builder.word(2);
+    let before = builder.add(count, two);
+    let at = builder.add(before, args[0]);
+    builder.load_indexed(Width::Word, addresses, at, 3)
 }
 
 /// The byte at the second operand's place in the environment's entry at
@@ -382,6 +477,20 @@ fn open_beneath(
     builder.system_call(SYS_OPENAT2, &[directory, path, how, size])
 }
 
+const SYS_RENAMEAT: u16 = 264;
+const SYS_UNLINKAT: u16 = 263;
+
+/// The kernel reads each name to its zero byte, so no length is passed on.
+fn rename_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    builder.system_call(SYS_RENAMEAT, &[args[0], args[1], args[3], args[4]])
+}
+
+/// No flags removes only what is not a directory.
+fn remove_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(0);
+    builder.system_call(SYS_UNLINKAT, &[args[0], args[1], flags])
+}
+
 /// `fstat` fills a `struct stat` in the frame, and the routine returns the
 /// size it holds, or `-errno`.
 fn size(builder: &mut Builder, args: &[VReg]) -> VReg {
@@ -490,6 +599,13 @@ fn signal_mask(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.system_call(SYS_RT_SIGPROCMASK, &[args[0], args[1], no_old, args[2]])
 }
 
+/// Fills the room with a bit for each processor the thread may run on, by
+/// `sched_getaffinity`, which takes the room after its size.
+fn processors(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (thread, room, size) = (args[0], args[1], args[2]);
+    builder.system_call(SYS_SCHED_GETAFFINITY, &[thread, size, room])
+}
+
 /// Waits on the poller at most the nanoseconds it is passed. The buffer
 /// always holds `EPOLL_EVENTS` packed events of twelve bytes. The result is
 /// the bytes filled, so a read of them is as long as they are. A `-errno`
@@ -522,9 +638,11 @@ fn bytes_of_events(builder: &mut Builder, count: VReg) -> VReg {
 }
 
 const SYS_POLL: u16 = 7;
+const SYS_SCHED_GETAFFINITY: u16 = 204;
 const SYS_SENDTO: u16 = 44;
 const SYS_RECVFROM: u16 = 45;
 const SYS_GETSOCKNAME: u16 = 51;
+const SYS_GETPEERNAME: u16 = 52;
 const SYS_GETSOCKOPT: u16 = 55;
 const SO_ERROR: u64 = 4;
 /// The bytes of the longest address, a `struct sockaddr_in6`.
@@ -533,13 +651,67 @@ const ADDRESS_BYTES: u64 = 28;
 /// Waits until the descriptor is ready the ways the second operand says, for
 /// at most the milliseconds of the third. A `struct pollfd` is the descriptor,
 /// then the ways in the half word after it.
-fn wait_ready(builder: &mut Builder, args: &[VReg]) -> VReg {
+fn poll(builder: &mut Builder, args: &[VReg]) -> VReg {
     let polled = builder.local(8);
-    let ways = builder.multiply_by(args[1], 1 << 32);
-    let word = builder.add(args[0], ways);
-    builder.store(Width::Word, polled, 0, word);
+    builder.store(Width::Bits32, polled, 0, args[0]);
+    builder.store(Width::Bits32, polled, 4, args[1]);
     let one = builder.word(1);
     builder.system_call(SYS_POLL, &[polled, one, args[2]])
+}
+
+const POLLIN: u64 = 1;
+const POLLOUT: u64 = 4;
+
+/// Waits until the handle is ready in one way, or a signal comes.
+fn wait_for<const WAY: u64>(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let way = builder.word(WAY);
+    let forever = builder.word(u64::MAX);
+    poll(builder, &[args[0], way, forever])
+}
+
+/// Waits until something was added to the event that the second operand is the number
+/// of, and takes that. The first says only whose event it is.
+fn wait_for_event(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let count = builder.local(8);
+    let size = builder.word(8);
+    builder.system_call(SYS_READ, &[args[1], count, size])
+}
+
+/// Fails with `EAGAIN` where a call would wait, as if the socket never did.
+const MSG_DONTWAIT: u64 = 0x40;
+const SYS_READ: u16 = 0;
+
+/// `read!` of a socket that waits, without waiting.
+fn receive_now(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(MSG_DONTWAIT);
+    let nobody = builder.word(0);
+    builder.system_call(
+        SYS_RECVFROM,
+        &[args[0], args[1], args[2], flags, nobody, nobody],
+    )
+}
+
+/// `write!` to a socket that waits, without waiting.
+fn send_now(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(MSG_DONTWAIT | MSG_NOSIGNAL);
+    let nobody = builder.word(0);
+    builder.system_call(
+        SYS_SENDTO,
+        &[args[0], args[1], args[2], flags, nobody, nobody],
+    )
+}
+
+/// `write_pieces!` to a socket that waits, without waiting.
+fn send_pieces_now(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let message = builder.local(MESSAGE_BYTES);
+    let zero = builder.word(0);
+    for at in [0, 8, 32, 40, 48] {
+        builder.store(Width::Word, message, at, zero);
+    }
+    builder.store(Width::Word, message, 16, args[1]);
+    builder.store(Width::Word, message, 24, args[2]);
+    let flags = builder.word(MSG_DONTWAIT | MSG_NOSIGNAL);
+    builder.system_call(SYS_SENDMSG, &[args[0], message, flags])
 }
 
 /// The number of the error a connection met, or zero, which reading clears.
@@ -558,13 +730,13 @@ fn connection_error(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.select(answer, answer, error)
 }
 
-/// Fills the room with the socket's own address, and returns the room's size
-/// or `-errno`.
-fn address(builder: &mut Builder, args: &[VReg]) -> VReg {
+/// Fills the room with the address that the system call `NUMBER` reads, the
+/// socket's own or its peer's, and returns the room's size or `-errno`.
+fn address<const NUMBER: u16>(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (socket, room, size) = (args[0], args[1], args[2]);
     let length = builder.local(8);
     builder.store(Width::Word, length, 0, size);
-    let answer = builder.system_call(SYS_GETSOCKNAME, &[socket, room, length]);
+    let answer = builder.system_call(NUMBER, &[socket, room, length]);
     builder.select(answer, answer, size)
 }
 
@@ -580,13 +752,12 @@ fn send_to(builder: &mut Builder, args: &[VReg]) -> VReg {
 /// Fills the room with the sender's address, `ADDRESS_BYTES` long, then what it
 /// sent, and returns the bytes of both or `-errno`.
 fn receive_from(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let (socket, room, size) = (args[0], args[1], args[2]);
+    let (socket, flags, room, size) = (args[0], args[1], args[2], args[3]);
     let address_bytes = builder.word(ADDRESS_BYTES);
     let bytes = builder.add(room, address_bytes);
     let count = builder.subtract(size, address_bytes);
     let length = builder.local(8);
     builder.store(Width::Word, length, 0, address_bytes);
-    let flags = builder.word(0);
     let answer = builder.system_call(SYS_RECVFROM, &[socket, bytes, count, flags, room, length]);
     let filled = builder.add(answer, address_bytes);
     let failed = builder.shift_down(answer, 63);
@@ -647,6 +818,99 @@ fn send_handle(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.store(Width::Word, control, 16, passed);
     let flags = builder.word(MSG_NOSIGNAL);
     builder.system_call(SYS_SENDMSG, &[socket, message, flags])
+}
+
+// What starting a program needs beyond `child`: pipes to it, whether a file can
+// be run, waiting for it to end and ending it.
+
+const SYS_PIPE2: u16 = 293;
+const SYS_OPENAT: u16 = 257;
+const SYS_WAITID: u16 = 247;
+const SYS_PIDFD_SEND_SIGNAL: u16 = 424;
+const SYS_FACCESSAT2: u16 = 439;
+const O_RDWR_CLOEXEC: u64 = 0o2_000_002;
+const P_PIDFD: u64 = 3;
+const X_OK: u64 = 1;
+/// Checked as opening is, by the rights the program has and not by those of
+/// who ran it.
+const AT_EACCESS: u64 = 0x200;
+
+/// Fills the room with the numbers of a new pipe's two descriptors, four
+/// bytes each, the one to read first.
+fn open_pipe(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (flags, room, size) = (args[0], args[1], args[2]);
+    let answer = builder.system_call(SYS_PIPE2, &[room, flags]);
+    builder.select(answer, answer, size)
+}
+
+/// Opens the device that reads as empty and takes any write.
+fn open_null(builder: &mut Builder, _: &[VReg]) -> VReg {
+    let path = builder.local(16);
+    let (start, end) = (*b"/dev/nul", *b"l\0\0\0\0\0\0\0");
+    for (offset, part) in [(0, start), (8, end)] {
+        let part = builder.word(u64::from_le_bytes(part));
+        builder.store(Width::Word, path, offset, part);
+    }
+    let directory = builder.word(AT_FDCWD);
+    let flags = builder.word(O_RDWR_CLOEXEC);
+    builder.system_call(SYS_OPENAT, &[directory, path, flags])
+}
+
+/// Whether the program may run the file at a path anywhere, as zero or
+/// `-errno`.
+fn probe(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let directory = builder.word(AT_FDCWD);
+    let to_run = builder.word(X_OK);
+    let flags = builder.word(AT_EACCESS);
+    builder.system_call(SYS_FACCESSAT2, &[directory, args[0], to_run, flags])
+}
+
+/// Fills the room with a `struct siginfo` of how the program ended, as the
+/// options say, and returns the room's size or `-errno`.
+fn wait_program(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (process, options, room, size) = (args[0], args[1], args[2], args[3]);
+    let by_handle = builder.word(P_PIDFD);
+    let no_usage = builder.word(0);
+    let answer = builder.system_call(SYS_WAITID, &[by_handle, process, room, options, no_usage]);
+    builder.select(answer, answer, size)
+}
+
+fn signal(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let no_details = builder.word(0);
+    let flags = builder.word(0);
+    builder.system_call(
+        SYS_PIDFD_SEND_SIGNAL,
+        &[args[0], args[1], no_details, flags],
+    )
+}
+
+/// Waits until any of four descriptors is ready, the first to be written and
+/// the rest to be read, for at most the milliseconds of the last operand. A
+/// descriptor past any is passed over. Returns the ways each is ready, 16
+/// bits each from the least significant, or `-errno`.
+fn poll_any(builder: &mut Builder, args: &[VReg]) -> VReg {
+    const POLLIN: u64 = 1;
+    const POLLOUT: u64 = 4;
+    let polled = builder.local(32);
+    for (offset, (&descriptor, ways)) in (0..)
+        .step_by(8)
+        .zip(args.iter().zip([POLLOUT, POLLIN, POLLIN, POLLIN]))
+    {
+        builder.store(Width::Bits32, polled, offset, descriptor);
+        let ways = builder.word(ways);
+        builder.store(Width::Bits32, polled, offset + 4, ways);
+    }
+    let four = builder.word(4);
+    let answer = builder.system_call(SYS_POLL, &[polled, four, args[4]]);
+    let polled = builder.local(32);
+    let mut ready = builder.word(0);
+    for offset in [30, 22, 14, 6] {
+        let ways = builder.load(Width::Bits16, polled, offset);
+        let above = builder.shift_up(ready, 16);
+        ready = builder.or(above, ways);
+    }
+    let failed = builder.shift_down(answer, 63);
+    builder.select(failed, answer, ready)
 }
 
 #[cfg(test)]

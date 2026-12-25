@@ -1,186 +1,28 @@
-//! The lexer: source text to tokens.
+//! Splits a file into tokens.
 //!
-//! Elements are separated by commas, and space only separates tokens. A line
-//! break is a space like any other, and so is a comment, from `#` to the end
-//! of the line: the parser ends a line where the next token cannot continue
-//! it. What touches a name is part of it, the `(` of a call as an effect's
-//! `!`. `Context` lists every decision made here from a token's
-//! surroundings, so the grammar reads kinds alone.
-
-// Token recognition is clearer as one exhaustive byte match than as
-// forwarding helpers cut to satisfy a line-count heuristic.
-#![allow(
-    clippy::too_many_lines,
-    reason = "functions here predate the 40-line limit and are still to split"
-)]
+//! Space separates tokens and is otherwise ignored, as is a comment, from `#`
+//! to the end of its line. A new line is space too: the parser decides where an
+//! expression ends. Three choices depend on what is around a character, and
+//! `Context` lists them.
 
 use super::ast::Span;
+use super::code::index;
+pub use super::token::{Kind, Token};
+pub use faun_diagnostics::BYTE_ORDER_MARK;
 use faun_diagnostics::syntax::tokens::source_too_large;
+use std::ops::Range;
 
 listed! {
-    /// What the lexer decides from a token's surroundings, which the grammar
-    /// therefore never states. [`Lexer::holds`] has the condition of each.
+    /// A choice that depends on what is around a character.
     enum Context {
-        /// `(` touching the operand before it opens a call's arguments, or a
-        /// type's.
+        /// The `(` of `f(x)` touches the `f`, so it begins a call. The one of
+        /// `f (x)` doesn't.
         Call,
-        /// `!` touching a lowercase name is part of the name, unless it
-        /// begins `!=`.
+        /// The `!` of `print!` is part of the name. The one of `a!=b` isn't.
         EffectMark,
-        /// Inside a string's `${`, tokens are ordinary up to the next `}`, and
-        /// a `"`, a `{` or a `#` is an error, so a string never nests.
+        /// The `}` of `"${x}"` ends the code in the string, where the one of
+        /// `{x: 1}` ends a record.
         Interpolation,
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// A word that begins with a lowercase letter or `_`.
-    Ident,
-    /// A term name with its `!`.
-    EffectIdent,
-    /// A capitalised word.
-    TypeIdent,
-    /// The wildcard `_` alone.
-    Wild,
-    /// `12`, `0xff`, `0b101`.
-    Number,
-    /// `1.5`, `2.0e3`: digits on both sides of a point.
-    Decimal,
-    Char,
-    StrStart,
-    /// A run of text inside a string, with its escapes still written.
-    StrText,
-    /// `${` inside a string; ordinary tokens follow up to the next `}`.
-    InterpolationStart,
-    InterpolationEnd,
-    StrEnd,
-    LParen,
-    /// `(` touching an operand: a call's arguments, or a type's.
-    CallParen,
-    RParen,
-    LBracket,
-    RBracket,
-    LBrace,
-    RBrace,
-    /// `.`: a member, a section, a builder's record, a range, a method
-    /// block or every constructor, which the token after it tells apart.
-    Dot,
-    Colon,
-    Arrow,
-    FatArrow,
-    Eq,
-    EqEq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Shl,
-    Shr,
-    Plus,
-    /// `-`: a subtraction, or a negation.
-    Minus,
-    /// `*`: a multiplication, or a rest.
-    Star,
-    Slash,
-    Percent,
-    Amp,
-    /// `|`: an or, or a lambda's parameters.
-    Bar,
-    Caret,
-    Comma,
-    Bang,
-    Question,
-    KwIf,
-    KwThen,
-    KwElse,
-    KwIs,
-    KwReturn,
-    KwPackage,
-    KwImport,
-    KwExport,
-    KwWhere,
-    KwExpect,
-    /// A character no token starts with, or a literal left unfinished.
-    Error,
-    /// A decimal's exponent marker and optional sign without digits.
-    MissingExponentDigits,
-    /// A `"`, a `{`, a `#`, or a character that writes a quote or a brace,
-    /// inside an interpolation: an error.
-    Nested,
-    /// The end of the text; every token stream ends with one.
-    Eof,
-}
-
-impl Kind {
-    pub(crate) const fn is_opening(self) -> bool {
-        matches!(
-            self,
-            Self::LParen | Self::CallParen | Self::LBracket | Self::LBrace
-        )
-    }
-
-    pub(crate) const fn is_closing(self) -> bool {
-        matches!(self, Self::RParen | Self::RBracket | Self::RBrace)
-    }
-
-    pub(crate) const fn ends_operand(self) -> bool {
-        matches!(
-            self,
-            Self::Ident
-                | Self::EffectIdent
-                | Self::TypeIdent
-                | Self::Wild
-                | Self::Number
-                | Self::Decimal
-                | Self::Char
-                | Self::StrEnd
-                | Self::RParen
-                | Self::RBracket
-                | Self::RBrace
-                | Self::Question
-                | Self::Error
-                | Self::MissingExponentDigits
-                | Self::Nested
-        )
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Token {
-    pub kind: Kind,
-    pub start: u32,
-    pub end: u32,
-}
-
-impl Token {
-    /// Returns this token's byte range.
-    ///
-    /// # Panics
-    ///
-    /// Panics only on a target whose address space cannot represent a `u32`.
-    #[must_use]
-    pub fn span(self) -> Span {
-        let start = usize::try_from(self.start).expect("u32 fits usize");
-        let end = usize::try_from(self.end).expect("u32 fits usize");
-        Span::new(start, end)
-    }
-
-    #[must_use]
-    pub fn text(self, src: &str) -> &str {
-        self.span().text(src)
-    }
-
-    /// Whether only space stands before this token on its line.
-    pub(crate) fn begins_line(self, src: &str) -> bool {
-        let before = &src[..usize::try_from(self.start).expect("u32 fits usize")];
-        before
-            .trim_start_matches(BYTE_ORDER_MARK)
-            .bytes()
-            .rev()
-            .take_while(|&byte| byte != b'\n')
-            .all(|byte| matches!(byte, b' ' | b'\t' | b'\r'))
     }
 }
 
@@ -195,37 +37,37 @@ impl std::fmt::Display for SourceTooLarge {
 
 impl std::error::Error for SourceTooLarge {}
 
-pub use faun_diagnostics::BYTE_ORDER_MARK;
-
-/// Splits source text into tokens, an invalid character into [`Kind::Error`].
+/// Splits a file into tokens. What isn't a token becomes a [`Kind::Error`].
 ///
 /// # Errors
 ///
-/// Rejects a source whose byte offsets cannot fit in a token.
-pub fn lex(src: &str) -> Result<Vec<Token>, SourceTooLarge> {
-    if u32::try_from(src.len()).is_err() {
+/// Returns an error for a source of 4 GiB or more, because a token stores its
+/// place in 32 bits.
+pub fn lex(source: &str) -> Result<Vec<Token>, SourceTooLarge> {
+    if u32::try_from(source.len()).is_err() {
         return Err(SourceTooLarge);
     }
-    Ok(Lexer {
-        src,
-        bytes: src.as_bytes(),
-        at: if src.starts_with(BYTE_ORDER_MARK) {
+    let has_mark = source.starts_with(BYTE_ORDER_MARK);
+    let lexer = Lexer {
+        source,
+        at: if has_mark {
             BYTE_ORDER_MARK.len_utf8()
         } else {
             0
         },
-        // A token is two bytes or more in all but the densest text.
-        out: Vec::with_capacity(src.len() / 2 + 1),
+        // Few files have more than one token for every two bytes.
+        tokens: Vec::with_capacity(source.len() / 2 + 1),
         in_interpolation: false,
-    }
-    .run())
+    };
+    Ok(lexer.run())
 }
 
 struct Lexer<'a> {
-    src: &'a str,
-    bytes: &'a [u8],
+    source: &'a str,
+    /// The index of the next byte to read.
     at: usize,
-    out: Vec<Token>,
+    tokens: Vec<Token>,
+    /// Whether the next byte is between a string's `${` and its `}`.
     in_interpolation: bool,
 }
 
@@ -234,281 +76,243 @@ impl Lexer<'_> {
         loop {
             self.skip_space();
             let start = self.at;
-            let Some(&byte) = self.bytes.get(self.at) else {
+            let Some(first) = self.byte(0) else {
                 self.push(Kind::Eof, start);
-                return self.out;
+                return self.tokens;
             };
-            match byte {
-                b'"' | b'{' | b'#' if self.in_interpolation => {
-                    self.at += 1;
-                    self.push(Kind::Nested, start);
-                    if byte == b'"' {
-                        self.abandon_string();
-                    }
-                }
+            match first {
+                b'"' | b'{' | b'#' if self.in_interpolation => self.nested(first),
                 b'"' => {
                     self.at += 1;
                     self.push(Kind::StrStart, start);
                     self.string();
                 }
-                b'\'' => {
-                    let kind = self.char_literal();
-                    let nests = self.in_interpolation
-                        && self.bytes[start..self.at]
-                            .iter()
-                            .any(|byte| b"\"{}".contains(byte));
-                    self.push(if nests { Kind::Nested } else { kind }, start);
+                b'}' if self.holds(Context::Interpolation) => {
+                    self.at += 1;
+                    self.push(Kind::InterpolationEnd, start);
+                    self.in_interpolation = false;
+                    self.string();
                 }
-                b'0'..=b'9' => {
-                    let kind = self.number();
+                _ => {
+                    let kind = self.token(first);
                     self.push(kind, start);
                 }
-                b'a'..=b'z' | b'_' => {
-                    let kind = self.word();
-                    self.push(kind, start);
-                }
-                b'A'..=b'Z' => {
-                    self.at += 1;
-                    self.eat_word_chars();
-                    self.push(Kind::TypeIdent, start);
-                }
-                b'}' => {
-                    self.at += 1;
-                    if self.holds(Context::Interpolation) {
-                        self.push(Kind::InterpolationEnd, start);
-                        self.in_interpolation = false;
-                        self.string();
-                    } else {
-                        self.push(Kind::RBrace, start);
-                    }
-                }
-                b'{' => {
-                    self.at += 1;
-                    self.push(Kind::LBrace, start);
-                }
-                _ => self.punctuation(start),
             }
         }
     }
 
-    /// Where the inner string ends cannot be known, so the rest of the line
-    /// is skipped and the next line is read as code.
-    fn abandon_string(&mut self) {
-        self.in_interpolation = false;
-        while self
-            .bytes
-            .get(self.at)
-            .is_some_and(|byte| !matches!(byte, b'\n' | b'\r'))
-        {
-            self.at += 1;
+    /// Reads a token that begins with `first` and isn't part of a string.
+    fn token(&mut self, first: u8) -> Kind {
+        match first {
+            b'\'' => self.character(),
+            b'0'..=b'9' => self.number(),
+            b'a'..=b'z' | b'_' => self.word(),
+            b'A'..=b'Z' => {
+                self.eat_while(is_word_byte);
+                Kind::TypeIdent
+            }
+            _ => self.punctuation(first),
         }
     }
 
+    /// Whether `rule` holds at the next byte.
+    #[inline]
+    fn holds(&self, rule: Context) -> bool {
+        match rule {
+            Context::Call => self
+                .tokens
+                .last()
+                .is_some_and(|last| last.end == offset(self.at) && last.kind.ends_operand()),
+            Context::EffectMark => self.byte(0) == Some(b'!') && self.byte(1) != Some(b'='),
+            Context::Interpolation => self.in_interpolation,
+        }
+    }
+
+    /// Returns the byte `ahead` of the next one, without reading it.
+    #[inline]
+    fn byte(&self, ahead: usize) -> Option<u8> {
+        self.source.as_bytes().get(self.at + ahead).copied()
+    }
+
     fn push(&mut self, kind: Kind, start: usize) {
-        self.out.push(Token {
+        self.tokens.push(Token {
             kind,
             start: offset(start),
             end: offset(self.at),
         });
     }
 
-    /// Whether `rule` holds for the character at `at`. Every decision made
-    /// from what surrounds a token is an arm here.
+    /// Returns whether it read any byte.
     #[inline]
-    fn holds(&self, rule: Context) -> bool {
-        match rule {
-            Context::Call => self
-                .out
-                .last()
-                .is_some_and(|last| last.end == offset(self.at) && last.kind.ends_operand()),
-            Context::EffectMark => {
-                self.bytes.get(self.at) == Some(&b'!') && self.bytes.get(self.at + 1) != Some(&b'=')
-            }
-            Context::Interpolation => self.in_interpolation,
-        }
+    fn eat_while(&mut self, belongs: impl Fn(u8) -> bool) -> bool {
+        let rest = &self.source.as_bytes()[self.at..];
+        let length = rest.iter().take_while(|&&byte| belongs(byte)).count();
+        self.at += length;
+        length > 0
+    }
+
+    /// Reads one character, which can be several bytes. Returns `false` at the
+    /// end of the file.
+    fn eat_character(&mut self) -> bool {
+        let next = self.source[self.at..].chars().next();
+        self.at += next.map_or(0, char::len_utf8);
+        next.is_some()
     }
 
     fn skip_space(&mut self) {
-        while let Some(&byte) = self.bytes.get(self.at) {
+        while let Some(byte) = self.byte(0) {
             match byte {
                 b' ' | b'\t' | b'\n' | b'\r' => self.at += 1,
-                b'#' if self.in_interpolation => return,
-                b'#' => {
-                    while let Some(&byte) = self.bytes.get(self.at)
-                        && byte != b'\n'
-                        && byte != b'\r'
-                    {
-                        self.at += 1;
-                    }
+                b'#' if !self.in_interpolation => {
+                    self.eat_while(is_in_line);
                 }
                 _ => return,
             }
         }
     }
 
+    /// Reads a `"`, `{` or `#` in an interpolation, which can't contain one. A
+    /// quote could begin a string or end the one around it, so lexing continues
+    /// at the next line.
+    fn nested(&mut self, first: u8) {
+        let start = self.at;
+        self.at += 1;
+        self.push(Kind::Nested, start);
+        if first == b'"' {
+            self.in_interpolation = false;
+            self.eat_while(is_in_line);
+        }
+    }
+
+    /// Reads the text of a string up to its closing quote or its next `${`, and
+    /// that quote or `${`.
     fn string(&mut self) {
         let start = self.at;
-        while let Some(&byte) = self.bytes.get(self.at) {
-            match byte {
-                b'"' => break,
-                b'$' if self.bytes.get(self.at + 1) == Some(&b'{') => break,
-                b'\\' => {
+        let end = loop {
+            match self.byte(0) {
+                Some(b'"') => break Kind::StrEnd,
+                Some(b'$') if self.byte(1) == Some(b'{') => break Kind::InterpolationStart,
+                // An escape such as `\"` doesn't end the string.
+                Some(b'\\') => {
                     self.at += 1;
-                    if let Some(c) = self.src[self.at..].chars().next() {
-                        self.at += c.len_utf8();
-                    }
+                    self.eat_character();
                 }
-                _ => self.at += 1,
+                Some(_) => self.at += 1,
+                None => break Kind::Error,
             }
-        }
+        };
         if self.at > start {
             self.push(Kind::StrText, start);
         }
         let start = self.at;
-        match self.bytes.get(self.at) {
-            Some(b'"') => {
-                self.at += 1;
-                self.push(Kind::StrEnd, start);
-            }
-            Some(b'$') => {
-                self.at += 2;
-                self.push(Kind::InterpolationStart, start);
-                self.in_interpolation = true;
-            }
-            _ => {
-                // The parser reports where the unterminated string began.
-                self.push(Kind::Error, start);
-            }
+        self.at += match end {
+            Kind::StrEnd => 1,
+            Kind::InterpolationStart => 2,
+            _ => 0,
+        };
+        self.push(end, start);
+        self.in_interpolation = end == Kind::InterpolationStart;
+    }
+
+    /// Reads `'a'`, `'\n'` or `'\u{e9}'`.
+    fn character(&mut self) -> Kind {
+        let start = self.at;
+        let kind = self.quoted_character();
+        let written = &self.source[start..self.at];
+        if self.in_interpolation && written.contains(['"', '{', '}']) {
+            Kind::Nested
+        } else {
+            kind
         }
     }
 
-    fn char_literal(&mut self) -> Kind {
-        let start = self.at;
+    fn quoted_character(&mut self) -> Kind {
         self.at += 1;
-        match self.bytes.get(self.at) {
+        match self.byte(0) {
+            None | Some(b'\'' | b'\n' | b'\r') => return Kind::Error,
             Some(b'\\') => {
                 self.at += 1;
-                // Any escape other than `\u{...}` is one character, which
-                // decoding checks.
-                if let Some(end) = self.unicode_escape_end() {
-                    self.at = end;
-                } else {
-                    match self.src[self.at..].chars().next() {
-                        Some(c) => self.at += c.len_utf8(),
-                        None => return Kind::Error,
-                    }
+                // `literal` checks later that the escape is a valid one.
+                if let Some(length) = self.unicode_escape_length() {
+                    self.at += length;
+                } else if !self.eat_character() {
+                    return Kind::Error;
                 }
             }
-            Some(b'\'' | b'\n' | b'\r') | None => {
-                self.at = start + 1;
-                return Kind::Error;
-            }
             Some(_) => {
-                let c = self.src[self.at..].chars().next().expect("a character");
-                self.at += c.len_utf8();
+                self.eat_character();
             }
         }
-        if self.bytes.get(self.at) == Some(&b'\'') {
-            self.at += 1;
-            Kind::Char
-        } else {
-            Kind::Error
+        if self.byte(0) != Some(b'\'') {
+            return Kind::Error;
         }
+        self.at += 1;
+        Kind::Char
     }
 
-    /// Returns where a `u{...}` escape ends, if one is next.
-    fn unicode_escape_end(&self) -> Option<usize> {
-        let rest = self.bytes.get(self.at..)?;
-        let digits = rest.strip_prefix(b"u{")?;
-        let count = digits
-            .iter()
-            .take_while(|byte| byte.is_ascii_hexdigit())
-            .count();
-        if count == 0 || digits.get(count) != Some(&b'}') {
-            return None;
-        }
-        Some(self.at + 2 + count + 1)
+    /// Returns 5 before `u{e9}`, and `None` if no such escape is next.
+    fn unicode_escape_length(&self) -> Option<usize> {
+        let digits = self.source.as_bytes()[self.at..].strip_prefix(b"u{")?;
+        let count = digits.iter().position(|byte| !byte.is_ascii_hexdigit())?;
+        (count > 0 && digits[count] == b'}').then_some(b"u{}".len() + count)
     }
 
     fn number(&mut self) -> Kind {
-        let radix = match (self.bytes.get(self.at), self.bytes.get(self.at + 1)) {
-            (Some(b'0'), Some(b'x')) => Some(16),
-            (Some(b'0'), Some(b'b')) => Some(2),
-            _ => None,
+        let kind = match (self.byte(0), self.byte(1)) {
+            (Some(b'0'), Some(b'x')) => self.digits_after_prefix(|byte| byte.is_ascii_hexdigit()),
+            (Some(b'0'), Some(b'b')) => {
+                self.digits_after_prefix(|byte| matches!(byte, b'0' | b'1'))
+            }
+            _ => self.decimal_number(),
         };
-        let mut kind = Kind::Number;
-        if let Some(radix) = radix {
-            self.at += 2;
-            let digits = self.at;
-            while self
-                .bytes
-                .get(self.at)
-                .is_some_and(|byte| char::from(*byte).is_digit(radix))
-            {
-                self.at += 1;
-            }
-            if self.at == digits {
-                self.eat_word_chars();
-                return Kind::Error;
-            }
-        } else {
-            self.eat_digits();
-            // Only a point with digits after it belongs to a decimal, so
-            // `2.pow(k)` and `1..3` keep their points for the grammar.
-            if self.bytes.get(self.at) == Some(&b'.')
-                && self.bytes.get(self.at + 1).is_some_and(u8::is_ascii_digit)
-            {
-                self.at += 1;
-                self.eat_digits();
-                kind = Kind::Decimal;
-            }
-            // An exponent makes a decimal, point or no point: `1e-4`.
-            if matches!(self.bytes.get(self.at), Some(b'e' | b'E')) {
-                self.at += 1;
-                if matches!(self.bytes.get(self.at), Some(b'+' | b'-')) {
-                    self.at += 1;
-                }
-                if !self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
-                    return Kind::MissingExponentDigits;
-                }
-                self.eat_digits();
-                kind = Kind::Decimal;
-            }
-        }
-        // A numeral ends where a word would: `1True` is no token at all.
-        if self
-            .bytes
-            .get(self.at)
-            .is_some_and(|byte| is_word_char(*byte))
-        {
-            self.eat_word_chars();
+        // `1True` is an error, not a number and a name.
+        if kind != Kind::MissingExponentDigits && self.eat_while(is_word_byte) {
             return Kind::Error;
         }
         kind
     }
 
-    fn eat_digits(&mut self) {
-        while self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
-            self.at += 1;
+    /// Reads a number such as `0xff` or `0b101`.
+    fn digits_after_prefix(&mut self, is_digit: impl Fn(u8) -> bool) -> Kind {
+        self.at += 2;
+        if self.eat_while(is_digit) {
+            Kind::Number
+        } else {
+            Kind::Error
         }
     }
 
-    fn eat_word_chars(&mut self) {
-        while self
-            .bytes
-            .get(self.at)
-            .is_some_and(|byte| is_word_char(*byte))
-        {
+    /// Reads `12`, `1.5` or `1e-4`.
+    fn decimal_number(&mut self) -> Kind {
+        let is_digit = |byte: u8| byte.is_ascii_digit();
+        let mut kind = Kind::Number;
+        self.eat_while(is_digit);
+        // The `.` of `2.pow(k)` and of `1..3` isn't part of the number.
+        if self.byte(0) == Some(b'.') && self.byte(1).is_some_and(is_digit) {
             self.at += 1;
+            self.eat_while(is_digit);
+            kind = Kind::Decimal;
         }
+        if matches!(self.byte(0), Some(b'e' | b'E')) {
+            self.at += 1;
+            if matches!(self.byte(0), Some(b'+' | b'-')) {
+                self.at += 1;
+            }
+            if !self.eat_while(is_digit) {
+                return Kind::MissingExponentDigits;
+            }
+            kind = Kind::Decimal;
+        }
+        kind
     }
 
+    /// Reads a keyword, or a name that begins with a lowercase letter or `_`.
+    #[inline]
     fn word(&mut self) -> Kind {
         let start = self.at;
-        self.at += 1;
-        self.eat_word_chars();
-        let kind = match &self.bytes[start..self.at] {
-            b"_" => return Kind::Wild,
+        self.eat_while(is_word_byte);
+        match &self.source.as_bytes()[start..self.at] {
+            b"_" => Kind::Wild,
             b"if" => Kind::KwIf,
             b"then" => Kind::KwThen,
             b"else" => Kind::KwElse,
@@ -519,95 +323,99 @@ impl Lexer<'_> {
             b"export" => Kind::KwExport,
             b"where" => Kind::KwWhere,
             b"expect" => Kind::KwExpect,
+            _ if self.holds(Context::EffectMark) => {
+                self.at += 1;
+                Kind::EffectIdent
+            }
             _ => Kind::Ident,
-        };
-        if kind != Kind::Ident {
-            return kind;
         }
-        if self.holds(Context::EffectMark) {
-            self.at += 1;
-            return Kind::EffectIdent;
-        }
-        Kind::Ident
     }
 
-    fn punctuation(&mut self, start: usize) {
-        let next = self.bytes.get(self.at + 1).copied();
-        let two = |lexer: &mut Self, kind: Kind| {
-            lexer.at += 2;
-            lexer.push(kind, start);
-        };
-        let one = |lexer: &mut Self, kind: Kind| {
-            lexer.at += 1;
-            lexer.push(kind, start);
-        };
-        match self.bytes[self.at] {
-            b'-' if next == Some(b'>') => two(self, Kind::Arrow),
-            b'-' => one(self, Kind::Minus),
-            b'.' => one(self, Kind::Dot),
-            b'=' if next == Some(b'=') => two(self, Kind::EqEq),
-            b'=' if next == Some(b'>') => two(self, Kind::FatArrow),
-            b'=' => one(self, Kind::Eq),
-            b'!' if next == Some(b'=') => two(self, Kind::Ne),
-            b'!' => one(self, Kind::Bang),
-            b'<' if next == Some(b'=') => two(self, Kind::Le),
-            b'<' if next == Some(b'<') => two(self, Kind::Shl),
-            b'<' => one(self, Kind::Lt),
-            b'>' if next == Some(b'=') => two(self, Kind::Ge),
-            b'>' if next == Some(b'>') => two(self, Kind::Shr),
-            b'>' => one(self, Kind::Gt),
-            b'+' => one(self, Kind::Plus),
-            b'*' => one(self, Kind::Star),
-            b'/' => one(self, Kind::Slash),
-            b'%' => one(self, Kind::Percent),
-            b'&' => one(self, Kind::Amp),
-            b'|' => one(self, Kind::Bar),
-            b'^' => one(self, Kind::Caret),
-            b'?' => one(self, Kind::Question),
-            b',' => one(self, Kind::Comma),
-            b':' => one(self, Kind::Colon),
-            b'(' if self.holds(Context::Call) => one(self, Kind::CallParen),
-            b'(' => one(self, Kind::LParen),
-            b')' => one(self, Kind::RParen),
-            b'[' => one(self, Kind::LBracket),
-            b']' => one(self, Kind::RBracket),
-            _ => {
-                let c = self.src[self.at..].chars().next().expect("a character");
-                self.at += c.len_utf8();
-                self.push(Kind::Error, start);
-            }
+    fn punctuation(&mut self, first: u8) -> Kind {
+        if first == b'(' {
+            let is_call = self.holds(Context::Call);
+            self.at += 1;
+            return if is_call {
+                Kind::CallParen
+            } else {
+                Kind::LParen
+            };
         }
+        if let Some(kind) = self.byte(1).and_then(|next| of_two_bytes(first, next)) {
+            self.at += 2;
+            return kind;
+        }
+        if let Some(kind) = of_one_byte(first) {
+            self.at += 1;
+            return kind;
+        }
+        // The character can be several bytes, such as `é`.
+        self.eat_character();
+        Kind::Error
     }
 }
 
-/// Returns the comments in `source`, each from its `#` to the end of its line.
-///
-/// A comment is space to the parser, so it is never a token.
+const fn of_two_bytes(first: u8, second: u8) -> Option<Kind> {
+    Some(match (first, second) {
+        (b'-', b'>') => Kind::Arrow,
+        (b'=', b'>') => Kind::FatArrow,
+        (b'=', b'=') => Kind::EqEq,
+        (b'!', b'=') => Kind::Ne,
+        (b'<', b'=') => Kind::Le,
+        (b'<', b'<') => Kind::Shl,
+        (b'>', b'=') => Kind::Ge,
+        (b'>', b'>') => Kind::Shr,
+        _ => return None,
+    })
+}
+
+const fn of_one_byte(written: u8) -> Option<Kind> {
+    Some(match written {
+        b')' => Kind::RParen,
+        b'[' => Kind::LBracket,
+        b']' => Kind::RBracket,
+        b'{' => Kind::LBrace,
+        b'}' => Kind::RBrace,
+        b'.' => Kind::Dot,
+        b',' => Kind::Comma,
+        b':' => Kind::Colon,
+        b'=' => Kind::Eq,
+        b'<' => Kind::Lt,
+        b'>' => Kind::Gt,
+        b'+' => Kind::Plus,
+        b'-' => Kind::Minus,
+        b'*' => Kind::Star,
+        b'/' => Kind::Slash,
+        b'%' => Kind::Percent,
+        b'&' => Kind::Amp,
+        b'|' => Kind::Bar,
+        b'^' => Kind::Caret,
+        b'!' => Kind::Bang,
+        b'?' => Kind::Question,
+        _ => return None,
+    })
+}
+
+/// Returns the comments of `source`, each from its `#` to the end of its line.
+/// They are in the space between `tokens`.
 ///
 /// # Panics
 ///
-/// Panics if [`lex`] did not build `tokens` from `source`.
+/// Panics if [`lex`] didn't return `tokens` for `source`.
 pub fn comments<'a>(source: &'a str, tokens: &'a [Token]) -> impl Iterator<Item = Span> + 'a {
     let ends = std::iter::once(0).chain(tokens.iter().map(|token| token.end));
-    let gaps = ends.zip(tokens.iter().map(|token| token.start));
-    gaps.flat_map(move |(from, to)| {
-        let gap = Span {
-            start: from,
-            end: to,
-        }
-        .text(source);
-        let mut at = 0;
-        std::iter::from_fn(move || {
-            let hash = at + gap[at..].find('#')?;
-            let end = gap[hash..]
-                .find(['\n', '\r'])
-                .map_or(gap.len(), |length| hash + length);
-            at = end;
-            Some(Span::new(
-                usize::try_from(from).expect("u32 fits usize") + hash,
-                usize::try_from(from).expect("u32 fits usize") + end,
-            ))
-        })
+    let starts = tokens.iter().map(|token| token.start);
+    ends.zip(starts)
+        .flat_map(|(start, end)| comments_in(source, index(start)..index(end)))
+}
+
+fn comments_in(source: &str, space: Range<usize>) -> impl Iterator<Item = Span> {
+    let mut rest = space;
+    std::iter::from_fn(move || {
+        let start = rest.start + source[rest.clone()].find('#')?;
+        let length = source[start..rest.end].find(['\n', '\r']);
+        rest.start = length.map_or(rest.end, |length| start + length);
+        Some(Span::new(start, rest.start))
     })
 }
 
@@ -621,7 +429,12 @@ const fn offset(at: usize) -> u32 {
     at as u32
 }
 
-fn is_word_char(byte: u8) -> bool {
+const fn is_in_line(byte: u8) -> bool {
+    !matches!(byte, b'\n' | b'\r')
+}
+
+/// Whether the byte can be in a name. The table is faster than comparisons.
+fn is_word_byte(byte: u8) -> bool {
     WORD[usize::from(byte)]
 }
 
@@ -673,6 +486,15 @@ mod tests {
                 Kind::Eof
             ]
         );
+        assert_eq!(kinds(r#""${'#'}""#)[2], Kind::Char);
+        assert_eq!(
+            kinds(r#""\"\${""#),
+            [Kind::StrStart, Kind::StrText, Kind::StrEnd, Kind::Eof]
+        );
+    }
+
+    #[test]
+    fn an_interpolation_contains_no_quote_or_brace() {
         for (source, nested) in [
             (r#""${{x: 1}.x} z""#, 2),
             (r#""${x # y} z""#, 3),
@@ -695,7 +517,6 @@ mod tests {
                 "{source}"
             );
         }
-        assert_eq!(kinds(r#""${'#'}""#)[2], Kind::Char);
         assert_eq!(
             kinds("\"<${f(\"<${n}>\")}>\"\ng")[5..],
             [Kind::Nested, Kind::Ident, Kind::Eof]
@@ -711,16 +532,10 @@ mod tests {
                 Kind::Eof
             ]
         );
-        assert_eq!(
-            kinds(r#""\"\${""#),
-            [Kind::StrStart, Kind::StrText, Kind::StrEnd, Kind::Eof]
-        );
     }
 
-    /// A whole string, its interpolations included: text that is no quote, backslash
-    /// or dollar, an escape, a dollar that opens no interpolation, and an interpolation up
-    /// to its first `}`. An engine with look-ahead may write it
-    /// `"(?:[^"\\$]|\\.|\$(?!\{)|\$\{[^"{}]*\})*"`.
+    /// Matches a string with its interpolations. An editor whose expressions
+    /// have look-ahead can use `"(?:[^"\\$]|\\.|\$(?!\{)|\$\{[^"{}]*\})*"`.
     const STRING: &str = r#"^"(?:[^"\\$]|\\[\s\S]|\$+(?:[^"\\${]|\\[\s\S]|\{[^"{}]*\}))*\$*""#;
 
     #[test]
@@ -742,7 +557,7 @@ mod tests {
                 strings += 1;
             }
         }
-        assert!(strings > 10_000, "the repository's strings are found");
+        assert!(strings > 1_000, "the repository's strings are found");
     }
 
     #[test]

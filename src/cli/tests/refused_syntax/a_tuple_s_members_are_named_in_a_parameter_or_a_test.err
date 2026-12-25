@@ -1,0 +1,47 @@
+error: `f(1).1` does not read a member of a tuple
+ --> a_tuple_s_members_are_named_in_a_parameter_or_a_test.fn:2:13
+  |
+2 | expect f(1).1 == 3
+  |             ^
+  |
+  = help: test the tuple with a pattern: `expect f(1) is (_, 3)`
+
+error: `f(1).1` does not read a member of a tuple
+ --> a_tuple_s_members_are_named_in_a_parameter_or_a_test.fn:3:13
+  |
+3 | expect f(1).1 > 2
+  |             ^
+  |
+  = help: test the tuple with a pattern: `expect f(1) is (_, second) & second > 2`
+
+error: `pair.0` does not read a member of a tuple
+ --> a_tuple_s_members_are_named_in_a_parameter_or_a_test.fn:4:24
+  |
+4 | position(pair) -> pair.0
+  |                        ^
+  |
+  = help: name the member in the parameter: `position((first, _)) -> first`
+
+error: `pair.0` does not read a member of a tuple
+ --> a_tuple_s_members_are_named_in_a_parameter_or_a_test.fn:5:27
+  |
+5 | area(pair, z) -> z + pair.0 * pair.1
+  |                           ^
+  |
+  = help: name the member in the parameter: `area((first, second), z) -> z + first * second`
+
+error: `pair.0` does not read a member of a tuple
+ --> a_tuple_s_members_are_named_in_a_parameter_or_a_test.fn:7:12
+  |
+7 |   x = pair.0
+  |            ^
+  |
+  = help: name the members on the line above: `(first, _) = pair`
+
+error: `r.pair.0` does not read a member of a tuple
+  --> a_tuple_s_members_are_named_in_a_parameter_or_a_test.fn:11:26
+   |
+11 | field(pair, r) -> r.pair.0 + pair.1
+   |                          ^
+   |
+   = help: name the members on the line above: `(first, _) = r.pair`

@@ -1,7 +1,7 @@
 use super::test_support::returned;
 use super::{Binary, Class, Op, Program, Relation, steady, validate};
 
-/// How many parameters each loop of the entry carries, outermost first.
+/// Returns the number of parameters of each loop in the entry, outermost first.
 fn carried(p: &Program) -> Vec<usize> {
     let entry = p.function(p.entry()).body().unwrap();
     p.every(entry)
@@ -12,9 +12,10 @@ fn carried(p: &Program) -> Vec<usize> {
         .collect()
 }
 
-/// Rounds of an outer loop, each summing a step `k` five times in an inner
-/// loop: both hand `k` on as it came, and the outer hands the inner its own
-/// `k`, so once the inner's goes the outer's can.
+/// An outer loop whose inner loop adds a step `k` five times in each round.
+///
+/// Both loops pass `k` on unchanged, and the inner loop gets it from the outer
+/// one. So the outer parameter can only be removed after the inner one.
 fn nested() -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -116,9 +117,9 @@ fn drops_a_changing_parameter_only_when_the_body_never_reads_it() {
     assert_eq!(returned(&rewritten, main), [1u8.into()]);
 }
 
-/// An index counting up to four, and beside it a count going down from
-/// nine that only the exit test reads if `tested`, or else only the step
-/// making its next value.
+/// A loop with an index that counts up to four and a count that goes down from
+/// nine. The exit test reads the count if `tested`. Otherwise only the count's
+/// own step reads it.
 fn counted_down(tested: bool) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -161,8 +162,8 @@ fn keeps_a_count_the_loop_tests() {
     assert_eq!(returned(&rewritten, rewritten.entry()), [4u8.into()]);
 }
 
-/// A loop counting twice, the second count started at `start` and stepped
-/// by `step`, that sums the products of the two.
+/// A loop with two counters that adds up their products. The second starts at
+/// `start` and goes up by `step`.
 fn counted_twice(start: u64, step: u64) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {

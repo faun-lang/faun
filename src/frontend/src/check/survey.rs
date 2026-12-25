@@ -1,9 +1,9 @@
 //! Checks a program that may not compile, for an editor.
 //!
-//! An expression in error gets a type of its own, a pattern in error binds its
-//! names at types of their own, and a requirement that nothing meets is
-//! dropped. What is around each is checked still. The errors themselves are
-//! the compile's to report.
+//! A wrong expression gets a new unknown type. A wrong pattern binds its names,
+//! each with a new unknown type. A requirement that can't be met is dropped.
+//! The code around each of these is still checked. The errors aren't reported
+//! here, because a compile reports them.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -21,7 +21,7 @@ struct ClauseLocal {
     local: h::LocalId,
 }
 
-/// What a member access selects.
+/// The member that an access selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Selected {
     Method(Symbol),
@@ -32,9 +32,9 @@ pub(crate) enum Selected {
 #[derive(Clone, Debug)]
 pub struct Member {
     pub name: Symbol,
-    /// None for a field, or a method a `where` requires.
+    /// `None` for a field, or for a method that a `where` requires.
     pub method: Option<Symbol>,
-    /// A method's includes its receiver.
+    /// The type of a method includes the receiver.
     pub ty: Ty,
 }
 
@@ -46,10 +46,11 @@ pub struct Surveyed {
     expressions: HashMap<h::SiteId, Ty>,
     locals: HashMap<ClauseLocal, Ty>,
     selected: HashMap<h::SiteId, Selected>,
-    /// What signatures call the variables their definitions are checked with.
+    /// The names that signatures give to the type variables of their
+    /// definitions.
     variables: HashMap<Ty, Symbol>,
     bounds: Vec<super::Bound>,
-    /// Whether anything was left out for an error.
+    /// Whether an error caused anything to be left out.
     has_errors: bool,
 }
 
@@ -62,15 +63,15 @@ impl std::fmt::Debug for Surveyed {
     }
 }
 
-/// The part of a check that has not been settled can still change, so its
-/// types are read once it is.
+/// The types found so far. Those in `locals` can still change, so they are
+/// resolved only when the code they belong to is settled.
 #[derive(Default)]
 pub(super) struct Survey {
     locals: Vec<(ClauseLocal, Ty)>,
     found: Surveyed,
 }
 
-/// Checks `program` in the scope of `earlier`, whatever errors it has.
+/// Checks `program`, which may have errors, in the scope of `earlier`.
 pub(crate) fn survey(
     program: &n::Program,
     cx: &Context,
@@ -138,7 +139,8 @@ impl Checker<'_> {
         }
     }
 
-    /// The signature's variables and bounds, before its clauses are checked.
+    /// Records the signature's variables and bounds, before its clauses are
+    /// checked.
     pub(super) fn observe_signature(&mut self) {
         if let Some(survey) = &mut self.survey {
             let named = self.names.variables.iter();
@@ -153,7 +155,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Keep what the work so far found, before it is discarded.
+    /// Records what the work so far has found, before that work is discarded.
     pub(super) fn observe_types(&mut self) {
         let Some(Survey { locals, found }) = &mut self.survey else {
             return;
@@ -178,7 +180,7 @@ impl Checker<'_> {
             .extend(fields.map(|&site| (site, Selected::Field)));
     }
 
-    /// Settle again without each requirement in error.
+    /// Settles again after each error, without the requirement that caused it.
     pub(super) fn settle_rest(
         &mut self,
         marks: Marks,
@@ -194,7 +196,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether any requirement was left to drop.
+    /// Drops the pending requirements at the place of `error`. Returns whether
+    /// there was any requirement left to drop.
     fn drop_requirement(&mut self, marks: Marks, error: &PassError) -> bool {
         let at = |module, span| (module, span) == (error.at.module, error.at.span);
         let work = &mut self.work;
@@ -214,7 +217,8 @@ impl Checker<'_> {
             update.resolved |= is_dropped;
             dropped |= is_dropped;
         }
-        // The error can be placed at a part of what requires it.
+        // The error may mark only a part of the code that has the requirement.
+        // In that case, drop the first requirement that is left.
         let mut methods = work.pending_methods[marks.methods..].iter_mut();
         if !dropped && let Some(method) = methods.find(|method| !method.resolved) {
             method.resolved = true;
@@ -237,13 +241,15 @@ impl Surveyed {
         self.selected.get(&site).copied()
     }
 
-    /// Identities that inference found to be of one label, two at a time.
+    /// Returns pairs of identities that inference found to belong to the same
+    /// label.
     pub(crate) fn merged_labels(&self) -> &[(Symbol, Symbol)] {
         let labels = self.environment.infer.labels.as_deref();
         labels.map_or(&[], |labels| &labels.merged)
     }
 
-    /// Whether nothing kept inference from finding every label.
+    /// Returns whether inference is sure to have found every label. An error,
+    /// for example, can hide some.
     pub(crate) fn has_all_labels(&self) -> bool {
         let Environment { infer, values, .. } = &self.environment;
         let schemes = values.values().map(|scheme| scheme.ty);
@@ -252,7 +258,7 @@ impl Surveyed {
         !self.has_errors && !is_missed && infer.are_labelled(schemes.chain(types.copied()))
     }
 
-    /// The type of a definition, a method or a constructor.
+    /// Returns the type of a definition, a method or a constructor.
     #[must_use]
     pub fn scheme(&self, name: Symbol) -> Option<InferredScheme> {
         let environment = &self.environment;
@@ -279,8 +285,8 @@ impl Surveyed {
         })
     }
 
-    /// `ty` as a program writes it, its variables named as in the signature
-    /// around it.
+    /// Returns `ty` as a program would write it. Its variables have the names
+    /// that the signature around it gives them.
     #[must_use]
     pub fn written(&self, ty: Ty, symbols: &Symbols) -> String {
         let mut names = TypeNames::new(symbols);
@@ -291,7 +297,8 @@ impl Surveyed {
         show(ty, &names)
     }
 
-    /// What code in `reader` can write after a value of `ty` and a `.`.
+    /// Returns the members that code in `reader` can write after a value of
+    /// type `ty` and a `.`.
     #[must_use]
     pub fn members(&self, ty: Ty, reader: ModuleId) -> Vec<Member> {
         match ty.view() {
@@ -361,7 +368,7 @@ impl Surveyed {
         found
     }
 
-    /// The type `ty` names, where it names one.
+    /// Returns the name of `ty`, if it is a named type.
     #[must_use]
     pub fn named(ty: Ty) -> Option<Symbol> {
         match ty.view() {

@@ -1,5 +1,5 @@
-//! Bytes a target reads onto nothing and a join puts after a list, read onto
-//! that list.
+//! Reads bytes directly onto the end of a list, if the program would read them
+//! into a new list and then join the two.
 //!
 //! ```text
 //! (chunk, n) = read!(h, [], room)      size = len(bytes)
@@ -9,27 +9,29 @@
 //!                                      .. drop(all, size) ..
 //! ```
 //!
-//! Later uses of both lists are slices of the result, so the read is the
-//! list's last use and machine IR can fill it in place. [`super::seed`] does
-//! the same for a definition that builds a list. A routine is recognized by
-//! the signature machine IR reads its contract from: it returns a list and a
-//! number, and takes such a list just before its last argument.
+//! Later uses of both lists become slices of the result. The read is then the
+//! last use of the original list, so machine IR can fill its buffer in place.
+//! [`super::seed`] does the same for a definition that builds a list.
+//!
+//! A routine is recognized by its signature, which machine IR uses too. It
+//! returns a list and a number, and its second-to-last parameter is a list of
+//! the same type.
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
-use super::sequence::{write_drop, write_length, write_reverse_onto, write_take};
+use super::recognised::Recognised;
+use super::sequence;
 use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId};
 
 pub(crate) fn filled(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     for id in (0..program.functions().len()).map(FnId::at) {
         let Some(mut body) = program.function(id).body() else {
             continue;
         };
         let arity = program.params(id).len();
-        // A read may stand in what follows another, and each round leaves
-        // one fewer reading onto nothing.
+        // The code after one read may contain another. Each round leaves one
+        // fewer read that starts with an empty list.
         while calls_routine(program, body) {
             let mut filling = Filling {
                 program,
@@ -48,7 +50,8 @@ pub(crate) fn filled(program: &mut Program) {
     }
 }
 
-/// A call of a routine that fills a list, and where what it reads lands.
+/// A call of a routine that fills a list, and the place where the bytes are
+/// stored.
 #[derive(Clone, Copy, Debug)]
 pub struct HostRead {
     pub caller: FnId,
@@ -59,26 +62,26 @@ pub struct HostRead {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadPlace {
-    /// After a list the routine is passed.
+    /// At the end of the list that the routine is given.
     AfterList,
-    /// In storage of its own.
+    /// In a new list.
     Apart(ReadApart),
 }
 
-/// Why a read onto nothing keeps storage of its own.
+/// The reason why a read into an empty list wasn't changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadApart {
-    /// The body does not end by destructuring the result.
+    /// The body doesn't end by destructuring the result.
     Whole,
-    /// No join puts what was read after a list.
+    /// The bytes aren't joined to the end of a list.
     Unjoined,
-    /// The list it is joined to is built after the read.
+    /// The list that they are joined to is built after the read.
     LaterList,
-    /// Something is evaluated between the read and the match that joins it.
+    /// Something is evaluated between the read and the match on its result.
     Interrupted,
 }
 
-/// Every call in `program` of a routine that fills a list.
+/// Finds every call in `program` of a routine that fills a list.
 pub(super) fn host_reads(program: &Program, recognised: &Recognised) -> Vec<HostRead> {
     let mut reads = Vec::new();
     for caller in program.function_ids() {
@@ -105,7 +108,7 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    /// `written` has the expression each local in scope was bound to.
+    /// `written` has the expression that each local in scope is bound to.
     fn body(&mut self, body: Body, written: &mut Vec<Option<ExprId>>) {
         let outer = written.len();
         let bindings = self.program.bindings(body.bindings);
@@ -141,8 +144,9 @@ impl Search<'_> {
         written.truncate(outer);
     }
 
-    /// Why a read onto nothing, bound to `result`, was left in `body`, whose
-    /// first binding is at `level`.
+    /// Returns the reason why a read into an empty list remains in `body`. The
+    /// read is bound at level `result`, and the body's first binding is at
+    /// `level`.
     fn apart(&self, body: Body, result: usize, level: usize) -> ReadApart {
         let Some(arm) = destructured(self.program, body.tail, result) else {
             return ReadApart::Whole;
@@ -166,7 +170,7 @@ fn calls_routine(program: &Program, body: Body) -> bool {
     })
 }
 
-/// The parameter of a routine that it fills after and returns.
+/// Returns the parameter whose list the routine appends to and returns.
 pub(super) fn filled_parameter(program: &Program, id: FnId) -> Option<usize> {
     let function = program.function(id);
     function.provider()?;
@@ -179,10 +183,10 @@ pub(super) fn filled_parameter(program: &Program, id: FnId) -> Option<usize> {
     };
     let params = program.params(id);
     let at = params.len().checked_sub(2)?;
-    (params[at] == list && super::sequence::sequence(program, list).is_some()).then_some(at)
+    (params[at] == list && sequence::sequence(program, list).is_some()).then_some(at)
 }
 
-/// The list a call passes for one of its parameters.
+/// The list that a call passes for one parameter.
 #[derive(Clone, Copy)]
 struct Argument {
     local: Atom,
@@ -198,14 +202,14 @@ impl Argument {
     }
 
     fn is_empty(self, program: &Program, written: &[Option<ExprId>]) -> bool {
-        let empty = super::sequence::sequence(program, self.ty).map(|shape| shape.empty);
+        let empty = sequence::sequence(program, self.ty).map(|shape| shape.empty);
         let bound = written.get(self.local.0.index()).copied().flatten();
         bound.is_some_and(|expr| program.constructor_of(expr) == empty && empty.is_some())
     }
 }
 
-/// The one arm of `tail`, where `tail` destructures the product `result` and
-/// nothing in the arm reads it whole.
+/// If `tail` destructures the record at level `result`, returns its arm. The
+/// arm must not also read the whole record.
 fn destructured(program: &Program, tail: ExprId, result: usize) -> Option<Arm> {
     let Expr::Match(on, arms) = program.expr(tail) else {
         return None;
@@ -217,7 +221,8 @@ fn destructured(program: &Program, tail: ExprId, result: usize) -> Option<Arm> {
     (on.0.index() == result && whole == 0).then_some(arm)
 }
 
-/// What each join in `body` puts before the list bound to `chunk`.
+/// Returns the first operand of each join in `body` whose second operand is the
+/// list at level `chunk`.
 fn joins<'a>(
     program: &'a Program,
     recognised: &'a Recognised,
@@ -228,7 +233,7 @@ fn joins<'a>(
         let Expr::Call(callee, args) = program.expr(expr) else {
             return None;
         };
-        if recognised.sequences.get(callee.index()) != Some(&Some(SequenceOperation::Prepend)) {
+        if recognised.sequence(callee) != Some(SequenceOperation::Prepend) {
             return None;
         }
         match program.atoms(args) {
@@ -241,13 +246,13 @@ fn joins<'a>(
 struct Filling<'a> {
     program: &'a mut Program,
     recognised: &'a Recognised,
-    /// The expression each local in scope was bound to.
+    /// The expression that each local in scope is bound to.
     written: Vec<Option<ExprId>>,
     changed: bool,
 }
 
-/// A read onto nothing whose result a body ends by destructuring, and
-/// the list a join puts before what it read.
+/// A read into an empty list, whose body ends by destructuring the result.
+/// `before` is the list that the bytes are joined to.
 struct Read {
     call: ExprId,
     routine: FnId,
@@ -257,7 +262,8 @@ struct Read {
     arm: Arm,
 }
 
-/// The list a read now fills after, its length, and what the read returned.
+/// The list that a read now appends to, its original length, and the result of
+/// the read.
 #[derive(Clone, Copy)]
 struct Filled {
     before: Atom,
@@ -265,7 +271,8 @@ struct Filled {
     result: Atom,
 }
 
-/// The operations that find a list and what was read after it in the result.
+/// The operations that split the filled list into the original list and the new
+/// bytes.
 struct Slices {
     length: FnId,
     take: FnId,
@@ -274,21 +281,12 @@ struct Slices {
 
 impl Slices {
     fn of(program: &mut Program, list: TypeId, count: TypeId) -> Self {
-        let recognised = program.recognised().clone();
-        let known = |program: &Program, operation, params: &[TypeId]| {
-            recognised.sequence_over(program, operation, params)
-        };
-        let length = known(program, SequenceOperation::Length, &[list]);
-        let drop = known(program, SequenceOperation::Drop, &[list, count]);
-        let take = known(program, SequenceOperation::Take, &[list, count]);
-        let reverse = known(program, SequenceOperation::ReverseOnto, &[list, list]);
+        let recognised = program.recognised();
+        let params = [list, count];
         Self {
-            length: length.unwrap_or_else(|| write_length(program, list, count)),
-            drop: drop.unwrap_or_else(|| write_drop(program, list, count)),
-            take: take.unwrap_or_else(|| {
-                let reverse = reverse.unwrap_or_else(|| write_reverse_onto(program, list));
-                write_take(program, list, count, reverse)
-            }),
+            length: sequence::find_or_write_length(program, &recognised, list, count),
+            drop: sequence::find_or_write(program, &recognised, &sequence::DROP, &params),
+            take: sequence::find_or_write(program, &recognised, &sequence::TAKE, &params),
         }
     }
 }
@@ -338,8 +336,8 @@ impl Filling<'_> {
         copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
     }
 
-    /// The read `last` makes onto nothing, where a join in `tail` puts what
-    /// it read after a list known before the read.
+    /// Returns the read in `last` if it starts with an empty list and a join in
+    /// `tail` puts its bytes after a list that existed before it.
     fn read(&self, last: ExprId, tail: ExprId) -> Option<Read> {
         let result = self.written.len();
         let Expr::Call(routine, args) = self.program.expr(last) else {
@@ -397,8 +395,8 @@ impl Filling<'_> {
         copy::push(self.program, scope, Expr::Match(result, arms))
     }
 
-    /// The arm of `read` for a result filled after the list `before`, of
-    /// length `size`.
+    /// Writes the arm of `read` for a result that now starts with the list
+    /// `before`, whose length is `size`.
     fn sliced(
         &mut self,
         read: &Read,
@@ -424,8 +422,7 @@ impl Filling<'_> {
         let mut join = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
             Expr::Call(callee, args)
                 if program.atoms(args) == [kept, chunk]
-                    && recognised.sequences.get(callee.index())
-                        == Some(&Some(SequenceOperation::Prepend)) =>
+                    && recognised.sequence(callee) == Some(SequenceOperation::Prepend) =>
             {
                 Expr::Atom(all)
             }

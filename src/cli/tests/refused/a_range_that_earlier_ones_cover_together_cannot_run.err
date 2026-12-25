@@ -1,0 +1,7 @@
+error: this clause cannot run
+ --> a_range_that_earlier_ones_cover_together_cannot_run.fn:4:6
+  |
+4 | size(2..7) -> "medium"
+  |      ^^^^ earlier clauses match all of these values
+  |
+  = help: remove this clause, or move it up

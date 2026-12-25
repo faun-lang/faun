@@ -68,8 +68,8 @@ U8 : Nat.(
   # Returns the value modulo 2^8, its low 8 bits, without checking that
   # it fits.
   #
-  # It takes any value with a `to_int`, so it narrows a `Nat`, an `Int` or a
-  # wider word. The reduction is modular, so `-1` gives the largest word. See
+  # The value can be a `Nat`, an `Int`, another word or any other type with a
+  # `to_int`. A negative integer wraps too, so `-1` gives the largest word. See
   # also `from_nat`, which rejects a natural that does not fit.
   wrap : a -> U8 where a.to_int : a -> Int
   wrap(value) -> U8(residue(value.to_int()))
@@ -90,7 +90,7 @@ U8 : Nat.(
 
   # Returns the word's value as an integer.
   #
-  # It lets `wrap` take a word.
+  # The `wrap` of another word type calls this to convert between widths.
   to_int : U8 -> Int
   to_int(U8(value)) -> Int.of_nat(value)
   expect U8.wrap(200).to_int() == 200
@@ -114,8 +114,7 @@ U8 : Nat.(
 
   # Divides, rounding down. Dividing by zero gives zero.
   #
-  # It never fails, as for `Nat`. The quotient is never larger than the
-  # dividend, so it never wraps.
+  # The quotient is at most the dividend, so it always fits in the word.
   div : (U8, U8) -> U8
   div(U8(a), U8(b)) -> U8(a / b)
   expect U8.wrap(7) / 2 == 3
@@ -158,7 +157,7 @@ U8 : Nat.(
 
   # Returns how far apart two words are, in either order.
   #
-  # A difference `a - b` wraps below zero instead.
+  # In contrast, `a - b` wraps when `b` is larger.
   distance : (U8, U8) -> U8
   distance(a, b) -> if a <= b then b - a else a - b
   expect U8.wrap(3).distance(5) == 2 & U8.wrap(5).distance(3) == 2
@@ -166,9 +165,9 @@ U8 : Nat.(
 
   # Computes the bitwise and of two words, setting each bit that both have.
   and : (U8, U8) -> U8
-  # Two words' bits make a word, so the remainder in the clause changes
-  # nothing and costs nothing. It says the result is a word even where a word's
-  # range is still being evaluated around a loop.
+  # The result always fits in a word, so the remainder doesn't change it and
+  # adds no instructions. It gives the compiler the range of the result inside a
+  # loop, where the ranges of `a` and `b` may not be known yet.
   and(U8(a), U8(b)) -> U8((a & b) % 256)
   expect (U8.wrap(12) & 10) == 8
 
@@ -211,8 +210,8 @@ U8 : Nat.(
   # Rotates the word's bits up, bringing those past the top around to the
   # bottom.
   #
-  # Only the rotation modulo 8 counts, so a rotation by 8 gives the word
-  # unchanged. See also `rotate_right`.
+  # The amount is taken modulo 8, so a rotation by 8 gives the word unchanged.
+  # See also `rotate_right`.
   rotate_left : (U8, Nat) -> U8
   rotate_left(U8(a), amount) -> (
     moved = a * 2.pow(amount % 8)
@@ -225,17 +224,19 @@ U8 : Nat.(
   # Rotates the word's bits down, bringing those past the bottom around to the
   # top.
   #
-  # It is `rotate_left` by the rest of the width, so a rotation by 8 gives the
-  # word unchanged.
+  # Rotating right by 3 is the same as rotating left by 5. The amount is taken
+  # modulo 8, so a rotation by 8 gives the word unchanged.
   rotate_right : (U8, Nat) -> U8
   rotate_right(word, amount) -> rotate_left(word, 8 - amount % 8)
   expect U8.wrap(0x81).rotate_right(1) == 0xc0
   expect U8.wrap(5).rotate_right(8) == 5
 
   # Counts the set bits.
+  #
+  # To count the clear bits, use `(!word).count_ones()`.
   count_ones : U8 -> Nat
-  # Counted in place a pair, then a nibble at a time: Hacker's Delight's
-  # count, with no loop.
+  # The method from Hacker's Delight, which needs no loop. It counts the set
+  # bits in each pair, then in each group of four, then in the whole word.
   count_ones(word) -> (
     pairs = word - (word.shift_right(1) & 0x55)
     nibbles = (pairs & 0x33) + (pairs.shift_right(2) & 0x33)
@@ -247,31 +248,9 @@ U8 : Nat.(
 
   expect U8.wrap(0x80).count_ones() == 1
 
-  # Counts the clear bits.
-  #
-  # Zero gives 8, the width. See also `count_ones`.
-  count_zeros : U8 -> Nat
-  count_zeros(word) -> count_ones(!word)
-  expect U8.wrap(0x58).count_zeros() == 5
-  expect U8.wrap(0).count_zeros() == 8
-  expect U8.wrap(0xff).count_zeros() == 0
-
-  expect U8.wrap(0x80).count_zeros() == 7
-
-  # Counts the set bits above the highest clear bit.
-  #
-  # A word with every bit set gives 8, the width. See also `leading_zeros`.
-  leading_ones : U8 -> Nat
-  leading_ones(word) -> leading_zeros(!word)
-  expect U8.wrap(0xf8).leading_ones() == 5
-  expect U8.wrap(0).leading_ones() == 0
-  expect U8.wrap(0xff).leading_ones() == 8
-
-  expect U8.wrap(0x80).leading_ones() == 1
-
   # Counts the clear bits above the highest set bit.
   #
-  # Zero has no bit set, so it gives 8, the width.
+  # Zero has no set bits, so it gives 8, the width.
   leading_zeros : U8 -> Nat
   leading_zeros(word) -> (
     pairs = word | word.shift_right(1)
@@ -285,23 +264,12 @@ U8 : Nat.(
   expect U8.wrap(1).leading_zeros() == 7
   expect U8.wrap(0x80).leading_zeros() == 0
 
-  # Counts the set bits below the lowest clear bit.
-  #
-  # A word with every bit set gives 8, the width. See also `trailing_zeros`.
-  trailing_ones : U8 -> Nat
-  trailing_ones(word) -> trailing_zeros(!word)
-  expect U8.wrap(0x1f).trailing_ones() == 5
-  expect U8.wrap(0).trailing_ones() == 0
-  expect U8.wrap(0xff).trailing_ones() == 8
-
-  expect U8.wrap(1).trailing_ones() == 1
-
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
-  # Zero has no bit set, so it gives 8, the width. See also `trailing_ones`.
+  # Zero has no set bits, so it gives 8, the width. See also `leading_zeros`.
   trailing_zeros : U8 -> Nat
-  # Subtracting one sets every bit below the lowest set bit, and the complement
-  # has only those of them that were clear.
+  # `!word & (word - 1)` sets exactly the bits below the lowest set bit of
+  # `word`, or every bit when `word` is zero.
   trailing_zeros(word) -> count_ones(!word & (word - 1))
   expect U8.wrap(0x58).trailing_zeros() == 3
   expect U8.wrap(0).trailing_zeros() == 8
@@ -324,6 +292,14 @@ U8 : Nat.(
   is_ascii_letter(byte) -> byte.is_ascii_lower() | byte.is_ascii_upper()
   expect 'a'.is_ascii_letter() & 'Z'.is_ascii_letter()
   expect !'1'.is_ascii_letter()
+
+  # Returns whether the byte is an ASCII letter of either case or an ASCII digit.
+  #
+  # See also `is_ascii_letter` and `is_ascii_digit`.
+  is_ascii_alphanumeric : U8 -> Bool
+  is_ascii_alphanumeric(byte) -> byte.is_ascii_letter() | byte.is_ascii_digit()
+  expect 'x'.is_ascii_alphanumeric() & '7'.is_ascii_alphanumeric()
+  expect !'_'.is_ascii_alphanumeric()
 
   # Returns whether the byte is an ASCII lowercase letter, `'a'` to `'z'`.
   is_ascii_lower : U8 -> Bool
@@ -367,13 +343,14 @@ U8 : Nat.(
 expect !'/'.is_ascii_digit() & !':'.is_ascii_digit()
 expect !'@'.is_ascii_letter() & !'['.is_ascii_letter()
 
-# The digits after any sign: at least one, and nothing else.
+# Parses the text after any sign, which must be one or more digits.
 u8_unsigned : List(U8) -> Result(U8, [Malformed, TooBig])
 u8_unsigned([]) -> Error(Malformed)
 u8_unsigned(digits) if digits.size() < 3 then u8_digits(digits, U8.zero)
 u8_unsigned(digits) -> u8_checked(digits, U8.zero)
 
-# Digits too few to pass the word's top, so no step can carry out of it.
+# Parses at most 2 digits. The value always fits, so no step checks for
+# overflow.
 u8_digits : (List(U8), U8) -> Result(U8, [Malformed, TooBig])
 u8_digits([], value) -> Ok(value)
 u8_digits([byte, *rest], value) -> (
@@ -381,9 +358,9 @@ u8_digits([byte, *rest], value) -> (
   if digit < 10 then u8_digits(rest, value * 10 + digit) else Error(Malformed)
 )
 
-# Each digit is taken while the value times ten plus it still fits. Past
-# that the rest decides between too big and malformed, as reading the
-# whole natural first would.
+# Adds digits while the value still fits. When the next digit doesn't fit,
+# checks the remaining bytes and returns `TooBig` if they are all digits or
+# `Malformed` if they are not.
 u8_checked : (List(U8), U8) -> Result(U8, [Malformed, TooBig])
 u8_checked([], value) -> Ok(value)
 u8_checked([byte, *rest], value) -> (
@@ -394,8 +371,9 @@ u8_checked([byte, *rest], value) -> (
   else Error(Malformed)
 )
 
-# The integer modulo 2^8. `NegSucc(n)` is `-(n + 1)`. Matching the
-# constructors, not `Int.mod`, leaves a natural's `wrap` one remainder.
+# The integer modulo 2^8. `NegSucc(n)` is `-(n + 1)`. Matching on the
+# constructors instead of calling `Int.mod` leaves a single remainder in the
+# `wrap` of a natural.
 residue : Int -> Nat
 residue(Pos(n)) -> n % 256
 residue(NegSucc(n)) -> 255 - n % 256

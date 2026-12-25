@@ -1,10 +1,10 @@
-//! A natural a loop carries is a machine word wherever its range is proven
-//! to fit one, and exact everywhere else.
+//! Tests that a natural in a loop is a machine word when its range is proven to
+//! fit one, and stays exact otherwise.
 //!
-//! A position stepped under a guard comparing it with a list's length, and a
-//! count below a constant joined to another test by `&`, cost what the same
-//! loop over `U64` costs. A natural whose guard is no length crosses every
-//! word width and stays the number it is, on every target.
+//! A position guarded by a list's length costs as much as the same loop over
+//! `U64`. So does a count kept below a constant by a guard that `&` joins to
+//! another test. When the guard isn't a length, the natural can grow past any
+//! word size and must still be correct on every target.
 
 use crate::support::{Counted, MACHINES, Package, Ran, faun, run_counting_fuel};
 use std::process::Command;
@@ -76,8 +76,9 @@ fn assert_as_cheap(name: &str, slack: u64, natural: &str, workaround: &str) {
 
 #[test]
 fn index_below_length() {
-    // `at + 2 < input.size()` bounds `at` itself, and the walk passes `at + 1`
-    // on only there, so every position is below the length.
+    // The guard `at + 2 < input.size()` bounds `at`. The walk passes on
+    // `at + 1` only when the guard holds, so every position is below the
+    // length.
     assert_as_cheap(
         "guarded-position",
         3,
@@ -106,8 +107,8 @@ fn index_below_length() {
 
 #[test]
 fn drop_below_length() {
-    // `at < input.size()` holds where the walk drops `at`, so Barb bounds
-    // the count and the drop reads it as that number.
+    // The drop runs only when `at < input.size()` holds. Barb bounds `at` from
+    // that, and the drop can use it as a machine word.
     assert_as_cheap(
         "guarded-drop",
         3,
@@ -138,9 +139,9 @@ fn drop_below_length() {
 
 #[test]
 fn count_to_stop() {
-    // `spread(48, sum)` stops the count at 48, so a count past that clause is
-    // 47 or less and one more is 48 or less again. Only a bound that stops at
-    // 48 on its way up shows this.
+    // `spread(48, sum)` stops the count at 48. After that clause the count is
+    // at most 47, so adding one gives at most 48. The analysis finds this only
+    // if it tries 48 as a bound before giving up on one.
     assert_as_cheap(
         "counted-up-to",
         3,
@@ -177,9 +178,9 @@ fn count_to_stop() {
 
 #[test]
 fn table_symbol() {
-    // `bases.get(symbol + 1).ok_or(value + 1) <= value` holds only where the
-    // get found an element, because the default is more than `value`. So the
-    // symbol passed on is below the table's length.
+    // `bases.get(symbol + 1).ok_or(value + 1) <= value` is true only if the
+    // `get` found an element, because the default is larger than `value`. The
+    // next symbol is therefore below the table's length.
     assert_as_cheap(
         "table-symbol",
         3,
@@ -222,9 +223,10 @@ fn table_symbol() {
 
 #[test]
 fn record_keeps_guard_bound() {
-    // `flush(writer) -> writer` is reached only where `count >= 8` failed,
-    // so the writer it returns has a count below 8, as one rebuilt from its
-    // fields does, and what is shifted by it is a word.
+    // The clause `flush(writer) -> writer` is reached only after the guard
+    // `count >= 8` fails. The writer it returns has a count below 8, just like
+    // one rebuilt from its fields, so shifting by the count is a word
+    // operation.
     assert_as_cheap(
         "record-past-a-guard",
         3,
@@ -271,8 +273,9 @@ fn record_keeps_guard_bound() {
 
 #[test]
 fn count_below_constant_and() {
-    // `count < 16 & ...` is a `Bool` evaluated by a match: its `True` says
-    // the first comparison held, so the count passed on is below 17.
+    // `count < 16 & ...` compiles to a match that returns a `Bool`. When the
+    // result is `True`, the first comparison held, so the next count is below
+    // 17.
     assert_as_cheap(
         "guarded-count",
         3,
@@ -311,9 +314,9 @@ fn count_below_constant_and() {
 
 #[test]
 fn negate_in_word() {
-    // `0 - w` on a `U64` is `(0 + 2^64) - w` modulo 2^64, whose sum is a
-    // number known before the program runs: it is the word's own negation,
-    // as `!w + 1` is, never a natural as wide as 2^64.
+    // `0 - w` on a `U64` is defined as `(0 + 2^64) - w` modulo 2^64. The
+    // compiler must reduce that to a word negation, as for `!w + 1`, and never
+    // build a natural as large as 2^64.
     assert_as_cheap(
         "word-negated",
         3,
@@ -369,9 +372,9 @@ fn compute_stepped_sum(start: u128, step: u128, limit: u128) -> String {
 
 #[test]
 fn unbounded_natural_exact() {
-    // The limit is no list's length, so nothing bounds the position but the
-    // natural it is: each walk starts a few steps below a word's top and
-    // goes past it, which a position stored in a word would wrap.
+    // The limit isn't a list's length, so nothing bounds the position. Each
+    // walk starts a few steps below the top of a word and goes past it. A
+    // position stored in a word would wrap.
     let package = Package::new(
         "crossing-words",
         r#"
@@ -399,9 +402,9 @@ fn unbounded_natural_exact() {
 
 #[test]
 fn branch_narrows_natural() {
-    // Below ten the branch proves `n` a digit, so the operation writing it out
-    // reads it as one on every backend, not as the widest number a word pair
-    // contains, which a 32-bit target splits in two and the 6502 in four.
+    // Below ten, the branch proves that `n` is one digit, so every backend can
+    // print it as a single word. Without that, a 32-bit target would split `n`
+    // in two and the 6502 would split it in four.
     let package = Package::new(
         "branch-narrowed",
         r#"
@@ -436,9 +439,9 @@ fn branch_narrows_natural() {
 
 #[test]
 fn power_of_two_divide_shifts() {
-    // `k` is read while the program runs: below the 16 bits of `x`, at them,
-    // past them, and as a natural no word contains, whose power would never
-    // finish being built.
+    // `k` is only known at run time. The values are below, at and past the 16
+    // bits of `x`, plus one natural too large for any word. Building `2.pow(k)`
+    // for that one would never finish.
     let package = Package::new(
         "power-of-two-divisor",
         r#"
@@ -470,9 +473,10 @@ fn power_of_two_divide_shifts() {
 
 #[test]
 fn power_of_two_divisor_unbuilt() {
-    // `k` is known only while the program runs, so `2.pow(k)` is no constant,
-    // and nothing else in the program multiplies. Built, the power would be
-    // squared and multiplied in, a step for each bit of `k`.
+    // `k` is only known at run time, so `2.pow(k)` isn't a constant. Building
+    // the power would square and multiply, one step for each bit of `k`.
+    // Nothing else in the program multiplies, so any multiplication comes from
+    // the power.
     let package = Package::new(
         "power-of-two-unbuilt",
         r#"
@@ -503,8 +507,9 @@ fn power_of_two_divisor_unbuilt() {
 
 #[test]
 fn natural_shifts_by_digits() {
-    // Each distance is read while the program runs. Moved up and back down,
-    // a number is itself; moved down, it is its quotient.
+    // The distances are only known at run time. Shifting left and back right
+    // must return the same number, and shifting right must match division by a
+    // power of two.
     let package = Package::new(
         "natural-shifts",
         r#"
@@ -523,7 +528,8 @@ fn natural_shifts_by_digits() {
     assert_prints_everywhere(&package, &expected.join(" | "));
 }
 
-/// The last distance replaces one that no immediate contains.
+/// The Faun program uses `2.pow(70)` as its last distance. No `u32` can hold
+/// that, so `u32::MAX` represents it here.
 const DISTANCES: [u32; 16] = [
     0,
     1,
@@ -569,9 +575,9 @@ fn compute_moved_lines() -> Vec<String> {
 
 #[test]
 fn bounded_dividend_divides_by_any_natural() {
-    // Each position of a list is split by divisors read while the program
-    // runs: zero, one, some below the list's length, one past it, and
-    // naturals no word contains.
+    // Each position of a list is divided by divisors known only at run time:
+    // zero, one, some below the list's length, one past it, and naturals too
+    // large for any word.
     let package = Package::new(
         "bounded-dividend",
         r#"
@@ -606,9 +612,9 @@ fn bounded_dividend_divides_by_any_natural() {
 
 #[test]
 fn unbounded_position_reads_a_list() {
-    // Each position is a natural nothing bounds, so a read, a drop and a
-    // replacement test it once against a power of two a word holds and
-    // compare it as a word below that, and as a natural past it.
+    // The positions have no known bound. Each operation first compares the
+    // position with a power of two that fits a word. Below it, the position is
+    // compared with the length as a word, and otherwise as a natural.
     let package = Package::new(
         "unbounded-positions",
         r#"

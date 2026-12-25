@@ -1,5 +1,5 @@
-//! Project the existing analysis tables onto types and definitions. Nothing
-//! here chooses a representation or re-runs range analysis.
+//! Print the facts that the analyses found about types and definitions. Nothing
+//! is inferred here.
 
 use std::fmt::Write;
 
@@ -28,7 +28,7 @@ pub(super) fn measure(program: &Program, ty: TypeId) -> &'static str {
 }
 
 impl Facts {
-    /// Field bounds used by machine layout analysis, in declaration order.
+    /// Returns the known bounds of the fields of `ty`, in declaration order.
     #[must_use]
     pub fn field_summary(&self, program: &Program, ty: TypeId) -> Vec<String> {
         let mut lines = Vec::new();
@@ -62,13 +62,8 @@ fn purity(facts: &Facts, id: FnId) -> Option<String> {
 }
 
 impl Optimized {
-    /// Print facts with the optimized definitions they describe.
-    #[must_use]
-    pub fn render_annotated(&self) -> String {
-        self.program().rendered(Some(self.facts()), Some(self))
-    }
-
-    /// Facts about a Barb function before the machine tier fits its signature.
+    /// Returns the facts about a definition, before machine IR chooses its
+    /// signature.
     #[must_use]
     pub fn function_summary(&self, id: FnId) -> Vec<String> {
         let program = self.program();

@@ -4,7 +4,8 @@ import calls {sleep!, outcome, is_passing}
 
 export {WallClock.*, MonotonicClock.*}
 
-# The clocks every system here numbers alike, each in nanoseconds.
+# The numbers of the clocks, which are the same on every system here. Each clock
+# counts nanoseconds.
 wall : Nat
 wall = 0
 
@@ -26,7 +27,7 @@ WallClock : [WallClock].(
 # main!(host) -> (
 #   clock = host.monotonic_clock
 #   start = clock.now!()
-#   clock.sleep!(Duration.of_milliseconds(250))
+#   _ = clock.sleep!(Duration.of_milliseconds(250))
 #   slept = clock.now!().since(start)
 #   host.println!("Slept for ${slept.to_text()}")
 #   host.exit!(0)
@@ -38,20 +39,21 @@ MonotonicClock : [MonotonicClock].(
   now!(_) -> Instant(clock!(monotonic))
 
   # Waits until the deadline. Returns immediately if it has passed and may
-  # wake later than requested.
-  sleep_until! : (MonotonicClock, Instant) => {}
-  sleep_until!(_, Instant(deadline)) -> sleeping!(deadline)
+  # wake later than requested. Nothing here stops a program's wait yet.
+  sleep_until! : (MonotonicClock, Instant) => Result({}, [Stopped])
+  sleep_until!(_, Instant(deadline)) -> (
+    sleeping!(deadline)
+    Ok({})
+  )
 
   # Waits at least the given duration. Returns immediately for zero or a
   # negative duration.
-  sleep! : (MonotonicClock, Duration) => {}
-  sleep!(_, duration) if duration <= Duration.zero then {}
+  sleep! : (MonotonicClock, Duration) => Result({}, [Stopped])
   sleep!(clock, duration) -> clock.sleep_until!(clock.now!().shift(duration))
 )
 
-# Sleep until the monotonic clock reads `deadline`, asking again with the
-# same deadline where something woke the sleep sooner: since the deadline is
-# absolute, that adds no time.
+# Sleeps until the monotonic clock reaches `deadline`. If something ends the
+# sleep early, sleeps again until the same deadline, which adds no time.
 sleeping! : U64 => {}
 sleeping!(deadline) -> woke!(deadline, outcome(sleep!(monotonic, deadline)))
 

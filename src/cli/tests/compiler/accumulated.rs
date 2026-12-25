@@ -1,9 +1,9 @@
-//! Functions combining their own answers with something more, run natively
-//! as the loops they are compiled to.
+//! Tests functions that combine the result of their recursive call with
+//! something more. They are compiled to loops and run natively.
 
 use crate::support::{Package, Ran, faun};
 
-/// Each recursion beside the same numbers folded.
+/// Each recursive function, and a fold that computes the same number.
 const COMBINED: &str = r#"
 summed : List(Nat) -> Nat
 summed([]) -> 5
@@ -98,8 +98,8 @@ fn takes_no_stack_for_each_step() {
     assert_eq!((status, stdout.trim()), (Some(0), "1250000025000000"));
 }
 
-/// Two values to a link, so that no list is made of them. What reads the
-/// links twice still holds them after the first sum.
+/// Each link holds two values, so that the chain isn't turned into a list.
+/// `links` is read twice, so it is still held after the first sum.
 #[test]
 fn takes_no_stack_for_each_link_of_a_chain() {
     let package = Package::new(

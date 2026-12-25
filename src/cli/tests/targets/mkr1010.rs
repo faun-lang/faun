@@ -1,5 +1,5 @@
-//! The Arduino MKR `WiFi` 1010 target, through the real CLI and on the
-//! emulated board its crate has.
+//! Tests of the Arduino MKR `WiFi` 1010 target, through the `faun` command and
+//! on the emulated board in the target's crate.
 
 use crate::support::Package;
 use std::path::{Path, PathBuf};
@@ -27,8 +27,8 @@ fn run_for(milliseconds: u32, image: &Path) -> String {
     run_changing(milliseconds, &[], image)
 }
 
-/// Each change is a time in milliseconds, a pin and its level from then on,
-/// such as `250:d0=1`.
+/// Each change is a time in milliseconds, a pin and its new level. For example,
+/// `250:d0=1` sets pin D0 high after 250 milliseconds.
 fn run_changing(milliseconds: u32, changes: &[&str], image: &Path) -> String {
     let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("../targets/armv6m/board.py");
     let output = Command::new("python3")
@@ -55,8 +55,8 @@ fn blink_keeps_time() {
     assert!(said.starts_with(expected), "{said}");
 }
 
-/// The processor wakes once for each change, after the millisecond a pull is
-/// given to settle, and waits again.
+/// The five waits are one millisecond for the pin's pull to settle, one wait
+/// for each of the three changes, and a last one that hasn't ended.
 #[test]
 fn button_lights_led_and_sleeps_between() {
     let package = Package::new("mkr1010-button", "main!(host) -> host.exit!(0)");
@@ -68,8 +68,8 @@ fn button_lights_led_and_sleeps_between() {
     );
 }
 
-/// The program is asleep in `sleep!` when pin 1 changes, and waits for it
-/// only after. Both pins' changes return, each once, then the time does.
+/// Pin D1 changes while the program is asleep in `sleep!`, before it waits for
+/// the pin. Each of the two changes is returned once, and then the time.
 #[test]
 fn waits_keep_changes_and_return_each_once() {
     let package = Package::new(
@@ -90,7 +90,8 @@ fn waits_keep_changes_and_return_each_once() {
         )",
     );
     let image = build(&package, &package.entry());
-    // Pin 2, then pin 1's line, then the time: 2, 1 and 3 in base four.
+    // The waits return 2 for pin D1, 1 for pin A2 and 3 for the time. In base
+    // four, `213` is 39.
     assert_eq!(
         run_changing(5000, &["10:d1=0", "40:a2=1"], &image),
         "status 39"
@@ -98,8 +99,8 @@ fn waits_keep_changes_and_return_each_once() {
     assert_eq!(run_changing(5000, &[], &image), "status 63");
 }
 
-/// Nothing is connected, so the pin follows its pull, which the output
-/// register chooses.
+/// Nothing is connected, so the pin follows its pull. The output register
+/// chooses the direction of the pull.
 #[test]
 fn pull_moves_unconnected_pin() {
     let package = Package::new("mkr1010-pull", PULL);
@@ -176,7 +177,8 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
           host.exit!(U8.wrap(kept.sum() + squares.reverse().size()))
         )",
     ),
-    // Bytes are copied from and to addresses no word is loaded from.
+    // This program copies bytes from and to addresses that no word can be
+    // loaded from.
     (
         "unaligned bytes",
         52,
@@ -221,7 +223,8 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
           host.exit!(U8.wrap(big.inspect().to_utf8().map(|b| b.to_nat() - 48).sum()))
         )",
     ),
-    // Far more is allocated in all than the board has.
+    // The program allocates far more in total than the board has, so blocks
+    // must be reused.
     (
         "churn",
         135,
@@ -261,7 +264,8 @@ fn allocates_in_the_memory_the_board_has() {
     }
 }
 
-/// The first vector is the top of the stack, which is lowest in memory.
+/// The first vector is the address of the top of the stack. The stack is at the
+/// bottom of memory, so that address gives its size.
 #[test]
 fn keeps_only_the_stack_calls_need() {
     let stack_bytes = |name: &str| {
@@ -274,13 +278,14 @@ fn keeps_only_the_stack_calls_need() {
         u32::from_le_bytes(image[..4].try_into().unwrap()) - 0x2000_0000
     };
     assert!(stack_bytes("lists") < 256);
-    // A list of lists is given up by its own routine, which calls no
-    // routine that calls it, so its stack is as deep as its calls.
+    // A list of lists is given up by a routine of its own. That routine never
+    // calls itself, directly or through another, so it needs only the stack of
+    // a fixed chain of calls.
     assert!(stack_bytes("churn") < 256, "{}", stack_bytes("churn"));
 }
 
-/// An address in the program's own memory is taken as a device's, here those
-/// of the light's pin.
+/// `host.bus` treats an address in the program's own memory as the address of a
+/// device. These two become registers of the light's pin.
 #[test]
 fn bus_reaches_only_devices() {
     let package = Package::new(

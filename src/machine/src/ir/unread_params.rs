@@ -1,21 +1,19 @@
-//! Parameters nothing reads, taken out of their functions and loops.
+//! Removes parameters that nothing reads from functions and loops.
 //!
-//! A walk over a record takes every field and, once what it hands back
-//! unchanged is read from what was passed instead, reads few of them: the
-//! rest it only passes to itself, round its loop or to its own recursive
-//! calls. Each call still passes them all, and a target passing more than
-//! its registers hold writes them to memory on every call and reads them
-//! back.
+//! A function that walks a record takes all its fields. Once its callers read
+//! the unchanged fields from what they passed, the function may read only a few
+//! and pass the rest to its own recursive calls or next rounds. Every call
+//! still passes all of them. If they don't fit in the target's registers, each
+//! call writes them to memory and reads them back.
 //!
-//! A parameter is read where anything but a call of its own function, or
-//! the loop it belongs to going round, reads it; one passed to a call or
-//! round a loop is read where the parameter it becomes is read. Every
-//! parameter nobody reads so is taken out, with the arguments passed to it.
+//! A parameter that is only passed on, to a function or to the next round of a
+//! loop, is read if the parameter it becomes is read. Any other use reads it. A
+//! parameter that isn't read is removed, together with its arguments.
 //!
-//! The entry and a function without a body keep their signatures, as does
-//! a function a later tier recognizes by the order of its parameters. The
-//! start and length after a buffer stay too: uniqueness finds the parts of
-//! a list carried round a loop by their places after its buffer.
+//! The entry and functions without a body keep their signatures. So do
+//! functions that a later tier recognizes by the order of their parameters. The
+//! start and length after a buffer are also kept, because the uniqueness
+//! analysis finds the parts of a list by their position after its buffer.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -25,7 +23,7 @@ use super::model::{Exit, Terminator};
 use super::rewrite::{self, Declarations, Pass, Rebuild};
 use super::{Builder, Class, FunctionId, Op, Program, RegionId, ValueId};
 
-/// `source` without the parameters nothing reads, if it has any.
+/// Removes the unread parameters of `source`. Returns `None` if there are none.
 #[must_use]
 pub(crate) fn unread_params(source: &Program) -> Option<Program> {
     let read = Read::of(source);
@@ -61,15 +59,14 @@ pub(crate) fn unread_params(source: &Program) -> Option<Program> {
     ))
 }
 
-/// Which values something reads.
+/// The values that something reads.
 struct Read {
     read: Vec<bool>,
-    /// The body of each loop.
     loops: Vec<RegionId>,
 }
 
-/// Where a value passed on becomes a parameter: the function called and
-/// where its argument is, or the body of the loop it starts or goes round.
+/// The parameter that a passed value becomes: the function and the position of
+/// the argument, or the loop's body and the position of the parameter.
 #[derive(Clone, Copy)]
 enum Slot {
     Function(FunctionId, usize),
@@ -96,8 +93,8 @@ impl Read {
             walk.region(body, None);
         }
         let mut read = walk.read;
-        // A parameter that is read makes what is passed to it read, which
-        // may be a parameter in turn.
+        // If a parameter is read, the values passed to it are read. Those may
+        // be parameters too, so this repeats until nothing changes.
         let mut changed = true;
         while changed {
             changed = false;
@@ -121,7 +118,7 @@ impl Read {
         }
     }
 
-    /// Which of `region`'s parameters are read.
+    /// Returns which parameters of `region` are read.
     fn kept(&self, source: &Program, region: RegionId) -> Vec<bool> {
         source
             .values(source.region(region).params)
@@ -131,8 +128,9 @@ impl Read {
     }
 }
 
-/// Whether a function's parameters may change: one with a body that no
-/// later tier finds by the order of its parameters, other than the entry.
+/// Returns whether a function's parameters may be changed. The entry's may not,
+/// and neither may those of a function that a later tier recognizes by the
+/// order of its parameters.
 pub(super) fn reshapable(source: &Program, id: FunctionId) -> bool {
     let function = source.function(id);
     id != source.entry()
@@ -147,7 +145,7 @@ pub(super) fn reshapable(source: &Program, id: FunctionId) -> bool {
 struct Walk<'a> {
     source: &'a Program,
     read: Vec<bool>,
-    /// Each value passed on, and where it is passed.
+    /// Each value that is passed on, with the parameter it becomes.
     passed: Vec<(ValueId, Slot)>,
     loops: Vec<RegionId>,
 }
@@ -159,9 +157,9 @@ impl Walk<'_> {
         }
     }
 
-    /// Keep the start and length after each buffer in `body`'s
-    /// parameters: a later tier finds a list carried whole by where they
-    /// are, so taking one out would have it read another in its place.
+    /// Marks the start and length after each buffer parameter as read. A later
+    /// tier finds them by position, so if one were removed, the parameter after
+    /// it would be read in its place.
     fn list_parts(&mut self, body: RegionId) {
         let params = self.source.values(self.source.region(body).params);
         for (at, &param) in params.iter().enumerate() {
@@ -177,8 +175,8 @@ impl Walk<'_> {
         }
     }
 
-    /// Note what `region` reads and passes on, inside the loop whose body
-    /// is `looping`, if any.
+    /// Records the values that `region` reads and passes on. `looping` is the
+    /// body of the innermost loop around it.
     fn region(&mut self, region: RegionId, looping: Option<RegionId>) {
         let source = self.source;
         for (op, _) in source.walk(region) {
@@ -221,7 +219,7 @@ impl Walk<'_> {
     }
 }
 
-/// The declarations, each function's parameters cut to those `kept` says.
+/// Returns the declarations without the parameters that `kept` leaves out.
 fn declarations(source: &Program, kept: &HashMap<FunctionId, Vec<bool>>) -> Declarations {
     let mut declared = Declarations::of(source);
     for (&id, kept) in kept {
@@ -234,7 +232,7 @@ fn declarations(source: &Program, kept: &HashMap<FunctionId, Vec<bool>>) -> Decl
     declared
 }
 
-/// What of `values` `kept` keeps.
+/// Returns the values that `kept` marks.
 fn cut<T: Copy>(values: &[T], kept: &[bool]) -> Vec<T> {
     values
         .iter()
@@ -247,13 +245,13 @@ fn cut<T: Copy>(values: &[T], kept: &[bool]) -> Vec<T> {
 struct Unread {
     functions: HashMap<FunctionId, Vec<bool>>,
     loops: HashMap<RegionId, Vec<bool>>,
-    /// Which parameters each loop around the region being written keeps,
-    /// the innermost last.
+    /// The parameters that each loop around the current region keeps, innermost
+    /// last. An entry is `None` if the loop keeps all of them.
     continues: Vec<Option<Vec<bool>>>,
 }
 
-/// The new parameters standing for the old, in their places, with a
-/// constant nothing reads where one was taken out.
+/// Returns a new value for each old parameter. A removed one gets a constant,
+/// which nothing reads.
 fn placed(b: &mut Builder, kept: &[bool], params: &[ValueId]) -> Vec<ValueId> {
     let mut params = params.iter();
     kept.iter()
@@ -314,8 +312,7 @@ impl Pass for Unread {
 }
 
 impl Unread {
-    /// The loop starting from `initial` round `body`, carrying only what
-    /// it reads.
+    /// Writes the loop without its unread parameters and returns its results.
     fn looped(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -325,29 +322,13 @@ impl Unread {
         classes: &[Class],
     ) -> Vec<ValueId> {
         let kept = self.loops.get(&body).cloned();
-        let initial: Vec<_> = rebuild
-            .args(initial)
-            .into_iter()
-            .zip(
-                rebuild
-                    .source()
-                    .values(rebuild.source().region(body).params),
-            )
-            .map(|(value, &param)| {
-                let class = rebuild.source().class(param);
-                if b.class(value) == class {
-                    value
-                } else {
-                    b.convert(class, value)
-                }
-            })
-            .collect();
-        let initial = match &kept {
-            Some(kept) => cut(&initial, kept),
-            None => initial,
-        };
+        let (mut held, mut initial) = (rebuild.held(body), rebuild.args(initial));
+        if let Some(kept) = &kept {
+            held = cut(&held, kept);
+            initial = cut(&initial, kept);
+        }
         self.continues.push(kept.clone());
-        let fresh = b.loop_(&initial, classes, |b, params| {
+        let fresh = b.loop_at(&held, &initial, classes, |b, params| {
             let params = kept
                 .as_ref()
                 .map_or_else(|| params.to_vec(), |kept| placed(b, kept, params));

@@ -1,0 +1,7 @@
+error: `P` has no method `norm`
+ --> a_function_is_not_a_method.fn:4:8
+  |
+4 | expect P({x: 1}).norm() == 1
+  |        ^^^^^^^^^^^^^^^^
+  |
+  = help: call it as a function: `norm(P({x: 1}))`

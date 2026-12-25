@@ -1,7 +1,10 @@
-//! Carry the answer to a tree's only structural fold through intermediate
-//! results. A parser can return (answer, rest) even across mutually recursive
-//! calls. Each constructor computes the corresponding arm, and the final
-//! fold becomes the identity. No producer is skipped or reordered.
+//! Computes the only fold of a tree while the tree is built.
+//!
+//! Every constructor of the tree is replaced by the arm of the fold for it, so
+//! the producers return the fold's result instead of a tree. The type of the
+//! tree changes wherever it is part of another type, such as the `(tree, rest)`
+//! that a parser returns, even across mutually recursive calls. The final call
+//! of the fold is then removed. Every producer still runs, in the same order.
 
 use super::{Atom, Body, CtorId, Expr, FnId, HashMap, Local, Program, UseOfChildren, copy, walk};
 use crate::{Arm, TypeId, program::FunctionBody};
@@ -9,16 +12,15 @@ use crate::{Arm, TypeId, program::FunctionBody};
 pub(super) fn fuse(p: &mut Program) {
     while let Some((reader, arms, types)) = candidate(p) {
         Rewrite::apply(p, reader, &arms, &types);
-        // No constructor of this tree remains reachable.
         crate::sweep::sweep(p);
     }
 }
 
-// A later child may be skipped by a failing fold. Computing its answer
-// early is safe only because this fold consists of total primitives and
-// recursive calls on strict subtrees. Its own choice of error is preserved.
-fn candidate(p: &mut Program) -> Option<(FnId, Vec<Arm>, Vec<TypeId>)> {
-    let known = p.recognised().clone();
+// A fold that fails may skip a later child, but here every child is folded.
+// That is safe because the fold uses only operations that always return, and
+// calls itself only on smaller trees. It still chooses which error to return.
+fn candidate(p: &Program) -> Option<(FnId, Vec<Arm>, Vec<TypeId>)> {
+    let known = p.recognised();
     p.function_ids().find_map(|id| {
         let &[input] = p.params(id) else { return None };
         let arms = super::reader(p, &known, id, UseOfChildren::Conditional)?;
@@ -49,8 +51,9 @@ fn containers(p: &Program, input: TypeId) -> Vec<TypeId> {
     }
 }
 
-// Cyclic carriers and carriers out of dependency order would need
-// forward declarations. Leave those alone.
+// Returns whether each type contains only types before it in `types`. Copying
+// them in any other order, or copying types that contain each other, would need
+// forward declarations.
 fn in_order(p: &Program, types: &[TypeId]) -> bool {
     types.iter().enumerate().skip(1).all(|(i, &ty)| {
         p.ctors(ty)
@@ -120,8 +123,8 @@ impl Rewrite {
         this.install(p, original);
     }
 
-    // The tree becomes the fold result. Rebuild its enclosing
-    // records and variants in dependency order.
+    // The type of the tree is replaced by the fold's result. The types that
+    // contain it are copied in dependency order.
     fn new(p: &mut Program, reader: FnId, carriers: &[TypeId], result: TypeId) -> Self {
         let (&tree, enclosing) = carriers.split_first().expect("the tree is first");
         let mut this = Self {
@@ -219,8 +222,8 @@ impl Rewrite {
         args: crate::Range,
     ) -> Expr {
         match self.steps.get(&c) {
-            // A fold arm that only returns a field or wraps fields
-            // in a constructor needs no worker at the call site.
+            // If the arm only returns a field or wraps fields in a constructor,
+            // write it here instead of a call.
             Some(&f)
                 if let Some(step) = p.function(f).body()
                     && step.bindings.is_empty()

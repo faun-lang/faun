@@ -8,10 +8,11 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::facts::{Operation, Recognised, SequenceOperation};
+use super::facts::{Operation, SequenceOperation};
 use super::model::{Body, CtorId, Expr, ExprId, FnId, TypeId};
 use super::program::Program;
-use super::{Shape, shape, single_field};
+use super::recognised::Recognised;
+use super::{Intrinsic, Shape, shape, single_field};
 use crate::Bounds;
 
 /// Parameters occupy the first positions in scope.
@@ -31,6 +32,8 @@ pub(super) struct Numeric {
     /// An equality test gives a widening threshold to the parameter it checks.
     pub tested: Vec<ParameterTest>,
     pub length: Option<Bounds>,
+    /// Whether a [counted](Bounds::widened) number has a bound of its own.
+    pub counts: bool,
     pub sequence_params: Vec<(usize, usize)>,
     pub result_length_limits: Vec<Option<u64>>,
     pub slices: Vec<Vec<super::ReturnedPiece>>,
@@ -59,13 +62,19 @@ pub(super) struct Function {
 
 #[derive(Debug)]
 pub(super) enum Evaluation {
-    Body(Block),
+    Body(Box<Block>),
     Known(Bounds),
     /// The first argument, capped at the given bounds: a forwarded list
     /// length, or a natural converted to another natural type.
     Capped(Bounds),
     /// The comparison's true tag comes first.
     Operation(Operation, ComparisonTags),
+}
+
+impl Evaluation {
+    pub(super) fn body(block: Block) -> Self {
+        Self::Body(Box::new(block))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -295,10 +304,10 @@ pub(super) fn extract(
             });
             let evaluation = match program.function(id).body() {
                 // Allocation failure has no result because the program stops.
-                None if super::split::never_returns(program, id) => {
+                None if program.intrinsic(id) == Some(Intrinsic::TooLong) => {
                     Evaluation::Known(Bounds::NOTHING)
                 }
-                None if super::split::as_length(program, id) => {
+                None if program.intrinsic(id) == Some(Intrinsic::AsLength) => {
                     Evaluation::Capped(assumed.forwarded_length_bound.unwrap_or(Bounds::ANY))
                 }
                 None => {
@@ -306,13 +315,13 @@ pub(super) fn extract(
                     let external = assumed.external_result(program, id);
                     Evaluation::Known(seeds.value(result, external.bounds, external.name))
                 }
-                Some(_) if let Some(operation) = recognised.operations[at] => {
+                Some(_) if let Some(operation) = recognised.operation(id) => {
                     Evaluation::Operation(operation, tags(program, operation))
                 }
-                Some(_) if recognised.sequences[at] == Some(SequenceOperation::Length) => {
+                Some(_) if recognised.sequence(id) == Some(SequenceOperation::Length) => {
                     Evaluation::Known(assumed.length.unwrap_or(Bounds::ANY))
                 }
-                Some(_) if recognised.tags[at] == Some(super::TagConversion::Natural) => {
+                Some(_) if recognised.tag_conversion(id) == Some(super::TagConversion::Natural) => {
                     Evaluation::Capped(Bounds::ANY)
                 }
                 Some(body) => {
@@ -323,7 +332,7 @@ pub(super) fn extract(
                             program,
                             body,
                             params.len(),
-                            &recognised.operations,
+                            recognised,
                         ),
                         sites: params.len(),
                         known: vec![None; params.len()],
@@ -333,7 +342,7 @@ pub(super) fn extract(
                         params: params.len(),
                         tested: &mut tested,
                     };
-                    Evaluation::Body(reading.block(body))
+                    Evaluation::body(reading.block(body))
                 }
             };
             Function {
@@ -354,6 +363,7 @@ pub(super) fn extract(
         divisors,
         tested,
         length: assumed.length,
+        counts: false,
         sequence_params: Vec::new(),
         result_length_limits: Vec::new(),
         slices: Vec::new(),
@@ -686,7 +696,7 @@ impl Reading<'_> {
 
     fn call(&mut self, called: FnId, args: super::Range) -> Kind {
         let args = self.atoms(args);
-        let operation = self.recognised.operations[called.index()];
+        let operation = self.recognised.operation(called);
         if operation == Some(Operation::Mod)
             && let Some(Some(divisor)) = args.get(1).map(|&at| self.known[at])
             && divisor > 0
@@ -706,11 +716,11 @@ impl Reading<'_> {
                     operation,
                     tags: tags(self.program, operation),
                 }),
-                sequence: self.recognised.sequences[called.index()],
+                sequence: self.recognised.sequence(called),
             },
             float: self.float_bounds(called),
-            count: self.recognised.counts[called.index()],
-            truncation: self.recognised.truncations[called.index()],
+            count: self.recognised.bit_count(called),
+            truncation: self.recognised.truncation(called),
             exit: if self.program.ctors(function.result).is_empty() {
                 CallExit::Diverges
             } else {
@@ -723,10 +733,7 @@ impl Reading<'_> {
         let function = self.program.function(called);
         function.float.and_then(|float| {
             let (wrappers, _) = super::floats::wrapped(self.program, function.result)?;
-            let pattern = Bounds {
-                low: 0,
-                high: Some(float.format.greatest()),
-            };
+            let pattern = Bounds::new(0, Some(float.format.greatest()));
             let slots = wrappers
                 .into_iter()
                 .map(|wrapper| super::ranges::slot(self.program, wrapper, 0))
@@ -797,10 +804,7 @@ impl Elements {
         if let Some(bytes) = spine.to_bytes() {
             let element = usize::from(recursive == 0);
             let (low, high) = (bytes.iter().min()?, bytes.iter().max()?);
-            fields[element] = Some(Bounds {
-                low: u64::from(*low),
-                high: Some(u64::from(*high)),
-            });
+            fields[element] = Some(Bounds::new(u64::from(*low), Some(u64::from(*high))));
             return Some(Self { cons, fields });
         }
         for each in spine.elements() {
@@ -868,10 +872,7 @@ impl Constants<'_> {
         let element = usize::from(recursive == 0);
         self.stores.push(SlotBounds {
             slot: super::ranges::slot(self.program, cons, element),
-            bounds: Bounds {
-                low: u64::from(low),
-                high: Some(u64::from(high)),
-            },
+            bounds: Bounds::new(u64::from(low), Some(u64::from(high))),
         });
     }
 
@@ -914,11 +915,11 @@ fn collect_tag_uses(
     program: &Program,
     body: Body,
     params: usize,
-    operations: &[Option<Operation>],
+    recognised: &Recognised,
 ) -> HashSet<ExprId> {
     let mut found = TagUses {
         program,
-        operations,
+        recognised,
         scope: vec![None; params],
         aliases: HashMap::default(),
         compared: HashMap::default(),
@@ -950,7 +951,7 @@ fn collect_tag_uses(
 
 struct TagUses<'a> {
     program: &'a Program,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     scope: Vec<Option<ExprId>>,
     aliases: HashMap<ExprId, ExprId>,
     compared: HashMap<ExprId, Vec<ExprId>>,
@@ -960,7 +961,7 @@ struct TagUses<'a> {
 impl TagUses<'_> {
     fn call(&mut self, id: ExprId, callee: FnId, args: super::model::Range) {
         if matches!(
-            self.operations.get(callee.index()).copied().flatten(),
+            self.recognised.operation(callee),
             Some(Operation::LessThan { .. } | Operation::Equals { .. })
         ) {
             let bindings = self

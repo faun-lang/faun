@@ -1,13 +1,12 @@
-# Compress a text with DEFLATE and read it back: the text is words drawn
-# from a small generator, compressed as one block under the fixed Huffman
-# code, its matches found by LZ77 through short hash chains, and then
-# inflated. Prints the compressed length, the length read back and its
-# CRC-32.
+# Compresses a text with DEFLATE and decompresses it again. The text is made of
+# words from a small generator. It is compressed as one block with the fixed
+# Huffman code, and LZ77 finds matches through short hash chains. Prints the
+# compressed length, the decompressed length and its CRC-32.
 
 import faun {Succ}
 
-# The text: `size` bytes of words, each followed by a space, chosen by a
-# generator from a seed.
+# Returns `size` bytes of words with a space after each. A generator with a
+# fixed seed chooses the words.
 text : Nat -> List(U8)
 text(size) -> (
   words = [
@@ -38,9 +37,9 @@ words_until(words, size, seed, out) -> (
   words_until(words, size, (seed * 25173 + 13849) % 65536, out.concat(word).append(' '))
 )
 
-# Each length symbol's least length from 257 on, and how many extra bits
-# follow it; then each distance symbol's least distance, and its extra
-# bits. RFC 1951's tables.
+# The tables of RFC 1951. For each length symbol from 257 on, they give its
+# smallest length and how many extra bits follow it. For each distance symbol,
+# they give its smallest distance and extra bits.
 length_bases : List(Nat)
 length_bases = [
   3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99,
@@ -64,7 +63,7 @@ distance_extras = [
   12, 13, 13,
 ]
 
-# How many chain links a search follows, and how many hashes there are.
+# The number of chain links that a search follows.
 chain_limit : Nat
 chain_limit = 8
 
@@ -73,23 +72,23 @@ hashes = 1024
 
 # --- Compression ---
 
-# The bits written so far: whole bytes in `out`, and `count` more in
-# `bits`, the first written the least significant.
+# A bit writer. `out` holds the whole bytes. `bits` holds the last `count` bits,
+# and the first of them to be written is the least significant.
 Writer = {out: List(U8), bits: Nat, count: Nat}
 
-# `value`'s low `width` bits written after the rest.
+# Writes the low `width` bits of `value`.
 put : (Writer, Nat, Nat) -> Writer
 put({out, bits, count}, value, width) ->
   flush({out, bits: bits + value.shift_left(count), count: count + width})
 
-# Every whole byte moved to `out`.
+# Moves every whole byte to `out`.
 flush : Writer -> Writer
 flush({out, bits, count}) if count >= 8 then
   flush({out: out.append(U8.wrap(bits % 256)), bits: bits / 256, count: count - 8})
 flush(writer) -> writer
 
-# The low `length` bits of `code` in the other order: a Huffman code is
-# written from its most significant bit.
+# Reverses the low `length` bits of `code`. A Huffman code is written from its
+# most significant bit.
 reversed : (Nat, Nat) -> Nat
 reversed(code, length) -> reversed_into(code, length, 0)
 
@@ -98,7 +97,7 @@ reversed_into(_, 0, done) -> done
 reversed_into(code, Succ(left), done) ->
   reversed_into(code / 2, left, done * 2 + code % 2)
 
-# A literal or length symbol under the fixed code.
+# Writes a literal or length symbol in the fixed code.
 put_symbol : (Writer, Nat) -> Writer
 put_symbol(writer, symbol)
   if symbol < 144 then put(writer, reversed(0x30 + symbol, 8), 8)
@@ -106,14 +105,15 @@ put_symbol(writer, symbol)
   if symbol < 280 then put(writer, reversed(symbol - 256, 7), 7)
   else put(writer, reversed(0xc0 + symbol - 280, 8), 8)
 
-# The last symbol whose base is no more than `value`.
+# Returns the last symbol, from `symbol` on, whose base is at most `value`.
 symbol_of : (List(Nat), Nat, Nat) -> Nat
 symbol_of(bases, value, symbol)
   if bases.get(symbol + 1).ok_or(value + 1) <= value then
     symbol_of(bases, value, symbol + 1)
   else symbol
 
-# A match: its length's symbol and extra bits, then its distance's.
+# Writes the symbol and extra bits of a match's length, and then of its
+# distance.
 put_match : (Writer, Nat, Nat) -> Writer
 put_match(writer, length, distance) -> (
   l = symbol_of(length_bases, length, 0)
@@ -134,17 +134,17 @@ put_match(writer, length, distance) -> (
 byte : (List(U8), Nat) -> Nat
 byte(input, at) -> input.get(at).ok_or(0).to_nat()
 
-# The hash of the three bytes from `at`.
+# Hashes the three bytes from `at`.
 hash : (List(U8), Nat) -> Nat
 hash(input, at) ->
   ((byte(input, at) * 64) ^ (byte(input, at + 1) * 8) ^ byte(input, at + 2)) % hashes
 
-# The chains: for each hash, the latest position that had it, plus one,
-# and for each position, the one before it with the same hash, plus one.
-# Zero is none.
+# Hash chains. `head` holds the last position with each hash. `prev` holds, for
+# each position, the one before it with the same hash. Every entry is the
+# position plus one, and zero means that there is none.
 Chains = {head: List(Nat), prev: List(Nat)}
 
-# `at` put at the head of its chain.
+# Puts `at` at the head of its chain.
 insert : (List(U8), Chains, Nat) -> Chains
 insert(input, {head, prev}, at) if at + 3 <= input.size() then (
   key = hash(input, at)
@@ -152,21 +152,21 @@ insert(input, {head, prev}, at) if at + 3 <= input.size() then (
 )
 insert(_, chains, _) -> chains
 
-# Every position from `at` below `end` inserted.
+# Inserts every position from `at` up to but not including `end`.
 insert_until : (List(U8), Chains, Nat, Nat) -> Chains
 insert_until(input, chains, at, end)
   if at < end then insert_until(input, insert(input, chains, at), at + 1, end)
   else chains
 
-# How many bytes from `a` and from `b` agree, up to `most`.
+# Counts how many bytes from `a` and from `b` agree, up to `most`.
 matching : (List(U8), Nat, Nat, Nat, Nat) -> Nat
 matching(input, a, b, count, most)
   if count < most & input.get(a + count) == input.get(b + count) then
     matching(input, a, b, count + 1, most)
   else count
 
-# The longest match for `at` along its chain from `candidate`, as its
-# length and distance, no more than `limit` links on.
+# Returns the length and distance of the longest match for `at`. Follows at most
+# `limit` links of the chain from `candidate`.
 longest : (List(U8), List(Nat), Nat, Nat, Nat, (Nat, Nat)) -> (Nat, Nat)
 longest(_, _, _, 0, _, best) -> best
 longest(_, _, _, _, 0, best) -> best
@@ -178,8 +178,8 @@ longest(input, prev, at, candidate, limit, (length, distance)) -> (
   longest(input, prev, at, prev.get(from).ok_or(0), limit - 1, best)
 )
 
-# The symbols from `at` on: a match of three bytes or more where the
-# chain finds one, and a literal where it does not.
+# Writes the symbols from `at` on. Writes a match if the chain has one of three
+# bytes or more, and a literal otherwise.
 compress_from : (List(U8), Chains, Nat, Writer) -> Writer
 compress_from(input, _, at, writer) if at >= input.size() then put_symbol(writer, 256)
 compress_from(input, chains, at, writer) -> (
@@ -197,7 +197,7 @@ compress_from(input, chains, at, writer) -> (
   )
 )
 
-# One final block under the fixed code, its last byte filled with zeros.
+# Writes one final block in the fixed code, and fills its last byte with zeros.
 compress : List(U8) -> List(U8)
 compress(input) -> (
   chains = {head: List.repeat(0, hashes), prev: List.repeat(0, input.size())}
@@ -208,25 +208,25 @@ compress(input) -> (
 
 # --- Decompression ---
 
-# The bit at `at`, counting from the first byte's least significant.
+# Returns the bit at `at`. Bit 0 is the least significant bit of the first byte.
 bit : (List(U8), Nat) -> Nat
 bit(input, at) -> (byte(input, at >> 3) >> (at & 7)) & 1
 
-# `count` bits from `at`, the first the least significant.
+# Reads `count` bits from `at`, with the first as the least significant.
 bits : (List(U8), Nat, Nat) -> Nat
 bits(_, _, 0) -> 0
 bits(input, at, Succ(count)) -> bit(input, at) + 2 * bits(input, at + 1, count)
 
-# `count` more bits of a Huffman code from `at`, the first the most
-# significant, after `code`.
+# Reads `count` more bits of a Huffman code after `code`, with the first as the
+# most significant.
 code_bits : (List(U8), Nat, Nat, Nat) -> Nat
 code_bits(_, _, 0, code) -> code
 code_bits(input, at, Succ(count), code) ->
   code_bits(input, at + 1, count, code * 2 + bit(input, at))
 
-# A literal or length symbol under the fixed code, and the bit after it:
-# its codes are seven, eight or nine bits long, and each length's codes
-# follow the shorter ones'.
+# Reads a literal or length symbol in the fixed code, and returns it with the
+# position after it. A code has seven, eight or nine bits. The codes of each
+# length come after the shorter ones.
 literal_symbol : (List(U8), Nat) -> (Nat, Nat)
 literal_symbol(input, at) -> (
   seven = code_bits(input, at, 7, 0)
@@ -239,9 +239,9 @@ literal_symbol(input, at) -> (
 
 InflateError = [BadBlock, BadSymbol, BadDistance]
 
-# The block's symbols from `at` to its end, appended to `out`. A stream
-# read further than its last byte's bits is corrupt: past the end every
-# bit reads zero, so no well formed stream gets there.
+# Appends the block's symbols from `at` on to `out`. Every bit past the end
+# reads as zero. A well-formed stream ends within its last byte, so a position
+# far past the end means that the stream is corrupt.
 symbols : (List(U8), Nat, List(U8)) -> Result(List(U8), InflateError)
 symbols(input, at, out) -> (
   if at > input.size() * 8 + 64 return Error(BadBlock)
@@ -260,21 +260,21 @@ symbols(input, at, out) -> (
   symbols(input, after + extra + 5 + d_extra, copy(out, out.size() - distance, length))
 )
 
-# `length` bytes from `from` on appended. A match that ends before what it
-# writes is a run of `out` joined to it; one that overlaps what it writes
-# repeats it, a byte at a time.
+# Appends `length` bytes from `from` on. A match that ends before the new bytes
+# is a slice of `out`. A match that overlaps them repeats itself, so it is
+# copied one byte at a time.
 copy : (List(U8), Nat, Nat) -> List(U8)
 copy(out, from, length)
   if from + length <= out.size() then out.concat(out.drop(from).keep(length))
   else repeat(out, from, length)
 
-# `left` bytes from `from` on appended, one at a time.
+# Appends `left` bytes from `from` on, one at a time.
 repeat : (List(U8), Nat, Nat) -> List(U8)
 repeat(out, _, 0) -> out
 repeat(out, from, Succ(left)) ->
   repeat(out.append(out.get(from).ok_or(0)), from + 1, left)
 
-# The bytes of a stream of fixed blocks.
+# Decompresses a stream of blocks in the fixed code.
 inflate : List(U8) -> Result(List(U8), InflateError)
 inflate(input) -> blocks(input, 0, [])
 
@@ -287,7 +287,7 @@ blocks(input, at, out) -> (
 
 # --- Checking ---
 
-# CRC-32 as zlib computes it, through a table of 256.
+# Computes the CRC-32 that zlib uses, with a table of 256 entries.
 crc32 : List(U8) -> U32
 crc32(bytes) -> (
   table = List.range(256).map(|n| crc_entry(U32.wrap(n), 8))
@@ -314,7 +314,8 @@ report(size) -> (
 
 expect text(30) == "the and dog and and lazy big a".to_utf8()
 expect crc32("123456789".to_utf8()) == 0xcbf43926
-# Python's zlib.compress(b"a", wbits=-15), and "abcabcabcabc" with a match.
+# Python's `zlib.compress(b"a", wbits=-15)` returned the first of these streams.
+# The second is "abcabcabcabc" with a match.
 expect compress("a".to_utf8()) == [0x4b, 0x04, 0x00]
 expect inflate([0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00])
   == Ok("abcabcabcabc".to_utf8())

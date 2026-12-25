@@ -52,6 +52,8 @@ pub enum Opcode<X> {
     ShiftDown,
     RotateLeft,
     CountBits,
+    /// [`faun_machine::ir::Op::SwapBytes`], whose immediate gives the bits.
+    SwapBytes,
     Equal,
     Below,
     Load,
@@ -95,6 +97,14 @@ impl<X> Opcode<X> {
             Self::LoadOutgoing | Self::StoreOutgoing | Self::LoadIncoming | Self::StoreIncoming
         )
     }
+}
+
+/// One of the values an instruction names, whose registers a target decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    Result,
+    /// The first operand is at zero.
+    Operand(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,16 +1,18 @@
-//! Counted cells kept in runs of cells of one size. Enter through
-//! [`Runs::append`].
+//! Keeps counted cells of the same size together in runs, so that a cell
+//! doesn't need to store its size. Enter through [`Runs::append`].
 //!
-//! A cell is its count, then its fields; its size is known wherever it is
-//! built or given up, so it keeps none. Cells of one size lie end to end in
-//! runs, each an ordinary block of the heap whose count says it is a run:
-//! its words are the block's size, that count, the size of its cells and
-//! the next run of that size, then the cells. A cell's address, as the
-//! program holds it, is one word before the cell, where a block's size
-//! would be, so its count and fields lie where every cell's do. A free cell
-//! counts zero and holds the next free cell of its size in its first word
-//! of fields. The free list uses the same addresses as program values.
-//! Before the heap grows, runs whose cells are all free go back to it.
+//! A run is an ordinary block of the heap. It starts with four words: the
+//! block's size, a count that marks it as a run, the size of its cells, and
+//! the next run of that size. The cells follow directly after each other, each
+//! with its count and then its fields.
+//!
+//! The program holds a cell by the address one word before it. In an ordinary
+//! block, that word contains the size, so counts and fields have the same
+//! offsets in both.
+//!
+//! A free cell has a count of zero, and its first field links to the next free
+//! cell of its size. Before the heap grows, runs without a cell in use are
+//! returned to it, apart from the newest run of each size.
 
 use super::super::natural::RunsHeap;
 use super::super::packing::Packed;
@@ -23,7 +25,7 @@ use super::{A, W, number};
 #[path = "runs_tests.rs"]
 mod tests;
 
-/// The words of a size's slot in the globals.
+/// The words of the slot that each cell size has in the globals.
 const HEAD: i32 = 0;
 const FILLED: i32 = 1;
 const END: i32 = 2;
@@ -31,10 +33,10 @@ const NEWEST: i32 = 3;
 const NEXT_BYTES: i32 = 4;
 const SLOT_WORDS: u64 = 5;
 
-/// The words before a run's first cell.
+/// The number of words before a run's first cell.
 const RUN_WORDS: u64 = 4;
 
-/// The cells of a program in runs: a slot in the globals for each size.
+/// The runs of all cell sizes, with a slot in the globals for each size.
 #[derive(Clone, Debug)]
 pub(in crate::ir) struct Runs {
     slots: Vec<Slot>,
@@ -49,10 +51,8 @@ struct Slot {
 }
 
 impl Runs {
-    /// Lay out a slot for each of `sizes`, in bytes, and define the routine
-    /// taking a cell and `sweep`, declared before, giving back empty runs.
-    /// `allocate` takes a block from the heap; `run` is the count that marks
-    /// a run.
+    /// Adds a slot for each of `sizes`, in bytes, and defines `cell.take` and
+    /// the sweep that `heap` declares.
     pub(in crate::ir) fn append(
         program: &mut Program,
         sizes: Vec<u64>,
@@ -76,34 +76,32 @@ impl Runs {
         runs
     }
 
-    /// Where the slots lie, how many there are, and how wide each is, for
-    /// a test walking the heap.
+    /// Returns the first slot, the number of slots and the size of each, for a
+    /// test that walks the heap.
     pub(in crate::ir) fn table(&self) -> (DataId, usize, u64) {
         (self.slots[0].data, self.slots.len(), SLOT_WORDS * self.word)
     }
 
-    /// The bytes a cell of `fields` bytes of fields takes: its count and
-    /// its fields, in whole words, and never less than two words, so that
-    /// a free cell holds the next.
+    /// Returns the size of a cell with `fields` bytes of fields, in whole
+    /// words. It is at least two words, so that a free cell has room for its
+    /// link.
     pub(in crate::ir) const fn cell_bytes(fields: u64, word: u64) -> u64 {
         let bytes = (word + fields).div_ceil(word) * word;
         if bytes < 2 * word { 2 * word } else { bytes }
     }
 
-    /// The bytes a cell of `packed` takes.
     pub(in crate::ir) const fn size_of(&self, packed: &Packed) -> u64 {
         Self::cell_bytes(packed.size, self.word)
     }
 
-    /// A new cell of `size` bytes, counted once, as the program holds it.
+    /// Allocates a cell of `size` bytes with a count of one.
     pub(in crate::ir) fn allocate(&self, b: &mut Builder<'_>, size: u64) -> ValueId {
         let slot = self.slot(b, size);
         let bytes = number(b, size);
         b.call_one(self.take, &[slot, bytes])
     }
 
-    /// Give back the cell of `size` bytes the program holds as `object`,
-    /// whose last claim is gone.
+    /// Frees a cell of `size` bytes after its last claim is released.
     pub(in crate::ir) fn free(&self, b: &mut Builder<'_>, object: ValueId, size: u64) {
         let slot = self.slot(b, size);
         let head = b.load(Width::Word, slot, Offset::Words(HEAD));
@@ -123,8 +121,9 @@ impl Runs {
         b.address_of(slot.data)
     }
 
-    /// `cell.take(slot, size)`: the first free cell of the slot's size, or
-    /// the next of the run being filled, or the first of a new run.
+    /// Defines `cell.take(slot, size)`. It returns a free cell if there is
+    /// one, then the next unused cell of the newest run, and otherwise the
+    /// first cell of a new run.
     fn define_take(&self, program: &mut Program, heap: RunsHeap) {
         let run = program.declare("cell.run", &[A, W], &[A]);
         self.define_run(program, run, heap);
@@ -155,8 +154,8 @@ impl Runs {
         });
     }
 
-    /// `cell.run(slot, size)`: the first cell of a new run of the slot's
-    /// size, which the slot fills next.
+    /// Defines `cell.run(slot, size)`, which allocates a run and returns its
+    /// first cell.
     fn define_run(&self, program: &mut Program, run: FunctionId, heap: RunsHeap) {
         let word = self.word;
         program.define(run, |b, args| {
@@ -197,9 +196,11 @@ impl Runs {
         });
     }
 
-    /// `cell.sweep()`: give every run but the newest of each size whose
-    /// cells are all free back to the heap, and list the free cells of the
-    /// rest anew. Returns how many bytes of runs went back.
+    /// Defines `cell.sweep()`, which returns runs without a cell in use to the
+    /// heap, apart from the newest run of each size.
+    ///
+    /// It rebuilds the lists of free cells from the runs that stay, and
+    /// returns the number of bytes freed.
     fn define_sweep(&self, program: &mut Program, heap: RunsHeap) {
         let count = u64::try_from(self.slots.len()).expect("a few sizes");
         let stride = SLOT_WORDS * self.word;
@@ -240,7 +241,6 @@ impl Slot {
     }
 }
 
-/// The sweep of one size's runs, through the slot at `slot`.
 #[derive(Clone, Copy)]
 struct Sweep {
     slot: ValueId,
@@ -249,8 +249,8 @@ struct Sweep {
 }
 
 impl Sweep {
-    /// Sweep the size's runs, and return `given` and the bytes of those
-    /// that went back.
+    /// Sweeps the runs of one size. Returns `given` plus the number of bytes
+    /// freed.
     fn size(self, b: &mut Builder<'_>, given: ValueId) -> ValueId {
         let slot = self.slot;
         let newest = b.load(Width::Word, slot, Offset::Words(NEWEST));
@@ -284,8 +284,8 @@ impl Sweep {
         state[1]
     }
 
-    /// List the free cells of the run at `run` onto `head`, and say whether
-    /// any is in use. The newest run is filled only to where the slot says.
+    /// Adds the free cells of a run to the list that starts at `head`. Returns
+    /// the new head and whether any cell is in use.
     fn cells(
         self,
         b: &mut Builder<'_>,
@@ -327,7 +327,8 @@ impl Sweep {
     }
 }
 
-/// The address of a cell in the free list and in program values.
+/// Returns the address by which the program and the free list hold the cell
+/// whose count is at `count`.
 fn held_at(b: &mut Builder<'_>, count: ValueId, word: u64) -> ValueId {
     let word = number(b, word);
     let object = b.binary(Binary::Sub, count, word);
@@ -335,8 +336,8 @@ fn held_at(b: &mut Builder<'_>, count: ValueId, word: u64) -> ValueId {
 }
 
 impl Sweep {
-    /// Where the cells of the run at `run` end: where the slot says, for
-    /// the newest run, which is being filled.
+    /// Returns the end of the run's cells that have been handed out. The newest
+    /// run may not be full yet, so its end comes from the slot.
     fn filled_to(self, b: &mut Builder<'_>, run: ValueId, newest: ValueId) -> ValueId {
         let slot = self.slot;
         let named = b.convert(W, run);
@@ -357,7 +358,6 @@ impl Sweep {
     }
 }
 
-/// The address `bytes` bytes past `object`.
 fn offset(b: &mut Builder<'_>, object: ValueId, bytes: u64) -> ValueId {
     let bytes = number(b, bytes);
     byte_offset(b, object, bytes)

@@ -1,37 +1,35 @@
-//! What a loop hands itself unchanged, read from before the loop instead.
+//! Moves values that a loop never changes out of its parameters.
 //!
-//! A walk lowered to a loop carries every parameter round, those it hands
-//! itself as they came among them: a record of settings, a table's address,
-//! a bound. Carried, each is made afresh where the loop starts every time
-//! round, so a register allocator that has to keep it in memory writes it
-//! there every time round as well, and a loop holding more of them than
-//! there are registers stores them all each round to read a few back. Read
-//! from where it was made before the loop, it is the same value, made once,
-//! and kept in memory, if it must be, by one store before the loop.
+//! Lowering a recursive walk to a loop makes every argument a loop parameter,
+//! even one that every round passes on unchanged, such as a table's address or
+//! a bound. Each round then makes the value again. If the loop has more
+//! parameters than there are registers, each round also writes them to memory.
+//! The body can read the value from before the loop instead, where it is made
+//! and stored once.
 //!
-//! This runs once legalization has written every claim out, so a value is
-//! a word or an address and nothing more: reading one from before the loop
-//! rather than through its state changes nothing but where it is held.
-//! Before that, a value holding a claim has to iterate in the state, which
-//! is what holds the claim.
+//! This runs after legalization, when every claim is written out and a value is
+//! just a word or an address. Before that, a value with a claim has to be a
+//! loop parameter, because the parameter holds the claim.
 //!
-//! A parameter goes where every `Continue` of its loop hands it either
-//! itself or what started it. A branch or a loop within may choose between
-//! them. Removing one parameter can expose another, so repeat until nothing
-//! changes. A parameter with no readers can also go, even if its value
-//! changes, and so can one read only by the arithmetic making its next
-//! value, as a count left behind once a loop tests an index instead. One
-//! that starts and steps as an earlier one does is read from that one, as
-//! where a walk numbers items and counts them too.
-//! Its incoming computations stay in place until pruning decides which ones
-//! are safe to remove.
+//! A parameter is removed if one of these is true:
+//!
+//! - Every `Continue` passes the parameter itself or its initial value. A
+//!   nested branch or loop may choose between the two.
+//! - Nothing reads it, or only the arithmetic that computes its next value
+//!   does. This happens to a count when the loop tests an index instead.
+//! - An earlier parameter starts at the same value and has the same constant
+//!   added each round. The body reads that one instead.
+//!
+//! Removing one parameter can make another removable, so the pass repeats until
+//! nothing changes. The computations of removed values stay in place, and
+//! pruning decides which of them are safe to delete.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Exit, Op, Program, Range, RegionId, Terminator, ValueId};
 
-/// `source` with each loop's unchanging state read from before the loop.
+/// Returns `source` with the unchanging loop parameters removed.
 #[must_use]
 pub fn steady(source: &Program) -> Program {
     steady_if_needed(source).unwrap_or_else(|| source.clone())
@@ -54,27 +52,26 @@ struct LoopEntry {
     body: RegionId,
 }
 
-/// What the body reads for a loop parameter.
+/// The value that the body reads for a loop parameter.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Read {
-    /// The parameter, which stays.
+    /// The parameter itself, which is kept.
     Itself,
-    /// What started it.
+    /// The parameter's initial value.
     Start,
-    /// The earlier parameter of the loop at this position, always equal to it.
+    /// The earlier parameter at this position, which is always equal.
     Earlier(usize),
 }
 
-/// Loop parameters that can be replaced by their initial values or by one
-/// another.
+/// The loop parameters that can be removed.
 struct Found {
     dropped: HashMap<RegionId, Vec<Read>>,
     same: Vec<Option<ValueId>>,
-    /// The values each result of a branch or a loop is chosen from.
+    /// The values that each result of a branch or a loop can have.
     choices: HashMap<ValueId, Vec<ValueId>>,
 }
 
-/// The most values followed to where one came from.
+/// The most values to follow when tracing where a value came from.
 const MOST_FOLLOWED: usize = 32;
 
 impl Found {
@@ -103,8 +100,8 @@ impl Found {
         found
     }
 
-    /// Note what the results of a branch or a loop are chosen from, and return
-    /// how the loop is entered.
+    /// Records the values that the results of a branch or a loop can have.
+    /// Returns an entry if `op` is a loop.
     fn record(&mut self, source: &Program, op: Op, results: &[ValueId]) -> Option<LoopEntry> {
         match op {
             Op::If {
@@ -112,8 +109,8 @@ impl Found {
                 else_region,
                 ..
             } => {
-                // Both arms can forward the same buffer even when one
-                // writes to it. The store stays inside its arm.
+                // Both arms can yield the same buffer even if one writes to it,
+                // because the store stays inside that arm.
                 let (a, b) = (source.yielded(then_region)?, source.yielded(else_region)?);
                 for ((&x, &y), &result) in a.iter().zip(b).zip(results) {
                     if x == y && source.class(x) == source.class(result) {
@@ -139,7 +136,7 @@ impl Found {
         }
     }
 
-    /// What `value` is, following what each parameter that goes is.
+    /// Returns the value that is read for `value` once parameters are removed.
     fn canonical(&self, mut value: ValueId) -> ValueId {
         while let Some(same) = self.same[value.index()] {
             value = same;
@@ -147,8 +144,8 @@ impl Found {
         value
     }
 
-    /// Whether every value `value` can be is one `accepts` does, following
-    /// the branches and loops it was chosen by.
+    /// Returns whether `accepts` holds for every value that `value` can have,
+    /// tracing it through branches and loops.
     fn always(&self, value: ValueId, accepts: impl Fn(ValueId) -> bool) -> bool {
         let mut followed = vec![self.canonical(value)];
         let mut at = 0;
@@ -173,9 +170,9 @@ impl Found {
         true
     }
 
-    /// Drop every parameter of the loop of `body`, started with `initial`
-    /// and passed `rounds` where it iterates, that each round hands
-    /// itself or what started it. Whether any went.
+    /// Marks the parameters of one loop that can be removed, and returns
+    /// whether there were any. `rounds` has the values that each `Continue`
+    /// passes.
     fn settle(
         &mut self,
         source: &Program,
@@ -212,8 +209,8 @@ impl Found {
         changed
     }
 
-    /// Whether the later of `pair` starts as the earlier does and every
-    /// round adds the same constant to each. The earlier has to stay.
+    /// Returns whether two parameters start equal and every round adds the same
+    /// constant to both. The earlier one must be kept.
     fn steps_with(
         &self,
         source: &Program,
@@ -244,12 +241,11 @@ impl Found {
     }
 }
 
-/// Who reads each value: how many times, and for a value an arithmetic
-/// step makes, the operands of that step.
+/// The number of reads of each value, and the operands of each value that an
+/// arithmetic operation computes.
 struct Reads {
     counts: Vec<usize>,
     steps: Vec<Option<[ValueId; 2]>>,
-    /// The operands of each sum.
     added: Vec<Option<[ValueId; 2]>>,
 }
 
@@ -262,9 +258,9 @@ impl Reads {
         }
     }
 
-    /// Whether nothing reads `param`, the parameter at `at`, but what makes
-    /// its own next value, which only its own place of each round reads: a
-    /// count down nothing tests, say. Nothing else needs it to iterate.
+    /// Returns whether the parameter `param` at `at` is only read to compute
+    /// its own next value. That value must be passed on only in the same
+    /// position.
     fn only_by_itself(&self, param: ValueId, at: usize, rounds: &[Vec<ValueId>]) -> bool {
         if self.counts[param.index()] == 0 {
             return true;
@@ -272,7 +268,8 @@ impl Reads {
         let Some(stepped) = self.steps_of(param, at, rounds) else {
             return false;
         };
-        // How many times each round passes `value`, in its own place and in all.
+        // The number of times a round passes `value`, in position `at` or in
+        // any.
         let passed = |value: ValueId, own: bool| -> usize {
             rounds
                 .iter()
@@ -291,8 +288,8 @@ impl Reads {
         }) && self.counts[param.index()] == reading + passed(param, true)
     }
 
-    /// The steps each round makes `param`'s next value by, if each round
-    /// passes it on unchanged or made by a step reading it.
+    /// Returns the operations that compute `param`'s next value. Returns `None`
+    /// if a round passes a value that isn't `param` or computed from it.
     fn steps_of(&self, param: ValueId, at: usize, rounds: &[Vec<ValueId>]) -> Option<Vec<ValueId>> {
         let mut stepped: Vec<ValueId> = Vec::new();
         for values in rounds {
@@ -309,7 +306,7 @@ impl Reads {
     }
 }
 
-/// The operands of each value a step of a `wanted` operation makes.
+/// The operands of each value that a `wanted` operation computes.
 fn steps(source: &Program, wanted: impl Fn(Binary) -> bool) -> Vec<Option<[ValueId; 2]>> {
     let mut steps = vec![None; source.values_count()];
     for (op, results) in source.ops.iter().zip(&source.results) {
@@ -323,11 +320,9 @@ fn steps(source: &Program, wanted: impl Fn(Binary) -> bool) -> Vec<Option<[Value
     steps
 }
 
-/// The rewrite: each loop started and forwarded without what goes, which
-/// its body reads from before it.
 struct Steady {
     dropped: HashMap<RegionId, Vec<Read>>,
-    /// What each loop being written keeps, innermost last.
+    /// The parameters that each enclosing loop removes, innermost last.
     loops: Vec<Option<Vec<bool>>>,
 }
 
@@ -344,9 +339,10 @@ impl Pass for Steady {
         };
         let before = started(rebuild, b, initial, body);
         let dropped: Vec<bool> = reads.iter().map(|&read| read != Read::Itself).collect();
-        let start: Vec<ValueId> = kept(&before, &dropped);
+        let start = kept(&before, &dropped);
+        let held = kept(&rebuild.held(body), &dropped);
         self.loops.push(Some(dropped.clone()));
-        let fresh = b.loop_(&start, &rebuild.classes(results), |b, now| {
+        let fresh = b.loop_at(&held, &start, &rebuild.classes(results), |b, now| {
             let mut own = within(&before, &dropped, now);
             for (at, &read) in reads.iter().enumerate() {
                 if let Read::Earlier(earlier) = read {
@@ -374,8 +370,8 @@ impl Pass for Steady {
     }
 }
 
-/// What starts the loop of `body`, each at the class the loop holds it at,
-/// which is what its body reads where a parameter goes.
+/// Returns the initial values of a loop, converted to the classes of its
+/// parameters. The body reads these for the removed parameters.
 pub(super) fn started(
     rebuild: &Rebuild<'_>,
     b: &mut Builder,
@@ -399,8 +395,8 @@ pub(super) fn started(
         .collect()
 }
 
-/// The values whose parameters stay.
-pub(super) fn kept(values: &[ValueId], dropped: &[bool]) -> Vec<ValueId> {
+/// Returns the `values` of the parameters that are kept.
+pub(super) fn kept<T: Copy>(values: &[T], dropped: &[bool]) -> Vec<T> {
     values
         .iter()
         .zip(dropped)
@@ -409,8 +405,8 @@ pub(super) fn kept(values: &[ValueId], dropped: &[bool]) -> Vec<ValueId> {
         .collect()
 }
 
-/// What the body reads for each parameter of a loop started with `before`:
-/// what started it where it goes, and the loop's own `now` where it stays.
+/// Returns the value that the body reads for each parameter: the one in
+/// `before` if the parameter is removed, and otherwise the next one in `now`.
 pub(super) fn within(before: &[ValueId], dropped: &[bool], now: &[ValueId]) -> Vec<ValueId> {
     let mut now = now.iter();
     before

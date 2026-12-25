@@ -1,16 +1,35 @@
-//! A tied operand can take its result's register. An argument can take
-//! its parameter's. Collect these links once, before propagating requests
-//! and the registers that would be clobbered along the way.
+//! Finds which registers suit each value before allocation starts.
+//!
+//! A call may need its first argument in a certain register, and a float
+//! instruction needs its operands in float registers. Computing a value there
+//! in the first place saves a move.
+//!
+//! The same registers suit related values. If `v1` is tied to `v2`, meaning
+//! that the instruction writes `v2` over `v1`, then a register that suits
+//! `v2` suits `v1`. The same is true of an argument and the block parameter
+//! it is passed to. [`propagate`] applies this along whole chains of such
+//! links.
 
-use super::called::Called;
-use super::{
-    BlockId, Code, Constraint, Inst, Liveness, PassedAs, RegSet, Register, Terminator, VReg, edges,
-};
-use crate::FunctionId;
+use super::called::Clobbers;
+use super::code::Edge;
+use super::{BlockId, Code, Constraint, Input, Inst, Liveness, Terminator, VReg};
+use crate::{FunctionId, RegSet, Register};
 
+/// For each value, the register that suits it and the block parameters it is
+/// passed to.
 pub(super) struct Preferences<R> {
+    /// The one register that suits each value. If its uses need different
+    /// fixed registers, it has none of its own, but may still get one through
+    /// a link.
     pub(super) registers: Vec<Option<R>>,
+    /// The block parameters that each value is passed to.
     pub(super) passed: Vec<Vec<PassedAs>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PassedAs {
+    pub(super) target: BlockId,
+    pub(super) param: VReg,
 }
 
 #[derive(Clone, Copy)]
@@ -24,9 +43,8 @@ impl<R: Register> Preferences<R> {
         let mut passed = vec![Vec::new(); code.values];
         let mut preferences = Vec::new();
         for block in &code.blocks {
-            for (target, args) in edges(block.terminator) {
-                let params = &code.block_params[code.blocks[target].params.range()];
-                for (&arg, &param) in code.operands[args.range()].iter().zip(params) {
+            for Edge { target, args } in block.terminator.edges() {
+                for (&arg, &param) in code.args(args).iter().zip(code.params(target)) {
                     passed[arg.index()].push(PassedAs { target, param });
                     preferences.push(Link {
                         input: arg,
@@ -42,8 +60,9 @@ impl<R: Register> Preferences<R> {
     }
 }
 
-/// Every pass changes at least one value or finishes. The first preference
-/// wins, so visit parameters first and ties in reverse instruction order.
+/// Calls `learn` on each link until no call returns true. This takes fewer
+/// passes if the links at the end of a chain come first, so callers list
+/// instructions from last to first.
 fn propagate(links: &[Link], mut learn: impl FnMut(usize, usize) -> bool) {
     loop {
         let mut changed = false;
@@ -58,12 +77,15 @@ fn propagate(links: &[Link], mut learn: impl FnMut(usize, usize) -> bool) {
 
 fn first_tie<R: Register>(code: &Code<R>, inst: &Inst) -> Option<Link> {
     let result = inst.result?;
-    let &input = code.operands[inst.operands.range()].first()?;
-    (code.spec(inst, 1)?.constraint == Constraint::Tied(0)).then_some(Link { input, result })
+    let &input = code.reads(inst).first()?;
+    (code.read_specs(inst).first()?.constraint == Constraint::Tied)
+        .then_some(Link { input, result })
 }
 
 fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec<Option<R>> {
-    // A disagreement cancels the direct request. A tie can still supply one.
+    // `Some(None)` marks a value whose uses need different registers. A value
+    // keeps the first register it gets, so links to parameters come before
+    // ties.
     let mut requested = vec![None; code.values];
     let mut request = |value: VReg, reg: R| {
         let entry = &mut requested[value.index()];
@@ -75,8 +97,7 @@ fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec
     };
     for inst in code.instructions.iter().rev() {
         links.extend(first_tie(code, inst));
-        let uses = &code.specs[inst.specs.range()][usize::from(inst.result.is_some())..];
-        for (&value, spec) in code.operands[inst.operands.range()].iter().zip(uses) {
+        for (&value, spec) in code.reads(inst).iter().zip(code.read_specs(inst)) {
             if let Constraint::Fixed(reg) = spec.constraint {
                 request(value, reg);
             }
@@ -103,15 +124,14 @@ fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec
     preferred
 }
 
-/// Each value that `blocks` pass to a block that does not read it as itself,
-/// and what it is there.
+/// A link for each argument that `blocks` pass and that isn't live in the
+/// target block, in reverse order.
 fn passed_on<R: Register>(code: &Code<R>, live: &Liveness, blocks: &[BlockId]) -> Vec<Link> {
     let mut links = Vec::new();
-    for &id in blocks {
-        for (target, args) in edges(code.blocks[id].terminator) {
-            let params = &code.block_params[code.blocks[target].params.range()];
+    for &id in blocks.iter().rev() {
+        for Edge { target, args } in code.blocks[id].terminator.edges() {
             let entering = live.live(live.blocks[target.index()].entry);
-            for (&input, &result) in code.operands[args.range()].iter().zip(params) {
+            for (&input, &result) in code.args(args).iter().zip(code.params(target)) {
                 if input != result && !entering.contains(input) {
                     links.push(Link { input, result });
                 }
@@ -121,17 +141,24 @@ fn passed_on<R: Register>(code: &Code<R>, live: &Liveness, blocks: &[BlockId]) -
     links
 }
 
-/// The registers overwritten while each value of `function`, or what it is
-/// passed on as, is live.
+/// Adds to `hazards` the registers that each value of `function` can't stay
+/// in, because they are overwritten while the value is live. If its last use
+/// passes it to a parameter or ties it to a result, that one's hazards are
+/// added too.
 pub(super) fn find_hazards<R: Register>(
-    code: &Code<R>,
-    live: &Liveness,
-    called: &Called,
+    input: Input<'_, R>,
+    clobbers: &Clobbers,
     function: FunctionId,
     hazards: &mut [RegSet],
 ) {
-    let mut links = passed_on(code, live, called.blocks(function));
-    for id in called.blocks(function).iter().rev() {
+    let Input {
+        code,
+        liveness: live,
+        flow,
+    } = input;
+    let blocks = &flow.functions[function.index()];
+    let mut links = passed_on(code, live, blocks);
+    for id in blocks.iter().rev() {
         let layout = &live.blocks[id.index()];
         for points in layout.instructions.iter().rev() {
             let inst = &code.instructions[points.instruction];
@@ -141,66 +168,82 @@ pub(super) fn find_hazards<R: Register>(
             {
                 links.push(link);
             }
-            let mut disturbed = called.clobbers(points.instruction).0 | inst.scratch.0;
-            for spec in &code.specs[inst.specs.range()] {
-                if let Constraint::Fixed(reg) = spec.constraint {
-                    disturbed |= RegSet::of(&[reg]).0;
-                }
-            }
-            if disturbed == 0 {
+            keep_operands_apart(code, inst, hazards);
+            let disturbed = clobbers[points.instruction]
+                .union(inst.scratch)
+                .union(code.fixed_registers(inst));
+            if disturbed.is_empty() {
                 continue;
             }
-            // Liveness removes only the result between the late and early points.
+            // At the late point, every live value except the result is live
+            // across the instruction.
             for value in after.iter() {
                 if Some(value) != inst.result {
-                    hazards[value.index()].0 |= disturbed;
+                    hazards[value.index()] |= disturbed;
                 }
             }
         }
     }
     propagate(&links, |input, result| {
-        let before = hazards[input].0;
-        hazards[input].0 |= hazards[result].0;
-        hazards[input].0 != before
+        let (before, added) = (hazards[input], hazards[result]);
+        hazards[input] |= added;
+        !added.is_subset(before)
     });
 }
 
-/// The registers each value is to be in.
+/// Adds each register that `inst` reads an operand in to the hazards of its
+/// other operands. `mulx` reads one factor in rdx, so the other factor can't
+/// be there.
+fn keep_operands_apart<R: Register>(code: &Code<R>, inst: &Inst, hazards: &mut [RegSet]) {
+    let operands = code.reads(inst);
+    for (&fixed, spec) in operands.iter().zip(code.read_specs(inst)) {
+        let Constraint::Fixed(reg) = spec.constraint else {
+            continue;
+        };
+        for &value in operands.iter().filter(|&&value| value != fixed) {
+            hazards[value.index()].insert(reg);
+        }
+    }
+}
+
+/// The sets of registers that suit each value. On a machine with separate
+/// integer and float registers, this is usually one set or the other.
 pub(super) struct Banks {
-    /// Where it is kept: the bank it is defined in, and there what its first
-    /// use takes. A later use taking another bank gets a transfer.
+    /// The registers to keep each value in. This starts as the set that its
+    /// definition allows. Each use narrows it, from first to last, unless no
+    /// register would be left. Links to results and parameters narrow it
+    /// further.
     pub(super) homes: Vec<RegSet>,
-    /// Those every instruction reading it takes.
+    /// The registers that every instruction reading the value allows. This is
+    /// empty if they disagree.
     pub(super) uses: Vec<RegSet>,
 }
 
-/// `set`, and of that only what is in `by` if anything is.
+/// The intersection of `set` and `by`, or `set` if they are disjoint.
 const fn narrowed(set: RegSet, by: RegSet) -> RegSet {
-    match set.0 & by.0 {
-        0 => set,
-        both => RegSet(both),
-    }
+    let both = set.intersection(by);
+    if both.is_empty() { set } else { both }
 }
 
 pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
     let file = RegSet::of(&code.registers);
     let mut homes = vec![file; code.values];
     let mut uses = vec![file; code.values];
-    // What the first use takes, and of that what each later one takes too.
+    // The registers that the first use allows, narrowed by each later use
+    // that overlaps them.
     let mut agreed = vec![file; code.values];
     let mut ties = Vec::new();
     for (&value, spec) in code.block_params.iter().zip(&code.block_param_specs) {
-        homes[value.index()].0 &= spec.allowed.0;
+        homes[value.index()] &= spec.allowed;
     }
     for inst in code.instructions.iter().rev() {
-        let mut specs = code.specs[inst.specs.range()].iter();
-        if let Some(value) = inst.result {
-            homes[value.index()].0 &= specs.next().expect("result spec").allowed.0;
+        if let (Some(value), Some(spec)) = (inst.result, code.result_spec(inst)) {
+            homes[value.index()] &= spec.allowed;
         }
-        for (&input, spec) in code.operands[inst.operands.range()].iter().zip(specs) {
-            uses[input.index()].0 &= spec.allowed.0;
+        for (&input, spec) in code.reads(inst).iter().zip(code.read_specs(inst)) {
+            uses[input.index()] &= spec.allowed;
             agreed[input.index()] = narrowed(spec.allowed, agreed[input.index()]);
-            if spec.constraint == Constraint::Tied(0) {
+            if spec.constraint == Constraint::Tied {
                 ties.push(Link {
                     input,
                     result: inst.result.expect("verified tie"),
@@ -213,8 +256,8 @@ pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
             condition, allowed, ..
         } = block.terminator
         {
-            uses[condition.index()].0 &= allowed.0;
-            agreed[condition.index()].0 &= allowed.0;
+            uses[condition.index()] &= allowed;
+            agreed[condition.index()] &= allowed;
         }
     }
     for (home, agreed) in homes.iter_mut().zip(agreed) {
@@ -224,10 +267,9 @@ pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
     Banks { homes, uses }
 }
 
-/// A value read once, by an instruction that writes its result over it, or
-/// passed to a block, takes the bank the result or parameter has where both
-/// allow it: a load that only feeds a float parameter then loads straight
-/// into a vector register rather than through an integer one.
+/// Narrows the set of a value to match the parameter it is passed to, or the
+/// result it is tied to if it has no other reader. A load that only feeds a
+/// float parameter then writes a float register directly.
 fn narrow_ties<R: Register>(code: &Code<R>, ties: &mut Vec<Link>, homes: &mut [RegSet]) {
     let mut reads = vec![0u8; code.values];
     for &value in &code.operands {
@@ -240,17 +282,16 @@ fn narrow_ties<R: Register>(code: &Code<R>, ties: &mut Vec<Link>, homes: &mut [R
     }
     ties.retain(|link| reads[link.input.index()] == 1);
     for block in &code.blocks {
-        for (target, args) in edges(block.terminator) {
-            let params = &code.block_params[code.blocks[target].params.range()];
-            for (&input, &result) in code.operands[args.range()].iter().zip(params) {
+        for Edge { target, args } in block.terminator.edges() {
+            for (&input, &result) in code.args(args).iter().zip(code.params(target)) {
                 ties.push(Link { input, result });
             }
         }
     }
     propagate(ties, |input, result| {
-        let common = homes[input].0 & homes[result].0;
-        if common != 0 && common != homes[input].0 {
-            homes[input].0 = common;
+        let common = homes[input].intersection(homes[result]);
+        if !common.is_empty() && common != homes[input] {
+            homes[input] = common;
             return true;
         }
         false

@@ -1,9 +1,14 @@
-//! Recognize a comparison observed through a canonicalized floating difference.
+//! Recognizes a comparison of floats that is written as a test of the sign of
+//! their difference, after a NaN is replaced by a canonical one.
+use super::recognised::Recognised;
 use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Operation, Program, TypeShape};
 use crate::float::{Float, Format, Operation as FloatOp};
 
-/// Whether `left - right` has a nonnegative observed sign. NaNs answer yes.
-/// The signed-zero case that differs from an ordered comparison is excluded.
+/// A test of whether `left - right` has a clear sign bit. It is true for a NaN.
+///
+/// `-0 - +0` is negative zero although the operands are equal. Operands that
+/// could have these values aren't recognized, so the test is the same as an
+/// ordered comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FloatComparison {
     pub format: Format,
@@ -30,29 +35,25 @@ struct FloatLimits {
 
 struct Analysis<'a> {
     program: &'a Program,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     values: Vec<Value>,
     found: Vec<Option<FloatComparison>>,
     visited: Vec<bool>,
 }
 
-pub(super) fn analyze(
-    program: &Program,
-    operations: &[Option<Operation>],
-) -> Vec<Option<FloatComparison>> {
+pub(super) fn analyze(program: &Program, recognised: &Recognised) -> Vec<Option<FloatComparison>> {
     if !program.functions().iter().any(|f| f.float.is_some()) {
         return Vec::new();
     }
     let mut analysis = Analysis {
         program,
-        operations,
+        recognised,
         values: Vec::new(),
         found: vec![None; program.exprs_count()],
         visited: vec![false; program.exprs_count()],
     };
-    for (at, operation) in operations.iter().enumerate() {
-        let id = FnId::at(at);
-        if program.function(id).float.is_some() || operation.is_some() {
+    for id in program.function_ids() {
+        if program.function(id).float.is_some() || recognised.operation(id).is_some() {
             continue;
         }
         if let Some(body) = program.function(id).body() {
@@ -106,7 +107,7 @@ impl Analysis<'_> {
             .collect();
         if let Some(float) = self.program.function(callee).float {
             Value::Float(float, args)
-        } else if let (Some(op), &[a, b]) = (self.operations[callee.index()], args.as_slice()) {
+        } else if let (Some(op), &[a, b]) = (self.recognised.operation(callee), args.as_slice()) {
             Value::Natural(op, a, b)
         } else {
             Value::Unknown
@@ -220,7 +221,8 @@ impl Analysis<'_> {
             let Some((a, b)) = self.difference(raw, format) else {
                 continue;
             };
-            // Only -0 minus +0 is negative zero while the operands compare equal.
+            // `-0 - +0` is negative zero although the operands are equal. One
+            // operand must be a known number that rules this out.
             if self.number(a).is_none_or(|n| n & format.greatest() == sign)
                 && self.number(b).is_none_or(|n| n & format.greatest() == 0)
             {
@@ -259,9 +261,11 @@ impl Analysis<'_> {
         }
     }
 
-    /// Evaluate only the bounded decision tree testing magnitude against infinity,
-    /// either way round. Categories are below infinity, exactly infinity, and
-    /// above infinity.
+    /// Evaluates a tree of comparisons between the magnitude and infinity.
+    /// Returns `None` for any other test.
+    ///
+    /// `category` is 0 for a magnitude below infinity, 1 for infinity and 2 for
+    /// a NaN, which is above it.
     fn select(
         &self,
         id: usize,
@@ -282,8 +286,8 @@ impl Analysis<'_> {
         self.select(next, raw, limits, category, depth)
     }
 
-    /// The tag `id` answers for a magnitude in `category`: a known tag, or
-    /// the answer to comparing the magnitude with infinity, either way round.
+    /// Returns the tag of `id` for a magnitude in `category`. `id` is a known
+    /// tag or a comparison of the magnitude with infinity, in either order.
     fn answered(&self, id: usize, raw: usize, limits: FloatLimits, category: u8) -> Option<u64> {
         let ctor = match self.values[id] {
             Value::Number(n) => return Some(n),
@@ -309,7 +313,7 @@ impl Analysis<'_> {
                     _ => return None,
                 }
             }
-            // Infinity below the magnitude: only above infinity says yes.
+            // `infinity < magnitude` is only true for a NaN.
             Value::Natural(Operation::LessThan { yes, no }, left, right)
                 if self.number(left) == Some(limits.infinity)
                     && self.magnitude(right, raw, limits.sign) =>

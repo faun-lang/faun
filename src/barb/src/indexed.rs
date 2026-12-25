@@ -1,28 +1,34 @@
-//! Avoid building a list whose sole reader uses only its length and indexed
-//! elements.
+//! Removes a list whose only reader uses its length and the elements at given
+//! positions.
 //!
-//! The producer must be pure because some elements may be evaluated later or
-//! skipped. The reader must advance its position so no element is evaluated
-//! twice. For existing lists, carry reads shared by successive iterations.
+//! Each element is then computed where it is read. Some may be computed later
+//! or not at all, so the producer must be pure. The reader must move forward
+//! through the positions, so that no element is computed twice. For a list that
+//! exists anyway, an element that two iterations in a row read is passed on to
+//! the next one.
 
 mod overwrite;
 
+use super::pure::Pure;
+use std::rc::Rc;
+
 use rustc_hash::FxHashMap as HashMap;
 
+use super::copy::UNREAD;
 use super::copy::{self, Scope};
-use super::facts::Recognised;
-use super::split::{RecursiveArgument, scoped, self_calls};
+use super::program::FunctionBody;
+use super::recognised::{Comparison, Meaning, Recognised};
+use super::scoped;
+use super::sequence::SequenceConstructors;
+use super::split::{RecursiveArgument, self_calls};
 use super::{
-    Arm, Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
+    Arm, Atom, Body, ConstantView, Expr, ExprId, FnId, Local, Operation, Program,
     SequenceOperation, TypeShape, type_shape, walk,
 };
 
-/// Any accidental read of this invalid local fails validation.
-const UNREAD: Atom = Atom(Local(u32::MAX));
-
 pub(crate) fn positions(program: &mut Program) {
-    let recognised = program.recognised().clone();
-    let pure = program.graph().pure(program, &recognised);
+    let recognised = program.recognised();
+    let pure = Pure::of(program);
     let mut indexed = Indexed {
         recognised,
         pure,
@@ -81,18 +87,6 @@ struct DropRead {
 enum Recursion {
     None,
     SelfCall,
-}
-
-struct SpineConstructors {
-    empty: CtorId,
-    push: CtorId,
-    recursive: usize,
-}
-
-struct Comparison {
-    callee: FnId,
-    yes: CtorId,
-    no: CtorId,
 }
 
 struct Read {
@@ -227,8 +221,8 @@ struct Site {
 
 struct Indexed<'a> {
     program: &'a mut Program,
-    recognised: Recognised,
-    pure: Vec<bool>,
+    recognised: Rc<Recognised>,
+    pure: Pure,
     producers: HashMap<FnId, Option<Producer>>,
     readers: HashMap<(FnId, usize), Option<Reader>>,
     elements: HashMap<FnId, Element>,
@@ -354,8 +348,9 @@ impl Indexed<'_> {
     }
 
     fn find_producer(&self, id: FnId) -> Option<Producer> {
-        // Row analysis can reach workers created after both fact tables were built.
-        if !self.pure.get(id.index()).copied()? || self.recognised.is_recognised(id) {
+        // A definition written after the facts were computed has no entry in
+        // `pure`.
+        if !self.pure.contains(id) || self.recognised.is_recognised(id) {
             return None;
         }
         let program = &*self.program;
@@ -378,7 +373,8 @@ impl Indexed<'_> {
             return None;
         }
         let producer = self.stepped(id, step.body, count, acc)?;
-        // No other use of the accumulator, rest, or count is permitted.
+        // The accumulator and the rest must not be read anywhere else, and the
+        // count must not be read at all.
         let reads = |level| walk::reads(program, walk::within(program, step.body), level);
         (reads(acc) == 1 && reads(arity) == 1 && reads(count) == 0).then_some(producer)
     }
@@ -398,7 +394,7 @@ impl Indexed<'_> {
         let Expr::Call(append, onto) = program.expr(appended) else {
             return None;
         };
-        if self.recognised.sequences.get(append.index()) != Some(&Some(SequenceOperation::Append))
+        if self.recognised.sequence(append) != Some(SequenceOperation::Append)
             || program.atoms(onto)[0] != Atom(Local::at(acc))
         {
             return None;
@@ -435,7 +431,7 @@ impl Indexed<'_> {
         let Expr::Call(add, operands) = p.expr(bound(arg)?) else {
             return None;
         };
-        if self.recognised.operations.get(add.index()) != Some(&Some(Operation::Add)) {
+        if self.recognised.operation(add) != Some(Operation::Add) {
             return None;
         }
         let delta = match *p.atoms(operands) {
@@ -499,10 +495,9 @@ impl Indexed<'_> {
         // must be unread.
         if let Some(&DropRead { level, .. }) = drops.first()
             && !self.destructures(
-                body,
-                arity,
+                FunctionBody::new(id, body),
                 level,
-                SpineConstructors {
+                SequenceConstructors {
                     empty,
                     push,
                     recursive,
@@ -535,19 +530,13 @@ impl Indexed<'_> {
     )]
     fn list_reads(&self, id: FnId, body: Body, list: usize) -> Option<ListReads> {
         let program = &*self.program;
-        let operation = |callee: FnId| {
-            self.recognised
-                .sequences
-                .get(callee.index())
-                .copied()
-                .flatten()
-        };
+        let operation = |callee: FnId| self.recognised.sequence(callee);
         let (mut length, mut drop) = (None, None);
         let mut drops = Vec::new();
         let mut recursion = Recursion::None;
         let mut ok = true;
-        let arity = program.params(id).len();
-        scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
+        let mut origins = scoped::parameters(program, id);
+        scoped::visit(program, body, &mut origins, &mut |expr, origins| {
             if !walk::operands(program, expr).any(|atom| atom.0.index() == list) {
                 return;
             }
@@ -571,7 +560,7 @@ impl Indexed<'_> {
                         && args[1].0.index() != list;
                     drop = Some(callee);
                     drops.push(DropRead {
-                        level: bound.len(),
+                        level: origins.len(),
                         position: args[1],
                     });
                 }
@@ -587,18 +576,18 @@ impl Indexed<'_> {
 
     fn destructures(
         &self,
-        body: Body,
-        arity: usize,
+        FunctionBody { function: id, body }: FunctionBody,
         level: usize,
-        SpineConstructors {
+        SequenceConstructors {
             empty,
             push,
             recursive,
-        }: SpineConstructors,
+        }: SequenceConstructors,
     ) -> bool {
         let program = &*self.program;
         let (mut matches, mut others, mut rest_read) = (0, 0, false);
-        scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
+        let mut origins = scoped::parameters(program, id);
+        scoped::visit(program, body, &mut origins, &mut |expr, origins| {
             let reads = walk::operands(program, expr)
                 .filter(|atom| atom.0.index() == level)
                 .count();
@@ -611,7 +600,7 @@ impl Indexed<'_> {
                         others += 1;
                         return;
                     };
-                    let rest = bound.len() + recursive;
+                    let rest = origins.len() + recursive;
                     rest_read |= walk::reads(program, walk::within(program, cons.body), rest) > 0;
                     matches += 1;
                 }
@@ -685,11 +674,9 @@ impl Indexed<'_> {
     }
 
     fn add(&self) -> Option<FnId> {
-        self.recognised
-            .operations
-            .iter()
-            .position(|operation| *operation == Some(Operation::Add))
-            .map(FnId::at)
+        let mut recognised = self.recognised.iter();
+        let add = Meaning::Arithmetic(Operation::Add);
+        recognised.find_map(|(id, meaning)| (meaning == add).then_some(id))
     }
 
     #[expect(
@@ -703,7 +690,10 @@ impl Indexed<'_> {
         }
         let reader = self.reader(site.reader, site.list)?;
         let shape = self.producer(site.producer)?;
-        let less = self.less_than(self.program.params(site.producer)[shape.count])?;
+        let less = {
+            let count = self.program.params(site.producer)[shape.count];
+            self.recognised.less_than(self.program, count)?
+        };
         let element = self.element(site.producer);
         let program = &mut *self.program;
         let made_types: Vec<_> = program
@@ -762,23 +752,6 @@ impl Indexed<'_> {
         program.replace_body(id, copied);
         Some(id)
     }
-
-    fn less_than(&self, ty: super::TypeId) -> Option<Comparison> {
-        (0..self.program.functions().len())
-            .map(FnId::at)
-            .find_map(|id| {
-                let Some(Some(Operation::LessThan { yes, no })) =
-                    self.recognised.operations.get(id.index())
-                else {
-                    return None;
-                };
-                (self.program.params(id) == [ty, ty]).then_some(Comparison {
-                    callee: id,
-                    yes: *yes,
-                    no: *no,
-                })
-            })
-    }
 }
 
 struct Countdown {
@@ -786,7 +759,8 @@ struct Countdown {
     args: crate::Range,
 }
 
-/// A walk that counts one parameter down to zero, calling itself last.
+/// Finds a walk that counts one parameter down to zero and only calls itself in
+/// tail position.
 fn countdown(p: &Program, reader: FnId, body: Body) -> Option<Countdown> {
     let params = p.params(reader);
     let arity = params.len();
@@ -798,7 +772,7 @@ fn countdown(p: &Program, reader: FnId, body: Body) -> Option<Countdown> {
         return None;
     };
     let [_, step] = walk::split_arms(p, arms, empty, push)?;
-    // Destructuring a product does not introduce an early exit.
+    // A match with a single arm can't end the loop early, so look through it.
     let mut tail = step.body.tail;
     while let Expr::Match(_, arms) = p.expr(tail) {
         let [only] = p.arms(arms) else { return None };

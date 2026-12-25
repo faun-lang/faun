@@ -1,9 +1,10 @@
-//! A count tested once per element taken, asked first whether it is enough
-//! for all of them.
+//! Tests once per round whether a count is large enough, in place of a test for
+//! each element.
 //!
-//! A list pattern of eight elements and a rest tests the count, reads an
-//! element and takes one from the count, eight times. A loop that takes
-//! eight a round passes every test in all of its rounds but the last:
+//! A list pattern with eight elements and a rest tests the count, reads an
+//! element and subtracts one from the count, eight times. In a loop that takes
+//! eight elements per round, every test passes in every round except the last.
+//! The loop then becomes:
 //!
 //! ```text
 //! if n == 0 then f0 else (          if n < 3 then (
@@ -17,8 +18,8 @@
 //!       continue ...)))
 //! ```
 //!
-//! Only the work between the tests is written twice. Below the total, the
-//! last test is known to fail.
+//! Only the work between the tests is duplicated. In the copy for a count that
+//! is too small, the last test is known to fail, so it is left out.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -28,11 +29,11 @@ use super::model::Exit;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
-/// The fewest tests that one more is worth asking before.
+/// The fewest tests for which adding one more pays off.
 const TESTS: usize = 3;
 
-/// `source` with each such count asked first whether it is enough, if there
-/// is one.
+/// Adds the test of the total to each such count. Returns `None` if there are
+/// none.
 #[must_use]
 pub(super) fn ask_totals(source: &Program) -> Option<Program> {
     let definitions = source.definitions();
@@ -50,27 +51,27 @@ pub(super) fn ask_totals(source: &Program) -> Option<Program> {
     (!countdowns.is_empty()).then(|| rewrite::rebuild(source, &mut Totals(countdowns)))
 }
 
-/// One test of a count, against zero.
+/// One test of whether a count is zero.
 #[derive(Clone, Copy)]
 struct Test {
     condition: ValueId,
-    /// The arm taken at zero.
+    /// The arm for zero.
     failed: RegionId,
-    /// The arm that goes on to the next test, or to the next round.
+    /// The arm that continues to the next test, or to the next round.
     passed: RegionId,
 }
 
 #[derive(Clone)]
 struct Countdown {
     count: ValueId,
-    /// How much of it a round takes: one for each test.
+    /// How much a round subtracts from the count, which is one per test.
     total: u64,
     tests: Vec<Test>,
 }
 
 impl Countdown {
-    /// The countdown that `op`, a branch, starts, if every test passed leads
-    /// to another round of a loop.
+    /// Reads the countdown that starts at the branch `op`. Passing every test
+    /// must lead to another round of a loop.
     fn of(source: &Program, definitions: &Definitions<'_>, op: &Op) -> Option<Self> {
         let (mut branch, mut tests, mut counts) = (*op, Vec::new(), Vec::new());
         loop {
@@ -111,7 +112,7 @@ impl Countdown {
     }
 }
 
-/// Whether a count of `class` can be compared with `total`.
+/// Returns whether `class` can represent `total`, so the two can be compared.
 fn represents(class: Class, total: u64) -> bool {
     match class {
         Class::Word => true,
@@ -120,7 +121,7 @@ fn represents(class: Class, total: u64) -> bool {
     }
 }
 
-/// Whether `count` is `last` less one.
+/// Returns whether `count` is `last` minus one.
 fn one_less(
     source: &Program,
     definitions: &Definitions<'_>,
@@ -137,7 +138,7 @@ fn one_less(
 struct Totals(HashMap<RegionId, Countdown>);
 
 impl Totals {
-    /// The work of `region` before the test that ends it.
+    /// Emits the work of `region` up to the test that ends it.
     fn before_test(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, region: RegionId) {
         let mut ops = rebuild.source().walk(region);
         ops.next_back();
@@ -146,7 +147,7 @@ impl Totals {
         }
     }
 
-    /// The tests as they were, but for the last, which fails.
+    /// Emits the original tests, except the last, which is known to fail.
     fn one_by_one(
         &mut self,
         rebuild: &Rebuild<'_>,

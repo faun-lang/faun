@@ -1,0 +1,7 @@
+error: this number cannot be a `Nat`
+ --> a_numeral_with_a_decimal_point_does_not_fit_a_value_used_as_an_integer.fn:1:11
+  |
+1 | a = k.gcd(1.5)
+  |           ^^^
+  |
+  = note: a number with a decimal point or an exponent is an `F32` or an `F64`

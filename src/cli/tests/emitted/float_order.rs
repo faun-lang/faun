@@ -14,7 +14,8 @@ const BELOW_ZERO: &str = "
     )
 ";
 
-/// Both orders on a target that compares no float itself.
+/// A comparison with zero and one between two floats, for a target that has no
+/// float comparisons.
 const PATTERNS_ONLY: &str = "
     main!(host) -> (
       x = F32.of_bits(host.bus.read32!(0))
@@ -41,9 +42,11 @@ fn float_order_below_positive_zero_tests_one_interval() {
     );
 }
 
-/// A target that compares floats still reads the negative numbers as one
-/// interval of patterns: a float comparison would decide a positive value
-/// alone, and takes the adder a loop of sums is waiting for.
+/// Even a target that compares floats tests for a negative number as one
+/// interval of bit patterns.
+///
+/// A float comparison would settle the answer only for a positive value. It
+/// would also occupy the adder that a loop of sums is waiting for.
 #[test]
 fn float_order_below_positive_zero_tests_one_interval_where_floats_compare() {
     use barb::float::Format::Binary32;
@@ -162,7 +165,8 @@ fn variable_float_less_reads_patterns_only_where_the_floats_are_not_ordered_and_
     for target in ["x86_64-linux", "aarch64-macos", "wasm32-wasi"] {
         let emitted = Emitted::of_target(Stage::Target, target, &source);
         let main = emitted.function("main!");
-        // Not above, then not below, before the patterns.
+        // The floats are compared for "not above" and then "not below". The bit
+        // patterns come after that.
         assert_eq!(
             main.count(Pattern::Compare(FloatNotAbove(Binary32))),
             2,
@@ -396,13 +400,15 @@ fn shared_float_clamps_read_patterns_only_where_one_test_decides() {
     ] {
         let emitted = Emitted::of(Stage::Target, source);
         let main = emitted.function("main!");
-        // Three upper bounds read a pattern the lower bound proved
-        // nonnegative or NaN: as a word where `x` is one, and as a float
-        // where it is a sum. The fourth may read `-0.0`, whose pattern is
-        // above every positive one, so it compares floats. The three lower
-        // bounds at `0.0` ask whether the float is above it, one comparison
-        // of floats. The one at `-0.0` asks whether it is below `0.0`, the
-        // interval of negative patterns.
+        // Each clamp has an upper and a lower bound. For three of the upper
+        // bounds, the lower bound has proved that the pattern is nonnegative or
+        // NaN, so the pattern is compared: as a word where `x` is one, and as a
+        // float where it is a sum. The fourth may read `-0.0`, whose pattern is
+        // above every positive one, so it compares floats.
+        //
+        // The three lower bounds at `0.0` ask whether the float is above it,
+        // which is one float comparison each. The one at `-0.0` asks whether
+        // the float is below `0.0`, which is the interval of negative patterns.
         assert_eq!(main.count(Pattern::Uses(upper + 1)), 4, "{main:?}");
         assert_eq!(main.count(Pattern::Uses(negative + 1)), 1, "{main:?}");
         let floats = Pattern::Compare(FloatNotAbove(format));
@@ -433,7 +439,8 @@ fn shared_clamps_preserve_zero_sign_and_sort_nan_last() {
     }
 }
 
-/// A float clamped and made an integer, within a byte and far past a word.
+/// Clamps a float and turns it into an integer. The upper bound here fits a
+/// byte. A test replaces it with one far past a word.
 const CLAMPED_INTEGERS: &str = r#"
 main!(host) -> (
   args = host.args!()
@@ -456,9 +463,12 @@ main!(host) -> (
 )
 ";
 
-/// The clamp is of patterns before naturals have a form, so what it bounds
-/// is a number: nothing asks whether the integer is one or is an object.
-/// Past a word it may be an object.
+/// Floats are clamped as bit patterns, before the compiler chooses how to store
+/// naturals.
+///
+/// So an integer that is clamped within a word is known to be a plain number,
+/// and no code tests whether it is an object. An integer that can be larger
+/// than a word may be an object.
 #[test]
 fn an_integer_clamped_within_a_word_is_never_an_object() {
     let large = SUMMED_INTEGERS.replace("255.0", "1.0e30");

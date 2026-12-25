@@ -1,10 +1,10 @@
-//! Where source wrote what a program computes.
+//! Source locations for the expressions of a program.
 //!
-//! A place names the definition an expression came from, the text of the
-//! expression, and the call its definition was inlined at, so that what a
-//! library function does is still known to be done for its caller. Reports
-//! and debuggers read places. No pass decides anything by one, and a program
-//! lowered without them has none.
+//! A place contains the definition that an expression came from and the
+//! location of its text. If the definition was inlined, the place also refers
+//! to the call. The work of a library function can then be attributed to its
+//! caller. Reports and debuggers use places. They never affect a pass, and a
+//! program can be lowered without them.
 
 use std::cell::RefCell;
 use std::hash::Hash;
@@ -16,44 +16,46 @@ use crate::index::Pool;
 
 crate::index::index!(pub DefinitionId, PlaceId, FileId);
 
-/// A definition as source wrote it, whatever copies of it a program holds.
+/// A definition as written in the source. A program can contain several copies
+/// of it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Written {
-    /// As its callers spell it: `total`, or `List.fold` for a method.
+    /// The name that callers use, such as `total`, or `List.fold` for a method.
     pub name: Box<str>,
     pub at: Text,
-    /// Whether the package being compiled has it, rather than a dependency
-    /// or the standard library.
+    /// Whether the definition is in the package being compiled, as opposed to a
+    /// dependency or the standard library.
     pub in_package: bool,
-    /// Its type, as its signature writes it.
+    /// The type, as written in the signature if there is one.
     pub signature: Box<str>,
     pub parameters: Box<[WrittenParameter]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WrittenParameter {
-    /// The name it is given, where it is given only a name.
+    /// The parameter's name, or `None` if it isn't written as a plain name.
     pub name: Option<Box<str>>,
-    /// As the signature writes it.
+    /// The type, as written in the signature if there is one.
     pub ty: Box<str>,
 }
 
-/// Bytes of a file, from `start` up to `end`.
+/// A range of bytes in a file. `end` is exclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TextSpan {
     pub start: u32,
     pub end: u32,
 }
 
-/// The text of an expression or a definition.
+/// The location of an expression or a definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Text {
     pub file: FileId,
     pub span: TextSpan,
-    /// The line it starts on, from one, which a debugger steps by.
+    /// The line of the first byte, counted from one. Debuggers step by this
+    /// line.
     pub line: u32,
-    /// Where what it does is named: the start, or for `list.append(x)` the
-    /// `append`.
+    /// The position of the name of the operation. For `list.append(x)` this is
+    /// `append`. If there is no such name, it is the start.
     pub word: Position,
 }
 
@@ -65,19 +67,18 @@ pub struct Position {
     pub column: u32,
 }
 
-/// One definition's part in where something was written.
+/// The part of a place that belongs to one definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Frame {
     pub definition: DefinitionId,
-    /// None for what no expression of the definition is known to have
-    /// written, only the definition.
+    /// `None` if only the definition is known, and not the expression in it.
     pub text: Option<Text>,
 }
 
-/// A type as source declares it, with the arguments a program gives it.
+/// A type as declared in the source, with its type arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WrittenType {
-    /// As the program names it: `List<U8>`.
+    /// The name with its arguments, such as `List<U8>`.
     pub name: Box<str>,
     pub at: Text,
     pub in_package: bool,
@@ -86,19 +87,18 @@ pub struct WrittenType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Place {
     pub frame: Frame,
-    /// The call that the frame's definition was inlined at.
+    /// The call that the definition was inlined at.
     pub within: Option<PlaceId>,
 }
 
-/// The line a debugger shows. Lines count from one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SourceLine {
     pub file: FileId,
     pub line: u32,
 }
 
-/// Every place of a program and of the programs made from it, which share
-/// one table that only grows.
+/// The places of a program. Programs made from it share the same table, and
+/// entries are never removed.
 #[derive(Clone, Debug, Default)]
 pub struct Places(Rc<RefCell<Table>>);
 
@@ -113,7 +113,7 @@ struct Table {
 }
 
 impl Places {
-    /// The file at `path`, as the frontend read it.
+    /// Returns the ID for `path`, which is the path that the frontend read.
     #[must_use]
     pub fn file(&self, path: &str) -> FileId {
         self.0.borrow_mut().files.intern(path.into())
@@ -124,12 +124,12 @@ impl Places {
         self.0.borrow().files.get(file).clone()
     }
 
-    /// Keep what the file has, for a report to quote.
+    /// Stores the text of a file for reports to quote.
     pub fn note_source(&self, file: FileId, source: &str) {
         self.0.borrow_mut().texts.insert(file, source.into());
     }
 
-    /// What `file` has, if the frontend kept it.
+    /// Returns the text of `file`, if the frontend stored it.
     #[must_use]
     pub fn source(&self, file: FileId) -> Option<Rc<str>> {
         self.0.borrow().texts.get(&file).cloned()
@@ -145,7 +145,7 @@ impl Places {
         self.0.borrow().definitions.get(id).clone()
     }
 
-    /// Every definition, in the order the frontend named them.
+    /// Returns every definition, in the order the frontend added them.
     #[must_use]
     pub fn definitions(&self) -> Vec<DefinitionId> {
         self.0.borrow().definitions.all.ids().collect()
@@ -170,26 +170,27 @@ impl Places {
         self.0.borrow_mut().places.intern(place)
     }
 
-    /// The definition that `place` is in, with nothing more known.
+    /// Returns a place with the same definition as `place` but no expression.
     #[must_use]
     pub fn somewhere(&self, place: PlaceId) -> PlaceId {
         self.at(self.innermost(place).definition, None)
     }
 
-    /// The frame of the expression itself.
+    /// Returns the frame of the expression itself, without the calls it was
+    /// inlined at.
     #[must_use]
     pub fn innermost(&self, place: PlaceId) -> Frame {
         self.0.borrow().places.get(place).frame
     }
 
-    /// A place and those it was inlined at, from the expression itself
-    /// outward. No definition has a frame in two of them.
+    /// Returns `id` and the places it was inlined at, innermost first. Each
+    /// definition occurs at most once.
     #[must_use]
     pub fn outward(&self, id: PlaceId) -> Vec<Place> {
         self.0.borrow().outward(id)
     }
 
-    /// The line of the innermost expression known.
+    /// Returns the line of the innermost frame whose expression is known.
     #[must_use]
     pub fn line(&self, id: PlaceId) -> Option<SourceLine> {
         let table = self.0.borrow();
@@ -207,7 +208,7 @@ impl Places {
         None
     }
 
-    /// A line as a report shows it, its file without the directory:
+    /// Formats a line for a report without the file's directory, such as
     /// `main.fn:3`.
     #[must_use]
     pub fn shown(&self, at: SourceLine) -> String {
@@ -216,12 +217,13 @@ impl Places {
         format!("{file}:{}", at.line)
     }
 
-    /// Where `inner` is, written while writing what is at `outer`.
+    /// Returns the place of an expression from `inner` that is copied into the
+    /// code at `outer`.
     ///
-    /// An expression of a definition that `outer` is not in was inlined
-    /// there, and one of a definition `outer` is in is beside it. A
-    /// definition inlined into itself is in the chain once, so no chain is
-    /// longer than the program has definitions.
+    /// If the definition of `inner` isn't in `outer`, it was inlined there. If
+    /// it is, the new place replaces that part of `outer`. A definition inlined
+    /// into itself therefore occurs only once, and a chain is never longer than
+    /// the number of definitions.
     #[must_use]
     pub fn join(&self, inner: Option<PlaceId>, outer: Option<PlaceId>) -> Option<PlaceId> {
         let (Some(inner), Some(outer)) = (inner, outer) else {
@@ -260,8 +262,10 @@ impl Table {
         joined.expect("a place has a frame")
     }
 
-    /// `frame` within the calls that `around` is within, or within `around`
-    /// itself where the frame's definition has no part in it.
+    /// Adds `frame` inside `around`. If the frame's definition already occurs
+    /// in `around`, the frame replaces it and everything inside it.
+    ///
+    /// A frame without an expression returns `around` unchanged in that case.
     fn enter(&mut self, frame: Frame, around: Option<PlaceId>) -> PlaceId {
         let mut within = around;
         let mut next = around;
@@ -280,7 +284,7 @@ impl Table {
     }
 }
 
-/// Equal values have one identity.
+/// Values stored once each, so equal values have the same ID.
 #[derive(Debug)]
 struct Interned<Id, T> {
     all: Pool<Id, T>,
@@ -312,8 +316,9 @@ impl<Id: crate::index::Id, T: Clone + Eq + Hash> Interned<Id, T> {
 }
 
 impl Places {
-    /// The start of `line` of the file at `path`, in a definition named for
-    /// the file, for a program that no frontend wrote.
+    /// Returns a place at the start of `line` in the file at `path`, for a
+    /// program that no frontend wrote. The file's path is used as the
+    /// definition's name.
     #[must_use]
     pub fn on_line(&self, path: &str, line: u32) -> PlaceId {
         let at = |line| Text {

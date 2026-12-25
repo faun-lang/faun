@@ -1,9 +1,12 @@
-//! Lower Barb into machine IR through [`lower`].
-//! Bounds select scalar widths only when they prove that values fit.
-//! Large products use cells because sharing is cheaper than copying.
-//! Sequence slices share buffers, so dropping a prefix allocates nothing.
-//! External argument layouts come from the routine contract, including
-//! passing a byte string as an address and length.
+//! Lowers Barb to machine IR, starting from [`lower`].
+//!
+//! A number gets a fixed width only if its bounds prove that every value fits.
+//! A product with many fields is held in a cell, because sharing a cell is
+//! cheaper than copying the fields. A slice of a sequence shares the buffer, so
+//! dropping a prefix allocates nothing.
+//!
+//! The arguments of an external function follow the target routine's contract.
+//! A byte string, for example, is passed as an address and a length.
 
 mod bit_counts;
 use bit_counts::{CountMethod, CountPlan, bits_counted};
@@ -34,6 +37,7 @@ mod byte_equality;
 mod calls;
 mod constants;
 mod construct;
+mod emptied;
 mod flow;
 mod fused;
 mod host_calls;
@@ -71,10 +75,12 @@ mod modular_powers;
 #[path = "lower/tests.rs"]
 mod tests;
 
-/// Lower Barb using semantic facts and the target's routine bounds.
+/// Lowers an optimized Barb program to machine IR for the target that
+/// `routines` describe.
 ///
 /// # Errors
-/// Returns an error if lowering cannot satisfy the target's routine contracts.
+///
+/// Returns an error if the program can't satisfy a routine's contract.
 pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program, String> {
     lower_reporting(optimized, routines, None)
 }
@@ -138,7 +144,8 @@ fn attach_contracts(
         let function = &mut machine.functions[id];
         function.tree_role = Some(facts.tree_role(source));
         function.contract.prepends_decimal = facts.prepends_decimal(program, source);
-        // Only bounded text uses this proof. Keep result analysis lazy on other targets.
+        // Only bounded text uses this fact, and finding it takes further
+        // analysis. Other targets skip that work.
         function.contract.returns_piece =
             bounded_text && !optimized.returned_pieces(source).is_empty();
         if facts.pure(source) && matches!(function.returns, super::Returns::Values(_)) {
@@ -151,7 +158,7 @@ fn attach_contracts(
     }
 }
 
-/// Say what of the source each function and each parameter of it is.
+/// Records the source position of each function and of its parameters.
 fn attach_places(demand: &Demand<'_>, callees: &[Callee], machine: &mut Program) {
     let program = demand.program;
     for (source, callee) in program.function_ids().zip(callees) {
@@ -198,9 +205,9 @@ fn describe_functions(
     }
 }
 
-/// Barb's magnitudes of floats, where a product's error is lowered without
-/// the instruction, the only reader of them, since they take a walk of the
-/// program to find.
+/// Returns the ranges of the program's floats, if the error of a product may be
+/// computed without a fused multiply-add. Nothing else reads them, and finding
+/// them takes a walk of the program.
 fn splits<'a>(optimized: &'a barb::Optimized, callees: &[Callee]) -> Option<&'a barb::FloatRanges> {
     callees
         .iter()
@@ -219,7 +226,7 @@ fn lowering<'a>(
     machine: &mut Program,
     stored: &'a super::data_layout::StoredLists,
 ) -> Lowering<'a> {
-    Lowering {
+    let mut lowering = Lowering {
         floats: routines.floats(),
         wide_not_above: routines
             .wide_float(WideFloat::NotAbove)
@@ -238,6 +245,7 @@ fn lowering<'a>(
         byte_tables: std::cell::RefCell::default(),
         stored,
         dense_tags: demand.dense_tags,
+        emptied: emptied::Emptied::default(),
         byte_owners: std::cell::RefCell::default(),
         byte_views: std::cell::RefCell::default(),
         error: std::cell::RefCell::default(),
@@ -245,10 +253,11 @@ fn lowering<'a>(
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
-    }
+    };
+    lowering.emptied = emptied::Emptied::of(&lowering);
+    lowering
 }
 
-/// A machine program holding the entry, for the target `routines` are of.
 fn entry_program(
     program: &barb::Program,
     demand: &Demand,
@@ -273,14 +282,16 @@ fn entry_program(
     Ok((machine, main))
 }
 
-/// A routine that only computes, so a call nothing reads can go.
+/// Declares a routine without side effects, so a call can be removed if its
+/// result is unused.
 fn declare_inert(routine: &Routine, machine: &mut Program) -> FunctionId {
     let id = routine.declare(machine);
     machine.mark_inert(id);
     id
 }
 
-/// Tests can lower a shape the optimization schedule would rewrite.
+/// Lowers a program without optimizing it, so a test can use a shape that
+/// Barb's passes would rewrite.
 #[cfg(test)]
 pub(crate) fn lower_built(program: &barb::Program, routines: &Routines) -> Result<Program, String> {
     lower(&built(program, routines), routines)
@@ -295,7 +306,7 @@ pub(crate) fn built(program: &barb::Program, routines: &Routines) -> barb::Optim
 struct NamedParameter {
     name: String,
     class: Class,
-    /// Its place among Barb's parameters.
+    /// Its index among the function's Barb parameters.
     source: usize,
 }
 
@@ -318,7 +329,7 @@ struct Known {
     skip: Option<barb::Atom>,
 }
 
-/// The image can store these values instead of constructing them at runtime.
+/// A value known at compile time, which the image can store.
 #[derive(Clone)]
 enum Fact {
     Bytes(Known),
@@ -336,7 +347,7 @@ impl Fact {
 }
 
 impl Callee {
-    /// The machine function a source function's body is lowered into.
+    /// The machine function that holds the lowered body of a source function.
     const fn lowered_body(&self) -> Option<FunctionId> {
         match *self {
             Self::Function(id)
@@ -360,9 +371,9 @@ enum Formed {
     },
 }
 
-/// A list literal of many elements is a long chain of pushes. Dropping it a
-/// link at a time keeps the stack flat, where the drop Rust writes would
-/// take a frame per element.
+/// A long list literal is a long chain of pushes. The drop that Rust generates
+/// would use a stack frame for each element, so this one unlinks the chain in a
+/// loop.
 impl Drop for Formed {
     fn drop(&mut self) {
         let unlinked = || Rc::new(Self::Leaves(Rc::from([])));
@@ -379,23 +390,25 @@ impl Drop for Formed {
     }
 }
 
-/// Keep one entry per source function without inventing IDs for intrinsics.
+/// How calls to a source function are lowered. There is one entry for each
+/// source function, and an intrinsic needs no machine function.
 #[derive(Clone)]
 enum Callee {
     Unreachable,
     Instruction(barb::Operation),
     Float(barb::float::Float),
-    /// The target's routine for a float whose patterns are wider than a word.
+    /// The target's routine for an operation on floats that are wider than a
+    /// word.
     WideFloat(FunctionId),
-    /// A float operation that needs a fused multiply-add, where the
-    /// target has none, or only some of its processors have one.
+    /// A float operation that needs a fused multiply-add, on a target that
+    /// lacks the instruction or has it only on some processors.
     Detected {
         float: barb::float::Float,
         fallback: fused::Fallback,
     },
-    /// A recognized truncation, which the target's instruction computes
-    /// where the integer part fits a signed word and `fallback`, the
-    /// definition, elsewhere.
+    /// A definition recognized as a truncation. The target's instruction
+    /// computes it if the integer part fits in a signed word. Otherwise
+    /// `fallback`, the lowered definition, does.
     Truncation {
         format: barb::float::Format,
         fallback: FunctionId,
@@ -407,7 +420,8 @@ enum Callee {
     Function(FunctionId),
     TooLong(FunctionId),
     NeverCalled(FunctionId),
-    /// A target maximum beyond which the length conversion exits.
+    /// The conversion to a length, with the target's maximum and the function
+    /// that exits when a length exceeds it.
     AsLength(Option<(u64, FunctionId)>),
     Inline {
         params: Vec<Class>,
@@ -515,7 +529,6 @@ fn declare(
         let returns = demand.signature(id).returns;
         let named = demand.named_params(id);
         let named = borrow_parameters(&named);
-        // External signatures use the provider contract before width analysis.
         if written[id.index()] {
             let demand::Signature { params, returns } = demand.signature(id);
             callees.push(Callee::Inline { params, returns });
@@ -572,23 +585,19 @@ fn declare(
                 })
             }
             barb::Definition::External { symbol, .. } => {
-                // Several source declarations can share a provider symbol.
+                if let Some(intrinsic) = program.intrinsic(id) {
+                    let mut fail = || *too_long.get_or_insert_with(|| out_of_room(machine));
+                    callees.push(match intrinsic {
+                        barb::Intrinsic::TooLong => Callee::TooLong(fail()),
+                        barb::Intrinsic::AsLength => {
+                            Callee::AsLength(routines.length().high.map(|most| (most, fail())))
+                        }
+                    });
+                    continue;
+                }
                 let outside = program.name(symbol);
-                if outside == barb::TOO_LONG {
-                    let fail = *too_long.get_or_insert_with(|| out_of_room(machine));
-                    callees.push(Callee::TooLong(fail));
-                    continue;
-                }
-                if outside == barb::AS_LENGTH {
-                    let checked = routines
-                        .length()
-                        .high
-                        .map(|most| (most, *too_long.get_or_insert_with(|| out_of_room(machine))));
-                    callees.push(Callee::AsLength(checked));
-                    continue;
-                }
                 let required = contract(program, routines, id)?;
-                // No reachable call bounds this routine’s parameters.
+                // No reachable call gives bounds for this routine's parameters.
                 if !facts.is_called(id) {
                     let fail = *never.get_or_insert_with(|| never_called(machine));
                     callees.push(Callee::NeverCalled(fail));
@@ -631,7 +640,8 @@ fn declare(
     Ok(callees)
 }
 
-/// Use the same exit status as an oversized allocation.
+/// Declares a function that exits with status 2, as an allocation that is too
+/// large does.
 pub(super) fn out_of_room(machine: &mut Program) -> FunctionId {
     let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
     let fail = machine.declare_never("seq.too_long", &[]);
@@ -642,7 +652,8 @@ pub(super) fn out_of_room(machine: &mut Program) -> FunctionId {
     fail
 }
 
-/// Reaching this routine means the reachability analysis was wrong.
+/// Declares a function that exits with status 70. It only runs if the
+/// reachability analysis is wrong.
 fn never_called(machine: &mut Program) -> FunctionId {
     let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
     let fail = machine.declare_never("never.called", &[]);
@@ -653,12 +664,12 @@ fn never_called(machine: &mut Program) -> FunctionId {
     fail
 }
 
-/// How many kinds of class hold a claim: naturals, buffers and cells, the
-/// order a sum held by value lays out their slots in after its numbers.
+/// The number of kinds of class that hold a claim: naturals, buffers and cells.
+/// A sum held by value has its numbers first, and then its slots for these
+/// kinds in that order.
 const COUNTED: usize = 3;
 
-/// Which kind of class holding a claim `class` is, in the order of
-/// [`COUNTED`].
+/// The position of `class` among the kinds that [`COUNTED`] lists.
 const fn counted(class: Class) -> Option<usize> {
     match class {
         Class::Natural => Some(0),
@@ -668,7 +679,8 @@ const fn counted(class: Class) -> Option<usize> {
     }
 }
 
-/// An index is in bounds when its maximum is below the minimum length.
+/// Returns whether `index` is always in bounds, because its maximum is below
+/// the minimum length.
 fn below(b: &super::Builder, index: ValueId, len: ValueId) -> bool {
     let most = b.class(index).facts().and_then(|facts| facts.high);
     let least = b.class(len).facts().map(|facts| facts.low);
@@ -758,7 +770,6 @@ impl LoweredValue {
         }
     }
 
-    /// The leaves a product or a sequence is held as.
     fn leaves(&self) -> barb::Range {
         match self {
             Self::Flat { leaves, .. } => *leaves,
@@ -774,12 +785,10 @@ impl LoweredValue {
     }
 }
 
-/// A width depends on the proven value range and does not specify storage.
 fn width(bounds: barb::Bounds) -> Class {
-    // The full semantic range is needed to prove that a width change preserves
-    // the value.
-    // Zero remains a scalar, and physical storage and ABI slots are target
-    // decisions.
+    // Keeping the full range lets later passes prove that a width change
+    // preserves the value. Zero is still a scalar here. The target decides how
+    // it is stored and passed.
     if bounds.width().is_some() {
         Class::Bounded(bounds)
     } else {
@@ -787,25 +796,25 @@ fn width(bounds: barb::Bounds) -> Class {
     }
 }
 
-/// A type with no constructors has no machine value.
 fn uninhabited(program: &barb::Program, id: barb::TypeId) -> bool {
     barb::type_shape(program, id) == barb::TypeShape::Uninhabited
 }
 
-/// A type whose constructors all carry nothing says which one it is and
-/// says nothing else, so a value of one is which: the tag, in a word.
-/// `Bool` is such a type, and so is an ordering, and so is anything a
-/// program writes as a run of bare names.
+/// Returns whether no constructor of the type has fields, and there are at
+/// least two, as in `Bool`.
 ///
-/// A single nullary constructor is erased rather than tagged: a value that
-/// could not have been anything else says nothing by being itself.
+/// A value of such a type is held as its tag, in one word. A type with a single
+/// constructor and no fields is erased, because it has only one value.
 fn tagged(program: &barb::Program, id: barb::TypeId) -> bool {
     barb::type_shape(program, id) == barb::TypeShape::Enumeration
 }
 
-/// The known object `id`, as `class`. A cell of no fields is made as one
-/// rather than named: every one of its constructor is the same, which a
-/// region holding none in its nodes, where it is the null pointer, reads.
+/// Returns the known object `id` as `class`.
+///
+/// A cell without fields is written as an ordinary cell instead of a reference
+/// to the image. A region can store such a cell as a null pointer, and it can't
+/// do that with an object in the image. The cell is the same in every type of a
+/// slot, because it has no fields.
 fn known_object(b: &mut super::Builder, id: super::KnownId, class: Class) -> ValueId {
     let known = b.known_of(id);
     if let Some(tag) = known.tag
@@ -815,12 +824,13 @@ fn known_object(b: &mut super::Builder, id: super::KnownId, class: Class) -> Val
         let ty = class
             .object_type()
             .expect("a known object is a cell or a buffer");
-        return b.cell(ty, tag, shape, &[]);
+        return b.cell(b.built_type(ty), tag, shape, &[]);
     }
     b.push_known(id, class)
 }
 
-/// A result with no value can either reach its continuation or never return.
+/// The result of an expression. `Nothing` returns normally without a value, and
+/// `Never` doesn't return.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReturnValue<T> {
     Value(T),
@@ -829,7 +839,6 @@ enum ReturnValue<T> {
 }
 
 impl<T> From<Option<T>> for ReturnValue<T> {
-    /// A type that carries nothing can still return normally.
     fn from(value: Option<T>) -> Self {
         value.map_or(Self::Nothing, Self::Value)
     }
@@ -843,8 +852,7 @@ impl<T> ReturnValue<T> {
         }
     }
 
-    /// Where two paths join. A path that does not come back says nothing
-    /// about what the join carries, so the other one says it.
+    /// Joins two paths. If one never returns, the join has the other's result.
     fn or(self, other: Self) -> Self {
         match self {
             Self::Never => other,
@@ -861,7 +869,7 @@ impl<T> ReturnValue<T> {
     }
 }
 
-/// A value must fit the width that consumes it.
+/// Converts `arg` to `required` if its class doesn't already fit.
 fn met(b: &mut super::Builder, arg: ValueId, required: Class) -> ValueId {
     if b.fits(b.class(arg), required) {
         arg
@@ -870,7 +878,8 @@ fn met(b: &mut super::Builder, arg: ValueId, required: Class) -> ValueId {
     }
 }
 
-/// Arms that return a value agree on its type.
+/// Returns the result of a join of two paths. Paths that return a value agree
+/// on its type.
 fn widest(
     word: super::WordWidth,
     lowered: ReturnValue<Carried>,
@@ -886,16 +895,16 @@ fn widest(
     }
 }
 
-/// A tagged arm, what it returns, and the join of that with what all
-/// following arms return.
+/// An arm of a match on a tag. `suffix` is the join of its result with the
+/// results of all the arms after it.
 struct TagArm {
     arm: barb::Arm,
     result: ReturnValue<Carried>,
     suffix: ReturnValue<Carried>,
 }
 
-// Returning arms of a well-typed match agree on whether they carry a value.
-// Keeping each suffix width preserves narrower joins.
+// Joining each suffix separately keeps the inner joins as narrow as their own
+// arms allow.
 fn tag_plan(
     word: super::WordWidth,
     arms: impl Iterator<Item = barb::Arm>,
@@ -919,7 +928,7 @@ fn tag_plan(
     planned
 }
 
-/// An arm that never returns needs no join value.
+/// Yields an arm's result. An arm that never returns yields nothing.
 fn yielded(b: &mut super::Builder, result: ReturnValue<LoweredValue>, classes: &[Class]) {
     match result {
         ReturnValue::Value(lowered) => {
@@ -928,8 +937,9 @@ fn yielded(b: &mut super::Builder, result: ReturnValue<LoweredValue>, classes: &
                 .iter()
                 .zip(classes)
                 .map(|(&value, &class)| {
-                    // The join holds every returned value, even if its
-                    // source slot also holds wider values on other paths.
+                    // The join's class holds every returned value, even if this
+                    // value's own class also allows wider values from other
+                    // paths.
                     if matches!(
                         (b.class(value), class),
                         (Class::Bounded(_), Class::Bounded(_))
@@ -948,7 +958,8 @@ fn yielded(b: &mut super::Builder, result: ReturnValue<LoweredValue>, classes: &
     }
 }
 
-/// A tail call inside a nested loop can advance the enclosing function loop.
+/// A function that is lowered as a loop. A tail call inside a nested loop can
+/// continue the enclosing function's loop.
 struct LoopBody {
     body: barb::Body,
     tails: Vec<barb::ExprId>,
@@ -969,7 +980,9 @@ enum ReturnTo {
     Count(Class),
 }
 
-/// The entry's implicit status is a host word, not a request for modulo.
+/// Returns `result` from the function. The entry's result is the exit status,
+/// which must fit in a word. A result that might not fit is an error, and it is
+/// never cut to a word.
 fn returned(
     b: &mut super::Builder,
     result: ReturnValue<LoweredValue>,
@@ -1046,20 +1059,21 @@ struct RoutineArgument {
 }
 
 struct Lowering<'a> {
-    /// Whether the machine compares IEEE values itself, so that a float
-    /// comparison is one comparison rather than one on bit patterns.
+    /// Whether the target has instructions that compare floats. If it doesn't,
+    /// floats are compared by their bit patterns.
     floats: bool,
-    /// What compares binary64 patterns where a word is narrower than one.
+    /// The routine that compares binary64 values on a target whose word is
+    /// narrower than 64 bits.
     wide_not_above: Option<FunctionId>,
     word_bytes: u64,
     barb: &'a barb::Program,
     facts: &'a barb::Facts,
-    /// Which products' errors split exactly, read from Barb's magnitudes
-    /// of floats.
+    /// The ranges of the program's floats. They show which products have a
+    /// rounding error that an exact split can compute.
     splits: &'a barb::FloatRanges,
     carries: Vec<Storage>,
     leaves: Vec<Class>,
-    /// The leaves of every sequence held, a run for each type of buffer.
+    /// The leaves of every sequence held, with one run for each buffer type.
     sequences: Vec<barb::Range>,
     takes: Vec<Vec<bool>>,
     callees: Vec<Callee>,
@@ -1067,23 +1081,25 @@ struct Lowering<'a> {
     byte_tables: std::cell::RefCell<BTreeMap<[u8; 256], super::DataId>>,
     stored: &'a super::data_layout::StoredLists,
     dense_tags: tagged_text::DenseTags,
+    emptied: emptied::Emptied,
     byte_views: std::cell::RefCell<BTreeMap<ValueId, stored::ViewOwner>>,
     byte_owners: std::cell::RefCell<BTreeMap<super::TypeId, FunctionId>>,
-    /// Region callbacks return values, so lowering records a deferred layout
-    /// error.
+    /// The first layout error. The callbacks that build regions can't return an
+    /// error, so it is recorded here and returned later.
     error: std::cell::RefCell<Option<String>>,
-    /// Cache results of constant calls that produced a value.
+    /// Cached results of calls to functions without parameters. An entry is
+    /// `None` if the result can't be stored in the image.
     formed_calls: std::cell::RefCell<rustc_hash::FxHashMap<barb::FnId, Option<Rc<Formed>>>>,
     looping: std::cell::RefCell<Vec<barb::ExprId>>,
     round: std::cell::RefCell<Vec<Round>>,
     onward: std::cell::RefCell<Vec<barb::ExprId>>,
 }
 
-/// Local values, one entry per source local: `None` where it carries nothing.
+/// The value of each source local, or `None` if it carries nothing.
 type Locals = [Option<LoweredValue>];
 
 impl Lowering<'_> {
-    /// The type of the cells a value of `ty` is held as.
+    /// Returns the type of the cells that hold values of `ty`.
     fn cells(&self, ty: barb::TypeId) -> super::TypeId {
         match self.carries[ty.index()] {
             Storage::Cell(cells) => cells,
@@ -1091,7 +1107,7 @@ impl Lowering<'_> {
         }
     }
 
-    /// The type of the buffer a sequence of `ty` is held in.
+    /// Returns the type of the buffer that holds a sequence of `ty`.
     fn buffer(&self, ty: barb::TypeId) -> super::TypeId {
         let Storage::Seq(run) = self.carries[ty.index()] else {
             unreachable!("a type held as a sequence");
@@ -1101,12 +1117,12 @@ impl Lowering<'_> {
             .expect("a sequence's first leaf is its buffer")
     }
 
-    /// A sequence whose length range analysis knows outright, with that
-    /// length as its length leaf, a constant whose class says so: asking
-    /// whether an index is within it, or how many a drop leaves, is then
-    /// returned here rather than asked. A length known only to lie in a
-    /// range is left a word: converting it to a class saying so costs more
-    /// where it is read than the questions it returns save.
+    /// Replaces a sequence's length with a constant if range analysis knows it
+    /// exactly.
+    ///
+    /// Questions such as whether an index is in bounds can then be answered
+    /// here. If only a range is known, the length stays a word. Converting it
+    /// to a narrower class would cost more than the answers save.
     fn known_length(
         &self,
         b: &mut super::Builder,
@@ -1116,7 +1132,8 @@ impl Lowering<'_> {
         let LoweredValue::Flat { leaves, values } = &lowered else {
             return lowered;
         };
-        // A length past the word is of a sequence this target cannot hold.
+        // This target can't hold a sequence with a length that doesn't fit in a
+        // word.
         if !self.sequences.contains(leaves)
             || count.high != Some(count.low)
             || !Class::Bounded(count).fits(Class::Word, b.word())
@@ -1154,7 +1171,6 @@ impl Lowering<'_> {
         self.known_length(b, value, bounds)
     }
 
-    /// Whether a value of `ty` is held as a sequence.
     fn is_sequence(&self, ty: barb::TypeId) -> bool {
         matches!(self.carries[ty.index()], Storage::Seq(_))
     }
@@ -1164,7 +1180,8 @@ impl Lowering<'_> {
         super::WordWidth::new(bits)
     }
 
-    /// Two scalar values with the same type may use different widths.
+    /// Returns the class of a value of `ty` with these bounds. Two scalars of
+    /// the same type can have different widths.
     fn carried(&self, ty: barb::TypeId, bounds: barb::Bounds) -> Carried {
         self.carries[ty.index()]
             .representation(bounds)
@@ -1185,8 +1202,8 @@ impl Lowering<'_> {
         field_carried(self.barb, self.facts, &self.carries, ctor, at)
     }
 
-    /// The shape an object of `ctor` is stored as: every leaf of every field
-    /// that carries anything, in order.
+    /// Returns the shape of a cell of `ctor`: the leaves of each field that
+    /// carries anything, in order.
     fn cell_shape(&self, b: &mut super::Builder, ctor: barb::CtorId) -> ShapeId {
         if self.stored.has_bounded() {
             return self.stored_shape(b, ctor, 0..self.barb.fields(ctor).len());
@@ -1199,8 +1216,8 @@ impl Lowering<'_> {
         b.shape(&leaves)
     }
 
-    /// The shape of each element of the sequence `push` builds, whose
-    /// element is its field `element`.
+    /// Returns the shape of an element of the sequence that `push` builds.
+    /// `element` is the index of the field that holds the element.
     fn element_shape(&self, b: &mut super::Builder, push: barb::CtorId, element: usize) -> ShapeId {
         if self.stored.has_bounded() || self.one_tag(push, element) {
             return self.stored_shape(b, push, element..element + 1);
@@ -1253,7 +1270,7 @@ impl Lowering<'_> {
                 returned(b, result, &destination)
             })?;
         }
-        // Emission defers layout errors until the body has been built.
+        // A layout error found while building the body is returned here.
         self.error.borrow_mut().take().map_or(Ok(()), Err)
     }
 
@@ -1290,9 +1307,9 @@ impl Lowering<'_> {
         ReturnTo::Function(carried.map_or_else(Vec::new, |carried| self.classes(&carried).to_vec()))
     }
 
-    /// The source parameters, as the machine ones hold them. Erased and
-    /// unused parameters take no machine slot and a flat product takes one
-    /// per leaf; the rest match in order.
+    /// Maps the source parameters to the machine parameters, which are in the
+    /// same order. An erased or unused parameter has none, and a flat product
+    /// has one for each leaf.
     fn parameters(
         &self,
         b: &mut super::Builder,
@@ -1328,10 +1345,12 @@ impl Lowering<'_> {
         locals
     }
 
-    /// A repetition onto an empty sequence as one fresh buffer filled with
-    /// the element, and nothing left to repeat: `f(x, n, [])` is
-    /// `f(x, 0, [x, x, ...])`. Only for an element of one scalar that a fill
-    /// writes: one byte wide, or zero, a natural's zero among them.
+    /// Turns a repetition onto an empty sequence into one new buffer filled
+    /// with the element.
+    ///
+    /// `f(x, n, [])` becomes `f(x, 0, [x, x, ...])`, so nothing is left to
+    /// repeat. The element must be one scalar that a fill can write: either one
+    /// byte wide, or zero.
     fn repeat_onto_nothing(
         &self,
         b: &mut super::Builder,
@@ -1408,11 +1427,12 @@ impl Lowering<'_> {
         )
     }
 
-    /// The one scalar a repetition puts before its sequence, at the class
-    /// the sequence holds it at, where a fill can write it: one byte wide,
-    /// or zero at any width. A natural that is zero is the zero word, since
-    /// a natural below half a word is held as twice itself, and holds no
-    /// claim, so it is filled as the scalar zero.
+    /// Returns the scalar that a repetition adds, in the class that the
+    /// sequence stores, if a fill can write it.
+    ///
+    /// It must be at most one byte wide, or zero at any width. A natural that
+    /// is zero is included. A small natural is stored as twice its value and
+    /// holds no claim, so zero is the zero word.
     fn repeated_byte(
         &self,
         b: &mut super::Builder,
@@ -1447,8 +1467,7 @@ impl Lowering<'_> {
             leaf.facts()
                 .is_some_and(|bounds| n >= bounds.low && bounds.high.is_none_or(|high| n <= high))
         };
-        // A wider element is filled only where it is zero, every byte of
-        // which a fill of zeros writes.
+        // A fill writes single bytes, so a wider element can only be zero.
         match b.constant_value(field) {
             Some(n) if held(n) && (bits <= 8 || n == 0) => Some(b.constant(leaf, n)),
             _ if bits <= 8 && b.class(field).fits(leaf, b.word()) => Some(b.convert(leaf, field)),
@@ -1475,8 +1494,8 @@ impl Lowering<'_> {
         classes
     }
 
-    /// Two sequence parameters with their common first elements dropped,
-    /// found by a block comparison of their elements.
+    /// Drops the elements that two sequence parameters have in common at the
+    /// start. A block comparison finds how many there are.
     fn skip_common_prefix(
         &self,
         b: &mut super::Builder,
@@ -1532,9 +1551,8 @@ impl Lowering<'_> {
         let bindings = self.barb.bindings(body.bindings);
         let modular = modular_powers::find(self, body, locals.len());
         let inputs = |at| modular.at(at).map_or(Vec::new(), |inputs| inputs.to_vec());
-        // Deferring constants until first use keeps record fields from staying
-        // live
-        // across every push in large list literals.
+        // Building a constant at its first use keeps the fields of its records
+        // from staying live across every push of a large list literal.
         let mut deferred: BTreeMap<usize, barb::ExprId> = BTreeMap::new();
         for (at, &binding) in bindings.iter().enumerate() {
             if modular.skips(at) {
@@ -1573,9 +1591,9 @@ impl Lowering<'_> {
     }
 }
 
-/// Whether a repetition of `count` is onto an empty sequence of `len`, and
-/// puts something there: a buffer of no elements is the empty one, which is
-/// never written.
+/// Returns whether the repetition adds at least one element to an empty
+/// sequence. A buffer with no elements is the shared empty one, which is never
+/// written.
 fn onto_nothing(b: &mut super::Builder, count: ValueId, len: ValueId) -> ValueId {
     let zero = b.constant(b.class(len), 0);
     let empty = b.compare(Relation::Equal, len, zero);
@@ -1587,8 +1605,8 @@ fn onto_nothing(b: &mut super::Builder, count: ValueId, len: ValueId) -> ValueId
     })
 }
 
-/// Whether a repetition's count is held in a word and may be zero: nothing
-/// is left to repeat once the fill is made.
+/// Returns whether a repetition's count is held in a word and can be zero.
+/// Filling the buffer sets the count to zero.
 fn counts_down_to_zero(b: &super::Builder, count: ValueId) -> bool {
     let class = b.class(count);
     class.fits(Class::Word, b.word()) && class.facts().is_none_or(|bounds| bounds.low == 0)

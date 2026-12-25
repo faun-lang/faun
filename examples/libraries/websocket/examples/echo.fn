@@ -1,0 +1,27 @@
+# Send each client back what it sends, until Ctrl-C.
+#
+#     faun run echo.fn -- 8080
+
+package {
+  uses: {
+    server: "../server/src/server",
+  },
+}
+
+import faun {Ip}
+import server {serve!, ClientEvent.*, Action}
+
+main!(host) -> (
+  port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
+  serve!(host, {ip: Ip.loopback, port}, {}, echo) is (
+    Ok(_) then host.exit!(0)
+    Error(error) then (
+      host.eprintln!("cannot listen: ${error}")
+      host.exit!(1)
+    )
+  )
+)
+
+echo : ({}, ClientEvent) -> ({}, List(Action))
+echo(_, Received(client, message)) -> ({}, [Send(client, message)])
+echo(_, _) -> ({}, [])

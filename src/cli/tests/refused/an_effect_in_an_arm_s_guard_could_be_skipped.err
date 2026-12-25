@@ -5,4 +5,4 @@ error: effect `read_all!` cannot run in a guard
   |           ^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: a guard runs only where the patterns before it match
-  = help: call it above the `is`, and use its result here
+  = help: call it in the arm's result: `pattern then (if … then … else …)`

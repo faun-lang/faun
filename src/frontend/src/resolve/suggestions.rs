@@ -1,4 +1,4 @@
-//! What a name that is not in scope was probably meant to be.
+//! Suggests what a name that isn't in scope was probably meant to be.
 
 use super::{
     ClauseResolver, HashMap, MemberKind, MemberUse, ModuleId, NameError, NameKind, PassError,
@@ -43,8 +43,7 @@ impl NamedCall {
     }
 }
 
-/// A type that a module could import, and that a name it does not declare
-/// could mean.
+/// A type that a module could import, which an undeclared name could mean.
 pub(super) struct ImportableType {
     path: String,
     chance: Chance,
@@ -54,13 +53,15 @@ pub(super) struct ImportableType {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Chance {
     Likely,
-    /// The program could as well have a type of its own in mind.
+    /// The program could just as well be missing a type of its own.
     Even,
 }
 
-/// The types that `module` could import. The host's data has everyday names,
-/// such as `Entry` and `Line`, which mean it only in a module that imports
-/// from the host.
+/// Returns the types that `module` could import.
+///
+/// The host's types without effects have everyday names, such as `Entry` and
+/// `Line`. They are included only if the module already imports a type from the
+/// host.
 pub(super) fn importable_types(
     module: &LoadedModule,
     modules: &[LoadedModule],
@@ -96,7 +97,8 @@ fn has_effect(binding: &TypeBinding, symbols: &Symbols) -> bool {
     methods.any(|&method| symbols.text(method).ends_with('!'))
 }
 
-/// `name` is written with `arguments` types.
+/// Returns the error for the unknown type `name`, written with `arguments` type
+/// arguments.
 pub(super) fn unknown_type(
     module: ModuleId,
     name: s::Name,
@@ -126,6 +128,8 @@ pub(super) fn unknown_type(
             name: written,
             similar: Some(similar),
         }
+    } else if written.starts_with('_') && written.len() > 1 && !capitalised(&written) {
+        NameError::TypeWithUnderscore { name: written }
     } else {
         NameError::UndeclaredType {
             name: written,
@@ -146,7 +150,7 @@ fn has_method(binding: &TypeBinding, method: &str, symbols: &Symbols) -> bool {
     method.is_some_and(|method| binding.methods.contains_key(&method))
 }
 
-/// `to_int`, for `Int.from_u8` where a `U8` has that method.
+/// Returns `to_int` for `Int.from_u8`, if `U8` has that method.
 fn converting_method(
     owner: &str,
     member: &str,
@@ -160,7 +164,8 @@ fn converting_method(
     has_method(source, &method, symbols).then_some(method)
 }
 
-/// The member of a type that `member`, which it lacks, was meant to be.
+/// Returns the member of a type that `member` was probably meant to be. The
+/// type has no `member`.
 pub(super) fn similar_member(
     owner: &str,
     member: &str,
@@ -177,7 +182,8 @@ pub(super) fn similar_member(
     }
     let methods = binding.methods.keys().map(|&method| symbols.text(method));
     match spelling::familiar(member, &methods) {
-        // Not a name to write in the place of this one.
+        // `Map.empty` is a value, so replacing only the name in `Map.new()`
+        // would leave a call.
         Some("empty") => None,
         Some(familiar) => Some(familiar.to_owned()),
         None => similar(member, binding.methods.keys(), symbols),
@@ -209,6 +215,15 @@ impl ClauseResolver<'_> {
                 similar,
             })
         };
+        let is_of_block = self
+            .symbols
+            .find(written)
+            .is_some_and(|name| self.bound_in_block.contains(&name));
+        if is_of_block {
+            return error(NameError::BoundInBlock {
+                name: written.to_owned(),
+            });
+        }
         let call = self.named_call.filter(|call| call.name == name.0);
         if let Some(method) = call.and_then(|call| self.called_as_method(written, call)) {
             return unknown(None).rewritten(method);
@@ -229,7 +244,8 @@ impl ClauseResolver<'_> {
         )
     }
 
-    /// `module.member`, where `module` names nothing in scope.
+    /// Returns the error for `module.member` if `module` names nothing in
+    /// scope.
     pub(super) fn unknown_head(
         &self,
         module: s::Name,
@@ -249,8 +265,8 @@ impl ClauseResolver<'_> {
         error(self.module, module.0, problem)
     }
 
-    /// How to import the module `name`: a file of this package, or a module
-    /// of `faun` that exports `member`.
+    /// Returns the path to import the module `name` with. The module is a file
+    /// of this package, or a module of `faun` that exports `member`.
     fn module_path(&self, name: &str, member: &str) -> Option<String> {
         if is_module_of(self.package, self.modules, self.module, name) {
             return Some(name.to_owned());
@@ -266,7 +282,8 @@ impl ClauseResolver<'_> {
             .then(|| format!("faun.{written}"))
     }
 
-    /// The import of a value that `faun` or a module already imported exports.
+    /// Returns the import of a value that `faun`, the host or an already
+    /// imported module exports.
     fn import_from_source(&self, written: &str) -> Option<String> {
         let name = self.symbols.find(written)?;
         let sources = &self.modules[self.module.index()].import_sources;
@@ -276,8 +293,8 @@ impl ClauseResolver<'_> {
         Some(format!("import {} {{{written}}}", source.path))
     }
 
-    /// `greet!`, where this module defines `greet` and its body calls an
-    /// effect.
+    /// Returns the error for `greet!` if this module defines `greet` without
+    /// the `!` and its body calls an effect.
     fn unmarked_effect(&self, written: &str) -> Option<NameError> {
         let defined = written.strip_suffix('!')?;
         let clauses = self.modules[self.module.index()].syntax.items.iter();
@@ -297,7 +314,7 @@ impl ClauseResolver<'_> {
         })
     }
 
-    /// A name with a `!` in `expression`, which a call of it needs.
+    /// Returns a name in `expression` that ends in `!`, if there is one.
     pub(super) fn effect_in(&self, expression: s::ExprId) -> Option<s::Name> {
         self.find(expression, |part| match self.tree[part].kind {
             s::ExprKind::Name(name) | s::ExprKind::Method { name, .. } => {
@@ -307,8 +324,8 @@ impl ClauseResolver<'_> {
         })
     }
 
-    /// The first of `expression` and its parts, each before its own, that
-    /// `matches` has a result for.
+    /// Returns the first result of `matches` for `expression` and the
+    /// expressions inside it. An expression is tried before its parts.
     pub(super) fn find<T>(
         &self,
         expression: s::ExprId,
@@ -328,7 +345,7 @@ impl ClauseResolver<'_> {
         None
     }
 
-    /// The error for a type's name where a value is read.
+    /// Returns the error for a type's name that is used as a value.
     pub(super) fn type_as_value(&self, name: s::Name, constructor: Option<String>) -> PassError {
         let written = name.text(self.source);
         let spelling = self.symbols.find(written);
@@ -383,8 +400,8 @@ impl ClauseResolver<'_> {
         written_otherwise(error, foreign)
     }
 
-    /// `owner.member`, where the module of the type keeps that constructor to
-    /// itself.
+    /// Returns the error for `owner.member` if the type's module keeps that
+    /// constructor private.
     pub(super) fn private_constructor(
         &self,
         owner: s::Name,
@@ -415,13 +432,14 @@ impl ClauseResolver<'_> {
             owner,
             module: Some(&source.path),
             is_own,
-            // A program is passed the host's types, and creates none of them.
+            // A program can't create the host's types. It is only passed them.
             has_methods: !binding.methods.is_empty() && source.path != "faun.host",
         };
         Some((sealed, found))
     }
 
-    /// `owner` has no constructor `member`, private or not.
+    /// Returns the error for a constructor `member` that `owner` doesn't have,
+    /// private or not.
     pub(super) fn missing_constructor(
         &self,
         owner: s::Name,
@@ -468,7 +486,7 @@ impl ClauseResolver<'_> {
         }
     }
 
-    /// `Map.new()` or `Int.parse("42")`.
+    /// Returns the Faun way to write `Map.new()` or `Int.parse("42")`.
     fn foreign_method<'n>(
         &self,
         owner: &'n str,
@@ -491,9 +509,11 @@ impl ClauseResolver<'_> {
         }
     }
 
-    /// `Dict.new()` or `Dict.size`, where nothing in scope is named `Dict`. The
-    /// word is otherwise a tag, which has neither fields nor methods of its
-    /// own.
+    /// Returns the error for `Dict.new()` or `Dict.size` if nothing in scope is
+    /// named `Dict`.
+    ///
+    /// Without this error, `Dict` would be read as a tag, which has no fields
+    /// or methods of its own.
     pub(super) fn unknown_owner(
         &self,
         head: s::ExprId,
@@ -531,6 +551,8 @@ impl ClauseResolver<'_> {
             Purpose::Null if call.is_none() => Foreign::Null,
             Purpose::Panic => Foreign::Panic,
             Purpose::Assert => Foreign::Assert,
+            Purpose::Bind if call.is_none() => Foreign::Bind,
+            Purpose::Await => Foreign::Await,
             Purpose::Range => Foreign::Range { count: span },
             Purpose::Parse(ty) => Foreign::Parse {
                 ty,
@@ -544,7 +566,7 @@ impl ClauseResolver<'_> {
                 path: span.filter(|_| self.has_host()),
             },
             Purpose::Input if self.host_has("Stdin", "read_line!") => Foreign::Input,
-            Purpose::Null | Purpose::Open | Purpose::Input => return None,
+            Purpose::Null | Purpose::Open | Purpose::Input | Purpose::Bind => return None,
         })
     }
 
@@ -558,7 +580,8 @@ impl ClauseResolver<'_> {
         !elements.is_empty() && elements.iter().all(is_number)
     }
 
-    /// `str(x)`, unless it is a part of what a `${…}` contains.
+    /// Suggests `"${x}"` for `str(x)`. There is no suggestion if the call is
+    /// only a part of what a `${…}` contains.
     fn converted_to_text(&self, call: NamedCall) -> Option<Foreign<'static>> {
         let value = self.tree[call.only_argument()?].span;
         match self.interpolation {
@@ -587,7 +610,7 @@ impl ClauseResolver<'_> {
         source.interface(self.modules).types.get(&ty)
     }
 
-    /// `Int.from_u8(c)` as `c.to_int()`, where that is the conversion.
+    /// Rewrites `Int.from_u8(c)` as `c.to_int()`, if `U8` has that method.
     pub(super) fn converted_by_method(&self, owner: s::Name, member: s::Name) -> Option<Rewrite> {
         let call = self.named_call.filter(|call| call.name == member.0)?;
         let [owner, member] = [owner, member].map(|name| name.text(self.source));
@@ -599,6 +622,8 @@ impl ClauseResolver<'_> {
         let familiar = match written {
             "true" => "True",
             "false" => "False",
+            "ok" | "some" => "Ok",
+            "error" | "err" => "Error",
             _ => return None,
         };
         let constructor = self.symbols.find(familiar)?;
@@ -606,7 +631,8 @@ impl ClauseResolver<'_> {
         is_visible.then(|| familiar.to_owned())
     }
 
-    /// `size(xs)` as `xs.size()`, where a type in scope has the method.
+    /// Rewrites `size(xs)` as `xs.size()` if a type in scope has the method,
+    /// and a call such as `print(x)` as a call of the host's effect.
     fn called_as_method(&self, written: &str, call: NamedCall) -> Option<Rewrite> {
         if let Some(effect) = self.host_effect(written) {
             let arguments = s::Span {
@@ -636,8 +662,8 @@ impl ClauseResolver<'_> {
         Some(method_call(first, method, rest))
     }
 
-    /// The effect of the host that `written` names, or that it names in
-    /// other languages.
+    /// Returns the host's effect called `written`. The name may be one from
+    /// another language, such as `echo` for `println!`.
     fn host_effect(&self, written: &str) -> Option<&str> {
         let methods = &self.host_type("Host")?.methods;
         let mut methods = methods.keys().map(|&method| self.symbols.text(method));

@@ -2,11 +2,11 @@
 
 package {uses: {regex: "../src/regex"}}
 
-import regex {Regex, matches}
+import regex {Regex, is_full_match}
 
-expect matches(".*a.*&.*b.*", "xbya") == Ok(True)
-  & matches(".*a.*&.*b.*", "xya") == Ok(False)
-expect matches("~(.*--.*)", "a-b-c") == Ok(True)
-  & matches("~(.*--.*)", "a--b") == Ok(False)
-expect Regex.compile("[a-z]+&~(.*q.*)").map(|regex| regex.matched("quiet stone aqua"))
+expect is_full_match(".*a.*&.*b.*", "xbya") == Ok(True)
+  & is_full_match(".*a.*&.*b.*", "xya") == Ok(False)
+expect is_full_match("~(.*--.*)", "a-b-c") == Ok(True)
+  & is_full_match("~(.*--.*)", "a--b") == Ok(False)
+expect Regex.compile("[a-z]+&~(.*q.*)").map(|regex| regex.find_all("quiet stone aqua").map(.text))
   == Ok(["uiet", "stone", "a", "ua"])

@@ -1,5 +1,5 @@
-# The board's 64 squares, each a case of its own, so there is no square
-# off the board to check for.
+# The board's 64 squares, each a constructor, so a `Square` is always on the
+# board.
 
 export {Square.*}
 
@@ -17,7 +17,7 @@ Square : [
   A8, B8, C8, D8, E8, F8, G8, H8,
   # fmt: on
 ].(
-  # The square numbered `n`: `H8` for any number past the last.
+  # Returns the square numbered `n`, or `H8` for any number past the last.
   at : Nat -> Square
   at(0) -> A1
   at(1) -> B1
@@ -85,7 +85,7 @@ Square : [
   at(_) -> H8
   expect Square.at(28) == E4
 
-  # The square's number.
+  # Returns the square's number.
   index : Square -> Nat
   index(A1) -> 0
   index(B1) -> 1
@@ -153,27 +153,28 @@ Square : [
   index(H8) -> 63
   expect List.range(64).all(|n| Square.at(n).index() == n)
 
-  # The square on file `file` and rank `rank`, each counted from zero:
-  # `a1` is `(0, 0)` and `h8` `(7, 7)`.
+  # Returns the square on file `file` and rank `rank`, each counted from zero,
+  # or `Error(OutOfRange)` when either is above 7. `a1` is `(0, 0)` and `h8` is
+  # `(7, 7)`.
   from_coords : (Nat, Nat) -> Result(Square, [OutOfRange])
   from_coords(file, rank)
     if file < 8 & rank < 8 then Ok(Square.at(rank * 8 + file)) else Error(OutOfRange)
   expect Square.from_coords(4, 3) == Ok(E4)
   expect Square.from_coords(8, 0) == Error(OutOfRange)
 
-  # The square's file, counted from zero: 0 for the `a` file, 7 for the
+  # Returns the square's file, counted from zero: 0 for the `a` file, 7 for the
   # `h` file.
   file : Square -> Nat
   file(square) -> index(square) % 8
   expect E4.file() == 4
 
-  # The square's rank, counted from zero: 0 for the first rank, 7 for the
-  # eighth.
+  # Returns the square's rank, counted from zero: 0 for the first rank, 7 for
+  # the eighth.
   rank : Square -> Nat
   rank(square) -> index(square) / 8
   expect E4.rank() == 3
 
-  # The square a name such as `e4` gives: a file's letter, then a rank's
+  # Parses a square's name, such as `e4`: a file's letter and then a rank's
   # digit.
   from_str : Str -> Result(Square, [Malformed])
   from_str(text) -> text.to_utf8() is (
@@ -185,7 +186,7 @@ Square : [
   expect Square.from_str("i1") == Error(Malformed)
   expect Square.from_str("e44") == Error(Malformed)
 
-  # The square's name, as `e4`.
+  # Returns the square's name, such as `e4`.
   name : Square -> Str
   name(square) ->
     Str.from_ascii(['a' + U8.wrap(file(square)), '1' + U8.wrap(rank(square))]).ok_or("")

@@ -1,13 +1,14 @@
-//! The image an Arduino MKR `WiFi` 1010 runs: an ATSAMD21G18 with 256 KiB of
-//! flash and 32 KiB of memory.
+//! Builds the image for an Arduino MKR `WiFi` 1010. The board's chip is an
+//! ATSAMD21G18 with 256 KiB of flash and 32 KiB of memory.
 //!
-//! The board's loader has the first 8 KiB of flash. It starts the program
-//! through the vectors at the image's start, having changed the clock from
-//! what the chip resets to, so the program's start sets it again.
+//! The first 8 KiB of flash hold the board's loader. The loader starts the
+//! program through the vectors at the start of the image. It has changed the
+//! clock from its setting after a reset, so the program sets the clock again as
+//! it starts.
 //!
-//! The stack grows down to the start of memory, with the globals and then
-//! the heap above it. A program that runs out of stack therefore faults
-//! rather than writing over either.
+//! The stack is at the start of memory and grows down. The globals are above
+//! it, and the heap is above them. A program that runs out of stack therefore
+//! faults before it can overwrite the globals or the heap.
 
 use crate::assembler::{
     Access, Alu, Assembler, Cond, Inst, Laid, Literal, Reg, Section, Size, Sum, THUMB,
@@ -22,18 +23,18 @@ const FLASH_END: u32 = 0x0004_0000;
 const ORIGIN: u32 = 0x0000_2000;
 const MEMORY: u32 = 0x2000_0000;
 
-/// The processor's sixteen vectors, then the chip's 28 interrupts.
+/// The processor's 16 vectors, followed by 28 for the chip's interrupts.
 const VECTORS: u32 = 16 + 28;
 const CODE: u32 = ORIGIN + 4 * VECTORS;
 
-/// The loader keeps running after a reset that finds [`STAY_IN_LOADER`]
-/// here, the last word of memory. Pressing the reset button twice leaves it
-/// the same way.
+/// The last word of memory. If it holds [`STAY_IN_LOADER`] after a reset, the
+/// loader keeps running and doesn't start the program. Pressing the reset
+/// button twice has the same effect.
 const LOADER_REQUEST: u32 = 0x2000_7FFC;
 const STAY_IN_LOADER: u32 = 0x0773_8135;
 
-/// The program's status, which survives the reset into the loader, and
-/// [`STOPPED`] after it.
+/// A program that stops writes its status here and [`STOPPED`] in the next
+/// word, then resets into the loader. Both words survive the reset.
 const STATUS: u32 = 0x2000_4000;
 const STOPPED: u32 = 0x4E55_4146;
 
@@ -41,25 +42,26 @@ const STOPPED: u32 = 0x4E55_4146;
 const RESET_CONTROL: u32 = 0xE000_ED0C;
 const RESET: u32 = 0x05FA_0004;
 
-/// `SYSCTRL_OSC8M`, an oscillator of 8 MHz, divided by eight unless
-/// [`DIVIDED_BY_EIGHT`] is cleared.
+/// `SYSCTRL_OSC8M`, the register of an 8 MHz oscillator. Its output is divided
+/// by eight unless [`DIVIDED_BY_EIGHT`] is cleared.
 const OSCILLATOR: u32 = 0x4000_0820;
 const DIVIDED_BY_EIGHT: u32 = 0x0300;
 
-/// `GCLK_CTRL`. Its generators pass a clock on, and the processor runs on
-/// the first. The loader leaves that one on an oscillator of 48 MHz.
+/// `GCLK_CTRL`, the first register of the clock generators. The processor's
+/// clock comes from generator 0, which the loader leaves on a 48 MHz
+/// oscillator.
 const GENERATORS: u32 = 0x4000_0C00;
 /// The offsets of `GCLK_GENDIV` and `GCLK_GENCTRL`.
 const GENERATOR_DIVISOR: u32 = 8;
 const GENERATOR_CONTROL: u32 = 4;
-/// The first generator, on, from the oscillator of 8 MHz.
+/// Enables generator 0 with the 8 MHz oscillator as its source.
 const FROM_OSCILLATOR: u32 = 0x0001_0600;
 /// `GCLK_STATUS`, whose top bit is set while a generator changes.
 const GENERATOR_STATUS: u32 = 1;
 const GENERATOR_BUSY: u32 = 0x80;
 
-/// Running out of stack is the only fault a program can cause, so this is
-/// the status the other targets give that.
+/// Running out of stack is the only fault that a program can cause. The other
+/// targets also exit with this status when that happens.
 const FAULT_STATUS: u8 = 3;
 
 const R0: Reg = Reg::low(0);
@@ -72,8 +74,8 @@ struct Handlers {
     fault: Label,
 }
 
-/// Where everything a program writes is, from the lowest address up: the
-/// stack, the globals, then the heap.
+/// The layout of the memory that a program writes. The stack is lowest,
+/// followed by the globals and then the heap.
 #[derive(Clone, Copy)]
 struct Memory {
     stack_top: u32,
@@ -82,10 +84,11 @@ struct Memory {
 }
 
 impl Memory {
-    /// Without a heap the stack takes everything. With one it takes what the
-    /// deepest calls need, and a program whose calls recur keeps a quarter.
-    /// A program has a heap where its code loads where the heap is or how
-    /// large.
+    /// Without a heap, the stack gets all the memory that the globals leave.
+    /// With one, it gets the space that the deepest calls need, or a quarter of
+    /// that memory if the program is recursive.
+    ///
+    /// A program has a heap if its code loads the heap's start or size.
     fn new(program: &Program, generated: &Generated) -> Result<Self, String> {
         let stack = generated.stack;
         let has_heap = [Literal::HeapStart, Literal::HeapBytes]
@@ -125,8 +128,10 @@ fn globals_bytes(program: &Program) -> Result<u32, String> {
         .map_err(|_| "the program's globals do not fit the board's memory".to_owned())
 }
 
+/// Builds the image of `program`.
+///
 /// # Errors
-/// Reports a program too large for the board.
+/// Returns an error if the program doesn't fit on the board.
 pub(crate) fn image(program: &Program) -> Result<Vec<u8>, String> {
     let mut generated = generate(program)?;
     let memory = Memory::new(program, &generated)?;

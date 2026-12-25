@@ -10,7 +10,7 @@
 //! console to UTF-8 where one writes, and the image imports only the
 //! functions called.
 
-use crate::emitter::Emitter;
+use crate::machine::Assembler;
 use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
 use crate::system::{Builder, FMA, ProgramUses, Raw, Routines, Selection, System};
 use crate::windows::import::Import;
@@ -97,20 +97,19 @@ impl Windows {
     /// What the program calls.
     pub(crate) fn called(&self) -> impl Iterator<Item = Import> + '_ {
         let called = |import: &Import| self.imports.contains(import);
-        Import::ALL.into_iter().filter(called)
+        Import::ALL.iter().copied().filter(called)
     }
 
     /// Calls a function of Windows from the start or the end, with the stack
     /// aligned and its arguments where it reads them.
-    fn call_import(&mut self, import: Import, out: &mut Emitter) {
+    fn call_import(&mut self, import: Import, asm: &mut Assembler) {
         if !self.imports.contains(&import) {
             self.imports.push(import);
         }
         let slot = i32::from(import.slot());
-        out.asm.load_data_address(Reg::Rax, self.slots);
-        out.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rax, slot);
-        out.asm.call_register(Reg::Rax);
-        out.forget_all();
+        asm.load_data_address(Reg::Rax, self.slots);
+        asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rax, slot);
+        asm.call_register(Reg::Rax);
     }
 
     /// Where [`Self::slots`] keeps the console's own code page.
@@ -120,132 +119,124 @@ impl Windows {
 
     /// A console shows a program's UTF-8 as text only in this code page. The
     /// end of the program puts back the one it had.
-    fn start_console(&mut self, out: &mut Emitter) {
-        self.call_import(Import::GetConsoleOutputCP, out);
-        out.asm.load_data_address(Reg::Rcx, self.slots);
+    fn start_console(&mut self, asm: &mut Assembler) {
+        self.call_import(Import::GetConsoleOutputCP, asm);
+        asm.load_data_address(Reg::Rcx, self.slots);
         let slot = Self::code_page_slot();
-        out.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rcx, slot);
-        out.materialize(Reg::Rcx, UTF8_CODE_PAGE);
-        self.call_import(Import::SetConsoleOutputCP, out);
+        asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rcx, slot);
+        asm.materialize(Reg::Rcx, UTF8_CODE_PAGE);
+        self.call_import(Import::SetConsoleOutputCP, asm);
     }
 
     /// Windows ends a program whose stack runs out without a word. Its handler
     /// runs on that same stack, in the part `SetThreadStackGuarantee` keeps.
-    fn report_stack_overflow(&mut self, out: &mut Emitter) {
-        out.materialize(Reg::Rax, STACK_GUARANTEE);
-        out.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 32);
-        out.asm.add3(Reg::Rcx, Reg::Rsp, None, 32);
-        self.call_import(Import::SetThreadStackGuarantee, out);
-        let install = out.asm.label();
+    fn report_stack_overflow(&mut self, asm: &mut Assembler) {
+        asm.materialize(Reg::Rax, STACK_GUARANTEE);
+        asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 32);
+        asm.add3(Reg::Rcx, Reg::Rsp, None, 32);
+        self.call_import(Import::SetThreadStackGuarantee, asm);
+        let install = asm.label();
         // The call steps over the handler, so it pushes the handler's address.
-        out.asm.call(install);
-        self.handle_exception(out);
-        out.asm.bind(install);
-        out.forget_all();
-        out.asm.pop(Reg::Rdx);
-        out.materialize(Reg::Rcx, 1);
-        self.call_import(Import::AddVectoredExceptionHandler, out);
+        asm.call(install);
+        self.handle_exception(asm);
+        asm.bind(install);
+        asm.pop(Reg::Rdx);
+        asm.materialize(Reg::Rcx, 1);
+        self.call_import(Import::AddVectoredExceptionHandler, asm);
     }
 
     /// Returns zero for any other exception, which leaves it to Windows.
-    fn handle_exception(&mut self, out: &mut Emitter) {
-        out.forget_all();
-        let overflow = out.asm.label();
-        let other = out.asm.label();
-        out.asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
-        out.asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::Rdx, 0);
-        out.asm
-            .alu_immediate(Alu::Compare, Reg::Rax, EXCEPTION_STACK_OVERFLOW, 32);
-        out.asm.jump_if(Condition::Equal, overflow);
-        out.asm
-            .alu_immediate(Alu::Compare, Reg::Rax, EXCEPTION_ACCESS_VIOLATION, 32);
-        out.asm.jump_if(Condition::NotEqual, other);
-        out.asm
-            .load(MemoryWidth::Word, Reg::Rax, Reg::Rdx, EXCEPTION_ADDRESS);
-        out.asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, 8);
-        out.asm
-            .load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, CONTEXT_RSP);
-        out.asm.alu(Alu::Subtract, Reg::Rax, Reg::Rcx, 64);
-        out.asm.alu_immediate(Alu::Add, Reg::Rax, 8, 64);
-        out.asm
-            .shift(ShiftDirection::Right, Reg::Rax, STACK_FAULT_REACH_BITS, 64);
-        out.asm.jump_if(Condition::Equal, overflow);
-        out.asm.bind(other);
-        out.asm.xor_self(Reg::Rax);
-        out.asm.ret();
-        out.asm.bind(overflow);
-        self.report_overflow(out);
+    fn handle_exception(&mut self, asm: &mut Assembler) {
+        let overflow = asm.label();
+        let other = asm.label();
+        asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
+        asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::Rdx, 0);
+        asm.alu_immediate(Alu::Compare, Reg::Rax, EXCEPTION_STACK_OVERFLOW, 32);
+        asm.jump_if(Condition::Equal, overflow);
+        asm.alu_immediate(Alu::Compare, Reg::Rax, EXCEPTION_ACCESS_VIOLATION, 32);
+        asm.jump_if(Condition::NotEqual, other);
+        asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rdx, EXCEPTION_ADDRESS);
+        asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, 8);
+        asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, CONTEXT_RSP);
+        asm.alu(Alu::Subtract, Reg::Rax, Reg::Rcx, 64);
+        asm.alu_immediate(Alu::Add, Reg::Rax, 8, 64);
+        asm.shift(ShiftDirection::Right, Reg::Rax, STACK_FAULT_REACH_BITS, 64);
+        asm.jump_if(Condition::Equal, overflow);
+        asm.bind(other);
+        asm.xor_self(Reg::Rax);
+        asm.ret();
+        asm.bind(overflow);
+        self.report_overflow(asm);
     }
 
     /// Writes that the stack overflowed and ends the program.
-    fn report_overflow(&mut self, out: &mut Emitter) {
+    fn report_overflow(&mut self, asm: &mut Assembler) {
         let (first, second) = STACK_OVERFLOW_MESSAGE.split_at(8);
         for word in [second, first] {
             let word = u64::from_le_bytes(word.try_into().expect("eight bytes"));
-            out.materialize(Reg::Rax, word);
-            out.asm.push_reg(Reg::Rax);
+            asm.materialize(Reg::Rax, word);
+            asm.push_reg(Reg::Rax);
         }
         // Windows called the handler with the stack aligned, so the return
         // address and the message leave it half aligned, and 56 bytes more
         // hold the room every call needs, a fifth argument and the count.
-        out.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-        out.asm.open_frame(7);
-        out.asm.mov_sext_imm32(Reg::Rcx, STD_ERROR_HANDLE);
-        self.call_import(Import::GetStdHandle, out);
-        out.asm.mov_reg(Reg::Rcx, Reg::Rax, RegisterWidth::Word);
-        out.asm.mov_reg(Reg::Rdx, Reg::Rsi, RegisterWidth::Word);
+        asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
+        asm.open_frame(7);
+        asm.mov_sext_imm32(Reg::Rcx, STD_ERROR_HANDLE);
+        self.call_import(Import::GetStdHandle, asm);
+        asm.mov_reg(Reg::Rcx, Reg::Rax, RegisterWidth::Word);
+        asm.mov_reg(Reg::Rdx, Reg::Rsi, RegisterWidth::Word);
         let length = STACK_OVERFLOW_MESSAGE.len() - 1;
-        out.materialize(Reg::R8, u64::try_from(length).expect("a short message"));
-        out.asm.add3(Reg::R9, Reg::Rsp, None, 40);
-        out.asm.xor_self(Reg::Rax);
-        out.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 32);
-        self.call_import(Import::WriteFile, out);
+        asm.materialize(Reg::R8, u64::try_from(length).expect("a short message"));
+        asm.add3(Reg::R9, Reg::Rsp, None, 40);
+        asm.xor_self(Reg::Rax);
+        asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 32);
+        self.call_import(Import::WriteFile, asm);
         // `ExitProcess` tells every library first, for which the little stack
         // left is not enough. This ends the program at once.
-        out.asm.mov_sext_imm32(Reg::Rcx, CURRENT_PROCESS);
-        out.materialize(Reg::Rdx, STACK_OVERFLOW_STATUS);
-        self.call_import(Import::TerminateProcess, out);
+        asm.mov_sext_imm32(Reg::Rcx, CURRENT_PROCESS);
+        asm.materialize(Reg::Rdx, STACK_OVERFLOW_STATUS);
+        self.call_import(Import::TerminateProcess, asm);
     }
 
     /// Linux keeps the low byte of a status, where Windows keeps 32 bits.
     ///
     /// Nothing returns here, so the stack is aligned for the calls wherever
     /// it was.
-    fn end_process(&mut self, out: &mut Emitter) {
-        out.asm.alu_immediate(Alu::And, Reg::Rdi, 0xFF, 64);
-        out.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
-        out.asm.open_frame(4);
+    fn end_process(&mut self, asm: &mut Assembler) {
+        asm.alu_immediate(Alu::And, Reg::Rdi, 0xFF, 64);
+        asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
+        asm.open_frame(4);
         if self.writes {
-            let unchanged = out.asm.label();
-            out.asm.load_data_address(Reg::Rcx, self.slots);
+            let unchanged = asm.label();
+            asm.load_data_address(Reg::Rcx, self.slots);
             let slot = Self::code_page_slot();
-            out.asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, slot);
-            out.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
-            out.asm.jump_if(Condition::Equal, unchanged);
-            self.call_import(Import::SetConsoleOutputCP, out);
-            out.asm.bind(unchanged);
+            asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, slot);
+            asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
+            asm.jump_if(Condition::Equal, unchanged);
+            self.call_import(Import::SetConsoleOutputCP, asm);
+            asm.bind(unchanged);
         }
-        out.mov_reg(Reg::Rcx, Reg::Rdi, RegisterWidth::Word);
-        self.call_import(Import::ExitProcess, out);
+        asm.mov_reg(Reg::Rcx, Reg::Rdi, RegisterWidth::Word);
+        self.call_import(Import::ExitProcess, asm);
     }
 }
 
 impl System for Windows {
-    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {
+    fn start(&mut self, uses: ProgramUses, asm: &mut Assembler) {
         // Windows calls the program, so a return address leaves the stack
         // half aligned. The rest is the room every call needs.
-        out.asm.open_frame(5);
+        asm.open_frame(5);
         if uses.recursion {
-            self.report_stack_overflow(out);
+            self.report_stack_overflow(asm);
         }
         if self.writes {
-            self.start_console(out);
+            self.start_console(asm);
         }
-        out.forget_all();
     }
 
-    fn exit(&mut self, out: &mut Emitter) {
-        self.end_process(out);
+    fn exit(&mut self, asm: &mut Assembler) {
+        self.end_process(asm);
     }
 
     fn kept(&self, id: u8) -> DataId {
@@ -271,9 +262,15 @@ pub(crate) const ROUTINES: Routines = &[
     ("read_at!", read_at),
     ("write_at!", write_at),
     ("open!", open),
+    ("open_with!", open_with),
+    ("set_information!", set_information),
     ("size!", size),
+    ("sync!", sync),
     ("read_console!", read_console),
     ("command_unit!", command_unit),
+    ("copy_environment!", copy_environment),
+    ("environment_unit!", environment_unit),
+    ("release!", free_environment),
     ("random!", random),
     ("clock!", clock),
     ("sleep!", sleep),
@@ -296,6 +293,21 @@ fn call(builder: &mut Builder, import: Import, args: &[VReg]) -> VReg {
 fn command_unit(builder: &mut Builder, args: &[VReg]) -> VReg {
     let line = call(builder, Import::GetCommandLineW, &[]);
     builder.load_indexed(Width::Bits16, line, args[0], 1)
+}
+
+/// The address of a new copy of the environment, or zero where there is no
+/// memory for one.
+fn copy_environment(builder: &mut Builder, _: &[VReg]) -> VReg {
+    call(builder, Import::GetEnvironmentStringsW, &[])
+}
+
+/// The 16-bit unit at the second operand's place in the copy at the first.
+fn environment_unit(builder: &mut Builder, args: &[VReg]) -> VReg {
+    builder.load_indexed(Width::Bits16, args[0], args[1], 1)
+}
+
+fn free_environment(builder: &mut Builder, args: &[VReg]) -> VReg {
+    call(builder, Import::FreeEnvironmentStringsW, &[args[0]])
 }
 
 /// `ProcessPrng` always fills all it is asked to.
@@ -491,6 +503,13 @@ fn close(builder: &mut Builder, args: &[VReg]) -> VReg {
     answered(builder, closed, |builder| builder.word(0), negated)
 }
 
+/// Waits until storage has what was written to the file, and returns zero, or
+/// the error, negated.
+fn sync(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let synced = call(builder, Import::FlushFileBuffers, &[args[0]]);
+    answered(builder, synced, |builder| builder.word(0), negated)
+}
+
 /// The size of the file it is passed, or the error, negated.
 fn size(builder: &mut Builder, args: &[VReg]) -> VReg {
     let handle = handle(builder, args[0]);
@@ -540,6 +559,8 @@ const OPEN_EXISTING: u64 = 3;
 /// Opening a directory needs it.
 const FILE_FLAG_BACKUP_SEMANTICS: u64 = 0x0200_0000;
 const FILE_ATTRIBUTE_NORMAL: u64 = 0x80;
+/// `FILE_OPEN`, which creates nothing.
+const ONLY_OPEN: u64 = 1;
 /// `FILE_SYNCHRONOUS_IO_NONALERT` and `FILE_NON_DIRECTORY_FILE`.
 const OPEN_OPTIONS: u64 = 0x60;
 const OBJECT_ATTRIBUTES_BYTES: u64 = 48;
@@ -561,11 +582,42 @@ const UNICODE_STRING: u32 = 32;
 const OBJECT_ATTRIBUTES: u32 = 48;
 const FRAME_BYTES: u32 = 96;
 
+/// What `NtCreateFile` does with a file that is there, or is not, the access
+/// asked for, and its options.
+#[derive(Clone, Copy)]
+struct OpenHow {
+    flags: VReg,
+    access: VReg,
+    options: VReg,
+}
+
 /// Opens the UTF-16 path beneath the working directory, with the flags as
-/// how to create it and the mode as the access asked for. Its error is the
-/// low half of an `NTSTATUS`, negated.
+/// how to create it and the mode as the access asked for.
 fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let (path, length, flags, mode) = (args[0], args[1], args[2], args[3]);
+    let options = builder.word(OPEN_OPTIONS);
+    let how = OpenHow {
+        flags: args[2],
+        access: args[3],
+        options,
+    };
+    open_path(builder, args[0], args[1], how)
+}
+
+/// Opens what is at the UTF-16 path beneath the working directory, with the
+/// access and the options.
+fn open_with(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(ONLY_OPEN);
+    let how = OpenHow {
+        flags,
+        access: args[2],
+        options: args[3],
+    };
+    open_path(builder, args[0], args[1], how)
+}
+
+/// Opens the UTF-16 path of `length` bytes. Its error is the low half of an
+/// `NTSTATUS`, negated.
+fn open_path(builder: &mut Builder, path: VReg, length: VReg, how: OpenHow) -> VReg {
     let most = builder.word(PATH_BYTES);
     let long = builder.below(most, length);
     let (long, fits) = builder.branch(long);
@@ -586,17 +638,36 @@ fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
     let missing = builder.block();
     builder.enter(found);
     describe_path(builder, directory, length);
-    let status = open_beneath(builder, flags, mode);
+    let status = open_beneath(builder, how);
     call(builder, Import::CloseHandle, &[directory]);
     let handle = builder.local_at(FRAME_BYTES, HANDLE);
     let handle = builder.load(Width::Word, handle, 0);
+    let opened = unless_failed(builder, status, handle);
+    let found = builder.block();
+    builder.join(&[(long, invalid), (missing, denied), (found, opened)])
+}
+
+/// `value`, or the low half of `status`, negated, where that is an error.
+fn unless_failed(builder: &mut Builder, status: VReg, value: VReg) -> VReg {
     let status = builder.low_half(status);
     let failed = builder.shift_down(status, 31);
     let error = builder.and_by(status, 0xFFFF);
     let error = builder.negate(error);
-    let opened = builder.select(failed, error, handle);
-    let found = builder.block();
-    builder.join(&[(long, invalid), (missing, denied), (found, opened)])
+    builder.select(failed, error, value)
+}
+
+/// Changes an open file by a structure of the class the last operand names.
+/// Windows reads one only from an aligned address, and a list of bytes may
+/// start at any, so it is copied to where a path would be.
+fn set_information(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (file, bytes, length, class) = (args[0], args[1], args[2], args[3]);
+    let copy = builder.kept(PATH);
+    builder.copy(bytes, copy, length);
+    let status = builder.local(16);
+    let args = [file, status, copy, length, class];
+    let status = call(builder, Import::NtSetInformationFile, &args);
+    let none = builder.word(0);
+    unless_failed(builder, status, none)
 }
 
 /// A handle of the working directory, or all ones where it cannot be had.
@@ -639,7 +710,12 @@ fn describe_path(builder: &mut Builder, directory: VReg, length: VReg) {
 }
 
 /// Opens the described path, and returns an `NTSTATUS`.
-fn open_beneath(builder: &mut Builder, flags: VReg, mode: VReg) -> VReg {
+fn open_beneath(builder: &mut Builder, how: OpenHow) -> VReg {
+    let OpenHow {
+        flags,
+        access,
+        options,
+    } = how;
     let handle = builder.local_at(FRAME_BYTES, HANDLE);
     let none = builder.word(0);
     builder.store(Width::Word, handle, 0, none);
@@ -647,14 +723,14 @@ fn open_beneath(builder: &mut Builder, flags: VReg, mode: VReg) -> VReg {
     let status = builder.local_at(FRAME_BYTES, STATUS_BLOCK);
     let args = [
         handle,
-        mode,
+        access,
         attributes,
         status,
         builder.word(0),
         builder.word(FILE_ATTRIBUTE_NORMAL),
         builder.word(SHARE_ALL),
         flags,
-        builder.word(OPEN_OPTIONS),
+        options,
         builder.word(0),
         builder.word(0),
     ];

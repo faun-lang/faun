@@ -1,6 +1,8 @@
-//! Bitwise walks and powers by squaring, written as the standard library
-//! writes them, are recognized as operations only through a call starting
-//! them from their identity, and a near miss of any equation is not.
+//! Tests that bitwise operations and powers are recognized as the standard
+//! library writes them.
+//!
+//! The recognized definition is the one that starts the loop with its identity.
+//! A loop with any wrong equation must not be recognized.
 
 #![expect(
     clippy::many_single_char_names,
@@ -10,26 +12,27 @@
 use super::*;
 use num_bigint::BigUint;
 
-/// Which walk a definition takes, and which of its equations, if any, it
-/// writes wrongly.
+/// The loop to define, and any equation in it that is wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Walk {
     And,
     Or,
     Xor,
-    /// An or whose zero cases answer only what was built, as an and's do.
+    /// An `or` that drops the rest of the other number when one reaches zero,
+    /// as an `and` does.
     OrForgettingTheRest,
-    /// An exclusive or halving one side by three.
+    /// An `xor` that divides one side by three instead of two.
     XorByThree,
-    /// An and whose bit is an or's.
+    /// An `and` that combines each pair of bits with `or`.
     AndOfEither,
     Pow,
-    /// A power keeping the product where the exponent is even.
+    /// A power that multiplies when the exponent is even instead of odd.
     PowOnEven,
 }
 
-/// The fixture's arithmetic, a walk, and `start(a, b)`, a call of the walk
-/// from its identity: a place of one and nothing built, or one built.
+/// Defines the loop and `start(a, b)`, which calls it with its identity. For a
+/// bitwise loop, that is a place of one and a result of zero. For a power, it
+/// is a result of one.
 #[expect(
     clippy::too_many_lines,
     reason = "each walk written as its equations, in one fixture"
@@ -157,10 +160,11 @@ fn recognizes_bitwise_walks_from_identity() {
         (Walk::Pow, Operation::Pow),
     ] {
         let (program, walk, start) = walk(kind);
-        let operations = arithmetic::recognise(&program);
-        assert_eq!(operations[start.index()], Some(op), "{kind:?}");
-        // The walk itself takes more than two numbers, and is no operation.
-        assert_eq!(operations[walk.index()], None, "{kind:?}");
+        let recognised = arithmetic::recognise(&program);
+        assert_eq!(recognised.operation(start), Some(op), "{kind:?}");
+        // The loop itself has more than two parameters, so it isn't an
+        // operation.
+        assert_eq!(recognised.operation(walk), None, "{kind:?}");
     }
 }
 
@@ -173,8 +177,8 @@ fn rejects_near_miss_bitwise_walks() {
         Walk::PowOnEven,
     ] {
         let (program, _, start) = walk(kind);
-        let operations = arithmetic::recognise(&program);
-        assert_eq!(operations[start.index()], None, "{kind:?}");
+        let recognised = arithmetic::recognise(&program);
+        assert_eq!(recognised.operation(start), None, "{kind:?}");
     }
 }
 
