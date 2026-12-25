@@ -1,92 +1,78 @@
-//! Bounds of values that follow from the branches around them.
+//! Facts about values that hold only where an operation reads them.
 //!
-//! A class gives the values that a value can have anywhere it is read. Inside
-//! an arm that is taken when `v < 4`, `v` can be smaller than its class allows,
-//! and converting it to two bits there loses nothing. The class can't express
-//! this, because the same value is also read outside the arm. This module finds
-//! such bounds once, so that each target doesn't have to.
+//! A value's class limits it everywhere. Inside `if v < 4`, `v` is also below
+//! 4, so converting it to two bits there loses nothing. The class cannot say
+//! so, because the code after the `if` reads the same value. One walk over the
+//! program finds these facts for every target.
 
 use super::model::{Exit, Range};
 use super::{Binary, Class, Op, Program, RegionId, Relation, ValueId, Width, model::Comparison};
 
-/// Returns which conversions never change the value, indexed by the value that
-/// each writes.
-///
-/// A target can use the source of such a conversion directly. The source
-/// program may already have proved that the value fits. Otherwise the proof
-/// comes from the branches around the conversion, the value's class or the
-/// width of its load.
-#[must_use]
-pub fn conversions_taking_nothing(program: &Program) -> Vec<bool> {
-    walked(program).whole
+/// What [`ValueFacts::of`] proves about the values of a program.
+#[derive(Clone, Debug)]
+pub struct ValueFacts {
+    /// Whether each conversion keeps the whole number it converts.
+    lossless: Vec<bool>,
+    /// Whether each division or remainder has a divisor other than zero.
+    nonzero_divisors: Vec<bool>,
+    /// The largest that each branch result and loop parameter can be.
+    most: Vec<Option<u64>>,
 }
 
-/// Returns which divisions and remainders have a divisor that can't be zero,
-/// indexed by the value that each writes.
-///
-/// A target can then leave out the test for zero. Such a divisor is one of
-/// these:
-///
-/// - a constant other than zero
-/// - a value whose class excludes zero
-/// - a value that an enclosing arm has tested
-/// - a loop parameter that is given such a value on every edge into the loop
-#[must_use]
-pub fn nonzero_divisors(program: &Program) -> Vec<bool> {
-    walked(program).divisors
-}
-
-/// Returns upper bounds for the results of branches and for loop parameters.
-///
-/// Both lists are indexed by value, with `None` where no tighter bound is
-/// known. An arm taken when `v < c` that yields `v` yields less than `c`, so a
-/// branch's result can have a tighter bound than its class.
-///
-/// The rules for a loop parameter are checked once against the loop's continue
-/// edges, without repeating them until they settle. Suppose the parameter
-/// starts at most `hi`. It stays at most `hi` if every continue edge passes
-/// it on in one of these ways:
-///
-/// - Unchanged. A parameter that starts at a constant and is unchanged on every
-///   edge gets no bound, because it is that constant.
-/// - Less one, on a path where it isn't zero.
-/// - Less one, on a path where the new value isn't zero, if it started nonzero.
-///
-/// The other edges can pass it on plus one, on a path where it is below `n`, if
-/// `n` is at most `N`. It then stays at most the larger of `hi` and `N`.
-///
-/// It can also go up by one on every edge while another parameter goes down by
-/// one from at most `h` to zero. Their sum doesn't change, so it stays at most
-/// `hi + h`. This rule is only used if that total fits in a byte and the word
-/// is at most 16 bits.
-///
-/// The initial value of a loop parameter can itself be a sum of two bounded
-/// values, the bitwise AND with a bounded value, or one less than a value that
-/// isn't zero. Only one such step is followed. No other parameters are bounded.
-#[must_use]
-pub(super) fn highs(program: &Program) -> (Vec<Option<u64>>, Vec<Option<u64>>) {
-    let walk = walked(program);
-    (walk.highs, walk.params)
-}
-
-fn walked(program: &Program) -> Walk<'_> {
-    let count = program.values_count();
-    let mut walk = Walk {
-        program,
-        definitions: program.definitions(),
-        path: Vec::new(),
-        whole: vec![false; count],
-        highs: vec![None; count],
-        params: vec![None; count],
-        nonzero: vec![false; count],
-        divisors: vec![false; count],
-    };
-    for function in program.functions() {
-        if let Some(body) = function.body() {
+impl ValueFacts {
+    /// Reads each region of `program` once, and the arms inside each loop
+    /// once more to find the edges that continue it.
+    #[must_use]
+    pub fn of(program: &Program) -> Self {
+        let count = program.values_count();
+        let mut walk = Walk {
+            program,
+            definitions: program.definitions(),
+            path: Vec::new(),
+            nonzero: vec![false; count],
+            facts: Self {
+                lossless: vec![false; count],
+                nonzero_divisors: vec![false; count],
+                most: vec![None; count],
+            },
+        };
+        for body in program.functions().iter().filter_map(super::Function::body) {
             walk.region(body);
         }
+        walk.facts
     }
-    walk
+
+    /// Whether `converted` is a conversion that never loses bits, so that a
+    /// target can read the original value in its place.
+    ///
+    /// The proof is the class of the original value, the width of the load
+    /// that read it, the branches around the conversion, or a proof that the
+    /// source program already had.
+    #[must_use]
+    pub fn is_lossless(&self, converted: ValueId) -> bool {
+        self.lossless[converted.index()]
+    }
+
+    /// Whether `result` is a quotient or remainder whose divisor cannot be
+    /// zero, so that a target need not test the divisor first.
+    ///
+    /// The divisor is then a constant other than zero, a value whose class
+    /// excludes zero, a value that a branch around the division tested, or a
+    /// loop parameter that is never zero. A value that a target adds itself has
+    /// no facts, and its divisor may be zero.
+    #[must_use]
+    pub fn divides_by_nonzero(&self, result: ValueId) -> bool {
+        self.nonzero_divisors.get(result.index()) == Some(&true)
+    }
+
+    /// The largest that `value` can be, if it is a branch result or a loop
+    /// parameter and something bounds it. A branch such as
+    /// `if v < 9 then v else 0` is at most 8. The rules for loop parameters
+    /// are on [`Walk::bound_params`].
+    #[must_use]
+    pub(super) fn most(&self, value: ValueId) -> Option<u64> {
+        self.most[value.index()]
+    }
 }
 
 const fn loaded_max(width: Width) -> Option<u64> {
@@ -110,15 +96,9 @@ struct Walk<'a> {
     definitions: super::definitions::Definitions<'a>,
     /// The comparisons known from the enclosing arms.
     path: Vec<Found>,
-    whole: Vec<bool>,
-    /// The upper bound of each branch result, from the values its arms yield.
-    highs: Vec<Option<u64>>,
-    /// The upper bound of each loop parameter, from how it counts.
-    params: Vec<Option<u64>>,
-    /// Whether each value is a loop parameter that is never zero in its loop.
+    /// The loop parameters that are never zero.
     nonzero: Vec<bool>,
-    /// Whether the divisor of each division is known not to be zero.
-    divisors: Vec<bool>,
+    facts: ValueFacts,
 }
 
 /// The largest bound given to a counter that goes up while another goes down.
@@ -128,6 +108,13 @@ struct Walk<'a> {
 /// narrower class would only add a conversion to each iteration.
 const PAIRED_MOST: u64 = 0xFF;
 const PAIRED_WORD_BITS: u16 = 16;
+
+/// Whether a bound may come from the operands of a sum.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sums {
+    Read,
+    Skipped,
+}
 
 enum Step {
     /// Unchanged, or one less without going below zero.
@@ -237,8 +224,9 @@ impl Walk<'_> {
         for (op, results) in self.program.walk(region) {
             match *op {
                 Op::Convert { value } => {
-                    self.whole[results[0].index()] = self.program.fitted.contains(&results[0])
-                        || self.below(value, self.program.class(results[0]));
+                    self.facts.lossless[results[0].index()] =
+                        self.program.fitted.contains(&results[0])
+                            || self.below(value, self.program.class(results[0]));
                 }
                 Op::If {
                     condition,
@@ -250,7 +238,7 @@ impl Walk<'_> {
                     for (at, &result) in results.iter().enumerate() {
                         // An arm that doesn't yield gives the results no
                         // values.
-                        self.highs[result.index()] = answers
+                        self.facts.most[result.index()] = answers
                             .iter()
                             .flatten()
                             .map(|highs| highs[at])
@@ -262,15 +250,17 @@ impl Walk<'_> {
                     op: Binary::Div | Binary::Mod,
                     right,
                     ..
-                } => self.divisors[results[0].index()] = self.is_nonzero(right),
+                } => self.facts.nonzero_divisors[results[0].index()] = self.is_nonzero(right),
                 _ => {}
             }
         }
     }
 
     fn loop_body(&mut self, initial: Range, body: RegionId) {
-        self.bound_params(initial, body);
-        for param in self.nonzero_params(initial, body) {
+        let mut edges = Vec::new();
+        self.continues(body, &mut Vec::new(), &mut edges);
+        self.bound_params(initial, body, &edges);
+        for param in self.nonzero_params(initial, body, &edges) {
             self.nonzero[param.index()] = true;
         }
         self.region(body);
@@ -279,10 +269,8 @@ impl Walk<'_> {
     /// Returns the loop parameters that are never zero. Each one starts
     /// nonzero, and every continue edge passes on the parameter itself or a
     /// value that isn't zero on that path.
-    fn nonzero_params(&self, initial: Range, body: RegionId) -> Vec<ValueId> {
+    fn nonzero_params(&self, initial: Range, body: RegionId, edges: &[Edge]) -> Vec<ValueId> {
         let program = self.program;
-        let mut edges = Vec::new();
-        self.continues(body, &mut Vec::new(), &mut edges);
         let params = program.values(program.region(body).params);
         let starts = program.values(initial);
         params
@@ -302,11 +290,21 @@ impl Walk<'_> {
             .collect()
     }
 
-    /// Bounds each loop parameter that a rule of [`highs`] recognizes.
-    fn bound_params(&mut self, initial: Range, body: RegionId) {
+    /// Bounds each parameter of the loop with body `body` that starts at most
+    /// `hi`, if every edge that continues the loop passes it on in one of
+    /// these ways:
+    ///
+    /// - Unchanged, or less one where it is not zero. It stays at most `hi`.
+    /// - Less one, where the result is not zero and the parameter did not
+    ///   start at zero. It stays at most `hi`.
+    /// - Plus one, where it is below a value that is at most `n`. It stays at
+    ///   most the larger of `hi` and `n`.
+    ///
+    /// [`Self::bound_paired`] adds a rule for two parameters. A parameter that
+    /// starts at a constant and never changes is skipped, because other passes
+    /// replace it with the constant.
+    fn bound_params(&mut self, initial: Range, body: RegionId, edges: &[Edge]) {
         let program = self.program;
-        let mut edges = Vec::new();
-        self.continues(body, &mut Vec::new(), &mut edges);
         if edges.is_empty() {
             return;
         }
@@ -334,13 +332,13 @@ impl Walk<'_> {
                     Step::Up(bound) => Some(most.max(bound)),
                 }
             });
-            if most.is_some() && self.every_edge(&edges, param, at, Binary::Sub) {
+            if most.is_some() && self.every_edge(edges, param, at, Binary::Sub) {
                 down.push(start);
             }
-            self.params[param.index()] = most;
+            self.facts.most[param.index()] = most;
         }
         if let Some(&left) = down.iter().min() {
-            self.bound_paired(initial, body, &edges, left);
+            self.bound_paired(initial, body, edges, left);
         }
     }
 
@@ -355,11 +353,11 @@ impl Walk<'_> {
         let params = program.values(program.region(body).params);
         let starts = program.values(initial);
         for (at, (&param, &start)) in params.iter().zip(starts).enumerate() {
-            if self.params[param.index()].is_none()
+            if self.facts.most(param).is_none()
                 && self.every_edge(edges, param, at, Binary::Add)
                 && let Some(start) = self.start_high(start)
             {
-                self.params[param.index()] = start
+                self.facts.most[param.index()] = start
                     .checked_add(left)
                     .filter(|&total| total <= PAIRED_MOST);
             }
@@ -466,22 +464,20 @@ impl Walk<'_> {
         answers
     }
 
-    /// Returns the upper bound of `value` on the current path, if one is known.
+    /// The largest that `value` can be on the path walked, if anything limits
+    /// it. A sum counts only by its class: see [`Self::start_high`].
     fn high(&self, value: ValueId) -> Option<u64> {
-        self.high_stepping(value, false)
+        self.high_reading(value, Sums::Skipped)
     }
 
-    /// Returns the upper bound of a loop parameter's initial value or a
-    /// conversion's source. This also looks at the operands of a sum,
-    /// difference or mask.
+    /// [`Self::high`], which also bounds a sum, a difference or a mask by its
+    /// operands. It never looks inside an operand that is a sum itself, so a
+    /// long chain of sums costs no more than one.
     fn start_high(&self, value: ValueId) -> Option<u64> {
-        self.high_stepping(value, true)
+        self.high_reading(value, Sums::Read)
     }
 
-    /// Returns the upper bound of `value`. If `steps` is set, it also looks at
-    /// the operands of a sum, difference or mask, but no further back than
-    /// that.
-    fn high_stepping(&self, value: ValueId, steps: bool) -> Option<u64> {
+    fn high_reading(&self, value: ValueId, sums: Sums) -> Option<u64> {
         let declared = self
             .program
             .class(value)
@@ -493,33 +489,36 @@ impl Walk<'_> {
             .chain(declared)
             .chain(self.read(value))
             .chain(self.definitions.number(value))
-            .chain(self.highs[value.index()])
-            .chain(self.params[value.index()])
-            .chain(self.converted(value, steps))
-            .chain(steps.then(|| self.stepped(value)).flatten())
+            .chain(self.facts.most(value))
+            .chain(self.converted(value, sums))
+            .chain(self.bounded_sum(value, sums))
             .min()
     }
 
-    /// Returns the upper bound of a sum, a difference or a mask.
+    /// The largest that a sum, a difference or a mask can be, from the largest
+    /// that its operands can be:
     ///
-    /// A sum counts only if its total can't overflow, and a difference only if
-    /// it takes one from a value that isn't zero. A mask is at most either
-    /// operand.
-    fn stepped(&self, value: ValueId) -> Option<u64> {
+    /// - `x + y` is at most the two together, if that total fits its class.
+    /// - `x - 1` is one less than the most `x` can be, if `x` is not zero.
+    /// - `x & y` is at most the smaller of the two.
+    fn bounded_sum(&self, value: ValueId, sums: Sums) -> Option<u64> {
+        if sums == Sums::Skipped {
+            return None;
+        }
         let Some(Op::Binary { op, left, right }) = self.definitions.op(value) else {
             return None;
         };
         match op {
             Binary::Add => self
-                .high_stepping(left, false)?
-                .checked_add(self.high_stepping(right, false)?)
+                .high(left)?
+                .checked_add(self.high(right)?)
                 .filter(|&total| self.holds(value, total)),
             Binary::Sub if self.definitions.number(right) == Some(1) && self.is_nonzero(left) => {
-                self.high_stepping(left, false)?.checked_sub(1)
+                self.high(left)?.checked_sub(1)
             }
             Binary::And => [left, right]
                 .into_iter()
-                .filter_map(|side| self.high_stepping(side, false))
+                .filter_map(|side| self.high(side))
                 .min(),
             _ => None,
         }
@@ -538,9 +537,9 @@ impl Walk<'_> {
 
     /// Returns the upper bound of the source of a conversion. Converting a
     /// value never makes it larger.
-    fn converted(&self, value: ValueId, steps: bool) -> Option<u64> {
+    fn converted(&self, value: ValueId, sums: Sums) -> Option<u64> {
         match self.definitions.op(value) {
-            Some(Op::Convert { value: source }) => self.high_stepping(source, steps),
+            Some(Op::Convert { value: source }) => self.high_reading(source, sums),
             _ => None,
         }
     }

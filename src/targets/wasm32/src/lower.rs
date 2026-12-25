@@ -18,7 +18,7 @@ use faun_machine::ir::block::{Block, BlockKind};
 use faun_machine::ir::word_rotates::{self as rotates, Rotate};
 use faun_machine::ir::{
     Binary, Class, DataId, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program,
-    Range, RegionId, Relation, Returns, Terminator, ValueId, Width,
+    Range, RegionId, Relation, Returns, Terminator, ValueFacts, ValueId, Width,
 };
 use faun_machine::platform::WideFloat;
 use faun_machine::targets::bytes::{Bytes, len32};
@@ -258,8 +258,8 @@ enum Source {
     reason = "memory scratch and import indices must be planned before bodies"
 )]
 pub(crate) fn lower(program: &Program) -> Code {
-    let is_bounded = faun_machine::ir::conversions_taking_nothing(program);
-    let bits_read = low_bits_read(program, &is_bounded);
+    let facts = ValueFacts::of(program);
+    let bits_read = low_bits_read(program, &facts);
     let plan = Plan::new(program, &bits_read);
 
     let mut data_start = IOVECS + IOVEC_LEN * len32(plan.iovec_count);
@@ -307,7 +307,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         open_ifs: Vec::new(),
         loops: Vec::new(),
         imports: Vec::new(),
-        is_bounded,
+        facts,
         last_set: None,
         kept: Vec::new(),
         reads: Vec::new(),
@@ -463,7 +463,7 @@ fn stored(class: Class) -> u16 {
 /// comparison may later see bits that a conversion would have cleared. Any
 /// other reader comes after the value's definition, so one backward pass finds
 /// all of them.
-fn low_bits_read(program: &Program, is_bounded: &[bool]) -> Vec<u16> {
+fn low_bits_read(program: &Program, facts: &ValueFacts) -> Vec<u16> {
     let mut low = vec![0u16; program.values_count()];
     let mut ops = Vec::new();
     for function in program.functions() {
@@ -484,7 +484,7 @@ fn low_bits_read(program: &Program, is_bounded: &[bool]) -> Vec<u16> {
             .first()
             .map_or(ALL_BITS, |result| low[result.index()]);
         for OperandRead { value, bits } in
-            low_bits_of_operands(program, is_bounded, op, results, result_bits_read)
+            low_bits_of_operands(program, facts, op, results, result_bits_read)
         {
             let read = &mut low[value.index()];
             *read = (*read).max(bits);
@@ -495,7 +495,7 @@ fn low_bits_read(program: &Program, is_bounded: &[bool]) -> Vec<u16> {
 
 fn low_bits_of_operands(
     program: &Program,
-    is_bounded: &[bool],
+    facts: &ValueFacts,
     op: &Op,
     results: &[ValueId],
     result_bits_read: u16,
@@ -507,7 +507,7 @@ fn low_bits_of_operands(
         // its result.
         Op::Convert { value } => {
             let kept = bits(program.class(results[0]));
-            let narrows = !is_bounded[results[0].index()] && kept < stored(program.class(value));
+            let narrows = !facts.is_lossless(results[0]) && kept < stored(program.class(value));
             let bits = if narrows {
                 result_bits_read.min(kept)
             } else {
@@ -841,7 +841,7 @@ struct Lowering<'a> {
     open_ifs: Vec<OpenIf>,
     loops: Vec<LoopFrame>,
     imports: Vec<&'static str>,
-    is_bounded: Vec<bool>,
+    facts: ValueFacts,
     /// The last instruction, if it set a local. If the next one reads the same
     /// local, both can be replaced.
     last_set: Option<LocalSet>,
@@ -1177,7 +1177,7 @@ impl Lowering<'_> {
                 self.push_as(*value, at);
                 let kept = bits(self.program.class(results[0]));
                 if kept < self.stored_bits[value.index()]
-                    && !self.is_bounded[results[0].index()]
+                    && !self.facts.is_lossless(results[0])
                     && self.bits_read[results[0].index()] > kept
                 {
                     self.narrow(at, kept);

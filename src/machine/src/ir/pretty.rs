@@ -7,6 +7,8 @@
 
 use std::fmt::Write;
 
+use super::natural::ReferenceCounts;
+use super::ownership::OwnedParameters;
 use super::{Class, Definition, FunctionId, Op, Program, RegionId, Returns, Termination, ValueId};
 
 const CLASS_LEGEND: &str = "\
@@ -157,7 +159,7 @@ impl Program {
             .shape_ids()
             .map(|s| super::packing::Packed::of(self.shaped(s), 64))
             .collect();
-        let owned = super::ownership::owned_parameters(self);
+        let owned = OwnedParameters::of(self, ReferenceCounts::Calls);
         let plan = super::region::Plan::of(
             self,
             super::region::Candidates {
@@ -186,7 +188,7 @@ impl Program {
 
     fn cell_borrows(&self) -> Vec<bool> {
         if self.ops.iter().any(|op| matches!(op, Op::CellField { .. })) {
-            let owned = super::ownership::owned_parameters(self);
+            let owned = OwnedParameters::of(self, ReferenceCounts::Calls);
             let borrows = super::ownership::Borrows::of(self, &owned);
             let immortal = super::legalize::immortal(self);
             super::ownership::Unclaimed::of(self, &owned, &borrows, immortal).into_borrowed()

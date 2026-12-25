@@ -13,6 +13,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+use super::super::ownership::OwnedParameters;
 use super::super::packing::Packed;
 use super::super::{Class, Exit, FunctionId, Op, Program, RegionId, Returns, ValueId};
 
@@ -20,8 +21,7 @@ use super::super::{Class, Exit, FunctionId, Op, Program, RegionId, Returns, Valu
 #[derive(Clone, Copy)]
 pub(in crate::ir) struct Candidates<'a> {
     pub(in crate::ir) packed: &'a [Packed],
-    /// For each function, whether it owns each of its parameters.
-    pub(in crate::ir) owned: &'a [Vec<bool>],
+    pub(in crate::ir) owned: &'a OwnedParameters,
     /// If an earlier plan already narrowed the choice, the only constructors
     /// that may be used.
     pub(in crate::ir) allowed: Option<&'a HashSet<FunctionId>>,
@@ -121,7 +121,7 @@ fn returns_tree(p: &Program, id: FunctionId, candidates: Candidates) -> bool {
         && cells(p.signature(results)) == 1
         && p.signature(f.params)
             .iter()
-            .zip(&candidates.owned[id.index()])
+            .zip(&candidates.owned[id])
             .all(|(&class, &owned)| !class.is_cell() || owned)
 }
 

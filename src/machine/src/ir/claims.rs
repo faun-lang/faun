@@ -10,8 +10,8 @@ use super::contract;
 use super::data_layout::{packed, regions};
 use super::inactive::Inactive;
 use super::legalize::immortal;
-use super::natural::{Config, ReferenceCounts};
-use super::ownership::{self, Liveness, managed};
+use super::natural::Config;
+use super::ownership::{self, Liveness, OwnedParameters, managed};
 use super::region::{Candidates, Plan};
 use super::rewrite::{Declarations, Rebuild, skeleton};
 use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
@@ -19,22 +19,15 @@ use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, 
 mod lent;
 use lent::Lent;
 
-/// Adds the operations that count references to `source`.
-///
-/// If the runtime counts references inline, it frees a long list of cells in a
-/// loop and needs no stack for it. A loop over such a list can then read its
-/// cells without counting them.
-pub(crate) fn insert(source: &Program, config: &Config) -> Program {
-    let mut source = source.clone();
-    source.walks_borrow = config.reference_counts == ReferenceCounts::Inline;
-    place(&source, config.word_bits, config.heap)
-}
-
-/// Make ownership transfers explicit before legalizing managed values.
+/// Adds the operations that count references to `source`, which still holds
+/// naturals, cells and buffers as values.
 #[must_use]
-pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Program {
+pub(crate) fn insert(source: &Program, config: &Config) -> Program {
+    let &Config {
+        word_bits, heap, ..
+    } = config;
     let maps = super::reuse::maps(source);
-    let owned = ownership::owned_with_maps(source, &maps);
+    let owned = OwnedParameters::with_maps(source, &maps, config.reference_counts);
     let packed = packed(source, word_bits, &maps);
     let source = &contract::decide_passing(source, &owned);
     let mut allowed: Option<HashSet<FunctionId>> = None;
@@ -63,17 +56,16 @@ pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Pr
 /// `source` with its claims placed for `plan`, and the plan's constructors.
 fn place_planned(
     source: &Program,
-    owned: &[Vec<bool>],
+    owned: &OwnedParameters,
     plan: Plan,
     maps: &super::reuse::Maps,
     word_bits: u16,
 ) -> (Program, HashSet<FunctionId>) {
-    let owned = owned.to_vec();
-    let borrows = ownership::Borrows::of(source, &owned);
+    let borrows = ownership::Borrows::of(source, owned);
     let numbers = numbers(source, word_bits);
     let immortal = immortal(source).into_iter().zip(numbers);
     let immortal = immortal.map(|(laid_out, number)| laid_out || number);
-    let unclaimed = ownership::Unclaimed::of(source, &owned, &borrows, immortal.collect());
+    let unclaimed = ownership::Unclaimed::of(source, owned, &borrows, immortal.collect());
     let placing = Placing {
         inactive: Inactive::of(source, &unclaimed),
         unclaimed,
@@ -84,7 +76,7 @@ fn place_planned(
         constructing: Cell::new(false),
         lends: Cell::new(false),
         plan,
-        owned,
+        owned: owned.clone(),
     };
     let mut output = skeleton(source, Declarations::of(source));
     super::rewrite::reserve_body_storage(source, &mut output);
@@ -156,7 +148,7 @@ struct Placing<'a> {
     rebuild: Rebuild<'a>,
     borrows: ownership::Borrows,
     plan: Plan,
-    owned: Vec<Vec<bool>>,
+    owned: OwnedParameters,
     unclaimed: ownership::Unclaimed,
     /// Slots of a tagged union holding a filler where a branch knows its tag.
     inactive: Inactive,
@@ -175,12 +167,10 @@ impl Placing<'_> {
     }
 
     fn owned_parameters(&self, id: FunctionId, body: RegionId) -> Vec<ValueId> {
-        self.source()
-            .values(self.source().region(body).params)
-            .iter()
-            .zip(ownership::taken(&self.owned, id))
-            .filter(|&(&param, &owned)| owned && !self.region_cell(param))
-            .map(|(&param, _)| param)
+        let params = self.source().values(self.source().region(body).params);
+        self.owned
+            .among(id, params)
+            .filter(|&param| !self.region_cell(param))
             .collect()
     }
 
@@ -443,7 +433,7 @@ impl Placing<'_> {
                 .any(|&(place, param)| place == at && (param == old || self.is_borrowed(old))),
             Exit::Yield => self.unclaimed.is_yielded(left.region, at),
             Exit::Return | Exit::Break => false,
-            Exit::TailCall(function) => !ownership::taken(&self.owned, function)[at],
+            Exit::TailCall(function) => !self.owned[function][at],
         }
     }
 
@@ -531,19 +521,14 @@ impl Placing<'_> {
             {
                 vec![value]
             }
-            Op::Call { function, args, .. } => self.owned_arguments(function, source.values(args)),
+            Op::Call { function, args, .. } => {
+                self.owned.among(function, source.values(args)).collect()
+            }
             _ => Vec::new(),
         };
         for old in taken {
             self.take(b, scopes, live, at, old);
         }
-    }
-
-    /// The `args` of a call to `function` that it owns.
-    fn owned_arguments(&self, function: FunctionId, args: &[ValueId]) -> Vec<ValueId> {
-        let owned = ownership::taken(&self.owned, function);
-        let owned = args.iter().zip(owned).filter(|&(_, &owns)| owns);
-        owned.map(|(&old, _)| old).collect()
     }
 
     /// Each arm takes ownership of values whose last use is the branch.
