@@ -1,10 +1,9 @@
-//! Stop a program that reads the length of two lists joined, where the
-//! length is more than a list may have.
+//! Stops a program that reads the length of two joined lists if it is more than
+//! a list may have.
 //!
-//! Building a list that long fails, so a length read after building it is
-//! never too long. Where only the length is read, nothing is built: the
-//! length is a sum, which could wrap. This checks each such sum. It runs
-//! before anything folds a sum of known lengths.
+//! Building a list that long already fails. If only the length is read, though,
+//! the list is never built. Its length is then a sum, which could wrap, so this
+//! checks each such sum. It runs before anything folds a sum of known lengths.
 
 use rustc_hash::FxHashSet as HashSet;
 
@@ -12,8 +11,8 @@ use super::prune::Read;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, FunctionId, Op, Program, Relation, ValueId};
 
-/// `source` with each length of an unbuilt join checked against `most`, the
-/// most elements a list may have, or `None` where every one is known to fit.
+/// Checks the length of each unbuilt join against `most`, the most elements a
+/// list may have. Returns `None` if all of them are known to fit.
 #[must_use]
 pub(super) fn limit_lengths(source: &Program, most: u64) -> Option<Program> {
     let sums = unlimited_sums(source, most);
@@ -25,8 +24,8 @@ pub(super) fn limit_lengths(source: &Program, most: u64) -> Option<Program> {
     Some(rewrite::rebuild(&declared, &mut Limit { sums, most, fail }))
 }
 
-/// The sums read as the length of a join nothing else reads, but for those
-/// whose bounds say they fit.
+/// Finds the sums that are the length of a join that nothing else reads, unless
+/// their bounds show that they fit.
 fn unlimited_sums(source: &Program, most: u64) -> HashSet<ValueId> {
     let is_join = |op: &Op| matches!(op, Op::BufferPrepend { .. } | Op::BufferExtend { .. });
     if !source.ops.iter().any(is_join) {

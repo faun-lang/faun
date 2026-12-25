@@ -126,9 +126,10 @@ impl StoredLists {
     }
 }
 
-// Limit the default to direct elements. Their inline bytes replace a
-// three-word slice without changing the value passed between functions.
-// Skip tracing the whole program unless Barb found a possible short store.
+// Only direct elements of a list are stored inline by default. Their bytes
+// replace a three-word slice, and values passed between functions stay the
+// same. Finding other candidates means tracing the whole program, so skip that
+// unless Barb found a store that may be short.
 fn short_elements(
     program: &Program,
     facts: &Facts,
@@ -212,7 +213,8 @@ fn has_slot(
             if recursive != at)
 }
 
-/// A flat value has stored leaves only if they reach a cell or buffer slot.
+/// Finds the flat types that end up in a cell or a buffer, which is where their
+/// leaves can be stored inline.
 fn stored_flat_types(program: &Program, carries: &[Storage]) -> BTreeSet<TypeId> {
     let mut stored = BTreeSet::new();
     for (index, carry) in carries.iter().enumerate() {

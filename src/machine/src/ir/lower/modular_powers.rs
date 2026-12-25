@@ -1,6 +1,10 @@
-//! Spot a recognized power consumed only by a remainder in the same body.
-//! The power is total and pure. All operand bindings stay where the program
-//! puts them, even where the modulus is evaluated after the power was.
+//! Finds powers that are only used by a remainder in the same body, as in `base
+//! ** exponent % modulus`.
+//!
+//! The two can be computed together. Moving the power down to the remainder is
+//! safe, because a power always ends and has no effects. The bindings of the
+//! operands stay where they are, even if the modulus is computed after the
+//! power.
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Callee, Class, Lowering};
@@ -34,8 +38,8 @@ pub(super) fn find(lowering: &Lowering<'_>, body: Body, start: usize) -> Plan {
         let Some(from) = power.0.index().checked_sub(start).filter(|&from| from < at) else {
             continue;
         };
-        // A power known to fit a word is worked out whole, which for one of
-        // two is a shift.
+        // A power that fits in a word is computed directly. A power of two is
+        // just a shift.
         if lowering.width(bindings[from]) == Class::Natural
             && let Some([base, exponent]) = operands(lowering, bindings[from], Operation::Pow)
         {
@@ -70,8 +74,9 @@ fn operands(lowering: &Lowering<'_>, expr: ExprId, op: Operation) -> Option<[Ato
     lowering.barb.atoms(args).try_into().ok()
 }
 
-/// Count uses in nested arms too. Only locals already bound in the outer
-/// body are in the slice: an arm may reuse a later binding's level.
+/// Counts the uses of the outer body's locals, including uses in nested arms.
+/// `reads` only covers the locals bound so far, because an arm can reuse the
+/// numbers of later ones.
 fn count(program: &Program, expression: ExprId, start: usize, reads: &mut [u8]) {
     let mut read = |atom: Atom| {
         if let Some(slot) = atom

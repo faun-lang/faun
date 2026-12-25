@@ -1,9 +1,11 @@
-//! Delete unused computations and results from the lowered IR.
+//! Deletes unused computations and results from the lowered IR.
 //!
-//! Calls and observable stores remain even when their results are unused. Entry
-//! and external signatures follow their interface contracts. A pure call or loop
-//! goes where nothing reads its results and it is known to end: an unread result
-//! may have been replaced by a range that holds only if it does.
+//! Calls and observable stores stay even if their results are unused. The
+//! entry and external functions keep their signatures.
+//!
+//! A pure call or loop is only deleted if nothing reads its results and it is
+//! known to end. A result may be unread because it was replaced by a range,
+//! and that range only holds if the call or loop ends.
 
 use barb::index::append_range;
 
@@ -14,8 +16,8 @@ use super::{
     Span, Termination, Terminator, ValueId,
 };
 
-/// `program` without what nothing reads. The values nothing writes any more
-/// stay in its pools until [`super::drop_unwritten`].
+/// Deletes everything in `program` that nothing reads. The deleted values stay
+/// in its pools until [`super::drop_unwritten`].
 #[must_use]
 pub(crate) fn prune(mut program: Program) -> Program {
     undefine_uncalled(&mut program);
@@ -56,8 +58,9 @@ pub(crate) fn prune(mut program: Program) -> Program {
     program
 }
 
-/// Leave of each function that no call reaches from the entry a declaration
-/// of nothing, so that no pass works on its body. IDs stay.
+/// Replaces each function that can't be reached from the entry by an empty
+/// external declaration, so that no pass works on its body. Function IDs don't
+/// change.
 pub(crate) fn undefine_uncalled(program: &mut Program) {
     let mut called = vec![false; program.functions.len()];
     let mut regions = Vec::new();
@@ -101,10 +104,11 @@ pub(crate) fn undefine_uncalled(program: &mut Program) {
 
 const ALIGNED: u32 = 16;
 
-/// Preserve data IDs and existing alignment up to `ALIGNED` so surviving
-/// references stay valid. Globals whose bytes are all zero follow the
-/// others, so an image need hold only the first part: the rest is zeros the
-/// loader supplies.
+/// Removes unused data and moves the rest together. IDs stay valid, and each
+/// datum keeps its alignment, up to `ALIGNED` bytes.
+///
+/// Globals that are all zeros are moved to the end. The image can leave them
+/// out, because the loader fills that part with zeros.
 fn pack(program: &mut Program) {
     let named = named(program);
     let within_table = within_table(program);
@@ -144,8 +148,9 @@ fn pack(program: &mut Program) {
     program.globals = globals;
 }
 
-/// The slots of the table of cell sizes after its first. `cell.sweep` walks the
-/// table by stride, so each must follow the last without padding.
+/// Returns the slots of the table of cell sizes, apart from the first.
+/// `cell.sweep` steps through the table by a fixed stride, so there can't be
+/// padding between the slots.
 fn within_table(program: &Program) -> std::ops::Range<usize> {
     program
         .kept_heap
@@ -156,7 +161,7 @@ fn within_table(program: &Program) -> std::ops::Range<usize> {
         })
 }
 
-/// Which data an instruction addresses.
+/// Returns which data are used by an instruction.
 fn named(program: &Program) -> Vec<bool> {
     let mut named = vec![false; program.spans.len()];
     for op in &program.ops {
@@ -164,7 +169,7 @@ fn named(program: &Program) -> Vec<bool> {
             named[data.index()] = true;
         }
     }
-    // The sweep reads and writes a slot without a direct cell.take too.
+    // `cell.sweep` uses every slot, even if no `cell.take` names it.
     let rest = within_table(program);
     if !rest.is_empty() && named[rest.start - 1] {
         named[rest].fill(true);
@@ -172,7 +177,6 @@ fn named(program: &Program) -> Vec<bool> {
     named
 }
 
-/// Which data are globals of nothing but zeros.
 fn zeroed(program: &Program) -> Vec<bool> {
     let zero = |span: &Span| {
         let (start, len) = range(span);
@@ -190,8 +194,7 @@ fn range(span: &Span) -> (usize, usize) {
     (start, len)
 }
 
-/// Write the signature pool again, so unused classes do not survive through
-/// old signatures.
+/// Rebuilds the signature pool without the classes of deleted results.
 fn sign_again(program: &mut Program, returned: &[Vec<bool>]) {
     let source = std::mem::take(&mut program.signature);
     let signature = &mut program.signature;
@@ -207,7 +210,7 @@ fn sign_again(program: &mut Program, returned: &[Vec<bool>]) {
     }
 }
 
-/// Which of the values each way out of a region carries are kept.
+/// Which of the values that leave a region by each exit are kept.
 #[derive(Clone, Default)]
 struct Kept {
     returned: Vec<bool>,
@@ -217,7 +220,6 @@ struct Kept {
 
 struct Cut {
     read: Read,
-    /// By the position of the instruction.
     dropped: Vec<bool>,
     forwarded: Replacements,
 }
@@ -239,7 +241,6 @@ impl Cut {
         }
     }
 
-    /// Cut the instruction at `at`, and what it holds.
     fn op(&mut self, program: &mut Program, at: usize, kept: &Kept) {
         let (op, run) = (program.ops[at], program.results[at]);
         if !self.read.is_needed(program, &op, program.values(run)) {
@@ -283,10 +284,13 @@ impl Cut {
         }
     }
 
-    /// A field carried unchanged through both arms already has a name.
-    /// Keep the branch and its effects. Only the transfers disappear: claims
-    /// are placed on what the program reads once this is done, and by then
-    /// an address is all that is left of what held one.
+    /// If both arms of a branch yield the same value, uses that value in place
+    /// of the branch's result.
+    ///
+    /// The branch stays. Addresses are left alone, because claims are placed
+    /// later, on the values that are still read. If only the address of an
+    /// object were read after the branch, nothing would show that the object
+    /// is still in use.
     fn forward_shared(
         &mut self,
         source: &Program,
@@ -314,8 +318,8 @@ impl Cut {
         }
     }
 
-    // A loop can lose all its back edges when bounds select a base case.
-    // If it only returns its initial parameters, forward those at the call.
+    // If bounds show that a function's loop never continues and only returns
+    // its initial parameters, the call can be replaced by its arguments.
     fn forward(
         &mut self,
         p: &Program,
@@ -341,7 +345,8 @@ impl Cut {
         let params = p.values(p.region(*body).params);
         let mut pairs = vec![];
         let (results, returned) = (p.values(results), p.outgoing(*body));
-        // The function returns no more than is read once it has been cut.
+        // A function that was already cut only returns the results that are
+        // read.
         let is_cut = returned.len() < results.len();
         let kept = &self.read.usage.returned[function.index()];
         let results = (results.iter().zip(kept)).filter(|&(_, &kept)| kept || !is_cut);
@@ -362,7 +367,7 @@ impl Cut {
     }
 }
 
-/// The values of `run` that `kept` marks, as a run of their own.
+/// Returns the values of `run` that `kept` marks, as a new range.
 fn keep(program: &mut Program, run: Range, kept: &[bool]) -> Range {
     if kept.iter().all(|&kept| kept) {
         return run;
@@ -387,8 +392,8 @@ pub(super) struct Read {
     usage: Usage,
 }
 
-/// Facts that cross function boundaries. A round reads the previous facts
-/// and collects their replacements while marking instructions live.
+/// What is known about globals and functions in the whole program. Each round
+/// reads the facts of the previous round and collects new ones.
 #[derive(Clone, PartialEq, Eq)]
 struct Usage {
     globals: Vec<bool>,
@@ -405,8 +410,9 @@ impl Usage {
 }
 
 impl Read {
-    /// Begin with every result and addressed global live. Removing a use can
-    /// make more instructions dead, but the sets of uses only shrink.
+    /// Starts with every result and every addressed global in use, and repeats
+    /// until nothing changes. Each round can only find fewer uses, so this
+    /// ends.
     pub(super) fn of(source: &Program) -> Self {
         let mut address_of = vec![None; source.values_count()];
         let mut globals = vec![false; source.spans.len()];
@@ -464,8 +470,8 @@ impl Read {
         }
     }
 
-    /// Every use follows its definition, so a backward scan sees all uses of a
-    /// definition first.
+    /// Marks the values that a region reads. It goes through the instructions
+    /// backwards, so that all uses of a value are seen before its definition.
     fn region(
         &mut self,
         source: &Program,
@@ -507,7 +513,8 @@ impl Read {
                     self.region(source, function, body, state, next);
                 }
                 Op::Store { address, value, .. } => {
-                    // A direct store needs its address but does not read the global.
+                    // A store to a global uses its address, but doesn't count
+                    // as reading the global.
                     self.values[address.index()] = true;
                     self.read(value, next);
                 }
@@ -535,7 +542,7 @@ impl Read {
         region_results: RegionResults<'_>,
         next: &mut Usage,
     ) {
-        // A tail call and its caller must keep the same result positions.
+        // A function and the one it tail-calls must return the same results.
         if let Exit::TailCall(callee) = terminator.exit {
             for at in 0..next.returned[callee.index()].len() {
                 next.returned[callee.index()][at] |= self.usage.returned[function.index()][at];
@@ -561,8 +568,9 @@ impl Read {
             .collect()
     }
 
-    /// An effectful branch can require a container even when its result is
-    /// unused.
+    /// Returns whether an instruction has to stay, before its regions have
+    /// been marked. A branch or loop stays if something in it has an effect,
+    /// even if its results are unused.
     fn needed(&self, source: &Program, op: &Op, results: &[ValueId]) -> bool {
         let returned = || results.iter().any(|value| self.values[value.index()]);
         match *op {
@@ -613,7 +621,8 @@ impl Read {
         self.escape(value, next);
     }
 
-    /// Treat a global as read whenever its address escapes a direct store.
+    /// Marks a global as read if its address is used by anything other than a
+    /// direct store.
     fn escape(&self, value: ValueId, next: &mut Usage) {
         if let Some(data) = self.address_of[value.index()] {
             next.globals[data.index()] = true;
@@ -625,7 +634,8 @@ impl Read {
     }
 }
 
-/// A loop that no longer continues ends, whatever was known of it before.
+/// Returns whether the loop may run forever. A loop without a `Continue` exit
+/// ends, even if that wasn't known before.
 fn may_hang(source: &Program, body: RegionId) -> bool {
     source.region(body).termination != Termination::Ends
         && !source.exits(body, Exit::Continue).is_empty()
@@ -645,7 +655,8 @@ fn leaves(source: &Program, region: RegionId) -> bool {
             else_region,
             ..
         } => leaves(source, then_region) || leaves(source, else_region),
-        // A loop's own `break` and `continue` stay within it.
+        // A `break` or `continue` in a loop doesn't leave the region around
+        // the loop.
         Op::Loop { body, .. } => returns(source, body),
         _ => false,
     })

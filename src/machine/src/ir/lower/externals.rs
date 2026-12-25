@@ -4,13 +4,12 @@ use super::{
     uninhabited,
 };
 
-/// The routine answering for a name nothing defines, checked against what
-/// that name means.
+/// Checks that a call's arguments and result match the routine that the target
+/// provides.
 ///
-/// What a routine reads is what it is passed, and a value of a type that
-/// carries nothing is not passed over at all. So a status that carries
-/// nothing is no status, and saying so here beats three targets reading
-/// past the end of their arguments.
+/// The number of arguments was already checked when they were lowered, in
+/// `Demand::host_arguments`. A result can still be missing here, because a
+/// value of a type that carries nothing isn't returned.
 pub(super) fn provided(
     required: &Routine,
     arguments: &[HostArgument],
@@ -18,9 +17,9 @@ pub(super) fn provided(
     word: crate::ir::WordWidth,
 ) -> Result<(), String> {
     let name = required.name.as_str();
-    // Unlike internal range-proven narrowing, a host signature is not a
-    // proof that its argument fits. In particular runtime Natural support
-    // must never turn an implicit effect argument into modulo-word Convert.
+    // A routine's signature doesn't prove that an argument fits. An argument
+    // that may not fit is an error, and it must never be cut to the word by a
+    // conversion.
     for (actual, &expected) in arguments.iter().zip(&required.parameters) {
         match (actual, expected) {
             (HostArgument::Bytes, Parameter::Bytes | Parameter::Onto)
@@ -58,8 +57,9 @@ pub(super) fn provided(
     Ok(())
 }
 
-/// The contract of the routine that `id` declares: one that the compiler calls
-/// itself, or what its signature says.
+/// Returns the contract of the routine that `id` declares. For a routine that
+/// the compiler itself calls, it is the target's. For any other it comes from
+/// the declaration's types.
 pub(super) fn contract(
     program: &barb::Program,
     routines: &Routines,
@@ -96,8 +96,8 @@ pub(super) fn contract(
     Ok(Routine::new(name, &onto(parameters, returns), returns))
 }
 
-/// A routine that returns bytes and is passed bytes just before its room
-/// fills after them.
+/// If a routine returns bytes, and the parameter before its room is a byte
+/// string, the routine appends to that string.
 fn onto(mut parameters: Vec<Parameter>, returns: Returns) -> Vec<Parameter> {
     if let [.., before @ Parameter::Bytes, Parameter::Scalar(_)] = &mut parameters[..]
         && matches!(returns, Returns::Filled(_))
@@ -112,7 +112,6 @@ fn is_empty(program: &barb::Program, ty: barb::TypeId) -> bool {
     matches!(shape, Some(barb::TypeShape::Unit { .. }))
 }
 
-/// A number is passed in a word, unless its type needs more than one.
 fn parameter(program: &barb::Program, routines: &Routines, ty: barb::TypeId) -> Option<Parameter> {
     if byte_shaped(program, ty) {
         return Some(Parameter::Bytes);
@@ -148,8 +147,9 @@ fn returned(program: &barb::Program, routines: &Routines, ty: barb::TypeId) -> O
         .then_some(Returns::Filled(Class::fixed(routines.word())))
 }
 
-/// What a value of type `ty` can be as its type says: a standard word is kept
-/// below its modulus by its private wrapper, whatever the ranges prove.
+/// Returns the bounds that the type itself gives. The standard library's
+/// fixed-width numbers are always below their modulus, whatever range analysis
+/// finds.
 pub(super) fn declared_bounds(program: &barb::Program, ty: barb::TypeId) -> barb::Bounds {
     match number(program, ty) {
         Some(Some(bits)) => barb::Bounds {
@@ -160,8 +160,11 @@ pub(super) fn declared_bounds(program: &barb::Program, ty: barb::TypeId) -> barb
     }
 }
 
-/// How many bits a number of type `ty` has, or `Some(None)` where its type does not
-/// say. The standard library's words are types around a natural.
+/// Returns the width in bits of a number of type `ty`.
+///
+/// The result is `Some(None)` if the type is a number of any size, and `None`
+/// if it isn't a number. The standard library's fixed-width numbers are
+/// wrappers around a natural.
 #[expect(
     clippy::option_option,
     reason = "a type may be no number, or a number of any size"
@@ -184,9 +187,8 @@ pub(super) fn number(program: &barb::Program, mut ty: barb::TypeId) -> Option<Op
     None
 }
 
-/// What Barb is told of the target `routines` describe: what each routine that
-/// `program` declares answers, how wide its word is, and how long a list can be
-/// there.
+/// Returns the facts about a target that Barb uses: the bounds of each
+/// routine's result, the width of a word and the maximum length of a list.
 #[must_use]
 pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target {
     let declared = program
@@ -208,12 +210,12 @@ pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target
     }
 }
 
-/// What a call of `routine` answers, as its contract says: a number of the
-/// class it answers, or the bytes a primitive filled and what it answered
-/// beside them. Every byte is one; the word beside them is a count or an
-/// error that far short of the top of a word, `-errno`, so it is bounded by
-/// the word, never by how long a list can be, which would cut the error's
-/// high bits off and leave it a count.
+/// Returns the bounds of a routine's result, from its contract.
+///
+/// A routine that fills a buffer returns bytes and a word. The word is a count
+/// or an error such as `-errno`, which is close to the top of a word. It is
+/// therefore bounded by the word. Bounding it by the maximum length of a list
+/// would cut off the error's high bits, and it would look like a count.
 fn external_result_bounds(
     routine: &Routine,
     routines: &Routines,
@@ -227,17 +229,14 @@ fn external_result_bounds(
     }
 }
 
-/// What a byte can be.
 const BYTE: barb::Bounds = barb::Bounds {
     low: 0,
     high: Some(255),
 };
 
-/// Each leaf's name, for a value of `ty` held as `carried`: the name of the
-/// field it is held in, reading through wrappers and flat products, where a
-/// definition named one, and `fallback` with its place where none did.
-/// What a run of wrappers around `ty` holds, and the name the innermost
-/// named field gives it, or `fallback` where none is named.
+/// Returns the type inside the wrappers around `ty`, and the name of the
+/// innermost named field among them. If none has a name, the name is
+/// `fallback`.
 fn unwrapped(
     program: &barb::Program,
     mut ty: barb::TypeId,
@@ -256,6 +255,11 @@ fn unwrapped(
     (ty, storage_name)
 }
 
+/// Returns a name for each leaf of a value of `ty`.
+///
+/// This is the name of the field that holds the leaf, looking through wrappers
+/// and flat products. A leaf without a named field gets `fallback` and its
+/// position.
 pub(super) fn leaf_names(
     demand: &Demand<'_>,
     ty: barb::TypeId,
@@ -298,11 +302,8 @@ pub(super) fn leaf_names(
     }
 }
 
-/// Whether a type's values are a run of bytes: a sequence whose element is
-/// a number no wider than one. Wrappers are read through, since one adds
-/// nothing to what a value is.
-/// The class a byte string of type `id` holds each byte at, as the program
-/// reads it back: whatever every byte stored in it fits.
+/// Returns the class of the bytes in a byte string of type `id`. It holds every
+/// byte that the program stores in such a string.
 pub(super) fn byte_element(
     program: &barb::Program,
     facts: &barb::Facts,
@@ -323,7 +324,7 @@ pub(super) fn byte_element(
         .unwrap_or(Class::fixed(8))
 }
 
-/// Whether a type's values are a sequence of runs of bytes.
+/// Returns whether the type is a sequence of byte strings.
 pub(super) fn pieces_shaped(program: &barb::Program, id: barb::TypeId) -> bool {
     peeled(program, id).is_some_and(|id| {
         matches!(
@@ -333,12 +334,12 @@ pub(super) fn pieces_shaped(program: &barb::Program, id: barb::TypeId) -> bool {
     })
 }
 
+/// Returns whether the type is a sequence of numbers, looking through wrappers.
 pub(super) fn byte_shaped(program: &barb::Program, id: barb::TypeId) -> bool {
     numbers_element(program, id).is_some()
 }
 
-/// The type of the elements of a sequence of numbers: what a routine reads
-/// one element at a time.
+/// Returns the element type of a sequence of numbers.
 pub(super) fn numbers_element(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
     let barb::TypeShape::Sequence { element, .. } = barb::type_shape(program, peeled(program, id)?)
     else {

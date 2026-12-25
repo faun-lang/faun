@@ -1,4 +1,9 @@
-//! Read the standard's total order from its canonicalization and rank.
+//! Recognizes the total order of floats, which the standard library defines by
+//! mapping each float to a number, its rank.
+//!
+//! Two ranks are compared as unsigned numbers. This module finds such
+//! comparisons and writes a cheaper test of the floats or their bit patterns in
+//! their place.
 
 use std::cmp::Ordering;
 
@@ -45,7 +50,7 @@ struct Rank {
 
 #[derive(Clone, Copy)]
 enum Encoding {
-    /// The target compares the float itself.
+    /// The target's float instruction is used.
     Native,
     NonnegativeOrNan,
     General,
@@ -124,7 +129,7 @@ impl Wrote<'_> {
         Some(self.compared(rebuild, b, comparison))
     }
 
-    /// Whether this comparison is of a float's rank.
+    /// Returns whether this is a comparison of a float's rank.
     pub(super) fn orders(
         &self,
         source: &Program,
@@ -134,8 +139,8 @@ impl Wrote<'_> {
         self.rank_comparison(source, relation, operands).is_some()
     }
 
-    /// Whether a comparison of two floats' ranks holds, written in place of
-    /// the ranks.
+    /// Writes a comparison of the floats that gives the same result as
+    /// comparing their ranks.
     fn compared(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -149,9 +154,9 @@ impl Wrote<'_> {
                 a.varying(rebuild, b, test, c, native)
             }
             Comparison::Constant(a, test, limit) => {
-                // An instruction leaves its float in a float register.
-                // Elsewhere a pattern proved nonnegative or NaN is tested
-                // by one comparison of words, as cheap as one of floats.
+                // The result of a float instruction is already in a float
+                // register. Any other float known to be nonnegative or NaN
+                // takes only one comparison of words.
                 let encoding = if self.native(source, a) && self.float_result(a) {
                     Encoding::Native
                 } else if self.nonnegative_or_nan(source, a) {
@@ -166,8 +171,9 @@ impl Wrote<'_> {
         }
     }
 
-    /// Whether the target compares `rank`'s float itself: it says so, or
-    /// the float is the result of an instruction.
+    /// Returns whether to compare `rank`'s float with a float instruction. This
+    /// is so if the target asks for it, or if the float is the result of a
+    /// float instruction.
     fn native(&self, source: &Program, rank: Rank) -> bool {
         let bits = rank.patterns.format.bits();
         bits <= source.compared_floats || (bits <= source.word().bits() && self.float_result(rank))
@@ -177,11 +183,13 @@ impl Wrote<'_> {
         matches!(self.op(rank.raw), Some(Op::Float { float, .. }) if float.format == rank.patterns.format)
     }
 
-    /// The format in which `value`'s pattern is below `limit` where the floats
-    /// they are of are, so that the comparison may read `value` where its
-    /// float is: the greater of an instruction's result and a number above
-    /// zero, or another number in its place. It is then a NaN or a pattern
-    /// with no sign.
+    /// Returns the format in which `value < limit`, a comparison of bit
+    /// patterns, can be done as a comparison of floats.
+    ///
+    /// This lets the target read `value` in the float register it is already
+    /// in. `value` must be the larger of an instruction's result and a positive
+    /// constant, or another nonnegative constant in its place. It is then
+    /// either NaN or a pattern without a sign, so the two orders agree.
     pub(super) fn clamped(
         &self,
         source: &Program,
@@ -221,9 +229,9 @@ impl Wrote<'_> {
             .then_some(format)
     }
 
-    // Inlining can leave either the three-way order or just its
-    // unsigned rank in a shared helper. Look through one call at each
-    // level, without walking an arbitrary (possibly cyclic) call graph.
+    // After inlining, a shared helper may contain the whole three-way order or
+    // only the rank. This looks through one call at each level, because the
+    // call graph can have cycles.
     fn returned<'a>(
         &self,
         source: &'a Program,
@@ -304,8 +312,8 @@ impl Wrote<'_> {
             return false;
         };
         let sign = rank.patterns.sign;
-        // The first rank above -0 is +0. A non-strict guard must
-        // already start at +0 to exclude the negative zero encoding.
+        // The rank `sign - 1` is -0 and `sign` is +0. The test has to exclude
+        // -0, so a non-strict one must start at `sign`.
         let (pass, fallback) = match predicate {
             Predicate::Greater if limit >= sign - 1 => (yes, no),
             Predicate::AtLeast if limit >= sign => (yes, no),
@@ -331,8 +339,8 @@ impl Wrote<'_> {
         ))
     }
 
-    /// The constants `order` is where one value is less than, equal to or
-    /// greater than another, and the two.
+    /// Returns the three constants that `order` has when one value is less
+    /// than, equal to or greater than another, and those two values.
     fn order_leaves(&self, source: &Program, order: ValueId) -> Option<([u64; 3], [ValueId; 2])> {
         let Choice { test, yes, no } = self.scalar_choice(source, order)?;
         let Op::Compare {
@@ -383,8 +391,8 @@ impl Wrote<'_> {
         let mut rank = self
             .rank_arms(source, test, [yes, no], [false, true, true])
             .or_else(|| self.rank_arms(source, test, [no, yes], [true, false, false]))?;
-        // Only raw parameters can cross the call. A computation inside
-        // the helper would have to be reproduced in the caller.
+        // The rank must be of one of the helper's parameters. Anything computed
+        // inside the helper would have to be computed again in the caller.
         for Arguments { params, args } in inner.into_iter().chain(arguments) {
             let at = params.iter().position(|&p| p == rank.raw)?;
             rank.raw = *args.get(at)?;
@@ -484,7 +492,8 @@ impl Wrote<'_> {
                 return Some(magnitude);
             }
         }
-        // The zero test of a boolean match still refers to the same comparison.
+        // A match on a boolean compares the result of the test with zero, so
+        // this looks through that comparison.
         let inner = if self.number(right) == Some(0) {
             left
         } else {
@@ -607,21 +616,17 @@ impl Rank {
 
     fn below(self, b: &mut Builder, value: ValueId, rank: u64, encoding: Encoding) -> ValueId {
         let p = self.patterns;
-        // With negative numbers (including -0) excluded, both NaN
-        // signs already sort above every nonnegative number as bits.
+        // Without negative numbers and -0, the bit patterns are already in
+        // order. A NaN of either sign is above every nonnegative number.
         if matches!(encoding, Encoding::NonnegativeOrNan)
             && (p.sign..=p.sign + p.infinity).contains(&rank)
         {
             let limit = b.constant(p.class(), rank - p.sign);
             return b.compare(Relation::Less, value, limit);
         }
-        // Below a number other than +0 is numerically below it: the order
-        // differs from the numeric one only at the two zeros, and +0 is
-        // the only threshold with a number numerically equal and below it,
-        // -0. Reversing the comparison excludes both signs of NaN, which
-        // rank after every number. Below +0 is one interval of patterns,
-        // the negative numbers, and a float comparison would take the
-        // adder a loop of sums is waiting for.
+        // The rank's order differs from the numeric one only for -0 and +0.
+        // Reversing the comparison excludes NaN, which ranks last. A limit of
+        // +0 is one range of words, tested without the busy float adder.
         if matches!(encoding, Encoding::Native)
             && rank != p.sign
             && (p.sign - p.infinity..=p.sign + p.infinity).contains(&rank)
@@ -659,8 +664,9 @@ impl Patterns {
         let class = self.class();
         let combined = b.binary(Binary::Or, left, right);
         let cutoff = b.constant(class, self.infinity + 1);
-        // Each pattern is at most their bitwise OR. Below the cutoff both
-        // are nonnegative numbers, whose unsigned encodings are ordered.
+        // Each pattern is at most the bitwise OR of both. If the OR is below
+        // the cutoff, both are nonnegative numbers, whose patterns are in
+        // order.
         let ordered_bits = b.compare(Relation::Less, combined, cutoff);
         b.if_(
             ordered_bits,
@@ -676,10 +682,9 @@ impl Patterns {
         )[0]
     }
 
-    /// `left` before `right`, deciding by a float comparison where the two
-    /// are ordered and unequal numbers: the order agrees with the numeric
-    /// one there. Where they are numerically equal (the same value or the
-    /// two zeros) or either is NaN, it reads the patterns.
+    /// Returns whether `left` is before `right`, using float comparisons if
+    /// both are numbers and they differ. If they are numerically equal, which
+    /// includes the two zeros, or one is NaN, the patterns decide.
     fn native_less(self, b: &mut Builder, left: ValueId, right: ValueId) -> ValueId {
         let not_above = b.float_not_above(self.format, left, right);
         b.if_(
@@ -708,8 +713,9 @@ impl Patterns {
         )[0]
     }
 
-    /// `left` before `right` where neither is numerically below the other.
-    /// Most often the two are one pattern, such as two infinities.
+    /// Compares two floats when neither is numerically below the other. They
+    /// usually have the same pattern, such as two infinities, so that is tested
+    /// first.
     fn unordered_or_equal_less(self, b: &mut Builder, left: ValueId, right: ValueId) -> ValueId {
         let same = b.compare(Relation::Equal, left, right);
         b.if_(
@@ -726,7 +732,7 @@ impl Patterns {
         )[0]
     }
 
-    /// The pattern of the number at `rank`.
+    /// Returns the bit pattern of the number with this rank.
     const fn pattern(self, rank: u64) -> u64 {
         if rank < self.sign {
             self.format.greatest() - rank
@@ -788,8 +794,9 @@ impl Patterns {
         right: ValueId,
     ) -> ValueId {
         let sign = b.constant(self.class(), self.sign);
-        // Within the negative half the encoding runs backwards. Across the
-        // sign boundary negative numbers also have the larger raw patterns.
+        // The patterns of negative numbers are in reverse order. They are also
+        // larger than those of nonnegative numbers. So if either number is
+        // negative, the comparison is reversed.
         let nonnegative = b.compare(Relation::Less, combined, sign);
         b.if_(
             nonnegative,
@@ -822,7 +829,8 @@ impl Patterns {
 
     fn is_number(self, b: &mut Builder, value: ValueId, cutoff: ValueId) -> ValueId {
         let positive_bits = if self.format == Format::Binary64 {
-            // Doubling a full word discards its sign without a mask load.
+            // Doubling the word drops its sign bit, and it needs no constant
+            // for a mask.
             b.binary_at(self.class(), Binary::Add, value, value)
         } else {
             b.convert(Class::fixed(self.format.bits() - 1), value)
@@ -852,7 +860,9 @@ impl Patterns {
             let nan = self.is_nan(b, value);
             return invert(b, nan);
         }
-        // Negative ranks run backwards. Positive ranks add a second interval.
+        // Ranks below `sign` are negative numbers, whose patterns are in
+        // reverse order. A limit above `sign` also needs a second range for the
+        // nonnegative numbers.
         let first = self.sign.max(self.format.greatest() - (rank - 1));
         let negative = self.interval(b, value, first);
         if rank <= self.sign {

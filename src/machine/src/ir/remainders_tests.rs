@@ -26,7 +26,8 @@ fn divisions(p: &Program) -> usize {
         .count()
 }
 
-/// `first` and `second` of 47 and `divisor` in one region, combined.
+/// Builds a program that applies `first` and `second` to 47 and `divisor`, and
+/// combines the results.
 fn both(first: Binary, second: Binary, divisor: u64) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -57,7 +58,7 @@ fn divides_twice_for_two_quotients() {
     assert_eq!(divisions(&result), 2);
 }
 
-/// The quotient may not be computed at all where only one arm asks for it.
+/// Only one arm needs the quotient, so it isn't computed before the branch.
 #[test]
 fn divides_again_for_a_quotient_in_a_branch() {
     let (mut p, main) = Program::new("main");
@@ -113,7 +114,8 @@ fn divides_numbers_wider_than_a_word_twice() {
     assert_eq!(divisions(&result), 2);
 }
 
-/// A quotient held as a word is not read as the narrower dividend's class.
+/// The quotient is a word, and the dividend has a narrower class. The rewrite
+/// must not give the quotient the narrower one.
 #[test]
 fn computes_remainder_of_narrow_numbers_from_a_quotient_held_as_a_word() {
     let (mut p, main) = Program::new("main");
@@ -129,8 +131,8 @@ fn computes_remainder_of_narrow_numbers_from_a_quotient_held_as_a_word() {
     assert_eq!(divisions(&result), 1);
 }
 
-/// The product of the quotient and the divisor is zero where the divisor
-/// is above the dividend, below the dividend's least.
+/// The divisor is larger than the dividend, so the product of the quotient and
+/// the divisor is zero. The dividend's class doesn't include zero.
 #[test]
 fn takes_a_product_below_the_dividends_least() {
     let (mut p, main) = Program::new("main");

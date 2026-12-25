@@ -1,5 +1,6 @@
-//! Cells built in the blocks of cells given up, on each way out of a
-//! function. Running a program checks that everything it allocated is freed.
+//! Tests that a new cell reuses the block of a released one, on each path out
+//! of a function. Running a program also checks that it frees everything it
+//! allocates.
 
 use num_bigint::BigUint;
 
@@ -8,7 +9,7 @@ use super::natural::ReferenceCounts;
 use super::*;
 use crate::ir::test_support::CELLS;
 
-/// What `stepped` does with the pair it takes apart.
+/// The use that `stepped` makes of the pair it takes apart.
 #[derive(Clone, Copy)]
 enum Way {
     Rebuilds,
@@ -33,8 +34,8 @@ enum Holder {
     CallerToo,
 }
 
-/// The first of a pair of cells is taken out by `stepped` and, as `way`
-/// says, put back in a pair, dropped, or returned early in a smaller cell.
+/// A program that passes a pair of cells to `stepped`, which builds a new pair,
+/// builds a smaller cell, or returns the first cell early.
 fn stepped(way: Way, holder: Holder) -> Program {
     let (mut p, main) = test_support::program("main");
     let step = step(&mut p);
@@ -131,8 +132,8 @@ fn frees_block_on_other_ways_out() {
     }
 }
 
-/// A pair rebuilt each time round a loop, which leaves from within, needs
-/// one block however long it runs.
+/// The loop rebuilds a pair in every round and returns from inside. It needs
+/// one block, however many rounds it runs.
 #[test]
 fn rebuilds_one_block_round_loop() {
     let (mut p, main) = test_support::program("main");

@@ -1,23 +1,26 @@
-//! The machine type of each source type held as cells or buffers.
+//! Assigns a machine type to each source type that is stored as cells or
+//! buffers.
 //!
-//! A source type whose values are cells is a type of cells, and a sequence
-//! type a type of buffers, named by its elements' type, since two sequences
-//! of one element are one buffer. Wrappers are read through. Where one slot
-//! of a sum held by value carries objects of two types, the slot has a type
-//! of its own, whose members they are: a value read from the slot may be
-//! either, and every other value keeps its own type.
+//! A source type stored as cells gets a type of cells. A sequence type gets a
+//! type of buffers, which is identified by its element type, since two
+//! sequence types with the same elements use the same buffers. Wrapper types
+//! are replaced by the type they wrap.
+//!
+//! If a sum is held by value, one of its slots may hold objects of two types.
+//! The slot then gets a slot type with both as members, because a value read
+//! from it can be either.
 
 use super::{Class, peeled};
 use crate::ir::{Holds, TypeId};
 
 #[derive(Default)]
 pub(super) struct Typing {
-    /// The type of each source type met, by the source type it is held as.
+    /// Two entries for each source type, one for cells and one for buffers of
+    /// its values.
     of: Vec<Option<TypeId>>,
     pub(super) declared: Vec<Declared>,
 }
 
-/// A type as the machine program declares it.
 #[derive(Clone)]
 pub(super) enum Declared {
     Built { name: String, holds: Holds },
@@ -32,13 +35,13 @@ impl Typing {
         }
     }
 
-    /// The type of the cells source type `ty` is held as.
+    /// Returns the type of the cells that store values of `ty`.
     pub(super) fn cells(&mut self, program: &barb::Program, ty: barb::TypeId) -> TypeId {
         let held = peeled(program, ty).unwrap_or(ty);
         self.of_source(program, held, Holds::Cells)
     }
 
-    /// The type of the buffers a sequence of `element` is held as.
+    /// Returns the type of the buffers that store a sequence of `element`.
     pub(super) fn elements(
         &mut self,
         program: &barb::Program,
@@ -50,7 +53,7 @@ impl Typing {
     }
 
     fn of_source(&mut self, program: &barb::Program, held: barb::TypeId, holds: Holds) -> TypeId {
-        // A type of cells and a type of buffers of its values are two types.
+        // Cells of a type and buffers of its values have separate types.
         let at = match holds {
             Holds::Cells => held.index() * 2,
             Holds::Elements(_) => held.index() * 2 + 1,
@@ -69,9 +72,9 @@ impl Typing {
         ty
     }
 
-    /// The class of a slot carrying objects of each of `carried`, all cells
-    /// or all buffers: theirs where they are of one type, and otherwise of
-    /// the slot type whose members their types are.
+    /// Returns the class of a slot that holds objects of the `carried`
+    /// classes, which are all cells or all buffers. If they have different
+    /// types, it is the class of a slot type with those types as members.
     pub(super) fn slot(&mut self, carried: &[Class]) -> Class {
         let mut members: Vec<TypeId> = Vec::new();
         for class in carried {

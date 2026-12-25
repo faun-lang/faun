@@ -48,7 +48,6 @@ fn plans_tag_suffix_joins_in_one_visit() {
         assert_eq!(plan.len(), expected.len());
         for (at, planned) in plan.iter().enumerate() {
             assert_eq!(planned.arm.ctor, barb::CtorId::at(at));
-            // The old emission recomputed this left fold at every suffix.
             assert_eq!(
                 planned.suffix,
                 expected[at..]
@@ -76,9 +75,9 @@ fn flattens_products_inside_tagged_unions() {
         let pair = source.declare_type("Pair");
         source.define_type(pair, &[constructor("Pair", &[nat, nat])]);
         let pair_ctor = source.ctor_at(pair, 0);
-        // One reaching itself through its fields has no bound on its size,
-        // so it is a cell; one that does not is a tagged union. Reaching
-        // itself twice keeps it from being a sequence.
+        // A type that contains itself has no size limit, so it is a cell.
+        // Otherwise it is a tagged union. It contains itself twice so that it
+        // isn't a sequence.
         let maybe = source.declare_type("MaybePair");
         if reaching {
             source.define_type(
@@ -129,7 +128,7 @@ fn flattens_products_inside_tagged_unions() {
         let main = source.declare("main", &[], nat);
         source.define(main, |b, _| {
             b.call(run, &[]);
-            // `value` is passed both, so which one it is is asked.
+            // `value` gets both constructors, so it must test the tag.
             let none = b.con(none, &[]);
             b.call(value, &[none]);
             b.known(zero)
@@ -137,8 +136,8 @@ fn flattens_products_inside_tagged_unions() {
         source.set_entry(main);
 
         let machine = lower_built(&source, &Routines::builtin().with_word(64)).unwrap();
-        // `Some`'s pair is laid inline as two leaves, and nothing projects a
-        // pair back out as a cell of its own.
+        // `Some` holds the pair as two leaves. Nothing builds a separate cell
+        // for the pair.
         let built: Vec<_> = machine
             .ops
             .iter()
@@ -158,9 +157,9 @@ fn flattens_products_inside_tagged_unions() {
                 .any(|op| matches!(op, Op::CellField { .. })),
         );
         if reaching {
-            // `run`'s value is known whole, so it is laid out in the image
-            // rather than built: its pair two leaves inline, then the rest
-            // twice, a cell holding nothing. `main`'s `None` is built.
+            // The value in `run` is known, so it is in the image: the two
+            // leaves of the pair, then the rest twice. Only the `None` in
+            // `main` is built.
             assert_eq!(built, [0], "{}", machine.render());
             let laid: Vec<_> = machine
                 .ops
@@ -173,7 +172,8 @@ fn flattens_products_inside_tagged_unions() {
             assert_eq!(laid, [4], "{}", machine.render());
             assert!(tag && field, "{}", machine.render());
         } else {
-            // The tag and the pair's two leaves, and no object at all.
+            // The tag and the two leaves of the pair are passed as separate
+            // values.
             assert!(built.is_empty(), "{}", machine.render());
             assert!(!tag && !field, "{}", machine.render());
             let value = machine
@@ -234,14 +234,14 @@ fn selection() -> Program {
     let choice = declare_tag_choice(&mut source);
     let first = source.ctor_at(choice, 0).index();
     let values = [65536, 256, 1, 0].map(|n| source.intern_number(nat, n).unwrap());
-    // Asked with authority, which carries nothing here.
+    // A `Unit` argument, which isn't passed at run time.
     let read = source.declare("read_byte!", &[unit], choice);
     let select = source.declare("select", &[choice, choice, unit], nat);
     source.define(select, |b, args| {
         b.match_(args[0], choice, |b, ctor, _| {
             let value = values[ctor.index() - first];
             let result = b.match_(args[1], choice, |b, ctor, _| {
-                // Different sibling scopes leave different scratch-stack lengths.
+                // Give each arm a different number of locals.
                 for _ in 0..=ctor.index() - first {
                     b.con(unit_ctor, &[]);
                 }
@@ -565,9 +565,8 @@ fn ignores_parameter_reads_after_nonreturning_call() {
     );
 }
 
-/// A match each of whose arms stops the program for a list too long to
-/// build, answering a number: the match answers nowhere, and nothing after
-/// it is written.
+/// Every arm of this match stops the program, because a list is too long. So
+/// the match never returns a number, and nothing after it is written.
 #[test]
 fn answers_nowhere_where_every_arm_is_too_long() {
     let mut source = barb::Program::default();
@@ -654,7 +653,6 @@ fn drops_unused_parameters_and_arguments() {
     );
 }
 
-/// The functions in a lowered program named `name`.
 fn named(machine: &Program, name: &str) -> FunctionId {
     FunctionId::at(
         machine
@@ -667,8 +665,8 @@ fn named(machine: &Program, name: &str) -> FunctionId {
 
 use crate::ir::test_support::returned as run;
 
-/// A product is its fields' values: a call takes and answers one machine
-/// value per leaf, nested products included, and nothing is built.
+/// A call passes and returns each leaf of a product as its own machine value,
+/// even in nested products, and builds no cell.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -733,7 +731,7 @@ fn keeps_nested_products_flat_across_calls() {
         machine.render()
     );
     let rotate = named(&machine, "rotate");
-    // Both counts are only ever five or seven, and the flag is only `On`.
+    // Both counts are between five and seven, and the flag is always `On`.
     let count = Class::Bounded(barb::Bounds {
         low: 5,
         high: Some(7),
@@ -747,8 +745,8 @@ fn keeps_nested_products_flat_across_calls() {
     assert_eq!(run(&machine, named(&machine, "run")), [BigUint::from(5u8)]);
 }
 
-/// A product with more leaves than a flat one may have is a cell, and so is
-/// one that holds itself through products alone.
+/// A product with too many leaves is a cell, and so is one that contains itself
+/// through other products.
 #[test]
 fn boxes_wide_and_recursive_products() {
     let mut source = barb::Program::default();
@@ -793,8 +791,8 @@ fn boxes_wide_and_recursive_products() {
     );
 }
 
-/// A product built into a known value counts as built: its fields are as
-/// wide as the constant's, not only as the ones the program evaluates.
+/// A constant product counts towards the bounds of its fields, just like one
+/// built at run time.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -870,9 +868,8 @@ fn includes_constant_products_in_field_bounds() {
     );
 }
 
-/// A field carried round a recursion grows each time round, so what it can
-/// hold is only known once the walk stops iterating: reading it back is
-/// never narrower than the last value put there.
+/// The field of a recursive value grows in every round. Its bound is only known
+/// once the analysis stops changing, and must cover the last value stored.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -922,8 +919,8 @@ fn keeps_recursively_growing_product_field_wide() {
     barb::test_support::validate(&source).unwrap();
 
     let facts = barb::test_support::analyze(&source);
-    // The walk settles, and the total's field widened to anything on the
-    // way; the count beside it stays zero.
+    // The analysis widened the total to any number. The count next to it stays
+    // zero.
     assert_eq!(facts.result_bounds(main), barb::Bounds::at(0));
     assert_eq!(facts.field_bounds(&source, s, 1).width(), None);
     assert_eq!(facts.field_bounds(&source, s, 0), barb::Bounds::at(0));
@@ -931,7 +928,7 @@ fn keeps_recursively_growing_product_field_wide() {
     assert_eq!(run(&machine, named(&machine, "run")), [BigUint::from(40u8)]);
 }
 
-/// A nominal string wraps its bytes, as Faun's `Str` wraps `List(U8)`, and
+/// A constant `Str` that wraps a list of bytes, as in Faun.
 fn wrapped_bytes(
     source: &mut barb::Program,
     nat: barb::TypeId,
@@ -984,13 +981,13 @@ fn passes_wrapped_string_as_bytes() {
     source.set_entry(main);
     barb::test_support::validate(&source).unwrap();
 
-    // The string is lowered as a value too, which nothing reads once the
-    // call is passed its bytes, so only those are left.
+    // Lowering also writes the `Str` itself. Nothing reads that once the call
+    // takes the bytes, so only the bytes are left.
     let machine = crate::ir::optimize(&lower_built(&source, &Routines::builtin()).unwrap());
     assert_eq!(machine.data(), b"hi\n");
 }
 
-/// A target's routine is called as its Faun signature says.
+/// A target's routine is called with the types in its Faun signature.
 #[test]
 #[expect(clippy::too_many_lines, reason = "each kind of type in a signature")]
 fn reads_contract_off_signature() {
@@ -1057,15 +1054,12 @@ fn reads_contract_off_signature() {
     }
 }
 
-/// A program passing a routine a list of one `name`, a type around a number,
-/// made of a number nothing bounds.
 fn logs_list_of_unbounded(name: &str) -> barb::Program {
     logs_list_of(name, None)
 }
 
-/// A program passing a routine a list of one `name`, a type around a number,
-/// made of `known` where it is given, and otherwise of a number nothing
-/// bounds.
+/// A program that passes a routine a list with one value of a type `name`,
+/// which wraps a number. The number is `known`, or unbounded if that is `None`.
 fn logs_list_of(name: &str, known: Option<u64>) -> barb::Program {
     let mut source = barb::Program::default();
     let host = source.declare_type("Host");
@@ -1109,9 +1103,9 @@ fn logs_list_of(name: &str, known: Option<u64>) -> barb::Program {
     source
 }
 
-/// A list of `U8` is passed to a routine as bytes, held a byte to an element,
-/// even where the ranges bound its elements wider, as they do a rotation's. A
-/// list of a type that only wraps a number is held as wide as its ranges say.
+/// A routine receives a list of `U8` as one byte per element, even if the known
+/// bounds of the elements are wider, as after a rotation. A list of any other
+/// type around a number is as wide as its bounds.
 #[test]
 fn holds_list_of_standard_bytes_a_byte_to_an_element() {
     let routines = Routines::builtin().with_word(64);
@@ -1129,10 +1123,9 @@ fn holds_list_of_standard_bytes_a_byte_to_an_element() {
     assert!(error.contains("`log!` reads a byte string"), "{error}");
 }
 
-/// A list of `U32` that a routine reads is held four bytes to an element,
-/// even where its elements are known to be small, since the routine reads
-/// that width. The same list that no routine reads is held as narrow as its
-/// elements.
+/// A list of `U32` that a routine reads has four bytes per element, even if the
+/// elements are known to be small. If no routine reads the list, it is as
+/// narrow as its elements.
 #[test]
 fn holds_list_a_routine_reads_at_its_elements_width() {
     let routines = Routines::builtin().with_word(64);
@@ -1151,9 +1144,8 @@ fn holds_list_a_routine_reads_at_its_elements_width() {
     }
 }
 
-/// A known value of a type whose step holds two fields beside its rest is
-/// a chain of cells, each step holding the one after it; a step of one
-/// field is still a sequence, held in a buffer.
+/// If each step of a type has two fields next to the rest, a constant of the
+/// type is a chain of cells. With one field it is a sequence in a buffer.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -1271,9 +1263,9 @@ fn lays_out_known_spine_of_wide_steps_as_cells() {
     );
 }
 
-/// A program whose "run0" builds a sum's first constructor of 3 and whose
-/// "run1" builds its second of `largest`, and hands each to "below", which
-/// answers the second's number or zero.
+/// A program where `run0` builds the first constructor with 3, and `run1` the
+/// second with `largest`. Both pass it to `below`, which returns the second's
+/// number, or zero for the first.
 fn two_numbers(largest: u64) -> barb::Program {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
@@ -1315,8 +1307,8 @@ fn two_numbers(largest: u64) -> barb::Program {
     source
 }
 
-/// A sum of two numbers is a signed word where both leave its top bit clear,
-/// and a tag beside a number where one may not or the word is narrow.
+/// A type of two numbers is a signed word if both leave the top bit clear.
+/// Otherwise, or if the word is narrow, it is a tag and a number.
 #[test]
 fn holds_two_small_numbers_as_a_signed_word() {
     for (word, largest, leaves) in [

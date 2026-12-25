@@ -1,24 +1,23 @@
-//! A natural a loop carries unchanged, converted to a word once before it.
+//! Converts a natural to a word once, before a loop that carries it unchanged.
 //!
-//! A loop passed a natural it only reads, a width or a limit from the
-//! arguments, converts it to a number wherever its arithmetic needs one,
-//! and each conversion asks whether the natural is an object. The loop
-//! passes itself the same natural every time round, so its low word is
-//! the same too: it is read once before the loop, and each conversion
-//! inside keeps what it kept of that word.
+//! A loop may use a natural that it never changes, such as a width or a limit
+//! from the program's arguments. Each time its arithmetic needs a word, it
+//! converts the natural, which includes a test of whether the natural is an
+//! allocated object. This pass reads the low word once before the loop, and the
+//! conversions inside use that word.
 //!
-//! Only conversions to a class no wider than the target's word go, since
-//! the word read holds all that such a class keeps. Enter through
-//! [`steady_words`].
+//! This only works for a class no wider than the target's word, because the
+//! word then has all the bits that the conversion keeps. [`steady_words`] runs
+//! the pass.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Class, Exit, Op, Program, RegionId, ValueId};
 
-/// `source` with each conversion of a natural its loop never changes read
-/// from one conversion before the loop, for a target whose word is
-/// `word_bits` wide.
+/// Moves the conversions of naturals that a loop never changes out of the loop.
+/// `word_bits` is the width of the target's word. Returns `None` if there are
+/// none.
 #[must_use]
 pub(super) fn steady_words(source: &Program, word_bits: u16) -> Option<Program> {
     let found = Found::of(source, word_bits);
@@ -31,9 +30,9 @@ pub(super) fn steady_words(source: &Program, word_bits: u16) -> Option<Program> 
 
 #[derive(Default)]
 struct Found {
-    /// Which parameters of each loop, by its body, are read as a word.
+    /// For each loop body, the parameters that are read as a word.
     loops: HashMap<RegionId, Vec<usize>>,
-    /// The loop parameter each conversion that goes converts.
+    /// The loop parameter that each removed conversion reads.
     conversions: HashMap<ValueId, ValueId>,
 }
 
@@ -70,8 +69,8 @@ impl Found {
     }
 }
 
-/// Whether every `Continue` of the loop of `body` passes it the parameter
-/// at `at` as it came.
+/// Returns whether every `Continue` of the loop passes on the parameter at `at`
+/// unchanged.
 pub(super) fn is_steady(source: &Program, body: RegionId, at: usize) -> bool {
     let param = source.values(source.region(body).params)[at];
     source
@@ -82,8 +81,8 @@ pub(super) fn is_steady(source: &Program, body: RegionId, at: usize) -> bool {
 
 struct SteadyWords {
     found: Found,
-    /// The word read before its loop for each parameter, in the program
-    /// being written.
+    /// The word that was read before the loop for each parameter, in the new
+    /// program.
     words: HashMap<ValueId, ValueId>,
 }
 

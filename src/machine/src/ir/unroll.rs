@@ -1,23 +1,24 @@
-//! A loop of a few known rounds, written out round by round.
+//! Writes out the rounds of a loop that runs a small, known number of times.
 //!
-//! A fold over `range(7)` counts in constants: each round's tests of the
-//! count are known before the program runs. Writing the rounds out one
-//! after another leaves no count, no test and no jump, and lets the passes
-//! after this one share and fold what each round worked out from its
-//! index: seven reads at seven known offsets from one address.
+//! In a fold over `range(7)`, the count and its tests are known in every round.
+//! When the rounds are written one after another, the count, the tests and the
+//! jumps disappear. Later passes can then simplify and share what each round
+//! computed from its index: seven reads become reads at seven known offsets
+//! from one address.
 //!
-//! A loop is written out where one test that decides whether it goes on
-//! reads only constants in every round, its rounds are at most
-//! [`MOST_ROUNDS`], and the rounds together hold at most [`MOST_WRITTEN`]
-//! instructions that writing them out does not fold away. One holding
-//! another loop is left as it is. What the rounds add to a list one after
-//! another still finds room once: see [`super::reserved`]. A list that more
-//! is then put in front of or built round is left to its loop, which finds
-//! the room for that too.
+//! A loop is written out if constants decide in every round whether it goes on,
+//! there are at most [`MOST_ROUNDS`] rounds, and the rounds leave at most
+//! [`MOST_WRITTEN`] instructions together, not counting those that fold to
+//! constants. A loop that contains another loop is left as it is.
 //!
-//! `range(9).all(fits)` also leaves at the first index that does not fit,
-//! which only the running program finds. The rounds after such a test are
-//! written in the arm that goes on:
+//! If the rounds each add an element to a list, room for all of them is still
+//! made once: see [`super::reserved`]. If the list is extended further after
+//! the loop, the loop is kept, because it can then make room for the later
+//! elements too.
+//!
+//! `range(9).all(fits)` also leaves at the first index that doesn't fit, which
+//! is only known at run time. The later rounds are then written inside the arm
+//! that goes on:
 //!
 //! ```text
 //! if fits(0) then (if fits(1) then ... else false) else false
@@ -29,19 +30,20 @@ use super::model::{Exit, Terminator, wrap};
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
-/// The most rounds written out, the last of which only leaves.
+/// The most rounds to write out. The last one only leaves the loop.
 pub(super) const MOST_ROUNDS: usize = barb::ROUNDS_WRITTEN + 1;
 
-/// The most instructions the rounds of one loop may come to, without the
-/// constants and what is worked out from them.
+/// The most instructions that the rounds of a loop may leave, not counting
+/// constants and the values computed from them.
 const MOST_WRITTEN: usize = 320;
 
-/// Rounds that may leave early may never run, so they are written out only
-/// where, beside the count, one instruction folds away for this many that
-/// stay.
+/// A loop that may leave early may never run its later rounds. Such a loop is
+/// only written out if, apart from the count, an instruction folds away for at
+/// least every `LEAST_FOLDED` that stay.
 const LEAST_FOLDED: usize = 8;
 
-/// `source` with each loop of a few known rounds written out, if any is.
+/// Writes out each loop in `source` that has a small, known number of rounds.
+/// Returns `None` if there is no such loop.
 #[must_use]
 pub(super) fn unroll(source: &Program) -> Option<Program> {
     let mut constants = vec![None; source.values_count()];
@@ -66,7 +68,8 @@ pub(super) fn unroll(source: &Program) -> Option<Program> {
     Some(rewrite::rebuild(source, &mut Unroll { rounds }))
 }
 
-/// The lists put behind another element, or copied into a longer one.
+/// Returns the lists that get another element at the front, or that are joined
+/// into a longer list.
 fn extended(source: &Program) -> HashSet<ValueId> {
     source
         .ops
@@ -82,27 +85,28 @@ fn extended(source: &Program) -> HashSet<ValueId> {
         .collect()
 }
 
-/// What a deciding branch does in one round.
+/// The arms that a deciding branch takes in one round.
 #[derive(Clone, Copy)]
 enum Taken {
     Then,
     Else,
-    /// Its test is not known until the program runs, so both arms are
-    /// written, each with what follows the branch.
+    /// The test is only known at run time. Both arms are written, each followed
+    /// by the instructions after the branch.
     Either,
 }
 
-/// What follows a deciding branch, for an arm that yields to it.
+/// The instructions after a deciding branch. An arm that yields continues with
+/// them.
 struct Rest<'a> {
     region: RegionId,
-    /// The first instruction after the branch.
+    /// The index of the first instruction after the branch.
     from: usize,
-    /// What the branch answers.
     results: &'a [ValueId],
     outer: Option<&'a Self>,
 }
 
-/// Whether `region` holds a way out of the loop round it is in.
+/// Returns whether some path through `region` leaves the current round of the
+/// loop that contains it.
 fn leaves(source: &Program, region: RegionId) -> bool {
     source
         .region(region)
@@ -143,23 +147,24 @@ impl Deciding {
     }
 }
 
-/// The rounds of a loop, worked out from the constants it counts in.
+/// Works out the rounds of a loop from the constants it counts with.
 struct Counted<'a> {
     source: &'a Program,
     constants: &'a [Option<u64>],
-    /// What this round has worked out as constants.
+    /// The values that are constants in this round.
     round: HashMap<ValueId, u64>,
-    /// What each deciding branch of this round does, in the order written.
+    /// The arms that each deciding branch of this round takes, in order.
     taken: Vec<Taken>,
-    /// What this round passes the next, where one of its arms goes on.
+    /// The values passed to the next round, if an arm of this one goes on.
     passed: Option<Vec<Option<u64>>>,
     /// How many instructions the rounds so far leave to run.
     written: usize,
-    /// How many they work out from constants.
+    /// How many instructions the rounds so far fold to constants.
     folded: usize,
-    /// Whether a round leaves on what the program finds as it runs.
+    /// Whether a test that is only known at run time may leave the loop.
     early: bool,
-    /// Whether some round leaves the loop and not the whole function.
+    /// Whether some round breaks out of the loop. If none does, every way out
+    /// of the loop returns from the function.
     answers: bool,
 }
 
@@ -178,10 +183,12 @@ impl<'a> Counted<'a> {
         }
     }
 
-    /// What each round's branches do, where the loop is one to write out.
+    /// Returns the arms that each round's branches take, or `None` if the loop
+    /// shouldn't be written out.
     ///
-    /// One whose rounds are all found to leave the function has no answer for
-    /// what follows it to read, though nothing reaches that.
+    /// If every way out returns from the function, the loop has no results. The
+    /// code after the loop is never reached but still reads those results, so
+    /// such a loop is left alone.
     fn rounds(
         mut self,
         initial: super::Range,
@@ -209,12 +216,13 @@ impl<'a> Counted<'a> {
         if !self.answers && !source.values(results).is_empty() {
             return None;
         }
-        // Every loop written out saves stepping and testing its count.
+        // Every loop that is written out saves the step and the test of its
+        // count, so those two don't count towards the benefit.
         let folded = self.folded.saturating_sub(2 * rounds.len());
         (!self.early || folded * LEAST_FOLDED >= self.written).then_some(rounds)
     }
 
-    /// Start a round whose parameters are passed these constants.
+    /// Starts a round whose parameters have the values `passed`.
     fn enter(&mut self, params: &[ValueId], passed: &[Option<u64>]) {
         self.round.clear();
         for (&param, number) in params.iter().zip(passed) {
@@ -225,8 +233,8 @@ impl<'a> Counted<'a> {
         }
     }
 
-    /// Count `op` as one written out, or as one folded away where it reads
-    /// only constants.
+    /// Counts `op` as folded if it only reads constants, and as written
+    /// otherwise.
     fn count(&mut self, op: Op, results: &[ValueId]) {
         let source = self.source;
         if let &[result] = results
@@ -266,8 +274,9 @@ impl<'a> Counted<'a> {
         values.iter().map(|&value| self.known(value)).collect()
     }
 
-    /// Walk what a round does from an instruction of `region` on, if no
-    /// more than one way through it goes on to another round.
+    /// Walks a round from instruction `from` of `region`. Returns `None` if
+    /// more than one path goes on to another round, or if the rounds become too
+    /// long.
     fn walk(&mut self, region: RegionId, from: usize, rest: Option<&Rest<'_>>) -> Option<()> {
         let source = self.source;
         for (at, (op, results)) in source.walk(region).enumerate().skip(from) {
@@ -288,7 +297,7 @@ impl<'a> Counted<'a> {
         self.finish(source.region(region).terminator?, rest)
     }
 
-    /// Walk the arms `branch` may take, and `rest` after each.
+    /// Walks the arms that `branch` may take, each followed by `rest`.
     fn decide(&mut self, branch: &Deciding, rest: &Rest<'_>) -> Option<()> {
         let Some(held) = self.known(branch.condition) else {
             self.taken.push(Taken::Either);
@@ -308,8 +317,7 @@ impl<'a> Counted<'a> {
         self.walk(arm, 0, Some(rest))
     }
 
-    /// Go where `terminator` does: to `rest`, out of the loop or to the
-    /// next round.
+    /// Follows `terminator` to `rest`, out of the loop, or to the next round.
     fn finish(&mut self, terminator: Terminator, rest: Option<&Rest<'_>>) -> Option<()> {
         match terminator.exit {
             Exit::Yield => {
@@ -334,8 +342,8 @@ impl<'a> Counted<'a> {
         }
     }
 
-    /// What `op` answers at `class` where it reads only constants and the
-    /// answer is one the class holds without wrapping.
+    /// Returns the result of `op` if it only reads constants and the result
+    /// fits `class` without wrapping.
     fn folded(&self, op: Op, class: Class) -> Option<u64> {
         if !matches!(class, Class::Word | Class::Bounded(_)) {
             return None;
@@ -373,23 +381,23 @@ impl<'a> Counted<'a> {
 }
 
 struct Unroll {
-    /// What the branches of each round of a loop do, by the loop's body.
+    /// The arms that the branches take in each round of a loop, by the loop's
+    /// body.
     rounds: HashMap<RegionId, Vec<Vec<Taken>>>,
 }
 
-/// A loop being written out.
+/// A loop that is being written out.
 struct Written<'a> {
     rebuild: &'a Rebuild<'a>,
     body: RegionId,
-    /// What the loop answers.
     results: &'a [ValueId],
-    /// Every value a round names, which the next one names again.
+    /// The old values that a round defines. The next round defines them again.
     named: Vec<ValueId>,
 }
 
 impl Written<'_> {
-    /// Write `rounds` from what the first is passed, and give what the loop
-    /// answers, or `None` where every way through them leaves the function.
+    /// Writes `rounds`, starting with the values `passed`. Returns the results
+    /// of the loop, or `None` if every path returns from the function.
     fn rounds(
         &self,
         b: &mut Builder,
@@ -409,8 +417,8 @@ impl Written<'_> {
         self.walk(b, self.body, 0, None, &mut round)
     }
 
-    /// Write what a round does from an instruction of `region` on, and
-    /// every round after it.
+    /// Writes a round from instruction `from` of `region`, and all later
+    /// rounds.
     fn walk(
         &self,
         b: &mut Builder,
@@ -437,7 +445,7 @@ impl Written<'_> {
         self.finish(b, terminator, rest, round)
     }
 
-    /// Write the arms `branch` may take, and `rest` after each.
+    /// Writes the arms that `branch` may take, each followed by `rest`.
     fn decide(
         &self,
         b: &mut Builder,
@@ -471,8 +479,8 @@ impl Written<'_> {
         self.walk(b, arm, 0, Some(rest), round)
     }
 
-    /// Write what `terminator` goes on to: `rest`, the next round or what
-    /// the loop answers.
+    /// Writes what comes after `terminator`: `rest`, the next round or the
+    /// results of the loop.
     fn finish(
         &self,
         b: &mut Builder,
@@ -491,7 +499,8 @@ impl Written<'_> {
                 let source = self.rebuild.source();
                 let params = source.values(source.region(self.body).params);
                 let passed = fitted(self.rebuild, b, terminator, params);
-                // An arm of this round may be written after the next round.
+                // Another arm of this round may be written after the next
+                // round, so the old values have to mean this round's again.
                 let before: Vec<_> = self
                     .named
                     .iter()
@@ -512,16 +521,15 @@ impl Written<'_> {
     }
 }
 
-/// A round being written.
 struct Round<'a> {
-    /// What its branches do, from the next one on.
+    /// The arms taken by the branches that are still to be written.
     taken: std::slice::Iter<'a, Taken>,
     later: &'a [Vec<Taken>],
     pass: &'a mut Unroll,
 }
 
-/// What `terminator` carries, each value at the class of the old value in
-/// `as_old` it becomes.
+/// Converts the values of `terminator` to the classes of the old values in
+/// `as_old`, which they replace.
 fn fitted(
     rebuild: &Rebuild<'_>,
     b: &mut Builder,

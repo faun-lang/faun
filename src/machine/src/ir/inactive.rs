@@ -1,27 +1,33 @@
-//! Slots a tuple leaves holding a filler while another holds a given tag.
+//! Finds fields of a tagged union that hold only a filler when the tag has a
+//! given value.
 //!
-//! A tagged union is a tuple of a tag and slots, and a constructor fills
-//! the slots it does not use with values laid out before the program runs:
-//! the empty buffer, or a cell of no fields. So where a match on what a
-//! call returns knows the tag, the slots of the other constructors hold
-//! values whose claims count nothing, and releasing them there is work for
-//! nothing. That is every `?` on a result that did not fail, whose error
-//! carries a string.
+//! A value of a type with several constructors is held as a tag and a set of
+//! slots. A constructor fills the slots it doesn't use with a constant, such as
+//! the empty buffer or a cell without fields. Such a constant isn't counted, so
+//! releasing it does nothing. If a match knows the tag of a call's result, it
+//! doesn't have to release the other constructors' slots. This happens at every
+//! `?` on a result that is `Ok`, where the slot for the error's string holds a
+//! filler.
 //!
-//! The facts are read from what reaches each tuple, not from types: a call
-//! has what every return of its function has, to a fixed point, a branch
-//! what both its arms yield, a loop what it breaks with. A slot holds a
-//! filler under a tag where every tuple reaching it either holds another
-//! constant tag, or a value laid out before the program runs in the slot,
-//! or the slot and tag of a tuple with that fact itself.
+//! The facts come from the values that reach each tuple and don't depend on
+//! types:
+//!
+//! - A call's result has the facts that hold at every return of the function.
+//!   These are found by repeating until nothing changes.
+//! - A branch's results have the facts that hold for both arms.
+//! - A loop's results have the facts that hold at every break.
+//!
+//! A slot holds a filler under a tag if this is true of every tuple that
+//! reaches it: its tag is a different constant, or its slot holds a constant,
+//! or both come from a tuple that has the same fact.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::ownership::{Unclaimed, managed};
 use super::{Exit, FunctionId, Op, Program, Range, RegionId, Relation, ValueId};
 
-/// Where `tag` holds `value`, `slot` holds a value laid out before the
-/// program runs.
+/// The fact that `slot` holds an uncounted constant whenever the field at `tag`
+/// has the value `value`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Unused {
     tag: usize,
@@ -38,17 +44,18 @@ struct Exits {
 
 pub(super) struct Inactive {
     constants: Vec<Option<u64>>,
-    /// Each result of a call, branch or loop of several, with its first
-    /// result and its place.
+    /// For each result of a call, branch or loop with several results, the
+    /// first of those results and this one's position.
     places: Vec<Option<(ValueId, usize)>>,
-    /// The operation each first result of several came from.
+    /// The operation that produced each group of results, by its first result.
     producers: HashMap<ValueId, Op>,
-    /// What each condition compares with a constant.
+    /// For each condition that tests whether a value equals a constant, the
+    /// value and the constant.
     equals: HashMap<ValueId, (ValueId, u64)>,
-    /// What each loop breaks with, by its body.
+    /// The values of each `Break` of a loop, by the loop's body.
     breaks: HashMap<RegionId, Vec<Range>>,
-    /// What each function returns with, the functions it becomes, and
-    /// every tuple it leaves a region with.
+    /// For each function, the values of its returns, the functions it
+    /// tail-calls, and every tuple that one of its regions ends with.
     exits: Vec<Exits>,
     returns: Vec<HashSet<Unused>>,
 }
@@ -84,8 +91,9 @@ impl Inactive {
         inactive
     }
 
-    /// Fewer facts hold each round, from all that might at first: a return
-    /// through a call of its own function holds what the rest do.
+    /// Removes facts until the ones left are consistent. It starts with every
+    /// fact that could be true, so a recursive call doesn't rule out a fact
+    /// that the other returns have.
     fn narrow(&mut self, source: &Program, unclaimed: &Unclaimed) {
         loop {
             let mut changed = false;
@@ -113,8 +121,8 @@ impl Inactive {
         }
     }
 
-    /// Whether `value` holds a value laid out before the program runs in
-    /// the arm of a branch on `condition` that is `then` or not.
+    /// Returns whether `value` is a constant that needs no release in one arm
+    /// of a branch on `condition`. `then` selects the arm.
     pub(super) fn unused(
         &self,
         source: &Program,
@@ -127,8 +135,9 @@ impl Inactive {
             return false;
         };
         match (self.places[tag.index()], self.places[value.index()]) {
-            // A buffer a loop builds may be the root of a region, which is
-            // reset where it is released: on every path, filler or not.
+            // A buffer that a loop builds can be the root of a region.
+            // Releasing it resets the region, so it must be released on every
+            // path, even if it holds a filler.
             (_, Some((first, _)))
                 if matches!(self.producers.get(&first), Some(Op::Loop { .. })) =>
             {
@@ -148,7 +157,8 @@ impl Inactive {
         }
     }
 
-    /// The tag a branch on `condition` knows and what it holds in the arm.
+    /// Returns the value that a branch on `condition` tests, and the number it
+    /// is known to be in the chosen arm.
     fn guard(&self, source: &Program, condition: ValueId, then: bool) -> Option<(ValueId, u64)> {
         let two = |value: ValueId| {
             source
@@ -204,7 +214,8 @@ impl Inactive {
         self.exit(source, region, looping, exits);
     }
 
-    /// Note `condition` as asking whether `left` is `right`, a constant.
+    /// Records that `condition` tests whether `left` equals `right`, if one of
+    /// them is a constant.
     fn compared(&mut self, condition: ValueId, left: ValueId, right: ValueId) {
         let compared = match (self.constants[left.index()], self.constants[right.index()]) {
             (_, Some(known)) => Some((left, known)),
@@ -216,7 +227,6 @@ impl Inactive {
         }
     }
 
-    /// Note what `region` leaves with.
     fn exit(
         &mut self,
         source: &Program,
@@ -241,8 +251,9 @@ impl Inactive {
         }
     }
 
-    /// Every fact a function's returns might have: a constant tag left
-    /// with in any tuple as wide as what it returns, with each managed slot.
+    /// Returns every fact that a function's returns could have. The tags are
+    /// the constants in any tuple as wide as the function's result, and the
+    /// slots are all the counted ones.
     fn candidates(&self, source: &Program, exits: &Exits) -> HashSet<Unused> {
         let mut facts = HashSet::default();
         let Some(&first) = exits.returns.first() else {
@@ -272,7 +283,6 @@ impl Inactive {
         facts
     }
 
-    /// Whether the tuple `values` has `fact`.
     fn holds(&self, source: &Program, unclaimed: &Unclaimed, fact: Unused, values: Range) -> bool {
         let values = source.values(values);
         let (tag, slot) = (values[fact.tag], values[fact.slot]);
@@ -296,7 +306,8 @@ impl Inactive {
         }
     }
 
-    /// Whether the results of the operation whose first is `first` have `fact`.
+    /// Returns whether `fact` holds for the results of an operation, given its
+    /// first result.
     fn produces(
         &self,
         source: &Program,

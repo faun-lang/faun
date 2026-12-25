@@ -1,25 +1,26 @@
-//! Room for every element a counted loop or straight run adds. Enter
-//! through [`reserved`].
+//! Reserves room in advance for the elements that a counted loop or a run of
+//! writes adds to a list. The entry point is [`reserved`].
 //!
-//! A loop counting down to zero that puts one element on its list each
-//! time round, as `List.range` and `List.repeat` do, asked every time
-//! whether anything else held the buffer and whether it had room, and
-//! copied the list to a larger buffer each time it ran out. The count says
-//! how many elements are coming, so the buffer is made its own with room
-//! for all of them before the loop, and each time round only writes one.
-//! A loop walking several lists at once, as `List.map2` does, counts each
-//! of them down, and leaves when the first runs out: the least count is the
-//! room to make.
+//! `List.range` and `List.repeat` compile to a loop that counts down to zero
+//! and adds one element in each round. Without this pass, every round tests
+//! whether the buffer is shared and whether it has room, and the list is copied
+//! to a larger buffer each time it is full. The count says how many elements
+//! are coming. So the buffer is made unshared before the loop, with room for
+//! all of them, and each round only writes its element.
 //!
-//! Only elements holding no claims qualify: room never written then holds
-//! nothing to give up, should the loop be left early.
+//! `List.map2` walks several lists at once. Its loop counts each of them down
+//! and leaves when the first runs out, so the room to make is the least of the
+//! counts.
+//!
+//! Only elements that hold no claims qualify. If the loop leaves early, the
+//! slots that it didn't write then hold nothing to release.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::sequence::Placed;
 use super::{Binary, Class, Exit, Op, Program, Range, RegionId, Relation, ShapeId, ValueId};
 
-/// Which end of its list a loop writes at.
+/// The end of a list that a loop writes at.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum End {
     Front,
@@ -27,7 +28,8 @@ pub(super) enum End {
 }
 
 impl End {
-    /// Where a sequence growing at this end lies in a new buffer.
+    /// Returns where an empty list that grows at this end is placed in a new
+    /// buffer.
     pub(super) const fn placed(self) -> Placed {
         match self {
             Self::Front => Placed::AtEnd,
@@ -36,9 +38,11 @@ impl End {
     }
 }
 
-/// The loop writes as many rows of `width` elements (one if absent) as the
-/// least of `counts`. Both refer to loop parameters. The three starting at
-/// `sequence` hold the output buffer, start and length.
+/// A loop that writes as many rows as the least of `counts`, each with `width`
+/// elements, or one if that is absent.
+///
+/// All the indexes refer to loop parameters. The three starting at `sequence`
+/// hold the buffer, start and length of the list.
 pub(super) struct Counted {
     pub(super) sequence: usize,
     pub(super) counts: Vec<usize>,
@@ -46,24 +50,30 @@ pub(super) struct Counted {
     pub(super) end: End,
     pub(super) shape: ShapeId,
     pub(super) prefix: u8,
-    // Room for a bounded concatenation around the result, including its prefix.
+    // The least capacity to allocate. It leaves room for a short concatenation
+    // that the list becomes part of, including `prefix`.
     pub(super) minimum: u8,
 }
 
 #[derive(Default)]
 pub(super) struct Reserved {
-    /// Consecutive appends or pushes, keyed by the first result buffer.
+    /// The number of writes in each run of appends or pushes, keyed by the
+    /// buffer that the first one returns.
     pub(super) batches: HashMap<ValueId, u8>,
     pub(super) loops: HashMap<RegionId, Counted>,
-    /// The buffer each such loop's write answers, which needs no asking.
+    /// The buffers returned by writes that already have room, so that no test
+    /// is needed.
     pub(super) written: HashSet<ValueId>,
-    // Which part of a concatenation can supply its destination.
+    // For the result of a concatenation that can reuse a loop's buffer, that
+    // loop and the position of its list among the parts.
     pub(super) pieces: HashMap<ValueId, (RegionId, usize)>,
-    // A successful transfer consumes the immediately following release.
+    // A buffer that a concatenation has just taken over. The release that
+    // follows it must be skipped.
     pub(super) transferred: std::cell::Cell<Option<ValueId>>,
     covered: HashSet<RegionId>,
     fronts: HashMap<ValueId, RegionId>,
-    // Only entries for which lowering actually provided fresh front room.
+    // The loops whose buffer was really allocated with room at the front.
+    // Lowering doesn't do so for every loop with a `prefix`.
     pub(super) prefixed: std::cell::RefCell<HashSet<RegionId>>,
 }
 
@@ -86,9 +96,9 @@ impl Reserved {
         plain: impl Fn(ShapeId) -> bool,
         uses: &std::cell::OnceCell<Vec<usize>>,
     ) {
-        // A push consumes one slot only if it takes the exact buffer and start
-        // returned by a fresh builder. Stay in one region, so no nested loop
-        // can spend the same slot more than once.
+        // A push can use a reserved slot only if it takes the exact buffer and
+        // start that a new builder returned. Only one region is followed, so no
+        // nested loop can use a slot twice.
         let mut room = HashMap::default();
         let mut walk = source.walk(region).peekable();
         while let Some((&op, results)) = walk.next() {
@@ -137,8 +147,8 @@ impl Reserved {
             return Some(single);
         }
         let (plan, written, inner) = nested(p, body, c, uses)?;
-        // Visit order is arbitrary. Remove the inner reservation only
-        // after every region has been scanned.
+        // Regions are visited in no particular order, so the inner loop's
+        // reservation is removed after all of them have been scanned.
         self.covered.insert(inner);
         Some((plan, written))
     }
@@ -159,8 +169,9 @@ impl Reserved {
             .is_some_and(|body| self.prefixed.borrow().contains(body))
     }
 
-    // Reserve the whole result when the private slice will be at its final
-    // offset. The other parts may follow it with variable lengths.
+    // Reserves room for a whole concatenation, if the offset of the loop's list
+    // in the result is known. The parts after the list may have variable
+    // lengths.
     fn surround(
         &mut self,
         p: &Program,
@@ -239,10 +250,11 @@ struct Run {
     shape: ShapeId,
 }
 
-/// A run may share one capacity check if every intermediate buffer goes
-/// straight to the next write at the same end. Only scalar calculations may
-/// intervene.
-/// Limit each reservation to 255 extra elements even on small targets.
+/// Finds runs of writes that can share one capacity check.
+///
+/// Each buffer in a run has to go straight to the next write at the same end.
+/// Only releases and scalar calculations may come between them. A run reserves
+/// at most 255 extra elements, even on small targets.
 impl Reserved {
     fn batches(
         &mut self,
@@ -256,8 +268,8 @@ impl Reserved {
         for region in source.regions.ids() {
             let mut run: Option<Run> = None;
             for (op, results) in source.walk(region) {
-                // The list written holds its only claim, so giving up another
-                // leaves it alone.
+                // The run has the only claim to its list, so releasing another
+                // value leaves the list as it is.
                 if matches!(op, Op::Release { .. }) || scalar_step(source, op, results) {
                     continue;
                 }
@@ -294,7 +306,7 @@ impl Reserved {
     }
 }
 
-/// The end `op` adds an element at, and its operands.
+/// Returns the end that `op` adds an element at, its operands and its shape.
 const fn write_at_end(op: &Op) -> Option<(End, Range, ShapeId)> {
     match *op {
         Op::BufferAppend { operands, shape } => Some((End::Back, operands, shape)),
@@ -303,7 +315,7 @@ const fn write_at_end(op: &Op) -> Option<(End, Range, ShapeId)> {
     }
 }
 
-/// Whether `op` only works out numbers, which it may read from a list.
+/// Returns whether `op` only calculates numbers. It may read them from a list.
 fn scalar_step(source: &Program, op: &Op, results: &[ValueId]) -> bool {
     let number = |value: &ValueId| matches!(source.class(*value), Class::Word | Class::Bounded(_));
     let scalar = match *op {
@@ -354,8 +366,10 @@ const fn nests(op: &Op) -> bool {
     matches!(op, Op::If { .. } | Op::Loop { .. })
 }
 
-/// A branch may read other inputs but must yield without writing or
-/// escaping. Reads of the builder itself are checked separately.
+/// Returns whether `op` only calculates values and writes nothing.
+///
+/// Both arms of a branch have to yield, and they can't yield a buffer. An arm
+/// may read other lists. Reads of the list being built are checked separately.
 fn reckons(source: &Program, op: &Op) -> bool {
     match *op {
         Op::BufferField { .. }
@@ -412,7 +426,8 @@ impl<'a> Flat<'a> {
         self.ops.iter().find(wrote).map(|&(op, _)| op)
     }
 
-    /// `value` read through any conversions written here.
+    /// Returns the value that `value` was converted from, following the
+    /// conversions in this region.
     fn converted(&self, mut value: ValueId) -> ValueId {
         while let Some(Op::Convert { value: inner }) = self.wrote(value) {
             value = inner;
@@ -424,7 +439,7 @@ impl<'a> Flat<'a> {
         matches!(self.wrote(value), Some(Op::Constant { value }) if value == number)
     }
 
-    /// Whether `value` is `of` with one added or taken away.
+    /// Returns whether `value` is `of` plus or minus one, as `step` says.
     fn steps(&self, value: ValueId, step: Binary, of: ValueId) -> bool {
         let Some(Op::Binary { op, left, right }) = self.wrote(self.converted(value)) else {
             return false;
@@ -434,12 +449,13 @@ impl<'a> Flat<'a> {
     }
 }
 
-/// The loop of `body` as a counted one, and the buffer its write answers.
+/// Matches a loop that adds one element in each round, and returns the buffer
+/// that its write returns.
 ///
-/// The body asks whether each count is zero. Where one is, the loop is
-/// left; where none is, one element is written to the list, and the loop
-/// continues with one fewer to come of each. The element may be worked out
-/// from those already there. Nothing else in the loop reads the list.
+/// The body tests whether each count is zero, and leaves if one is. Otherwise
+/// it writes one element and continues with every count one lower. The element
+/// may be calculated from elements already in the list, but nothing else in the
+/// loop reads the list.
 fn counted(source: &Program, body: RegionId, c: &Countdown<'_>) -> Option<(Counted, ValueId)> {
     let params = source.values(source.region(body).params);
     let leaves = |region: RegionId| source.region(region).terminator.map(|end| end.exit);
@@ -454,9 +470,9 @@ fn counted(source: &Program, body: RegionId, c: &Countdown<'_>) -> Option<(Count
     let next = source.outgoing(c.step);
     let (counted, written) = written(source, c, params)?;
     let list = params[counted.sequence];
-    // Include reads in branches computing the element. After the write
-    // nothing may use the old buffer, and its result goes straight to
-    // Continue.
+    // Count the reads in branches that calculate the element too. After the
+    // write, nothing may use the old buffer, and the new one may only be passed
+    // to the next round.
     let of_list = |op: &Op| source.operands(op).any(|v| v == list || v == written);
     let mut uses = source.walk_within(body).filter(|(op, _)| of_list(op));
     let only_elements_read = uses
@@ -473,16 +489,15 @@ fn counted(source: &Program, body: RegionId, c: &Countdown<'_>) -> Option<(Count
     (only_elements_read && carried).then_some((counted, written))
 }
 
-/// A loop leaving once one of its parameters `counts` is zero, asking each
-/// in turn.
+/// A loop that tests in turn whether each of its parameters `counts` is zero,
+/// and leaves if one is.
 struct Countdown<'a> {
     counts: Vec<usize>,
-    /// Where each count is zero.
+    /// The region for each count that runs if it is zero.
     done: Vec<RegionId>,
-    /// Where none is.
+    /// The region that runs if no count is zero.
     step: RegionId,
-    /// What runs where none is: `step`, after what comes between the
-    /// questions.
+    /// The instructions between the tests, followed by those of `step`.
     ops: Flat<'a>,
 }
 
@@ -495,7 +510,8 @@ fn countdown(source: &Program, body: RegionId) -> Option<Countdown<'_>> {
         step,
         ops: Flat::collect(source, step),
     };
-    // The answer to one question must be that of the last.
+    // Follow a nested test only if the region around it yields that test's own
+    // results.
     while let Some(&(_, results)) = found.ops.ops.last()
         && source.yielded(found.step) == Some(results)
     {
@@ -512,9 +528,11 @@ fn countdown(source: &Program, body: RegionId) -> Option<Countdown<'_>> {
     Some(found)
 }
 
-/// Whether a parameter of `body` is zero, asked last in the region `asked`
-/// holds: the parameter, and where it is and is not. Takes the question off
-/// `asked`.
+/// Matches a last instruction that branches on whether a parameter of `body` is
+/// zero, and removes it from `asked`.
+///
+/// Returns the parameter's index, the region for zero and the region for the
+/// other case.
 fn question(
     source: &Program,
     body: RegionId,
@@ -549,7 +567,8 @@ fn question(
     (source.class(params[count]) != Class::Natural).then_some((count, then_region, else_region))
 }
 
-/// The one element `c` writes each time round to a list three of `params` hold.
+/// Returns the only write in `c`, if three consecutive loop parameters hold its
+/// list and none of them is a count.
 fn written(source: &Program, c: &Countdown<'_>, params: &[ValueId]) -> Option<(Counted, ValueId)> {
     let mut writes = c.ops.ops.iter().filter_map(|&(op, results)| {
         let (operands, shape, end) = match op {
@@ -576,9 +595,12 @@ fn written(source: &Program, c: &Countdown<'_>, params: &[ValueId]) -> Option<(C
     (writes.next().is_none() && apart).then_some(write)
 }
 
-/// Each outer step hands its builder to an inner countdown, then carries
-/// the entire result forward. The inner trip count must be the same outer
-/// parameter on every iteration. Reject data-dependent rows and aliases.
+/// Matches a loop that passes its list to an inner counted loop in each round,
+/// and carries the whole result to the next round.
+///
+/// The inner count must be the same outer parameter in every round, so rows
+/// whose length depends on data are rejected. The use counts rule out any other
+/// reader of the list.
 fn nested(
     p: &Program,
     body: RegionId,

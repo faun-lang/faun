@@ -31,8 +31,8 @@ impl Host for Observer {
             "exit!" => Ok(HostResult::Halt(args.to_vec())),
             "observe" => {
                 let address = args[0].to_u64_digits().first().copied().unwrap_or(0);
-                // An immediate is twice its number; a handle names its
-                // object one past it.
+                // An immediate is twice its number. A handle is one more than
+                // the address of its object.
                 if address.is_multiple_of(2) {
                     self.seen.push(BigUint::from(address >> 1));
                     return Ok(HostResult::Return(vec![]));
@@ -47,7 +47,6 @@ impl Host for Observer {
                 assert!((len + 3) * word <= size);
                 let digits =
                     memory.read(address + 3 * word, usize::try_from(len * word).unwrap())?;
-                // Each digit is a word, and the last is not zero.
                 assert!(
                     digits.is_empty() || digits[digits.len() - self.word..].iter().any(|&d| d != 0),
                     "normalized result"
@@ -89,7 +88,7 @@ fn test_program() -> TestProgram {
     TestProgram { program: p, entry }
 }
 
-/// The runtime of a program none of whose blocks is a cell's.
+/// Adds the runtime to a program without cells.
 fn append(p: &mut Program, config: Config, needs: Needs) -> Result<Library, String> {
     natural::append(p, config, needs, None, None)
 }
@@ -154,7 +153,7 @@ fn assert_heap_is_free(p: &Program, evaluation: &Evaluation, config: Config) {
 }
 
 fn data_address(p: &Program, datum: DataId) -> BigUint {
-    // The handle naming the object laid out there.
+    // The handle of the object, which is one more than its address.
     BigUint::from(u64::from(p.datum(datum).start) + evaluate::DATA_BASE + 1)
 }
 
@@ -273,9 +272,10 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
         (huge.clone(), huge),
         ((n(1) << 128usize) + n(1), (n(1) << 65usize) + n(3)),
     ];
-    // Knuth's rare case, as Hacker's Delight tests it: an estimate still one
-    // too big after its corrections, so a divisor is added back. Digits
-    // from the least: [0, 0, B/2, B/2 - 1] by [1, 0, B/2].
+    // A case that Knuth's algorithm rarely meets, taken from Hacker's Delight.
+    // The estimated digit is still one too large after its corrections, so the
+    // divisor is added back. The digits, lowest first, are [0, 0, B/2, B/2 - 1]
+    // by [1, 0, B/2].
     let digit = n(1) << usize::from(bits);
     let half = &digit >> 1usize;
     let square = &digit * &digit;
@@ -283,8 +283,8 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
         &half * &square + (&half - n(1)) * &square * &digit,
         &half * &square + n(1),
     ));
-    // A carry and a borrow across whole words of ones, and quotients whose
-    // remainders are zero or one either side of a digit.
+    // Carries and borrows through whole words of ones, and quotients whose
+    // remainder is zero or one off a multiple.
     let high = n(1) << 128usize;
     let middle = n(1) << 64usize;
     pairs.extend([
@@ -307,8 +307,8 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
         let a = next();
         pairs.push((n(a), n(next())));
     }
-    // Several digits by several, at every word width, each way round: a
-    // product's rows are one number's digits, whichever it is.
+    // Numbers of several digits at every width. Both orders are tested, because
+    // the runtime writes a row for each digit of the shorter one.
     for (long, short) in [(5, 2), (4, 3), (3, 2), (6, 4), (7, 1)] {
         let mut wide =
             |count: usize| (0..count).fold(n(0), |encoded, _| (encoded << 64usize) + n(next()));
@@ -321,8 +321,8 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
 
 #[test]
 fn matches_biguint_arithmetic_at_each_width() {
-    // Each width both with the digit runs written here and with them left
-    // to a target, as the evaluator runs them.
+    // Each width is tested with the digit loops from this runtime, and with the
+    // ones that a target provides, which the evaluator runs.
     for (bits, digit_runs) in [16, 32, 64]
         .into_iter()
         .flat_map(|b| [(b, false), (b, true)])
@@ -362,8 +362,8 @@ fn matches_biguint_arithmetic_at_each_width() {
     }
 }
 
-/// A program dividing only by words carries no long division: none of the
-/// routines it calls are there.
+/// A program that only divides by words shouldn't contain the routines for long
+/// division.
 #[test]
 fn divides_by_word_without_long_division() {
     for bits in [16, 32, 64] {
@@ -385,8 +385,9 @@ fn divides_by_word_without_long_division() {
     }
 }
 
-/// Dividing by a word answers what dividing by that number does, for every
-/// dividend: by zero, across the immediate boundary, and by the largest.
+/// Division by a word must match division by the same natural. The divisors
+/// include zero and the greatest word, and the dividends lie on both sides of
+/// the limit for immediates.
 #[test]
 fn matches_biguint_division_by_word() {
     for bits in [16, 32, 64] {
@@ -420,8 +421,8 @@ fn matches_biguint_division_by_word() {
     }
 }
 
-/// A check for each division by a word: what it answers, then its dividend,
-/// which it borrows.
+/// Returns a program for each division by a word. It observes the result and
+/// then the dividend, which must still be alive because it is only borrowed.
 fn word_division_checks(p: &mut Program, lib: &Library) -> Vec<(Binary, FunctionId)> {
     let observer = observer(p);
     [
@@ -443,8 +444,8 @@ fn word_division_checks(p: &mut Program, lib: &Library) -> Vec<(Binary, Function
     .collect()
 }
 
-/// One product of two 160-bit numbers takes a block of its own size, and the
-/// rest of the heap is not written.
+/// One product of two 160-bit numbers uses a single block and leaves the rest
+/// of the heap alone.
 #[test]
 fn uses_only_part_of_heap_program_needs() {
     for bits in [16, 32, 64] {
@@ -488,7 +489,8 @@ struct Held {
     mark: u64,
 }
 
-/// Check the first and last word of a block, then release it.
+/// Checks the first and last word of a block and releases it. Returns `wrong`
+/// plus how many of the two were overwritten.
 fn check_and_release(b: &mut Builder<'_>, lib: &Library, held: &Held, wrong: ValueId) -> ValueId {
     let last = i32::try_from(2 + held.words).unwrap();
     let mark = b.constant(WORD, held.mark);
@@ -504,8 +506,9 @@ fn check_and_release(b: &mut Builder<'_>, lib: &Library, held: &Held, wrong: Val
     wrong
 }
 
-/// Take blocks of up to `largest` words and many sizes, release them in any
-/// order, and return how many words of them another block wrote.
+/// Allocates blocks of random sizes, up to `largest` words, and releases them
+/// in random order. Returns how many of the checked words another block
+/// overwrote.
 fn use_randomly(
     b: &mut Builder<'_>,
     lib: &Library,
@@ -540,7 +543,8 @@ fn use_randomly(
     wrong
 }
 
-/// About half of the heap is held at most, with and without size lists.
+/// The blocks in use take at most about half of the heap. Half of the seeds use
+/// size lists.
 #[test]
 fn keeps_blocks_apart_under_random_use() {
     for (bits, seed) in [16, 32]
@@ -572,7 +576,8 @@ fn keeps_blocks_apart_under_random_use() {
     }
 }
 
-/// Blocks too large for a size list are freed, joined and taken again.
+/// These blocks are too large for the size lists, so they are freed, joined and
+/// allocated again.
 #[test]
 fn keeps_blocks_apart_in_a_heap_that_grows() {
     for (bits, seed) in [32, 64]
@@ -604,7 +609,6 @@ fn keeps_blocks_apart_in_a_heap_that_grows() {
     }
 }
 
-/// Every binary operation the runtime answers for naturals.
 const ARITHMETIC: [Helper; 8] = [
     Helper::Add,
     Helper::Sub,
@@ -634,7 +638,8 @@ fn arithmetic_checks(p: &mut Program, lib: &Library) -> Vec<(Binary, FunctionId)
         p.define(check, |b, args| {
             let out = b.call_one(function.unwrap(), args);
             observe_and_release(b, lib, observer, out);
-            // Arithmetic borrows rather than consumes or mutates operands.
+            // The operands must still be alive and unchanged, because the
+            // routine only borrows them.
             b.call(observer, &[args[0]]);
             b.call(observer, &[args[1]]);
             let zero = b.constant(WORD, 0);
@@ -738,8 +743,8 @@ fn halts_on_exhaustion_without_heap_corruption() {
             [past_half(bits, 1)],
             "effects before OOM happen exactly once"
         );
-        // The heap, its two words of state, then the two objects a product
-        // writes an immediate operand into.
+        // The heap, its two words of state, and the two scratch objects that
+        // hold immediate operands of a product.
         assert_eq!(evaluation.globals.len(), 14 * word);
         assert_eq!(
             read_word(&evaluation.globals[..word]),
@@ -787,7 +792,7 @@ enum Count {
     Release,
 }
 
-/// Whether a claim is counted by the routine or where it is.
+/// Whether a claim is counted by a call to the routine or by inline code.
 #[derive(Clone, Copy, Debug)]
 enum By {
     Routine,
@@ -811,8 +816,8 @@ impl By {
     }
 }
 
-/// The count of an object after `steps`, having begun `below` under the
-/// greatest a word holds.
+/// Returns how far an object's count is below the greatest word after `steps`,
+/// if it starts `below` under it.
 fn count_after(bits: u16, below: u64, steps: &[Count], by: By) -> u64 {
     let conf = config(bits);
     let RuntimeFixture {
@@ -826,7 +831,7 @@ fn count_after(bits: u16, below: u64, steps: &[Count], by: By) -> u64 {
         let one = b.constant(WORD, 1);
         let object = object(b, &lib, 1);
         let object = address(b, object);
-        // No test can hold this many claims, so the count is written.
+        // A test can't make this many claims, so it writes the count directly.
         let count = b.constant(WORD, max - below);
         b.store(super::Width::Word, object, super::Offset::Words(1), count);
         for &step in steps {
@@ -840,10 +845,9 @@ fn count_after(bits: u16, below: u64, steps: &[Count], by: By) -> u64 {
     max - read_word(&evaluation.globals[word..2 * word])
 }
 
-/// A count that reaches the greatest a word holds stays there, through
-/// every later retain and release, so its object is never freed. Below
-/// that a count goes up and down by one. Counting where the claim is
-/// agrees with the routines.
+/// A count that reaches the greatest word stays there, so the object is never
+/// freed. Any lower count goes up and down by one. The inline code must agree
+/// with the routines.
 #[test]
 fn count_at_the_ceiling_stays_there() {
     use Count::{Release, Retain};
@@ -868,11 +872,10 @@ fn count_at_the_ceiling_stays_there() {
     }
 }
 
-/// An object laid out before the program runs holds the greatest count in
-/// data nothing may write. A claim to it taken or given up where it is
-/// reads the count and does no more: a store would fault, and no routine
-/// is called. An object the program built still passes its last claim to
-/// the routine.
+/// A constant has the greatest count, in memory that can't be written.
+///
+/// Inline code must neither write its count nor call a routine for it. The last
+/// claim to an object built at run time still calls the routine.
 #[test]
 fn laid_out_object_is_counted_without_a_call() {
     for bits in [16, 32, 64] {
@@ -922,12 +925,13 @@ fn promote(b: &mut Builder<'_>, lib: &Library, value: u64) -> ValueId {
     b.call_one(lib.require(Helper::FromWord), &[value])
 }
 
-/// A natural held as an object: `value` past where immediates stop.
+/// Returns the handle of an object. Its number is `value` more than the
+/// greatest immediate plus one.
 fn object(b: &mut Builder<'_>, lib: &Library, value: u64) -> ValueId {
     promote(b, lib, lib.half + value)
 }
 
-/// Where the object a natural's handle names lies: one before it.
+/// Returns the address of the object that a handle refers to.
 fn address(b: &mut Builder<'_>, handle: ValueId) -> ValueId {
     let encoded = b.convert(WORD, handle);
     let one = b.constant(WORD, 1);
@@ -935,7 +939,7 @@ fn address(b: &mut Builder<'_>, handle: ValueId) -> ValueId {
     b.convert(ADDRESS, at)
 }
 
-/// What [`object`] holds.
+/// Returns the number in the object made by [`object`].
 fn past_half(bits: u16, value: u64) -> BigUint {
     BigUint::from(natural::half(bits) + value)
 }
@@ -1084,10 +1088,11 @@ fn rejects_retain_and_release_of_dead_objects() {
     }
 }
 
-/// A block whose last claim goes is kept on its size's list and passed out
-/// again for the next request of that size, and the lists are given back
-/// to the search before the heap grows: three small blocks freed and one
-/// large enough to want them fits the first arena rather than a second.
+/// A freed small block goes on the list for its size, and the next request of
+/// that size takes it.
+///
+/// Before the heap grows, the listed blocks are joined, so that three small
+/// ones make room for a large one in the first arena.
 #[test]
 fn reuses_and_coalesces_blocks_before_growth() {
     for bits in [32, 64] {
@@ -1115,7 +1120,8 @@ fn reuses_and_coalesces_blocks_before_growth() {
             for block in [again, second, third] {
                 b.call(lib.release, &[block]);
             }
-            // The arena less its header and the rest of what was asked.
+            // Nearly the whole arena, so the request only fits if the three
+            // small blocks are joined.
             let large = b.constant(WORD, 1024 - 2 * word - 3 * word - 8 * word);
             let large = b.call_one(allocate, &[large]);
             b.call(lib.release, &[large]);
@@ -1132,10 +1138,11 @@ fn reuses_and_coalesces_blocks_before_growth() {
     }
 }
 
-/// A heap that grows passes out each block from the front of one free
-/// block, so blocks asked for in turn lie end to end; a request that would
-/// leave less than the smallest block behind takes the free block whole
-/// rather than growing.
+/// In a growing heap, new blocks are split from the front of one free block, so
+/// consecutive requests are next to each other.
+///
+/// If the rest would be smaller than the smallest block, the request takes the
+/// whole free block.
 #[test]
 fn splits_blocks_from_one_free_block() {
     for bits in [32, 64] {
@@ -1170,7 +1177,8 @@ fn splits_blocks_from_one_free_block() {
     }
 }
 
-/// A heap that grows from a first arena of 4096 bytes, with size lists.
+/// Returns the configuration of a heap that grows, with a first arena of 4096
+/// bytes and size lists.
 fn growing_heap(bits: u16) -> Config {
     Config {
         heap: natural::Heap::Requested { first_bytes: 4096 },
@@ -1181,17 +1189,19 @@ fn growing_heap(bits: u16) -> Config {
     }
 }
 
-/// A program of `config` that allocates, its library and allocator.
+/// Returns a program with an allocator, its library and the allocator's
+/// routine.
 fn allocating(config: Config) -> (Program, Library, FunctionId) {
     let fixture = program(config, Needs::from([Helper::Allocate]));
     let allocate = fixture.library.require(Helper::Allocate);
     (fixture.program, fixture.library, allocate)
 }
 
-/// A block too large for a size list is taken again, once freed, for a
-/// request it fits rather than the heap's free end; for a request larger
-/// than it, the free end is taken. One with room to split is split, and the
-/// next request takes the rest.
+/// A freed large block is used for the next request that fits, before the free
+/// end of the heap.
+///
+/// A larger request takes the free end. A block with enough room is split, and
+/// the next request takes the rest.
 #[test]
 fn takes_a_freed_large_block_before_the_free_end() {
     for bits in [32, 64] {
@@ -1228,8 +1238,8 @@ fn takes_a_freed_large_block_before_the_free_end() {
     }
 }
 
-/// Blocks given back without a release, as a region gives its chunks, are
-/// taken again, the last first.
+/// A region gives its chunks back without releasing them. The next requests
+/// take them in reverse order.
 #[test]
 fn takes_again_blocks_given_back() {
     for bits in [32, 64] {
@@ -1253,8 +1263,8 @@ fn takes_again_blocks_given_back() {
     }
 }
 
-/// A block grows where it lies over the whole free block after it where
-/// what would remain is less than the smallest block, but not past it.
+/// A block can grow over the whole free block after it, if the rest would be
+/// smaller than the smallest block. It can't grow further than that.
 #[test]
 fn block_grows_over_the_whole_free_block_after_it() {
     for bits in [32, 64] {
@@ -1267,7 +1277,8 @@ fn block_grows_over_the_whole_free_block_after_it() {
             let half = 40;
             let whole = block_of(b, allocate, 2 * half, word);
             let kept = block_of(b, allocate, 4, word);
-            // The front of the freed block, with the rest free after it.
+            // The front of the freed block is used again, and the rest after it
+            // is free.
             b.call(lib.release, &[whole]);
             let front = block_of(b, allocate, half, word);
             let grown = [2 * half + 1, 2 * half - 1].map(|words| {
@@ -1286,8 +1297,8 @@ fn block_grows_over_the_whole_free_block_after_it() {
     }
 }
 
-/// A block that takes the whole of a new arena is given back and taken again:
-/// nothing past the arena's end counts as free.
+/// A block that fills a new arena can be freed and allocated again. The heap
+/// must not count anything after the arena's end as free.
 #[test]
 fn block_as_large_as_its_arena_is_taken_again() {
     for bits in [16, 32, 64] {
@@ -1306,8 +1317,8 @@ fn block_as_large_as_its_arena_is_taken_again() {
     }
 }
 
-/// A block held twice is not grown where it lies, though it is the heap's
-/// last; held once again, it is.
+/// A shared block doesn't grow in place, even if it is the last in the heap.
+/// Once it is unshared, it does.
 #[test]
 fn block_held_twice_is_not_grown() {
     for bits in [32, 64] {
@@ -1333,9 +1344,9 @@ fn block_held_twice_is_not_grown() {
     }
 }
 
-/// A block grown where it lies over a free block remembered as freed
-/// leaves nothing remembered: what the free block's header was is now
-/// inside the grown block, and here says free.
+/// When a block grows over a free block, the heap must forget the free block.
+/// Its old header is now inside the grown block, and this test overwrites it
+/// with one that looks free.
 #[test]
 fn block_grown_over_a_freed_block_is_forgotten() {
     for bits in [32, 64] {
@@ -1349,8 +1360,8 @@ fn block_grown_over_a_freed_block_is_forgotten() {
             let whole = block_of(b, allocate, 2 * large, word);
             let second = block_of(b, allocate, later, word);
             let kept = block_of(b, allocate, 4, word);
-            // The freed block's halves are taken in turn, and the second
-            // block, which follows them, is freed.
+            // Two blocks take the halves of the freed block. Then the block
+            // after them is freed.
             b.call(lib.release, &[whole]);
             let front = block_of(b, allocate, large, word);
             let first = block_of(b, allocate, large, word);
@@ -1378,24 +1389,24 @@ fn block_grown_over_a_freed_block_is_forgotten() {
     }
 }
 
-/// Ask for blocks of four words, five, and the rest of a first arena of
-/// 1024 bytes, `word` bytes a word, and answer whether each lies where the
-/// one before ends.
+/// Allocates a block of four words, one of five, and one for the rest of a
+/// first arena of 1024 bytes. Returns whether each starts where the one before
+/// ends.
 fn blocks_end_to_end(
     b: &mut Builder<'_>,
     lib: &Library,
     allocate: FunctionId,
     word: u64,
 ) -> ValueId {
-    // A block of `words` words, header and all.
+    // Allocates a block of `words` words, including its header.
     let allocate_words = |b: &mut Builder<'_>, words: u64| {
         let bytes = b.constant(WORD, words * word - (4 * word - 1));
         b.call_one(allocate, &[bytes])
     };
     let first = allocate_words(b, 4);
     let second = allocate_words(b, 5);
-    // The rest of the arena, but a word, past the two words before its
-    // blocks and the two after.
+    // The rest of the arena, less one word. The arena uses two words before its
+    // blocks and two after them.
     let last = allocate_words(b, 1024 / word - 4 - 4 - 5 - 1);
     let end_to_end = |b: &mut Builder<'_>, block: ValueId, next: ValueId, words: u64| {
         let block = b.convert(WORD, block);
@@ -1417,8 +1428,7 @@ struct Region {
     bytes: u64,
 }
 
-/// Whether the `length` bytes from `left` and those from `right` share
-/// none.
+/// Returns whether two ranges of memory have no byte in common.
 fn apart(
     b: &mut Builder<'_>,
     Region {
@@ -1444,18 +1454,18 @@ fn apart(
     b.binary(Binary::Or, before, after)
 }
 
-/// Ask for the blocks [`a_block_joined_by_a_sweep_is_listed_once`]
-/// asks for, `word` bytes a word, and answer whether the last two share no
-/// memory.
+/// Makes the allocations for [`a_block_joined_by_a_sweep_is_listed_once`], and
+/// returns whether the last two blocks have no byte in common.
 fn joined_and_over(b: &mut Builder<'_>, lib: &Library, allocate: FunctionId, word: u64) -> ValueId {
-    // Two blocks too large for a list, three small enough, and the rest of
-    // the arena, past the two words before its blocks and the two after.
+    // Two blocks too large for a size list, three small enough for one, and the
+    // rest of the arena. The arena uses two words before its blocks and two
+    // after them.
     let (big, small) = (53, 23);
     let rest = 4096 / word - 4 - 2 * big - 3 * small;
-    // Too large for the two joined, and not for the second and the listed
-    // three, which only a sweep joins.
+    // The first request doesn't fit in the two large blocks together. It fits
+    // in the second one and the three small ones, but only a sweep joins those.
     let (requested, over) = (2 * big + 8, 2 * big - 6);
-    // A block of `words` words, header and all.
+    // Allocates a block of `words` words, including its header.
     let allocate_words = |b: &mut Builder<'_>, words: u64| {
         let bytes = b.constant(WORD, words * word - (4 * word - 1));
         b.call_one(allocate, &[bytes])
@@ -1470,7 +1480,8 @@ fn joined_and_over(b: &mut Builder<'_>, lib: &Library, allocate: FunctionId, wor
         b.call(lib.release, &[block]);
     }
     let joined = allocate_words(b, requested);
-    // What lies in it is not a header that says it is free.
+    // Overwrite the old headers inside the block, so that none of them looks
+    // free.
     let one = b.constant(WORD, 1);
     for at in 3..requested {
         let at = i32::try_from(at).expect("a few words");
@@ -1490,9 +1501,9 @@ fn joined_and_over(b: &mut Builder<'_>, lib: &Library, allocate: FunctionId, wor
     )
 }
 
-/// A sweep joins blocks in bins and on size lists into the one before them,
-/// and lists only the joined one: a block still listed inside it would be
-/// passed out, and the joined one again over it.
+/// A sweep joins free blocks from the bins and the size lists, and must then
+/// list only the joined block. If a block inside it were still listed, the heap
+/// would allocate the same memory twice.
 #[test]
 fn a_block_joined_by_a_sweep_is_listed_once() {
     for bits in [32, 64] {
@@ -1523,10 +1534,10 @@ fn a_block_joined_by_a_sweep_is_listed_once() {
     }
 }
 
-/// The first arena of a heap large enough that it is swept only for what
-/// pays. A heap counts what it first asks for twice, so this one counts two
-/// mebibytes, and a sixteenth of the one past what is swept for anything
-/// pays for a sweep.
+/// The first arena of a heap that is only swept when it pays.
+///
+/// A heap counts its first request twice, so this one counts as 2 MiB. A sweep
+/// then has to free a sixteenth of what is above 1 MiB, which is 64 KiB.
 const LARGE_ARENA: u64 = 1 << 20;
 const PAYS_FOR_A_SWEEP: u64 = 64 << 10;
 
@@ -1539,13 +1550,14 @@ fn large_heap(bits: u16) -> Config {
     }
 }
 
-/// How many bytes `p`'s heap has asked the target for.
+/// Returns how many bytes the heap of `p` requested from the target.
 fn heap_bytes(p: &Program, evaluation: &Evaluation) -> u64 {
     let globals = p.globals().len().next_multiple_of(8);
     u64::try_from(evaluation.globals.len() - globals).unwrap()
 }
 
-/// Ask for blocks of sizes that are not rounded, `words` words in all.
+/// Allocates blocks with `words` words in total. Their size is one that the
+/// heap doesn't round.
 fn fill(b: &mut Builder<'_>, allocate: FunctionId, words: u64, word: u64) {
     let each = 30;
     repeat(b, words / each - 1, |b| {
@@ -1554,10 +1566,12 @@ fn fill(b: &mut Builder<'_>, allocate: FunctionId, words: u64, word: u64) {
     block_of(b, allocate, each + words % each, word);
 }
 
-/// Free two blocks of half of `freed` bytes, the first first, end to end in
-/// a large heap's first arena, with too little left at its end, and ask for
-/// one block as large as both, which only a sweep joins. Returns whether it
-/// lies where the first did, and the heap's bytes.
+/// Frees two neighboring blocks in a large heap, `freed` bytes together, and
+/// requests one block of that size.
+///
+/// The rest of the arena is in use, so only a sweep can make room. Returns
+/// whether the new block starts where the first one did, and the size of the
+/// heap.
 fn joins_blocks_in_a_large_heap(bits: u16, freed: u64) -> (bool, u64) {
     let word = u64::from(bits / 8);
     let conf = large_heap(bits);
@@ -1579,8 +1593,8 @@ fn joins_blocks_in_a_large_heap(bits: u16, freed: u64) -> (bool, u64) {
     (same, heap_bytes(&p, &evaluation))
 }
 
-/// A large heap with no room is swept where enough was freed to pay for
-/// passing every block, and joins what was freed; where less was, it grows.
+/// A large heap is only swept if enough was freed to pay for walking all its
+/// blocks. Otherwise it grows.
 #[test]
 fn large_heap_is_swept_only_for_what_pays() {
     for bits in [32, 64] {
@@ -1593,12 +1607,11 @@ fn large_heap_is_swept_only_for_what_pays() {
     }
 }
 
-/// Free `listed` bytes of the smallest blocks, end to end in a large
-/// heap's first arena, with too little left at its end, and ask for a
-/// block the lists hold none of, that some of them joined would hold, and
-/// then for one of the smallest. Returns whether the first lies where the
-/// freed blocks began and the second is the one freed last, and the heap's
-/// bytes.
+/// Frees `listed` bytes of the smallest blocks in a large heap whose arena is
+/// otherwise in use, then requests a larger block and a small one.
+///
+/// Returns whether the larger block starts where the freed ones did, whether
+/// the small one is the block freed last, and the size of the heap.
 fn joins_listed_blocks_in_a_large_heap(bits: u16, listed: u64) -> (bool, bool, u64) {
     let word = u64::from(bits / 8);
     let conf = large_heap(bits);
@@ -1635,8 +1648,8 @@ fn joins_listed_blocks_in_a_large_heap(bits: u16, listed: u64) -> (bool, bool, u
     )
 }
 
-/// Release the `count` blocks of `bytes` bytes lying end to end from
-/// `start`, the first first.
+/// Releases `count` neighboring blocks of `bytes` bytes, the first at `start`,
+/// in order.
 fn release_end_to_end(b: &mut Builder<'_>, lib: &Library, start: ValueId, count: u64, bytes: u64) {
     let zero = b.constant(WORD, 0);
     let end = b.constant(WORD, count * bytes);
@@ -1652,8 +1665,8 @@ fn release_end_to_end(b: &mut Builder<'_>, lib: &Library, start: ValueId, count:
     });
 }
 
-/// A sweep of a large heap joins the blocks on its size lists, where they
-/// pay for it. Where they do not, it grows and the lists keep their blocks.
+/// If the blocks on the size lists are enough to pay for a sweep, a large heap
+/// joins them. Otherwise it grows, and they stay on their lists.
 #[test]
 fn large_heap_joins_listed_blocks_only_where_they_pay() {
     for bits in [32, 64] {
@@ -1667,15 +1680,14 @@ fn large_heap_joins_listed_blocks_only_where_they_pay() {
     }
 }
 
-/// The bits of word 0 a cell that shares it keeps its size in, on a word
-/// of `bits`: the low half of a 16-bit word and the low 16 bits of a
-/// wider one.
+/// Returns the mask for the size in word 0 of a cell that shares it: the low
+/// byte of a 16-bit word, or the low 16 bits of a wider one, without the mark.
 const fn size_bits(bits: u16) -> u64 {
     if bits == 16 { 0xfe } else { 0xfffe }
 }
 
-/// What such a cell holds beside its size: the mark, and bits past the
-/// size that a search reading them as size would run off the heap by.
+/// Returns the rest of word 0 of such a cell: the mark and some bits above the
+/// size. A search that reads them as part of the size would leave the heap.
 const fn beside_size(bits: u16) -> u64 {
     if bits == 16 { 0x0301 } else { 0x3_0001 }
 }
@@ -1701,7 +1713,8 @@ fn shared_heap(config: Config) -> SharedHeap {
     }
 }
 
-/// Each heap a cell that shares word 0 can lie in, on each word.
+/// Returns the kinds of heap that can hold a cell that shares word 0, for each
+/// word size.
 fn shared_heaps() -> impl Iterator<Item = Config> {
     [16, 32, 64].into_iter().flat_map(|bits| {
         [
@@ -1719,7 +1732,7 @@ fn shared_heaps() -> impl Iterator<Item = Config> {
     })
 }
 
-/// A block of `words` words, header and all.
+/// Allocates a block of `words` words, including its header.
 fn block_of(b: &mut Builder<'_>, allocate: FunctionId, words: u64, word: u64) -> ValueId {
     let bytes = b.constant(WORD, (words - 3) * word);
     b.call_one(allocate, &[bytes])
@@ -1735,7 +1748,8 @@ fn word_0_is(b: &mut Builder<'_>, block: ValueId, expected: u64) -> ValueId {
     b.compare(Relation::Equal, word, expected)
 }
 
-/// Make the block at `block` a cell's, as building one in it does.
+/// Makes a block a cell's by setting the rest of word 0, as building a cell
+/// does.
 fn share_word_0(b: &mut Builder<'_>, block: ValueId, beside: u64) {
     let size = word_0(b, block);
     let rest = b.constant(WORD, beside);
@@ -1743,7 +1757,7 @@ fn share_word_0(b: &mut Builder<'_>, block: ValueId, beside: u64) {
     b.store(super::Width::Word, block, super::Offset::Words(0), shared);
 }
 
-/// One where `nat.extend` grew `block` to hold `bytes`, and zero where not.
+/// Calls `nat.extend` and returns 1 if `block` grew in place.
 fn extended(b: &mut Builder<'_>, extend: FunctionId, block: ValueId, bytes: ValueId) -> ValueId {
     let at = b.call_one(extend, &[block, bytes]);
     let block = b.convert(WORD, block);
@@ -1768,7 +1782,8 @@ fn returns_one(p: &Program, check: FunctionId, config: Config) {
     );
 }
 
-/// Whether the blocks of `left` and `right` words share no memory.
+/// Returns whether two blocks, each with its size in words, have no byte in
+/// common.
 fn blocks_apart(
     b: &mut Builder<'_>,
     left: (ValueId, u64),
@@ -1782,9 +1797,9 @@ fn blocks_apart(
     apart(b, region(left), region(right))
 }
 
-/// A request no block before the end of the heap has room for sends the
-/// search round from the first block, past the cell, whose word 0 read
-/// whole would be a size of more than the heap.
+/// The large request makes the search start again from the first block, which
+/// is a cell. If the search read the cell's whole word 0 as a size, it would
+/// leave the heap.
 #[test]
 fn search_passes_a_cell_that_shares_word_0() {
     for config in shared_heaps() {
@@ -1812,8 +1827,8 @@ fn search_passes_a_cell_that_shares_word_0() {
     }
 }
 
-/// A free block's word 0 is its size alone, whatever was built in it: the
-/// search joins and splits free blocks by it unmasked.
+/// The search reads the size of a free block without a mask, so releasing a
+/// cell must leave only the size in word 0.
 #[test]
 fn freed_cell_leaves_its_size_alone_in_word_0() {
     for config in shared_heaps() {
@@ -1826,12 +1841,14 @@ fn freed_cell_leaves_its_size_alone_in_word_0() {
         } = shared_heap(config);
         let check = program.declare("check", &[], &[WORD]);
         program.define(check, |b, _| {
-            // One small enough for a size list, one too large for any.
+            // The first is small enough for a size list, and the second is too
+            // large.
             let facts: Vec<_> = [5, 40]
                 .into_iter()
                 .map(|words| {
                     let cell = block_of(b, allocate, words, word);
-                    // Freed, it is not joined to what is free after it.
+                    // A block in use after the cell keeps the cell from being
+                    // joined to the free space.
                     block_of(b, allocate, 6, word);
                     share_word_0(b, cell, beside);
                     b.call(library.release, &[cell]);
@@ -1845,7 +1862,7 @@ fn freed_cell_leaves_its_size_alone_in_word_0() {
     }
 }
 
-/// A cell of `words` words from the cell allocator of `library`.
+/// Allocates a cell of `words` words with the library's cell allocator.
 fn cell_of(b: &mut Builder<'_>, library: &Library, words: u64, bits: u16) -> ValueId {
     let word = u64::from(bits / 8);
     let beside = beside_size(bits);
@@ -1867,8 +1884,8 @@ fn cell_of(b: &mut Builder<'_>, library: &Library, words: u64, bits: u16) -> Val
     }
 }
 
-/// The cell allocator's block holds the word asked for, and one freed is
-/// answered again counted once.
+/// The allocated block has the requested word 0. A freed cell can be allocated
+/// again and then has a count of one.
 #[test]
 fn cell_allocator_answers_a_block_holding_the_shared_word() {
     for config in shared_heaps() {
@@ -1896,10 +1913,11 @@ fn cell_allocator_answers_a_block_holding_the_shared_word() {
     }
 }
 
-/// A free block of six words between two in use is too small to split
-/// for a cell of four, so the cell is given all of it and keeps the
-/// block's size beside its own tag. The search of a heap of one run comes to
-/// that block; one that grows splits its front first.
+/// A free block of six words is too small to split for a cell of four.
+///
+/// The cell gets the whole block, and word 0 keeps the block's size. A heap
+/// with a single run finds that block, but a heap that grows splits its front
+/// first.
 #[test]
 fn cell_in_a_block_left_larger_keeps_the_blocks_size() {
     for config in shared_heaps() {
@@ -1926,8 +1944,8 @@ fn cell_in_a_block_left_larger_keeps_the_blocks_size() {
     }
 }
 
-/// Blocks given back, whether to the heap or to a size list, are not
-/// counted, and those still claimed when the program ends are.
+/// Freed blocks aren't counted, whether the heap or a size list has them.
+/// Blocks with a claim when the program ends are.
 #[test]
 fn counts_blocks_claimed_at_the_end() {
     let heaps = [
@@ -1954,8 +1972,8 @@ fn counts_blocks_claimed_at_the_end() {
     }
 }
 
-/// The blocks claimed when a program ends that makes 20 products and
-/// releases them, then makes `kept` more.
+/// Runs a program that makes and releases 20 products and then makes `kept`
+/// more. Returns how many blocks still have a claim at the end.
 fn claimed_at_the_end(conf: Config, kept: usize) -> Option<usize> {
     let fixture = program(conf, Needs::from([Helper::Mul]));
     let (mut p, lib) = (fixture.program, fixture.library);
@@ -1987,8 +2005,9 @@ fn mapped_heap() -> Config {
     }
 }
 
-/// A block too large for the heap is a mapping of its own: grown, it keeps
-/// what it holds wherever it moves, and its last release unmaps it.
+/// A block too large for the heap gets a mapping of its own. It keeps its
+/// contents when it grows, even if it moves. Releasing it leaves no block in
+/// use.
 #[test]
 fn large_block_is_mapped_grown_and_kept() {
     let (mut p, lib, allocate) = allocating(mapped_heap());
@@ -2012,8 +2031,9 @@ fn large_block_is_mapped_grown_and_kept() {
     assert_eq!(natural::live_objects(&p, &evaluation), Some(0));
 }
 
-/// The evaluator leaves a guard page after each mapping. A run of 32
-/// pages puts the next allocation on an odd page.
+/// Allocates a block that starts on an odd page. The evaluator leaves a guard
+/// page after each mapping, so a first mapping of 32 pages makes the next one
+/// start on an odd page.
 fn on_odd_page(b: &mut Builder<'_>, allocate: FunctionId, lib: &Library, bytes: u64) -> ValueId {
     let first = block_of(b, allocate, natural::LARGE_BYTES / 8, 8);
     b.call(lib.release, &[first]);
@@ -2088,16 +2108,19 @@ fn growth_reclaims_the_prefix_only_when_needed() {
     }
 }
 
-/// Release blocks of `released` bytes, in order, then allocate one of
-/// `bytes`. Returns where each lies and how much the last holds, how many
-/// mappings are left, and how many blocks are live.
+/// Releases two blocks of the sizes in `released` and then allocates one of
+/// `bytes` bytes.
+///
+/// Returns the address of each block and the size of the last, then how many
+/// mappings are left and how many blocks are in use.
 fn after_releases(released: [u64; 2], bytes: u64) -> (Vec<BigUint>, usize, Option<usize>) {
     let (mut p, lib, allocate) = allocating(mapped_heap());
     let check = p.declare("check", &[], &[WORD, WORD, WORD, WORD]);
     p.define(check, |b, _| {
         let blocks = released.map(|bytes| block_of(b, allocate, bytes / 8, 8));
         for block in blocks {
-            // What the block held must not be read as a header.
+            // Overwrite the block, so that old contents could be mistaken for a
+            // header.
             for word in 3..12 {
                 let seven = b.constant(WORD, 7);
                 b.store(super::Width::Word, block, super::Offset::Words(word), seven);
@@ -2118,9 +2141,11 @@ fn after_releases(released: [u64; 2], bytes: u64) -> (Vec<BigUint>, usize, Optio
     )
 }
 
-/// `rounds` times, allocate blocks of `times` twice `LARGE_BYTES` and
-/// release them all, in order. Returns where the blocks of each round lay, and
-/// how many times that the mappings left hold, the least first.
+/// In each round, allocates blocks of `times` twice `LARGE_BYTES` and releases
+/// them in order.
+///
+/// Returns the addresses in each round, and the sizes of the mappings that are
+/// left, as multiples of twice `LARGE_BYTES` in increasing order.
 fn rounds<const N: usize>(rounds: usize, times: [u64; N]) -> (Vec<Vec<BigUint>>, Vec<u64>) {
     let (mut p, lib, allocate) = allocating(mapped_heap());
     let large = 2 * natural::LARGE_BYTES;
@@ -2180,8 +2205,8 @@ fn a_request_for_more_than_the_kept_pages_replaces_them() {
     assert_eq!((mapped, live), (1, Some(1)));
 }
 
-/// Blocks used six times `large` bytes at once, so where one now uses five,
-/// one may be kept.
+/// The most in use at once was six times `large` bytes. The last block uses
+/// five, so one may be kept.
 #[test]
 fn no_more_is_mapped_than_was_in_use_at_once() {
     let large = 2 * natural::LARGE_BYTES;
@@ -2205,9 +2230,9 @@ fn no_more_is_mapped_than_was_in_use_at_once() {
     assert_eq!(natural::live_objects(&p, &evaluation), Some(1));
 }
 
-/// Release a block of four times `LARGE_BYTES`, allocate one of
-/// `LARGE_BYTES` in its place and grow that to `bytes`: whether it stayed
-/// where it was, and kept what it held.
+/// Releases a block of four times `LARGE_BYTES`, allocates one of `LARGE_BYTES`
+/// in its place and grows it to `bytes`. Returns whether it stayed in place,
+/// and how many blocks are in use.
 fn grown_over_kept_pages(bytes: u64) -> (bool, Option<usize>) {
     let (mut p, lib, allocate) = allocating(mapped_heap());
     let extend = lib.define_extend(&mut p).unwrap();
@@ -2276,7 +2301,7 @@ fn the_heap_unmaps_the_kept_pages_before_it_grows() {
     assert!(evaluation.mappings.is_empty());
 }
 
-/// A block a page short of a mapping's least size lies in the heap.
+/// A block just below the least size for a mapping is allocated in the heap.
 #[test]
 fn block_below_a_mapping_lies_in_the_heap() {
     let (mut p, _, allocate) = allocating(mapped_heap());

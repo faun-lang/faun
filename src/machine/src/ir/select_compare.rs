@@ -1,18 +1,17 @@
-//! A test of a branch's answer against a number, where one arm answers
-//! another number and the other arm the value the branch's own test
-//! compares, asked of that value.
+//! Simplifies a test of a branch's result when one arm gives a different number
+//! and the other arm gives the value that the branch tested.
 //!
-//! A read's count is clamped to what was asked for, and a list pattern of
-//! four asks whether the clamped count is four:
+//! For example, the count of a read is limited to the number requested, and a
+//! list pattern of four elements then tests whether the limited count is four:
 //!
 //! ```text
 //! c = if 4 < n then 0 else n      n == 4
 //! c == 4
 //! ```
 //!
-//! Where `4 < n`, the clamp answers 0, not 4, and `n` is not 4 either;
-//! elsewhere the clamp is `n`. So the test is of `n`, and the clamp, read
-//! by nothing else, goes.
+//! If `4 < n`, then `c` is 0 and `n` isn't 4 either, so both tests are false.
+//! Otherwise `c` is `n`. The test can therefore read `n`, and since nothing
+//! else reads `c`, the branch is removed.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -21,7 +20,7 @@ use super::model::Exit;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
-/// `source` with each such test asked of the value, if there is one.
+/// Rewrites each such test in `source`. Returns `None` if there are none.
 #[must_use]
 pub(super) fn select_compares(source: &Program) -> Option<Program> {
     let definitions = source.definitions();
@@ -38,9 +37,10 @@ pub(super) fn select_compares(source: &Program) -> Option<Program> {
     (!folds.is_empty()).then(|| rewrite::rebuild(source, &mut Folds(folds)))
 }
 
-/// The value and number that `op`, an equality test of a branch's answer
-/// against a number, may ask instead. Only a test that is the answer's one
-/// reader is asked again, so the branch goes and nothing is asked twice.
+/// Returns the value and the number that `op` can compare instead.
+///
+/// The test must be the only reader of the branch's result. The branch is then
+/// removed, so its test isn't made twice.
 fn folded(
     source: &Program,
     definitions: &Definitions<'_>,
@@ -83,8 +83,8 @@ fn folded(
     answers_value(source, definitions, value_arm, value, most).then_some((value, number_value))
 }
 
-/// The number one arm answers, the other arm, and what the branch's test
-/// is where that other arm is taken.
+/// Returns the number that one arm yields, the other arm, and whether that
+/// other arm is the one taken when the test is true.
 fn arms(
     source: &Program,
     then_region: RegionId,
@@ -101,10 +101,11 @@ fn arms(
     }
 }
 
-/// The value `condition` compares with a number, if where the condition is
-/// not `holds`, where the number arm is taken, the value cannot be
-/// `number`; and the most the value can be where the condition is `holds`,
-/// if that is bounded.
+/// Returns the tested value, and its greatest value in the value arm if that is
+/// known. `holds` is whether the value arm is taken when `condition` is true.
+///
+/// The result is `None` unless the test shows that the value can't be `number`
+/// in the arm that yields a number.
 fn tested(
     source: &Program,
     definitions: &Definitions<'_>,
@@ -121,14 +122,14 @@ fn tested(
         return None;
     };
     match (source.constant_value(left), source.constant_value(right)) {
-        // `k < v`: the number arm has `v <= k` where the value arm holds the
-        // test, and `v > k` where it fails it.
+        // The test is `k < v`. In the number arm, `v <= k` if `holds`, and `v >
+        // k` otherwise.
         (Some(k), None) => {
             let ruled_out = if holds { number > k } else { number <= k };
             ruled_out.then_some((right, (!holds).then_some(k)))
         }
-        // `v < k`: the number arm has `v >= k` where the value arm holds the
-        // test, and `v < k` where it fails it.
+        // The test is `v < k`. In the number arm, `v >= k` if `holds`, and `v <
+        // k` otherwise.
         (None, Some(k)) => {
             let ruled_out = if holds { number < k } else { number >= k };
             let most = if holds { k.checked_sub(1) } else { None };
@@ -138,9 +139,9 @@ fn tested(
     }
 }
 
-/// Whether `region` answers `value` itself, or `value` converted to a range
-/// from zero that holds `most`, the most it can be there, so the conversion
-/// keeps it whole.
+/// Returns whether `region` yields `value` unchanged. A conversion to a bounded
+/// class is fine if the class starts at zero and holds `most`, the greatest
+/// that `value` can be in this arm.
 fn answers_value(
     source: &Program,
     definitions: &Definitions<'_>,

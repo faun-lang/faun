@@ -7,8 +7,7 @@ use super::{
     natural::{Config, Heap, ReferenceCounts, WordAccess},
 };
 
-/// What `function` answers, called with nothing on a host that answers
-/// nothing.
+/// Calls `function` without arguments or a host, and returns its results.
 pub(super) fn returned(p: &Program, function: FunctionId) -> Vec<BigUint> {
     evaluate::evaluate(
         p,
@@ -23,8 +22,8 @@ pub(super) fn returned(p: &Program, function: FunctionId) -> Vec<BigUint> {
     .to_vec()
 }
 
-/// A machine of `word_bits` whose heap, in its globals, can be read after a
-/// run.
+/// A configuration with the heap in the globals, where a test can read it after
+/// a run.
 pub(super) fn config(word_bits: u16) -> Config {
     Config {
         word_bits,
@@ -47,9 +46,10 @@ pub(super) fn fuel(word_bits: u16) -> evaluate::Config {
     }
 }
 
-/// What `source` returns, which it must return legalized for a 64-bit and
-/// a 32-bit word too, with no heap block left claimed. `each` is shown
-/// each legalized program.
+/// Returns the results of `source`. Checks that it returns the same when
+/// legalized for 64-bit and 32-bit words, with no claimed blocks left.
+///
+/// `each` is called with each legalized program.
 pub(super) fn settled(source: &Program, mut each: impl FnMut(&Program)) -> Vec<BigUint> {
     super::validate(source).unwrap();
     let evaluation = evaluate::evaluate(source, source.entry(), &[], fuel(64), &mut RejectHost);
@@ -87,8 +87,7 @@ pub(super) fn no_live_objects(p: &Program, result: &Evaluation, config: Config) 
     );
 }
 
-/// How many blocks of the private heap still hold a claim after `result`
-/// returned.
+/// Counts the heap blocks that are still claimed after a run.
 pub(super) fn live_objects(p: &Program, result: &Evaluation, config: Config) -> usize {
     assert!(
         result.returned().is_some(),
@@ -105,7 +104,7 @@ pub(super) struct HeapBlock {
     pub(super) references: usize,
 }
 
-/// The blocks of a heap in `globals`, as far as it is in use.
+/// Returns the blocks in the used part of the heap.
 pub(super) fn heap_blocks(p: &Program, globals: &[u8], config: Config) -> Vec<HeapBlock> {
     let Heap::Globals { bytes } = config.heap else {
         panic!("only a heap in the globals can be read");
@@ -149,8 +148,9 @@ pub(super) fn heap_blocks(p: &Program, globals: &[u8], config: Config) -> Vec<He
 
 pub(super) use crate::programs::{BUFFERS, CELLS, program, program_with_params};
 
-/// How many loops that go round `pass` and the sweep after it leave of `p`, where
-/// every loop is marked `termination` and nothing reads what `main` returned.
+/// Counts the loops with more than one round that are left after `pass` and
+/// pruning, if nothing reads the result of `main`. All loops are first marked
+/// with `termination`.
 pub(super) fn left_unread(
     mut p: Program,
     termination: Termination,

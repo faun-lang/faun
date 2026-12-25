@@ -1,7 +1,8 @@
-//! Selects ROL when the low and high parts of a shifted word are rejoined.
+//! Finds rotates: shifts whose low and high parts are joined again. Targets
+//! select an instruction such as `ROL` for them.
 //!
-//! Uses are tracked across region boundaries so that a part read separately
-//! survives.
+//! Reads are counted across all regions, so a part that is also read elsewhere
+//! is kept.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -60,7 +61,7 @@ impl Plan {
         Self::of_widths(program, word_bits, &[8, 16, 32, 64])
     }
 
-    /// Only rotates of one of `widths` bits, which a target has.
+    /// Finds only rotates of the `widths` that the target has.
     #[must_use]
     pub fn of_widths(program: &Program, word_bits: u16, widths: &[u16]) -> Self {
         let mut candidates = Candidates::new(program);
@@ -78,7 +79,7 @@ impl Plan {
         defs: &[Option<&Op>],
         mut uses: Vec<usize>,
     ) {
-        // An input used at another site or exit must still exist.
+        // An input that something else reads must be kept.
         let mut removed = Vec::new();
         for (&root, rotate) in &self.roots {
             uses[rotate.value.index()] += 1;
@@ -92,7 +93,7 @@ impl Plan {
             if uses[value.index()] == 0
                 && let Some(op) = defs[value.index()]
             {
-                // Only these intermediates of a match become newly dead.
+                // A match leaves only these kinds of operation unread.
                 if matches!(
                     op,
                     Op::Constant { .. }
@@ -111,8 +112,8 @@ impl Plan {
     }
 }
 
-/// Single-result definitions and possible rotate roots. Instruction selection
-/// can also query the definitions while matching addresses.
+/// The definitions of values, and the sums that may be rotates. Instruction
+/// selection can also look up definitions here when it matches addresses.
 #[derive(Debug)]
 pub struct Candidates<'a> {
     program: &'a Program,
@@ -130,7 +131,7 @@ impl<'a> Candidates<'a> {
         }
     }
 
-    /// Record one instruction from the program.
+    /// Records one instruction of the program.
     ///
     /// # Panics
     /// If a result is outside the program.
@@ -154,7 +155,7 @@ impl<'a> Candidates<'a> {
         self.defs[value.index()]
     }
 
-    /// Reuse the selector's use counts after address matching has finished.
+    /// Finds the rotates, given use counts that the caller already has.
     #[must_use]
     pub fn plan(self, word_bits: u16, uses: Vec<usize>) -> Plan {
         self.finish(word_bits, &[8, 16, 32, 64], || uses)
@@ -221,9 +222,9 @@ impl Shapes<'_> {
         })
     }
 
-    /// Matches `low_w(x << n) + ((x << n) >> w)` or complementary shifts.
-    ///
-    /// The parts have disjoint bits, so XOR and OR agree.
+    /// Matches `low_w(x << n) + ((x << n) >> w)`, or `x << n` joined with `x >>
+    /// (w - n)`. The two parts have no bits in common, so `add`, `or` and `xor`
+    /// all give the same result.
     fn join(&self, low: ValueId, high: ValueId) -> Option<Rotate> {
         let HighPart {
             value: moved,
@@ -248,8 +249,9 @@ impl Shapes<'_> {
         if self.bits(value) > bits {
             return None;
         }
-        // The high part is a word above the low one where the shift was
-        // made in a word, or a number held whole, wider than the rotate.
+        // The high part can come from the same wide shift, if that holds more
+        // bits than the rotate has. Otherwise it is a shift down of the
+        // original value.
         if by == bits && bits < self.word_bits.max(self.bits(moved)) {
             if self.shifted(moved)? != shift {
                 return None;
@@ -259,8 +261,8 @@ impl Shapes<'_> {
         {
             return None;
         }
-        // A boundary may pass any value that fits its class width, even
-        // where its inferred range has a tighter upper bound.
+        // Use the width of the count's class. A caller may pass any value that
+        // fits the width, even one above the inferred upper bound.
         let bounded = match count {
             Count::Immediate(n) => u16::from(n) < bits,
             Count::Register(n) => self.bits(n) <= u16::try_from(bits.ilog2()).ok()?,
@@ -317,13 +319,13 @@ impl Shapes<'_> {
 mod tests {
     use super::*;
 
-    /// The shared shift is not omitted because `main` also returns it.
+    /// The shift isn't omitted, because `main` also returns it.
     #[test]
     fn rotate_requires_matching_halves() {
         let byte = Class::fixed(8);
         let wide = Class::fixed(16);
-        // A count above 7 cannot rotate a byte in this expression. With
-        // x = 1 and n = 9 its two parts sum to 2, but x = 255 yields 510.
+        // A count above 7 can't rotate a byte in this expression. With `x = 1`
+        // and `n = 9`, the two parts sum to 2, but `x = 255` gives 510.
         let (mut p, main) = Program::new_with_params(
             "main",
             &[
@@ -364,7 +366,8 @@ mod tests {
         assert!(!plan.omitted.contains(&shared.unwrap()));
     }
 
-    /// A word's halves rejoin where the word is as wide as the rotate.
+    /// Two shifts of a word are a rotate only if their counts add up to the
+    /// word's width.
     #[test]
     fn rotates_a_word_whatever_its_width() {
         let (mut p, main) = Program::new_with_params("main", &[("x", Class::Word)]);

@@ -1,31 +1,30 @@
-//! The types of cells and buffers, checked across a whole program. Enter
-//! through [`check`].
+//! Checks the types of cells and buffers across a whole program. Enter through
+//! [`check`].
 //!
-//! A shape says how an object is laid out, and keeps no type; the values a
-//! cell is built from say what it holds. So what one type's objects hold is
-//! checked by agreement: every object of a type and tag built at one shape
-//! holds values of one type at each leaf, or of members of one slot type.
+//! A shape only gives the layout of an object. The types of its fields come
+//! from the values that it is built with. So the check is that all objects
+//! with the same type, tag and shape agree: each leaf always holds values of
+//! one type, or of members of one slot type.
 //!
-//! A slot type is two or more types that are built, all of cells or all of
-//! buffers. No cell is built as one. A buffer grown from a buffer read from
-//! a slot is one of the slot's members, as that was, and keeps its class.
+//! A slot type stands for two or more types that are built, either all cells
+//! or all buffers. No cell is built with a slot type. A buffer read from a
+//! slot and then grown keeps the slot type as its class, since it still
+//! belongs to one of the members.
 //!
-//! A read is not checked against what is built. Two constructors of one
-//! type may be laid out alike and hold two types at one leaf, as a JSON
-//! value's string and array do, and a read does not say which constructor
-//! it reads; a program need not build the one an arm reads.
+//! Reads are not checked. Two constructors of a type can have the same layout
+//! but hold different types in the same leaf. For example, a JSON value can
+//! hold a string or an array there. A read doesn't say which constructor it
+//! expects, and the program may never build that one.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{Class, Holds, Op, Program, ShapeId, TypeId, ValueId};
 
-/// Check that every class names a type of the program that holds what the
-/// class says, that no shape names one, that every slot type is of types
-/// built, that no cell is built as one, and that every object of a type
-/// and tag is built holding one type at each leaf of each shape.
+/// Checks the classes, shapes and slot types of `program`, and the objects
+/// that it builds.
 ///
 /// # Errors
-/// Names the first disagreement.
+/// Describes the first disagreement.
 pub(super) fn check(program: &Program) -> Result<(), String> {
     for &class in program.classes.iter().chain(&program.signature) {
         named(program, class)?;
@@ -45,8 +44,7 @@ pub(super) fn check(program: &Program) -> Result<(), String> {
     Ok(())
 }
 
-/// That a cell or buffer class names a type of `program`, of cells or of
-/// elements as it should.
+/// Checks that a cell or buffer class names a declared type of the same kind.
 fn named(program: &Program, class: Class) -> Result<(), String> {
     let (ty, buffer) = match class {
         Class::Cell(ty) => (ty, false),
@@ -62,8 +60,8 @@ fn named(program: &Program, class: Class) -> Result<(), String> {
     }
 }
 
-/// That `ty`, where it is a slot type, has two members or more, each a
-/// type that is built, holding what the slot does.
+/// Checks that a slot type has at least two members, and that each is a type
+/// that is built and holds the same kind of object as the slot.
 fn slot(program: &Program, ty: TypeId) -> Result<(), String> {
     let declared = program.type_(ty);
     if declared.members.is_empty() {
@@ -84,8 +82,8 @@ fn slot(program: &Program, ty: TypeId) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether one leaf may hold both `a` and `b`: they are one class, or one
-/// slot type has both their types as members or is one of them.
+/// Returns whether one leaf can hold both `a` and `b`. They must be the same
+/// class, or belong to one slot type.
 fn share_a_slot(program: &Program, a: Class, b: Class) -> bool {
     let (Some(first), Some(second)) = (a.object_type(), b.object_type()) else {
         return a == b;
@@ -99,8 +97,8 @@ fn share_a_slot(program: &Program, a: Class, b: Class) -> bool {
     a == b || a.is_cell() == b.is_cell() && program.type_ids().any(within)
 }
 
-/// Where an object holds a value: the object's type, its tag if a cell (a
-/// buffer's elements have none), the shape it is laid out as, and the leaf.
+/// A leaf of an object, identified by the object's type, tag and shape. The
+/// elements of a buffer have no tag.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Leaf {
     ty: TypeId,
@@ -109,7 +107,7 @@ struct Leaf {
     index: u32,
 }
 
-/// What each object built holds at each leaf.
+/// The class that each leaf was first built with.
 #[derive(Default)]
 struct Built {
     held: HashMap<Leaf, Class>,
@@ -149,8 +147,8 @@ impl Built {
         Ok(())
     }
 
-    /// Note that an object holds a value of `class` at `leaf`, as every
-    /// object built alike does, or as a slot type says both may.
+    /// Records that an object holds a value of `class` at `leaf`, and checks
+    /// this against the objects seen before.
     fn holds(&mut self, p: &Program, leaf: Leaf, class: Class) -> Result<(), String> {
         if !class.is_object() {
             return Ok(());

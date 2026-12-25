@@ -6,19 +6,19 @@ use super::{
 };
 use crate::ir::Builder;
 
-/// Where a dropped sequence starts if nothing is left of it.
+/// Where a sequence starts after `drop` removes all its elements.
 #[derive(Clone, Copy)]
 enum DroppedStart {
-    /// Inside its buffer, since a push onto an empty sequence writes before
-    /// where it starts.
+    /// Inside its buffer. A push onto an empty sequence writes just before its
+    /// start.
     Held,
-    /// Anywhere, since nothing reads an empty one's start.
+    /// Anywhere, because nothing reads the start while the sequence is empty.
     Unread,
 }
 
 impl Lowering<'_> {
-    // A float instruction produces a full word. Keep any tighter
-    // interval proved for its bit pattern without masking the result.
+    // A float instruction returns a full word. This records any tighter range
+    // proved for the bit pattern, without masking the result.
     fn float_result(
         &self,
         b: &mut Builder,
@@ -32,8 +32,8 @@ impl Lowering<'_> {
         ReturnValue::Value(LoweredValue::One(value))
     }
 
-    /// The value of the next local, `binding`, which the expressions of
-    /// `later` may read.
+    /// Lowers `binding`, the value of the next local. `later` is every
+    /// expression that may read the local.
     pub(super) fn bound(
         &self,
         b: &mut Builder,
@@ -59,9 +59,9 @@ impl Lowering<'_> {
         self.body_expr(b, binding, modular, locals, statics)
     }
 
-    /// Whether `expr` reads where the sequence `local` starts only where it
-    /// is not empty: it asks its length, or matches it and leaves it out of
-    /// the empty arm.
+    /// Returns whether `expr` never reads the start of the sequence `local`
+    /// while it is empty. It may read the length, or match the sequence and use
+    /// it in the arm for one that isn't empty.
     fn leaves_empty_unread(&self, expr: barb::ExprId, local: usize) -> bool {
         let is_local = |barb::Atom(read): barb::Atom| read.index() == local;
         match self.barb.expr(expr) {
@@ -91,10 +91,11 @@ impl Lowering<'_> {
         }
     }
 
-    /// Record the first thing this tier cannot lay out. Emission has no
-    /// error channel of its own -- a region is built by callbacks that
-    /// answer values -- so the failure is kept here and read back once the
-    /// body is built, which is where lowering can still reject the program.
+    /// Records the first thing this tier cannot lay out. Regions are built by
+    /// callbacks that return values, so they can't return an error.
+    ///
+    /// The caller reads this one once the body is built and rejects the
+    /// program.
     pub(super) fn record_error(&self, why: String) {
         let mut error = self.error.borrow_mut();
         if error.is_none() {
@@ -102,9 +103,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// An instruction where the tier below has one, a platform routine where
-    /// something outside answers, and a call otherwise. An argument that
-    /// carries nothing is not passed.
+    /// Lowers a call to an instruction, a platform routine or a machine call.
+    /// An argument that carries no value is not passed.
     #[expect(
         clippy::too_many_lines,
         reason = "one dispatch over every kind of callee"
@@ -144,10 +144,10 @@ impl Lowering<'_> {
         let locals = owned.as_ref().map_or(locals, |owned| &owned.locals);
         let (results, result_class) = match &self.callees[function.index()] {
             Callee::Instruction(operation) => {
-                // An operand the enclosing branch bounds is read at the
-                // width it is proven to have. Left a natural, it would be
-                // read at the operation's width, which on a narrow word is
-                // several words and a division to take them apart.
+                // Read an operand at the width that the enclosing branch
+                // proves. As a natural, it would be read at the operation's
+                // width. On a narrow word that is several words, and a division
+                // to separate them.
                 let mut args = self.call_arguments(function, arguments, locals);
                 for (value, &bound) in args.iter_mut().zip(self.facts.argument_bounds(expr)) {
                     if b.class(*value) == Class::Natural && width(bound) != Class::Natural {
@@ -259,9 +259,8 @@ impl Lowering<'_> {
             }
             &Callee::Count(count, plan) => {
                 let args = self.call_arguments(function, arguments, locals);
-                // What is counted is below the count's width, which facts
-                // proved before recognizing it, so reading it there takes
-                // nothing off.
+                // The value was proved to fit the count's width before the
+                // count was recognized, so this conversion drops no bits.
                 let value = if b.class(args[0]).fits(Class::fixed(count.bits), b.word()) {
                     args[0]
                 } else {
@@ -351,8 +350,8 @@ impl Lowering<'_> {
             }
             Callee::Inline { params, returns } => {
                 let mut args = self.call_arguments(function, arguments, locals);
-                // A held loop continuing to the next round of a held loop
-                // holding it leaves for it.
+                // This nested loop calls the loop around it. Break out with the
+                // arguments of that loop's next round.
                 if self.onward.borrow().contains(&expr) {
                     for (arg, &required) in args.iter_mut().zip(params) {
                         *arg = met(b, *arg, required);
@@ -367,9 +366,8 @@ impl Lowering<'_> {
                     b.continue_(&args);
                     return ReturnValue::Never;
                 }
-                // The loop iterates at the classes its parameters are,
-                // which is where it starts too, however narrow what starts
-                // it is.
+                // The loop's parameters keep their classes in every round. The
+                // first arguments may be narrower, so convert them.
                 self.fit_loop_args(b, expr, function, &mut args, params);
                 if let Some(enclosing_loop) = self.enclosing_loop(function) {
                     self.lower_nested_loop(b, function, &args, enclosing_loop);
@@ -414,8 +412,8 @@ impl Lowering<'_> {
                     b.continue_(&args);
                     return ReturnValue::Never;
                 }
-                // A held loop continuing to the next round of the function
-                // holding it leaves for it.
+                // This nested loop calls the function around it. Break out with
+                // the arguments of that function's next round.
                 if self.onward.borrow().contains(&expr) {
                     b.break_(&args);
                     return ReturnValue::Never;
@@ -438,7 +436,7 @@ impl Lowering<'_> {
                         .is_some_and(|high| high <= most)
                 };
                 if let Some((most, fail)) = checked.filter(|&(most, _)| !within(most)) {
-                    // A number a word holds is compared as one.
+                    // Compare as a word if the number fits one.
                     let class = if held.fits(Class::Word, b.word()) {
                         Class::Word
                     } else {
@@ -470,8 +468,7 @@ impl Lowering<'_> {
         self.lower_call_result(b, expr, function, &results, result_class)
     }
 
-    /// One sequence's elements put before another's, in order or reversed:
-    /// the buffer holding them, where in it they start, and how many.
+    /// Puts one sequence's elements before another's, in order or reversed.
     fn prepended(
         &self,
         b: &mut Builder,
@@ -511,8 +508,8 @@ impl Lowering<'_> {
         )
     }
 
-    /// A sequence without as many of its first elements as a count says:
-    /// the same buffer, from that many elements on.
+    /// Lowers `List.drop`. The result shares the buffer and starts further
+    /// along.
     fn dropped(
         &self,
         b: &mut Builder,
@@ -558,8 +555,8 @@ impl Lowering<'_> {
         )
     }
 
-    /// A sequence's first elements: the same buffer from the same start,
-    /// holding fewer, so nothing is copied.
+    /// Lowers `List.keep`. The result shares the buffer and the start, and is
+    /// shorter.
     pub(super) fn taken(
         &self,
         b: &mut Builder,
@@ -586,8 +583,8 @@ impl Lowering<'_> {
         )
     }
 
-    /// A sequence followed by one more element: written after its last,
-    /// where nothing else holds its buffer and there is room.
+    /// Appends an element. It is written in place if nothing else holds the
+    /// buffer and there is room.
     fn appended(
         &self,
         b: &mut Builder,
@@ -629,9 +626,9 @@ impl Lowering<'_> {
         )
     }
 
-    /// A sequence with the element a count reaches replaced by a value: the
-    /// same buffer written where nothing else holds it, and the sequence
-    /// unchanged where the count reaches past its last.
+    /// Replaces the element at an index. The buffer is written in place if
+    /// nothing else holds it. An index past the end leaves the sequence
+    /// unchanged.
     fn replaced(
         &self,
         b: &mut Builder,
@@ -682,8 +679,8 @@ impl Lowering<'_> {
         shape: super::ShapeId,
         fields: &[ValueId],
     ) -> Vec<ValueId> {
-        // Compare before narrowing. Clamping the index to the length
-        // would leave this test unchanged, and a successful index fits.
+        // Compare before narrowing the index to a word. An index that passes
+        // the test fits one.
         let within = b.word().compare(b, Relation::Less, index, sequence.len);
         let classes = [b.class(sequence.buffer), Class::Word];
         b.if_(
@@ -698,9 +695,11 @@ impl Lowering<'_> {
         )
     }
 
-    /// As many of `len` as `count` says, or all of them where it says more:
-    /// a word, since it is no more than `len` is. Where `len` is `known`
-    /// and `count` can be no more, it is `count`, and nothing is asked.
+    /// Returns the smaller of `count` and `len`, which fits a word because
+    /// `len` does.
+    ///
+    /// If `count` is known to be at most `len`, or at most `known` where the
+    /// length is a constant, this is `count` without a test.
     pub(super) fn skipped(
         b: &mut Builder,
         count: ValueId,
@@ -719,7 +718,7 @@ impl Lowering<'_> {
                 more,
                 &[Class::Word],
                 |b| b.yield_(&[len]),
-                // No more than `len` here, so its low word is all of it.
+                // `count` is at most `len` here, so it fits a word.
                 |b| {
                     let count = b.convert(Class::Word, count);
                     b.yield_(&[count]);
@@ -743,8 +742,9 @@ impl Lowering<'_> {
 
     fn take_count(b: &mut Builder, count: ValueId, len: ValueId) -> ValueId {
         let class = b.class(count);
-        // A narrow result fits a subregister on a 64-bit target. The branch
-        // can forward a whole word or materialize a single known count.
+        // On a 64-bit target, a narrow result fits a subregister, so select it.
+        // In other cases a branch is better, because it can pass on a whole
+        // word or a single known count.
         if b.word().bits() != 64
             || class.width().is_none_or(|bits| bits > 32)
             || class
@@ -760,13 +760,13 @@ impl Lowering<'_> {
         let len = met(b, len, Class::Word);
         let shorter = b.compare(Relation::Less, len, count);
         let shorter = b.convert(Class::fixed(1), shorter);
-        // A minimum is at most its count operand, even on the length arm.
+        // The minimum is at most `count`, even where `len` is selected.
         b.select_at(class.down_to_zero(), shorter, len, count)
     }
 
-    /// The count a drop passes, as the number range analysis bounds it at
-    /// where it is passed, such as a position below a length a guard
-    /// compared, where a word holds that number.
+    /// Narrows the count of a drop to the range proved for it at this call, if
+    /// that fits a word. A guard may have compared it with a length, for
+    /// example.
     fn drop_count(&self, b: &mut Builder, expr: barb::ExprId, count: ValueId) -> ValueId {
         match self.facts.argument_bounds(expr).get(1) {
             Some(&bound)
@@ -778,9 +778,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// As many of `len` as the natural `count` says, or all of them. Where
-    /// the count is below the length it is a number, which a length held
-    /// narrower than half a word proves small.
+    /// Returns the smaller of the natural `count` and `len`. A count below the
+    /// length fits a word. If the length is narrower than half a word, the
+    /// count is also known to be stored in the word itself.
     fn natural_skipped(b: &mut Builder, count: ValueId, len: ValueId) -> ValueId {
         let wide_len = met(b, len, Class::Natural);
         let within = b.compare(Relation::Less, count, wide_len);
@@ -798,9 +798,8 @@ impl Lowering<'_> {
         )[0]
     }
 
-    /// `len`, the length of the sequence a call's first argument is, held
-    /// as narrow as range analysis bounds that argument where it is narrower
-    /// than a word.
+    /// Narrows `len`, the length of a call's first argument, to the range
+    /// proved for that argument, if that is narrower than a word.
     fn bounded_length(&self, b: &mut Builder, expr: barb::ExprId, len: ValueId) -> ValueId {
         match self.facts.argument_bounds(expr).first() {
             Some(&bounds) if narrower_than_word(b, bounds) => {
@@ -821,10 +820,9 @@ impl Lowering<'_> {
         (most <= known).then(|| met(b, count, Class::Word))
     }
 
-    /// How many elements a sequence holds, which is its length leaf.
-    ///
-    /// Known bytes are as many as they are, less as many as were dropped from
-    /// the front of them, without asking the buffer they were built into.
+    /// Returns the number of elements in a sequence. For bytes known at compile
+    /// time, this is computed from their constant length and the count dropped
+    /// from the front, without reading the length leaf.
     pub(super) fn length(
         &self,
         b: &mut Builder,
@@ -852,10 +850,9 @@ impl Lowering<'_> {
                 .values();
             b.list_length(values)
         };
-        // A length is held in a word, which is what the tier above was told
-        // a length can be; only a class with no greatest number needs it
-        // converted, and one narrower than a word is the bound range
-        // analysis proved.
+        // A length is a word, which is the limit that Barb was given for
+        // lengths. Only a natural needs a conversion. A narrower class is a
+        // bound that range analysis proved.
         let class = self.width(expr);
         match class {
             Class::Natural => b.convert(class, len),
@@ -864,9 +861,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// What a call answers: what its result type does, which is nothing
-    /// ever where that type has no values -- and at the width the name it
-    /// calls was declared at, which the caller may hold wider.
+    /// Converts a call's results to what its result type carries. A type
+    /// without values gives `Never`. The routine may return a wider or narrower
+    /// class than the one proved for this expression.
     fn lower_call_result(
         &self,
         b: &mut Builder,
@@ -892,8 +889,8 @@ impl Lowering<'_> {
         })
     }
 
-    /// The machine values a call hands over: each carried argument's, end
-    /// to end.
+    /// Returns the machine values to pass, with the leaves of each carried
+    /// argument side by side.
     fn call_arguments(
         &self,
         function: barb::FnId,
@@ -936,8 +933,8 @@ impl Lowering<'_> {
         values
     }
 
-    // A bounded countdown can start with its final buffer. Leave walks
-    // over lists to in-place reuse, which may need no allocation at all.
+    // A countdown with a small known bound can start with its final buffer. A
+    // loop over a list is left to in-place reuse, which may need no allocation.
     fn reserve_builder(
         &self,
         b: &mut Builder,
@@ -974,8 +971,8 @@ impl Lowering<'_> {
         ))
     }
 
-    /// A value repeated onto a list known to be empty: a fresh buffer filled
-    /// with it, where [`Self::repeated_byte`] finds that a fill writes it.
+    /// Lowers a value repeated onto an empty list to a new buffer filled with
+    /// that value, if [`Self::repeated_byte`] finds a byte to fill it with.
     fn repetition(
         &self,
         b: &mut Builder,
@@ -1006,8 +1003,8 @@ impl Lowering<'_> {
         Some(LoweredValue::list(leaves, b.list_form(slice.buffer), slice))
     }
 
-    /// A fresh buffer of `count` elements that are `field`, or with room for
-    /// as many and none in it.
+    /// Allocates a buffer for `count` elements. With `field`, every element is
+    /// set to it. Without, the sequence starts empty.
     fn initial_buffer(
         &self,
         b: &mut Builder,
@@ -1085,7 +1082,6 @@ impl Lowering<'_> {
         debug_assert_eq!(next, args.len());
     }
 
-    /// The one value a scalar local is held in.
     pub(super) fn scalar(locals: &Locals, atom: barb::Atom) -> ValueId {
         locals[atom.0.index()]
             .as_ref()
@@ -1093,8 +1089,6 @@ impl Lowering<'_> {
             .one()
     }
 
-    /// Materialize a target-independent affine summary as machine arithmetic.
-    /// Earlier bindings may still have emitted their source operations; the
     fn instruction(
         &self,
         b: &mut Builder,
@@ -1127,7 +1121,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// machine optimizer removes those when this expression bypasses them.
+    /// Lowers an affine expression, such as `2 * x + y + 3`, to machine
+    /// arithmetic. The bindings it was found in may already be lowered. If
+    /// nothing else reads those, the optimizer removes them.
     fn affine(
         &self,
         b: &mut Builder,
@@ -1185,9 +1181,9 @@ impl Lowering<'_> {
         }
         match first.coefficient {
             1 => value,
-            // Preserve the primitive operation already present in x+x.
-            // Machine simplification can make fixed-width doubling a
-            // shift, while runtime naturals retain their cheaper add.
+            // Lower `2 * x` as `x + x`. Simplification can turn that into a
+            // shift at a fixed width, and it is cheaper than a product for
+            // naturals.
             2 => {
                 let class = steps.next_of(b, barb::Operation::Add, [value, value]);
                 arithmetic.lower(b, barb::Operation::Add, class, value, value)
@@ -1201,8 +1197,8 @@ impl Lowering<'_> {
     }
 }
 
-/// The atoms a call passes and the values it reads them as, which may be
-/// narrower than the locals they name.
+/// The atoms a call passes and the values they are read as. A value may be
+/// narrower than the local it comes from.
 #[derive(Clone, Copy)]
 struct Passed<'a> {
     atoms: &'a [barb::Atom],
@@ -1216,14 +1212,13 @@ impl Passed<'_> {
     }
 }
 
-/// Whether a number within `bounds` takes fewer bits than a word.
 fn narrower_than_word(b: &Builder, bounds: barb::Bounds) -> bool {
     bounds.width().is_some_and(|bits| bits < b.word().bits())
 }
 
-/// A natural read at the width range analysis proved it has where it is
-/// read. Proved below half a word, it is a number and never an object, and
-/// the conversion only says so.
+/// Narrows a natural to the range proved for it at this read. Below half a
+/// word, it is always stored in the word itself, so its class changes without
+/// any code.
 fn narrowed(b: &mut Builder, value: ValueId, bound: barb::Bounds) -> ValueId {
     let class = width(bound);
     let half = crate::ir::natural::half(b.word().bits());
@@ -1263,9 +1258,11 @@ fn equal_scales_share_a_product_only_in_bounded_arithmetic() {
     assert_eq!(groups(Class::Natural), [1, 1, 1, 1, 1]);
 }
 
-/// The class of each operation an affine form is lowered to, in order. A
-/// term or a sum short of the last is at most the whole, but may be below
-/// its least: only the last operation is the whole.
+/// Yields the class of each operation that an affine form is lowered to, in
+/// order. Only the last operation gets the whole's class.
+///
+/// Every partial result is at most the whole, but it can be below the whole's
+/// lower bound.
 struct Steps {
     left: usize,
     whole: Class,
@@ -1292,8 +1289,8 @@ impl Steps {
         }
     }
 
-    /// The next class, or below it where `op` of `args` is at most `high`
-    /// short of the last.
+    /// Returns the next class. If `op` of `args` has a smaller maximum, the
+    /// class is narrowed to that, except for the last operation.
     fn next_of(&mut self, b: &Builder, op: barb::Operation, args: [ValueId; 2]) -> Class {
         let class = self.next();
         if self.left == 0 {
@@ -1342,8 +1339,8 @@ impl Lowering<'_> {
                 let yes_class = width(barb::Bounds::at(yes));
                 let no_class = width(barb::Bounds::at(no));
                 // Both emitted arms must fit the join, even if range analysis
-                // proves only the zero tag reachable. Narrow after the join
-                // in that case, rather than truncating the other arm's tag.
+                // proves that only one tag is possible. Narrow after the join,
+                // so the other arm's tag isn't truncated.
                 let word = self.arithmetic();
                 let join = word.widest(class, word.widest(yes_class, no_class));
                 let test = word.compare(b, relation, args[0], args[1]);
@@ -1370,8 +1367,9 @@ impl Lowering<'_> {
     }
 }
 
-/// A constructor is held as its place, so only a number past those named
-/// is anything but what was passed.
+/// Converts a number to a constructor's tag. A constructor is stored as its
+/// position, so a number below `named` is already the tag. Any other becomes
+/// `past`.
 fn converted_tag(
     word: crate::ir::WordWidth,
     b: &mut Builder,
@@ -1386,7 +1384,8 @@ fn converted_tag(
     if most.is_some_and(|most| most < u64::from(named)) {
         return met(b, passed, class);
     }
-    // Both arms must fit the join, even where ranges prove only one taken.
+    // Both arms must fit the join, even if range analysis proves that only one
+    // is taken.
     let last = width(barb::Bounds::at(past.into()));
     let join = word.widest(class, last);
     let limit = b.constant(width(barb::Bounds::at(named.into())), named.into());
@@ -1406,16 +1405,16 @@ fn converted_tag(
     met(b, tag, class)
 }
 
-/// `args` at the class of a `format` pattern. Range analysis bounds nothing
-/// in code it proves unreachable, which leaves a pattern there a natural.
+/// Converts `args` to the class of a `format` pattern. In code that range
+/// analysis proves unreachable, a pattern has no bounds and is still a natural.
 fn patterns(b: &mut Builder, format: barb::float::Format, args: &[ValueId]) -> Vec<ValueId> {
     let class = Class::fixed(format.bits());
     args.iter().map(|&arg| met(b, arg, class)).collect()
 }
 
-/// The magnitude of the integer part of `pattern`, a pattern of `format`:
-/// the instruction's where that is below 2^63, which leaves out every
-/// infinity and NaN, and otherwise what the definition `fallback` answers.
+/// Returns the magnitude of the integer part of `pattern`. Below 2^63 the
+/// instruction computes it. Larger values, infinities and NaNs go to the
+/// `fallback` definition.
 fn truncation(
     b: &mut Builder,
     format: barb::float::Format,

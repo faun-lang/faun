@@ -1,36 +1,45 @@
-//! What the runtime asks of the system's memory, beyond `grow`.
+//! The optional memory routines that a target can provide in addition to
+//! `grow`.
 //!
-//! Each target provides what its system can. `map` and `remap` report
-//! failure by an address so near the top of the address space that no block
-//! fits above it, as `grow` does, and the runtime then does without them;
-//! a target without a routine does not provide it. Fresh bytes,
-//! from a mapping or from growth, are zero, so the runtime fills no zeros
-//! there. Why: `docs/memory.md`.
+//! A target provides those that its system supports, and the runtime works
+//! without the others. If `map` or `remap` fails, it returns an address so near
+//! the top of the address space that no block fits above it. `grow` reports
+//! failure in the same way.
+//!
+//! New bytes are always zero, whether they come from a mapping or from growing
+//! the heap, so the runtime doesn't clear them. `docs/memory.md` explains how
+//! the runtime uses these routines.
 
 use super::{Parameter, Returns, Routine};
 use crate::ir::Class;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryRoutine {
-    /// `map(bytes)`: a mapping of its own of at least `bytes`, anywhere,
-    /// whole pages of zeros.
+    /// `map(bytes)`: create a new mapping of at least `bytes` at any address.
+    /// It consists of whole pages filled with zeros.
     Map,
-    /// `unmap(at, bytes)`: give back the pages holding `bytes` from `at`, all
-    /// or part of what `map` or `remap` returned.
+    /// `unmap(at, bytes)`: return the pages that hold `bytes` from `at` to the
+    /// system. They can be all or part of what `map` or `remap` returned.
     Unmap,
-    /// `remap(at, bytes, new_bytes)`: the pages at `at`, all or part of a
-    /// mapping, holding `new_bytes`, their first bytes kept and the rest zero. It may move, by moving pages
-    /// rather than bytes; the old address is then no longer mapped.
+    /// `remap(at, bytes, new_bytes)`: resize the pages at `at`, which are all
+    /// or part of a mapping, to hold `new_bytes`.
+    ///
+    /// The first bytes are kept and any new ones are zero. The system may move
+    /// the pages to another address without copying their bytes. The old
+    /// address is then no longer mapped.
     Remap,
-    /// `huge_pages(at, held, bytes)`: the program is about to fill the pages
-    /// at `at`, which hold `bytes`, all fresh past the first `held`. The
-    /// system may give it larger pages for them, and may write zeros to the
-    /// fresh ones.
+    /// `huge_pages(at, held, bytes)`: announce that the program is about to
+    /// fill the pages at `at`, which hold `bytes`.
+    ///
+    /// All bytes after the first `held` are new. The system may use larger
+    /// pages for them, and may write zeros to the new bytes.
     HugePages,
-    /// `set_heap_end(at)`: move the end of the heap, which grows from where
-    /// the image ends, to `at`, and return where it ends now, which is where
-    /// it ended where the system could not. Zero only asks where it ends.
-    /// Bytes added are zero, and bytes taken off are given back.
+    /// `set_heap_end(at)`: move the end of the heap to `at`, and return where
+    /// the heap ends now. The heap starts at the end of the image.
+    ///
+    /// If the system can't move the end, the result is the old end. If `at` is
+    /// zero, the end is returned without moving it. Added bytes are zero, and
+    /// removed bytes are returned to the system.
     SetHeapEnd,
 }
 

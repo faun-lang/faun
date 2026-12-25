@@ -5,11 +5,14 @@ use super::{
 use crate::ir::Builder;
 
 impl Lowering<'_> {
-    /// A tag is which constructor it is. A number's empty constructor is
-    /// zero and its other one counts up -- which is not the same as its
-    /// tag, since a program may write `Succ` before `Zero`. One that
-    /// carries nothing builds nothing, and a product held flat is only its
-    /// fields' values, so building one writes nothing either.
+    /// Builds a value with the constructor `ctor`, or returns `None` if its
+    /// type carries nothing.
+    ///
+    /// For a number, the constructor without fields gives zero and the other
+    /// adds one to its field. Their tags don't matter, because a program may
+    /// declare `Succ` before `Zero`. A product that is held flat is just the
+    /// values of its fields, so building one writes no instruction for the
+    /// product itself.
     pub(super) fn construct(
         &self,
         b: &mut Builder,
@@ -60,7 +63,7 @@ impl Lowering<'_> {
         Some(LoweredValue::One(self.count(b, class, args, locals)))
     }
 
-    /// An object of `ctor` holding `args`, stored as its shape says.
+    /// Builds a cell with the constructor `ctor` that holds `args`.
     pub(super) fn object(
         &self,
         b: &mut Builder,
@@ -75,9 +78,12 @@ impl Lowering<'_> {
         b.cell(ty, self.barb.tag(ctor), shape, &fields)
     }
 
-    /// A tagged union of `ctor`, whose fields' leaves are `fields`: its tag,
-    /// then each leaf in its slot, with inactive slots safe to pass or discard.
-    /// Or the one word that is both.
+    /// Builds a value of a sum that is held by value. `fields` are the leaves
+    /// of the fields of `ctor`.
+    ///
+    /// The result is the tag, then each leaf in its slot. The slots that `ctor`
+    /// doesn't use get values that are safe to pass or discard. A sum held in
+    /// one signed word is just that word.
     pub(super) fn tagged(
         &self,
         b: &mut Builder,
@@ -103,8 +109,9 @@ impl Lowering<'_> {
                     match class {
                         Class::Buffer(ty) => b.buffer_empty(b.built_type(ty), empty),
                         Class::Cell(ty) => b.cell(b.built_type(ty), 0, empty, &[]),
-                        // A field this constructor lacks is a number of its
-                        // class all the same, since packing reads it.
+                        // A slot that this constructor doesn't use still needs
+                        // a number that its class allows, because packing reads
+                        // it.
                         _ => b.constant(class, class.facts().map_or(0, |bounds| bounds.low)),
                     }
                 })
@@ -116,8 +123,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// Where in a tagged union's run each leaf of `ctor`'s fields is held,
-    /// in order: each class has its own slots, filled from the first.
+    /// Returns the slot in `run` that holds each leaf of the fields of `ctor`,
+    /// in order. Each kind of claim has its own slots, which are filled from
+    /// the first.
     pub(super) fn slots(&self, ctor: barb::CtorId, run: barb::Range) -> Vec<usize> {
         if let Some(plan) = self.dense_tags.get(&self.barb.ctor(ctor).owner) {
             return plan.places[&ctor].clone();
@@ -138,8 +146,9 @@ impl Lowering<'_> {
         slots
     }
 
-    /// An empty sequence is an empty buffer; a step pushes its element onto
-    /// the rest's buffer, taking that buffer's claim, and counts one more.
+    /// Builds a sequence. The empty one is an empty buffer. The other
+    /// constructor pushes its element onto the buffer of the rest, takes over
+    /// that buffer's claim, and adds one to the length.
     fn construct_sequence(
         &self,
         b: &mut Builder,
@@ -170,9 +179,8 @@ impl Lowering<'_> {
         LoweredValue::list(leaves, b.list_form(values.buffer), values)
     }
 
-    /// A sequence of `ctor`, which pushes its element before its rest,
-    /// field `recursive`: the rest's buffer, taking its claim, where the
-    /// longer sequence starts, and one more than it counted.
+    /// Pushes the element of `ctor` in front of the rest, which is the field
+    /// `recursive`.
     fn pushed(
         &self,
         b: &mut Builder,
@@ -198,9 +206,9 @@ impl Lowering<'_> {
         )
     }
 
-    /// The leaves of `value`, an element of a sequence pushed by `ctor` as
-    /// its field `element`, each at the class the element is laid out at:
-    /// none where the element carries nothing.
+    /// Returns the leaves of `value`, which is stored as field `element` of
+    /// `ctor`. Each has the class that the element's layout uses. An element
+    /// that carries nothing has none.
     pub(super) fn element_leaves(
         &self,
         b: &mut Builder,
@@ -223,7 +231,7 @@ impl Lowering<'_> {
         self.encode_field(b, ctor, element, &lowered, carried)
     }
 
-    /// A number built from constructors: zero, or one more than its field.
+    /// Builds a number: zero, or one more than the field.
     pub(super) fn count(
         &self,
         b: &mut Builder,
@@ -240,13 +248,12 @@ impl Lowering<'_> {
             .lower(b, barb::Operation::Add, class, lowered, one)
     }
 
-    /// A constructor's fields, each as the values it is held in, at the
-    /// classes its field type says.
+    /// Collects the values that hold a constructor's fields, each converted to
+    /// the class of its field.
     ///
-    /// What a value was evaluated as says how wide it needs to be, not
-    /// where it is kept: storing a number where a projection expects an
-    /// arbitrary-precision one and reading it back would read a count as
-    /// though it were an address.
+    /// The range of a value can allow a narrower class than its field has. If a
+    /// small number were stored where a projection reads a natural, the
+    /// projection would take the number for an address.
     fn field_values(
         &self,
         b: &mut Builder,

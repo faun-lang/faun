@@ -12,7 +12,8 @@ pub(super) struct DenseTag {
     text: Vec<TextSlot>,
 }
 
-/// The logical slice coordinates, which need not be adjacent in a sum.
+/// The positions of a slice's owner, start and length among the fields of a
+/// value. In a type with several constructors, they need not be adjacent.
 #[derive(Clone, Copy)]
 pub(super) struct TextSlot {
     pub(super) owner: usize,

@@ -1,5 +1,9 @@
-//! Layout choices at source demand and after target fitting.
-//! Physical layouts use the surviving instructions, including statics.
+//! Chooses how values are laid out in memory.
+//!
+//! Lowering chooses the form of each type that the program uses. Later, when
+//! the target is known, the bytes of each cell and list element are laid out.
+//! That step looks only at the instructions that are left and at the constants
+//! in the image.
 
 mod borrows;
 mod list;
@@ -30,23 +34,29 @@ use super::packing::Packed;
 use super::region::{self, Plan};
 use super::{Class, FunctionId, Op, Program, ShapeId, TypeId};
 
-/// The most leaves a product holds flat. Wider products remain cells to
-/// bound copying and register pressure; targets with smaller calling
-/// conventions pack the leaves at their boundaries.
+/// The most fields for which a value of a type with one constructor is held as
+/// separate fields.
 ///
-/// A step of a machine emulator returning its state, its ports and what
-/// happened is some twenty leaves: held flat, rather than as a cell made and
-/// freed every step, it runs two and a half times as fast, and no benchmark
-/// changed by an instruction or a byte.
+/// A wider value is a cell, which bounds the copying and the number of
+/// registers it needs. A target with a smaller calling convention packs the
+/// fields into words at its calls.
+///
+/// One case that needs a high limit is a machine emulator whose step returns
+/// its state, its ports and an event, about twenty fields. It runs 2.5 times as
+/// fast with separate fields as with a cell allocated in every step.
 pub(super) const FLAT_LEAVES: usize = 32;
 
-/// The most leaves a sum holds by value, its tag among them. Every
-/// constructor fills every slot, so a wide sum built on many paths costs
-/// more code than its cell: from 18 leaves perft, gzip and png grow up to 1%
-/// and run no faster. Below 12 a scanner's state of ten numbers is a cell
-/// made every step, and runs up to twice as long. Leaves are the measure
-/// on every target: counted in bytes or in the words a call carries, the
-/// same sweep admitted the wide sums and scored worse.
+/// The most fields, counting the tag, for which a value of a type with several
+/// constructors is held as separate fields.
+///
+/// Every constructor fills every field, so a wide type that is built on many
+/// paths takes more code than a cell would. With a limit of 18, some programs
+/// grew by up to 1% and ran no faster. With a limit below 12, a scanner whose
+/// state is ten numbers allocated a cell in every step and took up to twice as
+/// long.
+///
+/// The limit counts fields on every target. Limits in bytes, or in the words
+/// passed to a call, let wide types through and gave worse results.
 pub(super) const TAGGED_LEAVES: usize = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,23 +64,26 @@ pub(super) enum Storage {
     Undemanded,
     Erased,
     Scalar,
-    /// A number that a sequence holds as wide as its type says, whatever
-    /// its bounds, since a routine reads the sequence's elements at that
-    /// width. Anywhere else it is a scalar.
+    /// A number that a routine reads from a list's buffer at the full width of
+    /// its type. In the buffer it keeps that width even if its bounds are
+    /// smaller. Anywhere else it is a scalar.
     Exact,
     Cell(TypeId),
-    /// A product held as its leaves: a run in the leaf pool, never empty.
+    /// A type with one constructor, held as its fields. The range is in the
+    /// leaf pool and never empty.
     Flat(barb::Range),
-    /// A sequence: a buffer, where in it the sequence starts, and a length,
-    /// as the list form says: a run in the leaf pool.
+    /// A list, held as its buffer, start and length in the way that its
+    /// [`ListForm`] says. The range is in the leaf pool.
     Seq(barb::Range),
-    /// A sum held as its tag and its slots: a run in the leaf pool, the tag
-    /// first, then machine numbers, then each kind of managed leaf in turn.
+    /// A type with several constructors, held as separate fields. The range in
+    /// the leaf pool has the tag first, then the numbers, and then each kind of
+    /// counted field in turn.
     Tagged(barb::Range),
-    /// A sum of two constructors, each of one number that leaves the top bit
-    /// of a word clear, held as that one word: the first's number itself, and
-    /// the complement of the second's. So `Pos(n) | NegSucc(n)` is the
-    /// integer in two's complement.
+    /// A type with two constructors of one number each, held as one word.
+    ///
+    /// Both numbers must leave the word's top bit clear. The first constructor
+    /// is stored as its number, and the second as the complement of its number.
+    /// `Pos(n) | NegSucc(n)` is then the integer in two's complement.
     Signed(barb::Range),
 }
 
@@ -106,8 +119,9 @@ impl CellForm {
     }
 }
 
-/// The plan for a heap that can grow, and an empty one for others. On
-/// the 6502 a chunk would be a sixteenth of the machine.
+/// Plans which cells to allocate in regions. The plan is empty if the heap
+/// can't grow or the word is narrow. On the 6502, for example, one chunk would
+/// take a sixteenth of the memory.
 pub(super) fn regions(
     program: &Program,
     candidates: region::Candidates<'_>,
@@ -133,14 +147,14 @@ const fn regions_unavailable(word_bits: u16, heap: Heap) -> Option<Cause> {
     }
 }
 
-/// Every shape a program holds laid out.
 pub(super) fn packed(source: &Program, word_bits: u16, maps: &super::reuse::Maps) -> Vec<Packed> {
     pack_shapes(source, word_bits, maps, None)
 }
 
-// A field needed while constructing an element need not survive in its
-// buffer. Only omit scalar leaves when every read names an individual field.
-// A shape can also describe a cell, a static object or an addressable slice.
+// Returns the fields to store for each element shape whose reads all name a
+// single field. A number that no read names is replaced by a field of zero
+// bits, since the program only needed it while it built the element. A shape is
+// left out if a cell, a constant or a whole slice also uses it.
 fn projected_shapes(source: &Program, built: &BTreeSet<ShapeId>) -> BTreeMap<ShapeId, Vec<Class>> {
     let mut projected = BTreeMap::new();
     let mut whole: BTreeSet<_> = source.known.pool.iter().map(|k| k.shape).collect();
@@ -201,10 +215,10 @@ fn pack_shapes(
     maps: &super::reuse::Maps,
     mut choices: Option<&mut Vec<Packing>>,
 ) -> Vec<Packed> {
-    // Small numbers are packed by their bits only in the elements of a
-    // sequence the program builds as it runs, where room is what every
-    // copy moves; a cell, or a table laid out in the image, keeps each
-    // in bytes of its own, read with nothing to undo.
+    // Numbers are packed by their bits only in the elements of lists that the
+    // program builds as it runs, where a smaller element makes every copy
+    // cheaper. In a cell or in a constant table, each number has bytes of its
+    // own and can be read without unpacking.
     let built = shapes_of(source, written_shape);
     let mut projected = projected_shapes(source, &built);
     let whole = whole::shapes(source, maps);
@@ -265,7 +279,6 @@ fn pack_shape(classes: &[Class], word_bits: u16, written: bool) -> (Packed, Pack
     }
 }
 
-/// The greatest tag of any cell a program builds or lays out.
 fn greatest_tag(source: &Program) -> u64 {
     let built = shapes_of(source, |op| match op {
         Op::Cell { tag, .. } => Some(tag),
@@ -275,9 +288,11 @@ fn greatest_tag(source: &Program) -> u64 {
     u64::from(built.into_iter().chain(known).max().unwrap_or(0))
 }
 
-/// The bytes of each size of counted cell, where they are kept in runs:
-/// where a cell's address holds its tag, so its header is its count alone,
-/// and claims are counted in place.
+/// Returns the size in bytes of each kind of counted cell, if cells are kept in
+/// runs.
+///
+/// That requires cells whose tags are in their addresses, so that the header is
+/// only a count, and a target that counts claims in place.
 fn run_sizes(
     header: cell::Header,
     config: Config,
@@ -307,8 +322,8 @@ fn run_sizes(
     Ok(sizes.into_iter().collect())
 }
 
-/// What is decided of a program's cells before any routine is written,
-/// since the allocator's depend on the header.
+/// The decisions about a program's cells. They are made before any routine is
+/// written, because the allocator's routines depend on the cells' header.
 pub(super) struct CellPlan {
     pub(super) packed: Vec<Packed>,
     pub(super) packing: Vec<Packing>,
@@ -317,12 +332,9 @@ pub(super) struct CellPlan {
     pub(super) families: cell::Families,
     pub(super) tags: cell::HeaderChoice,
     pub(super) rejected_regions: Option<Cause>,
-    /// Whether any cell is built with a count, in a block of the heap.
+    /// Whether the program allocates any cell on the heap with a count.
     pub(super) counted: bool,
     pub(super) codes: cell::Codes,
-    /// The bytes of each size of counted cell, where the program keeps
-    /// them in runs: where a cell's address holds its tag, so its header
-    /// is its count alone, and claims are counted in place.
     pub(super) run_sizes: Result<Vec<u64>, Cause>,
 }
 
@@ -399,7 +411,7 @@ fn cell_needs(
     }
 }
 
-/// What `select` says of each instruction a program holds, each once.
+/// Returns the distinct results of `select` over the program's instructions.
 pub(super) fn shapes_of<T: Ord>(source: &Program, select: impl Fn(Op) -> Option<T>) -> BTreeSet<T> {
     source
         .functions()
@@ -489,7 +501,8 @@ pub(super) fn represent(program: &barb::Program, id: barb::TypeId) -> Result<Sto
             barb::TypeShape::Enumeration => return Ok(Storage::Scalar),
             barb::TypeShape::Wrapper { field, .. } => represented = field,
             barb::TypeShape::Natural { .. } => {
-                // The value's bounds, not just its type, determine its width.
+                // The width comes from the bounds of each value and not from
+                // its type.
                 return Ok(Storage::Scalar);
             }
             barb::TypeShape::Sequence { .. } => return Ok(Storage::Seq(barb::Range::EMPTY)),
@@ -503,7 +516,8 @@ pub(super) fn represent(program: &barb::Program, id: barb::TypeId) -> Result<Sto
     Err(format!("`{name}` has a cyclic transparent representation"))
 }
 
-/// Wrappers may carry a flat product without using extra slots.
+/// Returns `id` if it has one constructor and doesn't contain itself, either
+/// directly or through other types with one constructor.
 fn flattened(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
     let product = id;
     let barb::TypeShape::Product { constructor } = barb::type_shape(program, product) else {
@@ -526,7 +540,8 @@ fn flattened(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> 
     Some(product)
 }
 
-/// Wrappers may carry a tagged union without using extra slots.
+/// Returns `id` if it has several constructors and doesn't contain itself
+/// through any type.
 fn summed(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
     let sum = id;
     if barb::type_shape(program, sum) != barb::TypeShape::Sum {

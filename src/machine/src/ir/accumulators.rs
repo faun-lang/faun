@@ -1,15 +1,16 @@
-//! The lists that loops build by adding to their ends.
+//! Finds the lists that loops build by appending to them.
 //!
-//! Such a list is copied only as it outgrows its buffer, so each piece can
-//! be added to it alone. Another list may be copied for every piece added.
+//! Such a list is only copied when it outgrows its buffer. Pieces can therefore
+//! be appended to it one at a time. For any other list, each append might copy
+//! the whole list.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::definitions::Definitions;
 use super::{Class, Exit, Op, Program, RegionId, ValueId};
 
-/// The buffer of each list that a round of a loop adds to and hands to the
-/// next in the same place.
+/// Returns the buffers of lists that some iteration of a loop appends to and
+/// passes on as the same parameter.
 pub(super) fn accumulators(source: &Program) -> HashSet<ValueId> {
     let mut params = HashMap::default();
     for op in &source.ops {
@@ -37,14 +38,15 @@ pub(super) fn accumulators(source: &Program) -> HashSet<ValueId> {
         .collect()
 }
 
-/// A list a loop carries, `at` its place among what the loop carries.
+/// A list that a loop carries as its parameter at `at`.
 struct Carried {
     initial: ValueId,
     body: RegionId,
     at: usize,
 }
 
-/// A list that another is, or is with something after it.
+/// A list that another one was made from, and whether something was appended to
+/// it.
 struct Origin {
     list: ValueId,
     is_added_to: bool,
@@ -57,7 +59,7 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    /// Whether a round can hand on `list` with something after it.
+    /// Returns whether an iteration can pass on `list` with something appended.
     fn is_added_to(&self, list: ValueId, carried: &Carried) -> bool {
         let mut seen = HashSet::default();
         let mut left: Vec<_> = self
@@ -82,7 +84,7 @@ impl Reader<'_> {
         false
     }
 
-    /// The lists `value` can be, or can be with something after.
+    /// Returns the lists that `value` can be, or can be an extension of.
     fn read_from(&self, value: ValueId) -> Vec<Origin> {
         let same = |list| Origin {
             list,

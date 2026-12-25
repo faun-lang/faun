@@ -1,9 +1,10 @@
-//! What programs cost at run time, counted by the reference interpreter:
-//! which parameters are owned, where claims are given up, and what counting
-//! claims in place calls out for. That lists cost linear work is checked
-//! end to end, by the fuel the cli tests' programs spend; one round trip's
-//! counts are recorded exactly: lower them when ownership or representation
-//! improves, and explain any rise.
+//! Counts what programs cost at run time, using the reference interpreter. The
+//! tests check which parameters are owned, where claims are released, and
+//! which calls remain if claims are counted in place.
+//!
+//! The CLI tests check that the cost of lists grows linearly, by the fuel that
+//! programs use. Here, the counts of one round trip are exact. Lower them when
+//! ownership or representation improves, and explain any rise.
 use barb::constructor;
 use num_bigint::BigUint;
 
@@ -15,7 +16,7 @@ use crate::platform::Routines;
 
 const HEAP_BYTES: usize = 1 << 20;
 
-/// What one run cost, as the runtime helpers and stores count it.
+/// The cost of one run, from its calls to runtime helpers and its stores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Cost {
     pub(super) allocations: u64,
@@ -27,7 +28,7 @@ pub(super) struct Cost {
 impl Cost {
     fn of(program: &Program, counts: &Counts) -> Self {
         Self {
-            // A run of cells is a block, but not one a cell asks for.
+            // A run of cells is a block, but no cell asked for it.
             allocations: counts.calls_to(program, "nat.allocate")
                 + counts.calls_to(program, "cell.take")
                 - counts.calls_to(program, "cell.run"),
@@ -39,8 +40,8 @@ impl Cost {
     }
 }
 
-/// Lower, legalize and run a Barb program's entry, checking that it frees
-/// everything it built.
+/// Lowers, legalizes and runs a Barb program, and checks that it frees
+/// everything.
 fn cost(source: &barb::Program) -> Cost {
     let machine = lower_built(&source.clone(), &Routines::builtin().with_word(64)).unwrap();
     let config = natural::Config {
@@ -71,7 +72,7 @@ fn cost(source: &barb::Program) -> Cost {
     Cost::of(&scalar, &result.counts)
 }
 
-/// Build a list of `n` counts, reverse it, and take its length.
+/// Builds a list of `n` counts, reverses it, and returns its length.
 #[expect(
     clippy::too_many_lines,
     reason = "the fixture declares its list and each of the three walks over it"
@@ -145,7 +146,7 @@ fn round_trip(n: u64) -> barb::Program {
     source
 }
 
-/// The exact counts at one size. Lower these when the compiler improves.
+/// Lower these counts when the compiler improves.
 #[test]
 fn matches_list_round_trip_cost() {
     assert_eq!(
@@ -159,13 +160,13 @@ fn matches_list_round_trip_cost() {
     );
 }
 
-/// A parameter is owned where its function takes a claim to it: the list
-/// an accumulator grows is consumed into each new step, while the list a
-/// walk only takes apart is borrowed, and so is a count.
+/// A function owns a parameter if it takes over the claim. That is true of a
+/// list that a function extends in each step. A list that is only read, or a
+/// count, is borrowed.
 #[test]
 fn owns_only_consumed_parameters() {
-    // Called from one place, `build` would be the loop that place goes
-    // round; called from two, it is a function of its own.
+    // With only one caller, `build` would become a loop in it. A second call
+    // keeps it a function.
     let mut source = round_trip(3);
     let named = |source: &barb::Program, name: &str| {
         source
@@ -203,19 +204,18 @@ fn owns_only_consumed_parameters() {
         let id = lowered(name).unwrap_or_else(|| panic!("`{name}` is lowered"));
         owned[id.index()].clone()
     };
-    // A list is three parameters, its buffer, start and length; only a
-    // buffer carries a claim. `build` grows the list it is passed, so it
-    // owns it.
+    // A list has three parameters: its buffer, start and length. Only the
+    // buffer has a claim, and `build` owns it because it extends the list.
     assert_eq!(of("build"), [false, true, false, false]);
-    // A reversal onto another list is answered by copying one buffer's
-    // elements in front of the other's, and is not lowered.
+    // Reversing one list onto another copies its elements in front of the
+    // other's, so `reverse` isn't lowered.
     assert_eq!(lowered("reverse"), None);
-    // A count of a list reads the length it holds, and is not lowered.
+    // The length is read from the list, so `length` isn't lowered.
     assert_eq!(lowered("length"), None);
 }
 
-/// A value read last by an `if` is released inside each arm, where that arm
-/// is done with it, rather than after the `if` has run both ways.
+/// If an `if` is the last to read a value, each arm releases the value as soon
+/// as it has finished with it.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -259,13 +259,14 @@ fn releases_last_use_in_each_branch() {
     let release = scalar
         .functions
         .iter_enumerated()
-        // A natural is given up through the routine that looks first.
+        // A natural is released by the routine that first tests whether it is
+        // immediate.
         .find(|(_, function)| scalar.name(function.name) == "nat.drop")
         .map(|(id, _)| id)
         .unwrap();
     let body = scalar.function(main).body().unwrap();
-    // The branch the program wrote is the one answering a word; any other
-    // is legalization asking whether a natural is an immediate.
+    // The `if` of the program returns a word. The others were added by
+    // legalization, to test whether a natural is immediate.
     let (then_region, else_region) = scalar
         .walk(body)
         .find_map(|(op, results)| match *op {
@@ -286,8 +287,8 @@ fn releases_last_use_in_each_branch() {
     assert_eq!(releases(else_region), 1, "{}", scalar.render());
 }
 
-/// Calls of `release` in a region, looking into every branch and loop in it
-/// but `skip`.
+/// Counts the calls of `release` in a region, including nested regions other
+/// than `skip`.
 fn releases_in(
     scalar: &Program,
     region: RegionId,
@@ -312,11 +313,13 @@ fn releases_in(
         .sum()
 }
 
-/// A machine program pushing `n` elements onto one sequence, each element a
-/// count and a cell holding it, then forking the result: two sequences
-/// sharing its tail, each one element longer. It answers the sum of both
-/// forks' first counts (seven each), the count in the last element's cell
-/// (zero) and the count first in the unforked sequence (`n - 1`): `n + 13`.
+/// Builds a program that pushes `n` elements onto a list, each a count and a
+/// cell that holds it. It then pushes one more element onto the result twice,
+/// so that two lists share the rest.
+///
+/// The program returns `n + 13`: the first count of each of the two lists
+/// (seven each), the count in the last element's cell (zero), and the first
+/// count of the original list (`n - 1`).
 #[expect(
     clippy::too_many_lines,
     reason = "one program built, forked, and read back from each fork"
@@ -373,13 +376,11 @@ fn pushes(n: u64) -> Program {
     p
 }
 
-/// Legalize and run a machine program's entry at 64 bits.
 fn run_machine(machine: &Program) -> (Vec<BigUint>, Cost) {
     run_machine_counting(machine, natural::ReferenceCounts::Calls)
 }
 
-/// [`run_machine`], counting claims where they are taken and given up, or
-/// by calls.
+/// Like [`run_machine`], with a choice of how claims are counted.
 pub(super) fn run_machine_counting(
     machine: &Program,
     reference_counts: natural::ReferenceCounts,
@@ -412,9 +413,9 @@ pub(super) fn run_machine_counting(
     (expected, Cost::of(&scalar, &result.counts))
 }
 
-/// Claims counted where they are taken and given up call nothing to take
-/// one, and call out to give one up only where it may be the last; what
-/// is allocated and answered is the same, and all of it is freed.
+/// If claims are counted in place, taking a claim calls nothing, and releasing
+/// one only makes a call if it may be the last. The result and the allocations
+/// stay the same, and everything is freed.
 #[test]
 fn calls_runtime_only_to_free_inline_claims() {
     let program = pushes(100);
@@ -428,10 +429,12 @@ fn calls_runtime_only_to_free_inline_claims() {
     assert_eq!(counted.allocations, called.allocations);
 }
 
-/// A machine program destructuring two cells of a pair of cells and a
-/// count: one held once, whose block is freed with its second field, and
-/// one held twice, whose fields are claimed. It answers three, four and
-/// three, read out of what each left: 10.
+/// Builds a program that destructures two cells, each a pair of cells and a
+/// count.
+///
+/// The first is unshared, so its block is freed when its fields are read. The
+/// second is shared, so its fields are claimed. The program returns 10, the
+/// sum of the numbers read from both.
 fn destructured() -> Program {
     let (mut p, main) = test_support::program("main");
     let wrap = p.declare("wrap", &[Class::Cell(CELLS)], &[Class::Cell(CELLS)]);
@@ -467,10 +470,11 @@ fn destructured() -> Program {
     p
 }
 
-/// A cell given up right after its fields are read out and claimed is
-/// freed without counting them where nothing else holds it, and has them
-/// claimed where something does: either way the result is the same and
-/// everything is freed.
+/// A cell can be released right after its fields are read and claimed.
+///
+/// If the cell is unshared, it is freed and the fields' claims are passed on
+/// without counting. If it is shared, the fields get new claims. The result is
+/// the same, and everything is freed.
 #[test]
 fn transfers_field_claims_from_unique_cell() {
     let program = destructured();
@@ -479,6 +483,6 @@ fn transfers_field_claims_from_unique_cell() {
         run_machine_counting(&program, natural::ReferenceCounts::Inline);
     assert_eq!(result, [BigUint::from(10u8)]);
     assert_eq!(evaluated_result, result);
-    // Two cells are built in the blocks of ones taken apart.
+    // Two of the cells reuse the blocks of the destructured ones.
     assert_eq!(counted.allocations + 2, called.allocations);
 }

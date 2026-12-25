@@ -1,16 +1,16 @@
 use super::{Class, Holds, Program, TypeId};
 
-/// The program validated with its types checked. [`super::validate`] checks
-/// types only in a build with debug assertions, and these tests are about
-/// that check, so they hold in a release build too.
+/// Validates the program and always checks its types. [`super::validate`]
+/// checks types only with debug assertions, so without this these tests would
+/// fail in a release build.
 fn validate(program: &Program) -> Result<(), String> {
     super::validate(program)?;
     super::types::check(program)
 }
 
-/// A program whose entry builds a cell of type `Parent` holding a cell of
-/// type `A`, and reads that leaf back as `read`, which names `A` as the
-/// type numbered 1 and a buffer type as the type numbered 2.
+/// A program that builds a cell of type `A` inside a cell of type `Parent`, and
+/// reads it back with the class `read` returns. `read` receives the ID of `A`,
+/// which is 1. The type with ID 2 is a list.
 fn read_back(read: fn(TypeId) -> Class) -> Result<(), String> {
     let (mut p, main) = Program::new("main");
     let [parent, a] = ["Parent", "A"].map(|name| p.declare_type(name, Holds::Cells));
@@ -33,8 +33,9 @@ fn accepts_field_read_as_the_type_built() {
     assert_eq!(read_back(Class::Cell), Ok(()));
 }
 
-/// The arm of a constructor the program never builds may read its fields
-/// as any type: another constructor laid out alike may hold another.
+/// Reading a field as a type that no built constructor holds is accepted. The
+/// code may be the arm of another constructor with the same layout, which the
+/// program never builds.
 #[test]
 fn accepts_field_read_as_a_type_no_constructor_built_holds() {
     assert_eq!(read_back(|_| Class::Cell(TypeId(0))), Ok(()));
@@ -46,8 +47,9 @@ fn rejects_cell_leaf_read_as_a_buffer() {
     assert!(error.contains("read from a leaf of Cell"), "{error}");
 }
 
-/// A cell of type `Parent` with tag 0 holding an `A`, and one with tag
-/// `second` holding a `B`, laid out alike.
+/// A program that builds two cells of type `Parent` with the same layout. One
+/// has tag 0 and holds an `A`, and the other has the tag `second` and holds a
+/// `B`.
 fn two_constructors(second: u32) -> Result<(), String> {
     let (mut p, main) = Program::new("main");
     let [parent, a, b_type] = ["Parent", "A", "B"].map(|name| p.declare_type(name, Holds::Cells));
@@ -64,8 +66,8 @@ fn two_constructors(second: u32) -> Result<(), String> {
     validate(&p)
 }
 
-/// A JSON value's string and array are laid out alike and hold buffers of
-/// two types.
+/// For example, the string and the array of a JSON value have the same layout
+/// but hold buffers of two types.
 #[test]
 fn accepts_constructors_laid_out_alike_holding_two_types() {
     assert_eq!(two_constructors(1), Ok(()));
@@ -80,7 +82,8 @@ fn rejects_constructor_built_holding_two_types() {
     );
 }
 
-/// Two types laid out alike share a shape, and each holds its own.
+/// Two types with the same layout share a shape, but each can hold a different
+/// type.
 #[test]
 fn accepts_types_sharing_a_shape() {
     let (mut p, main) = Program::new("main");
@@ -146,8 +149,8 @@ fn rejects_buffer_type_held_by_a_cell() {
     assert!(error.contains("names `List(A)`"), "{error}");
 }
 
-/// A program whose `take` reads a cell as `taken` and whose entry passes it
-/// one of `passed`, each chosen from the types `A`, `B`, `C` and the slot
+/// A program that passes a cell of type `passed` to a function whose parameter
+/// has type `taken`. Both are indexes into the types `A`, `B`, `C` and the slot
 /// type of `A` and `B`, in that order.
 fn passed_as(passed: usize, taken: usize) -> Result<(), String> {
     let (mut p, main) = Program::new("main");
@@ -187,8 +190,8 @@ fn rejects_slot_read_as_a_type_not_its_member() {
     assert!(error.contains("Cell(2) read as Cell(3)"), "{error}");
 }
 
-/// A cell of type `Parent` built twice with one tag, holding an `A` and
-/// then a `B`, where `slot` says whether a slot type has both.
+/// A program that builds two cells of type `Parent` with the same tag, one
+/// holding an `A` and one a `B`. If `slot` is set, a slot type covers both.
 fn one_leaf_holding_two_types(slot: bool) -> Result<(), String> {
     let (mut p, main) = Program::new("main");
     let [parent, a, b_type] = ["Parent", "A", "B"].map(|name| p.declare_type(name, Holds::Cells));

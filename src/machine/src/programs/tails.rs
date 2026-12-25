@@ -1,7 +1,7 @@
-//! Functions calling each other in tail position, `steps` times.
+//! Functions that call each other in tail position, `steps` times.
 //!
-//! A test makes `steps` more than its target's stack has frames for. Each
-//! program exits with a number below 97, which [`all`] gives.
+//! A test chooses more `steps` than the target's stack has room for. Each
+//! program exits with a status below 97, which [`all`] lists.
 
 use crate::ir::Class::{self, Word};
 use crate::ir::{Binary, Builder, FunctionId, Offset, Program, Relation, ValueId, Width};
@@ -10,7 +10,7 @@ fn word(b: &mut Builder, value: u64) -> ValueId {
     b.constant(Word, value)
 }
 
-/// `(total + added) % 97`, so that no total outgrows a 16-bit word.
+/// Computes `(total + added) % 97`, which always fits in a 16-bit word.
 fn added(b: &mut Builder, total: ValueId, added: u64) -> ValueId {
     let added = word(b, added);
     let sum = b.binary(Binary::Add, total, added);
@@ -18,8 +18,8 @@ fn added(b: &mut Builder, total: ValueId, added: u64) -> ValueId {
     b.binary(Binary::Mod, sum, modulus)
 }
 
-/// Where `n` is zero, what `done` makes; otherwise what `going` makes of
-/// `n - 1`, which is the call in tail position.
+/// Returns the values of `done` if `n` is zero, and otherwise those of
+/// `going(n - 1)`, which makes the tail call.
 fn counted(
     b: &mut Builder,
     n: ValueId,
@@ -45,8 +45,8 @@ fn counted(
     )
 }
 
-/// `down(n, total)` and `across(n, total)` count `n` down by turns, each
-/// adding to the total and handing it to the other.
+/// `down(n, total)` and `across(n, total)` call each other with `n - 1` and a
+/// larger total.
 #[must_use]
 pub fn counts_by_turns(steps: u64) -> Program {
     let (mut program, main) = Program::new("main");
@@ -76,15 +76,15 @@ pub fn counts_by_turns(steps: u64) -> Program {
     program
 }
 
-/// Two functions counting down by turns, each passing the other a new box.
+/// Two functions that count down by calling each other, each time with a new
+/// box.
 ///
-/// `boxing(n, box)` and `unboxing(n, box)` read the total from the box they
-/// are given. The caller holds a claim to the box it builds, which goes
-/// with the box.
+/// `boxing(n, box)` and `unboxing(n, box)` read the total from their box. The
+/// caller owns the box that it builds, and passes its claim on with it.
 ///
-/// One box holds the total once and the other twice, so that neither
-/// function rebuilds the box it is given in place, which would own it
-/// anyway.
+/// One kind of box stores the total once and the other twice. A function can
+/// therefore never reuse the box it is passed for the one it builds, which
+/// would make it own the box in any case.
 #[must_use]
 pub fn passes_boxes_by_turns(steps: u64) -> Program {
     let (mut program, main) = super::program("main");
@@ -121,9 +121,11 @@ pub fn passes_boxes_by_turns(steps: u64) -> Program {
     program
 }
 
-/// `wide` takes ten words and `narrow` five, more than any target passes
-/// in registers, and both return seven, more than any returns in them:
-/// each hands the other its words turned round.
+/// `wide` takes ten words and `narrow` five, which is more than any target
+/// passes in registers. Both return seven, which is more than any target
+/// returns in registers.
+///
+/// They call each other with the words in a different order.
 #[must_use]
 pub fn passes_many_by_turns(steps: u64) -> Program {
     let (mut program, main) = Program::new("main");
@@ -162,7 +164,8 @@ pub fn passes_many_by_turns(steps: u64) -> Program {
     program
 }
 
-/// The sum of each of `words` times its place, counted from one, mod 97.
+/// Computes the sum of each word times its position, counted from one, modulo
+/// 97.
 fn weighed(b: &mut Builder, words: &[ValueId]) -> ValueId {
     let mut total = word(b, 0);
     for (at, &value) in (1..).zip(words) {
@@ -190,10 +193,11 @@ fn define_wide(program: &mut Program, wide: FunctionId, narrow: FunctionId) {
     });
 }
 
-/// A call of a function that becomes another destroys what that one does.
+/// Tests that a call clobbers the registers of the function that the callee
+/// tail-calls.
 ///
-/// The entry keeps twelve words across a call of `passing`, which does
-/// nothing but become `busy`, which holds twelve words of its own at once.
+/// The entry keeps twelve words across a call of `passing`. That function only
+/// tail-calls `busy`, which needs twelve words of its own at once.
 #[must_use]
 pub fn keeps_words_across_a_call_that_becomes_another(steps: u64) -> Program {
     let (mut program, main) = Program::new("main");
@@ -213,7 +217,7 @@ pub fn keeps_words_across_a_call_that_becomes_another(steps: u64) -> Program {
         let result = b.call(busy, args);
         b.ret(&result);
     });
-    // Read from a global, so that nothing the entry keeps is a constant.
+    // Read from a global, so that the words the entry keeps aren't constants.
     let start = program.global(&(steps % 97).to_le_bytes());
     program.define(main, |b, _| {
         let at = b.address_of(start);
@@ -243,7 +247,7 @@ fn weigh(words: &[u64]) -> u64 {
     (1..).zip(words).map(|(at, value)| at * value).sum::<u64>() % 97
 }
 
-/// Every program here, at `steps`, with the status it exits with.
+/// Returns every program of this module, with its name and its exit status.
 #[must_use]
 pub fn all(steps: u64) -> [(&'static str, Program, u64); 4] {
     [

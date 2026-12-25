@@ -1,8 +1,8 @@
 use super::contract::decide_passing;
 use super::*;
 
-/// `keep` returns the natural it is passed, so it owns it; `read` returns a
-/// word, so it borrows it. Both are marked inert.
+/// `keep` owns its parameter because it returns it. `read` borrows its
+/// parameter because it returns only a word. Both are marked inert.
 fn keeping_and_reading() -> (Program, FunctionId, FunctionId) {
     let (mut p, main) = Program::new("main");
     let keep = p.declare("keep", &[Class::Natural], &[Class::Natural]);

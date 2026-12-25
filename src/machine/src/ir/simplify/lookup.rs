@@ -1,4 +1,5 @@
-//! A dense choice of constants small enough to index within one word.
+//! Replaces a choice between constants by an index into a table that fits in
+//! one word.
 
 use super::{
     Binary, Builder, Class, Direction, Op, RegionId, Simplify, ValueId, Wrote, rewrite, wrap,
@@ -56,8 +57,9 @@ impl Wrote<'_> {
             return None;
         };
         let bits = self.source.class(index).width()?;
-        // Cover every bit pattern, including the final default. Leave
-        // binary choices to ordinary branch and select lowering.
+        // The branches must cover every value of the index, with the last one
+        // as the default. A choice between two values is left to ordinary
+        // branches and selects.
         if !(2..=6).contains(&bits) || stride > word >> bits {
             return None;
         }

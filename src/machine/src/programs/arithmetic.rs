@@ -1,12 +1,14 @@
-//! Shared executable arithmetic checks.
+//! Arithmetic checks as programs that run on the target.
 //!
-//! Calls take runtime parameters, not folded Barb constants. Each program returns zero only if every full-width
-//! answer agrees, so checking an eight-bit process status loses no coverage.
+//! The operands are run-time parameters, so Barb can't fold the operations.
+//! Each program returns the number of wrong results, compared at full width.
+//! There are few enough cases that the count fits an eight-bit exit status.
 
 use crate::ir::{Binary, Class, Direction, Program, Relation};
 
-/// Boundary checks at a target-supported width. No multiplication here
-/// overflows its declared class; division includes the unsigned high bit.
+/// Checks an operation at the boundary values of a width that the target
+/// supports. No product overflows its declared class. The divisions include
+/// values with the high bit set.
 #[must_use]
 pub fn boundaries(bits: u16, op: Binary) -> Program {
     if bits == 0 {
@@ -39,10 +41,10 @@ pub fn boundaries(bits: u16, op: Binary) -> Program {
     cases(bits, op, &pairs)
 }
 
-/// Execute a collection of valid inputs through one arithmetic function.
+/// Runs valid inputs through one arithmetic function.
 ///
-/// The expected value is the third parameter (RDX under System V), and
-/// remains live across the multiply/divide's implicit register clobber.
+/// The expected result is the third parameter, which System V passes in RDX. It
+/// is still needed after a multiply or a divide, and those overwrite RDX.
 ///
 /// # Panics
 /// If an input overflows u64 arithmetic or subtraction is not guarded.
@@ -74,7 +76,6 @@ pub fn cases(bits: u16, op: Binary, pairs: &[(u64, u64)]) -> Program {
     program
 }
 
-/// What `op` answers for `left` and `right`.
 fn expected(op: Binary, left: u64, right: u64) -> u64 {
     match op {
         Binary::Mul => left.checked_mul(right).expect("a fitting product"),
@@ -97,11 +98,11 @@ fn expected(op: Binary, left: u64, right: u64) -> u64 {
     }
 }
 
-/// Runtime byte products observed only after reduction modulo 256.
+/// Multiplies bytes and reads the products modulo 256.
 ///
-/// The product itself is wide enough for both inputs. Its explicit conversion
-/// permits a target to calculate only the low byte; `Fixed` alone never makes
-/// arithmetic wrap.
+/// The product's class is wide enough for both inputs. The explicit conversion
+/// to a byte lets a target compute only the low byte. A fixed-width class alone
+/// never makes arithmetic wrap.
 ///
 /// # Panics
 /// If the fixed test corpus cannot fit in a machine word.
@@ -144,10 +145,10 @@ pub fn byte_products() -> Program {
     program
 }
 
-/// Average two bytes in widened natural arithmetic.
+/// Averages two bytes through a nine-bit sum.
 ///
-/// The nine-bit sum is divided before the result returns to eight bits. This
-/// differs from adding modulo 256 and then dividing whenever the sum carries.
+/// The sum is halved before it is converted back to eight bits. If the sum
+/// carries, adding modulo 256 and then halving gives another result.
 ///
 /// # Panics
 /// If the fixed test corpus cannot fit in a machine word.
@@ -191,8 +192,8 @@ pub fn widened_byte_average() -> Program {
     program
 }
 
-/// An odd-width explicit truncation, followed by a product that needs a
-/// wider class. Promotion must not truncate to the operand's old width.
+/// Truncates to seven bits, then squares the result in a wider class. Widening
+/// the operand must not truncate it to its old width.
 #[must_use]
 pub fn odd_conversion() -> Program {
     let small = Class::fixed(7);
@@ -216,9 +217,9 @@ pub fn odd_conversion() -> Program {
     program
 }
 
-/// A truncation to nine bits, converted again to a class it already fits,
-/// then read whole. The second conversion takes nothing off, so the first
-/// must, though the second keeps no more bits than it.
+/// Truncates to nine bits, then converts to a class that the result already
+/// fits. The second conversion drops no bits, so the target must not skip the
+/// first one, even though the second class is no wider.
 #[must_use]
 pub fn narrows_before_a_conversion_that_keeps() -> Program {
     let nine = Class::fixed(9);
@@ -245,8 +246,8 @@ pub fn narrows_before_a_conversion_that_keeps() -> Program {
     program
 }
 
-/// Runtime word parameters narrowed to Fixed0 and promoted back to Word.
-/// Full-word comparisons check that both bytes are cleared even on the 6502.
+/// Converts words to `Fixed0`, which has no bits, and back to a word. Comparing
+/// the whole word checks that the 6502 clears both bytes.
 #[must_use]
 pub fn zero_conversion() -> Program {
     let (mut program, main) = Program::new("main");
@@ -272,10 +273,10 @@ pub fn zero_conversion() -> Program {
     program
 }
 
-/// A division and a remainder by zero, the divisor a call's second result.
+/// Divides by zero, where the divisor is the second result of a call.
 ///
-/// A target that marks a call's later results by their place must not read
-/// that place as the number, or it divides with no guard for zero.
+/// A target that identifies a call's later results by position must not read
+/// that position as the divisor. It would then omit the test for zero.
 #[must_use]
 pub fn divides_by_a_later_call_result() -> Program {
     let (mut program, main) = Program::new("main");
@@ -297,10 +298,10 @@ pub fn divides_by_a_later_call_result() -> Program {
     program
 }
 
-/// Sums of two constants, one of them zero, each read after it is computed.
+/// Adds zero and a constant, in both orders, and reads each sum.
 ///
-/// A target may give such a sum no instruction of its own, and must still
-/// leave it where its reader looks.
+/// A target may emit no instruction for such a sum. The result must still be
+/// where its reader expects it.
 #[must_use]
 pub fn adds_constants_to_zero() -> Program {
     let (mut program, main) = Program::new("main");
@@ -321,12 +322,12 @@ pub fn adds_constants_to_zero() -> Program {
     program
 }
 
-/// A word narrowed to a byte in one arm of a branch, where the word and the
-/// branch's result are each still needed after a call. Returns the number
-/// of inputs whose low byte did not come back.
+/// Narrows a word to a byte in one arm of a branch. Both the word and the
+/// branch's result are still needed after a call. Returns the number of inputs
+/// that gave the wrong low byte.
 ///
-/// A target with few registers keeps both in memory, and must write the
-/// byte to the result although nothing about it changed.
+/// A target with few registers keeps both in memory. It must write the byte to
+/// the result even though the byte itself is unchanged.
 #[must_use]
 pub fn narrows_across_calls() -> Program {
     let byte = Class::fixed(8);
@@ -368,12 +369,11 @@ pub fn narrows_across_calls() -> Program {
     program
 }
 
-/// A value added to itself, where the low byte carries into the high one.
+/// Adds a value to itself, with a carry from the low byte to the high one.
 ///
-/// A doubling is a shift, and a target that says so has to put the bit
-/// leaving one byte into the next; only an input with a bit in the top of its
-/// low byte says whether it does. The value arrives as a parameter, because
-/// two constants are added before the program runs and nothing is shifted.
+/// A target may lower this to a shift, which has to move the top bit of the low
+/// byte into the next byte. The value is a parameter, because the sum of two
+/// constants would be folded.
 ///
 /// # Panics
 /// If there are more cases than a count can hold.
@@ -390,8 +390,8 @@ pub fn doubles_across_bytes() -> Program {
     });
     program.define(main, |b, _| {
         let mut passed = b.constant(Class::Word, 0);
-        // Nothing to carry, the lowest bit that carries, a byte of them, and
-        // every bit the narrow class holds.
+        // No carry, the lowest bit that carries, a full low byte, and every bit
+        // of the narrow class.
         let cases = [
             (0x0034, 0x0068),
             (0x0080, 0x0100),
@@ -414,13 +414,11 @@ pub fn doubles_across_bytes() -> Program {
     program
 }
 
-/// Products and quotients by powers of two, which every target has an
-/// instruction for and reads as a shift.
+/// Multiplies and divides by powers of two, which targets lower to shifts.
 ///
-/// The distances sit either side of a byte, because a target holding this in
-/// two bytes moves the halves one at a time and the boundary between them is
-/// where a bit has to cross. Going down, a value with bits below the
-/// distance says they are dropped rather than carried anywhere.
+/// The distances are below, at and above eight bits. A target that keeps the
+/// value in two bytes shifts them one at a time, and bits have to cross between
+/// them. The divided value also has low bits that must be dropped.
 ///
 /// # Panics
 /// If there are more cases than a count can hold.
@@ -450,12 +448,12 @@ pub fn shifts_by_powers_of_two() -> Program {
     program.define(main, |b, _| {
         let mut passed = b.constant(Class::Word, 0);
         for &(by, up, down) in &checks {
-            // Three, so that going up puts a bit in every byte it reaches.
+            // With two bits set, a left shift can cross the byte boundary.
             let args = [b.constant(wide, 3), b.constant(wide, 3 << by)];
             let status = b.call_one(up, &args);
             passed = b.binary(Binary::Add, passed, status);
-            // Odd and high, so that going down drops bits off the bottom and
-            // brings bits across the boundary.
+            // This value has low bits to drop and high bits that cross the byte
+            // boundary.
             let args = [b.constant(wide, 0xBEEF), b.constant(wide, 0xBEEF >> by)];
             let status = b.call_one(down, &args);
             passed = b.binary(Binary::Add, passed, status);
@@ -470,14 +468,12 @@ pub fn shifts_by_powers_of_two() -> Program {
     program
 }
 
-/// A byte doubled, and then the number it was doubled from read again.
+/// Doubles a byte, then reads the original number again.
 ///
-/// Doubling a byte can be one shift, which leaves a result where the number
-/// that went in was. A target keeping track of what it has to hand has to say
-/// so, or the next read of that same number is left out as already there and
-/// the shifted answer stands in for it. Every operand here is known before
-/// the program runs on purpose: it is the number believed to be to hand that
-/// goes stale, so a runtime one would not say this.
+/// A target can double a byte with one shift, which overwrites the register
+/// that held the number. If the target tracks which values its registers hold,
+/// it must forget that one. Otherwise the next read gets the doubled value. The
+/// operands are constants because the bug is in reusing a loaded constant.
 #[must_use]
 pub fn doubles_then_reads_the_same_number() -> Program {
     let byte = Class::fixed(8);
@@ -496,9 +492,11 @@ pub fn doubles_then_reads_the_same_number() -> Program {
     program
 }
 
-/// Enough live products to occupy the 6502 home that once overlapped ARGC.
-/// Arithmetic must preserve platform state, not only its own answers: the
-/// count, run as one, is read after every product.
+/// Keeps enough products live to use the 6502 location that once overlapped the
+/// argument count. Arithmetic must not change platform state.
+///
+/// The program is run with an argument count of one, which is compared after
+/// all the products.
 #[must_use]
 pub fn preserves_host_count() -> Program {
     let (mut program, main) = Program::new("main");
