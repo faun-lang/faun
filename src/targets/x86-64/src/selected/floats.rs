@@ -275,9 +275,7 @@ fn converts(
 fn constants(draft: &Draft<Extra, Reg>) -> Vec<Option<u64>> {
     let mut constants = vec![None; draft.widths.len()];
     for inst in &draft.instructions {
-        if let (Opcode::Constant, Immediate::Integer(number), Some(result)) =
-            (inst.opcode, inst.immediate, inst.result)
-        {
+        if let Some((result, number)) = inst.constant() {
             constants[result.index()] = Some(number);
         }
     }

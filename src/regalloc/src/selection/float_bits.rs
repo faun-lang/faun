@@ -88,9 +88,7 @@ impl<X: Copy + Eq, R: 'static> Draft<X, R> {
     fn bitwise_with_constants(&self) -> Vec<(FloatBits, VReg)> {
         let mut constants = vec![None; self.widths.len()];
         for inst in &self.instructions {
-            if let (Opcode::Constant, Immediate::Integer(number), Some(result)) =
-                (inst.opcode, inst.immediate, inst.result)
-            {
+            if let Some((result, number)) = inst.constant() {
                 constants[result.index()] = Some(number);
             }
         }

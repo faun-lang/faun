@@ -120,9 +120,7 @@ pub(super) fn hoist(selector: &mut Selector<'_, X86>) {
 fn literals(draft: &Draft<Extra, Reg>) -> Vec<Option<Literal>> {
     let mut literals = vec![None; draft.widths.len()];
     for inst in &draft.instructions {
-        if let (Opcode::Constant, Immediate::Integer(number), Some(result)) =
-            (inst.opcode, inst.immediate, inst.result)
-        {
+        if let Some((result, number)) = inst.constant() {
             literals[result.index()] = Some((number, draft.widths[result.index()]));
         }
     }

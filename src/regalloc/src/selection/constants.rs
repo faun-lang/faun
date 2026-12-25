@@ -52,9 +52,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         for block in &self.blocks {
             for &inst in &block.instructions {
                 let inst = self.instructions[inst];
-                if let (Opcode::Constant, Immediate::Integer(_), Some(result)) =
-                    (inst.opcode, inst.immediate, inst.result)
-                {
+                if let Some((result, _)) = inst.constant() {
                     constant[result.index()] = true;
                 }
             }
@@ -92,9 +90,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         for (home, block) in self.blocks.iter_enumerated() {
             for &inst in &block.instructions {
                 let inst = self.instructions[inst];
-                if let (Opcode::Constant, Immediate::Integer(number), Some(result)) =
-                    (inst.opcode, inst.immediate, inst.result)
-                {
+                if let Some((result, number)) = inst.constant() {
                     written.0[result.index()] = Some(Constant { home, number });
                     any = true;
                 }
@@ -141,8 +137,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         for block in &self.blocks {
             for &id in &block.instructions {
                 let inst = self.instructions[id];
-                if let (Opcode::Constant, Immediate::Integer(_), Some(result)) =
-                    (inst.opcode, inst.immediate, inst.result)
+                if let Some((result, _)) = inst.constant()
                     && reads[result.index()] == 1
                 {
                     lone[result.index()] = Some(id);

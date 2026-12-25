@@ -215,6 +215,15 @@ impl<X> Inst<X> {
             _ => None,
         }
     }
+
+    /// The value it writes a whole number to, and the number.
+    #[must_use]
+    pub const fn constant(&self) -> Option<(VReg, u64)> {
+        match (&self.opcode, self.immediate, self.result) {
+            (Opcode::Constant, Immediate::Integer(number), Some(result)) => Some((result, number)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

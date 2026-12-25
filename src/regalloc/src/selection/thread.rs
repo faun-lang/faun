@@ -245,9 +245,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
     fn numbers(&self) -> Numbers {
         let mut numbers = vec![None; self.widths.len()];
         for inst in &self.instructions {
-            if let (Opcode::Constant, Immediate::Integer(number), Some(result)) =
-                (inst.opcode, inst.immediate, inst.result)
-            {
+            if let Some((result, number)) = inst.constant() {
                 numbers[result.index()] = Some(number);
             }
         }
