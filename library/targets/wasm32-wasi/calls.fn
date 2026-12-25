@@ -23,6 +23,7 @@ export {
   flags,
   rights,
   open_error,
+  rename_error,
   read_error,
   write_error,
   close_error,
@@ -105,6 +106,11 @@ open_error(58) -> Unsupported
 open_error(63) -> Denied
 open_error(76) -> Escapes
 open_error(code) -> Other(code)
+
+rename_error : Nat -> OpenError
+rename_error(55) -> AlreadyExists
+rename_error(75) -> Unsupported
+rename_error(code) -> open_error(code)
 
 read_error : Nat -> ReadError
 read_error(31) -> IsADirectory

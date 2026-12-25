@@ -271,6 +271,8 @@ pub(crate) const ROUTINES: Routines = &[
     ("read_at!", read_at),
     ("write_at!", write_at),
     ("open!", open),
+    ("open_with!", open_with),
+    ("set_information!", set_information),
     ("size!", size),
     ("read_console!", read_console),
     ("command_unit!", command_unit),
@@ -540,6 +542,8 @@ const OPEN_EXISTING: u64 = 3;
 /// Opening a directory needs it.
 const FILE_FLAG_BACKUP_SEMANTICS: u64 = 0x0200_0000;
 const FILE_ATTRIBUTE_NORMAL: u64 = 0x80;
+/// `FILE_OPEN`, which creates nothing.
+const ONLY_OPEN: u64 = 1;
 /// `FILE_SYNCHRONOUS_IO_NONALERT` and `FILE_NON_DIRECTORY_FILE`.
 const OPEN_OPTIONS: u64 = 0x60;
 const OBJECT_ATTRIBUTES_BYTES: u64 = 48;
@@ -561,11 +565,42 @@ const UNICODE_STRING: u32 = 32;
 const OBJECT_ATTRIBUTES: u32 = 48;
 const FRAME_BYTES: u32 = 96;
 
+/// What `NtCreateFile` does with a file that is there, or is not, the access
+/// asked for, and its options.
+#[derive(Clone, Copy)]
+struct OpenHow {
+    flags: VReg,
+    access: VReg,
+    options: VReg,
+}
+
 /// Opens the UTF-16 path beneath the working directory, with the flags as
-/// how to create it and the mode as the access asked for. Its error is the
-/// low half of an `NTSTATUS`, negated.
+/// how to create it and the mode as the access asked for.
 fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let (path, length, flags, mode) = (args[0], args[1], args[2], args[3]);
+    let options = builder.word(OPEN_OPTIONS);
+    let how = OpenHow {
+        flags: args[2],
+        access: args[3],
+        options,
+    };
+    open_path(builder, args[0], args[1], how)
+}
+
+/// Opens what is at the UTF-16 path beneath the working directory, with the
+/// access and the options.
+fn open_with(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(ONLY_OPEN);
+    let how = OpenHow {
+        flags,
+        access: args[2],
+        options: args[3],
+    };
+    open_path(builder, args[0], args[1], how)
+}
+
+/// Opens the UTF-16 path of `length` bytes. Its error is the low half of an
+/// `NTSTATUS`, negated.
+fn open_path(builder: &mut Builder, path: VReg, length: VReg, how: OpenHow) -> VReg {
     let most = builder.word(PATH_BYTES);
     let long = builder.below(most, length);
     let (long, fits) = builder.branch(long);
@@ -586,17 +621,36 @@ fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
     let missing = builder.block();
     builder.enter(found);
     describe_path(builder, directory, length);
-    let status = open_beneath(builder, flags, mode);
+    let status = open_beneath(builder, how);
     call(builder, Import::CloseHandle, &[directory]);
     let handle = builder.local_at(FRAME_BYTES, HANDLE);
     let handle = builder.load(Width::Word, handle, 0);
+    let opened = unless_failed(builder, status, handle);
+    let found = builder.block();
+    builder.join(&[(long, invalid), (missing, denied), (found, opened)])
+}
+
+/// `value`, or the low half of `status`, negated, where that is an error.
+fn unless_failed(builder: &mut Builder, status: VReg, value: VReg) -> VReg {
     let status = builder.low_half(status);
     let failed = builder.shift_down(status, 31);
     let error = builder.and_by(status, 0xFFFF);
     let error = builder.negate(error);
-    let opened = builder.select(failed, error, handle);
-    let found = builder.block();
-    builder.join(&[(long, invalid), (missing, denied), (found, opened)])
+    builder.select(failed, error, value)
+}
+
+/// Changes an open file by a structure of the class the last operand names.
+/// Windows reads one only from an aligned address, and a list of bytes may
+/// start at any, so it is copied to where a path would be.
+fn set_information(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (file, bytes, length, class) = (args[0], args[1], args[2], args[3]);
+    let copy = builder.kept(PATH);
+    builder.copy(bytes, copy, length);
+    let status = builder.local(16);
+    let args = [file, status, copy, length, class];
+    let status = call(builder, Import::NtSetInformationFile, &args);
+    let none = builder.word(0);
+    unless_failed(builder, status, none)
 }
 
 /// A handle of the working directory, or all ones where it cannot be had.
@@ -639,7 +693,12 @@ fn describe_path(builder: &mut Builder, directory: VReg, length: VReg) {
 }
 
 /// Opens the described path, and returns an `NTSTATUS`.
-fn open_beneath(builder: &mut Builder, flags: VReg, mode: VReg) -> VReg {
+fn open_beneath(builder: &mut Builder, how: OpenHow) -> VReg {
+    let OpenHow {
+        flags,
+        access,
+        options,
+    } = how;
     let handle = builder.local_at(FRAME_BYTES, HANDLE);
     let none = builder.word(0);
     builder.store(Width::Word, handle, 0, none);
@@ -647,14 +706,14 @@ fn open_beneath(builder: &mut Builder, flags: VReg, mode: VReg) -> VReg {
     let status = builder.local_at(FRAME_BYTES, STATUS_BLOCK);
     let args = [
         handle,
-        mode,
+        access,
         attributes,
         status,
         builder.word(0),
         builder.word(FILE_ATTRIBUTE_NORMAL),
         builder.word(SHARE_ALL),
         flags,
-        builder.word(OPEN_OPTIONS),
+        options,
         builder.word(0),
         builder.word(0),
     ];

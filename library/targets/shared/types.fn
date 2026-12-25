@@ -63,7 +63,7 @@ Kind = [Regular, Folder, Link, Special]
 # the length of the target path in bytes.
 Info = {kind: Kind, size: Nat}
 
-# A failure to open a file or directory.
+# A failure to open a file or directory, or to rename or remove a file.
 OpenError = [
   Missing,
   Denied,

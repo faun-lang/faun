@@ -13,5 +13,6 @@ mod network;
 mod png;
 mod png_encode;
 mod reader;
+mod renaming;
 mod standard_containers;
 mod standard_list;

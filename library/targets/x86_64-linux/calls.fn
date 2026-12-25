@@ -72,7 +72,9 @@ export {
   watch_stops!,
   is_waiting,
   accepts_again,
+  folder_flags,
   open_error,
+  rename_error,
   directory_error,
   read_error,
   write_error,
@@ -146,6 +148,11 @@ flags(Writing(CreateNew)) -> 524481
 flags(Editing(Existing)) -> 524290
 flags(Editing(ExistingOrNew)) -> 524354
 
+# The flags to open a directory with, to name something in it:
+# `O_PATH | O_DIRECTORY | O_CLOEXEC`, which needs no permission to list it.
+folder_flags : Nat
+folder_flags = 2686976
+
 # Who may read and write a file a mode makes, before the umask: anyone, and
 # zero for a mode that makes none, which is what Linux asks of one.
 rights : Access -> Nat
@@ -165,6 +172,13 @@ open_error(28) -> NoSpace
 open_error(95) -> Unsupported
 open_error(122) -> NoSpace
 open_error(code) -> Other(code)
+
+# What renaming met. Each directory is open already, so 18 is only that they
+# are on different file systems.
+rename_error : Nat -> OpenError
+rename_error(18) -> Unsupported
+rename_error(39) -> AlreadyExists
+rename_error(code) -> open_error(code)
 
 # What listing or inspecting a directory met: an entry or the directory
 # removed, or not the program's to read.
