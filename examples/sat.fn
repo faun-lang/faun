@@ -1,17 +1,15 @@
-# A SAT solver in the style of DPLL: choose a literal, assume it, simplify
-# the formula, and assume its opposite too. A literal standing alone in its
-# clause is chosen first: its opposite empties that clause at once, so unit
-# propagation needs no code of its own.
+# A SAT solver in the style of DPLL. It chooses a literal, assumes it and
+# simplifies the formula, then does the same with its opposite. A literal that
+# is alone in its clause is chosen first. Its opposite empties that clause and
+# ends the branch at once, so unit propagation needs no code of its own.
 #
-# `models` returns every model, the first branch's before the second's, and
-# `solve` asks for the first of them. Only the first is read, so the
-# compiler builds no more than that: the second branch is searched only
-# where the first finds nothing.
+# `models` returns every model, with those of the first branch before those of
+# the second, and `solve` returns the first model. Only the first is read, so
+# the compiler searches the second branch only where the first has no model.
 #
-# The solver works over any variables that can be compared, as SAT-MICRO by
-# Conchon, Kanig and Lescuyer works over any ordered type. Run, it colours
-# the map of Australia in three colours, a variable for each region in each
-# colour.
+# The variables can have any type with equality. SAT-MICRO by Conchon, Kanig and
+# Lescuyer works over any ordered type. The program colours the map of Australia
+# in three colours, with a variable for each region in each colour.
 
 Literal(v) : [Yes(v), Not(v)].(
   # The opposite literal, written `-literal`.
@@ -30,13 +28,14 @@ Formula(v) = List(Clause(v))
 
 Model(v) = List(Literal(v))
 
-# What is left to hold once `literal` does: a clause it satisfies goes, and
-# its opposite is struck from the rest.
+# Returns the formula left to satisfy once `literal` holds. The clauses that
+# contain it are dropped, and its opposite is removed from the rest.
 assume : (Formula(v), Literal(v)) -> Formula(v) where Equatable(v)
 assume(formula, literal) ->
   formula.drop_if(.contains(literal)).map(.keep_if(|other| other != -literal))
 
-# The literal of a clause standing alone, or `first` where none does.
+# Returns the literal of the first clause that has only one, or `first` when
+# there is none.
 pick : (Formula(v), Literal(v)) -> Literal(v)
 pick([[unit], *], _) -> unit
 pick([_, *rest], first) -> pick(rest, first)
@@ -62,9 +61,9 @@ satisfiable(formula) -> !models(formula, []).is_empty()
 satisfies : (Model(v), Formula(v)) -> Bool where Equatable(v)
 satisfies(model, formula) -> formula.all(.any(|literal| model.contains(literal)))
 
-# Colouring a map: a variable for each region in each colour, the pair of
-# the two. Every region is some colour and at most one, and neighbours are
-# never the same.
+# Colours a map, with a variable for each region in each colour: the pair of the
+# two. Every region has exactly one colour, and neighbours have different
+# colours.
 
 Region : [WA, NT, SA, Q, NSW, V, T].(
   equals : (Region, Region) -> Bool
@@ -89,19 +88,19 @@ borders = [
 colours : List(Colour)
 colours = [Red, Green, Blue]
 
-# Each pair of a list's elements once, in order.
+# Returns each pair of a list's elements once, in order.
 pairs : List(a) -> List((a, a))
 pairs([]) -> []
 pairs([first, *rest]) -> rest.map(|other| (first, other)).concat(pairs(rest))
 
-# Each region is some colour, and at most one.
+# Requires a region to have exactly one colour.
 painted_once : (r, List(c)) -> Formula((r, c))
 painted_once(region, colours) -> [
   colours.map(|colour| Yes((region, colour))),
   *pairs(colours).map(|(a, b)| [Not((region, a)), Not((region, b))]),
 ]
 
-# Neighbours are never the same colour.
+# Requires neighbours to have different colours.
 apart : ((r, r), List(c)) -> Formula((r, c))
 apart((here, there), colours) ->
   colours.map(|colour| [Not((here, colour)), Not((there, colour))])
@@ -111,7 +110,7 @@ colouring(regions, borders, colours) -> regions
   .flat_map(|region| painted_once(region, colours))
   .concat(borders.flat_map(|border| apart(border, colours)))
 
-# Each region and the colour the model gives it.
+# Returns each region with the colour that the model gives it.
 legend : Model((Region, Colour)) -> Str
 legend(model) -> regions
   .map(|region| (
@@ -142,13 +141,13 @@ expect solve(colouring([1, 2, 3], pairs([1, 2, 3]), [Red, Green])) == Error(Unsa
 # Six ways to colour the mainland, and three for Tasmania.
 expect models(australia, []).size() == 18
 
-# Forty variables, each free either way, have 2^40 models. Asking for the
-# first stops at the first: a program may not rely on that, since leaving
-# unneeded evaluate is allowed but not promised, so this checks the
-# compiler does it.
+# Each of the forty variables is free, so there are 2^40 models, and this
+# finishes only if the search stops at the first. The compiler may skip values
+# that are never read, but the language does not promise it, so this checks that
+# it does.
 expect solve(List.range(40).map(|n| [Yes(n), Not(n)])).is_ok()
 
-# Whether there is a model at all stops at the first too.
+# `satisfiable` stops at the first model too.
 expect satisfiable(australia)
   & satisfiable(List.range(40).map(|n| [Yes(n), Not(n)]))
   & !satisfiable(colouring([1, 2, 3], pairs([1, 2, 3]), [Red, Green]))

@@ -194,3 +194,78 @@ fn buffer_release_walks_no_descriptor() {
     assert_eq!(give.count(Pattern::Loop), 1, "{give:?}");
     assert_eq!(give.count(Pattern::Binary(Binary::Mul)), 1, "{give:?}");
 }
+
+/// Each arm of `counted` changes one field of a node. The list of them all
+/// is kept, so every tree in it is shared when the next is made of it.
+const COUNTED_KEYS: &str = "
+    Tree : [Leaf, Node(Tree, U8, Nat, Tree)]
+
+    counted : (Tree, U8) -> Tree
+    counted(Leaf, key) -> Node(Leaf, key, 1, Leaf)
+    counted(Node(left, at, count, right), key) -> key.compare(at) is (
+      Lt then Node(counted(left, key), at, count, right)
+      Eq then Node(left, at, count + 1, right)
+      Gt then Node(left, at, count, counted(right, key))
+    )
+
+    counts : (Tree, List(Nat)) -> List(Nat)
+    counts(Leaf, after) -> after
+    counts(Node(left, _, count, right), after) -> counts(left, [count, *counts(right, after)])
+
+    main!(host) -> (
+      input = host.args!().get(1).ok_or([])
+      trees = input.fold([Leaf], |trees, key| trees.append(counted(trees.last().ok_or(Leaf), key)))
+      host.println!(trees.map(|tree| counts(tree, [])).inspect())
+      host.exit!(0)
+    )
+";
+
+/// A routine copies a node something else holds, so `counted` only builds
+/// the node of a new key itself.
+#[test]
+fn cell_changed_in_one_field_is_copied_by_a_call() {
+    let emitted = Emitted::of(Stage::Target, COUNTED_KEYS);
+    let counted = emitted.function("counted");
+    assert_eq!(counted.calls("cell.copy"), 1, "{counted:?}");
+    assert_eq!(counted.calls("cell.take"), 1, "{counted:?}");
+}
+
+#[test]
+fn cells_copied_for_a_change_leave_the_others_as_they_were() {
+    let package = support::Package::new("counted", COUNTED_KEYS);
+    let ran = faun(&["run"], &package.entry(), &["bacab"], b"");
+    let expected = "[[], [1], [1, 1], [1, 1, 1], [2, 1, 1], [2, 2, 1]]";
+    assert_eq!(ran.stdout.trim(), expected, "{}", ran.stderr);
+}
+
+/// A copy of a cell whose fields all change would be written over whole.
+#[test]
+fn cell_changed_in_most_fields_is_not_copied() {
+    let emitted = Emitted::of(
+        Stage::Target,
+        "
+        Tree : [Leaf, Node(Tree, Nat, Tree)]
+
+        grown : (Tree, Nat) -> Tree
+        grown(Leaf, key) -> Node(Leaf, key, Leaf)
+        grown(Node(left, at, right), key) -> Node(grown(right, key), at, left)
+
+        mirrored : Tree -> Tree
+        mirrored(Leaf) -> Leaf
+        mirrored(Node(left, key, right)) -> Node(mirrored(right), key, mirrored(left))
+
+        keys : (Tree, List(Nat)) -> List(Nat)
+        keys(Leaf, after) -> after
+        keys(Node(left, key, right), after) -> keys(left, [key, *keys(right, after)])
+
+        main!(host) -> (
+          tree = host.args!().fold(Leaf, |tree, arg| grown(tree, arg.size()))
+          host.println!(keys(mirrored(tree), keys(tree, [])).inspect())
+          host.exit!(0)
+        )
+        ",
+    );
+    let mirrored = emitted.function("mirrored");
+    assert!(mirrored.calls("cell.take") > 0, "{mirrored:?}");
+    assert_eq!(mirrored.calls("cell.copy"), 0, "{mirrored:?}");
+}

@@ -1,6 +1,6 @@
-# Strange, but valid: corners of the grammar, each with an expectation, after
-# rustc's `tests/ui/expr/weird-exprs.rs`. Nothing here is how a program
-# should read; everything here is how one may.
+# Strange but valid code from the corners of the grammar, each with an
+# expectation, after rustc's `tests/ui/expr/weird-exprs.rs`. Do not write a
+# program like this.
 
 # fmt: off
 
@@ -14,8 +14,8 @@ minus_minus(n) -> ----n
 expect not_quite(True) == False
 expect minus_minus(3) == 3 & minus_minus(-3) == -3
 
-# Space means nothing but before a call's `(`, so each of these reads as it
-# would written tightly.
+# Space matters only before a call's `(`, so each of these reads as if it were
+# written tightly.
 spaced : (List(Int), Result(Nat, Str)) -> Result(Nat, Str)
 spaced([a, * rest], r) -> (
   total = rest .fold( 0, |x, y| x + y )
@@ -25,8 +25,8 @@ spaced([], r) -> r
 
 expect spaced([1, 2, 3], Ok(4)) == Ok(7) & spaced([1], Error("no")) == Error("no")
 
-# A line ends where the next begins, whatever row that is on. The spaces left
-# keep `b` from calling `(d,e)`, and `9` from beginning an exponent.
+# An expression ends where the next begins, even on the same line. The spaces
+# left keep `b` from calling `(d,e)`, and `9` from beginning an exponent.
 row:(Nat,Nat)->Nat row(a,b)->(c=a+b (d,e)=(c,c)d*e)expect row(1,2)==9 expect row(0,1)==1
 
 # A row for each token, but a call's `(`.

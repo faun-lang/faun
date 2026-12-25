@@ -1,9 +1,11 @@
-# Three words of nine bytes each, in three-byte thirds: the second starts
-# with the first's middle third, the third with the first's last, and the
-# second ends with the third's middle. A third cannot cut a UTF-8 character.
-# The words come one to a line; each square found goes out as a line.
+# Finds three words of nine bytes that fit together in thirds of three bytes.
+# The second word starts with the first's middle third, the third word starts
+# with the first's last third, and the second word ends with the third's middle
+# third. A word that a cut would split inside a UTF-8 character is skipped. The
+# words are read one to a line, and each match is printed on a line.
 #
-# The loops are `flat_map`, and a sorted set's `range_from` finds each prefix.
+# The loops are `flat_map` calls, and a sorted set's `range_from` finds the
+# words with a prefix.
 
 main!(host) -> (
   words = SortedSet.of_list(host.stdin.read_lines!().ok_or([]).map(.trim()))
@@ -25,7 +27,7 @@ squares(words) -> words
     else []
   )
 
-# The middle and last thirds, only when both cuts leave valid text.
+# Returns the middle and last thirds, only when both cuts leave valid text.
 thirds : Str -> Result((Str, Str), [NotNineBytes, NotUtf8])
 thirds(word) if word.size() != 9 then Error(NotNineBytes)
 thirds(word) -> (
@@ -35,7 +37,8 @@ thirds(word) -> (
   Ok((middle, last))
 )
 
-# The words that start with `prefix`, which a sorted set holds together.
+# Returns the words that start with `prefix`, which are next to each other in a
+# sorted set.
 starting : (SortedSet(Str), Str) -> List(Str)
 starting(words, prefix) -> words.range_from(prefix).keep_while(.starts_with(prefix))
 

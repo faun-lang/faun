@@ -6,6 +6,7 @@ use super::{
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
+use crate::check::components::binary_member;
 use crate::check::unimported::constructor_names;
 use crate::diagnostic::{HasAdvice, Message, Rewrite, defect};
 use crate::spelling::{self, closest};
@@ -14,7 +15,7 @@ use faun_diagnostics::calls::{
     self, Called, ExtraArgument, FieldReader, MissingArguments, WrongArgument,
 };
 use faun_diagnostics::types::Expectation;
-use faun_diagnostics::{constructors, methods, returns, types};
+use faun_diagnostics::{constructors, functions, methods, returns, types};
 
 #[derive(Clone, Copy)]
 pub(super) struct PassedArguments<'a> {
@@ -724,6 +725,9 @@ impl Checker<'_> {
         expected: &Ty,
         reason: &Mismatch,
     ) -> PassError {
+        if let Some(effect) = self.effect_where_pure(module, span, *expected) {
+            return functions::lambda_must_be_pure(effect).at(module, span);
+        }
         // A missing tag or field explains the mismatch directly.
         let conflict = match reason {
             Mismatch::Conflict(conflict) => *conflict,
@@ -813,8 +817,60 @@ impl Checker<'_> {
         if is_list && let Some(error) = self.meant_as_list(error.clone(), expected) {
             return error;
         }
-        let error = self.convert(error, actual, expected);
+        let at = ModuleSite { module, span };
+        let error = match self.missing_operator(at, actual, expected) {
+            Some(bound) => methods::numbers_need_bound(error, &bound),
+            None => self.convert(error, actual, expected),
+        };
         types::because_of_conflict(error, conflict)
+    }
+
+    /// An effect that the lambda at `span` uses, where `expected` is a pure
+    /// function's type. Its errors and result are then no reason to change it.
+    fn effect_where_pure(&self, module: ModuleId, span: Span, expected: Ty) -> Option<&str> {
+        let expected = self.env.infer.resolve(expected);
+        if !matches!(expected.view(), View::Function(..)) || expected.arrow() == Arrow::Effect {
+            return None;
+        }
+        let is_lambda = |expression: &h::Expr| {
+            expression.span == span && matches!(expression.kind, h::ExprKind::Lambda(..))
+        };
+        self.program.find_expression(module, is_lambda)?;
+        let effect = |expression: &h::Expr| {
+            let name = match &expression.kind {
+                h::ExprKind::Global(name) | h::ExprKind::Method(_, name, ..) => {
+                    self.symbols.spelling(*name)
+                }
+                _ => return None,
+            };
+            name.ends_with('!').then_some(name)
+        };
+        let is_effect = |expression: &h::Expr| {
+            span.start <= expression.span.start
+                && expression.span.end <= span.end
+                && effect(expression).is_some()
+        };
+        effect(self.program.find_expression(module, is_effect)?)
+    }
+
+    /// The bound that `2 * 3` needs to be of a signature's type variable. The
+    /// numbers are otherwise of the type that numbers default to.
+    fn missing_operator(&self, at: ModuleSite, actual: Ty, expected: Ty) -> Option<String> {
+        let variable = self.names.variable(expected)?;
+        if actual != Ty::named(self.prelude.nat, Vec::new()) {
+            return None;
+        }
+        let marked = self.program.find_expression(at.module, |expression| {
+            expression.span == at.span && matches!(expression.kind, h::ExprKind::Binary(..))
+        })?;
+        let h::ExprKind::Binary(operator, left, right) = &marked.kind else {
+            return None;
+        };
+        let is_number = |side: &h::Expr| matches!(side.kind, h::ExprKind::Number(_));
+        let method = binary_member(*operator);
+        // A comparison is a `Bool`, so this operator returns its operands' type.
+        (is_number(left) && is_number(right))
+            .then(|| format!("{variable}.{method} : ({variable}, {variable}) -> {variable}"))
     }
 
     fn is_record_written(&self, at: ModuleSite) -> bool {

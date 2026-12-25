@@ -35,7 +35,8 @@ definition and not how it runs, since the compiler recognizes arithmetic
 - **A character, `'a'`, is a numeral,** its scalar value. At a `U8` it must
   be ASCII, since any other is several bytes of UTF-8.
 - **A type of your own takes no numeral.** A type variable in a signature
-  takes one if its bounds include `a.from_nat : Nat -> Result(a, e)`.
+  takes one if its bounds include `a.from_nat : Nat -> Result(a, e)`. The
+  definition can then be called only at an integer type.
 
 How conversions are named is in the [style guide](../STYLE.md#conversions).
 

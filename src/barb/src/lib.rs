@@ -17,6 +17,7 @@ mod backward;
 mod bounds;
 mod budget;
 mod builder;
+mod byte_set;
 mod calls;
 mod chains;
 mod cleanup;
@@ -109,6 +110,7 @@ pub use constant::{
 pub(crate) use ranges::Assumed;
 
 pub use ascii::{Search, SearchKey};
+pub use byte_set::{ByteRun, ByteSet};
 pub(crate) use constant::Shape;
 pub use counting::{BitCount, Count, Counts};
 pub use external_bounds::ExternalValueBounds;

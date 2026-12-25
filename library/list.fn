@@ -3,10 +3,11 @@
 # A lookup that can miss returns a `Result`. Its error tag names the cause
 # and can share a row with the caller's own errors.
 
-# Every walk down a list is a loop, so a list is as long as memory allows
-# rather than as deep as a stack goes. A walk building a list is written as
-# what it returns, `[f(head), *map(tail, f)]`, and the compiler builds that
-# front to back in a loop; one building something else calls itself last.
+# A function that walks a list compiles to a loop, so the length of a list is
+# limited by memory and not by the depth of the stack. A function that returns a
+# list can be written as `[f(head), *map(tail, f)]`, because the compiler builds
+# that front to back in a loop. Any other function makes its recursive call
+# last.
 
 import nat {Succ}
 import hasher {Hasher}
@@ -181,10 +182,10 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2, 3].drop(2) == [3]
   expect [1].drop(5) == [] & [1, 2].drop(0) == [1, 2]
 
-  # Returns `count` elements from the given start index on.
+  # Returns up to `count` elements, starting at the given index.
   #
-  # A list that ends sooner gives fewer, or none. It is `drop(start)`, then
-  # `keep(count)`.
+  # The result is shorter, or empty, when the list ends first. It is the same as
+  # `drop(start)` followed by `keep(count)`.
   slice : (List(a), Nat, Nat) -> List(a)
   slice(values, start, count) -> values.drop(start).keep(count)
   expect [1, 2, 3, 4].slice(1, 2) == [2, 3]
@@ -332,8 +333,8 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Concatenates the pieces, with the separator between adjacent pieces.
   #
-  # An empty list gives the type's `empty`. Strings and lists are joined alike,
-  # by their `concat`.
+  # The pieces can be strings, lists or any other type with `empty` and
+  # `concat`. An empty list gives the type's `empty`.
   join : (List(a), a) -> a where a.empty : a & a.concat : (a, a) -> a
   join(pieces, separator) -> join_into(pieces, a.empty, separator, False)
   expect ["a", "b", "c"].join(", ") == "a, b, c"
@@ -440,8 +441,8 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Moves the given number of elements from the front of the list to the end.
   #
-  # Only the amount modulo the length counts, so rotating by the length gives
-  # the list unchanged. See also `rotate_right`.
+  # The count is taken modulo the length, so rotating by the length gives the
+  # list unchanged. See also `rotate_right`.
   rotate_left : (List(a), Nat) -> List(a)
   rotate_left(values, amount) -> (
     (front, rest) = values.split_at(amount % values.size())
@@ -456,8 +457,8 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Moves the given number of elements from the end of the list to the front.
   #
-  # Only the amount modulo the length counts, so rotating by the length gives
-  # the list unchanged. See also `rotate_left`.
+  # The count is taken modulo the length, so rotating by the length gives the
+  # list unchanged. See also `rotate_left`.
   rotate_right : (List(a), Nat) -> List(a)
   rotate_right(values, amount) ->
     rotate_left(values, values.size() - amount % values.size())
@@ -533,8 +534,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   # The function takes an element and the current state, in that order. An
   # empty list gives the initial value. See also `fold`.
   fold_right : (List(a), b, (a, b) -> b) -> b
-  # The compiler walks a list reversed onto nothing and read once from its
-  # end, so this builds no reversed copy, and a reversed range counts down.
+  # When a reversed list is read only once, the compiler reads the original from
+  # its end instead, so this makes no copy. For a range, the loop counts down.
   fold_right(values, state, f) -> fold_back(reverse_into(values, []), state, f)
   expect [1, 2, 3].fold_right(0, Int.sub) == 2
   expect ["a", "b", "c"].fold_right("", |piece, text| text.concat(piece)) == "cba"
@@ -716,7 +717,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   hash_into(xs, hasher) ->
     fold(xs, hasher.write_u64(U64.wrap(size(xs))), |fed, item| item.hash_into(fed))
 
-  # Returns the list as source writes it, each element by its own `inspect`.
+  # Returns the list as Faun source, with each element formatted by its own
+  # `inspect`.
   inspect : List(a) -> Str where Printable(a)
   inspect(values) -> "[".concat(values.map(.inspect()).join(", ")).concat("]")
   expect [1, 2, 3].inspect() == "[1, 2, 3]"
@@ -808,16 +810,17 @@ with_index_from : (List(a), Nat) -> List((Nat, a))
 with_index_from([], _) -> []
 with_index_from([head, *tail], at) -> [(at, head), *with_index_from(tail, at + 1)]
 
-# Bottom-up merge sort between two lists of one length. Each pass merges
-# neighbouring sorted runs of `width` out of one list into the other, and the
-# two change places. No element is read from the list it is written to: a list
-# of short strings keeps them in its own buffer, and a write to it while one
-# of them is held copies the list. Sorting runs of 8 by insertion first ran 9%
-# to 13% fewer instructions on numbers, and copied such a list at every move.
+# Bottom-up merge sort between two lists of the same length. Each pass merges
+# neighbouring sorted runs of `width` from one list into the other, and then the
+# lists swap roles. A list stores short strings in its own buffer, so writing to
+# it while one of its elements is in use copies the whole list. Merging into a
+# second list avoids that. We also tried sorting runs of 8 by insertion first.
+# It ran 9% to 13% fewer instructions on numbers but copied a list of short
+# strings at every move.
 #
-# The first pass reads and writes the same list, so it makes a copy. It is kept
-# out of the loop, where the list would still count as shared in the second pass
-# and be copied again.
+# The first pass reads and writes the same list, so it makes a copy. It runs
+# before the loop, because inside it the list would still count as shared in the
+# second pass and be copied again.
 merge_sort : (List(a), a -> k) -> List(a) where Ordered(k)
 merge_sort(values, key) ->
   merge_runs(merge_pass(values, values, key, 1, 0), values, key, 2)
@@ -837,10 +840,10 @@ merge_pass(from, into, key, width, start) -> (
   )
 )
 
-# Merges the runs from `left` to `middle` and from `right` to `end`. An
-# element goes to `left + right - middle`: a position counted beside them is a
-# number that nothing bounds. Taking the left element on a tie keeps the sort
-# stable.
+# Merges the runs from `left` to `middle` and from `right` to `end`. The
+# position to write is `left + right - middle`, because the compiler can't find
+# a bound for a separate counter. Taking the left element on a tie keeps the
+# sort stable.
 merge_pair : (List(a), List(a), a -> k, Nat, Nat, Nat, Nat) -> List(a) where Ordered(k)
 merge_pair(from, into, key, left, middle, right, end) -> (
   from.get(left) is Ok(lower) & left < middle
@@ -855,8 +858,8 @@ merge_pair(from, into, key, left, middle, right, end) -> (
   )
 )
 
-# Copies the elements from `next` to `end`, each to the place `ahead` of its
-# own.
+# Copies the elements from `next` to `end`, moving each one `ahead` places
+# later.
 copy_run : (List(a), List(a), Nat, Nat, Nat) -> List(a)
 copy_run(from, into, next, end, ahead) -> (
   from.get(next) is Ok(value) & next < end else return into

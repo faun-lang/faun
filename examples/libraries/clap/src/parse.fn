@@ -1,4 +1,4 @@
-# First-order argv scanning and claim tracking for clap.
+# Searches the arguments for each option, and records which positions it read.
 
 export {
   ShortMode,
@@ -17,9 +17,7 @@ ShortMode = [NoShort, Named(Str), Auto]
 
 ResolvedShort = [LongOnly, Short(Str)]
 
-# One option's whole configuration, named. Updates change one field with a
-# spread instead of threading the rest through a positional rebuild, and they
-# live here, on the type that owns the record.
+# The declaration of one option, with the arguments to search.
 ArgSpec : {argv: List(Str), long: Str, short: ShortMode, about: Str}.(
   new : (List(Str), Str) -> ArgSpec
   new(argv, long) -> ArgSpec({argv, long, short: NoShort, about: ""})
@@ -34,11 +32,10 @@ ArgSpec : {argv: List(Str), long: Str, short: ShortMode, about: Str}.(
   help(spec, about) -> ArgSpec({about, *spec})
 )
 
-# A scan's outcomes are one flat union — a broken declaration (`BadSpec`) is
-# an outcome like any other, not an outer `Result` wrapping the interesting
-# ones. A successful scan carries the argv positions it consumed. Claims from
-# independently scanned options merge by index: a position claimed twice is
-# an overlap, and every position never claimed is a positional argument.
+# The result of searching for a flag. `Found` has the positions that were read,
+# and `BadSpec` is an error in the declaration itself. When options are
+# combined, a position that two of them read is an error. Each position that
+# none read is a positional argument.
 FlagScan = [Absent, Found(Bool, List(Nat)), Repeated(Str), Conflict, BadSpec(Str)]
 
 ValueScan = [
@@ -101,8 +98,9 @@ scan_flag([arg, *rest], long, short, index)
     merge_flag(False, arg, scan_flag(rest, long, short, index + 1), index)
   else scan_flag(rest, long, short, index + 1)
 
-# One occurrence combined with whatever the rest of argv held: nothing more is
-# a find, an agreeing find is a repeat, a disagreeing one a conflict.
+# Combines one occurrence with the result for the arguments after it. With no
+# other occurrence the flag is found, with an equal one it is repeated, and with
+# a different one the two conflict.
 merge_flag(value, _, Absent, index) -> Found(value, [index])
 merge_flag(value, arg, Found(==value, _), _) -> Repeated(arg)
 merge_flag(_, _, Found(_, _), _) -> Conflict
@@ -127,9 +125,9 @@ option_like(arg) -> option_shaped(arg.to_utf8())
 option_shaped(['-', _, *]) -> True
 option_shaped(_) -> False
 
-# The positional arguments: every argv entry no option claimed, in order. An
-# unclaimed `--` ends option recognition and releases everything after it
-# verbatim; an unclaimed entry that still looks like an option is unknown.
+# Returns the positional arguments, which are those that no option read, in
+# order. The first `--` among them is dropped, and everything after it is kept
+# as it is. Before it, an argument that looks like an option is an error.
 collect_rest : (List(Str), List(Nat)) -> Result(List(Str), Str)
 collect_rest(argv, claims) -> unclaimed(argv, claims, 0)
 

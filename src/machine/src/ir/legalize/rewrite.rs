@@ -147,6 +147,8 @@ pub(super) struct Pass<'a> {
     pub(super) reserved: crate::ir::reserved::Reserved,
     /// Which cells are built in the block of one given up.
     pub(super) reuse: Reuse,
+    /// What copies the cell given up at each place [`Reuse::copied`] names.
+    pub(super) copies: HashMap<Site, FunctionId>,
     /// The block kept at each place a cell is given up, as a word, which is
     /// zero where something else still holds the cell.
     pub(super) blocks: RefCell<HashMap<Site, Block>>,
@@ -225,6 +227,9 @@ enum Written {
 pub(super) struct Block {
     cell: ValueId,
     at: ValueId,
+    /// Whether it is a copy where something else held the cell, so that it
+    /// is never zero.
+    is_copied: bool,
 }
 
 impl Pass<'_> {
@@ -330,6 +335,69 @@ impl Pass<'_> {
                 report.sites(id, sites.get_mut().drain(..));
             }
         }
+    }
+
+    /// Write a routine for each kind of cell [`Reuse::copied`] names.
+    pub(super) fn define_copies(&mut self, output: &mut Program) {
+        let mut routines: BTreeMap<(Built, u64), FunctionId> = BTreeMap::new();
+        for &(site, built) in &self.reuse.copied {
+            let constructor = self.constructor(built.cell, built.tag, built.shape);
+            let next = routines.len();
+            let routine = *routines
+                .entry((constructor.built, constructor.variant))
+                .or_insert_with(|| {
+                    let name = match next {
+                        0 => "cell.copy".to_owned(),
+                        n => format!("cell.copy.{}", n + 1),
+                    };
+                    let routine = output.declare(&name, &[Class::Address], &[Class::Address]);
+                    output.define(routine, |b, args| self.copy_cell(b, args[0], constructor));
+                    routine
+                });
+            self.copies.insert(site, routine);
+        }
+    }
+
+    /// Give up a claim to the cell at `object`, never the last, for a new
+    /// one holding the same fields.
+    fn copy_cell(&self, b: &mut Builder, object: ValueId, constructor: Constructor) {
+        let shape = constructor.built.shape;
+        let packed = self.shapes.packed(shape);
+        let copy = self.new_cell(b, constructor);
+        let (from, to) = (
+            Payload::new(object, self.fields_at()),
+            Payload::new(copy, self.fields_at()),
+        );
+        for unit in &packed.units {
+            let class = match unit.width {
+                Width::Bits64 => Class::fixed(64),
+                _ => Class::Word,
+            };
+            let at = |payload: Payload| {
+                let bytes = i32::try_from(payload.offset + unit.offset);
+                Offset::Bytes(bytes.expect("checked object layout"))
+            };
+            let held = b.load_as(unit.width, from.object, at(from), class);
+            b.store(unit.width, to.object, at(to), held);
+        }
+        let claims = self
+            .cells
+            .as_ref()
+            .expect("cell helpers were requested")
+            .claims;
+        for (index, &class) in self.source.shaped(shape).iter().enumerate() {
+            if managed(class) {
+                let index = u32::try_from(index).expect("checked leaf index");
+                let field = PackedField {
+                    layout: packed,
+                    index,
+                };
+                let value = Self::load_leaf_as(b, class, to, field);
+                claims.retain(b, super::super::packing::kind(class), value, None);
+            }
+        }
+        b.call(self.library.release, &[object]);
+        b.ret(&[copy]);
     }
 
     pub(super) fn value(&self, old: ValueId) -> ValueId {
@@ -675,6 +743,12 @@ impl Pass<'_> {
         let units = &self.shapes.packed(shape).units;
         let (kept, written): (Vec<_>, Vec<_>) = units.iter().partition(|unit| unit.all(lies));
         let payload = self.fields_at();
+        if block.is_copied {
+            let object = b.convert(Class::Address, block.at);
+            self.store_header(b, object, constructor);
+            Self::store_units(b, Payload::new(object, payload), written, |at| claimed[at]);
+            return self.tagged(b, object, constructor);
+        }
         let object = b.if_(
             block.at,
             &[Class::Address],
@@ -1915,6 +1989,17 @@ impl Pass<'_> {
         claimed: &[ValueId],
     ) {
         let object = self.block_of(b, cell);
+        if let Some(&copy) = self.copies.get(&site) {
+            let at = Self::own_block(b, object, copy);
+            self.empty_destructured_cell(b, cell, shape, claimed);
+            let block = Block {
+                cell,
+                at,
+                is_copied: true,
+            };
+            self.blocks.borrow_mut().insert(site, block);
+            return;
+        }
         let unique = Self::held_once(b, object);
         let at = b.if_(
             unique,
@@ -1930,14 +2015,34 @@ impl Pass<'_> {
                 b.yield_(&[none]);
             },
         )[0];
-        let block = Block { cell, at };
+        let block = Block {
+            cell,
+            at,
+            is_copied: false,
+        };
         self.blocks.borrow_mut().insert(site, block);
+    }
+
+    /// The block at `object`, as a word, or where something else holds it
+    /// too, the one `copy` makes of it.
+    fn own_block(b: &mut Builder, object: ValueId, copy: FunctionId) -> ValueId {
+        let unique = Self::held_once(b, object);
+        let own = b.if_(
+            unique,
+            &[Class::Address],
+            |b| b.yield_(&[object]),
+            |b| {
+                let copied = b.call_one(copy, &[object]);
+                b.yield_(&[copied]);
+            },
+        )[0];
+        b.convert(Class::Word, own)
     }
 
     /// Free the blocks kept for a cell this region turned out not to build.
     fn free_unused(&self, b: &mut Builder, region: RegionId) {
         for site in self.reuse.unused.get(&region).into_iter().flatten() {
-            let Block { cell, at } = self.blocks.borrow()[site];
+            let Block { cell, at, .. } = self.blocks.borrow()[site];
             b.when(at, |b| {
                 let object = b.convert(Class::Address, at);
                 self.free_block(b, object, cell);

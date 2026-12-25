@@ -36,11 +36,10 @@ export {
   with_header,
 }
 
-# A request: `GET /users/42?tab=posts`, its headers by lowercase name and
-# its body. `target` is as it came; `path` is the target before any `?`,
-# `segments` its parts between `/`s and `query` the pairs after the `?`,
-# each percent-decoded, so a route matches `{method: Get, segments: ["users",
-# id], *}`.
+# A request. `target` is what the client sent, such as `/users/42?tab=posts`.
+# `path` is the part before any `?`, `segments` its parts between slashes, and
+# `query` the pairs after the `?`, each percent-decoded. A route can match
+# `{method: Get, segments: ["users", id], *}`. Header names are in lowercase.
 Request = {
   method: Method,
   target: Str,
@@ -52,16 +51,15 @@ Request = {
   body: List(U8),
 }
 
-# What a request asks: the methods HTTP defines (RFC 9110, and `PATCH`
-# from RFC 5789), and any other a server may still be asked, as WebDAV's
-# `PROPFIND` is, by its name. Methods are case-sensitive, so `get` is
-# `Other("get")`.
+# The method of a request: one that HTTP defines, in RFC 9110 or as `PATCH` in
+# RFC 5789, or `Other` with any other name, such as WebDAV's `PROPFIND`. Methods
+# are case-sensitive, so `get` is `Other("get")`.
 Method : [Get, Head, Post, Put, Delete, Patch, Options, Connect, Trace, Other(Str)].(
   equals : (Method, Method) -> Bool
   inspect : Method -> Str
 )
 
-# The method `name` names.
+# Returns the method with a name.
 method_named : Str -> Method
 method_named("GET") -> Get
 method_named("HEAD") -> Head
@@ -74,15 +72,16 @@ method_named("CONNECT") -> Connect
 method_named("TRACE") -> Trace
 method_named(name) -> Other(name)
 
-# A response: its status, its headers, its body. `Content-Length` and
-# `Connection` are written by `encode`.
+# A response: its status, headers and body. `encode` adds `Content-Length` and
+# `Connection`.
 Response = {status: Nat, headers: List((Str, Str)), body: List(U8)}
 
-# A response of `body`, as `kind`.
+# Returns a response with a body of bytes and its content type.
 bytes : (Nat, Str, List(U8)) -> Response
 bytes(status, kind, body) -> {status, headers: [("Content-Type", kind)], body}
 
-# A response of plain text, of HTML, and of JSON.
+# Returns a response of plain text. `html` and `json` do the same for their
+# types.
 text : (Nat, Str) -> Response
 text(status, body) -> bytes(status, "text/plain; charset=utf-8", body.to_utf8())
 
@@ -92,33 +91,34 @@ html(status, body) -> bytes(status, "text/html; charset=utf-8", body.to_utf8())
 json : (Nat, Str) -> Response
 json(status, body) -> bytes(status, "application/json", body.to_utf8())
 
-# Nothing at this path: `404 Not Found`.
+# The response `404 Not Found`, for a path with nothing at it.
 not_found : Response
 not_found = text(404, "not found\n")
 
-# Look elsewhere: `303 See Other`, to `location`.
+# Returns the response `303 See Other`, which sends the client to `location`.
 redirect : Str -> Response
 redirect(location) -> {status: 303, headers: [("Location", location)], body: []}
 
-# `response` with one more header.
+# Returns `response` with one more header.
 with_header : (Response, Str, Str) -> Response
 with_header(response, name, value) ->
   {headers: response.headers.append((name, value)), *response}
 
-# What parsing what has arrived returns: a whole request and the bytes
-# after it, which begin the next; or that more must come first; or that
-# it is not a request this reads.
+# The result of parsing the bytes that have arrived. `Complete` has a request
+# and the bytes after it, which begin the next one. `Incomplete` means that more
+# bytes are needed. `Malformed` means that the bytes are not a request that this
+# library supports.
 Parsed : [Complete(Request, List(U8)), Incomplete, Malformed].(
   equals : (Parsed, Parsed) -> Bool
   inspect : Parsed -> Str
 )
 
-# The request at the start of `bytes`, if all of it has come.
+# Parses the request at the start of `bytes`.
 parse : List(U8) -> Parsed
 parse(bytes) -> head_at(bytes, end_of_head(bytes, 0))
 
-# Where the blank line ending the head starts, as an index, or zero
-# where it has not come yet; and at most 64 KiB of head is looked at.
+# Returns the index of the blank line that ends the head, or zero when it is not
+# in the first 64 KiB.
 end_of_head : (List(U8), Nat) -> Nat
 end_of_head(bytes, at)
   if at + 4 > bytes.size() then 0
@@ -133,27 +133,27 @@ head_at : (List(U8), Nat) -> Parsed
 head_at(bytes, 0) -> if bytes.size() > 65536 then Malformed else Incomplete
 head_at(bytes, at) -> request_line(bytes, at, line_from(bytes, 0, at))
 
-# Where the line starting at `from` ends, before `end`: the index of its
-# carriage return, or `end`.
+# Returns where the line that starts at `from` ends: the index of its carriage
+# return, or `end`.
 line_from : (List(U8), Nat, Nat) -> Nat
 line_from(bytes, from, end)
   if from >= end then end
   if bytes.get(from) == Ok(13) then from
   else line_from(bytes, from + 1, end)
 
-# The first index of `byte` from `from`, before `end`, or `end`.
+# Returns the first index of `byte` from `from`, before `end`, or `end`.
 index_of : (List(U8), U8, Nat, Nat) -> Nat
 index_of(bytes, byte, from, end)
   if from >= end then end
   if bytes.get(from) == Ok(byte) then from
   else index_of(bytes, byte, from + 1, end)
 
-# The text of the bytes from `from` to `to`.
+# Returns the text of the bytes from `from` to `to`.
 text_between : (List(U8), Nat, Nat) -> Result(Str, [NotUtf8])
 text_between(bytes, from, to) -> Str.from_utf8(bytes.slice(from, to - from))
 
-# The request line, `METHOD TARGET HTTP/1.x`, ending at `line`, then the
-# headers after it, to the head's end at `at`.
+# Parses the request line, `METHOD TARGET HTTP/1.x`, which ends at `line`, and
+# then the headers, which end at `at`.
 request_line : (List(U8), Nat, Nat) -> Parsed
 request_line(bytes, at, line) -> (
   space = index_of(bytes, 32, 0, line)
@@ -189,7 +189,7 @@ started(bytes, at, line, True, (Ok(method), Ok(target), Ok(version)))
   )
 started(_, _, _, _, _) -> Malformed
 
-# The headers from `from`, each `name: value` on its own line, to `at`.
+# Parses the headers from `from` to `at`, each `name: value` on its own line.
 headed : (List(U8), Nat, Nat, Request) -> Parsed
 headed(bytes, at, from, request) if from >= at then
   with_body(bytes.drop(at + 4), with_headers(request, request.headers.reverse()))
@@ -205,8 +205,8 @@ header_added(bytes, at, next, request, Ok(header)) ->
   headed(bytes, at, next, with_headers(request, request.headers.prepend(header)))
 header_added(_, _, _, _, Error(_)) -> Malformed
 
-# A header's lowercase name, before `colon`, and its value after it,
-# without the spaces around it.
+# Returns a header's name, in lowercase, and its value, without the spaces
+# around it. The name ends at `colon`.
 header_at : (List(U8), Nat, Nat, Nat) -> Result((Str, Str), [BadHeader])
 header_at(_, from, colon, end) if colon == from | colon >= end then Error(BadHeader)
 header_at(bytes, from, colon, end) -> (
@@ -235,8 +235,8 @@ before_spaces(bytes, start, end)
     before_spaces(bytes, start, end - 1)
   else end
 
-# Header names compare in lowercase; most come in lowercase or with only
-# their first letters raised, and a name with none raised is kept as it is.
+# Returns the name in lowercase, since header names are compared without regard
+# to case. A name with no capital is returned as it is.
 lowered : List(U8) -> List(U8)
 lowered(name)
   if name.any(.is_ascii_upper()) then
@@ -246,11 +246,11 @@ lowered(name)
 lowercase : Str -> Str
 lowercase(word) -> Str.from_utf8(lowered(word.to_utf8())).ok_or(word)
 
-# `request` with `headers`.
+# Returns `request` with `headers`.
 with_headers : (Request, List((Str, Str))) -> Request
 with_headers(request, headers) -> {headers, body: [], *request}
 
-# A target's path, its segments and its query, each percent-decoded.
+# Returns a target's path, segments and query, each percent-decoded.
 located : Str -> (Str, List(Str), List((Str, Str)))
 located(target) -> (
   parts = target.split_once("?").ok_or({before: target, after: ""})
@@ -259,7 +259,7 @@ located(target) -> (
   (decoded(path, False), segments, pairs(parts.after))
 )
 
-# A query's `name=value` pairs, with `+` decoded as a space in each.
+# Parses a query's `name=value` pairs, with `+` decoded as a space in each.
 pairs : Str -> List((Str, Str))
 pairs(query) -> query.split("&").drop_if(.is_empty()).map(query_pair)
 
@@ -269,9 +269,9 @@ query_pair(part) -> (
   (decoded(pair.before, True), decoded(pair.after, True))
 )
 
-# `text` with each `%XX` the byte it names, and in a query each `+` a space;
-# a `%` not followed by two hexadecimal digits is kept as it is, and bytes
-# that are not UTF-8 leave the text as it came.
+# Decodes each `%XX` to the byte it stands for, and in a query each `+` to a
+# space. A `%` without two hexadecimal digits after it is kept. If the result is
+# not UTF-8, the text is returned unchanged.
 decoded : (Str, Bool) -> Str
 decoded(text, query)
   if !text.to_utf8().any(|byte| byte == 37 | (query & byte == 43)) then text
@@ -299,7 +299,7 @@ hex(Ok(byte))
   if byte is 65..70 then Ok(byte.to_nat() - 55)
 hex(_) -> Error(Bad)
 
-# The body its `Content-Length` says, once that much has come.
+# Takes the body, whose size is in `Content-Length`, once all of it has arrived.
 with_body : (List(U8), Request) -> Parsed
 with_body(rest, request) -> sized(
   rest,
@@ -318,33 +318,35 @@ sized(rest, request, Ok(length), _)
     Complete({body: rest.keep(length), *request}, rest.drop(length))
   else Incomplete
 
-# The value of the first header named `name`, in lowercase.
+# Returns the value of the first header with a name, or `Error(Missing)`. Pass
+# the name in lowercase.
 header : (Request, Str) -> Result(Str, [Missing])
 header(request, name) ->
   request.headers.find(|(key, _)| key == name).map(|(_, value)| value)
 
-# The value of the query's parameter `name`, the first where it is given
-# more than once.
+# Returns the value of the query's parameter `name`, or `Error(Missing)`. When
+# it is given more than once, the first is returned.
 param : (Request, Str) -> Result(Str, [Missing])
 param(request, name) ->
   request.query.find(|(key, _)| key == name).map(|(_, value)| value)
 
-# The fields of a form sent as `application/x-www-form-urlencoded`, read
-# from the body as a query's pairs are; none where the body is not UTF-8.
+# Parses a body sent as `application/x-www-form-urlencoded` into its fields. A
+# body that is not UTF-8 has none.
 form : Request -> List((Str, Str))
 form(request) -> Str.from_utf8(request.body).map(pairs).ok_or([])
 
-# A request for `target` by `method`, with no headers or body, its path,
-# segments and query read from the target as `parse` reads them: what a
-# route is tested with.
+# Returns a request for `target` by `method`, without headers or a body, to test
+# a route with. Its path, segments and query are parsed from the target as
+# `parse` does.
 request_to : (Method, Str) -> Request
 request_to(method, target) -> (
   (path, segments, query) = located(target)
   {method, target, path, segments, query, version: "HTTP/1.1", headers: [], body: []}
 )
 
-# Whether the connection stays open after this request: HTTP/1.1 keeps it
-# unless asked to close, and HTTP/1.0 closes it unless asked to keep it.
+# Returns whether the connection stays open after this request. HTTP/1.1 keeps
+# it open unless the request says `close`, and HTTP/1.0 closes it unless the
+# request says `keep-alive`.
 keeps_alive : Request -> Bool
 keeps_alive(request) ->
   connection(request.version, header(request, "connection").map(lowercase))
@@ -354,12 +356,12 @@ connection(_, Ok("close")) -> False
 connection(_, Ok("keep-alive")) -> True
 connection(version, _) -> version == "HTTP/1.1"
 
-# `response` as the bytes sent: its head and its body.
+# Returns the bytes of `response`, its head and its body.
 encode : (Response, Bool) -> List(U8)
 encode(response, alive) -> encoded_head(response, alive).concat(response.body)
 
-# The status line, the headers, how long the body is, whether the connection
-# stays open, and a blank line.
+# Returns the head: the status line, the headers, the body's size, whether the
+# connection stays open, and a blank line.
 encoded_head : (Response, Bool) -> List(U8)
 encoded_head(response, alive) -> (
   head = status_line(response.status)
@@ -389,7 +391,8 @@ keep_alive_end = "\r\nConnection: keep-alive\r\n\r\n".to_utf8()
 close_end : List(U8)
 close_end = "\r\nConnection: close\r\n\r\n".to_utf8()
 
-# The status line, written out whole for the statuses servers answer most.
+# Returns the status line. The most common statuses are written out as
+# constants.
 status_line : Nat -> List(U8)
 status_line(200) -> "HTTP/1.1 200 OK\r\n".to_utf8()
 status_line(404) -> "HTTP/1.1 404 Not Found\r\n".to_utf8()
@@ -477,36 +480,35 @@ expect encode(
 )
   == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi".to_utf8()
 
-# How many bytes the first read of a request asks for, which few heads are
-# longer than, and how many each read after it does.
+# The largest number of bytes that the first read of a request returns, which is
+# enough for most heads. Later reads use `next_read`.
 first_read : Nat
 first_read = 4096
 
 next_read : Nat
 next_read = 65536
 
-# How long a connection may say nothing, or take nothing, before it is
-# closed.
+# The time that a connection can go without sending or taking any bytes before
+# it is closed.
 idle : Duration
 idle = Duration.of_seconds(10)
 
-# What each source the server waits for is for: taking connections; reading a
-# request; writing a response, with whether the connection stays open after it
-# and what came after the request it answers; or stopping, once the program is
-# asked to.
+# The purpose of each source that the server waits on. `Writing` also has
+# whether the connection stays open after the response, and the bytes that came
+# after the request.
 Step : [Listening, Reading, Writing(Bool, List(U8)), Stopping]
 
-# Serve HTTP on `address` until the program is asked to stop: each request
-# is answered by `route!`, passed the state the previous one left. `route!`
-# may be pure, or an effect that reads a file or writes a log line for each
-# request, with what it needs to do so held in the state, as a `Files` is;
-# every connection waits while it runs, so anything slow belongs elsewhere.
+# Serves HTTP on `address` until the program is asked to stop. `route!` receives
+# each request with the state that the previous one returned. It can be pure, or
+# an effect that reads a file or writes a log line with what the state contains,
+# such as a `Files`. Every connection waits while it runs, so it should not do
+# slow work.
 #
-# Ctrl-C, or whatever runs the program asking it to stop, ends serving
-# cleanly: every connection is closed, and what it returns is the state the
-# last request left and a status, zero, so the program may save what it
-# holds before it finishes. A second asking while it does stops it there
-# and then. A failure to listen returns the state it was passed and 1.
+# Ctrl-C, or any other request to stop, closes every connection and returns the
+# last state with status zero, so the program can save the state before it
+# exits. A second request to stop during that time ends the program at once.
+# When the server cannot listen, it prints the error and returns the state it
+# was passed with status 1.
 serve! : (Host, Address, s, (s, Request) => (s, Response)) => (s, U8)
 serve!(host, address, app, route!) -> (
   bound = host.listeners.open!(address)
@@ -552,10 +554,9 @@ failed!(host, app, message) -> (
   (app, 1)
 )
 
-# Where the server is after an event: waiting on its poller with the
-# program's state, or stopped with the state and a status. The loop is one
-# function calling itself last, so it runs in constant stack however long
-# it serves.
+# The server after an event: waiting with its poller and the program's state, or
+# stopped with the state and a status. `loop!` calls itself last, so it runs in
+# constant stack.
 Turn(app) : [Running(Poller(Step), app), Stopped(app, U8)]
 
 loop! : (Turn(s), (s, Request) => (s, Response)) => (s, U8)
@@ -587,7 +588,8 @@ handled!(Fired(poller, over), app, _) -> (
   Running(poller, app)
 )
 
-# Responds to the request `bytes` begin with, once all of it has come.
+# Responds to the request at the start of `bytes`, or reads more when it is
+# incomplete.
 respond! : (
   Poller(Step), WatchedTcpStream, List(U8), s, (s, Request) => (s, Response)
 ) => Turn(s)
@@ -614,10 +616,9 @@ sending!(poller, stream, response, step) -> (
   poller.add!(Send(stream, [head, response.body], idle, step))
 )
 
-# What came after a request, held while its response is written: none is
-# an empty list of its own rather than the end of the buffer the request
-# was read into, so a connection waiting between requests holds nothing of
-# that buffer.
+# Returns the bytes that came after a request, to keep while the response is
+# written. When there are none it returns a new empty list, so that an idle
+# connection does not keep the buffer that the request was read into.
 kept : List(U8) -> List(U8)
 kept([]) -> []
 kept(bytes) -> bytes

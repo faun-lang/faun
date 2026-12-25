@@ -3,9 +3,9 @@ error: this call cannot pass a function
    |
 7  | main!(host) -> host.exit!(U8.wrap(True.select(twice, half)(3)))
    |                                   ^^^^^^^^^^^^^^^^^^^^^^^^
-  ::: faun/bool.fn:51:27
+  ::: faun/bool.fn:53:27
    |
-51 |   select(True, yes, _) -> yes
+53 |   select(True, yes, _) -> yes
    |                           --- the function is used as a value here
    |
    = note: a function can only be called or passed as an argument

@@ -1,6 +1,6 @@
 //! Recognise scans that compare each item of a list with a constant.
 
-use crate::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Operation, Range, TypeShape};
+use crate::{Atom, Body, ByteSet, CtorId, Expr, ExprId, FnId, Local, Operation, Range, TypeShape};
 
 use crate::{Facts, Program, scoped};
 
@@ -42,26 +42,16 @@ impl Facts {
             program,
             operations: &self.recognised().operations,
         };
-        let scan = analysis.scan(function)?;
-        let args = analysis.miss(&scan)?;
-        let (rest, state) = args.split_first()?;
-        if *rest != Passed::Rest {
-            return None;
+        if let Some(scan) = analysis.scan(function)
+            && let Key::Parameter(at) = scan.key
+        {
+            let step = analysis.miss(&scan)?;
+            return (step.counter != Some(at)).then_some(Search {
+                key: SearchKey::Parameter(at),
+                counter: step.counter,
+            });
         }
-        let mut counter = None;
-        for (at, &passed) in (1..).zip(state) {
-            if passed == Passed::Next(at) && counter.is_none() {
-                counter = Some(at);
-            } else if passed != Passed::Param(at) {
-                return None;
-            }
-        }
-        let key = match scan.key {
-            Key::Literal(byte) => SearchKey::Byte(byte.try_into().ok()?),
-            Key::Parameter(at) if Some(at) != counter => SearchKey::Parameter(at),
-            Key::Parameter(_) => return None,
-        };
-        Some(Search { key, counter })
+        analysis.search_among(function)
     }
 
     /// Recognise a two-tag predicate that tests every element against a limit.
@@ -119,8 +109,8 @@ pub(super) fn all_below(
         .collect()
 }
 
-/// A walk of a list of bytes that stops at the first byte equal to
-/// `key`, each miss calling the walk again on the rest of the list.
+/// A walk of a list of bytes that stops at the first byte `key` says, each
+/// miss calling the walk again on the rest of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Search {
     pub key: SearchKey,
@@ -132,7 +122,7 @@ pub struct Search {
 /// The byte a search stops at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchKey {
-    Byte(u8),
+    Among(ByteSet),
     /// The byte the walk's parameter at this position holds, which every
     /// miss passes on unchanged.
     Parameter(usize),
@@ -155,11 +145,41 @@ enum Passed {
     Next(usize),
     /// The rest of the list.
     Rest,
+    /// The element, in its wrapper: this number.
+    Wrapped(u64),
     Number(u64),
     /// A constructor without fields.
     Constructor(CtorId),
     Other,
 }
+
+/// A call of a walk to itself that only passes the rest of the list on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Step {
+    /// The parameter it adds one to.
+    counter: Option<usize>,
+}
+
+impl Step {
+    fn of(args: &[Passed]) -> Option<Self> {
+        let (Passed::Rest, state) = args.split_first()? else {
+            return None;
+        };
+        let mut counter = None;
+        for (at, &passed) in (1..).zip(state) {
+            if passed == Passed::Next(at) && counter.is_none() {
+                counter = Some(at);
+            } else if passed != Passed::Param(at) {
+                return None;
+            }
+        }
+        Some(Self { counter })
+    }
+}
+
+/// The most of the 128 ASCII bytes a search stops at. A search that starts
+/// again after a few bytes costs more than testing each.
+const MOST_STOPS: usize = 40;
 
 struct Ascii<'a> {
     program: &'a Program,
@@ -177,9 +197,44 @@ struct Scan {
 }
 
 impl Ascii<'_> {
-    /// What a walk that tests each element for equality passes itself where
-    /// one is not equal, however it says so, if it does nothing else there.
-    fn miss(&self, scan: &Scan) -> Option<Vec<Passed>> {
+    /// The search a walk is that takes one same step for most of ASCII: what
+    /// it does for each byte says which, however its tests are written.
+    fn search_among(&self, function: FnId) -> Option<Search> {
+        let p = self.program;
+        let params = p.params(function);
+        let (list, wrapper) = self.number_list(*params.first()?)?;
+        let top = p.function(function).body()?;
+        let [_, cons] = self.ascii_arms(top, local(0), [list.empty, list.push])?;
+        let step = |byte: u8| {
+            let mut known: Vec<_> = (0..params.len()).map(Passed::Param).collect();
+            let head = if wrapper.is_some() {
+                Passed::Wrapped(byte.into())
+            } else {
+                Passed::Number(byte.into())
+            };
+            let mut fields = [head; 2];
+            fields[list.recursive] = Passed::Rest;
+            known.extend(fields);
+            Step::of(&self.call_reached(function, cons, &mut known)?)
+        };
+        let steps: Vec<_> = (0..=u8::MAX).map(step).collect();
+        let (ascii, _) = steps.split_at(128);
+        let count = |step| ascii.iter().filter(|&&other| other == Some(step)).count();
+        let (misses, miss) = ascii
+            .iter()
+            .flatten()
+            .map(|&step| (count(step), step))
+            .max_by_key(|&(misses, _)| misses)?;
+        let keys = ByteSet::of(|byte| steps[usize::from(byte)] != Some(miss))?;
+        (ascii.len() - misses <= MOST_STOPS).then_some(Search {
+            key: SearchKey::Among(keys),
+            counter: miss.counter,
+        })
+    }
+
+    /// The step a walk that tests each element for equality takes where one
+    /// is not equal, however it says so, if it does nothing else there.
+    fn miss(&self, scan: &Scan) -> Option<Step> {
         let Operation::Equals { no, .. } = scan.operation else {
             return None;
         };
@@ -191,28 +246,25 @@ impl Ascii<'_> {
                 _ => Passed::Other,
             })
             .collect();
-        if let Key::Literal(byte) = scan.key {
-            known[scan.base] = Passed::Number(byte);
-        }
         known.push(Passed::Constructor(no));
-        self.call_reached(scan, scan.branch, &mut known)
+        Step::of(&self.call_reached(scan.function, scan.branch, &mut known)?)
     }
 
     /// What the call to itself that `body` ends in passes, given what each
     /// local is.
     fn call_reached(
         &self,
-        scan: &Scan,
+        function: FnId,
         body: Body,
         known: &mut Vec<Passed>,
     ) -> Option<Vec<Passed>> {
         let p = self.program;
         for &binding in p.bindings(body.bindings) {
-            let passed = self.passed(scan, binding, known)?;
+            let passed = self.passed(function, binding, known)?;
             known.push(passed);
         }
         match p.expr(body.tail) {
-            Expr::Call(callee, args) if callee == scan.function => Some(
+            Expr::Call(callee, args) if callee == function => Some(
                 p.atoms(args)
                     .iter()
                     .map(|arg| known[arg.0.index()])
@@ -220,17 +272,20 @@ impl Ascii<'_> {
             ),
             Expr::Match(on, arms) => {
                 let arm = self.chosen(on, arms, known)?;
-                self.call_reached(scan, arm, known)
+                self.call_reached(function, arm, known)
             }
             _ => None,
         }
     }
 
-    fn passed(&self, scan: &Scan, expr: ExprId, known: &mut Vec<Passed>) -> Option<Passed> {
+    fn passed(&self, function: FnId, expr: ExprId, known: &mut Vec<Passed>) -> Option<Passed> {
         let p = self.program;
         match p.expr(expr) {
             Expr::Atom(atom) => Some(known[atom.0.index()]),
-            Expr::Static(_) => scoped::literal(p, expr).map(Passed::Number),
+            Expr::Static(_) => scoped::literal(p, expr)
+                .map(Passed::Number)
+                .or_else(|| self.bare(expr)),
+            Expr::Con(_, fields) if fields.is_empty() => self.bare(expr),
             Expr::Con(ctor, fields) => {
                 let &[field] = p.atoms(fields) else {
                     return None;
@@ -238,48 +293,70 @@ impl Ascii<'_> {
                 let Passed::Param(at) = known[field.0.index()] else {
                     return None;
                 };
-                let ty = p.params(scan.function)[at];
+                let ty = p.params(function)[at];
                 matches!(crate::type_shape(p, ty), TypeShape::Natural { push, .. } if push == ctor)
                     .then_some(Passed::Next(at))
             }
-            Expr::Call(callee, args) => self.summed(callee, p.atoms(args), known),
+            Expr::Call(callee, args) => self.computed(callee, p.atoms(args), known),
             Expr::Match(on, arms) => {
-                let arm = self.chosen(on, arms, known)?;
                 let level = known.len();
+                let arm = self.chosen(on, arms, known)?;
                 for &binding in p.bindings(arm.bindings) {
-                    let passed = self.passed(scan, binding, known)?;
+                    let passed = self.passed(function, binding, known)?;
                     known.push(passed);
                 }
-                let passed = self.passed(scan, arm.tail, known);
+                let passed = self.passed(function, arm.tail, known);
                 known.truncate(level);
                 passed
             }
         }
     }
 
-    fn summed(&self, callee: FnId, args: &[Atom], known: &[Passed]) -> Option<Passed> {
+    /// A constructor without fields.
+    fn bare(&self, expr: ExprId) -> Option<Passed> {
+        let ctor = self.program.constructor_of(expr)?;
+        (self.program.fields(ctor).is_empty()).then_some(Passed::Constructor(ctor))
+    }
+
+    fn computed(&self, callee: FnId, args: &[Atom], known: &[Passed]) -> Option<Passed> {
         let &[left, right] = args else {
             return None;
         };
-        if self.operations[callee.index()] != Some(Operation::Add) {
-            return None;
-        }
-        match (known[left.0.index()], known[right.0.index()]) {
-            (Passed::Number(0), same) | (same, Passed::Number(0)) => Some(same),
-            (Passed::Param(at), Passed::Number(1)) | (Passed::Number(1), Passed::Param(at)) => {
-                Some(Passed::Next(at))
+        let answer = |holds, yes, no| Some(Passed::Constructor(if holds { yes } else { no }));
+        match (
+            self.operations[callee.index()]?,
+            known[left.0.index()],
+            known[right.0.index()],
+        ) {
+            (Operation::Equals { yes, no }, Passed::Number(left), Passed::Number(right)) => {
+                answer(left == right, yes, no)
             }
+            (Operation::LessThan { yes, no }, Passed::Number(left), Passed::Number(right)) => {
+                answer(left < right, yes, no)
+            }
+            (Operation::Add, Passed::Number(0), same)
+            | (Operation::Add, same, Passed::Number(0)) => Some(same),
+            (Operation::Add, Passed::Param(at), Passed::Number(1))
+            | (Operation::Add, Passed::Number(1), Passed::Param(at)) => Some(Passed::Next(at)),
             _ => None,
         }
     }
 
-    /// The arm that a local known to be a constructor without fields takes.
-    fn chosen(&self, on: Atom, arms: Range, known: &[Passed]) -> Option<Body> {
-        let Passed::Constructor(ctor) = known[on.0.index()] else {
-            return None;
-        };
+    /// The arm that a constructor without fields or the element takes, whose
+    /// field `known` gains.
+    fn chosen(&self, on: Atom, arms: Range, known: &mut Vec<Passed>) -> Option<Body> {
         let arms = self.program.arms(arms);
-        arms.iter().find(|arm| arm.ctor == ctor).map(|arm| arm.body)
+        match known[on.0.index()] {
+            Passed::Constructor(ctor) => {
+                arms.iter().find(|arm| arm.ctor == ctor).map(|arm| arm.body)
+            }
+            Passed::Wrapped(number) => {
+                let &[arm] = arms else { return None };
+                known.push(Passed::Number(number));
+                Some(arm.body)
+            }
+            _ => None,
+        }
     }
 
     // Match the list and any wrapper around its head. Only the comparison

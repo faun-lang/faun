@@ -768,6 +768,9 @@ impl Parser<'_> {
         let message = match kind {
             _ if asserted.is_some() => asserted.unwrap_or_else(definitions::call_defines_nothing),
             _ if is_indented => definitions::indented_line_defines_nothing(),
+            ExprKind::Name(name) if self.peek() == Kind::LParen => {
+                definitions::name_above_parenthesis(name.text(self.source))
+            }
             ExprKind::Name(name) if self.peek() != Kind::Dot => {
                 definitions::name_defines_nothing(name.text(self.source))
             }

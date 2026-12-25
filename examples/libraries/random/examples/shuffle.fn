@@ -1,11 +1,9 @@
-# A shuffled deck: the numbers `0 … n-1` in an order drawn from a seed.
+# Shuffles the numbers from 0 to `n - 1` with a seed. The first argument is `n`,
+# and the second is the seed.
 #
-# The interesting part is what does *not* happen. The range is built once,
-# every swap lands in that one buffer, the generator state travels as a
-# machine word, and the pair the walk threads never exists at runtime. The
-# deck is the allocation; the machinery around it is meant to vanish.
-#
-# argv[0] is the element count, argv[1] the seed.
+# The deck should be the only list that is allocated. The compiler builds it
+# once, swaps its elements in place, and passes the generator's state in a
+# register.
 
 package {uses: {random: "../src/random"}}
 

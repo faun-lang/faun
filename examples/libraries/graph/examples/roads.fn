@@ -1,7 +1,7 @@
-# The graph observed from outside: towns are the caller's, kept in a list
-# the graph's nodes index, and the roads between them are undirected edges
-# weighted by their length. Dijkstra's paths come back as nodes, and the
-# caller names them.
+# Finds the shortest routes between towns. The caller keeps the names in a list,
+# whose indices are the graph's nodes. The roads are undirected edges weighted
+# by length. `dijkstra` returns paths as nodes, and the caller looks up the
+# names.
 
 package {uses: {graph: "../src/graph"}}
 
@@ -10,15 +10,15 @@ import graph {UnGraph, bfs, dfs, components, dijkstra}
 towns : List(Str)
 towns = ["Ashby", "Bexley", "Crewe", "Dover", "Exeter", "Fenwick"]
 
-# Fenwick has no road: its node is there only because the graph is given
-# a node for each town.
+# Fenwick has no road. The graph has a node for it because it is created with
+# one for each town.
 roads : UnGraph(Nat)
 roads = (
   lengths = [(0, 1, 7), (0, 2, 9), (0, 3, 14), (1, 2, 10), (2, 3, 2), (3, 4, 9)]
   UnGraph.of_weighted_edges(towns.size(), lengths)
 )
 
-# The town at `node`, or its number where the caller has no name for it.
+# Returns the town at `node`, or its number where the caller has no name for it.
 name : Nat -> Str
 name(node) -> towns.get(node).ok_or(node.inspect())
 

@@ -35,11 +35,11 @@ are never empty: `Missing`, not `Missing()`.
 short for `Email : [Email(Str)]`, a wrapper. A declared type never equals a
 structural one of the same shape.
 
-**A constructor owns its word** in the module that declares it, or imports
-it with `T.*`. Every module has `True`, `Lt`, `Ok` and the others of `Bool`,
-`Order` and `Result`. So:
+**A constructor owns its word** in the module that declares it, or imports it,
+with `T.*` or by itself. Every module has `True`, `Lt`, `Ok` and the others of
+`Bool`, `Order` and `Result`. So:
 
-- any other capitalised word is a structural tag;
+- any other capitalised word is a structural tag, unless it names a type;
 - a word two types own is written with its type, `Match.Failed`;
 - inside a type's block, its own words are its own.
 
@@ -55,8 +55,8 @@ value.
   pattern has the same two forms: `{before: name, after: rest}` binds `name`
   and `rest`.
 - **`v.name` reads a field.** A declared type's field is read where `v`'s
-  type is known. Otherwise `v` is taken to be a record, but in a type's own
-  block, where it is that type.
+  type is known. Otherwise `v` is taken to be a record. In the block of a type
+  with that field, it is that type.
 - **`{age: 37, *person}` is a copy with a field replaced.** It adds no
   field. A path reaches inside, `{asm.macros: m, *cursor}`.
 - **An update of a wrapper names it:** `Point({x: 1, *p})`. Braces alone
@@ -94,7 +94,10 @@ position around.
 | `equals`    | yes            | yes   | yes        | when it [asks](functions.md#derived-members) |
 | `inspect`   | yes            | yes   | yes        | when it asks                                 |
 | `hash_into` | yes            | yes   | yes        | when it asks                                 |
-| `compare`   | no             | yes   | no         | when it asks, unless it wraps a record       |
+| `compare`   | no             | yes   | no         | when it asks                                 |
+
+What is inside must have the member too. So `compare` cannot be derived for a
+type that contains a record or a row, and has to be written.
 
 A record has no order, because nothing says which field comes first. It is
 written and hashed in the order of its fields' names.

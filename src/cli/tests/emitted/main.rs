@@ -13,6 +13,7 @@ mod equality;
 mod float_order;
 mod frame_calls;
 mod fused;
+mod guarded_integers;
 mod joined_reads;
 mod mappings;
 mod peels;
