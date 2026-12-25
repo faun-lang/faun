@@ -810,6 +810,16 @@ fn read_source(path: &Path, built_in: Option<&str>) -> Result<String, Diagnostic
     fs::read_to_string(path).map_err(|error| cannot_read(path, error))
 }
 
+/// The path to look `folder` up by. The folder of `main.fn` is empty, which the
+/// system finds only as `.`.
+fn existing_folder(folder: &Path) -> &Path {
+    if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    }
+}
+
 fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, ModuleFileError> {
     let joined = parts
         .iter()

@@ -96,7 +96,7 @@ What costs most now:
   it, where machine IR wrote it again with the question at the bottom.
   Machine IR has no jump into a loop, so having it once is a layout for
   each code generator, which this one has only for the loops machine IR
-  leaves as written: see "A loop begun at its question" above.
+  leaves as written.
 - **A walk that does not know how long its list is** counts by sixteen
   bits and works each element's address out afresh, where a pointer
   stepped from one to the next would do: a fold, a search past 256.

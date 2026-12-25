@@ -492,6 +492,17 @@ impl Checker<'_> {
         };
         let generic = self.generic_variables(types, names);
         self.link_shapes(marks.methods, &generic);
+        // `60 * 60` in `x + 60 * 60` has the type of its result, and so of `x`.
+        // A method whose shapes disagree links nothing, and leaves its numeral.
+        let mut numerals = HashSet::default();
+        loop {
+            let left = self.numerals_of_generic_results(marks, &generic);
+            if left == numerals {
+                break;
+            }
+            self.link_shapes(marks.methods, &left);
+            numerals = left;
+        }
         self.settle_by(marks, Pass::Choosing, &generic)?;
         Ok(generic)
     }

@@ -3,7 +3,8 @@
 What a Faun program means. Four rules cover it:
 
 1. **Strict.** Arguments are evaluated before a call, and lines in order.
-   Only `if`, `is`, clauses, and `&` and `|` on `Bool` choose what runs.
+   Only `if`, `is`, clauses, early returns, and `&` and `|` on `Bool` choose
+   what runs.
 2. **Pure.** A definition whose name does not end in `!` computes a result
    and does nothing else. Nothing changes in place.
 3. **A pure result nothing needs may be left out,** and an
@@ -28,8 +29,9 @@ effect depends on a loop in three ways, and each is sure to hold it back:
   return.
 - **By a value.** An effect runs only once the values it is passed are
   computed.
-- **By a `!` call, or one whose type is `[]`.** Neither is ever left out,
-  whether or not it does anything. To stop a program for good, write
+- **By a `!` call.** It is never left out, whether or not it does anything. A
+  pure call whose result is unused may be, even one that never returns. To stop
+  a program for good, write
 
   ```ruby
   halt! : {} => []
@@ -58,8 +60,9 @@ A hang may also come earlier than it is written:
 
 - **What it finds out about a loop's result holds if the loop ends.** It may
   use that to simplify what reads the result. It may not use it in place of
-  the loop: one whose result is no longer read is left out only where it can
-  be seen to end, because each call has a shorter list or a smaller number.
+  the loop. A loop whose needed result it replaces by what it knows still
+  runs, unless it can be seen to end, because each call has a shorter list or
+  a smaller number.
 - **Pure work may be shared, done later,** as late as its first use, or left
   out where nothing needs it.
 - **Pure work may not move past a condition that guards it.** In
@@ -71,10 +74,11 @@ A hang may also come earlier than it is written:
 ## Constants
 
 A definition with no parameters is a value, evaluated at most once in a run
-wherever it is named. A table may be named inside the walk that reads it. A
-constant only some paths read may still be evaluated on the others. Give the
-definition a parameter where that matters. An expression inside a function is
-no constant: on a path that does not reach it, it never hangs.
+wherever it is named, or once for each type if its signature has variables. A
+table may be named inside the walk that reads it. A constant only some paths
+read may still be evaluated on the others. Give the definition a parameter
+where that matters. An expression inside a function is no constant: on a path
+that does not reach it, it never hangs.
 
 A value that needs itself, directly or through other values, is an error.
 Where a function is passed the value, or a branch reads it, there may still be
@@ -134,7 +138,7 @@ terminates. Faun kept that until September 2026.
   carried step limits, and a limit one too small turned a hang into a wrong
   answer.
 - **It was slow and large:** 2,315 lines, and 8 to 41% of checking time.
-- **The optimizer did not need it.** Where it leaves out a loop, it
+- **The optimizer did not need it.** Where it replaces the result of a loop, it
   [looks for a reason that one ends](#what-the-compiler-may-assume), and
   keeps the loop where it finds none. That costs little: with no such proof
   at all, one of the 411 images we compared would differ.
