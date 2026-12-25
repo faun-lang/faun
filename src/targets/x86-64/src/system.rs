@@ -14,16 +14,16 @@ use faun_regalloc::registers::{BlockId, Terminator, VReg};
 use faun_regalloc::selection::{Immediate, Selector, append};
 
 use crate::WORD_BITS;
-use crate::emitter::Emitter;
+use crate::machine::Assembler;
 use crate::selected::{Extra, GPRS, Opcode, Selected, X86};
 
 /// How the operating system starts and ends a program.
 pub(crate) trait System {
     /// Writes what runs before the program.
-    fn start(&mut self, uses: ProgramUses, out: &mut Emitter);
+    fn start(&mut self, uses: ProgramUses, asm: &mut Assembler);
 
     /// Ends the program with the low byte of `rdi` as its status.
-    fn exit(&mut self, out: &mut Emitter);
+    fn exit(&mut self, asm: &mut Assembler);
 
     /// The data kept under `id`, which a [`Raw::Kept`] gives the address of.
     /// The target adds it to the program once the program is selected, as
@@ -68,6 +68,10 @@ pub(crate) type Routines = &'static [(&'static str, Body)];
 /// The number a target keeps the byte under where the start records whether
 /// the processor has FMA3.
 pub(crate) const FMA: u8 = 0;
+
+/// The number under which a target keeps the byte that records whether the
+/// processor has carryless products.
+pub(crate) const CARRYLESS: u8 = 6;
 
 /// An instruction that only a system routine is built with, for what no
 /// other instruction does. Each says which registers it reads and writes, so
@@ -544,6 +548,13 @@ impl<'s, 'a> Builder<'s, 'a> {
         }
         self.block = join;
     }
+}
+
+/// Returns whether the processor has carryless products, as the start found and
+/// kept.
+pub(crate) fn carryless_available(builder: &mut Builder, _: &[VReg]) -> VReg {
+    let kept = builder.kept(CARRYLESS);
+    builder.load(Width::Byte, kept, 0)
 }
 
 /// The routine the compiler calls on every x86-64 target to ask whether the

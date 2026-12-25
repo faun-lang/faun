@@ -1,29 +1,29 @@
-//! What a program may assume of the processor, by level, and what it asks
-//! as it starts: whether it has FMA3.
+//! The instructions that a program may use, and the check for FMA3 that it
+//! makes as it starts.
 
 use faun_machine::ir::DataId;
 
-use crate::emitter::Emitter;
+use crate::machine::Assembler;
 use crate::machine::{Alu, Condition, MemoryWidth, Reg};
 
 /// A microarchitecture level of the x86-64 psABI.
 ///
-/// A level is what an image may use without asking. It changes how fast a
-/// program runs, never what it computes, and an image built for one runs
-/// only on processors that have it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+/// An image uses the instructions of its level without a check, so it only
+/// runs on processors that have them. The level can make a program faster, but
+/// the results are the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Level {
-    /// The baseline every x86-64 processor has, as rustc's images assume.
+    /// What every x86-64 processor has. This is also rustc's default.
     V1,
-    /// Adds `popcnt` among what the compiler uses.
+    /// Adds `popcnt`, and `roundss` and `roundsd` from SSE4.1. The compiler
+    /// doesn't use the rest.
     V2,
-    /// Adds BMI2 for constant rotations and FMA3, so `fma` is one instruction with no question at start.
-    /// The default. Intel's processors have it from Haswell (2013) and
-    /// AMD's from Excavator (2015), though not some later Pentiums,
-    /// Celerons and Atoms.
-    #[default]
+    /// Adds AVX2, BMI2 and FMA3. This is the default.
+    ///
+    /// Intel's processors have it since Haswell (2013) and AMD's since
+    /// Excavator (2015), except some later Pentiums, Celerons and Atoms.
     V3,
-    /// AVX-512, which the compiler does not use yet.
+    /// Adds AVX-512, which the compiler does not use yet.
     V4,
 }
 
@@ -31,7 +31,7 @@ impl Level {
     #[cfg(test)]
     pub(crate) const ALL: [Self; 4] = [Self::V1, Self::V2, Self::V3, Self::V4];
 
-    /// The level an image is built for unless `--level` names another.
+    /// The level if the command has no `--level`.
     pub(crate) const DEFAULT: Self = Self::V3;
 
     /// The psABI's name for the level.
@@ -44,12 +44,11 @@ impl Level {
         }
     }
 
-    /// The bits it counts. A count of ones needs `popcnt`; below `V2` it is
-    /// Hacker's Delight's count, as rustc does for `count_ones` at the
-    /// baseline.
+    /// The bit counts that have an instruction.
     ///
-    /// The counts of zeros use `bsf` and `bsr`, with a jump for zero;
-    /// `lzcnt` and `tzcnt` would make them a jump shorter.
+    /// Without `popcnt`, the compiler counts ones with shifts and masks. Zeros
+    /// are counted by `bsf` and `bsr`, which need a jump for a number that is
+    /// zero. `tzcnt` and `lzcnt` would not.
     pub(crate) const fn counts(self) -> barb::Counts {
         match self {
             Self::V1 => barb::Counts::NONE
@@ -68,35 +67,48 @@ impl Level {
     }
 }
 
-/// CPUID leaf 1 sets ECX bit 12 for FMA3 and bit 27 where the system lets
-/// a program read XCR0.
+/// The bit that `cpuid` leaf 1 sets in `ecx` if the processor has PCLMUL.
+const PCLMUL: i32 = 1 << 1;
+
+/// Writes code that sets the byte at `slot` to one if the processor has
+/// carryless products. It runs first, so it may overwrite any register.
+pub(crate) fn detect_carryless(asm: &mut Assembler, slot: DataId) {
+    let done = asm.label();
+    asm.materialize(Reg::Rax, 1);
+    asm.cpuid();
+    asm.alu_immediate(Alu::And, Reg::Rcx, PCLMUL, 32);
+    asm.jump_if(Condition::Equal, done);
+    set(asm, slot);
+    asm.bind(done);
+}
+
+fn set(asm: &mut Assembler, slot: DataId) {
+    asm.load_data_address(Reg::Rcx, slot);
+    asm.mov_imm32(Reg::Rax, 1);
+    asm.store(MemoryWidth::Byte, Reg::Rax, Reg::Rcx, 0);
+}
+
+/// The bits that `cpuid` leaf 1 sets in `ecx` if the processor has FMA3 and if
+/// a program can use `xgetbv`.
 const FMA_AND_OSXSAVE: i32 = (1 << 12) | (1 << 27);
-/// XCR0 bits 1 and 2: the system saves the XMM and YMM registers, without
-/// which a VEX instruction faults.
+/// The bits that `xgetbv` returns if the system saves the XMM and YMM
+/// registers. If it doesn't, an FMA3 instruction faults.
 const XMM_AND_YMM: i32 = 0b110;
 
-/// Writes one to `slot` where the processor has FMA3 and the system keeps
-/// its registers. This runs before the system's own start, while nothing is
-/// live.
-pub(crate) fn detect_fma(out: &mut Emitter, slot: DataId) {
-    out.forget_all();
-    let done = out.asm.label();
-    out.materialize(Reg::Rax, 1);
-    out.asm.cpuid();
-    out.asm
-        .alu_immediate(Alu::And, Reg::Rcx, FMA_AND_OSXSAVE, 32);
-    out.asm
-        .alu_immediate(Alu::Compare, Reg::Rcx, FMA_AND_OSXSAVE, 32);
-    out.asm.jump_if(Condition::NotEqual, done);
-    out.asm.xor_self(Reg::Rcx);
-    out.asm.xgetbv();
-    out.asm.alu_immediate(Alu::And, Reg::Rax, XMM_AND_YMM, 32);
-    out.asm
-        .alu_immediate(Alu::Compare, Reg::Rax, XMM_AND_YMM, 32);
-    out.asm.jump_if(Condition::NotEqual, done);
-    out.asm.load_data_address(Reg::Rcx, slot);
-    out.asm.mov_imm32(Reg::Rax, 1);
-    out.asm.store(MemoryWidth::Byte, Reg::Rax, Reg::Rcx, 0);
-    out.asm.bind(done);
-    out.forget_all();
+/// Writes code that sets the byte at `slot` to one if the program can use
+/// FMA3. It runs first, so it may overwrite any register.
+pub(crate) fn detect_fma(asm: &mut Assembler, slot: DataId) {
+    let done = asm.label();
+    asm.materialize(Reg::Rax, 1);
+    asm.cpuid();
+    asm.alu_immediate(Alu::And, Reg::Rcx, FMA_AND_OSXSAVE, 32);
+    asm.alu_immediate(Alu::Compare, Reg::Rcx, FMA_AND_OSXSAVE, 32);
+    asm.jump_if(Condition::NotEqual, done);
+    asm.xor_self(Reg::Rcx);
+    asm.xgetbv();
+    asm.alu_immediate(Alu::And, Reg::Rax, XMM_AND_YMM, 32);
+    asm.alu_immediate(Alu::Compare, Reg::Rax, XMM_AND_YMM, 32);
+    asm.jump_if(Condition::NotEqual, done);
+    set(asm, slot);
+    asm.bind(done);
 }

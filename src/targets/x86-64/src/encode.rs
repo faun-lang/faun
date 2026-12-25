@@ -4,9 +4,9 @@
 //! frame slots, and data references become bytes only here.
 
 use super::machine::{
-    Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, FloatTest, IndexedAddress,
-    Inst, Joined, LaneBits, Lanes, Memory, MemoryWidth, Narrowing, Reg, RegisterWidth,
-    ScanDirection, ShiftDirection, SlotOffset, StringMove, Words,
+    Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, FloatTest, Half,
+    IndexedAddress, Inst, Joined, LaneBits, Lanes, Memory, MemoryWidth, Narrowing, Reg,
+    RegisterWidth, ScanDirection, ShiftDirection, SlotOffset, StringMove, Words,
 };
 use super::{Code, Reloc, Run};
 use barb::index::Range;
@@ -1701,11 +1701,16 @@ impl RawEncoder {
                 self.packed_binary(0x70, dst, dst);
                 self.emit(&[0]);
             }
-            ByteVector::Load { dst, base, aligned } => {
+            ByteVector::Load {
+                dst,
+                base,
+                offset,
+                aligned,
+            } => {
                 // movdqa or movdqu.
                 self.emit(&[if aligned { 0x66 } else { 0xf3 }]);
                 self.rex(RegisterWidth::Low32, Some(dst), base);
-                self.emit_address(&[0x0f, 0x6f], dst, base, 0);
+                self.emit_address(&[0x0f, 0x6f], dst, base, offset);
             }
             ByteVector::Store { src, base } => {
                 self.emit(&[0xf3]);
@@ -1717,6 +1722,16 @@ impl RawEncoder {
             ByteVector::Max { dst, right, .. } => self.packed_binary(0xde, dst, right),
             ByteVector::Min { dst, right, .. } => self.packed_binary(0xda, dst, right),
             ByteVector::Or { dst, right, .. } => self.packed_binary(0xeb, dst, right),
+            ByteVector::Xor { dst, right, .. } => self.packed_binary(0xef, dst, right),
+            ByteVector::CarrylessProduct {
+                dst, right, halves, ..
+            } => {
+                let [left_half, right_half] = halves.map(|half| u8::from(half == Half::High));
+                self.emit(&[0x66]);
+                self.rex(RegisterWidth::Low32, Some(dst), right);
+                self.emit(&[0x0f, 0x3a, 0x44, modrm(dst, right)]);
+                self.emit(&[right_half << 4 | left_half]);
+            }
             ByteVector::MoveMask { dst, src } => self.packed_binary(0xd7, dst, src),
             ByteVector::ZeroUpper => unreachable!("SSE2 leaves the upper halves alone"),
         }
@@ -1734,10 +1749,15 @@ impl RawEncoder {
                 self.vex(MAP_0F38, true, dst, None, dst);
                 self.emit(&[0x78, modrm(dst, dst)]);
             }
-            ByteVector::Load { dst, base, aligned } => {
+            ByteVector::Load {
+                dst,
+                base,
+                offset,
+                aligned,
+            } => {
                 let prefix = if aligned { OPERAND_SIZE } else { REPEAT };
                 self.vex_with(MAP_0F, prefix, true, dst, None, base);
-                self.emit_address(&[0x6f], dst, base, 0);
+                self.emit_address(&[0x6f], dst, base, offset);
             }
             ByteVector::Store { src, base } => {
                 self.vex_with(MAP_0F, REPEAT, true, src, None, base);
@@ -1751,6 +1771,10 @@ impl RawEncoder {
             ByteVector::Max { dst, left, right } => self.vex_binary(0xde, dst, left, right),
             ByteVector::Min { dst, left, right } => self.vex_binary(0xda, dst, left, right),
             ByteVector::Or { dst, left, right } => self.vex_binary(0xeb, dst, left, right),
+            ByteVector::Xor { dst, left, right } => self.vex_binary(0xef, dst, left, right),
+            ByteVector::CarrylessProduct { .. } => {
+                unreachable!("a carryless product takes sixteen lanes")
+            }
             ByteVector::MoveMask { dst, src } => {
                 self.vex(MAP_0F, true, dst, None, src);
                 self.emit(&[0xd7, modrm(dst, src)]);

@@ -7,17 +7,16 @@ mod totals;
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
 use crate::Options;
-use crate::emitter::{Emitter, Known, Runs, materialize};
 use crate::linux::child;
 use crate::machine::{
     Address, Against, Allocated, Alu, Assembler, Condition, FrameSlot, IndexedAddress, Label,
-    MemoryWidth, Packed, Reg, RegisterWidth, ScanDirection, ShiftDirection, Words,
+    MemoryWidth, Packed, Reg, RegisterWidth, Runs, ScanDirection, ShiftDirection, Words,
 };
 use crate::selected::{
     BlockId, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86, lanes,
 };
 use crate::system::ProgramUses;
-use crate::system::{FMA, Raw, System};
+use crate::system::{CARRYLESS, FMA, Raw, System};
 use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
 use faun_machine::ir::{Direction, Line, Offset, Program, ValueFacts, ValueId, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
@@ -129,7 +128,7 @@ struct Lowering<'a> {
     allocation: &'a Allocation,
     order: &'a [BlockId],
     code: Assigned<'a, Extra, Reg>,
-    out: Emitter,
+    asm: Assembler,
     system: &'a mut dyn System,
     block_labels: Vec<Label>,
     function_labels: Vec<Option<Label>>,
@@ -165,10 +164,8 @@ struct Frame {
 impl<'a> Lowering<'a> {
     fn new(assignment: Assignment<'a>, entry: FunctionId, system: &'a mut dyn System) -> Self {
         let selected = assignment.selected;
-        let mut out = Emitter::default();
-        let block_labels: Vec<_> = (0..selected.blocks.len())
-            .map(|_| out.asm.label())
-            .collect();
+        let mut asm = Assembler::default();
+        let block_labels: Vec<_> = (0..selected.blocks.len()).map(|_| asm.label()).collect();
         let function_labels = function_labels(selected, &block_labels);
         Self {
             selected,
@@ -188,7 +185,7 @@ impl<'a> Lowering<'a> {
                 copy_scratch: COPY_SCRATCH,
                 callee_saved: &CALLEE_SAVED,
             },
-            out,
+            asm,
             system,
             block_labels,
             function_labels,
@@ -219,9 +216,13 @@ impl<'a> Lowering<'a> {
             recursion: self.code.can_recurse(),
         };
         if self.selects(Raw::Kept(FMA)) {
-            crate::features::detect_fma(&mut self.out, self.system.kept(FMA));
+            crate::features::detect_fma(&mut self.asm, self.system.kept(FMA));
         }
-        self.system.start(uses, &mut self.out);
+        if self.selects(Raw::Kept(CARRYLESS)) {
+            let slot = self.system.kept(CARRYLESS);
+            crate::features::detect_carryless(&mut self.asm, slot);
+        }
+        self.system.start(uses, &mut self.asm);
         let mut starts = vec![None; self.selected.blocks.len()];
         for function in self.selected.functions.iter().rev() {
             starts[function.entry.index()] = Some(*function);
@@ -230,19 +231,16 @@ impl<'a> Lowering<'a> {
             let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
             let looped = self.selected.loop_preheaders.get(layout.block.index());
-            self.out.runs = if block.owner == entry && looped.is_none_or(Option::is_none) {
-                Runs::Once
-            } else {
-                Runs::Repeatedly
-            };
+            let once = block.owner == entry && looped.is_none_or(Option::is_none);
+            self.asm
+                .write_for(if once { Runs::Once } else { Runs::Repeatedly });
             let next = self.order.get(at + 1).copied();
-            self.out.asm.write_at(Line::default());
-            self.out.asm.bind(self.block_labels[layout.block.index()]);
-            self.out.forget_all();
+            self.asm.write_at(Line::default());
+            self.asm.bind(self.block_labels[layout.block.index()]);
             self.pending_condition = None;
             if let Some(function) = starts[layout.block.index()] {
                 let label = self.block_labels[layout.block.index()];
-                self.out.asm.starts(
+                self.asm.starts(
                     faun_machine::ir::FunctionId::at(function.source.index()),
                     label,
                 );
@@ -257,7 +255,7 @@ impl<'a> Lowering<'a> {
                 // loaded again, is at the line of the one before it.
                 let line = self.selected.instructions[points.instruction].at;
                 if line.is_some() {
-                    self.out.asm.write_at(line);
+                    self.asm.write_at(line);
                 }
                 self.emit_plan(&self.code.setup_moves(points)?, points.early);
                 self.emit_plan(&self.code.late_moves(points, Side::Before)?, points.late);
@@ -269,13 +267,12 @@ impl<'a> Lowering<'a> {
             self.emit_terminator(layout, block.terminator, next, entry)?;
         }
         if let Some(epilogue) = self.exit_epilogue {
-            self.out.asm.write_at(Line::default());
-            self.out.asm.bind(epilogue);
-            self.out.runs = Runs::Once;
-            self.out.forget_all();
-            self.system.exit(&mut self.out);
+            self.asm.write_at(Line::default());
+            self.asm.bind(epilogue);
+            self.asm.write_for(Runs::Once);
+            self.system.exit(&mut self.asm);
         }
-        self.out.asm.finish()
+        self.asm.finish()
     }
 
     /// Whether a block written selects `raw`.
@@ -291,10 +288,8 @@ impl<'a> Lowering<'a> {
 
     fn enter_function(&mut self, function: FunctionId, entry: FunctionId) {
         if self.frame_pointers == FramePointers::Kept && function != entry {
-            self.out.asm.push_reg(Reg::Rbp);
-            self.out
-                .asm
-                .mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
+            self.asm.push_reg(Reg::Rbp);
+            self.asm.mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
         }
     }
 
@@ -322,7 +317,7 @@ impl<'a> Lowering<'a> {
                 block.owner == entry && matches!(block.terminator, Terminator::Return { .. })
             })
             .count();
-        self.exit_epilogue = (exits + returns > 1).then(|| self.out.asm.label());
+        self.exit_epilogue = (exits + returns > 1).then(|| self.asm.label());
         self.final_block = self.order.last().copied();
     }
 
@@ -372,9 +367,7 @@ impl<'a> Lowering<'a> {
         {
             return None;
         }
-        let folded = self.out.asm.fold_float_constant(reg)?;
-        self.out.forget(reg);
-        Some(folded)
+        self.asm.fold_float_constant(reg)
     }
 
     /// Whether a load writes `value` for one reader.
@@ -393,7 +386,7 @@ impl<'a> Lowering<'a> {
         if !self.is_loaded_once(operand.value) {
             return None;
         }
-        self.out.asm.fold_float_load(operand.reg, bits)
+        self.asm.fold_float_load(operand.reg, bits)
     }
 
     /// A scalar operation, which reads from memory an operand a load wrote
@@ -415,29 +408,25 @@ impl<'a> Lowering<'a> {
                 .flatten();
             match folded {
                 Some((address, displacement)) => {
-                    self.out
-                        .asm
-                        .float_load(float, dst, dst, address, displacement);
+                    self.asm.float_load(float, dst, dst, address, displacement);
                 }
-                None => self.out.asm.float(float, dst, left.reg, None),
+                None => self.asm.float(float, dst, left.reg, None),
             }
             return;
         };
         let commutes = matches!(float.operation, Operation::Add | Operation::Mul);
         let binary = commutes || matches!(float.operation, Operation::Sub | Operation::Div);
         if binary && let Some((address, displacement)) = self.fold_float_load(right, bits) {
-            self.out
-                .asm
+            self.asm
                 .float_load(float, dst, left.reg, address, displacement);
         } else if commutes
             && (untied || dst == right.reg)
             && let Some((address, displacement)) = self.fold_float_load(left, bits)
         {
-            self.out
-                .asm
+            self.asm
                 .float_load(float, dst, right.reg, address, displacement);
         } else {
-            self.out.asm.float(float, dst, left.reg, Some(right.reg));
+            self.asm.float(float, dst, left.reg, Some(right.reg));
         }
     }
 
@@ -451,6 +440,16 @@ impl<'a> Lowering<'a> {
         self.constant(value).is_some() && self.code.uses.operand_reads(value) == 1
     }
 
+    /// Writes `dst = dst op right`, with `right` as an immediate if it is a
+    /// constant that nothing else reads.
+    fn alu(&mut self, op: Alu, dst: Reg, right: Operand, bits: u16) {
+        let folds = self.is_unique_constant(right.value)
+            && self.asm.fold_alu_immediate(op, dst, right.reg, bits);
+        if !folds {
+            self.asm.alu(op, dst, right.reg, bits);
+        }
+    }
+
     /// Whether `left` is below `right` as the flags say, written already or
     /// by a test cheaper than a comparison.
     fn below_in_flags(
@@ -460,12 +459,10 @@ impl<'a> Lowering<'a> {
         right: Reg,
         bits: u16,
     ) -> Option<Condition> {
-        if self.is_only_zero(left_value) && self.out.asm.fold_zero_below(left, right, bits) {
-            self.out.forget(left);
+        if self.is_only_zero(left_value) && self.asm.fold_zero_below(left, right, bits) {
             return Some(Condition::NotEqual);
         }
-        self.out
-            .asm
+        self.asm
             .is_carry_of_sum(left, right, bits)
             .then_some(Condition::Below)
     }
@@ -477,24 +474,19 @@ impl<'a> Lowering<'a> {
             return condition;
         }
         let unique = self.is_unique_constant(right.value);
-        if unique
-            && op == Opcode::Below
-            && self.out.asm.fold_below_sign_bit(left.reg, right.reg, bits)
+        if unique && op == Opcode::Below && self.asm.fold_below_sign_bit(left.reg, right.reg, bits)
         {
-            self.out.forget(right.reg);
             return Condition::NotSign;
         }
-        if (unique || self.is_only_zero(right.value))
+        if unique
             && self
-                .out
                 .asm
                 .fold_alu_immediate(Alu::Compare, left.reg, right.reg, bits)
         {
-            self.out.forget(right.reg);
             return self.compared_immediate(op, left, bits);
         }
         if !self.compared_in_memory(left, right, bits) {
-            self.out.asm.alu(Alu::Compare, left.reg, right.reg, bits);
+            self.asm.alu(Alu::Compare, left.reg, right.reg, bits);
         }
         if op == Opcode::Equal {
             Condition::Equal
@@ -515,11 +507,7 @@ impl<'a> Lowering<'a> {
         ]
         .into_iter()
         .any(|(loaded, against)| {
-            let folded = loaded.last && self.out.asm.fold_compared_load(loaded.reg, against, bits);
-            if folded {
-                self.out.forget(loaded.reg);
-            }
-            folded
+            loaded.last && self.asm.fold_compared_load(loaded.reg, against, bits)
         })
     }
 
@@ -527,16 +515,15 @@ impl<'a> Lowering<'a> {
         let Compared { value, reg, last } = left;
         if op == Opcode::Equal
             && self.code.uses.reads(value) == 1
-            && let Some(condition) = self.out.asm.fold_test_of_condition(reg)
+            && let Some(condition) = self.asm.fold_test_of_condition(reg)
         {
-            self.out.forget(reg);
             return condition;
         }
-        if last && self.out.asm.fold_compared_immediate(reg) {
-            self.out.forget(reg);
+        if last {
+            self.asm.fold_compared_immediate(reg);
         }
         if op == Opcode::Equal {
-            self.out.asm.drop_zero_test(reg, bits);
+            self.asm.drop_zero_test(reg, bits);
             Condition::Equal
         } else {
             Condition::Below
@@ -599,14 +586,14 @@ impl<'a> Lowering<'a> {
         self.keep_for_caller(owner, Keeping::Restore);
         let frame = self.frame(owner);
         if frame > 0 {
-            self.out.asm.close_frame(frame);
+            self.asm.close_frame(frame);
         }
     }
 
     fn open_frame(&mut self, owner: FunctionId) {
         let frame = self.frame(owner);
         if frame > 0 {
-            self.out.asm.open_frame(frame);
+            self.asm.open_frame(frame);
         }
         self.keep_for_caller(owner, Keeping::Save);
     }
@@ -617,10 +604,9 @@ impl<'a> Lowering<'a> {
         for (at, reg) in (0..).zip(saved) {
             let slot = FrameSlot::at(frame.outgoing + frame.order.saved(at));
             match keeping {
-                Keeping::Save => self.out.asm.store_slot(reg, slot),
+                Keeping::Save => self.asm.store_slot(reg, slot),
                 Keeping::Restore => {
-                    self.out.asm.load_slot(reg, slot);
-                    self.out.forget(reg);
+                    self.asm.load_slot(reg, slot);
                 }
             }
         }
@@ -633,8 +619,7 @@ impl<'a> Lowering<'a> {
         }
         let owner = self.code.owner_at(point);
         for (reg, SpillSlot(slot)) in stores {
-            self.out
-                .asm
+            self.asm
                 .store_slot(reg, self.local_slot(owner, FrameSlot::at(slot)));
         }
     }
@@ -652,10 +637,8 @@ impl<'a> Lowering<'a> {
         while at < moves.len() {
             if let Some(swapped) = exchanged_cycle(&moves[at..]) {
                 for pair in swapped.windows(2) {
-                    self.out.asm.exchange(pair[0], pair[1]);
-                    self.out.known.swap(pair[0].index(), pair[1].index());
+                    self.asm.exchange(pair[0], pair[1]);
                 }
-                self.out.forget(COPY_SCRATCH);
                 at += swapped.len() + 1;
                 continue;
             }
@@ -663,22 +646,18 @@ impl<'a> Lowering<'a> {
             at += 1;
             match (movement.source, movement.destination) {
                 (Place::Register(src), Place::Register(dst)) if src != dst => {
-                    self.out.mov_reg(dst, src, RegisterWidth::Word);
+                    self.asm.mov_reg(dst, src, RegisterWidth::Word);
                 }
                 (Place::Frame(src), Place::Register(dst)) => {
-                    self.out.asm.load_slot(dst, self.local_slot(owner, src));
-                    self.out.forget(dst);
+                    self.asm.load_slot(dst, self.local_slot(owner, src));
                 }
                 (Place::Register(src), Place::Frame(dst)) => {
-                    self.out.asm.store_slot(src, self.local_slot(owner, dst));
+                    self.asm.store_slot(src, self.local_slot(owner, dst));
                 }
                 (Place::Frame(src), Place::Frame(dst)) if src != dst => {
-                    self.out
-                        .asm
+                    self.asm
                         .load_slot(COPY_SCRATCH, self.local_slot(owner, src));
-                    self.out.forget(COPY_SCRATCH);
-                    self.out
-                        .asm
+                    self.asm
                         .store_slot(COPY_SCRATCH, self.local_slot(owner, dst));
                 }
                 _ => {}
@@ -709,11 +688,6 @@ impl<'a> Lowering<'a> {
             .transpose()?;
         let result =
             || result_reg.ok_or_else(|| "x86 instruction has no result register".to_owned());
-        if !matches!(inst.opcode, Opcode::Constant | Opcode::DataAddress)
-            && let Some(reg) = result_reg
-        {
-            self.out.forget(reg);
-        }
         match (inst.opcode, inst.immediate) {
             (Opcode::Target(Extra::ByteMap(lanes)), Immediate::None) => {
                 let args = (0..uses.len()).map(reg).collect::<Result<Vec<_>, _>>()?;
@@ -722,11 +696,7 @@ impl<'a> Lowering<'a> {
             // Flags a select is about to read outlast a move, and not the
             // exclusive or that otherwise writes a zero.
             (Opcode::Constant, Immediate::Integer(0)) if self.pending_condition.is_some() => {
-                let dst = result()?;
-                if self.out.known[dst.index()] != Some(Known::Integer(0)) {
-                    self.out.asm.mov_imm32(dst, 0);
-                    self.out.known[dst.index()] = Some(Known::Integer(0));
-                }
+                self.asm.zero_keeping_flags(result()?);
             }
             (Opcode::Constant, Immediate::Integer(value)) => {
                 // A constant that its one reader may fold is written afresh,
@@ -736,43 +706,37 @@ impl<'a> Lowering<'a> {
                     .result
                     .is_some_and(|result| self.is_unique_constant(result));
                 if alone {
-                    let dst = result()?;
-                    if self.out.known[dst.index()] != Some(Known::Integer(value)) {
-                        materialize(&mut self.out.asm, dst, value, self.out.runs);
-                        self.out.known[dst.index()] = Some(Known::Integer(value));
-                    }
+                    self.asm.materialize_afresh(result()?, value);
                 } else {
-                    self.out.materialize(result()?, value);
+                    self.asm.materialize(result()?, value);
                 }
             }
             (Opcode::Target(Extra::KeptConstant), Immediate::Integer(value)) => {
-                self.out.materialize(result()?, value);
+                self.asm.materialize(result()?, value);
             }
             (Opcode::DataAddress, Immediate::Data(data)) => {
                 let dst = result()?;
                 match self.system.own_to_thread(self.source, data) {
-                    Some(offset) => self.out.load_thread_data_address(dst, data, offset),
-                    None => self.out.load_data_address(dst, data),
+                    Some(offset) => self.asm.load_thread_data_address(dst, data, offset),
+                    None => self.asm.load_data_address(dst, data),
                 }
             }
             (Opcode::Target(Extra::FloatConstant), Immediate::Integer(value)) => {
-                self.out.asm.float_constant(result()?, value);
+                self.asm.float_constant(result()?, value);
             }
             (Opcode::Target(Extra::FloatBits(op) | Extra::VexBits(op)), Immediate::Bits(_)) => {
-                self.out.asm.float_bits(op, result()?, reg(0)?, reg(1)?);
+                self.asm.float_bits(op, result()?, reg(0)?, reg(1)?);
             }
             (Opcode::Target(Extra::FloatMask(test)), Immediate::Bits(bits)) => {
-                self.out
-                    .asm
+                self.asm
                     .float_mask(test, result()?, [reg(0)?, reg(1)?], bits);
             }
             (Opcode::Target(Extra::FloatBlend), Immediate::Bits(bits)) => {
-                self.out
-                    .asm
+                self.asm
                     .float_blend(result()?, reg(0)?, [reg(1)?, reg(2)?], bits);
             }
             (Opcode::Target(Extra::FloatOfWhole), Immediate::Bits(bits)) => {
-                self.out.asm.float_of_whole(bits, result()?, reg(0)?);
+                self.asm.float_of_whole(bits, result()?, reg(0)?);
             }
             (Opcode::Select, Immediate::None) => {
                 let (condition, then, otherwise) = (reg(0)?, reg(1)?, reg(2)?);
@@ -784,19 +748,19 @@ impl<'a> Lowering<'a> {
                 let operand = self.selected.operands[inst.operands.range()][0];
                 let flags = match pending {
                     Some((compared, set)) if compared == operand => Some(set),
-                    _ => self.out.asm.nonzero_by_flags(condition, 64),
+                    _ => self.asm.nonzero_by_flags(condition),
                 };
                 let chosen = flags.unwrap_or_else(|| {
-                    self.out.asm.alu(Alu::Test, condition, condition, 64);
+                    self.asm.alu(Alu::Test, condition, condition, 64);
                     Condition::NotEqual
                 });
                 if dst == then {
-                    self.out.asm.move_if(chosen.inverse(), dst, otherwise);
+                    self.asm.move_if(chosen.inverse(), dst, otherwise);
                 } else {
                     if dst != otherwise {
-                        self.out.asm.mov_reg(dst, otherwise, RegisterWidth::Word);
+                        self.asm.mov_reg(dst, otherwise, RegisterWidth::Word);
                     }
-                    self.out.asm.move_if(chosen, dst, then);
+                    self.asm.move_if(chosen, dst, then);
                 }
             }
             (Opcode::FrameAddress, Immediate::Integer(offset)) => {
@@ -804,7 +768,7 @@ impl<'a> Lowering<'a> {
                 let frame = self.frames[owner.index()];
                 let plus = u64::from(frame.outgoing + frame.order.words()) * 8 + offset;
                 let plus = i32::try_from(plus).map_err(|_| "x86 local is out of reach")?;
-                self.out.asm.add3(result()?, Reg::Rsp, None, plus);
+                self.asm.add3(result()?, Reg::Rsp, None, plus);
             }
             (Opcode::Target(Extra::ScaledAdd), Immediate::Sum { scale, plus, bits }) => {
                 let address = IndexedAddress {
@@ -813,30 +777,30 @@ impl<'a> Lowering<'a> {
                     scale,
                 };
                 let width = RegisterWidth::of(bits);
-                self.out.asm.scaled_add(result()?, address, plus, width);
+                self.asm.scaled_add(result()?, address, plus, width);
             }
             (Opcode::Add, Immediate::Bits(bits)) => {
                 let source = self.selected.operands[inst.operands.range()][1];
                 let (left, right, dst) = (reg(0)?, reg(1)?, result()?);
                 let bits = if bits > 32 { 64 } else { bits };
                 if dst == left {
-                    if self.is_unique_constant(source)
-                        && self.out.asm.fold_alu_immediate(Alu::Add, dst, right, bits)
-                    {
-                        self.out.forget(right);
-                    } else {
-                        self.out.asm.alu(Alu::Add, dst, right, bits);
-                    }
+                    self.alu(
+                        Alu::Add,
+                        dst,
+                        Operand {
+                            value: source,
+                            reg: right,
+                        },
+                        bits,
+                    );
                 } else if self.is_unique_constant(source)
-                    && self.out.asm.fold_add3(dst, left, right, bits)
+                    && self.asm.fold_sum(dst, left, right, bits)
                 {
-                    // The folded constant displaces the other operand, even
-                    // where the constant was written to the destination.
-                    self.out.forget(right);
+                    // The fold wrote the sum.
                 } else if dst == right {
-                    self.out.asm.alu(Alu::Add, dst, left, bits);
+                    self.asm.alu(Alu::Add, dst, left, bits);
                 } else {
-                    self.out.asm.sum(dst, left, Some(right), 0, bits);
+                    self.asm.sum(dst, left, Some(right), 0, bits);
                 }
             }
             (Opcode::Subtract | Opcode::And | Opcode::Or | Opcode::Xor, Immediate::Bits(bits)) => {
@@ -849,39 +813,34 @@ impl<'a> Lowering<'a> {
                 let source = self.selected.operands[inst.operands.range()][1];
                 let source_reg = reg(1)?;
                 if let Some(left) = self.commuted(points, reg(0)?, source_reg) {
-                    self.out.asm.alu(op, source_reg, left, bits);
-                } else if self.is_unique_constant(source)
-                    && self
-                        .out
-                        .asm
-                        .fold_alu_immediate(op, result()?, source_reg, bits)
-                {
-                    self.out.forget(source_reg);
-                    if op == Alu::Subtract {
-                        self.out.asm.subtract_from_copied(result()?);
-                    }
+                    self.asm.alu(op, source_reg, left, bits);
                 } else {
-                    self.out.asm.alu(op, result()?, source_reg, bits);
+                    let right = Operand {
+                        value: source,
+                        reg: source_reg,
+                    };
+                    self.alu(op, result()?, right, bits);
+                    if op == Alu::Subtract {
+                        self.asm.subtract_from_copied(result()?);
+                    }
                 }
             }
             (Opcode::Monus, Immediate::Bits(bits)) => {
                 let source = self.selected.operands[inst.operands.range()][1];
                 let source_reg = reg(1)?;
-                if self.is_unique_constant(source)
-                    && self
-                        .out
-                        .asm
-                        .fold_alu_immediate(Alu::Subtract, result()?, source_reg, bits)
-                {
-                    self.out.forget(source_reg);
-                } else {
-                    self.out.asm.alu(Alu::Subtract, result()?, source_reg, bits);
-                }
+                let result = result()?;
+                self.alu(
+                    Alu::Subtract,
+                    result,
+                    Operand {
+                        value: source,
+                        reg: source_reg,
+                    },
+                    bits,
+                );
                 // If nothing was borrowed, the difference is the result.
-                let kept = self.out.asm.label();
-                self.out.asm.jump_if(Condition::NotBelow, kept);
-                self.out.asm.xor_self(result()?);
-                self.out.asm.bind(kept);
+                self.asm
+                    .unless(Condition::NotBelow, |asm| asm.xor_self(result));
             }
             (Opcode::CountBits, Immediate::Count(count)) => {
                 self.count_bits(count, result()?, reg(0)?);
@@ -892,40 +851,37 @@ impl<'a> Lowering<'a> {
                 } else {
                     ShiftDirection::Right
                 };
-                self.out.asm.shift_by_count(direction, result()?);
+                self.asm.shift_by_count(direction, result()?);
             }
             (Opcode::Target(Extra::ShiftAnywhere(direction)), Immediate::Bits(_)) => {
-                self.out
-                    .asm
+                self.asm
                     .shift_anywhere(direction, result()?, reg(0)?, reg(1)?);
             }
             (
                 Opcode::RotateLeft | Opcode::Target(Extra::RotateImmediate),
                 Immediate::Rotate { bits, by },
             ) => {
-                self.out.asm.rotate_left(result()?, reg(0)?, bits, by);
+                self.asm.rotate_left(result()?, reg(0)?, bits, by);
             }
             // `bswap` has no form of 16 bits.
             (Opcode::SwapBytes, Immediate::Bits(16)) => {
-                self.out.asm.rotate_left(result()?, reg(0)?, 16, Some(8));
+                self.asm.rotate_left(result()?, reg(0)?, 16, Some(8));
             }
             (Opcode::SwapBytes, Immediate::Bits(bits)) => {
-                self.out.asm.swap_bytes(result()?, RegisterWidth::of(bits));
+                self.asm.swap_bytes(result()?, RegisterWidth::of(bits));
             }
             (Opcode::Multiply, Immediate::Bits(bits)) => {
                 let source = self.selected.operands[inst.operands.range()][1];
                 let source_reg = reg(1)?;
                 if let Some(left) = self.commuted(points, reg(0)?, source_reg) {
-                    self.out.asm.multiply(source_reg, left);
+                    self.asm.multiply(source_reg, left);
                 } else if self.is_unique_constant(source)
                     && self
-                        .out
                         .asm
                         .fold_multiply_immediate(result()?, source_reg, bits)
                 {
-                    self.out.forget(source_reg);
                 } else {
-                    self.out.asm.multiply(result()?, source_reg);
+                    self.asm.multiply(result()?, source_reg);
                 }
             }
             (Opcode::Float | Opcode::Target(Extra::FloatBinary), Immediate::Float(float)) => {
@@ -949,8 +905,7 @@ impl<'a> Lowering<'a> {
                     _ => None,
                 };
                 if let Some(value) = folded {
-                    self.out
-                        .asm
+                    self.asm
                         .float_with_constant(float, result()?, left.reg, value);
                 } else {
                     let untied = inst.opcode == Opcode::Target(Extra::FloatBinary);
@@ -958,17 +913,15 @@ impl<'a> Lowering<'a> {
                 }
             }
             (Opcode::Truncate, Immediate::Bits(bits)) => {
-                self.out.asm.truncate(bits, result()?, reg(0)?);
+                self.asm.truncate(bits, result()?, reg(0)?);
             }
             // `mul rcx` reads its operands from `rax` and `rcx`, and the high
             // word, in `rdx`, is the result.
             (Opcode::MultiplyHigh, Immediate::Bits(_)) => {
-                self.out.asm.multiply_wide();
-                self.out.forget(Reg::Rax);
-                self.out.forget(Reg::Rdx);
+                self.asm.multiply_wide();
             }
             (Opcode::Target(Extra::HighProduct), Immediate::Bits(_)) => {
-                self.out.asm.high_product(result()?, reg(1)?);
+                self.asm.high_product(result()?, reg(1)?);
             }
             (Opcode::Divide | Opcode::Modulo, Immediate::Bits(_)) => {
                 let operands = &self.selected.operands[inst.operands.range()];
@@ -992,14 +945,13 @@ impl<'a> Lowering<'a> {
                         reg: reg(1)?,
                     };
                     if let Some(value) = self.fold_float_constant(right.value, right.reg) {
-                        self.out.asm.float_compare_constant(reg(0)?, value, bits);
+                        self.asm.float_compare_constant(reg(0)?, value, bits);
                     } else if let Some((address, displacement)) = self.fold_float_load(right, bits)
                     {
-                        self.out
-                            .asm
+                        self.asm
                             .float_compare_load(reg(0)?, address, displacement, bits);
                     } else {
-                        self.out.asm.float_compare(reg(0)?, right.reg, bits);
+                        self.asm.float_compare(reg(0)?, right.reg, bits);
                     }
                     Condition::NotAbove
                 } else {
@@ -1024,7 +976,7 @@ impl<'a> Lowering<'a> {
                     self.pending_condition =
                         Some((inst.result.expect("a compared result"), condition));
                 } else {
-                    self.out.asm.set_if(condition, result);
+                    self.asm.set_if(condition, result);
                 }
             }
             // A second operand is an index, and the address is the sum.
@@ -1036,7 +988,7 @@ impl<'a> Lowering<'a> {
                     scale,
                 },
             ) if self.selected.operands[inst.operands.range()].len() == 2 => {
-                self.out.asm.load_indexed(
+                self.asm.load_indexed(
                     memory_width(width),
                     result()?,
                     IndexedAddress {
@@ -1047,7 +999,7 @@ impl<'a> Lowering<'a> {
                     displacement(offset)?,
                 );
             }
-            (Opcode::Load, Immediate::Memory { width, offset, .. }) => self.out.asm.load(
+            (Opcode::Load, Immediate::Memory { width, offset, .. }) => self.asm.load(
                 memory_width(width),
                 result()?,
                 reg(0)?,
@@ -1099,9 +1051,9 @@ impl<'a> Lowering<'a> {
                     },
                 );
                 if matches!(inst.opcode, Opcode::LoadIncoming | Opcode::LoadOutgoing) {
-                    self.out.asm.load_slot(result()?, slot);
+                    self.asm.load_slot(result()?, slot);
                 } else {
-                    self.out.asm.store_slot(reg(0)?, slot);
+                    self.asm.store_slot(reg(0)?, slot);
                 }
             }
             // A conversion that drops no bits, and a value a call left in a
@@ -1112,11 +1064,11 @@ impl<'a> Lowering<'a> {
                 if bits < self.significant_bits(input) {
                     let narrowed = inst.result.expect("a converted result");
                     if self.code.is_branch_only_result(points, narrowed)
-                        && self.out.asm.test_low_bits_of_copied(result()?, bits)
+                        && self.asm.test_low_bits_of_copied(result()?, bits)
                     {
                         self.pending_condition = Some((narrowed, Condition::NotEqual));
                     } else {
-                        self.out.asm.narrow(result()?, bits);
+                        self.asm.narrow(result()?, bits);
                     }
                 }
             }
@@ -1127,7 +1079,7 @@ impl<'a> Lowering<'a> {
                     by,
                     bits,
                 },
-            ) => self.out.asm.shift(
+            ) => self.asm.shift(
                 match direction {
                     Direction::Up => ShiftDirection::Left,
                     Direction::Down => ShiftDirection::Right,
@@ -1142,17 +1094,14 @@ impl<'a> Lowering<'a> {
                     .get(callee.function.index())
                     .and_then(|label| *label)
                     .ok_or_else(|| format!("x86 call has no body for {callee:?}"))?;
-                self.out.asm.call(target);
+                self.asm.call(target);
                 self.lends_frame = callee.lends == Lends::Frame;
-                self.out.forget_all();
             }
             (Opcode::Digits, Immediate::Run(run)) => {
-                crate::runs::emit(&mut self.out.asm, run);
-                self.out.forget_all();
+                crate::runs::emit(&mut self.asm, run);
             }
             (Opcode::Block, Immediate::Block(block)) => {
-                crate::blocks::emit(&mut self.out.asm, block, self.level);
-                self.out.forget_all();
+                crate::blocks::emit(&mut self.asm, block, self.level);
             }
             (Opcode::Target(Extra::Raw(raw)), Immediate::None) => {
                 let operands = (0..uses.len()).map(reg).collect::<Result<Vec<_>, _>>()?;
@@ -1179,20 +1128,17 @@ impl<'a> Lowering<'a> {
         let result = || result.ok_or_else(|| "x86 raw instruction has no result".to_owned());
         match raw {
             Raw::SystemCall(number) => {
-                self.out.materialize(Reg::Rax, number.into());
-                self.out.asm.syscall();
-                for clobbered in [Reg::Rax, Reg::Rcx, Reg::R11] {
-                    self.out.forget(clobbered);
-                }
+                self.asm.materialize(Reg::Rax, number.into());
+                self.asm.syscall();
             }
             Raw::Child => {
-                self.out.materialize(Reg::Rax, child::SYS_CLONE);
-                self.out.asm.syscall();
-                child::make_child_calls(&mut self.out);
+                self.asm.materialize(Reg::Rax, child::SYS_CLONE);
+                self.asm.syscall();
+                child::make_child_calls(&mut self.asm);
             }
             Raw::Import { slot } => self.emit_import(slot, operands)?,
             Raw::Call => self.emit_c_call(),
-            Raw::Kept(id) => self.out.load_data_address(result()?, self.system.kept(id)),
+            Raw::Kept(id) => self.asm.load_data_address(result()?, self.system.kept(id)),
             Raw::Thread(_)
             | Raw::LoadShared
             | Raw::Exchange
@@ -1200,14 +1146,13 @@ impl<'a> Lowering<'a> {
             | Raw::RestartThread
             | Raw::EndThread => self.emit_for_thread(raw, operands, result())?,
             Raw::Exit => {
-                self.out.asm.omit_redundant_exit_narrow();
+                self.asm.omit_redundant_exit_narrow();
                 if let Some(epilogue) = self.exit_epilogue {
                     if Some(self.liveness.block_at(points.late)) != self.final_block {
-                        self.out.asm.jump(epilogue);
+                        self.asm.jump(epilogue);
                     }
                 } else {
-                    self.system.exit(&mut self.out);
-                    self.out.forget_all();
+                    self.system.exit(&mut self.asm);
                 }
             }
         }
@@ -1224,21 +1169,20 @@ impl<'a> Lowering<'a> {
         match raw {
             Raw::Clone => {
                 let entry = self.entry_label()?;
-                crate::linux::clone_thread(&mut self.out, entry);
+                crate::linux::clone_thread(&mut self.asm, entry);
             }
             Raw::RestartThread => {
                 let entry = self.entry_label()?;
-                crate::linux::restart_thread(&mut self.out, entry);
+                crate::linux::restart_thread(&mut self.asm, entry);
             }
-            Raw::EndThread => crate::linux::end_thread(&mut self.out),
+            Raw::EndThread => crate::linux::end_thread(&mut self.asm),
             _ => {
                 let dst = result?;
                 match raw {
-                    Raw::Thread(offset) => self.out.asm.load_thread(dst, offset.into()),
-                    Raw::LoadShared => self.out.asm.load_shared(dst, operands[0]),
-                    _ => self.out.asm.exchange_memory(Reg::Rdi, Reg::Rax),
+                    Raw::Thread(offset) => self.asm.load_thread(dst, offset.into()),
+                    Raw::LoadShared => self.asm.load_shared(dst, operands[0]),
+                    _ => self.asm.exchange_memory(Reg::Rdi, Reg::Rax),
                 }
-                self.out.forget(dst);
             }
         }
         Ok(())
@@ -1256,22 +1200,18 @@ impl<'a> Lowering<'a> {
         let words = i32::try_from(stacked.len().next_multiple_of(2))
             .map_err(|_| "x86 import has too many operands")?;
         self.align_stack();
-        self.out
-            .asm
+        self.asm
             .alu_immediate(Alu::Subtract, Reg::Rsp, WINDOWS_SHADOW + words * 8, 64);
         for (at, &operand) in (0..).zip(stacked) {
-            self.out.asm.store(
+            self.asm.store(
                 MemoryWidth::Word,
                 operand,
                 Reg::Rsp,
                 WINDOWS_SHADOW + at * 8,
             );
         }
-        self.out
-            .asm
-            .load_data_address(Reg::Rax, self.system.imports());
-        self.out
-            .asm
+        self.asm.load_data_address(Reg::Rax, self.system.imports());
+        self.asm
             .load(MemoryWidth::Word, Reg::Rax, Reg::Rax, i32::from(slot));
         self.call_aligned();
         Ok(())
@@ -1286,27 +1226,21 @@ impl<'a> Lowering<'a> {
     /// Aligns the stack, as a call out of the program needs and a frame may
     /// not be. `rbp`, saved, holds where it was until [`Self::call_aligned`].
     fn align_stack(&mut self) {
-        self.out.asm.push_reg(Reg::Rbp);
-        self.out
-            .asm
-            .mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
-        self.out.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
+        self.asm.push_reg(Reg::Rbp);
+        self.asm.mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
+        self.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
     }
 
     /// Calls the address in `rax`, which keeps `rbp`, and puts the stack back
     /// as [`Self::align_stack`] found it.
     fn call_aligned(&mut self) {
-        self.out.asm.call_register(Reg::Rax);
-        self.out
-            .asm
-            .mov_reg(Reg::Rsp, Reg::Rbp, RegisterWidth::Word);
-        self.out.asm.pop(Reg::Rbp);
-        self.out.forget_all();
+        self.asm.call_register(Reg::Rax);
+        self.asm.mov_reg(Reg::Rsp, Reg::Rbp, RegisterWidth::Word);
+        self.asm.pop(Reg::Rbp);
     }
 
     fn byte_map(&mut self, chunk: &Chunk, args: &[Reg]) -> Result<(), String> {
-        self.out.forget_all();
-        let asm = &mut self.out.asm;
+        let asm = &mut self.asm;
         let disp = displacement(chunk.offset)?;
         let stored = match &chunk.goal {
             Goal::Map { stored, .. } => *stored,
@@ -1345,34 +1279,27 @@ impl<'a> Lowering<'a> {
 
     /// Expects `src` to be zero above its width; `dst` may be `src`.
     ///
-    /// A bit scan of zero sets the zero flag and leaves its destination
-    /// undefined, so a jump skips the result for zero.
+    /// A bit scan of zero sets the zero flag and leaves its destination as it
+    /// was, so a jump skips the result for zero.
     fn count_bits(&mut self, count: barb::BitCount, dst: Reg, src: Reg) {
         let width = RegisterWidth::of(count.bits);
         let bits = u32::from(count.bits);
         match count.count {
-            barb::Count::Ones => self.out.asm.pop_count(dst, src, width),
+            barb::Count::Ones => self.asm.pop_count(dst, src, width),
             barb::Count::TrailingZeros => {
-                self.out
-                    .asm
-                    .bit_scan(ScanDirection::Forward, dst, src, width);
-                let found = self.out.asm.label();
-                self.out.asm.jump_if(Condition::NotEqual, found);
-                self.out.asm.mov_imm32(dst, bits);
-                self.out.asm.bind(found);
+                self.asm.bit_scan(ScanDirection::Forward, dst, src, width);
+                self.asm
+                    .unless(Condition::NotEqual, |asm| asm.mov_imm32(dst, bits));
             }
             // The highest set bit's index is below the width, so subtracting
             // it from one less than the width flips its bits. For zero, the
             // code loads the value that the same flip maps to the width.
             barb::Count::LeadingZeros => {
-                self.out
-                    .asm
-                    .bit_scan(ScanDirection::Reverse, dst, src, width);
-                let found = self.out.asm.label();
-                self.out.asm.jump_if(Condition::NotEqual, found);
-                self.out.asm.mov_imm32(dst, 2 * bits - 1);
-                self.out.asm.bind(found);
-                self.out.asm.alu_immediate(
+                self.asm.bit_scan(ScanDirection::Reverse, dst, src, width);
+                self.asm.unless(Condition::NotEqual, |asm| {
+                    asm.mov_imm32(dst, 2 * bits - 1);
+                });
+                self.asm.alu_immediate(
                     Alu::Xor,
                     dst,
                     i32::try_from(bits - 1).expect("a width below 2^31"),
@@ -1392,22 +1319,20 @@ impl<'a> Lowering<'a> {
         let Operand { value, reg: src } = value;
         if self.is_unique_constant(value)
             && self
-                .out
                 .asm
                 .fold_store_immediate(width, src, address, displacement)
         {
-            self.out.forget(src);
             return;
         }
         let Address { base, index, scale } = address;
         match index {
-            Some(index) => self.out.asm.store_indexed(
+            Some(index) => self.asm.store_indexed(
                 width,
                 src,
                 IndexedAddress { base, index, scale },
                 displacement,
             ),
-            None => self.out.asm.store(width, src, base, displacement),
+            None => self.asm.store(width, src, base, displacement),
         }
     }
 
@@ -1429,35 +1354,23 @@ impl<'a> Lowering<'a> {
             .max(self.significant_bits(divisor));
         let width = RegisterWidth::of(bits);
         let may_be_zero = !nonzero && self.constant(divisor).is_none_or(|number| number == 0);
+        let divide = |asm: &mut Assembler| {
+            asm.xor_self(Reg::Rdx);
+            asm.divide(by, width);
+        };
         match division {
             Division::Quotient if may_be_zero => {
-                let zero = self.out.asm.label();
-                let end = self.out.asm.label();
-                self.out.asm.alu(Alu::Test, by, by, bits);
-                self.out.asm.jump_if(Condition::Equal, zero);
-                self.out.asm.xor_self(Reg::Rdx);
-                self.out.asm.divide(by, width);
-                self.out.asm.jump(end);
-                self.out.asm.bind(zero);
-                self.out.asm.xor_self(Reg::Rax);
-                self.out.asm.bind(end);
+                self.asm.alu(Alu::Test, by, by, bits);
+                self.asm
+                    .choose(Condition::Equal, |asm| asm.xor_self(Reg::Rax), divide);
             }
             Division::Remainder if may_be_zero => {
-                let end = self.out.asm.label();
-                self.out.asm.mov_reg(Reg::Rdx, Reg::Rax, width);
-                self.out.asm.alu(Alu::Test, by, by, bits);
-                self.out.asm.jump_if(Condition::Equal, end);
-                self.out.asm.xor_self(Reg::Rdx);
-                self.out.asm.divide(by, width);
-                self.out.asm.bind(end);
+                self.asm.mov_reg(Reg::Rdx, Reg::Rax, width);
+                self.asm.alu(Alu::Test, by, by, bits);
+                self.asm.unless(Condition::Equal, divide);
             }
-            Division::Quotient | Division::Remainder => {
-                self.out.asm.xor_self(Reg::Rdx);
-                self.out.asm.divide(by, width);
-            }
+            Division::Quotient | Division::Remainder => divide(&mut self.asm),
         }
-        self.out.forget(Reg::Rax);
-        self.out.forget(Reg::Rdx);
     }
 
     #[expect(
@@ -1475,7 +1388,7 @@ impl<'a> Lowering<'a> {
             Terminator::Jump { target, .. } => {
                 self.emit_edge(layout.block, target)?;
                 if Some(target) != next {
-                    self.out.asm.jump(self.block_labels[target.index()]);
+                    self.asm.jump(self.block_labels[target.index()]);
                 }
             }
             Terminator::Branch {
@@ -1500,14 +1413,12 @@ impl<'a> Lowering<'a> {
                             return Err("x86 branch condition is spilled".to_owned());
                         }
                     };
-                    if let Some(set) = self.out.asm.nonzero_by_flags(condition, 64) {
+                    if let Some(set) = self.asm.nonzero_by_flags(condition) {
                         (set, set.inverse())
                     } else {
-                        self.out.asm.alu(Alu::Test, condition, condition, 64);
-                        if self.is_loaded_once(tested)
-                            && self.out.asm.fold_compared_immediate(condition)
-                        {
-                            self.out.forget(condition);
+                        self.asm.alu(Alu::Test, condition, condition, 64);
+                        if self.is_loaded_once(tested) {
+                            self.asm.fold_compared_immediate(condition);
                         }
                         (Condition::NotEqual, Condition::Equal)
                     }
@@ -1515,35 +1426,33 @@ impl<'a> Lowering<'a> {
                 let edges_are_empty = self.edge_is_empty(layout.block, then_target)?
                     && self.edge_is_empty(layout.block, else_target)?;
                 if Some(then_target) == next && edges_are_empty {
-                    self.out
-                        .asm
+                    self.asm
                         .jump_if(when_false, self.block_labels[else_target.index()]);
                 } else if Some(else_target) == next && edges_are_empty {
-                    self.out
-                        .asm
+                    self.asm
                         .jump_if(when_true, self.block_labels[then_target.index()]);
                 } else if Some(then_target) == next {
-                    let then_path = self.out.asm.label();
-                    self.out.asm.jump_if(when_true, then_path);
+                    let then_path = self.asm.label();
+                    self.asm.jump_if(when_true, then_path);
                     self.emit_edge(layout.block, else_target)?;
-                    self.out.asm.jump(self.block_labels[else_target.index()]);
-                    self.out.asm.bind(then_path);
+                    self.asm.jump(self.block_labels[else_target.index()]);
+                    self.asm.bind(then_path);
                     self.emit_edge(layout.block, then_target)?;
                 } else if Some(else_target) == next {
-                    let else_path = self.out.asm.label();
-                    self.out.asm.jump_if(when_false, else_path);
+                    let else_path = self.asm.label();
+                    self.asm.jump_if(when_false, else_path);
                     self.emit_edge(layout.block, then_target)?;
-                    self.out.asm.jump(self.block_labels[then_target.index()]);
-                    self.out.asm.bind(else_path);
+                    self.asm.jump(self.block_labels[then_target.index()]);
+                    self.asm.bind(else_path);
                     self.emit_edge(layout.block, else_target)?;
                 } else {
-                    let otherwise = self.out.asm.label();
-                    self.out.asm.jump_if(when_false, otherwise);
+                    let otherwise = self.asm.label();
+                    self.asm.jump_if(when_false, otherwise);
                     self.emit_edge(layout.block, then_target)?;
-                    self.out.asm.jump(self.block_labels[then_target.index()]);
-                    self.out.asm.bind(otherwise);
+                    self.asm.jump(self.block_labels[then_target.index()]);
+                    self.asm.bind(otherwise);
                     self.emit_edge(layout.block, else_target)?;
-                    self.out.asm.jump(self.block_labels[else_target.index()]);
+                    self.asm.jump(self.block_labels[else_target.index()]);
                 }
             }
             Terminator::Return {
@@ -1554,36 +1463,35 @@ impl<'a> Lowering<'a> {
                     let target = self.function_labels[function.index()]
                         .ok_or_else(|| format!("x86 tail call has no body for {function:?}"))?;
                     self.leave_frame(layout.block, owner);
-                    self.out.asm.jump(target);
+                    self.asm.jump(target);
                 } else if owner == entry {
                     if values.is_empty() {
-                        self.out.materialize(Reg::Rdi, 0);
+                        self.asm.materialize(Reg::Rdi, 0);
                     } else {
-                        self.out.asm.omit_redundant_exit_narrow();
+                        self.asm.omit_redundant_exit_narrow();
                     }
                     if let Some(epilogue) = self.exit_epilogue {
                         if Some(layout.block) != self.final_block {
-                            self.out.asm.jump(epilogue);
+                            self.asm.jump(epilogue);
                         }
                     } else {
-                        self.system.exit(&mut self.out);
+                        self.system.exit(&mut self.asm);
                     }
                 } else {
                     // A last call whose result is the return value can be a
                     // jump once the frame is closed, because the callee then
                     // returns to this function's caller.
                     let tail = self
-                        .out
                         .asm
                         .last_call()
                         .filter(|&callee| self.can_tail_call(callee));
                     if tail.is_some() {
-                        self.out.asm.remove_last_call();
+                        self.asm.remove_last_call();
                     }
                     self.leave_frame(layout.block, owner);
                     match tail {
-                        Some(callee) => self.out.asm.jump(callee),
-                        None => self.out.asm.ret(),
+                        Some(callee) => self.asm.jump(callee),
+                        None => self.asm.ret(),
                     }
                 }
             }
@@ -1599,7 +1507,7 @@ impl<'a> Lowering<'a> {
             self.close_frame(owner);
         }
         if self.frame_pointers == FramePointers::Kept {
-            self.out.asm.pop(Reg::Rbp);
+            self.asm.pop(Reg::Rbp);
         }
     }
 

@@ -83,6 +83,7 @@ fn begin(asm: &mut Assembler, run: &Run, regs: &Totaling, weights: &[Reg]) {
         let load = ByteVector::Load {
             dst: reg,
             base: weights,
+            offset: 0,
             aligned: false,
         };
         asm.bytes(load, Lanes::ThirtyTwo);

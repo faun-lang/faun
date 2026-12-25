@@ -9,7 +9,7 @@ mod register_allocate;
 use super::machine::{FloatTest, Reg, ShiftDirection};
 use crate::system::{Builder, Raw, Routines, System};
 use crate::{Options, WORD_BITS};
-use faun_machine::ir::block::{Block, BlockKind, Match};
+use faun_machine::ir::block::BlockKind;
 use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
 use faun_machine::ir::{Program, ValueId};
 
@@ -63,20 +63,13 @@ fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
     registers.get(use_at).copied()
 }
 
-/// A search leaves its operands as they were and writes only its result
-/// and [`crate::blocks::find_scratch`].
-const fn searched(immediate: Immediate) -> Option<Match> {
-    match immediate {
-        Immediate::Block(Block {
-            kind: BlockKind::Find(matching),
-            ..
-        }) => Some(matching),
-        _ => None,
-    }
-}
-
-const fn is_search(immediate: Immediate) -> bool {
-    searched(immediate).is_some()
+/// Returns the registers that a block operation with a result overwrites besides
+/// that result.
+fn answer_scratch(immediate: Immediate) -> Option<RegSet> {
+    let Immediate::Block(block) = immediate else {
+        return None;
+    };
+    crate::blocks::answer_scratch(block.kind).map(RegSet::of)
 }
 
 /// What the instruction for a chunk reads.
@@ -492,9 +485,9 @@ impl Placed for Inst {
 
     fn clobbers(self) -> RegSet {
         if self.opcode == Opcode::Block
-            && let Some(matching) = searched(self.immediate)
+            && let Some(scratch) = answer_scratch(self.immediate)
         {
-            RegSet::of(crate::blocks::find_scratch(matching))
+            scratch
         } else {
             self.opcode.clobbers()
         }
@@ -502,9 +495,9 @@ impl Placed for Inst {
 
     fn scratch(self) -> RegSet {
         if self.opcode == Opcode::Block
-            && let Some(matching) = searched(self.immediate)
+            && let Some(scratch) = answer_scratch(self.immediate)
         {
-            RegSet::of(crate::blocks::find_scratch(matching))
+            scratch
         } else {
             self.opcode.scratch()
         }
@@ -517,7 +510,9 @@ impl Placed for Inst {
                 (Opcode::CallResult, Immediate::Integer(place)) => {
                     Constraint::Fixed(*RESULT_REGISTERS.get(usize::try_from(place).ok()?)?)
                 }
-                (Opcode::Block, immediate) if is_search(immediate) => Constraint::Fixed(Reg::Rax),
+                (Opcode::Block, immediate) if answer_scratch(immediate).is_some() => {
+                    Constraint::Fixed(Reg::Rax)
+                }
                 _ => self.opcode.result_constraint(),
             };
             return Some(OperandSpec {
@@ -721,10 +716,10 @@ struct NoSystem;
 
 #[cfg(test)]
 impl System for NoSystem {
-    fn start(&mut self, _: crate::system::ProgramUses, _: &mut crate::emitter::Emitter) {}
+    fn start(&mut self, _: crate::system::ProgramUses, _: &mut crate::machine::Assembler) {}
 
-    fn exit(&mut self, out: &mut crate::emitter::Emitter) {
-        out.asm.halt();
+    fn exit(&mut self, asm: &mut crate::machine::Assembler) {
+        asm.halt();
     }
 
     fn kept(&self, id: u8) -> faun_machine::ir::DataId {
