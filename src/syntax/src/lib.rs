@@ -174,7 +174,7 @@ fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> Parse
     }
     let mut discarded = Vec::new();
     if errors.is_empty() {
-        for discard in placement::discarded_values(&module.tree, source) {
+        for discard in discarded::discarded_values(&module.tree, source) {
             let mistake = joints.explain_discarded(&discard.error, &tokens, source);
             if mistake.is_some() || discard.is_certain {
                 errors.push(mistake.unwrap_or(discard.error));

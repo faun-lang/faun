@@ -1,6 +1,6 @@
 //! Explains a line such as `x == 1`, whose value isn't used.
 
-use super::ast::{BinaryOp, Expr, ExprId, ExprKind, Tree};
+use super::ast::{BinaryOp, Expr, ExprId, ExprKind, Statement, Tree};
 use super::error::{LateCheck, SyntaxError};
 use faun_diagnostics::syntax::blocks;
 use faun_diagnostics::syntax::fixes::{self, Fix};
@@ -12,17 +12,39 @@ pub(crate) struct Discard {
     pub(crate) is_certain: bool,
 }
 
+/// Returns the lines of blocks that compute a value and don't use it, in
+/// source order.
+pub(crate) fn discarded_values(tree: &Tree, source: &str) -> Vec<Discard> {
+    let mut discards: Vec<_> = tree
+        .blocks()
+        // The last line is the block's result.
+        .filter_map(|lines| tree[lines].split_last())
+        .flat_map(|(_, before)| before)
+        .filter_map(|&line| match line {
+            Statement::Value(value) if !tree.may_stand_alone(value, source) => {
+                Some(discarded(tree, value, source))
+            }
+            _ => None,
+        })
+        .collect();
+    discards.sort_by_key(|discard| discard.error.span);
+    discards
+}
+
 pub(crate) fn discarded(tree: &Tree, value: ExprId, source: &str) -> Discard {
     let line = Discarded { tree, source };
     let meant = tree.bare(value);
-    let message = match (line.meant(meant), line.receiver_name(meant)) {
+    let certain = line.certain_fix(meant);
+    let is_certain = certain.is_some();
+    let fix = certain.or_else(|| line.likely_fix(meant));
+    let message = match (fix, line.receiver_name(meant)) {
         (Some(fix), _) => blocks::discarded_value(fix),
         (None, Some(name)) => blocks::discarded_method(name, tree[meant].span.text(source)),
         (None, None) => blocks::discarded_value(fixes::remove_or_bind()),
     };
     Discard {
         error: SyntaxError::late(LateCheck::DiscardedValue, tree[value].span, message),
-        is_certain: line.is_certain(meant),
+        is_certain,
     }
 }
 
@@ -32,8 +54,8 @@ struct Discarded<'a> {
 }
 
 impl<'a> Discarded<'a> {
-    /// Returns what was most likely meant, such as `x = 1` for `x == 1`.
-    fn meant(&self, value: ExprId) -> Option<Fix> {
+    /// Returns `x = 1` for `x == 1`, and `f!()` for `f!`.
+    fn certain_fix(&self, value: ExprId) -> Option<Fix> {
         let Expr { span, kind } = self.tree[value];
         match kind {
             ExprKind::Binary {
@@ -46,24 +68,20 @@ impl<'a> Discarded<'a> {
             ExprKind::Name(name) | ExprKind::Member(_, name) if name.is_effect(self.source) => {
                 Some(fixes::call_effect(span.text(self.source)))
             }
+            _ => None,
+        }
+    }
+
+    /// Returns `xs.each!(…)` for `xs.map(|x| print!(x))`.
+    fn likely_fix(&self, value: ExprId) -> Option<Fix> {
+        let Expr { span, kind } = self.tree[value];
+        match kind {
             ExprKind::Method { name, .. }
                 if name.text(self.source) == "map" && span.text(self.source).contains("!(") =>
             {
                 Some(fixes::run_on_each())
             }
             _ => None,
-        }
-    }
-
-    fn is_certain(&self, value: ExprId) -> bool {
-        match self.tree[value].kind {
-            ExprKind::Binary {
-                op: BinaryOp::Equal,
-                left,
-                ..
-            } => matches!(self.tree[left].kind, ExprKind::Name(_)),
-            ExprKind::Name(name) | ExprKind::Member(_, name) => name.is_effect(self.source),
-            _ => false,
         }
     }
 

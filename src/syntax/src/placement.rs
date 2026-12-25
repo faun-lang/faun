@@ -13,17 +13,12 @@
 //!
 //! It stops at the first error. It checks an expression before the ones inside
 //! it, from left to right, and a type's methods before its `expect` lines.
-//!
-//! [`discarded_values`] finds lines of a block that do nothing, such as
-//! `a + 1`. A misspelled name can cause one, so the compiler reports unknown
-//! names first.
 
 use super::ast::{
     BinaryOp, Bound, Clause, Expr, ExprId, ExprKind, Item, MethodItem, Name, NumeralKind, Results,
     Run, Span, Statement, Tree,
 };
 use super::code::short;
-use super::discarded::{Discard, discarded};
 use super::error::{LateCheck, SyntaxError};
 use super::literal;
 use super::ungrouped::Ungrouped;
@@ -123,25 +118,6 @@ pub(crate) fn takes_step(tree: &Tree, expr: ExprId, source: &str) -> bool {
         }
     };
     Walk { tree, source }.step(expr).is_some() || tree.try_for_each_child(expr, within).is_err()
-}
-
-/// Returns the lines of blocks that compute a value and don't use it, in
-/// source order.
-pub(crate) fn discarded_values(tree: &Tree, source: &str) -> Vec<Discard> {
-    let mut discards: Vec<_> = tree
-        .blocks()
-        // The last line is the block's result.
-        .filter_map(|lines| tree[lines].split_last())
-        .flat_map(|(_, before)| before)
-        .filter_map(|&line| match line {
-            Statement::Value(value) if !tree.may_stand_alone(value, source) => {
-                Some(discarded(tree, value, source))
-            }
-            _ => None,
-        })
-        .collect();
-    discards.sort_by_key(|discard| discard.error.span);
-    discards
 }
 
 #[derive(Clone, Copy)]
