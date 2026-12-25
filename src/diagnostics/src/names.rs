@@ -98,6 +98,10 @@ pub enum NameError {
         /// Whether the name means something outside the test.
         has_outer: bool,
     },
+    /// A line of a block above, which has ended, binds the name.
+    BoundInBlock {
+        name: String,
+    },
     CalledValue {
         written: String,
         /// How many arguments the call passes to a value of its own module.
@@ -503,6 +507,11 @@ impl From<NameError> for Message {
                     error
                 }
             }
+            E::BoundInBlock { name } => Self::new(format!("`{name}` is not in scope here"))
+                .note(format!("the block that binds `{name}` has ended"))
+                .help(format!(
+                    "end the block with the value, and bind the result of the whole: `{name} = …`"
+                )),
             E::CalledValue { written, arguments: 0 } => value_called(&written),
             E::CalledValue { written, arguments } => value_called_with(&written, arguments),
             E::SiblingAndGlobal {
@@ -806,6 +815,10 @@ pub enum Foreign<'a> {
     },
     /// `input()`
     Input,
+    /// `f(a) -> let y = a`
+    Bind,
+    /// `await(x)`
+    Await,
 }
 
 /// Adds how Faun writes `foreign`. It is a help only where the rest of the
@@ -827,6 +840,10 @@ pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
             .note("a function returns `Error(…)` to report a failure, and `host.exit!(1)` ends the program"),
         Foreign::Assert => error.note(
             "a test is a line of its own, outside any function: `expect 1 + 2 == 3`",
+        ),
+        Foreign::Bind => error.help("bind the name above the result, in a block: `-> ( y = … … )`"),
+        Foreign::Await => error.note(
+            "a call of an effect returns when the effect is done: `line = host.stdin.read_line!()`",
         ),
         Foreign::Range { count: Some(count) } => {
             error.rewrite("call it on `List`", around("List.range(", Piece::Source(count), ")"))

@@ -1,0 +1,4 @@
+f(c) -> (
+  if c then (y = 1) else {}
+  y + 1
+)

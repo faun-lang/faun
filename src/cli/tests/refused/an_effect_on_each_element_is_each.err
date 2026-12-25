@@ -1,0 +1,7 @@
+error: this expression's result is discarded
+ --> an_effect_on_each_element_is_each.fn:2:3
+  |
+2 |   [1, 2].map(|x| host.println!("${x}"))
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unused
+  |
+  = help: run an effect on each element with `each!`: `.each!(|x| …)`

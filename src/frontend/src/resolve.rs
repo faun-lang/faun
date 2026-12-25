@@ -1377,6 +1377,7 @@ fn resolve_branch(
         compared: Some(Vec::new()),
         alternatives: PatternAlternatives::Outside,
         hidden: HashMap::default(),
+        bound_in_block: HashSet::default(),
         tested: Vec::new(),
         untested: HashSet::default(),
         hidden_in_arguments: Vec::new(),
@@ -1570,6 +1571,8 @@ struct ClauseResolver<'a> {
     alternative: Option<HashMap<Symbol, h::LocalId>>,
     /// The names that a test bound, and what they went out of scope with.
     hidden: HashMap<Symbol, HiddenPlace>,
+    /// The names that lines of a block bound, once the block ends.
+    bound_in_block: HashSet<Symbol>,
     tested: Vec<Symbol>,
     /// The names that a test bound where it is not known to have succeeded.
     untested: HashSet<Symbol>,

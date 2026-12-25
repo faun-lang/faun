@@ -38,15 +38,19 @@ pub struct ExtraArgument {
 
 #[must_use]
 pub fn extra_arguments(error: PassError, extra: &[ExtraArgument]) -> PassError {
-    let error = extra.iter().fold(error, |error, ExtraArgument { at, ty }| {
+    remove_extra_arguments(mark_extra_arguments(error, extra), extra.len())
+}
+
+#[must_use]
+pub fn mark_extra_arguments(error: PassError, extra: &[ExtraArgument]) -> PassError {
+    extra.iter().fold(error, |error, ExtraArgument { at, ty }| {
         let label = if ty == "_" {
             "unexpected argument".to_owned()
         } else {
             format!("unexpected argument of type `{ty}`")
         };
         error.also(at.module, at.span, label)
-    });
-    remove_extra_arguments(error, extra.len())
+    })
 }
 
 #[must_use]
@@ -56,6 +60,38 @@ pub fn remove_extra_arguments(error: PassError, count: usize) -> PassError {
     } else {
         "remove the extra arguments"
     })
+}
+
+/// `m.get(k, 0)`, whose code up to its last argument but `fallback` is
+/// `call`.
+#[must_use]
+pub fn fallback_after(call: Span, fallback: Span) -> Rewrite {
+    Rewrite {
+        help: "give the value for an `Error` to `ok_or`".to_owned(),
+        code: vec![
+            Piece::Source(call),
+            Piece::text(").ok_or("),
+            Piece::Source(fallback),
+            Piece::text(")"),
+        ],
+    }
+}
+
+/// The lambda at `lambda` is before `value` in a call of the method `name`.
+#[must_use]
+pub fn lambda_last(lambda: ModuleSite, name: &str, value: Span) -> PassError {
+    Message::new(format!("`{name}` takes its function last"))
+        .at(lambda.module, lambda.span)
+        .rewritten(Rewrite {
+            help: "swap the arguments".to_owned(),
+            code: vec![
+                Piece::Text(format!("{name}(")),
+                Piece::Source(value),
+                Piece::text(", "),
+                Piece::Source(lambda.span),
+                Piece::text(")"),
+            ],
+        })
 }
 
 /// `dbg`, at `callee`, has no argument, or the arguments at `extra` after its
@@ -93,8 +129,11 @@ pub struct MissingArguments<'a> {
     pub callee: Option<&'a str>,
     /// The code of the arguments that are written.
     pub given: &'a [String],
-    /// The types of the missing arguments, of which there is at least one.
+    /// The types of the missing arguments, of which there is at least one. One
+    /// is `_` if it is not known.
     pub types: &'a [String],
+    /// The position of each missing argument, from zero.
+    pub at: &'a [usize],
 }
 
 #[must_use]
@@ -106,6 +145,7 @@ pub fn missing_arguments(
         callee,
         given,
         types,
+        at,
     }: MissingArguments<'_>,
 ) -> PassError {
     let count = types.len();
@@ -114,6 +154,7 @@ pub fn missing_arguments(
         Called::Named(_) | Called::Unnamed => ("an", "argument"),
     };
     let label = match types {
+        [one] if one == "_" => format!("{article} {noun} is missing"),
         [one] => format!("{article} {noun} of type `{one}` is missing"),
         [init @ .., last] => format!(
             "{count} {noun}s of types `{}` and `{last}` are missing",
@@ -129,7 +170,9 @@ pub fn missing_arguments(
         return error;
     };
     let mut arguments = given.to_vec();
-    arguments.resize(given.len() + count, "…".to_owned());
+    for &at in at {
+        arguments.insert(at.min(arguments.len()), "…".to_owned());
+    }
     let plural = if count == 1 { "" } else { "s" };
     error.help(format!(
         "provide the {noun}{plural}: `{callee}({})`",

@@ -530,6 +530,97 @@ pub fn call_on_first(first: Span, name: &str, rest: Option<Span>) -> Rewrite {
     }
 }
 
+/// `name(x, y)` for `x.name(y)`, whose code after the name is `rest`.
+#[must_use]
+pub fn call_as_function(name: Span, first: Span, rest: Option<Span>) -> Rewrite {
+    let mut code = vec![Piece::Source(name), Piece::text("("), Piece::Source(first)];
+    match rest {
+        Some(rest) => code.extend([Piece::text(", "), Piece::Source(rest)]),
+        None => code.push(Piece::text(")")),
+    }
+    Rewrite {
+        help: "call it as a function".to_owned(),
+        code,
+    }
+}
+
+/// A call of a method that other languages have, whose name is in Faun's
+/// case.
+#[derive(Clone, Copy, Debug)]
+pub struct ForeignCall<'a> {
+    pub name: &'a str,
+    pub receiver: Span,
+    pub arguments: &'a [Span],
+}
+
+impl ForeignCall<'_> {
+    #[must_use]
+    pub fn on_list(self) -> Option<Rewrite> {
+        let (help, after) = match (self.name, self.arguments) {
+            (
+                "iter" | "into_iter" | "iterator" | "stream" | "lazy" | "collect" | "to_list"
+                | "to_vec" | "to_array",
+                [],
+            ) => ("remove the call, as a list has the methods itself", ""),
+            ("tail" | "rest", []) => ("drop its first element", ".drop(1)"),
+            _ => return None,
+        };
+        Some(Rewrite {
+            help: help.to_owned(),
+            code: vec![Piece::Receiver(self.receiver), Piece::text(after)],
+        })
+    }
+
+    #[must_use]
+    pub fn on_text(self) -> Option<Rewrite> {
+        let receiver = Piece::Receiver(self.receiver);
+        let (help, code) = match (self.name, self.arguments) {
+            ("join", &[list]) => (
+                "call it on the list",
+                vec![
+                    Piece::Receiver(list),
+                    Piece::text(".join("),
+                    Piece::Source(self.receiver),
+                    Piece::text(")"),
+                ],
+            ),
+            ("replace" | "replace_all", &[old, new]) => (
+                "split it, and join the parts",
+                vec![
+                    receiver,
+                    Piece::text(".split("),
+                    Piece::Source(old),
+                    Piece::text(").join("),
+                    Piece::Source(new),
+                    Piece::text(")"),
+                ],
+            ),
+            ("contains" | "includes", &[part]) => (
+                "test whether it can be split there",
+                vec![
+                    receiver,
+                    Piece::text(".split_once("),
+                    Piece::Source(part),
+                    Piece::text(").is_ok()"),
+                ],
+            ),
+            (
+                "chars" | "get" | "at" | "char_at" | "slice" | "substring" | "substr" | "reverse"
+                | "first" | "last" | "index_of" | "map" | "fold" | "keep" | "drop",
+                _,
+            ) => (
+                "work on its UTF-8 bytes, a `List(U8)`",
+                vec![receiver, Piece::text(".to_utf8()")],
+            ),
+            _ => return None,
+        };
+        Some(Rewrite {
+            help: help.to_owned(),
+            code,
+        })
+    }
+}
+
 /// `variable.name` is a value that is passed, for a method that takes `count`
 /// values with its own.
 #[must_use]

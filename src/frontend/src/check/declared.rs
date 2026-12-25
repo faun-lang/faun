@@ -6,6 +6,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use crate::declarations as n;
 use crate::diagnostic::PassError;
 use crate::hir as h;
+use crate::spelling::closest;
 use crate::{ModuleId, Symbol, Symbols};
 use faun_diagnostics::signatures;
 
@@ -52,7 +53,23 @@ fn externals(
             if parameters == 0 && member.ends_with('!') {
                 signatures::effect_without_parameters(name, member)
             } else {
-                signatures::needs_clause(name, member, parameters)
+                let owner = qualified.map(|(owner, _)| owner);
+                let unsigned = program
+                    .functions
+                    .iter()
+                    .filter(|other| other.module == function.module && other.signature.is_none());
+                let unsigned = unsigned.filter_map(|other| {
+                    let name = symbols.spelling(other.name);
+                    match name.rsplit_once('.') {
+                        Some((other, member)) => (owner == Some(other)).then_some(member),
+                        None => owner.is_none().then_some(name),
+                    }
+                });
+                let similar = closest(member, unsigned);
+                match similar {
+                    Some(similar) => signatures::clauses_named_otherwise(name, similar),
+                    None => signatures::needs_clause(name, member, parameters),
+                }
             }
         }
     };

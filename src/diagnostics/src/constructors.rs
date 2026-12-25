@@ -16,6 +16,12 @@ pub fn unknown(owner: &str, tag: &str) -> Message {
     Message::new(format!("type `{owner}` has no constructor `{tag}`"))
 }
 
+/// `tag` is written where a `Result` is needed.
+#[must_use]
+pub fn wrap_in_error(error: Message, tag: &str) -> Message {
+    error.help(format!("return it in an `Error`: `Error({tag})`"))
+}
+
 /// The most constructors that a note names.
 const FEW: usize = 6;
 

@@ -1,0 +1,4 @@
+f : {x: Nat, y: Nat} -> Nat
+f(r) -> r.x
+expect f({x: 1}) == 1
+expect f({x: 1, y: 2, z: 3}) == 1

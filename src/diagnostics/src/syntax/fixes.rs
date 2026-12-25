@@ -367,6 +367,11 @@ pub fn call_effect(effect: &str) -> Fix {
     Fix(format!("call the effect: `{effect}(…)`"))
 }
 
+/// `xs.map(…)` on a line of its own, with an effect in its function.
+pub fn run_on_each() -> Fix {
+    Fix::new("run an effect on each element with `each!`: `.each!(|x| …)`")
+}
+
 // Lambdas and strings.
 
 /// `lambda x: …`.

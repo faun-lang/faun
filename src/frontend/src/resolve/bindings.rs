@@ -565,6 +565,9 @@ impl ClauseResolver<'_> {
         self.blocks += 1;
         let locals = self.locals.clone();
         let body = self.apart(|resolver| resolver.lines(lines, None));
+        for name in self.bound_since(&locals).into_keys() {
+            self.bound_in_block.insert(name);
+        }
         self.locals = locals;
         self.block = outer;
         body

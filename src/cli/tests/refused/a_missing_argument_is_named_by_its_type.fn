@@ -1,0 +1,7 @@
+import faun.host {Host}
+greet! : (Host, Str) => {}
+greet!(host, s) -> host.println!(s)
+main!(host) -> (
+  greet!("a")
+  host.exit!(0)
+)

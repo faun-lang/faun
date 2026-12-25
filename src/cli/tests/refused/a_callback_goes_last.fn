@@ -1,0 +1,2 @@
+f : List(Nat) -> Nat
+f(xs) -> xs.fold(|a, b| a + b, 0)

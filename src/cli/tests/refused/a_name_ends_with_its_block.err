@@ -1,0 +1,8 @@
+error: `y` is not in scope here
+ --> a_name_ends_with_its_block.fn:3:3
+  |
+3 |   y + 1
+  |   ^
+  |
+  = note: the block that binds `y` has ended
+  = help: end the block with the value, and bind the result of the whole: `y = …`

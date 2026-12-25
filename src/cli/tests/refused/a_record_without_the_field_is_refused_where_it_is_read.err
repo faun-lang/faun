@@ -1,8 +1,7 @@
-error: `{age: _}` has no field `name`
+error: this record needs field `name`
  --> a_record_without_the_field_is_refused_where_it_is_read.fn:4:44
   |
-1 | get_name : {name: Nat, *} -> Nat
-  | -------------------------------- function defined here
-...
 4 | main!(host) -> host.exit!(U8.wrap(get_name({age: 3})))
   |                                            ^^^^^^^^
+  |
+  = help: write the field: `name: …`
