@@ -746,7 +746,7 @@ impl<'a> Lowering<'a> {
                 let operand = self.selected.operands[inst.operands.range()][0];
                 let flags = match pending {
                     Some((compared, set)) if compared == operand => Some(set),
-                    _ => self.asm.nonzero_by_flags(condition, 64),
+                    _ => self.asm.nonzero_by_flags(condition),
                 };
                 let chosen = flags.unwrap_or_else(|| {
                     self.asm.alu(Alu::Test, condition, condition, 64);
@@ -792,7 +792,7 @@ impl<'a> Lowering<'a> {
                         bits,
                     );
                 } else if self.is_unique_constant(source)
-                    && self.asm.fold_add3(dst, left, right, bits)
+                    && self.asm.fold_sum(dst, left, right, bits)
                 {
                     // The fold wrote the sum.
                 } else if dst == right {
@@ -1412,7 +1412,7 @@ impl<'a> Lowering<'a> {
                             return Err("x86 branch condition is spilled".to_owned());
                         }
                     };
-                    if let Some(set) = self.asm.nonzero_by_flags(condition, 64) {
+                    if let Some(set) = self.asm.nonzero_by_flags(condition) {
                         (set, set.inverse())
                     } else {
                         self.asm.alu(Alu::Test, condition, condition, 64);

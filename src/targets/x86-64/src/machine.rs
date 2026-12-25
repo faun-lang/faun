@@ -237,10 +237,10 @@ pub(crate) struct Address {
 }
 
 impl Address {
-    /// Corrects `displacement` after constants were added to registers of this
-    /// address, so that both together still reach the same memory. `added`
-    /// lists each register and its constant.
-    fn before(self, added: &[(Reg, i32)], displacement: i32) -> Option<i32> {
+    /// Returns the displacement with which this address reaches the same memory
+    /// after the constants in `added` were added to registers. After
+    /// `add rcx, 8`, `[rcx]` becomes `[rcx - 8]`.
+    fn after_adding(self, added: &[(Reg, i32)], displacement: i32) -> Option<i32> {
         added
             .iter()
             .try_fold(displacement, |displacement, &(reg, by)| {
@@ -271,13 +271,12 @@ pub(crate) enum Memory {
 }
 
 impl Memory {
-    /// Returns the memory that this was before `added`, in terms of the
-    /// registers after it. `added` lists registers and the constants added to
-    /// them.
-    fn before(self, added: &[(Reg, i32)]) -> Option<Self> {
+    /// Returns how to reach the same memory after the constants in `added` were
+    /// added to registers. After `add rcx, 8`, `[rcx]` becomes `[rcx - 8]`.
+    fn after_adding(self, added: &[(Reg, i32)]) -> Option<Self> {
         match self {
             Self::At(address, displacement) => {
-                let displacement = address.before(added, displacement)?;
+                let displacement = address.after_adding(added, displacement)?;
                 Some(Self::At(address, displacement))
             }
             Self::Frame(_) => {
@@ -1191,8 +1190,8 @@ impl Narrowing {
         }
     }
 
-    /// Whether the flags are then `NotEqual` if the result is not zero. A zero
-    /// extension and a move leave the flags alone.
+    /// Whether this sets the flags to `NotEqual` exactly if the result is not
+    /// zero. The shifts do as well, but no program has needed that.
     pub(crate) const fn sets_flags(self) -> bool {
         matches!(self, Self::And(_))
     }

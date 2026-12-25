@@ -77,7 +77,8 @@ impl Memory {
     }
 }
 
-/// `vzeroupper` clears the upper half of all of these and keeps the lower.
+/// The vector registers. `vzeroupper` clears their upper halves and keeps the
+/// lower ones, so it reads and writes them all.
 const VECTORS: RegSet = RegSet::numbered(16, 31);
 
 impl Inst {
@@ -147,10 +148,13 @@ impl Inst {
                 let count = if by.is_none() { Reg::Rcx } else { src };
                 effects(&[src, count], &[dst]).and_flags()
             }
-            Self::BitScan { dst, src, .. }
-            | Self::PopCount { dst, src, .. }
-            | Self::MultiplyImmediate { dst, src, .. } => effects(&[src], &[dst]).and_flags(),
-            Self::Multiply { dst, src } => effects(&[dst, src], &[dst]).and_flags(),
+            Self::PopCount { dst, src, .. } | Self::MultiplyImmediate { dst, src, .. } => {
+                effects(&[src], &[dst]).and_flags()
+            }
+            // With a `src` of zero, a bit scan leaves `dst` as it was.
+            Self::Multiply { dst, src } | Self::BitScan { dst, src, .. } => {
+                effects(&[dst, src], &[dst]).and_flags()
+            }
             Self::Add3 {
                 dst, base, index, ..
             } => effects(&[base], &[dst]).reading(index.into_iter().collect()),

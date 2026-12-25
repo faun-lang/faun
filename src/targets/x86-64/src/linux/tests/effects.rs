@@ -58,9 +58,12 @@ const SINGLE: Format = Format::Binary32;
 /// The size in slots of the memory at `r8`, which starts at slot 0.
 const MEMORY: u32 = 8;
 
-/// The slots that one run fills: the general registers after it, whether each
-/// condition is true, two for each vector register, and a copy of the memory.
-const RUN: u32 = 15 + 4 + 2 * 16 + MEMORY;
+/// The slots that one run fills hold the general registers after it, then
+/// whether each condition is true, then the vector registers in two slots each,
+/// then a copy of the memory. These are the positions of the last two.
+const VECTORS_AT: u32 = 15 + 4;
+const MEMORY_AT: u32 = VECTORS_AT + 2 * 16;
+const RUN: u32 = MEMORY_AT + MEMORY;
 
 #[derive(Clone, Copy)]
 enum Start {
@@ -97,6 +100,15 @@ fn samples() -> Vec<Sample> {
                 width: word,
             },
             starts: vec![(Reg::Rdx, Start::Number(1))],
+        },
+        Sample {
+            inst: Inst::BitScan {
+                direction: ScanDirection::Forward,
+                dst: Reg::Rsi,
+                src: Reg::Rdi,
+                width: word,
+            },
+            starts: vec![(Reg::Rdi, Start::Number(0))],
         },
         Sample {
             inst: Inst::RepeatString(StringMove::Copy),
@@ -594,6 +606,7 @@ fn append_run(b: &mut Assembler, sample: &Sample, inst: Option<Inst>, changed: R
         lanes: Lanes::ThirtyTwo,
     });
     for xmm in XMMS {
+        // Without its two top bits, the number is a double that isn't a NaN.
         b.mov_imm64(Reg::Rax, number(xmm, round(xmm)) >> 2);
         b.push(Inst::Packed {
             op: Packed::Broadcast(DOUBLE),
@@ -634,7 +647,7 @@ fn append_run(b: &mut Assembler, sample: &Sample, inst: Option<Inst>, changed: R
         b.store_slot(Reg::Rax, slot);
     }
     for (at, xmm) in (0..).zip(XMMS) {
-        point(b, Reg::Rax, out + 15 + 4 + 2 * at, 0);
+        point(b, Reg::Rax, out + VECTORS_AT + 2 * at, 0);
         b.push(Inst::Bytes {
             op: ByteVector::Store {
                 src: xmm,
@@ -645,7 +658,7 @@ fn append_run(b: &mut Assembler, sample: &Sample, inst: Option<Inst>, changed: R
     }
     for at in 0..MEMORY {
         b.load_slot(Reg::Rax, FrameSlot::at(at));
-        b.store_slot(Reg::Rax, FrameSlot::at(out + RUN - MEMORY + at));
+        b.store_slot(Reg::Rax, FrameSlot::at(out + MEMORY_AT + at));
     }
 }
 
@@ -691,8 +704,10 @@ impl<'a> Run<'a> {
 }
 
 /// Runs each instruction twice, with a different value the second time in
-/// every register that it doesn't read. The two results have to be the same,
-/// and each run may only change what the effects list.
+/// every register that it doesn't read. The two results have to be the same.
+///
+/// Each of the two is also compared with a run that leaves the instruction
+/// out. The instruction may only change what the effects list.
 ///
 /// This leaves out the instructions that move `rsp` or go somewhere else.
 #[test]

@@ -41,7 +41,7 @@ impl Assembler {
 
     /// # Panics
     ///
-    /// If the label is already bound, or was made by another builder.
+    /// If the label is already bound, or was made by another assembler.
     pub(crate) fn bind(&mut self, label: Label) {
         // The registers can hold anything else after a jump to the label.
         self.contents = Contents::default();
@@ -104,7 +104,7 @@ impl Assembler {
     }
 
     pub(crate) fn push(&mut self, inst: Inst) {
-        self.contents.run(&inst);
+        self.contents.update(&inst);
         self.code.push(inst);
     }
 
@@ -256,8 +256,6 @@ impl Assembler {
         });
     }
 
-    /// Writes the instruction that [`Self::fold_store_immediate`] writes.
-    #[cfg(test)]
     pub(crate) fn store_immediate(
         &mut self,
         width: MemoryWidth,

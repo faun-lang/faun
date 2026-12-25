@@ -9,13 +9,17 @@
 //! ```
 //!
 //! So the addition calls [`Assembler::fold_alu_immediate`] first. It finds the
-//! `mov`, removes it, writes `add rax, 5` and returns true. A fold that finds
-//! nothing changes nothing, and lowering then writes the usual instruction.
+//! `mov`, removes it, writes `add rax, 5` and returns true. If it returns false,
+//! it changed nothing, and lowering writes the usual instruction.
 //!
-//! The caller has to know that nothing else reads the register whose value is
-//! folded, because the instruction that wrote it goes. The folds check the
-//! rest: that the value is still there, and that no jump can land between the
-//! two instructions.
+//! Before calling a `fold_` method, the caller checks that nothing else reads
+//! the folded register, because the instruction that set it is removed. The
+//! method checks that the value is still there and that no jump can land
+//! between the two instructions.
+//!
+//! Other methods shorten the instructions just written, such as
+//! [`Assembler::subtract_from_copied`], or report what the flags already show,
+//! such as [`Assembler::nonzero_by_flags`].
 
 use faun_regalloc::RegSet;
 
@@ -47,7 +51,7 @@ impl Assembler {
     }
 
     /// Writes `dst = base + constant`, if `src` holds a constant.
-    pub(crate) fn fold_add3(&mut self, dst: Reg, base: Reg, src: Reg, bits: u16) -> bool {
+    pub(crate) fn fold_sum(&mut self, dst: Reg, base: Reg, src: Reg, bits: u16) -> bool {
         if base == src {
             return false;
         }
@@ -102,15 +106,7 @@ impl Assembler {
         let Some(immediate) = self.take_constant(src, bits) else {
             return false;
         };
-        let Address { base, index, scale } = address;
-        self.push(Inst::StoreImmediate {
-            width,
-            base,
-            index,
-            scale,
-            displacement,
-            immediate,
-        });
+        self.store_immediate(width, address, displacement, immediate);
         true
     }
 
@@ -125,9 +121,8 @@ impl Assembler {
         true
     }
 
-    /// Compares `dst` with `src`, if `src` was just set to the number whose
-    /// only one bit is the sign bit. The flags are then `NotSign` where `dst`
-    /// is below it.
+    /// Compares `dst` with `src`, if `src` was just set to the number with only
+    /// its sign bit set. The flags are then `NotSign` where `dst` is below it.
     pub(crate) fn fold_below_sign_bit(&mut self, dst: Reg, src: Reg, bits: u16) -> bool {
         let sign_bit = match self.last() {
             Some(Inst::MoveImmediate32 { dst, value }) if bits == 32 => {
@@ -212,7 +207,7 @@ impl Assembler {
     /// Removes the load that wrote a float of `bits` to `loaded`, and returns
     /// the address and displacement it read.
     pub(crate) fn fold_float_load(&mut self, loaded: Reg, bits: u16) -> Option<(Address, i32)> {
-        let load = Load::into(loaded, self.code.since_label())?;
+        let load = Load::find(loaded, self.code.since_label())?;
         let Memory::At(address, displacement) = load.memory else {
             return None;
         };
@@ -231,7 +226,7 @@ impl Assembler {
     /// Compares a number in memory with `against`, if a load wrote the number
     /// to `loaded`.
     pub(crate) fn fold_compared_load(&mut self, loaded: Reg, against: Against, bits: u16) -> bool {
-        let Some(load) = Load::into(loaded, self.code.since_label()) else {
+        let Some(load) = Load::find(loaded, self.code.since_label()) else {
             return false;
         };
         let Some(width) = load.width_compared(against, bits) else {
@@ -242,8 +237,8 @@ impl Assembler {
         true
     }
 
-    /// Does the same for the comparison of `loaded` with a constant that was
-    /// just written.
+    /// Replaces the comparison of `loaded` with a constant, if it is the last
+    /// instruction, by one that reads the number from memory.
     pub(crate) fn fold_compared_immediate(&mut self, loaded: Reg) -> bool {
         let Some((&compare, before)) = self.code.since_label().split_last() else {
             return false;
@@ -264,7 +259,7 @@ impl Assembler {
             _ => return false,
         };
         let against = Against::Immediate(immediate);
-        let Some(load) = Load::into(loaded, before) else {
+        let Some(load) = Load::find(loaded, before) else {
             return false;
         };
         let Some(width) = load.width_compared(against, bits) else {
@@ -304,7 +299,7 @@ impl Assembler {
     /// removes the copy. The flags are then `NotEqual` where one of the bits
     /// is set.
     pub(crate) fn test_low_bits_of_copied(&mut self, dst: Reg, bits: u16) -> bool {
-        // `test` has a short form for a byte whose sign extends to zeros.
+        // `test` has a form for the low byte. Eight bits are left to `movzx`.
         if !(1..=7).contains(&bits) {
             return false;
         }
@@ -410,10 +405,10 @@ impl Assembler {
 
 /// Flags.
 impl Assembler {
-    /// The condition that holds where the low `bits` of `reg` are not zero, if
-    /// the flags already show it.
-    pub(crate) fn nonzero_by_flags(&self, reg: Reg, bits: u16) -> Option<Condition> {
-        nonzero_by_flags(self.code.since_label(), reg, bits)
+    /// The condition that holds where the 64 bits of `reg` are not zero, if the
+    /// flags already show it.
+    pub(crate) fn nonzero_by_flags(&self, reg: Reg) -> Option<Condition> {
+        nonzero_by_flags(self.code.since_label(), reg, 64)
     }
 
     /// Removes a test of `reg` against itself if the flags already show
@@ -496,8 +491,8 @@ impl Assembler {
         self.code.since_label().last().copied()
     }
 
-    /// A caller may only change what the instruction computes, and not which
-    /// register it writes.
+    /// The last instruction, unless a label follows it. `contents` is not
+    /// updated, so a caller must not change which register it writes.
     fn last_mut(&mut self) -> Option<&mut Inst> {
         if self.code.since_label().is_empty() {
             return None;
@@ -517,11 +512,10 @@ impl Assembler {
     }
 }
 
-/// Finds the last instruction that reads or writes `reg`.
-///
-/// If that instruction only writes `reg`, it can move to the end of `insts`,
-/// as far as `reg` is concerned. A jump or a call reads every register, so the
-/// search never passes one.
+/// Finds the last instruction that reads or writes `reg`, among the last
+/// [`REACH`]. Nothing after it uses `reg`, so if all it does is set `reg`, it
+/// can be removed. The search stops at a jump or a call, which counts as
+/// reading every register.
 fn last_touch(insts: &[Inst], reg: Reg) -> Option<usize> {
     let recent = insts.len().saturating_sub(REACH)..insts.len();
     recent.rev().find(|&at| insts[at].effects().touches(reg))
@@ -543,7 +537,7 @@ impl Load {
     ///
     /// Adding a constant to a register of the address is fine. After
     /// `mov eax, [rcx]` and `add rcx, 8`, the same number is at `[rcx - 8]`.
-    fn into(loaded: Reg, insts: &[Inst]) -> Option<Self> {
+    fn find(loaded: Reg, insts: &[Inst]) -> Option<Self> {
         let at = last_touch(insts, loaded)?;
         let (width, memory) = memory_loaded(&insts[at], loaded)?;
         let mut added = Vec::new();
@@ -561,7 +555,7 @@ impl Load {
         if written.intersects(memory.registers()) {
             return None;
         }
-        let memory = memory.before(&added)?;
+        let memory = memory.after_adding(&added)?;
         Some(Self { at, width, memory })
     }
 
@@ -660,7 +654,9 @@ fn constant_added(inst: &Inst) -> Option<(Reg, i32)> {
 }
 
 /// The condition that holds after `insts` where the low `tested` bits of `reg`
-/// are not zero, if the flags show it.
+/// are not zero, if the flags show it. If `tested` is under 32, the caller has
+/// cleared the rest of the low 32 bits, because no instruction here sets the
+/// flags for fewer.
 fn nonzero_by_flags(insts: &[Inst], reg: Reg, tested: u16) -> Option<Condition> {
     let changes = |inst: &&Inst| {
         let effects = inst.effects();
@@ -781,6 +777,16 @@ mod tests {
 
     #[test]
     fn omits_redundant_exit_narrow() {
+        for (dst, bits, omitted) in [
+            (Reg::Rdi, 8, true),
+            (Reg::Rdi, 7, false),
+            (Reg::Rax, 8, false),
+        ] {
+            let mut builder = Assembler::default();
+            builder.narrow(dst, bits);
+            builder.omit_redundant_exit_narrow();
+            assert_eq!(builder.finish().unwrap().instructions().is_empty(), omitted);
+        }
         let mut builder = Assembler::default();
         builder.narrow(Reg::Rax, 8);
         builder.mov_reg(Reg::Rdi, Reg::Rax, RegisterWidth::Word);
@@ -844,6 +850,33 @@ mod tests {
                 },
             ]
         ));
+    }
+
+    #[test]
+    fn below_the_sign_bit_becomes_test() {
+        for (bits, sign_bit) in [(32, 1 << 31), (64, 1 << 63)] {
+            let mut builder = Assembler::default();
+            builder.materialize_afresh(Reg::Rcx, sign_bit);
+            assert!(builder.fold_below_sign_bit(Reg::Rax, Reg::Rcx, bits));
+            let test = Inst::Alu {
+                op: Alu::Test,
+                dst: Reg::Rax,
+                src: Reg::Rax,
+                bits,
+            };
+            assert_eq!(builder.finish().unwrap().instructions(), [test]);
+        }
+        // Another number, and another register than the one compared with.
+        for (number, right) in [
+            (1 << 30, Reg::Rcx),
+            (1 << 31, Reg::Rdx),
+            (1 << 31, Reg::Rax),
+        ] {
+            let mut builder = Assembler::default();
+            let set = if right == Reg::Rax { right } else { Reg::Rcx };
+            builder.materialize_afresh(set, number);
+            assert!(!builder.fold_below_sign_bit(Reg::Rax, right, 32));
+        }
     }
 
     #[test]
@@ -948,7 +981,7 @@ mod tests {
         let mut builder = Assembler::default();
         builder.shift(ShiftDirection::Right, Reg::Rax, 1, 64);
         assert_eq!(
-            builder.nonzero_by_flags(Reg::Rax, 64),
+            builder.nonzero_by_flags(Reg::Rax),
             Some(Condition::NotEqual)
         );
         builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
@@ -973,7 +1006,7 @@ mod tests {
             });
             let masked = matches!(bits, 1..=7 | 9..=15 | 17..=31);
             assert_eq!(
-                builder.nonzero_by_flags(Reg::Rax, 64),
+                builder.nonzero_by_flags(Reg::Rax),
                 masked.then_some(Condition::NotEqual),
                 "a branch after narrowing to {bits} bits"
             );
@@ -1281,6 +1314,19 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_test_reads_the_number_through_the_memory_operand() {
+        let folded = |tested| {
+            let mut builder = Assembler::default();
+            builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 8);
+            builder.alu(Alu::Test, Reg::Rax, tested, 64);
+            let folded = builder.fold_compared_immediate(Reg::Rax);
+            (folded, builder.finish().unwrap().instructions().len())
+        };
+        assert_eq!(folded(Reg::Rax), (true, 1));
+        assert_eq!(folded(Reg::Rcx), (false, 2));
+    }
+
+    #[test]
     fn a_comparison_reads_a_narrow_number_only_against_one_as_narrow() {
         let against = |width, compared, bits| {
             let mut builder = Assembler::default();
@@ -1442,7 +1488,7 @@ mod tests {
             }
             builder.load_slot(Reg::Rdi, FrameSlot::at(3));
             assert_eq!(
-                builder.fold_add3(Reg::Rax, Reg::Rdi, Reg::Rax, 64),
+                builder.fold_sum(Reg::Rax, Reg::Rdi, Reg::Rax, 64),
                 !labelled
             );
         }

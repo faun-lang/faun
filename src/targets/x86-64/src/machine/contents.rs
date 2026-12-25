@@ -57,8 +57,8 @@ impl Contents {
             .find(|&reg| self.of(reg) == Some(value))
     }
 
-    /// Updates this for the effects of `inst`.
-    pub(super) fn run(&mut self, inst: &Inst) {
+    /// Applies the effects of `inst`.
+    pub(super) fn update(&mut self, inst: &Inst) {
         if let Inst::Exchange { left, right } = *inst {
             let (new_right, new_left) = (self.of(left), self.of(right));
             self.set(left, new_left);

@@ -12,7 +12,9 @@ use faun_machine::targets::jumps::{landings, thread, tidy};
 
 pub(crate) fn finish(code: &mut Code<Inst>) {
     thread(code, &[]);
-    if copy_loop_tests(code) | drop_repeated_compares(code) {
+    let copied = copy_loop_tests(code);
+    let dropped = drop_repeated_compares(code);
+    if copied || dropped {
         tidy(code, &[]);
     }
     crate::vector_loops::schedule(code);
@@ -45,8 +47,9 @@ fn copy_loop_tests(code: &mut Code<Inst>) -> bool {
     !runs.is_empty()
 }
 
-/// Finds the test at `label`, for a jump at `at`. The jump to the loop's exit
-/// is part of it, because the code after a copy is not the code after the test.
+/// Finds the test at `label`, for a jump at `at`. The range ends with the jump
+/// out of the loop. Without that jump, a copy would continue into whatever code
+/// follows it.
 fn loop_test(code: &Code<Inst>, label: Label, at: usize) -> Option<Range<usize>> {
     let start = code.position(label)?;
     let insts = code.insts();
@@ -61,10 +64,12 @@ fn loop_test(code: &Code<Inst>, label: Label, at: usize) -> Option<Range<usize>>
     else {
         return None;
     };
+    // The body has to come before both the test and the jump to it.
     if code.position(target)? >= start.min(at) {
         return None;
     }
     let mut exit = start + 2;
+    // A loop can move its result to another register as it ends.
     if matches!(insts.get(exit), Some(Inst::Move { .. })) {
         exit += 1;
     }
