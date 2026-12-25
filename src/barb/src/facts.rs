@@ -380,6 +380,15 @@ impl Facts {
         self.ranges.called.get(id.index()).copied().unwrap_or(true)
     }
 
+    /// Which result lists keep an argument’s buffer, including constructor fields.
+    #[must_use]
+    pub fn returned_pieces(&self, id: FnId) -> &[super::ReturnedPiece] {
+        self.ranges
+            .pieces
+            .get(id.index())
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// Parameter indices of the output accumulator and the natural or list
     /// driving one append per step, for a list returned beside other state.
     #[must_use]
