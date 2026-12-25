@@ -7,8 +7,8 @@ use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
 use crate::Options;
 use crate::emitter::{Emitter, Known, Runs, materialize};
 use crate::machine::{
-    Address, Against, Allocated, Alu, Condition, FrameSlot, IndexedAddress, Label, MemoryWidth,
-    Packed, Reg, RegisterWidth, ScanDirection, ShiftDirection, Words,
+    Address, Against, Allocated, Alu, Assembler, Condition, FrameSlot, IndexedAddress, Label,
+    MemoryWidth, Packed, Reg, RegisterWidth, ScanDirection, ShiftDirection, Words,
 };
 use crate::selected::{
     BlockId, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86, lanes,
@@ -1258,7 +1258,7 @@ impl<'a> Lowering<'a> {
                 .map_or(0, |f| if f.bits() == 64 { 3 } else { 2 }),
         };
         let disp = displacement(chunk.offset)?;
-        let out = Self::steps(asm, chunk, args, disp, addr);
+        let out = steps(asm, chunk, args, disp, addr);
         if chunk.format.is_some() {
             let mut dest = addr(args[1]);
             dest.scale -= u8::from(chunk.paired);
@@ -1270,115 +1270,6 @@ impl<'a> Lowering<'a> {
             asm.store_indexed(MemoryWidth::Word, out, addr(args[1]), disp);
         }
         Ok(())
-    }
-
-    fn load_lanes(
-        asm: &mut crate::machine::Assembler,
-        chunk: &Chunk,
-        step: Step,
-        r: Reg,
-        addr: IndexedAddress,
-        disp: i32,
-    ) {
-        if let Step::Expand(_, pattern) = step {
-            let mut at = addr;
-            at.scale -= 1;
-            asm.packed(Packed::Expand(pattern, at, disp), r, r);
-        } else if let Some(format) = chunk.format {
-            asm.packed(Packed::LoadFloats(addr, disp), r, r);
-            if chunk.paired {
-                // Overlap the loads by one element so the high load
-                // ends exactly at the last requested pixel.
-                let shift = if format.bits() == 64 { 24 } else { 28 };
-                asm.packed(Packed::EvenFloats(format, addr, disp + shift), r, r);
-            }
-        } else if chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen {
-            asm.packed(Packed::LoadWide(addr, disp), r, r);
-        } else {
-            asm.load_indexed(MemoryWidth::Word, r, addr, disp);
-            asm.packed(Packed::Extend, r, lanes::ZERO);
-        }
-    }
-
-    /// Works out each step of `chunk`, and answers where the stored one is.
-    fn steps(
-        asm: &mut crate::machine::Assembler,
-        chunk: &Chunk,
-        args: &[Reg],
-        disp: i32,
-        addr: impl Fn(Reg) -> IndexedAddress,
-    ) -> Reg {
-        let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
-        let regs = lanes::registers(chunk).expect("selection found a register for each step");
-        let mut inputs = args[2..].iter();
-        let mut input = || *inputs.next().expect("one register per input");
-        let mut steps = chunk.steps.iter().zip(&regs).enumerate().peekable();
-        while let Some((at, (&step, &dst))) = steps.next() {
-            match step {
-                Step::Load(_) | Step::Expand(..) => {
-                    let from = addr(input());
-                    // A sum that replaces its right operand is the only one
-                    // to read it, so may read it from memory.
-                    if let Some(&(_, (&Step::Float(float, left, right), &sum))) = steps.peek()
-                        && matches!(step, Step::Load(_))
-                        && !chunk.paired
-                        && right == at
-                        && left != at
-                        && sum == dst
-                    {
-                        steps.next();
-                        asm.packed(Packed::FloatMemory(float, from, disp), dst, regs[left]);
-                    } else {
-                        Self::load_lanes(asm, chunk, step, dst, from, disp);
-                    }
-                }
-                Step::Broadcast(_) => {
-                    let op =
-                        (chunk.format).map_or(Packed::BroadcastWords { wide }, Packed::Broadcast);
-                    asm.packed(op, dst, input());
-                }
-                Step::Constant(value) => {
-                    asm.mov_imm32(COPY_SCRATCH, u32::from(value));
-                    asm.packed(Packed::BroadcastWords { wide }, dst, COPY_SCRATCH);
-                }
-                _ => Self::compute_lanes(asm, chunk, step, dst, &regs),
-            }
-        }
-        regs[chunk.stored]
-    }
-
-    /// Works a step out into `dst` from the steps before it, in `regs`.
-    fn compute_lanes(
-        asm: &mut crate::machine::Assembler,
-        chunk: &Chunk,
-        step: Step,
-        dst: Reg,
-        regs: &[Reg],
-    ) {
-        match step {
-            Step::Float(float, left, right) => {
-                asm.packed(Packed::Float(float, regs[left]), dst, regs[right]);
-            }
-            Step::Positive(_) => {
-                let format = chunk.format.expect("a step of floats");
-                asm.packed(Packed::Positive(format), dst, dst);
-            }
-            _ => {
-                let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
-                let lanes::Operands { left, right } = lanes::operands(step);
-                let mut other = right.map(|right| regs[right]);
-                if other == Some(dst) && regs[left] != dst {
-                    other = Some(regs[left]);
-                } else if regs[left] != dst {
-                    let copy = Packed::Words {
-                        op: Words::Copy,
-                        wide,
-                    };
-                    asm.packed(copy, dst, regs[left]);
-                }
-                asm.packed(lanes::operation(step, wide), dst, other.unwrap_or(dst));
-            }
-        }
     }
 
     /// Expects `src` to be zero above its width; `dst` may be `src`.
@@ -1685,6 +1576,108 @@ const fn memory_width(width: Width) -> MemoryWidth {
         Width::Bits16 => MemoryWidth::Bits16,
         Width::Bits32 => MemoryWidth::Bits32,
         Width::Bits64 | Width::Word => MemoryWidth::Word,
+    }
+}
+
+fn load_lanes(
+    asm: &mut Assembler,
+    chunk: &Chunk,
+    step: Step,
+    r: Reg,
+    addr: IndexedAddress,
+    disp: i32,
+) {
+    if let Step::Expand(_, pattern) = step {
+        let mut at = addr;
+        at.scale -= 1;
+        asm.packed(Packed::Expand(pattern, at, disp), r, r);
+    } else if let Some(format) = chunk.format {
+        asm.packed(Packed::LoadFloats(addr, disp), r, r);
+        if chunk.paired {
+            // Overlap the loads by one element so the high load
+            // ends exactly at the last requested pixel.
+            let shift = if format.bits() == 64 { 24 } else { 28 };
+            asm.packed(Packed::EvenFloats(format, addr, disp + shift), r, r);
+        }
+    } else if chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen {
+        asm.packed(Packed::LoadWide(addr, disp), r, r);
+    } else {
+        asm.load_indexed(MemoryWidth::Word, r, addr, disp);
+        asm.packed(Packed::Extend, r, lanes::ZERO);
+    }
+}
+
+/// Works out each step of `chunk`, and answers where the stored one is.
+fn steps(
+    asm: &mut Assembler,
+    chunk: &Chunk,
+    args: &[Reg],
+    disp: i32,
+    addr: impl Fn(Reg) -> IndexedAddress,
+) -> Reg {
+    let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
+    let regs = lanes::registers(chunk).expect("selection found a register for each step");
+    let mut inputs = args[2..].iter();
+    let mut input = || *inputs.next().expect("one register per input");
+    let mut steps = chunk.steps.iter().zip(&regs).enumerate().peekable();
+    while let Some((at, (&step, &dst))) = steps.next() {
+        match step {
+            Step::Load(_) | Step::Expand(..) => {
+                let from = addr(input());
+                // A sum that replaces its right operand is the only one
+                // to read it, so may read it from memory.
+                if let Some(&(_, (&Step::Float(float, left, right), &sum))) = steps.peek()
+                    && matches!(step, Step::Load(_))
+                    && !chunk.paired
+                    && right == at
+                    && left != at
+                    && sum == dst
+                {
+                    steps.next();
+                    asm.packed(Packed::FloatMemory(float, from, disp), dst, regs[left]);
+                } else {
+                    load_lanes(asm, chunk, step, dst, from, disp);
+                }
+            }
+            Step::Broadcast(_) => {
+                let op = (chunk.format).map_or(Packed::BroadcastWords { wide }, Packed::Broadcast);
+                asm.packed(op, dst, input());
+            }
+            Step::Constant(value) => {
+                asm.mov_imm32(COPY_SCRATCH, u32::from(value));
+                asm.packed(Packed::BroadcastWords { wide }, dst, COPY_SCRATCH);
+            }
+            _ => compute_lanes(asm, chunk, step, dst, &regs),
+        }
+    }
+    regs[chunk.stored]
+}
+
+/// Works a step out into `dst` from the steps before it, in `regs`.
+fn compute_lanes(asm: &mut Assembler, chunk: &Chunk, step: Step, dst: Reg, regs: &[Reg]) {
+    match step {
+        Step::Float(float, left, right) => {
+            asm.packed(Packed::Float(float, regs[left]), dst, regs[right]);
+        }
+        Step::Positive(_) => {
+            let format = chunk.format.expect("a step of floats");
+            asm.packed(Packed::Positive(format), dst, dst);
+        }
+        _ => {
+            let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
+            let lanes::Operands { left, right } = lanes::operands(step);
+            let mut other = right.map(|right| regs[right]);
+            if other == Some(dst) && regs[left] != dst {
+                other = Some(regs[left]);
+            } else if regs[left] != dst {
+                let copy = Packed::Words {
+                    op: Words::Copy,
+                    wide,
+                };
+                asm.packed(copy, dst, regs[left]);
+            }
+            asm.packed(lanes::operation(step, wide), dst, other.unwrap_or(dst));
+        }
     }
 }
 
