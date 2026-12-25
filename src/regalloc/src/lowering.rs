@@ -61,40 +61,30 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         self.selected.blocks[self.liveness.block_at(point)].owner
     }
 
-    /// Whether any function can call itself, directly or through others. If
-    /// not, the depth of the stack is known at compile time.
+    /// Whether the program can have any number of calls in progress at once. If
+    /// not, the size of its stack is known at compile time.
     #[must_use]
     pub fn can_recurse(&self) -> bool {
-        let count = self
-            .selected
-            .functions
-            .iter()
-            .map(|function| function.source.index() + 1)
-            .max()
-            .unwrap_or(0);
-        let mut calls = vec![0usize; count];
-        let mut callers = vec![Vec::new(); count];
+        let count = self.allocation.frames.len();
+        let mut calls = vec![Vec::new(); count];
+        let mut tail_calls = vec![Vec::new(); count];
         for block in &self.selected.blocks {
+            let owner = block.owner.index();
             for &id in &self.selected.order[block.instructions.range()] {
                 let inst = self.selected.instructions[id];
                 if let (Opcode::Call, Immediate::Function(callee)) = (inst.opcode, inst.immediate) {
-                    calls[block.owner.index()] += 1;
-                    callers[callee.function.index()].push(block.owner.index());
+                    calls[owner].push(FunctionId::at(callee.function.index()));
                 }
             }
-        }
-        let mut leaves: Vec<usize> = (0..count).filter(|&at| calls[at] == 0).collect();
-        let mut removed = 0;
-        while let Some(leaf) = leaves.pop() {
-            removed += 1;
-            for &caller in &callers[leaf] {
-                calls[caller] -= 1;
-                if calls[caller] == 0 {
-                    leaves.push(caller);
-                }
+            if let Terminator::Return {
+                becomes: Some(next),
+                ..
+            } = block.terminator
+            {
+                tail_calls[owner].push(next);
             }
         }
-        removed < count
+        has_growing_cycle(&calls, &tail_calls)
     }
 
     /// The callee-saved registers that each function has to save. The entry
@@ -448,6 +438,23 @@ const fn copy_of<R: Register>(transition: Transition<R>) -> Move<R> {
     Move::between(place(transition.from), place(transition.to))
 }
 
+/// Whether some cycle of calls grows the stack. A cycle of tail calls doesn't,
+/// unless it also contains an ordinary call.
+fn has_growing_cycle(calls: &[Vec<FunctionId>], tail_calls: &[Vec<FunctionId>]) -> bool {
+    let mut either = calls.to_vec();
+    for (callees, next) in either.iter_mut().zip(tail_calls) {
+        callees.extend(next);
+    }
+    let mut cycles = vec![0; calls.len()];
+    for (at, functions) in barb::rounds(&either).iter().enumerate() {
+        for function in functions {
+            cycles[function.index()] = at;
+        }
+    }
+    (calls.iter().zip(&cycles))
+        .any(|(callees, cycle)| (callees.iter()).any(|callee| cycles[callee.index()] == *cycle))
+}
+
 /// The definition and the number of uses of each value, computed once for the
 /// whole program.
 #[derive(Debug)]
@@ -528,5 +535,24 @@ impl Uses {
     #[must_use]
     pub fn reads(&self, value: VReg) -> u32 {
         self.operands[value.index()] + self.branches[value.index()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cycle_grows_the_stack_if_one_of_its_calls_returns() {
+        let to = |callee| vec![FunctionId::at(callee)];
+        let none = Vec::new;
+        let grows = |calls: [Vec<FunctionId>; 2], tail_calls: [Vec<FunctionId>; 2]| {
+            has_growing_cycle(&calls, &tail_calls)
+        };
+        assert!(!grows([to(1), none()], [none(), none()]));
+        assert!(grows([to(0), none()], [none(), none()]));
+        assert!(grows([to(1), to(0)], [none(), none()]));
+        assert!(grows([to(1), none()], [none(), to(0)]));
+        assert!(!grows([none(), none()], [to(1), to(0)]));
     }
 }
