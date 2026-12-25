@@ -10,8 +10,6 @@ pub(super) struct Flow {
     /// The block each value is defined in.
     pub(super) definitions: Vec<Option<BlockId>>,
     pub(super) incoming: Vec<Vec<Predecessor>>,
-    /// Successors excluding edges that close a loop.
-    pub(super) forward: Vec<[Option<BlockId>; 2]>,
     /// Each block comes after every successor it reaches by an edge that does
     /// not close a loop.
     pub(super) finished: Vec<BlockId>,
@@ -24,22 +22,10 @@ pub(super) struct Flow {
 
 impl Flow {
     pub(super) fn new<R: Register>(code: &Code<R>) -> Self {
-        let incoming = predecessors(code);
         let DepthFirst { back, finished } = depth_first(code);
-        let forward = (code.blocks.iter().zip(&back))
-            .map(|(block, back)| {
-                let mut targets = successors(block.terminator);
-                for (target, &closes_loop) in targets.iter_mut().zip(back) {
-                    if closes_loop {
-                        *target = None;
-                    }
-                }
-                targets
-            })
-            .collect();
+        let incoming = predecessors(code, &back);
         Self {
             definitions: definition_blocks(code),
-            forward,
             finished,
             loops: Loops::new(code, &incoming, &back),
             functions: function_blocks(code),
@@ -53,14 +39,21 @@ impl Flow {
         self.definitions[value.index()] == Some(block)
     }
 
+    /// Whether `value`, live as `block` starts, is one of its parameters.
+    /// Liveness has rejected code that reads a result before it is written.
+    pub(super) fn is_param_of(&self, value: VReg, block: BlockId) -> bool {
+        self.is_written_in(value, block)
+    }
+
     /// Walk back from each use outside its defining block. Visiting values
     /// in order keeps each list sorted and makes its last value the visit mark.
     pub(super) fn live_out<R: Register>(&self, code: &Code<R>) -> Vec<Vec<VReg>> {
         let mut uses = vec![Vec::new(); code.values];
         for id in code.blocks.ids() {
             let mut read = |value: VReg| {
-                if self.definitions[value.index()] != Some(id) {
-                    uses[value.index()].push(id);
+                let uses = &mut uses[value.index()];
+                if self.definitions[value.index()] != Some(id) && uses.last() != Some(&id) {
+                    uses.push(id);
                 }
             };
             for &instruction in code.instructions_in(id) {
@@ -95,6 +88,8 @@ impl Flow {
 pub(super) struct Predecessor {
     pub(super) from: BlockId,
     pub(super) args: Range,
+    /// Whether the block it leads to leads back to `from`.
+    pub(super) closes_loop: bool,
 }
 
 fn definition_blocks<R: Register>(code: &Code<R>) -> Vec<Option<BlockId>> {
@@ -112,11 +107,17 @@ fn definition_blocks<R: Register>(code: &Code<R>) -> Vec<Option<BlockId>> {
     definitions
 }
 
-fn predecessors<R: Register>(code: &Code<R>) -> Vec<Vec<Predecessor>> {
+/// `back` says which edges of each block close a loop.
+fn predecessors<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<Predecessor>> {
     let mut found = vec![Vec::new(); code.blocks.len()];
     for (from, block) in code.blocks.iter_enumerated() {
-        for Edge { target, args } in block.terminator.edges() {
-            found[target.index()].push(Predecessor { from, args });
+        let edges = block.terminator.edges().zip(back[from.index()]);
+        for (Edge { target, args }, closes_loop) in edges {
+            found[target.index()].push(Predecessor {
+                from,
+                args,
+                closes_loop,
+            });
         }
     }
     found

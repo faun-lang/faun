@@ -15,15 +15,24 @@ pub(super) struct Destinations<R> {
     pub(super) first: Option<R>,
 }
 
+/// The registers to leave alone while a value is placed.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Avoid {
+    /// What is in these stays there.
+    pub(super) kept: RegSet,
+    /// A value moved out of the way does not go to these.
+    pub(super) busy: RegSet,
+}
+
 impl<R: Register> Walk<'_, R> {
     /// Places a value that nothing has placed yet, in memory if its next read
     /// is further ahead than those of the values in the registers it may
-    /// take. The values of `protected` stay where they are.
+    /// take.
     pub(super) fn put_anywhere(
         &mut self,
         value: VReg,
-        protected: &[VReg],
         allowed: RegSet,
+        avoid: Avoid,
     ) -> Result<(), String> {
         let allowed = allowed.intersection(self.home(value));
         // A value placed with no use yet made of it goes where it is read.
@@ -31,13 +40,13 @@ impl<R: Register> Walk<'_, R> {
             .filter(|&reg| allowed.contains(reg) && self.placement.occupant(reg).is_none())
             .or_else(|| self.free_register_for(value, allowed))
             .or_else(|| {
-                self.furthest(protected, allowed).filter(|&reg| {
+                self.furthest(allowed.without(avoid.kept)).filter(|&reg| {
                     (self.placement.occupant(reg))
                         .is_some_and(|occupant| self.ahead(occupant) > self.ahead(value))
                 })
             });
         if let Some(reg) = reg {
-            return self.put_in_register(value, reg, protected);
+            return self.put_in_register(value, reg, avoid);
         }
         self.spill(value);
         Ok(())
@@ -47,8 +56,8 @@ impl<R: Register> Walk<'_, R> {
     pub(super) fn put_in_some_register(
         &mut self,
         value: VReg,
-        protected: &[VReg],
         allowed: RegSet,
+        avoid: Avoid,
     ) -> Result<R, String> {
         if let Some(reg) = self.placement.register(value)
             && allowed.contains(reg)
@@ -57,9 +66,9 @@ impl<R: Register> Walk<'_, R> {
         }
         let reg = self
             .free_register_for(value, allowed)
-            .or_else(|| self.furthest(protected, allowed))
+            .or_else(|| self.furthest(allowed.without(avoid.kept)))
             .ok_or("instruction needs more registers than exist")?;
-        self.put_in_register(value, reg, protected)?;
+        self.put_in_register(value, reg, avoid)?;
         Ok(reg)
     }
 
@@ -67,37 +76,40 @@ impl<R: Register> Walk<'_, R> {
         &mut self,
         value: VReg,
         reg: R,
-        protected: &[VReg],
+        avoid: Avoid,
     ) -> Result<(), String> {
         if let Some(occupant) = self.placement.occupant(reg)
             && occupant != value
         {
-            if protected.contains(&occupant) {
+            if avoid.kept.contains(reg) {
                 return Err(format!(
                     "fixed register {reg:?} holds two simultaneous operands"
                 ));
             }
-            self.displace(occupant, self.busy.union(RegSet::just(reg)));
+            self.displace(occupant, avoid, RegSet::just(reg));
         }
         self.placement.set(value, Spot::Register(reg));
         Ok(())
     }
 
-    /// Moves `value` out of its register to one not in `busy`, or to memory.
-    /// It avoids registers overwritten while `value` is live, since it would
+    /// Moves `value` out of `taken`, to another register or to memory. It
+    /// avoids registers overwritten while `value` is live, since it would
     /// be moved out again. Each move there and back costs as much as one move
     /// to memory.
-    pub(super) fn displace(&mut self, value: VReg, busy: RegSet) {
-        let undisturbed = (self.home(value).without(busy)).without(self.hazards[value.index()]);
+    fn displace(&mut self, value: VReg, avoid: Avoid, taken: RegSet) {
+        let unwanted = (avoid.kept.union(avoid.busy)).union(taken);
+        let undisturbed = (self.home(value).without(unwanted)).without(self.hazards[value.index()]);
         match self.free_register(undisturbed) {
             Some(free) => self.placement.set(value, Spot::Register(free)),
             None => self.spill(value),
         }
     }
 
-    /// Moves what is in `registers` elsewhere, none of which may be one of
-    /// `protected`.
-    pub(super) fn evacuate(&mut self, registers: RegSet, protected: &[VReg]) -> Result<(), String> {
+    /// Moves what is in `registers` elsewhere.
+    pub(super) fn evacuate(&mut self, registers: RegSet, avoid: Avoid) -> Result<(), String> {
+        if registers.intersects(avoid.kept) {
+            return Err("scratch register conflicts with an operand".to_owned());
+        }
         if !registers.intersects(self.placement.occupied()) {
             return Ok(());
         }
@@ -105,12 +117,7 @@ impl<R: Register> Walk<'_, R> {
             if registers.contains(reg)
                 && let Some(value) = self.placement.occupant(reg)
             {
-                if protected.contains(&value) {
-                    return Err(format!(
-                        "scratch register {reg:?} conflicts with an operand"
-                    ));
-                }
-                self.displace(value, self.busy);
+                self.displace(value, avoid, registers);
             }
         }
         Ok(())
@@ -134,15 +141,11 @@ impl<R: Register> Walk<'_, R> {
         self.distances.next(self.now, value)
     }
 
-    /// Of the registers `allowed` that hold none of `protected`, a free one or
-    /// the one whose value is read furthest ahead.
-    fn furthest(&self, protected: &[VReg], allowed: RegSet) -> Option<R> {
+    /// Of the registers `allowed`, a free one or the one whose value is read
+    /// furthest ahead.
+    fn furthest(&self, allowed: RegSet) -> Option<R> {
         let registers = self.input.code.registers.iter().copied();
-        let open = registers.filter(|&reg| {
-            let occupant = self.placement.occupant(reg);
-            allowed.contains(reg) && occupant.is_none_or(|value| !protected.contains(&value))
-        });
-        open.max_by_key(|&reg| {
+        (registers.filter(|&reg| allowed.contains(reg))).max_by_key(|&reg| {
             (self.placement.occupant(reg)).map_or(u32::MAX, |occupant| self.ahead(occupant))
         })
     }

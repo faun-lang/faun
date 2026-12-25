@@ -315,12 +315,12 @@ impl Builder {
         let operands: Vec<_> = (0..count).map(|_| self.random.pick(available)).collect();
         let mut specs = vec![self.any(); count + 1];
         let mut effects = Effects::default();
-        // No target ties an operand of an instruction that has scratch, and
-        // a tie may copy its operand, so a second operand needs a third
-        // register.
-        if count < self.code.registers.len() && self.random.chance(30) {
+        if self.random.chance(30) {
             specs[1].constraint = Constraint::Tied;
-        } else if count + 1 < self.code.registers.len() && self.random.chance(20) {
+        }
+        // A result is written after its operands are read, beside the
+        // scratch registers.
+        if count < self.code.registers.len() && self.random.chance(20) {
             effects.scratch = RegSet::of(&[self.random.pick(&self.code.registers)]);
         }
         let op = Op::Mix(self.random.next());

@@ -6,6 +6,7 @@ use super::super::flow::Predecessor;
 use super::super::states::{PointState, Spot};
 use super::super::{BlockId, BlockPoints, Constraint, VReg};
 use super::Walk;
+use super::choose::Avoid;
 use crate::{RegSet, Register};
 
 /// How near its next read is when a value is worth having in a register as a
@@ -32,15 +33,13 @@ impl<R: Register> Walk<'_, R> {
     /// back.
     pub(super) fn inherit(&mut self, layout: &BlockPoints) {
         for Start { value, spot } in self.inherited(layout) {
-            let free = match spot {
-                Spot::Register(reg) => self.placement.occupant(reg).is_none(),
-                Spot::Memory => true,
-            };
-            if free && self.placement.get(value).is_none() {
-                match spot {
-                    Spot::Register(_) => self.placement.set(value, spot),
-                    Spot::Memory => self.spill(value),
+            match spot {
+                Spot::Register(reg) if self.placement.occupant(reg).is_none() => {
+                    self.placement.set(value, spot);
                 }
+                // Another value left in the register came first.
+                Spot::Register(_) => {}
+                Spot::Memory => self.spill(value),
             }
         }
     }
@@ -70,7 +69,7 @@ impl<R: Register> Walk<'_, R> {
     fn incoming(&self, block: BlockId) -> Vec<Incoming<'_, R>> {
         let liveness = self.input.liveness;
         (self.input.flow.incoming[block.index()].iter())
-            .filter_map(|&Predecessor { from, args }| {
+            .filter_map(|&Predecessor { from, args, .. }| {
                 let end = liveness.blocks[from.index()].terminator;
                 Some(Incoming {
                     state: self.scanned.states.at(liveness, end)?,
@@ -157,17 +156,17 @@ impl<R: Register> Walk<'_, R> {
         let code = self.input.code;
         let params = code.params(layout.block);
         let specs = code.param_specs(layout.block);
-        let mut protected = Vec::new();
+        let mut avoid = Avoid::default();
         for (&param, spec) in params.iter().zip(specs) {
             if let Constraint::Fixed(reg) = spec.constraint {
-                self.put_in_register(param, reg, &protected)?;
-                protected.push(param);
+                self.put_in_register(param, reg, avoid)?;
+                avoid.kept.insert(reg);
             }
         }
         for (&param, spec) in params.iter().zip(specs) {
             if self.placement.get(param).is_none() {
-                self.put_anywhere(param, &protected, spec.allowed)?;
-                protected.push(param);
+                self.put_anywhere(param, spec.allowed, avoid)?;
+                avoid.kept |= self.placement.register(param).into_iter().collect();
             }
         }
         let mut unplaced: Vec<_> = (self.input.liveness.live(layout.entry).iter())
@@ -175,7 +174,7 @@ impl<R: Register> Walk<'_, R> {
             .collect();
         unplaced.sort_by_cached_key(|&value| self.ahead(value));
         for value in unplaced {
-            self.put_anywhere(value, &protected, RegSet::ALL)?;
+            self.put_anywhere(value, RegSet::ALL, avoid)?;
         }
         self.placement.forget_moves();
         self.record_boundary(layout.entry);

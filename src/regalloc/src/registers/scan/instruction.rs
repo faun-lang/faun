@@ -4,25 +4,34 @@
 use super::super::states::Spot;
 use super::super::{Code, Constraint, Inst, InstPoints, OperandSpec, Point, VReg};
 use super::Walk;
-use super::choose::Destinations;
+use super::choose::{Avoid, Destinations};
 use crate::{RegSet, Register};
 
 /// Where an instruction reads its operands, as far as that is decided.
 pub(super) struct Reading<R> {
     /// The register of each operand that has one.
     assigned: Vec<Option<R>>,
-    /// The values of those operands, which stay where they are.
-    values: Vec<VReg>,
     registers: RegSet,
     /// The register that is read and then holds the result.
     tied: Option<R>,
+}
+
+/// What is known of an instruction's end before its operands are placed.
+#[derive(Clone, Copy)]
+struct Ending {
+    late: Point,
+    /// The registers it overwrites besides its result's. A value that waits
+    /// in one would only wait there to be moved again.
+    overwritten: RegSet,
+    /// Whether the result is tied to the second operand in place of the
+    /// first.
+    commuted: bool,
 }
 
 impl<R: Register> Default for Reading<R> {
     fn default() -> Self {
         Self {
             assigned: Vec::new(),
-            values: Vec::new(),
             registers: RegSet::EMPTY,
             tied: None,
         }
@@ -34,15 +43,20 @@ impl<R: Register> Reading<R> {
     fn start(&mut self, operands: usize) {
         self.assigned.clear();
         self.assigned.resize(operands, None);
-        self.values.clear();
         self.registers = RegSet::EMPTY;
         self.tied = None;
     }
 
-    fn assign(&mut self, at: usize, value: VReg, reg: R) {
+    fn assign(&mut self, at: usize, reg: R) {
         self.assigned[at] = Some(reg);
-        self.values.push(value);
         self.registers.insert(reg);
+    }
+
+    const fn avoid(&self, ending: Ending) -> Avoid {
+        Avoid {
+            kept: self.registers,
+            busy: ending.overwritten,
+        }
     }
 
     /// The first of `allowed` that some operand reads `value` in already.
@@ -105,20 +119,21 @@ impl<R: Register> Walk<'_, R> {
         let overwritten = self.called.clobbers()[points.instruction].union(inst.scratch);
 
         self.now = points.early;
-        // A value that waits in a register the instruction overwrites would
-        // only wait there to be moved again.
-        self.busy = overwritten;
         for (at, &value) in inst.operands.range().zip(operands) {
             self.scanned.sources[at] = Some(self.spot(value)?);
         }
-        let commuted = self.commutes(inst, points.late);
+        let ending = Ending {
+            commuted: self.commutes(inst, points.late),
+            late: points.late,
+            overwritten,
+        };
         reading.start(operands.len());
-        self.read_fixed(inst, reading)?;
-        self.read_others(inst, points.late, commuted, reading)?;
+        self.read_fixed(inst, ending, reading)?;
+        self.read_others(inst, ending, reading)?;
         for (at, &reg) in inst.operands.range().zip(&reading.assigned) {
             self.scanned.operands[at] = reg.map(Spot::Register);
         }
-        self.evacuate(inst.scratch, &reading.values)?;
+        self.evacuate(inst.scratch, reading.avoid(ending))?;
         self.record_within(points.early);
         self.distances.consumed(operands);
 
@@ -128,20 +143,27 @@ impl<R: Register> Walk<'_, R> {
             Some(Constraint::Fixed(reg)) => Some(reg),
             _ => reading.tied,
         };
-        self.busy = (reading.registers.union(overwritten)).union(decided.into_iter().collect());
-        self.evacuate(overwritten, &[])?;
+        let avoid = Avoid {
+            kept: RegSet::EMPTY,
+            busy: (reading.registers.union(overwritten)).union(decided.into_iter().collect()),
+        };
+        self.evacuate(overwritten, avoid)?;
         if let Some(value) = inst.result {
-            let reg = self.write_result(inst, value, decided)?;
+            let reg = self.write_result(inst, value, decided, avoid)?;
             self.scanned.results[points.instruction.index()] = Some(Spot::Register(reg));
         }
         self.record_within(points.late);
         self.expire(inst.result.as_slice());
-        self.busy = RegSet::EMPTY;
         Ok(())
     }
 
     /// Places the operands that must be in one certain register.
-    fn read_fixed(&mut self, inst: &Inst, reading: &mut Reading<R>) -> Result<(), String> {
+    fn read_fixed(
+        &mut self,
+        inst: &Inst,
+        ending: Ending,
+        reading: &mut Reading<R>,
+    ) -> Result<(), String> {
         let code = self.input.code;
         let operands = code.reads(inst);
         for (at, (&value, spec)) in operands.iter().zip(code.read_specs(inst)).enumerate() {
@@ -153,9 +175,8 @@ impl<R: Register> Walk<'_, R> {
             if holds_other {
                 return Err("fixed register holds two simultaneous operands".to_owned());
             }
-            self.put_in_register(value, reg, &reading.values)?;
-            reading.assign(at, value, reg);
-            self.busy.insert(reg);
+            self.put_in_register(value, reg, reading.avoid(ending))?;
+            reading.assign(at, reg);
         }
         Ok(())
     }
@@ -165,14 +186,13 @@ impl<R: Register> Walk<'_, R> {
     fn read_others(
         &mut self,
         inst: &Inst,
-        late: Point,
-        commuted: bool,
+        ending: Ending,
         reading: &mut Reading<R>,
     ) -> Result<(), String> {
         let code = self.input.code;
         let operands = code.reads(inst);
         for (at, (&value, spec)) in operands.iter().zip(code.read_specs(inst)).enumerate() {
-            let Some(request) = Request::of(code, inst, spec, commuted) else {
+            let Some(request) = Request::of(code, inst, spec, ending.commuted) else {
                 continue;
             };
             let Request {
@@ -185,11 +205,11 @@ impl<R: Register> Walk<'_, R> {
             let reg = if let Some(reg) = reading.holding(operands, value, allowed) {
                 reg
             } else if let Some(result) = copied_for
-                && let Some(reg) = self.copy_for_result(value, result, late, free)
+                && let Some(reg) = self.copy_for_result(value, result, ending, free)
             {
                 reg
             } else {
-                self.put_in_some_register(value, &reading.values, free)?
+                self.put_in_some_register(value, free, reading.avoid(ending))?
             };
             if is_tied
                 && reading
@@ -199,14 +219,19 @@ impl<R: Register> Walk<'_, R> {
             {
                 return Err("tied operands require different registers".to_owned());
             }
-            reading.assign(at, value, reg);
-            self.busy.insert(reg);
+            reading.assign(at, reg);
         }
         Ok(())
     }
 
     /// Puts the result in the register `decided` on, or else in a good one.
-    fn write_result(&mut self, inst: &Inst, value: VReg, decided: Option<R>) -> Result<R, String> {
+    fn write_result(
+        &mut self,
+        inst: &Inst,
+        value: VReg,
+        decided: Option<R>,
+        avoid: Avoid,
+    ) -> Result<R, String> {
         let spec = self.input.code.result_spec(inst);
         let allowed = (spec.expect("a result has a constraint").allowed).without(inst.scratch);
         // A preferred register is worth taking if it is free, but not worth
@@ -217,10 +242,10 @@ impl<R: Register> Walk<'_, R> {
         });
         match chosen {
             Some(reg) => {
-                self.put_in_register(value, reg, &[])?;
+                self.put_in_register(value, reg, avoid)?;
                 Ok(reg)
             }
-            None => self.put_in_some_register(value, &[], allowed),
+            None => self.put_in_some_register(value, allowed, avoid),
         }
     }
 
@@ -273,7 +298,7 @@ impl<R: Register> Walk<'_, R> {
         &self,
         value: VReg,
         result: VReg,
-        late: Point,
+        ending: Ending,
         allowed: RegSet,
     ) -> Option<R> {
         let current = self.placement.register(value)?;
@@ -281,11 +306,11 @@ impl<R: Register> Walk<'_, R> {
         let Destinations { loop_head, first } = self.destinations(result);
         if preferred == Some(current)
             || first == Some(current)
-            || !self.input.liveness.live(late).contains(value)
+            || !self.input.liveness.live(ending.late).contains(value)
         {
             return None;
         }
-        let allowed = allowed.without(self.busy);
+        let allowed = allowed.without(ending.overwritten);
         (loop_head.or(preferred).or(first))
             .filter(|&reg| allowed.contains(reg) && self.placement.occupant(reg).is_none())
             .or_else(|| self.free_register_for(result, allowed))

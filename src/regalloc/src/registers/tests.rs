@@ -238,6 +238,27 @@ fn a_return_has_each_value_once() {
     assert!(error.contains("one value in two registers"), "{error}");
 }
 
+/// `v0` waits in A, which the instruction overwrites, and is read again
+/// after it, so the instruction writes over a copy in B.
+#[test]
+fn value_copied_for_a_tie_leaves_a_scratch_register() {
+    let mut code = defines_then_reads(1, &[]);
+    code.values = 2;
+    code.blocks = Pool::default();
+    append(&mut code, &[VReg::at(0)], Some(VReg::at(1)));
+    code.specs.last_mut().unwrap().constraint = Constraint::Tied;
+    let tied = *code.order.last().unwrap();
+    code.instructions[tied].scratch = RegSet::just(Two::A);
+    append(&mut code, &[VReg::at(1)], None);
+    append(&mut code, &[VReg::at(0)], None);
+    close(&mut code, 0, Terminator::Halt);
+    let (_, allocation) = allocate(&code).unwrap();
+    assert_eq!(
+        allocation.results[tied.index()],
+        Some(Location::Register(Two::B))
+    );
+}
+
 #[test]
 fn every_instruction_needs_a_block() {
     let mut code = defines_then_reads(1, &[0]);
@@ -1140,7 +1161,7 @@ fn exit_before_loop_allocated_after_predecessor() {
     let code = exit_laid_out_first();
     let flow = Flow::new(&code);
     let order = allocation_order(&code, &flow, &[false; 4]);
-    assert_eq!(order, [0, 2, 3, 1].map(BlockId::at));
+    assert_eq!(order[0].blocks, [0, 2, 3, 1].map(BlockId::at));
     let Recorded { allocation, .. } = allocate_recording(&code).unwrap();
     let out = allocation
         .edge_moves
@@ -1207,9 +1228,17 @@ fn join_allocated_after_frequent_predecessor() {
         let code = rare_arm_first(shape);
         let flow = Flow::new(&code);
         let order = allocation_order(&code, &flow, &code.deferred);
-        assert_eq!(order, [0, 1, 2, 4, 3, 5].map(BlockId::at), "{shape:?}");
+        assert_eq!(
+            order[0].blocks,
+            [0, 1, 2, 4, 3, 5].map(BlockId::at),
+            "{shape:?}"
+        );
         let order = allocation_order(&code, &flow, &[false; 6]);
-        assert_eq!(order, [0, 1, 2, 3, 4, 5].map(BlockId::at), "{shape:?}");
+        assert_eq!(
+            order[0].blocks,
+            [0, 1, 2, 3, 4, 5].map(BlockId::at),
+            "{shape:?}"
+        );
         allocate_recording(&code).unwrap();
     }
 }

@@ -23,6 +23,7 @@ use super::preferences::{Banks, Preferences, find_hazards, preferred_banks};
 use super::states::{Spot, States};
 use super::{BlockId, BlockPoints, Code, Constraint, Input, InstId, Point, Terminator, VReg};
 use crate::{FunctionId, RegSet, Register};
+use choose::Avoid;
 use instruction::Reading;
 use placement::Placement;
 
@@ -38,8 +39,8 @@ pub(super) struct Scanned<R> {
     /// The values moved at each point, by point and then by value.
     pub(super) shifts: Vec<Shift<R>>,
     pub(super) occupied: Vec<RegSet>,
-    /// The values each function keeps in memory at some point, in the order
-    /// they first went there.
+    /// The values that go to memory in each function, in the order they first
+    /// did, even one that is back in a register by the next point.
     pub(super) spilled: Vec<Vec<VReg>>,
     /// What each instruction overwrites, where a call overwrites only what
     /// its callee turned out to write.
@@ -61,16 +62,12 @@ pub(super) struct Shift<R> {
 pub(super) fn scan<R: Register>(input: Input<'_, R>) -> Result<Scanned<R>, String> {
     let mut walk = Walk::new(input);
     let mut reading = Reading::default();
-    let mut entered = None;
-    for block in allocation_order(input.code, input.flow, &walk.wishes.heavy) {
-        let owner = input.code.blocks[block].owner;
-        if entered != Some(owner) {
-            if let Some(finished) = entered.replace(owner) {
-                walk.finish_function(finished);
-            }
-            walk.enter_function(owner);
+    for order in allocation_order(input.code, input.flow, &walk.wishes.heavy) {
+        walk.enter_function(order.function);
+        for block in order.blocks {
+            walk.allocate_block(&input.liveness.blocks[block.index()], &mut reading)?;
         }
-        walk.allocate_block(&input.liveness.blocks[block.index()], &mut reading)?;
+        walk.finish_function();
     }
     Ok(walk.finish())
 }
@@ -88,15 +85,13 @@ struct Walk<'a, R: 'static> {
     function: FunctionId,
     now: Point,
     placement: Placement<R>,
-    /// The registers that a value moved out of the way must not go to. There
-    /// are some only while an instruction is allocated.
-    busy: RegSet,
     scanned: Scanned<R>,
     /// Whether each value has been in memory.
     has_spilled: Vec<bool>,
 }
 
-/// What the code asks for, which the walk grants where it can.
+/// What the code asks for, which the walk grants where it can, and how much
+/// room it has.
 struct Wishes<R> {
     /// The registers to assign.
     file: RegSet,
@@ -162,7 +157,6 @@ impl<'a, R: Register> Walk<'a, R> {
             function: FunctionId::at(0),
             now: Point(0),
             placement: Placement::new(code.values),
-            busy: RegSet::EMPTY,
             scanned: Scanned {
                 states: States::new(liveness),
                 operands: vec![None; code.operands.len()],
@@ -210,10 +204,10 @@ impl<'a, R: Register> Walk<'a, R> {
         self.placement.enter_function(arriving);
     }
 
-    fn finish_function(&mut self, function: FunctionId) {
+    fn finish_function(&mut self) {
         let Input { code, flow, .. } = self.input;
         self.called
-            .finish(code, flow, function, self.placement.written());
+            .finish(code, flow, self.function, self.placement.written());
     }
 
     fn allocate_block(
@@ -247,15 +241,16 @@ impl<'a, R: Register> Walk<'a, R> {
             Terminator::Branch {
                 condition, allowed, ..
             } => {
-                let reg = self.put_in_some_register(condition, &[], allowed)?;
+                let reg = self.put_in_some_register(condition, allowed, Avoid::default())?;
                 self.scanned.conditions[layout.block.index()] = Some(Spot::Register(reg));
             }
             Terminator::Return {
                 values, registers, ..
             } => {
-                let values = code.args(values);
-                for (at, (&value, &reg)) in values.iter().zip(registers).enumerate() {
-                    self.put_in_register(value, reg, &values[..at])?;
+                let mut avoid = Avoid::default();
+                for (&value, &reg) in code.args(values).iter().zip(registers) {
+                    self.put_in_register(value, reg, avoid)?;
+                    avoid.kept.insert(reg);
                 }
             }
             Terminator::Jump { .. } | Terminator::Halt => {}

@@ -13,15 +13,32 @@ use std::collections::{BTreeSet, BinaryHeap};
 use super::{BlockId, Code, Flow, Terminator};
 use crate::{FunctionId, Register};
 
+/// A function's blocks, in the order to allocate them.
+pub(super) struct FunctionOrder {
+    pub(super) function: FunctionId,
+    pub(super) blocks: Vec<BlockId>,
+}
+
+/// `heavy` says of each block whether it runs seldom or has a call.
 pub(super) fn allocation_order<R: Register>(
     code: &Code<R>,
     flow: &Flow,
     heavy: &[bool],
-) -> Vec<BlockId> {
-    let mut order = Ordering::new(flow, heavy).run();
+) -> Vec<FunctionOrder> {
+    let mut functions: Vec<_> = (0..flow.functions.len())
+        .map(|at| FunctionOrder {
+            function: FunctionId::at(at),
+            blocks: Vec::with_capacity(flow.functions[at].len()),
+        })
+        .collect();
+    for block in Ordering::new(flow, heavy).run() {
+        functions[code.blocks[block].owner.index()]
+            .blocks
+            .push(block);
+    }
     let rank = callees_first(code, flow);
-    order.sort_by_key(|&block| rank[code.blocks[block].owner.index()]);
-    order
+    functions.sort_by_key(|order| rank[order.function.index()]);
+    functions
 }
 
 /// Each function's place in an order that has callees before callers, where
@@ -58,14 +75,7 @@ struct Ordering<'a> {
     held: BTreeSet<BlockId>,
     /// Those no longer to wait for one, because they wait for each other.
     released: Vec<bool>,
-    marks: Marks,
     order: Vec<BlockId>,
-}
-
-/// The blocks seen by the latest of several searches.
-struct Marks {
-    seen: Vec<u32>,
-    search: u32,
 }
 
 impl<'a> Ordering<'a> {
@@ -78,10 +88,6 @@ impl<'a> Ordering<'a> {
             waiting: vec![Vec::new(); count],
             held: BTreeSet::new(),
             released: vec![false; count],
-            marks: Marks {
-                seen: vec![0; count],
-                search: 0,
-            },
             order: Vec::with_capacity(count),
         }
     }
@@ -144,37 +150,18 @@ impl<'a> Ordering<'a> {
 
     /// The predecessors `block` waits for: any where none is done, and
     /// otherwise the light ones it does not lead to, unless one is done.
-    fn pending_predecessors(&mut self, block: BlockId) -> Vec<BlockId> {
+    fn pending_predecessors(&self, block: BlockId) -> Vec<BlockId> {
         if !self.has_done_predecessor(block) {
             return self.predecessors(block).collect();
         }
-        let light = || (self.predecessors(block)).filter(|from| !self.heavy[from.index()]);
-        if self.released[block.index()] || light().any(|from| self.is_done(from)) {
+        let light = || {
+            (self.flow.incoming[block.index()].iter()).filter(|edge| !self.heavy[edge.from.index()])
+        };
+        if self.released[block.index()] || light().any(|edge| self.is_done(edge.from)) {
             return Vec::new();
         }
-        let mut pending: Vec<_> = light().collect();
-        if !pending.is_empty() {
-            self.marks.search_from(block, &self.flow.forward);
-            pending.retain(|&from| !self.marks.has(from));
-        }
-        pending
-    }
-}
-
-impl Marks {
-    fn search_from(&mut self, block: BlockId, successors: &[[Option<BlockId>; 2]]) {
-        self.search += 1;
-        let targets = |block: BlockId| successors[block.index()].into_iter().flatten();
-        let mut stack: Vec<_> = targets(block).collect();
-        while let Some(next) = stack.pop() {
-            if !self.has(next) {
-                self.seen[next.index()] = self.search;
-                stack.extend(targets(next));
-            }
-        }
-    }
-
-    fn has(&self, block: BlockId) -> bool {
-        self.seen[block.index()] == self.search
+        (light().filter(|edge| !edge.closes_loop))
+            .map(|edge| edge.from)
+            .collect()
     }
 }

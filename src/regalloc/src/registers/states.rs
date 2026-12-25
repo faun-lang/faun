@@ -81,11 +81,10 @@ impl<R: Register> States<R> {
         from: BlockId,
         target: BlockId,
     ) -> impl Iterator<Item = Carried<R>> + 'a {
-        let params = input.code.params(target);
         let mut leaving = self.leaving(input.liveness, from).values();
         self.entering(input.liveness, target)
             .values()
-            .filter(|(value, _)| !params.contains(value))
+            .filter(move |&(value, _)| !input.flow.is_param_of(value, target))
             .map(move |(value, to)| {
                 let (_, from) = leaving
                     .find(|&(left, _)| left == value)

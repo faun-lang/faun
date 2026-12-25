@@ -44,8 +44,6 @@ pub struct BlockPoints {
     pub terminator: Point,
 }
 
-/// Liveness never crosses functions, so each is solved over its own values.
-///
 /// A point stores only its live values, so the cost does not depend on every
 /// value at every point.
 #[derive(Debug)]

@@ -1,6 +1,9 @@
-//! A tied operand can take its result's register. An argument can take
-//! its parameter's. Collect these links once, before propagating requests
-//! and the registers that would be clobbered along the way.
+//! The registers each value would best be in.
+//!
+//! An instruction or a return asks for fixed registers, and an operand's
+//! specification for a bank. A tied operand can take its result's register,
+//! and an argument its parameter's, so what is asked of one is asked of the
+//! other ([`propagate`]).
 
 use super::called::Clobbers;
 use super::code::Edge;
@@ -50,8 +53,10 @@ impl<R: Register> Preferences<R> {
     }
 }
 
-/// Every pass changes at least one value or finishes. The first preference
-/// wins, so visit parameters first and ties in reverse instruction order.
+/// Passes over `links` until nothing changes, which takes as many passes as
+/// the longest chain of links in their order. Links in reverse order of the
+/// code take few. The first preference wins, so visit parameters first and
+/// ties in reverse instruction order.
 fn propagate(links: &[Link], mut learn: impl FnMut(usize, usize) -> bool) {
     loop {
         let mut changed = false;
@@ -112,10 +117,10 @@ fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec
 }
 
 /// Each value that `blocks` pass to a block that does not read it as itself,
-/// and what it is there.
+/// and what it is there, last block first.
 fn passed_on<R: Register>(code: &Code<R>, live: &Liveness, blocks: &[BlockId]) -> Vec<Link> {
     let mut links = Vec::new();
-    for &id in blocks {
+    for &id in blocks.iter().rev() {
         for Edge { target, args } in code.blocks[id].terminator.edges() {
             let entering = live.live(live.blocks[target.index()].entry);
             for (&input, &result) in code.args(args).iter().zip(code.params(target)) {
