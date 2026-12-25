@@ -1,0 +1,178 @@
+# What each group of a pattern matched.
+#
+# The search has found where the whole match lies. This divides it among the
+# parts of the pattern, from the outside in. Of two parts in sequence, the
+# first takes as much as it can while the second still matches the rest.
+
+import node {Node.*, backwards}
+import tree {Tree.*, tree_node, width, leaves, group_offsets}
+import automaton {
+  Automaton, Entries, alphabet_of, automaton, entered, explored, ends, starts
+}
+import search {Match}
+
+export {Groups, groups, group_matches}
+
+# Every part that is matched alone begins in a state of one of `automata`.
+Groups = {automata: Automata, plan: Plan, count: Nat}
+
+Automata = {forward: Automaton, backward: Automaton}
+
+# How to divide the match of a part. `Whole` has no group in it.
+Plan : [
+  Whole,
+  Numbered(Nat, Plan),
+  Parts({middle: Middle, before: Plan, after: Plan}),
+  Choice({first: Entries, before: Plan, after: Plan}),
+  All(Plan, Plan),
+  # Any number of rounds, each matching `one`, with `rest` after it.
+  Rounds({one: Entries, rest: Entries, round: Plan}),
+]
+
+# Where the first of two parts ends: a number of bytes from the start or
+# back from the end, or where a match of one meets a match of the other.
+Middle = [From(Nat), Back(Nat), Between({first: Entries, rest: Entries})]
+
+groups : Tree -> Groups
+groups(tree) -> (
+  alphabet = alphabet_of(leaves(tree))
+  offsets = group_offsets(tree)
+  ({forward, backward}, plan) = planned(
+    {forward: automaton(Forward, alphabet), backward: automaton(Backward, alphabet)},
+    offsets,
+    tree,
+  )
+  {
+    automata: {forward: explored(forward), backward: explored(backward)},
+    plan,
+    count: offsets.size(),
+  }
+)
+
+planned : (Automata, List(Nat), Tree) -> (Automata, Plan)
+planned(automata, _, tree) if group_offsets(tree).is_empty() then (automata, Whole)
+planned(automata, offsets, Group(offset, inner)) -> (
+  (automata, plan) = planned(automata, offsets, inner)
+  (automata, Numbered(offsets.find_index(|other| other == offset).ok_or(0), plan))
+)
+planned(automata, offsets, Sequence(a, b)) -> (
+  (automata, middle) = between(automata, a, b)
+  (automata, before) = planned(automata, offsets, a)
+  (automata, after) = planned(automata, offsets, b)
+  (automata, Parts({middle, before, after}))
+)
+planned(automata, offsets, Either(a, b)) -> (
+  (automata, first) = reading_on(automata, tree_node(a))
+  (automata, before) = planned(automata, offsets, a)
+  (automata, after) = planned(automata, offsets, b)
+  (automata, Choice({first, before, after}))
+)
+planned(automata, offsets, Both(a, b)) -> (
+  (automata, before) = planned(automata, offsets, a)
+  (automata, after) = planned(automata, offsets, b)
+  (automata, All(before, after))
+)
+planned(automata, _, Repeat(_, 0, Ok(0))) -> (automata, Whole)
+planned(automata, offsets, Repeat(inner, 0, Ok(most))) -> (
+  more = Sequence(inner, Repeat(inner, 0, Ok(most - 1)))
+  planned(automata, offsets, Either(more, Nothing))
+)
+planned(automata, offsets, Repeat(inner, 0, Error(Unbounded))) -> (
+  node = tree_node(inner)
+  (automata, one) = reading_on(automata, node)
+  (automata, rest) = reading_back(automata, Star(node))
+  (automata, round) = planned(automata, offsets, inner)
+  (automata, Rounds({one, rest, round}))
+)
+planned(automata, offsets, Repeat(inner, least, most)) -> (
+  fewer = Repeat(inner, least - 1, most.map(|count| count - 1))
+  planned(automata, offsets, Sequence(inner, fewer))
+)
+planned(automata, _, _) -> (automata, Whole)
+
+between : (Automata, Tree, Tree) -> (Automata, Middle)
+between(automata, a, b) -> (
+  if width(a) is Ok(bytes) return (automata, From(bytes))
+  if width(b) is Ok(bytes) return (automata, Back(bytes))
+  (automata, first) = reading_on(automata, tree_node(a))
+  (automata, rest) = reading_back(automata, tree_node(b))
+  (automata, Between({first, rest}))
+)
+
+reading_on : (Automata, Node) -> (Automata, Entries)
+reading_on({forward, backward}, node) -> (
+  (forward, entries) = entered(forward, node)
+  ({forward, backward}, entries)
+)
+
+reading_back : (Automata, Node) -> (Automata, Entries)
+reading_back({forward, backward}, node) -> (
+  (backward, entries) = entered(backward, backwards(node))
+  ({forward, backward}, entries)
+)
+
+# Where each group matched last in the match at `whole`, in the order the
+# groups open.
+group_matches : (Groups, List(U8), Match) -> List(Result(Match, [Missing]))
+group_matches({automata, plan, count}, bytes, whole) ->
+  divided(automata, plan, bytes, whole, List.repeat(Error(Missing), count))
+
+divided : (
+  Automata, Plan, List(U8), Match, List(Result(Match, [Missing]))
+) -> List(Result(Match, [Missing]))
+divided(_, Whole, _, _, found) -> found
+divided(automata, Numbered(number, plan), bytes, whole, found) ->
+  divided(automata, plan, bytes, whole, found.set(number, Ok(whole)))
+divided(automata, Parts({middle: place, before, after}), bytes, {start, end}, found) -> (
+  middle = place is (
+    From(count) then start + count
+    Back(count) then end - count
+    Between({first, rest}) then last_shared(
+      ends_of(automata, first, bytes, start, end),
+      starts_of(automata, rest, bytes, start, end),
+      start,
+    )
+  )
+  found = divided(automata, before, bytes, {start, end: middle}, found)
+  divided(automata, after, bytes, {start: middle, end}, found)
+)
+divided(automata, Choice({first, before, after}), bytes, whole, found) -> (
+  matched = ends_of(automata, first, bytes, whole.start, whole.end).last() == Ok(whole.end)
+  divided(automata, if matched then before else after, bytes, whole, found)
+)
+divided(automata, All(a, b), bytes, whole, found) ->
+  divided(automata, b, bytes, whole, divided(automata, a, bytes, whole, found))
+divided(automata, Rounds({one, rest, round}), bytes, {start, end}, found) -> rounds(
+  automata,
+  one,
+  round,
+  bytes,
+  {start, end},
+  starts_of(automata, rest, bytes, start, end),
+  found,
+)
+
+rounds(automata, one, plan, bytes, {start, end}, rests, found) -> (
+  if start >= end return found
+  rests = rests.drop_while(|place| place <= start)
+  middle = last_shared(ends_of(automata, one, bytes, start, end), rests, start)
+  if middle == start return found
+  found = divided(automata, plan, bytes, {start, end: middle}, found)
+  rounds(automata, one, plan, bytes, {start: middle, end}, rests, found)
+)
+
+ends_of : (Automata, Entries, List(U8), Nat, Nat) -> List(Nat)
+ends_of({forward, *}, entries, bytes, start, end) ->
+  ends(forward, entries, bytes, start, end)
+
+starts_of : (Automata, Entries, List(U8), Nat, Nat) -> List(Nat)
+starts_of({backward, *}, entries, bytes, start, end) ->
+  starts(backward, entries, bytes, end, start).reverse()
+
+# The last number in both lists, which are in order, or `missing`.
+last_shared : (List(Nat), List(Nat), Nat) -> Nat
+last_shared([a, *rest], [b, *others], missing)
+  if a == b then last_shared(rest, others, a)
+  if a < b then last_shared(rest, [b, *others], missing)
+  else last_shared([a, *rest], others, missing)
+last_shared(_, _, missing) -> missing

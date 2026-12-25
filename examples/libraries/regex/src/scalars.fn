@@ -1,0 +1,167 @@
+# A set of Unicode scalars, as the ranges it covers, and its UTF-8.
+
+import byte_set {ByteSet}
+import node {Node.*}
+
+export {Scalars, Range, decoded}
+
+Range = {low: Nat, high: Nat}
+
+# The ranges are in order, and no two touch.
+Scalars : List(Range).(
+  empty : Scalars
+  empty = Scalars([])
+
+  # The scalars from `low` to `high`, both included.
+  range : (Nat, Nat) -> Scalars
+  range(low, high) -> Scalars([{low, high}])
+
+  of_scalar : Nat -> Scalars
+  of_scalar(scalar) -> range(scalar, scalar)
+
+  or : (Scalars, Scalars) -> Scalars
+  or(Scalars(a), Scalars(b)) -> Scalars(merged(a.concat(b).sort_on(.low)))
+  expect (Scalars.range(1, 3) | Scalars.range(4, 6)) == Scalars.range(1, 6)
+
+  not : Scalars -> Scalars
+  not(Scalars(ranges)) -> Scalars(gaps(ranges, 0))
+  expect !(!Scalars.range('a', 'z')) == Scalars.range('a', 'z')
+
+  # The set with both cases of each ASCII letter in it.
+  caseless : Scalars -> Scalars
+  caseless(Scalars(ranges)) -> ranges.fold(Scalars(ranges), |all, range|
+    all
+      | Scalars(shared(range, {low: 'a', high: 'z'}).map(|{low, high}|
+        {low: low - 32, high: high - 32}
+      ))
+      | Scalars(shared(range, {low: 'A', high: 'Z'}).map(|{low, high}|
+        {low: low + 32, high: high + 32}
+      ))
+  )
+  expect Scalars.range('X', 'b').caseless().contains('x')
+    & Scalars.range('X', 'b').caseless().contains('B')
+
+  contains : (Scalars, Nat) -> Bool
+  contains(Scalars(ranges), scalar) ->
+    ranges.any(|{low, high}| low <= scalar & scalar <= high)
+
+  # The one scalar of the set, where it has one.
+  single : Scalars -> Result(Nat, [Many])
+  single(Scalars([{low, high}])) if low == high then Ok(low)
+  single(_) -> Error(Many)
+
+  # How many bytes each scalar of the set has, where all have as many.
+  width : Scalars -> Result(Nat, [Varies])
+  width(Scalars(ranges)) -> (
+    widths = ranges.map(|{low, high}| (width_of(low), width_of(high)))
+    widths is [(first, _), *] else return Error(Varies)
+    if widths.all(|both| both == (first, first)) then Ok(first) else Error(Varies)
+  )
+  expect Scalars.range('é', 'ü').width() == Ok(2)
+  expect Scalars.range('a', 'é').width() == Error(Varies)
+
+  # The node matching the UTF-8 of each scalar in the set.
+  to_node : Scalars -> Node
+  to_node(Scalars(ranges)) -> Or(ranges.flat_map(|range|
+    lengths.flat_map(|length|
+      shared(range, {low: length.low, high: length.high}).map(|part|
+        if part == {low: length.low, high: length.high} then length.every
+        else between(encoded(part.low), encoded(part.high))
+      )
+    )
+  ))
+
+  equals : (Scalars, Scalars) -> Bool
+)
+
+merged : List(Range) -> List(Range)
+merged([a, b, *rest]) if b.low <= a.high + 1 then
+  merged([{low: a.low, high: a.high.max(b.high)}, *rest])
+merged([a, *rest]) -> [a, *merged(rest)]
+merged([]) -> []
+
+last : Nat
+last = 0x10ffff
+
+# What lies between the ranges, from `from` up.
+gaps : (List(Range), Nat) -> List(Range)
+gaps([], from) -> if from > last then [] else [{low: from, high: last}]
+gaps([{low, high}, *rest], from)
+  if low > from then [{low: from, high: low - 1}, *gaps(rest, high + 1)]
+  else gaps(rest, high + 1)
+
+shared : (Range, Range) -> List(Range)
+shared(a, b) -> (
+  low = a.low.max(b.low)
+  high = a.high.min(b.high)
+  if low <= high then [{low, high}] else []
+)
+
+# The scalars UTF-8 writes in one byte, two, three and four, and a node
+# matching them all. It also matches a few sequences that UTF-8 never
+# has, which keeps the automaton of `.` small.
+lengths : List({low: Nat, high: Nat, every: Node})
+lengths = [
+  {low: 0, high: 0x7f, every: Class(ByteSet.range(0, 0x7f))},
+  {low: 0x80, high: 0x7ff, every: led(0xc2, 0xdf, 1)},
+  {low: 0x800, high: 0xffff, every: led(0xe0, 0xef, 2)},
+  {low: 0x10000, high: 0x10ffff, every: led(0xf0, 0xf4, 3)},
+]
+
+width_of : Nat -> Nat
+width_of(scalar) -> lengths.count(|length| length.low <= scalar)
+
+# A byte from `low` to `high`, and `count` continuation bytes.
+led : (U8, U8, Nat) -> Node
+led(low, high, count) -> List.repeat(Class(ByteSet.range(0x80, 0xbf)), count).fold(
+  Class(ByteSet.range(low, high)), Concat
+)
+
+# The sequences from `low` to `high`, which are of one length.
+between : (List(U8), List(U8)) -> Node
+between([low, *lows], [high, *highs]) -> (
+  if lows.all(|byte| byte == 0x80) & highs.all(|byte| byte == 0xbf) return
+    led(low, high, lows.size())
+  if low == high return Concat(Class(ByteSet.range(low, low)), between(lows, highs))
+  most = lows.map(|_| 0xbf)
+  least = lows.map(|_| 0x80)
+  Or([
+    Concat(Class(ByteSet.range(low, low)), between(lows, most)),
+    if high - low > 1 then led(low + 1, high - 1, lows.size()) else Bottom,
+    Concat(Class(ByteSet.range(high, high)), between(least, highs)),
+  ])
+)
+between(_, _) -> Epsilon
+
+encoded : Nat -> List(U8)
+encoded(scalar)
+  if scalar < 0x80 then [U8.wrap(scalar)]
+  if scalar < 0x800 then [U8.wrap(0xc0 + scalar / 64), tail(scalar)]
+  if scalar < 0x10000 then
+    [U8.wrap(0xe0 + scalar / 4096), tail(scalar / 64), tail(scalar)]
+  else [
+    U8.wrap(0xf0 + scalar / 262144),
+    tail(scalar / 4096),
+    tail(scalar / 64),
+    tail(scalar),
+  ]
+expect ["$", "é", "€", "😀"].all(|text|
+  encoded(decoded(text.to_utf8()).scalar) == text.to_utf8()
+)
+
+tail : Nat -> U8
+tail(bits) -> U8.wrap(0x80 + bits % 64)
+
+# The scalar that UTF-8 text starts with, and how many bytes it takes.
+decoded : List(U8) -> {scalar: Nat, size: Nat}
+decoded([]) -> {scalar: 0, size: 0}
+decoded([lead, *rest]) -> (
+  (first, more) = if lead < 0xc0 then (lead.to_nat(), 0)
+    if lead < 0xe0 then (lead.to_nat() - 0xc0, 1)
+    if lead < 0xf0 then (lead.to_nat() - 0xe0, 2)
+    else (lead.to_nat() - 0xf0, 3)
+  {
+    scalar: rest.keep(more).fold(first, |scalar, byte| scalar * 64 + byte.to_nat() % 64),
+    size: more + 1,
+  }
+)
