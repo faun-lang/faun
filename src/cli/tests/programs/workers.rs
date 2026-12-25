@@ -201,3 +201,26 @@ fn worker_uses_what_its_function_captures() {
         ran.stderr
     );
 }
+
+/// Nothing goes on beside a function run outside a task, so it runs on the program's own
+/// thread, and no other is started. Nor is one where the call is found never to be made.
+#[test]
+fn no_thread_is_started_outside_a_task() {
+    let ran = run(
+        "worker-alone",
+        "main!(host) -> (
+          host.println!(\"${host.workers.run!(20, |n| n + 1)}\")
+          host.exit!(0)
+        )",
+    );
+    assert_eq!((ran.status, ran.stdout.as_str()), (Some(0), "21\n"));
+    let never = run(
+        "worker-never",
+        "main!(host) -> (
+          if [3, 1, 2].sort() == [1, 2, 3] then host.println!(\"sorted\")
+          else host.println!(\"${host.cores.run!(4, |n| n + 1)}\")
+          host.exit!(0)
+        )",
+    );
+    assert_eq!((never.status, never.stdout.as_str()), (Some(0), "sorted\n"));
+}

@@ -69,6 +69,20 @@ pub(crate) fn split(program: &mut Program) {
     alone::leave(program, pause, &waits);
     program.redefined();
     super::sweep::sweep(program);
+    leave_one_thread(program);
+}
+
+/// Where nothing starts a thread any more, as where a function meant for one is only
+/// called outside a task, the program's thread is its first.
+fn leave_one_thread(program: &mut Program) {
+    if !provided(program, "start_thread!").is_empty() {
+        return;
+    }
+    for worker in provided(program, "worker!") {
+        let zero = program.ctor_at(program.function(worker).result, 0);
+        let first = only(program, Expr::Con(zero, Range::EMPTY));
+        program.replace_body(worker, first);
+    }
 }
 
 /// The functions that a target declares as `name`, one for each type it is used at.
