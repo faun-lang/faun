@@ -18,7 +18,6 @@ use lower::COPY_SCRATCH;
 pub(super) use registers::{BlockPoints, InstPoints, Liveness, Point};
 
 type Allocation = registers::Allocation<Reg>;
-type Location = registers::Location<Reg>;
 
 /// Nothing outside the program calls into it, so no register needs
 /// preserving for a caller. `r11` and `rsp` have their own jobs.
@@ -170,6 +169,7 @@ mod tests {
     use super::*;
     use crate::selected::select_plain as select;
     use faun_machine::ir::{Binary, Builder, Class, FunctionId, Program, Relation, ValueId};
+    use faun_regalloc::parallel_copy::Place;
 
     #[test]
     fn loops_record_results_and_edge_moves() {
@@ -204,7 +204,7 @@ mod tests {
             allocation.operands[selected.instructions[registers::InstId::at(multiply)]
                 .operands
                 .range()],
-            [Location::Register(Reg::Rax), Location::Register(Reg::Rcx)]
+            [Place::Register(Reg::Rax), Place::Register(Reg::Rcx)]
         );
         let uses = selected.instructions[registers::InstId::at(multiply)]
             .operands
@@ -293,8 +293,8 @@ mod tests {
             let (_, allocation) =
                 registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
             let spilled = allocation.transitions().iter().any(|transition| {
-                matches!(transition.from, Location::Register(_))
-                    && matches!(transition.to, Location::Spill(_))
+                matches!(transition.from, Place::Register(_))
+                    && matches!(transition.to, Place::Frame(_))
             });
             assert_eq!(spilled, recursive);
         }

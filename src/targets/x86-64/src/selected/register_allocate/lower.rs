@@ -5,7 +5,7 @@
 
 mod totals;
 
-use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
+use super::{Allocation, BlockPoints, InstPoints, Liveness, Point};
 use crate::Options;
 use crate::emitter::{Emitter, Known, Runs, materialize};
 use crate::linux::child;
@@ -22,7 +22,6 @@ use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
 use faun_machine::ir::{Direction, Line, Offset, Program, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{self, MovePlan};
-use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::{Lends, Machine as _};
 use faun_regalloc::{FrameOrder, FunctionId};
 
@@ -352,7 +351,7 @@ impl<'a> Lowering<'a> {
     /// commutative instruction over its right one, `right`, instead.
     fn commuted(&self, points: &InstPoints, left: Reg, right: Reg) -> Option<Reg> {
         let result = self.allocation.results[points.instruction.index()];
-        (result == Some(Location::Register(right)) && left != right).then_some(left)
+        (result == Some(Place::Register(right)) && left != right).then_some(left)
     }
 
     /// The number `value` is, where a constant writes it. A call's later
@@ -634,10 +633,8 @@ impl<'a> Lowering<'a> {
             return;
         }
         let owner = self.code.owner_at(point);
-        for (reg, SpillSlot(slot)) in stores {
-            self.out
-                .asm
-                .store_slot(reg, self.local_slot(owner, FrameSlot::at(slot)));
+        for (reg, slot) in stores {
+            self.out.asm.store_slot(reg, self.local_slot(owner, slot));
         }
     }
 
@@ -700,13 +697,13 @@ impl<'a> Lowering<'a> {
         let inst = self.selected.instructions[points.instruction];
         let uses = &self.allocation.operands[inst.operands.range()];
         let reg = |at: usize| match uses[at] {
-            Location::Register(reg) => Ok(reg),
-            Location::Spill(_) => Err("x86 allocated instruction operand is spilled".to_owned()),
+            Place::Register(reg) => Ok(reg),
+            Place::Frame(_) => Err("x86 allocated instruction operand is spilled".to_owned()),
         };
         let result_reg = self.allocation.results[points.instruction.index()]
             .map(|location| match location {
-                Location::Register(reg) => Ok(reg),
-                Location::Spill(_) => Err("x86 allocated instruction result is spilled".to_owned()),
+                Place::Register(reg) => Ok(reg),
+                Place::Frame(_) => Err("x86 allocated instruction result is spilled".to_owned()),
             })
             .transpose()?;
         let result =
@@ -1498,8 +1495,8 @@ impl<'a> Lowering<'a> {
                         .ok_or_else(|| {
                             format!("x86 branch on v{} has no condition", condition.index())
                         })? {
-                        Location::Register(reg) => reg,
-                        Location::Spill(_) => {
+                        Place::Register(reg) => reg,
+                        Place::Frame(_) => {
                             return Err("x86 branch condition is spilled".to_owned());
                         }
                     };

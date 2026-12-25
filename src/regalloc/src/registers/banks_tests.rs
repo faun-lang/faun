@@ -3,6 +3,7 @@ use barb::index::{Pool, Range};
 use super::states::Spot;
 use super::tests::{Recorded, allocate_recording};
 use super::*;
+use crate::parallel_copy::Place;
 use crate::{FunctionId, RegSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,12 +153,12 @@ fn tied_cross_bank_input_survives_overwrite() {
     assert!(
         allocation.operands[code.instructions[float].operands.range()]
             .iter()
-            .all(|location| matches!(location, Location::Register(reg) if FP.contains(*reg)))
+            .all(|location| matches!(location, Place::Register(reg) if FP.contains(*reg)))
     );
     assert!(
         allocation.operands[code.instructions[integer].operands.range()]
             .iter()
-            .all(|location| matches!(location, Location::Register(reg) if GP.contains(*reg)))
+            .all(|location| matches!(location, Place::Register(reg) if GP.contains(*reg)))
     );
     let points = &live.blocks[0].instructions[2];
     assert_eq!(
@@ -203,7 +204,7 @@ fn repeated_operand_gets_copy_per_bank() {
     let places = &allocation.operands[code.instructions[uses].operands.range()];
     assert_ne!(places[0], places[1]);
     assert_ne!(places[0], places[2]);
-    assert!(matches!(places[1], Location::Register(reg) if FP.contains(reg)));
+    assert!(matches!(places[1], Place::Register(reg) if FP.contains(reg)));
 }
 
 #[test]
@@ -246,7 +247,7 @@ fn written_from(allocation: &Allocation<Reg>) -> Vec<Reg> {
         .map(|store| store.register)
         .chain(allocation.transitions().iter().filter_map(|transition| {
             match (transition.from, transition.to) {
-                (Location::Register(reg), Location::Spill(_)) => Some(reg),
+                (Place::Register(reg), Place::Frame(_)) => Some(reg),
                 _ => None,
             }
         }))
@@ -291,7 +292,9 @@ fn call_clobber_spills_and_reloads_floats() {
             Some(Spot::Memory)
         ));
     }
-    assert!(allocation.transitions().iter().any(|t| matches!((t.from, t.to), (Location::Spill(_), Location::Register(reg)) if FP.contains(reg))));
+    assert!(allocation.transitions().iter().any(
+        |t| matches!((t.from, t.to), (Place::Frame(_), Place::Register(reg)) if FP.contains(reg))
+    ));
 }
 
 #[test]

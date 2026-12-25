@@ -9,7 +9,7 @@ use barb::index::{Pool, Range};
 
 use super::*;
 use crate::parallel_copy::{Move, Place, plan};
-use crate::{FrameSlot, FunctionId, RegSet};
+use crate::{FunctionId, RegSet};
 
 #[test]
 fn allocated_programs_compute_what_their_values_do() {
@@ -535,7 +535,7 @@ impl Machine<'_> {
                 } => {
                     let condition =
                         self.allocation.conditions[block.index()].ok_or("no condition")?;
-                    let taken = self.read(place(condition))? & 1 != 0;
+                    let taken = self.read(condition)? & 1 != 0;
                     self.trace.push(u64::from(taken));
                     [else_target, then_target][usize::from(taken)]
                 }
@@ -568,21 +568,16 @@ impl Machine<'_> {
         let operands: Vec<_> = inst
             .operands
             .range()
-            .map(|at| {
-                Move::between(
-                    place(self.allocation.sources[at]),
-                    place(self.allocation.operands[at]),
-                )
-            })
+            .map(|at| Move::between(self.allocation.sources[at], self.allocation.operands[at]))
             .collect();
         let early = self.allocation.transitions_at(points.early).to_vec();
         self.transitions(&early, &operands)?;
         let (leaving, entering): (Vec<_>, Vec<_>) =
             (self.allocation.transitions_at(points.late).iter())
-                .partition(|transition| matches!(transition.from, Location::Register(_)));
+                .partition(|transition| matches!(transition.from, Place::Register(_)));
         self.transitions(&leaving, &[])?;
         let args = (inst.operands.range())
-            .map(|at| self.read(place(self.allocation.operands[at])))
+            .map(|at| self.read(self.allocation.operands[at]))
             .collect::<Result<Vec<_>, _>>()?;
         let op = self.ops[points.instruction.index()];
         if matches!(op, Op::Output) {
@@ -595,7 +590,7 @@ impl Machine<'_> {
         self.clobber(overwritten);
         if let Some(location) = self.allocation.results[points.instruction.index()] {
             let result = compute(op, &args);
-            self.write(place(location), result);
+            self.write(location, result);
             self.trace.push(result);
         }
         self.transitions(&entering, &[])?;
@@ -629,9 +624,9 @@ impl Machine<'_> {
 
     fn store(&mut self, point: Point) -> Result<(), String> {
         let stores: Vec<_> = self.allocation.stores_at(point).collect();
-        for (reg, SpillSlot(slot)) in stores {
+        for (reg, slot) in stores {
             let value = self.read(Place::Register(reg))?;
-            self.write(Place::Frame(FrameSlot::at(slot)), value);
+            self.write(Place::Frame(slot), value);
         }
         Ok(())
     }
@@ -643,7 +638,7 @@ impl Machine<'_> {
         operands: &[Move<Small>],
     ) -> Result<(), String> {
         let mut copies: Vec<_> = (transitions.iter())
-            .map(|transition| Move::between(place(transition.from), place(transition.to)))
+            .map(|transition| Move::between(transition.from, transition.to))
             .collect();
         for &copy in operands {
             if !copies.contains(&copy) {

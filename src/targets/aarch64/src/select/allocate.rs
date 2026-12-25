@@ -16,7 +16,6 @@ use faun_regalloc::registers::{self, Code};
 pub(super) use registers::{BlockPoints, InstPoints, Liveness, Point};
 
 type Allocation = registers::Allocation<Reg>;
-type Location = registers::Location<Reg>;
 
 /// This excludes x16 and x17, which moves and far addresses pass through,
 /// x18, which the platform reserves, and the frame pointer and link register.

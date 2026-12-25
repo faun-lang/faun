@@ -122,7 +122,8 @@ impl<R: Register> FromIterator<R> for RegSet {
     }
 }
 
-/// A numbered stack slot. The target computes its offset in the frame.
+/// A numbered stack slot in a function's frame. Values that are never live
+/// together can share one. The target computes its offset in the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameSlot(u32);
 

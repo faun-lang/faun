@@ -14,11 +14,11 @@ use super::scan::Scanned;
 use super::slots::Slots;
 use super::states::{PointState, Spot, States};
 use super::{
-    Allocation, BlockId, BlockPoints, Constraint, Input, Inst, InstPoints, Location, OperandSpec,
-    Point, SpillSlot, Terminator, VReg, place,
+    Allocation, BlockId, BlockPoints, Constraint, Input, Inst, InstPoints, OperandSpec, Point,
+    Terminator, VReg,
 };
 use crate::parallel_copy::{Move, Place};
-use crate::{FrameSlot, RegSet, Register};
+use crate::{RegSet, Register};
 
 pub(super) fn verify<R: Register>(
     input: Input<'_, R>,
@@ -142,7 +142,7 @@ fn verify_instruction<R: Register>(
         if read.tied.is_some() && ![read.tied, read.commuted].contains(&Some(reg)) {
             return Err("a tied operand and the result are in different registers".to_owned());
         }
-        if allocation.results[points.instruction.index()] != Some(Location::Register(reg)) {
+        if allocation.results[points.instruction.index()] != Some(Place::Register(reg)) {
             return Err("an instruction's result is elsewhere than after it".to_owned());
         }
     }
@@ -180,7 +180,7 @@ fn verify_operands<R: Register>(
     };
     let locations = &allocation.operands[inst.operands.range()];
     for (&location, spec) in locations.iter().zip(input.code.read_specs(inst)) {
-        let Location::Register(reg) = location else {
+        let Place::Register(reg) = location else {
             return Err("an operand is read from memory".to_owned());
         };
         if !accepted(spec).contains(reg) {
@@ -405,7 +405,7 @@ impl<R: Register> Replay<'_, R> {
         if let (Some(value), Some(read)) =
             (condition, self.allocation.conditions[block.block.index()])
         {
-            contents.expect(value, place(read), block.terminator)?;
+            contents.expect(value, read, block.terminator)?;
         }
         Ok(())
     }
@@ -413,18 +413,17 @@ impl<R: Register> Replay<'_, R> {
     fn instruction(&self, points: &InstPoints, contents: &mut Contents) -> Result<(), String> {
         let inst = &self.input.code.instructions[points.instruction];
         let mut copies = self.moves(points.early, |_| true);
-        copies.extend(inst.operands.range().map(|at| {
-            Move::between(
-                place(self.allocation.sources[at]),
-                place(self.allocation.operands[at]),
-            )
-        }));
+        copies.extend(
+            inst.operands
+                .range()
+                .map(|at| Move::between(self.allocation.sources[at], self.allocation.operands[at])),
+        );
         contents.copy(&copies)?;
         self.check(contents, points.early)?;
-        let is_from_register = |from| matches!(from, Location::Register(_));
+        let is_from_register = |from| matches!(from, Place::Register(_));
         contents.copy(&self.moves(points.late, is_from_register))?;
         for at in inst.operands.range() {
-            let read = place(self.allocation.operands[at]);
+            let read = self.allocation.operands[at];
             contents.expect(self.input.code.operands[at], read, points.late)?;
         }
         let overwritten = self.scanned.clobbers[points.instruction].union(inst.scratch);
@@ -437,7 +436,7 @@ impl<R: Register> Replay<'_, R> {
             inst.result,
             self.allocation.results[points.instruction.index()],
         ) {
-            contents.define(result, place(location))?;
+            contents.define(result, location)?;
         }
         contents.copy(&self.moves(points.late, |from| !is_from_register(from)))?;
         self.store(points.late, contents)?;
@@ -445,19 +444,16 @@ impl<R: Register> Replay<'_, R> {
     }
 
     /// The moves at `point` whose source `chosen` accepts.
-    fn moves(&self, point: Point, chosen: impl Fn(Location<R>) -> bool) -> Vec<Move<R>> {
+    fn moves(&self, point: Point, chosen: impl Fn(Place<R>) -> bool) -> Vec<Move<R>> {
         (self.allocation.transitions_at(point).iter())
             .filter(|transition| chosen(transition.from))
-            .map(|transition| Move::between(place(transition.from), place(transition.to)))
+            .map(|transition| Move::between(transition.from, transition.to))
             .collect()
     }
 
     fn store(&self, point: Point, contents: &mut Contents) -> Result<(), String> {
-        for (reg, SpillSlot(slot)) in self.allocation.stores_at(point) {
-            contents.copy(&[Move::between(
-                Place::Register(reg),
-                Place::Frame(FrameSlot::at(slot)),
-            )])?;
+        for (reg, slot) in self.allocation.stores_at(point) {
+            contents.copy(&[Move::between(Place::Register(reg), Place::Frame(slot))])?;
         }
         Ok(())
     }

@@ -11,25 +11,6 @@ use super::{BlockId, Input, Liveness, Point, VReg};
 use crate::parallel_copy::{Move, Place};
 use crate::{FrameOrder, FrameSlot, FunctionId, RegSet, Register};
 
-/// A numbered stack slot in a function's frame. Values that are never live
-/// together can share one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SpillSlot(pub u32);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Location<R> {
-    Register(R),
-    Spill(SpillSlot),
-}
-
-#[must_use]
-pub const fn place<R: Register>(location: Location<R>) -> Place<R> {
-    match location {
-        Location::Register(reg) => Place::Register(reg),
-        Location::Spill(SpillSlot(slot)) => Place::Frame(FrameSlot::at(slot)),
-    }
-}
-
 /// A move of a value at a point.
 ///
 /// Moves at an instruction's early point come before the instruction. At its
@@ -39,8 +20,8 @@ pub const fn place<R: Register>(location: Location<R>) -> Place<R> {
 pub struct Transition<R> {
     pub value: VReg,
     pub at: Point,
-    pub from: Location<R>,
-    pub to: Location<R>,
+    pub from: Place<R>,
+    pub to: Place<R>,
 }
 
 /// A store of a value to its slot, right after the value is defined or at the
@@ -50,20 +31,20 @@ pub struct Store<R> {
     pub at: Point,
     pub value: VReg,
     pub register: R,
-    pub slot: SpillSlot,
+    pub slot: FrameSlot,
 }
 
 #[derive(Debug)]
 pub struct Allocation<R> {
     /// The place that each operand is read from, indexed like
     /// [`Code::operands`](super::Code::operands).
-    pub operands: Vec<Location<R>>,
+    pub operands: Vec<Place<R>>,
     /// The place of each operand just before its instruction, indexed like
     /// `operands`. If it differs from the place in `operands`, the value is
     /// copied there first. The two are the same for a terminator's operands.
-    pub sources: Vec<Location<R>>,
-    pub results: Vec<Option<Location<R>>>,
-    pub conditions: Vec<Option<Location<R>>>,
+    pub sources: Vec<Place<R>>,
+    pub results: Vec<Option<Place<R>>>,
+    pub conditions: Vec<Option<Place<R>>>,
     pub(crate) transitions: ByPoint<Transition<R>>,
     pub(crate) edge_moves: Vec<EdgeMoves<R>>,
     /// Stores that are made ahead of a spill. A transition to memory stores
@@ -139,13 +120,13 @@ pub(super) fn assemble<R: Register>(
     let locate_operands = |spots: &[Option<Spot<R>>]| {
         (code.operands.iter().zip(spots))
             .map(|(&value, &spot)| {
-                spot.map_or(Location::Spill(SpillSlot(0)), |spot| {
-                    slots.locate(value, spot)
+                spot.map_or(Place::Frame(FrameSlot::at(0)), |spot| {
+                    slots.place(value, spot)
                 })
             })
             .collect()
     };
-    let locate = |value: Option<VReg>, spot: Option<Spot<R>>| Some(slots.locate(value?, spot?));
+    let locate = |value: Option<VReg>, spot: Option<Spot<R>>| Some(slots.place(value?, spot?));
     let points = liveness.points();
     Allocation {
         operands: locate_operands(&scanned.operands),
@@ -169,8 +150,8 @@ fn transitions<R: Register>(stores: &Stores<R>, slots: &Slots) -> Vec<Transition
         .map(|shift| Transition {
             value: shift.value,
             at: shift.at,
-            from: slots.locate(shift.value, shift.from),
-            to: slots.locate(shift.value, shift.to),
+            from: slots.place(shift.value, shift.from),
+            to: slots.place(shift.value, shift.to),
         })
         .collect()
 }
@@ -189,7 +170,7 @@ fn located_stores<R: Register>(stores: &Stores<R>, slots: &Slots) -> Vec<Store<R
 impl<R: Register> Allocation<R> {
     /// The stores to make at `point`, each as the register to store and its
     /// slot.
-    pub fn stores_at(&self, point: Point) -> impl Iterator<Item = (R, SpillSlot)> + '_ {
+    pub fn stores_at(&self, point: Point) -> impl Iterator<Item = (R, FrameSlot)> + '_ {
         (self.stores.at(point).iter()).map(|store| (store.register, store.slot))
     }
 
