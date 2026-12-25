@@ -336,9 +336,10 @@ impl Unexpected<'_> {
             Kind::LBrace | Kind::Colon
                 if self.expects("`return`") || self.expected == ["`then`"] =>
             {
+                let chosen = self.chosen(self.expects("`return`"));
                 here(foreign::condition_without_then(
                     self.text(0),
-                    self.chosen(self.expects("`return`")).shown(),
+                    chosen.shown(),
                 ))
             }
             Kind::Colon if is_match && self.expects("`then`") => self.arm_without_then(),
@@ -349,12 +350,7 @@ impl Unexpected<'_> {
                 && self.keyword_if().is_some()
                 && !self.expression_like(self.at, Kind::KwThen) =>
             {
-                let written = || {
-                    let condition = self.condition_before()?;
-                    let written = format!("if {condition} then {}", self.rest_of_row(self.at)?);
-                    is_short(&written).then_some(written)
-                };
-                here(foreign::condition_before_value(written().as_deref()))
+                here(self.condition_before_value())
             }
             Kind::KwElse
                 if self.kind(1) == Some(Kind::KwReturn)
@@ -364,40 +360,55 @@ impl Unexpected<'_> {
                 here(conditions::early_return_outside_block())
             }
             Kind::Eq if self.expects("`then`") && !self.expects("`)`") => {
-                let compared = || {
-                    let before = self.operand_before(self.at)?;
-                    let after = self.operand_from(self.at + 1)?;
-                    Some(format!("{before} == {after}"))
-                };
-                let pattern = self.expression_start(self.at.checked_sub(1)?)?;
-                if self.kind_at(pattern) == Kind::TypeIdent
-                    && self.kind_at(pattern + 1) == Kind::CallParen
-                {
-                    let tested = || {
-                        let pattern = self.operand_before(self.at)?;
-                        let value = self.operand_from(self.at + 1)?;
-                        Some(format!("{value} is {pattern}"))
-                    };
-                    return Some(here(foreign::condition_with_pattern(tested().as_deref())));
-                }
-                here(foreign::condition_with_equals(compared().as_deref()))
+                here(self.condition_with_equals()?)
             }
-            Kind::KwThen if self.expects("a new line") => {
-                let is = self.bare_is()?;
-                let value = self
-                    .expression_start(is.checked_sub(1)?)
-                    .and_then(|first| self.code(first, is - 1));
-                here(foreign::arms_without_parentheses(value))
-            }
-            Kind::Comma if is_match && self.expects("a new line") => {
-                here(foreign::arm_with_comma(if self.ends_line_after(0) {
-                    ArmComma::EndsLine
-                } else {
-                    ArmComma::BeforeArm
-                }))
-            }
+            Kind::KwThen if self.expects("a new line") => here(self.arms_without_parentheses()?),
+            Kind::Comma if is_match && self.expects("a new line") => here(self.arm_with_comma()),
             _ => return None,
         })
+    }
+
+    fn arm_with_comma(&self) -> Message {
+        foreign::arm_with_comma(if self.ends_line_after(0) {
+            ArmComma::EndsLine
+        } else {
+            ArmComma::BeforeArm
+        })
+    }
+
+    /// `if a b`, whose `b` is the token.
+    fn condition_before_value(&self) -> Message {
+        let written = || {
+            let condition = self.condition_before()?;
+            let written = format!("if {condition} then {}", self.rest_of_row(self.at)?);
+            is_short(&written).then_some(written)
+        };
+        foreign::condition_before_value(written().as_deref())
+    }
+
+    /// `if a = b` or `if Ok(a) = b`, whose `=` is the token.
+    fn condition_with_equals(&self) -> Option<Message> {
+        let left = self.operand_before(self.at);
+        let sides = left.zip(self.operand_from(self.at + 1));
+        let first = self.expression_start(self.at.checked_sub(1)?)?;
+        let is_pattern =
+            self.kind_at(first) == Kind::TypeIdent && self.kind_at(first + 1) == Kind::CallParen;
+        Some(if is_pattern {
+            let tested = sides.map(|(pattern, value)| format!("{value} is {pattern}"));
+            foreign::condition_with_pattern(tested.as_deref())
+        } else {
+            let compared = sides.map(|(left, right)| format!("{left} == {right}"));
+            foreign::condition_with_equals(compared.as_deref())
+        })
+    }
+
+    /// `x is A then b`, whose `then` is the token.
+    fn arms_without_parentheses(&self) -> Option<Message> {
+        let is = self.bare_is()?;
+        let value = self
+            .expression_start(is.checked_sub(1)?)
+            .and_then(|first| self.code(first, is - 1));
+        Some(foreign::arms_without_parentheses(value))
     }
 
     /// The condition of an `if` that ends before the token.
@@ -486,25 +497,30 @@ impl Unexpected<'_> {
             Kind::TypeIdent | Kind::Ident
                 if follows_type && in_type && !self.is_first_on_line(self.tokens[self.at]) =>
             {
-                let end = (self.at..self.row_end(self.at))
-                    .take_while(|&at| matches!(self.kind_at(at), Kind::TypeIdent | Kind::Ident))
-                    .last()?;
-                // `(A B(c))` more likely has two types than one of the other.
-                if self.kind_at(end + 1) == Kind::CallParen {
-                    return None;
-                }
-                let arguments: Vec<&str> = (self.at..=end).map(|at| self.text_at(at)).collect();
-                let written = format!("{}({})", self.text(-1), arguments.join(", "));
-                Some(foreign::type_arguments_without_parentheses(
-                    self.text(-1),
-                    is_short(&written).then_some(&written),
-                ))
+                self.spaced_type_arguments()
             }
             Kind::Bar if self.expects("`=>`") || follows_type && self.expects("`]`") => {
                 Some(foreign::alternatives_with_bars(self.tag_row().as_deref()))
             }
             _ => None,
         }
+    }
+
+    /// `Map Str Nat`, whose `Str` is the token.
+    fn spaced_type_arguments(&self) -> Option<Message> {
+        let end = (self.at..self.row_end(self.at))
+            .take_while(|&at| matches!(self.kind_at(at), Kind::TypeIdent | Kind::Ident))
+            .last()?;
+        // `(A B(c))` more likely has two types than one of the other.
+        if self.kind_at(end + 1) == Kind::CallParen {
+            return None;
+        }
+        let arguments: Vec<&str> = (self.at..=end).map(|at| self.text_at(at)).collect();
+        let written = format!("{}({})", self.text(-1), arguments.join(", "));
+        Some(foreign::type_arguments_without_parentheses(
+            self.text(-1),
+            is_short(&written).then_some(&written),
+        ))
     }
 
     /// `list(Nat)`, whose bracket is the token.
@@ -617,25 +633,13 @@ impl Unexpected<'_> {
                 self.named_argument(open?)
             }
             Kind::Plus | Kind::Amp if !self.follows_operand() && self.begins_operand(1) => {
-                let operand = self.at + 1 + usize::from(self.text(1) == "mut");
-                Some(here(foreign::sign_without_value(
-                    self.text(0),
-                    self.operand_from(operand),
-                )))
+                Some(here(self.sign_without_value()))
             }
             // In a block the record is a line of its own, which the types report.
             Kind::LBrace
                 if self.kind(-1) == Some(Kind::TypeIdent) && open_kind != Some(Kind::LParen) =>
             {
-                let tag = self.text(-1);
-                let record = self
-                    .closing_of(self.at)
-                    .and_then(|close| self.code(self.at, close))
-                    .unwrap_or("{…}");
-                Some(SyntaxError::new(
-                    self.span(-1, -1),
-                    foreign::call_without_parentheses(&format!("{tag}({record})")),
-                ))
+                Some(self.tag_with_record())
             }
             Kind::LBrace => self.braced_lambda(),
             Kind::Number | Kind::Decimal if self.kind(-1) == Some(Kind::Dot) => {
@@ -647,6 +651,25 @@ impl Unexpected<'_> {
             Kind::LParen => self.spaced_call().map(here),
             _ => self.python_lambda().or_else(|| self.spaced_argument()),
         }
+    }
+
+    /// `&x` or `&mut x`, whose sign is the token.
+    fn sign_without_value(&self) -> Message {
+        let operand = self.at + 1 + usize::from(self.text(1) == "mut");
+        foreign::sign_without_value(self.text(0), self.operand_from(operand))
+    }
+
+    /// `Circle {r: 1}`, whose `{` is the token.
+    fn tag_with_record(&self) -> SyntaxError {
+        let tag = self.text(-1);
+        let record = self
+            .closing_of(self.at)
+            .and_then(|close| self.code(self.at, close))
+            .unwrap_or("{…}");
+        SyntaxError::new(
+            self.span(-1, -1),
+            foreign::call_without_parentheses(&format!("{tag}({record})")),
+        )
     }
 
     fn record_mistake(&self, kind: Kind, open: usize) -> Option<SyntaxError> {

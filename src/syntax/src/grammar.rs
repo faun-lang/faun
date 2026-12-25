@@ -555,19 +555,22 @@ impl Parser<'_> {
                     failures += 1;
                     if !follows_failure {
                         failed_column = Some(self.row_column(start));
-                        let mistake = self.mistake_on_row(error);
-                        // The lines of an unclosed block are read again as
-                        // the file's own.
-                        self.errors.retain(|earlier| earlier.span != mistake.span);
-                        if !self.follows_on_row(&mistake) {
-                            self.errors.push(mistake);
-                        }
+                        self.report(error);
                     }
                     self.recover(start, marks, failures, enclosing);
                     let span = self.written_since(start);
                     each(self, None, span);
                 }
             }
+        }
+    }
+
+    fn report(&mut self, error: SyntaxError) {
+        let mistake = self.mistake_on_row(error);
+        // The lines of an unclosed block are read again as the file's own.
+        self.errors.retain(|earlier| earlier.span != mistake.span);
+        if !self.follows_on_row(&mistake) {
+            self.errors.push(mistake);
         }
     }
 

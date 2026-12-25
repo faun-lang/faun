@@ -129,31 +129,35 @@ impl Unexpected<'_> {
             Kind::TypeIdent => &lowercase,
             _ => self.code(name, end)?,
         };
-        // `const f = (x) => x + 1`
         if value.is_none()
-            && let Some(equals) = equals
-            && let Some(arrow) =
-                (equals..self.row_end(equals)).find(|&at| self.kind_at(at) == Kind::FatArrow)
-            && let [(first, _)] = self.split(equals + 1, arrow, Kind::Comma)[..]
+            && let Some(function) = equals.and_then(|equals| self.arrow_function(bound, equals))
         {
-            let parameters = match self.kind_at(first) {
-                Kind::LParen if self.closing_of(first) == Some(arrow - 1) => self.inside(first),
-                Kind::Ident if first + 1 == arrow => Some(self.text_at(first).to_owned()),
-                _ => None,
-            };
-            if let Some(parameters) = parameters {
-                let body = self.value_after(arrow);
-                return Some(fixes::start_with_function(
-                    &format!("{bound}({parameters})"),
-                    body.as_deref(),
-                ));
-            }
+            return Some(function);
         }
         Some(if end == name {
             fixes::start_with_name(bound, value.as_deref())
         } else {
             fixes::start_with_pattern(bound, value.as_deref())
         })
+    }
+
+    /// `const f = (x) => x + 1`, where `name` is `f`.
+    fn arrow_function(&self, name: &str, equals: usize) -> Option<Fix> {
+        let arrow =
+            (equals..self.row_end(equals)).find(|&at| self.kind_at(at) == Kind::FatArrow)?;
+        let [(first, _)] = self.split(equals + 1, arrow, Kind::Comma)[..] else {
+            return None;
+        };
+        let parameters = match self.kind_at(first) {
+            Kind::LParen if self.closing_of(first) == Some(arrow - 1) => self.inside(first),
+            Kind::Ident if first + 1 == arrow => Some(self.text_at(first).to_owned()),
+            _ => None,
+        }?;
+        let body = self.value_after(arrow);
+        Some(fixes::start_with_function(
+            &format!("{name}({parameters})"),
+            body.as_deref(),
+        ))
     }
 
     /// The function that begins at `name`, with only its parameters' names, and
@@ -366,11 +370,7 @@ impl Unexpected<'_> {
             "let" | "var" | "val" | "const" if self.kind(1) == Some(Kind::Eq) => {
                 fixes::bind_in_block(self.bound_at(self.at))
             }
-            "try"
-                if begins_value
-                    && !self.defines(word)
-                    && matches!(self.kind(0), Some(Kind::Ident | Kind::TypeIdent)) =>
-            {
+            "try" if begins_value && self.tries_value() => {
                 let bound = usize::from(self.kind(1) == Some(Kind::Eq)) * 2;
                 fixes::return_early_after(self.operand_from(self.at + bound))
             }
@@ -386,6 +386,11 @@ impl Unexpected<'_> {
             }
             _ => return None,
         })
+    }
+
+    /// `try f(x)`, where the file has no function `try`.
+    fn tries_value(&self) -> bool {
+        matches!(self.kind(0), Some(Kind::Ident | Kind::TypeIdent)) && !self.defines(self.text(-1))
     }
 
     /// `try {` or `try (`, where the file has no function `try`.
@@ -550,23 +555,7 @@ impl Unexpected<'_> {
                 foreign::unknown_operator(word, Some(fixes::convert_with_call(written.as_deref())))
             }
             "in" if self.begins_operand(1) && self.text(-2) != "for" => {
-                let end = self.operand_end(self.at + 1)?;
-                let is_range = [end + 1, end + 2].map(|at| self.kind_at(at)) == [Kind::Dot; 2];
-                let fix = if is_range {
-                    let written = self
-                        .operand_before(self.at)
-                        .zip(self.code(self.at + 1, self.operand_end(end + 3)?))
-                        .map(|(value, range)| format!("{value} is {range}"));
-                    fixes::test_range(written.as_deref())
-                } else {
-                    let written = || {
-                        let value = self.operand_before(self.at)?;
-                        let list = self.operand_from(self.at + 1)?;
-                        Some(format!("{list}.contains({value})"))
-                    };
-                    fixes::call_contains(written().as_deref())
-                };
-                foreign::unknown_operator(word, Some(fix))
+                foreign::unknown_operator(word, Some(self.membership()?))
             }
             "elif" | "elsif" | "elseif" if self.expects("`else`") => {
                 foreign::unknown_keyword(word, fixes::write_another_if())
@@ -578,6 +567,25 @@ impl Unexpected<'_> {
             _ => return None,
         };
         Some(SyntaxError::new(self.span(0, 0), message))
+    }
+
+    /// `x in xs` or `x in 1..9`, whose `in` is the token.
+    fn membership(&self) -> Option<Fix> {
+        let end = self.operand_end(self.at + 1)?;
+        let is_range = [end + 1, end + 2].map(|at| self.kind_at(at)) == [Kind::Dot; 2];
+        Some(if is_range {
+            let written = self
+                .operand_before(self.at)
+                .zip(self.code(self.at + 1, self.operand_end(end + 3)?))
+                .map(|(value, range)| format!("{value} is {range}"));
+            fixes::test_range(written.as_deref())
+        } else {
+            let written = self
+                .operand_before(self.at)
+                .zip(self.operand_from(self.at + 1))
+                .map(|(value, list)| format!("{list}.contains({value})"));
+            fixes::call_contains(written.as_deref())
+        })
     }
 
     /// `U8.wrap(x)` for `x as U8`, whose `as` is the token.

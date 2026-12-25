@@ -79,6 +79,10 @@ pub(crate) fn familiar<'a>(
 
 /// Faun's names for what other languages call the method `name`, the
 /// likeliest first. Each type has only some of them.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm for each method that other languages have"
+)]
 fn familiar_methods(name: &str) -> &'static [&'static str] {
     match name {
         "len" | "length" => &["size"],

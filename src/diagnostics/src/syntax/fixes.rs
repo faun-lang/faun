@@ -139,12 +139,10 @@ pub fn remove_or_bind() -> Fix {
 
 /// `let name = value in …` or `… where name = value`.
 pub fn bind_in_block(bound: Option<&str>) -> Fix {
-    Fix(match bound {
-        Some(bound) => {
-            format!("bind the name above the result, in a block: `-> ( {bound} … )`")
-        }
-        None => "bind the names above the result, in a block: `-> ( … )`".to_owned(),
-    })
+    Fix(bound.map_or_else(
+        || "bind the names above the result, in a block: `-> ( … )`".to_owned(),
+        |bound| format!("bind the name above the result, in a block: `-> ( {bound} … )`"),
+    ))
 }
 
 // Tests and failures.

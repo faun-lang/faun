@@ -83,25 +83,29 @@ impl PassErrors {
             .zip(repeats)
             .map(|(error, repeats)| {
                 let text = source(error.at.module).text();
-                let line = |error: &PassError| {
-                    text[..error.at.span.start as usize].matches('\n').count() + 1
-                };
-                let own = line(&error);
-                let lines: BTreeSet<_> = repeats.iter().map(line).collect();
-                let lines: Vec<_> = lines.into_iter().filter(|&line| line != own).collect();
-                match lines[..] {
-                    [] => error,
-                    [line] => error.note(format!("line {line} has the same error")),
-                    [first, second] => {
-                        error.note(format!("lines {first} and {second} have the same error"))
-                    }
-                    [first, .., last] => error.note(format!(
-                        "{} more lines have the same error, from line {first} to line {last}",
-                        lines.len()
-                    )),
-                }
+                name_lines(error, &repeats, text)
             })
             .collect();
+    }
+}
+
+/// Notes the lines of `repeats`, where they are not the error's own.
+fn name_lines(error: PassError, repeats: &[PassError], text: &str) -> PassError {
+    let line = |error: &PassError| {
+        let start = usize::try_from(error.at.span.start).expect("u32 fits usize");
+        text[..start].matches('\n').count() + 1
+    };
+    let own = line(&error);
+    let lines: BTreeSet<_> = repeats.iter().map(line).collect();
+    let lines: Vec<_> = lines.into_iter().filter(|&line| line != own).collect();
+    match lines[..] {
+        [] => error,
+        [line] => error.note(format!("line {line} has the same error")),
+        [first, second] => error.note(format!("lines {first} and {second} have the same error")),
+        [first, .., last] => error.note(format!(
+            "{} more lines have the same error, from line {first} to line {last}",
+            lines.len()
+        )),
     }
 }
 

@@ -572,6 +572,10 @@ impl ForeignCall<'_> {
     }
 
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each method that another language has"
+    )]
     pub fn on_text(self) -> Option<Rewrite> {
         let receiver = Piece::Receiver(self.receiver);
         let (help, code) = match (self.name, self.arguments) {

@@ -74,6 +74,17 @@ struct Unpaired {
     around: Vec<Token>,
 }
 
+impl Unpaired {
+    /// The bracket at `at` closes one of another kind.
+    const fn mismatched(at: usize) -> Self {
+        Self {
+            at,
+            error: None,
+            around: Vec::new(),
+        }
+    }
+}
+
 struct Brackets<'a> {
     tokens: &'a [Token],
     source: &'a str,
@@ -106,45 +117,30 @@ impl Brackets<'_> {
         let mut strings = 0_usize;
         for (at, token) in self.tokens.iter().enumerate() {
             let kind = token.kind;
-            // What a string contains was not meant as code where a quote is
-            // missing, and its rows are not indented as code is.
-            if matches!(kind, Kind::Error | Kind::Nested) {
-                return None;
+            match kind {
+                // What a string contains was not meant as code where a quote
+                // is missing, and its rows are not indented as code is.
+                Kind::Error | Kind::Nested => return None,
+                Kind::StrStart => strings += 1,
+                Kind::StrEnd => strings = strings.saturating_sub(1),
+                _ => {}
             }
-            strings += usize::from(kind == Kind::StrStart);
-            strings = strings.saturating_sub(usize::from(kind == Kind::StrEnd));
             if strings == 0 && kind != Kind::Eof && token.begins_line(self.source) {
                 indentation = self.column(at);
-                left_over = left_over.or_else(|| {
-                    let closed = closed.take()?;
-                    self.closes_early(closed, at, indentation, open.len())
-                        .then(|| {
-                            let around = &open[..open.len().min(closed.outside)];
-                            self.unopened(closed.at, around)
-                                .unwrap_or_else(|| self.left_over(closed, around))
-                        })
-                });
+                left_over =
+                    left_over.or_else(|| self.closed_early(closed.take()?, at, indentation, &open));
                 if self.is_outside(at, indentation, &open) {
                     return self.unclosed(&mut open);
                 }
             }
             if kind.is_opening() {
-                open.push(Open {
-                    at,
-                    indentation,
-                    ends_row: self.begins_row(at + 1),
-                });
+                open.push(self.opening(at, indentation));
             } else if kind.is_closing() {
                 let Some(opened) = open.pop() else {
                     return left_over.or_else(|| self.unopened(at, &open));
                 };
-                let is_pair = pairs(self.tokens[opened.at].kind, kind);
-                if !is_pair && left_over.is_none() {
-                    return Some(Unpaired {
-                        at,
-                        error: None,
-                        around: Vec::new(),
-                    });
+                if left_over.is_none() && !pairs(self.tokens[opened.at].kind, kind) {
+                    return Some(Unpaired::mismatched(at));
                 }
                 if opened.ends_row {
                     closed = Some(Closed {
@@ -156,6 +152,31 @@ impl Brackets<'_> {
             }
         }
         self.unclosed(&mut open)
+    }
+
+    fn opening(&self, at: usize, indentation: usize) -> Open {
+        Open {
+            at,
+            indentation,
+            ends_row: self.begins_row(at + 1),
+        }
+    }
+
+    /// The error of `closed`, where the row that begins at `at` shows that it
+    /// ends too much.
+    fn closed_early(
+        &self,
+        closed: Closed,
+        at: usize,
+        indentation: usize,
+        open: &[Open],
+    ) -> Option<Unpaired> {
+        if !self.closes_early(closed, at, indentation, open.len()) {
+            return None;
+        }
+        let around = &open[..open.len().min(closed.outside)];
+        let unopened = self.unopened(closed.at, around);
+        Some(unopened.unwrap_or_else(|| self.left_over(closed, around)))
     }
 
     /// The innermost open bracket.
@@ -213,8 +234,11 @@ impl Brackets<'_> {
         let mut strings = 0_usize;
         let next = (at + 1..self.tokens.len()).find(|&at| {
             let kind = self.tokens[at].kind;
-            strings += usize::from(kind == Kind::StrStart);
-            strings = strings.saturating_sub(usize::from(kind == Kind::StrEnd));
+            match kind {
+                Kind::StrStart => strings += 1,
+                Kind::StrEnd => strings = strings.saturating_sub(1),
+                _ => {}
+            }
             strings == 0
                 && self.begins_row(at)
                 && self.column(at) == 0

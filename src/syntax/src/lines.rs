@@ -1080,14 +1080,14 @@ fn no_bar_before_rest(
     elements: Run<ExprId>,
     source: &str,
 ) -> Result<(), SyntaxError> {
-    let Some(&last) = tree[elements].last() else {
+    let Some(&ending) = tree[elements].last() else {
         return Ok(());
     };
     let ExprKind::Binary {
         op: BinaryOp::Or,
         left,
         right,
-    } = tree[last].kind
+    } = tree[ending].kind
     else {
         return Ok(());
     };
@@ -1107,7 +1107,7 @@ fn no_bar_before_rest(
     let message = foreign::list_rest_with_bar(&format!("{before}, *{rest}]"));
     Err(SyntaxError::late(
         LateCheck::ValueAsPattern,
-        tree[last].span,
+        tree[ending].span,
         message,
     ))
 }

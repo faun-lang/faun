@@ -162,66 +162,81 @@ impl Unexpected<'_> {
         }
         let first = self.line + 1;
         let end = self.row_end(self.line);
-        let whole_path = || self.span_of(first, end - 1);
-        let path_end = (first..end).find(|&at| {
-            self.kind_at(at) == Kind::LBrace
-                || at > first && self.tokens[at - 1].end < self.tokens[at].start
-        });
-        let path = || self.span_of(first, path_end.unwrap_or(end) - 1);
         match self.kind(0)? {
-            Kind::TypeIdent if self.at == first => {
-                let name = self.text(0);
-                let message = if BUILT_IN.contains(&name) {
-                    foreign::import_of_built_in(name)
-                } else {
-                    foreign::import_of_type(name, &snake_case(name))
-                };
-                Some(SyntaxError::new(self.span(0, 0), message))
-            }
+            Kind::TypeIdent if self.at == first => Some(self.import_of_type()),
             Kind::Star if self.kind(-1) == Some(Kind::Dot) => Some(SyntaxError::new(
                 self.span(0, 0),
                 foreign::import_of_everything(self.code(first, self.at.checked_sub(2)?)?),
             )),
             Kind::Dot | Kind::Slash if self.at == first || self.touches(-1) => {
-                let path = path().or_else(whole_path)?;
-                let module = path
-                    .text(self.source)
-                    .trim_start_matches(['.', '/'])
-                    .trim_end_matches(".fn")
-                    .replace('/', ".");
-                let is_module = module.split('.').all(|name| {
-                    name.starts_with(|first: char| first.is_ascii_lowercase())
-                        && name
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                });
-                let names = path_end
-                    .filter(|&open| self.kind_at(open) == Kind::LBrace)
-                    .and_then(|open| self.inside(open));
-                Some(SyntaxError::new(
-                    path,
-                    foreign::import_of_path(is_module.then_some(&module), names.as_deref()),
-                ))
+                self.import_of_path(first, end)
             }
             kind if is_name(kind)
                 && self.at > first
                 && !self.is_first_on_line(self.tokens[self.at]) =>
             {
-                let module = self.code(first, self.at - 1)?;
-                let open = self.at + 1;
-                let names = if self.kind_at(open).is_opening() {
-                    self.names_from(open + 1, self.closing_of(open)?)
-                } else {
-                    self.names_from(self.at, end)
-                };
-                (self.text(0) != "as").then(|| {
-                    SyntaxError::new(
-                        self.span(0, 0),
-                        foreign::import_in_parentheses(module, names.as_deref()),
-                    )
-                })
+                self.import_in_parentheses(first, end)
             }
             _ => None,
         }
+    }
+
+    fn import_of_type(&self) -> SyntaxError {
+        let name = self.text(0);
+        let message = if BUILT_IN.contains(&name) {
+            foreign::import_of_built_in(name)
+        } else {
+            foreign::import_of_type(name, &snake_case(name))
+        };
+        SyntaxError::new(self.span(0, 0), message)
+    }
+
+    /// `import ./a/b.fn {c}`, whose path begins at `first` and whose row
+    /// ends before `end`.
+    fn import_of_path(&self, first: usize, end: usize) -> Option<SyntaxError> {
+        let path_end = (first..end).find(|&at| {
+            self.kind_at(at) == Kind::LBrace
+                || at > first && self.tokens[at - 1].end < self.tokens[at].start
+        });
+        let path = self
+            .span_of(first, path_end.unwrap_or(end) - 1)
+            .or_else(|| self.span_of(first, end - 1))?;
+        let module = path
+            .text(self.source)
+            .trim_start_matches(['.', '/'])
+            .trim_end_matches(".fn")
+            .replace('/', ".");
+        let is_module = module.split('.').all(|name| {
+            name.starts_with(|first: char| first.is_ascii_lowercase())
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        });
+        let names = path_end
+            .filter(|&open| self.kind_at(open) == Kind::LBrace)
+            .and_then(|open| self.inside(open));
+        Some(SyntaxError::new(
+            path,
+            foreign::import_of_path(is_module.then_some(&module), names.as_deref()),
+        ))
+    }
+
+    /// `import a.b (c)` or `import a.b c`, whose path begins at `first` and
+    /// whose row ends before `end`.
+    fn import_in_parentheses(&self, first: usize, end: usize) -> Option<SyntaxError> {
+        if self.text(0) == "as" {
+            return None;
+        }
+        let module = self.code(first, self.at - 1)?;
+        let open = self.at + 1;
+        let names = if self.kind_at(open).is_opening() {
+            self.names_from(open + 1, self.closing_of(open)?)
+        } else {
+            self.names_from(self.at, end)
+        };
+        Some(SyntaxError::new(
+            self.span(0, 0),
+            foreign::import_in_parentheses(module, names.as_deref()),
+        ))
     }
 }

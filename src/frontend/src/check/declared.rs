@@ -66,10 +66,10 @@ fn externals(
                     }
                 });
                 let similar = closest(member, unsigned);
-                match similar {
-                    Some(similar) => signatures::clauses_named_otherwise(name, similar),
-                    None => signatures::needs_clause(name, member, parameters),
-                }
+                similar.map_or_else(
+                    || signatures::needs_clause(name, member, parameters),
+                    |similar| signatures::clauses_named_otherwise(name, similar),
+                )
             }
         }
     };
