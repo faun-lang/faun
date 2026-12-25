@@ -23,6 +23,7 @@
 //! table of bytes -- is not recognized, and runs its body as written.
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
+use rustc_hash::FxHashMap as HashMap;
 use std::rc::Rc;
 
 use super::budget::{Budget, FoldLimits};
@@ -305,18 +306,17 @@ enum Word {
     /// The parameter.
     Input,
     Constant(u64),
-    Not(Box<Self>),
-    And(Box<Self>, Box<Self>),
-    Or(Box<Self>, Box<Self>),
-    Add(Box<Self>, Box<Self>),
-    Sub(Box<Self>, Box<Self>),
-    Mul(Box<Self>, Box<Self>),
+    Not(Rc<Self>),
+    And(Rc<Self>, Rc<Self>),
+    Or(Rc<Self>, Rc<Self>),
+    Add(Rc<Self>, Rc<Self>),
+    Sub(Rc<Self>, Rc<Self>),
+    Mul(Rc<Self>, Rc<Self>),
     /// Moved down this many places.
-    Down(Box<Self>, u32),
+    Down(Rc<Self>, u32),
 }
 
-/// How many word terms reading one definition may write: sharing is lost
-/// in a word's tree, so a definition reusing what it reuses doubles it.
+/// How many terms reading one definition may ask about.
 const WORDS: usize = 4096;
 
 /// Terms read as words at one width.
@@ -324,6 +324,9 @@ struct Words<'a> {
     program: &'a Program,
     bits: u16,
     remaining: usize,
+    /// What each term was read as before, by where it is and whether exactly.
+    /// A count reads one term in several places.
+    read: HashMap<(*const Term, bool), Option<Rc<Word>>>,
 }
 
 impl Words<'_> {
@@ -352,22 +355,47 @@ impl Words<'_> {
 
     /// The word `term` is, where its value is that word's and below the
     /// modulus.
-    fn exact(&mut self, term: &Term) -> Option<Word> {
+    fn exact(&mut self, term: &Rc<Term>) -> Option<Rc<Word>> {
+        self.once(term, true, Self::read_exact)
+    }
+
+    /// A word whose value agrees with `term`'s below the modulus.
+    fn modular(&mut self, term: &Rc<Term>) -> Option<Rc<Word>> {
+        let exact = self.exact(term);
+        exact.or_else(|| self.once(term, false, Self::read_modular))
+    }
+
+    fn once(
+        &mut self,
+        term: &Rc<Term>,
+        exact: bool,
+        read: impl FnOnce(&mut Self, &Term) -> Option<Rc<Word>>,
+    ) -> Option<Rc<Word>> {
+        let key = (Rc::as_ptr(term), exact);
+        if let Some(word) = self.read.get(&key) {
+            return word.clone();
+        }
         self.spend()?;
-        match term {
-            Term::Parameter => Some(Word::Input),
+        let word = read(self, term);
+        self.read.insert(key, word.clone());
+        word
+    }
+
+    fn read_exact(&mut self, term: &Term) -> Option<Rc<Word>> {
+        Some(Rc::new(match term {
+            Term::Parameter => Word::Input,
             Term::Known(_) => {
-                let number = self.number(term)?;
-                (number < self.modulus()).then(|| Word::Constant(number.to_u64().unwrap_or(0)))
+                let number = self.number(term).filter(|n| *n < self.modulus())?;
+                Word::Constant(number.to_u64().unwrap_or(0))
             }
             Term::Call(Operation::Mod, value, modulus) => {
                 (self.number(modulus)? == self.modulus()).then_some(())?;
-                self.modular(value)
+                return self.modular(value);
             }
             Term::Call(Operation::Monus, all, value)
                 if self.number(all) == Some(self.modulus() - 1u8) =>
             {
-                Some(Word::Not(Box::new(self.exact(value)?)))
+                Word::Not(self.exact(value)?)
             }
             Term::Call(Operation::Div, value, divisor) => {
                 let divisor = self.number(divisor)?;
@@ -375,7 +403,7 @@ impl Words<'_> {
                     return None;
                 }
                 let by = u32::try_from(divisor.trailing_zeros()?).ok()?;
-                Some(Word::Down(Box::new(self.exact(value)?), by))
+                Word::Down(self.exact(value)?, by)
             }
             // Only the bits one side has can be set in both, so the other
             // need only agree below the modulus.
@@ -384,59 +412,44 @@ impl Words<'_> {
                     Some(word) => (word, b),
                     None => (self.exact(b)?, a),
                 };
-                Some(Word::And(Box::new(exact), Box::new(self.modular(other)?)))
+                Word::And(exact, self.modular(other)?)
             }
-            Term::Call(Operation::Or, a, b) => {
-                Some(Word::Or(Box::new(self.exact(a)?), Box::new(self.exact(b)?)))
-            }
-            Term::Call(..) => None,
-        }
+            Term::Call(Operation::Or, a, b) => Word::Or(self.exact(a)?, self.exact(b)?),
+            Term::Call(..) => return None,
+        }))
     }
 
-    /// A word whose value agrees with `term`'s below the modulus.
-    fn modular(&mut self, term: &Term) -> Option<Word> {
-        if let Some(word) = self.exact(term) {
-            return Some(word);
-        }
-        self.spend()?;
-        let modulus = self.modulus();
-        match term {
+    /// [`Self::modular`], for a term that is not exactly a word.
+    fn read_modular(&mut self, term: &Term) -> Option<Rc<Word>> {
+        Some(Rc::new(match term {
             Term::Known(_) => {
-                let number = self.number(term)? % &modulus;
-                Some(Word::Constant(number.to_u64().unwrap_or(0)))
+                let number = self.number(term)? % self.modulus();
+                Word::Constant(number.to_u64().unwrap_or(0))
             }
             Term::Call(Operation::Add, a, b) => {
                 let (a, b) = (self.modular(a)?, self.modular(b)?);
-                Some(match (a, b) {
-                    (Word::Constant(0), word) | (word, Word::Constant(0)) => word,
-                    (a, b) => Word::Add(Box::new(a), Box::new(b)),
-                })
+                match (&*a, &*b) {
+                    (Word::Constant(0), _) => return Some(b),
+                    (_, Word::Constant(0)) => return Some(a),
+                    _ => Word::Add(a, b),
+                }
             }
-            Term::Call(Operation::Mul, a, b) => Some(Word::Mul(
-                Box::new(self.modular(a)?),
-                Box::new(self.modular(b)?),
-            )),
-            Term::Call(Operation::And, a, b) => Some(Word::And(
-                Box::new(self.modular(a)?),
-                Box::new(self.modular(b)?),
-            )),
-            Term::Call(Operation::Or, a, b) => Some(Word::Or(
-                Box::new(self.modular(a)?),
-                Box::new(self.modular(b)?),
-            )),
-            Term::Call(Operation::Monus, from, taken) => self.difference(from, taken),
-            _ => None,
-        }
+            Term::Call(Operation::Mul, a, b) => Word::Mul(self.modular(a)?, self.modular(b)?),
+            Term::Call(Operation::And, a, b) => Word::And(self.modular(a)?, self.modular(b)?),
+            Term::Call(Operation::Or, a, b) => Word::Or(self.modular(a)?, self.modular(b)?),
+            Term::Call(Operation::Monus, from, taken) => self.difference(from, taken)?,
+            _ => return None,
+        }))
     }
 
     /// `from` less `taken` as a word's difference, where nothing is
     /// truncated: where what is taken is below the modulus, and what it is
     /// taken from is at least the modulus, or the modulus more than
     /// something.
-    fn difference(&mut self, from: &Term, taken: &Term) -> Option<Word> {
+    fn difference(&mut self, from: &Rc<Term>, taken: &Rc<Term>) -> Option<Word> {
         let modulus = self.modulus();
         let taken = self.exact(taken)?;
-        let from = match from {
+        let from = match &**from {
             Term::Call(Operation::Add, a, b) => {
                 let (rest, more) = if self.number(b).is_some_and(|n| n >= modulus) {
                     (a, b)
@@ -447,40 +460,41 @@ impl Words<'_> {
                 };
                 let more = self.modular(more)?;
                 let rest = self.modular(rest)?;
-                match more {
-                    Word::Constant(0) => rest,
-                    more => Word::Add(Box::new(rest), Box::new(more)),
+                if *more == Word::Constant(0) {
+                    rest
+                } else {
+                    Rc::new(Word::Add(rest, more))
                 }
             }
             Term::Known(_) if self.number(from)? >= modulus => self.modular(from)?,
             _ => return None,
         };
-        Some(Word::Sub(Box::new(from), Box::new(taken)))
+        Some(Word::Sub(from, taken))
     }
 }
 
-const fn and(word: &Word) -> Option<(&Word, &Word)> {
+fn and(word: &Word) -> Option<(&Word, &Word)> {
     match word {
         Word::And(a, b) => Some((a, b)),
         _ => None,
     }
 }
 
-const fn add(word: &Word) -> Option<(&Word, &Word)> {
+fn add(word: &Word) -> Option<(&Word, &Word)> {
     match word {
         Word::Add(a, b) => Some((a, b)),
         _ => None,
     }
 }
 
-const fn or(word: &Word) -> Option<(&Word, &Word)> {
+fn or(word: &Word) -> Option<(&Word, &Word)> {
     match word {
         Word::Or(a, b) => Some((a, b)),
         _ => None,
     }
 }
 
-const fn mul(word: &Word) -> Option<(&Word, &Word)> {
+fn mul(word: &Word) -> Option<(&Word, &Word)> {
     match word {
         Word::Mul(a, b) => Some((a, b)),
         _ => None,
@@ -558,8 +572,8 @@ fn ones(word: &Word, bits: u16) -> Option<&Word> {
 /// Whether `word` is the bits below the input's lowest set one,
 /// `!w & (w - 1)`, either way round.
 fn below_lowest(word: &Word) -> bool {
-    let less = Word::Sub(Box::new(Word::Input), Box::new(Word::Constant(1)));
-    let not = Word::Not(Box::new(Word::Input));
+    let less = Word::Sub(Rc::new(Word::Input), Rc::new(Word::Constant(1)));
+    let not = Word::Not(Rc::new(Word::Input));
     and(word).is_some_and(|(a, b)| (*a == not && *b == less) || (*a == less && *b == not))
 }
 
@@ -606,13 +620,14 @@ fn may_count_ones(term: &Term, bits: u16) -> bool {
 }
 
 /// What `term` counts at `bits`, if it is a count.
-fn count(program: &Program, term: &Term, bits: u16) -> Option<Count> {
+fn count(program: &Program, term: &Rc<Term>, bits: u16) -> Option<Count> {
     let mut words = Words {
         program,
         bits,
         remaining: WORDS,
+        read: HashMap::default(),
     };
-    if let Term::Call(Operation::Monus, width, counted) = term
+    if let Term::Call(Operation::Monus, width, counted) = &**term
         && words.number(width) == Some(BigUint::from(bits))
     {
         if !may_count_ones(counted, bits) {
