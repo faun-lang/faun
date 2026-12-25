@@ -199,7 +199,7 @@ impl Class {
     #[must_use]
     pub const fn down_to_zero(self) -> Self {
         match self {
-            Self::Bounded(bounds) => Self::Bounded(Bounds { low: 0, ..bounds }),
+            Self::Bounded(bounds) => Self::Bounded(Bounds::new(0, bounds.high)),
             class => class,
         }
     }

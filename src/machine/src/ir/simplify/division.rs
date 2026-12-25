@@ -151,7 +151,7 @@ fn shift_down(b: &mut Builder, value: ValueId, by: u16) -> ValueId {
         return value;
     }
     let class = match b.class(value) {
-        Class::Bounded(Bounds { low, high }) => Class::Bounded(Bounds::new(low >> by, high)),
+        Class::Bounded(Bounds { low, high, .. }) => Class::Bounded(Bounds::new(low >> by, high)),
         class => class,
     };
     b.shift(class, Direction::Down, value, by)

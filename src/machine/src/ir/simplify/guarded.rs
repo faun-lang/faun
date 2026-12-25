@@ -449,6 +449,7 @@ impl Walk<'_> {
         let Class::Bounded(Bounds {
             low,
             high: Some(high),
+            ..
         }) = self.program.class(value)
         else {
             return None;

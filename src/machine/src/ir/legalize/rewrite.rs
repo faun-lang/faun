@@ -559,7 +559,8 @@ impl Pass<'_> {
             self.source.class(operands[5]),
             Class::Bounded(barb::Bounds {
                 low: 1,
-                high: Some(2)
+                high: Some(2),
+                ..
             })
         ) {
             sequence::JoinBuffer::ShortStatic

@@ -439,12 +439,11 @@ impl Routines {
             .address
             .filter(|&bits| bits < 64)
             .map(|bits| (1u64 << bits) - 1);
-        barb::Bounds {
-            high: word
-                .high
+        barb::Bounds::new(
+            word.low,
+            word.high
                 .map(|high| memory.map_or(high - 1, |memory| memory.min(high - 1))),
-            ..word
-        }
+        )
     }
 
     #[must_use]

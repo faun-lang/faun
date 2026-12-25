@@ -193,10 +193,7 @@ fn narrower(class: Class, high: Option<u64>, most: u64) -> Class {
         Class::Bounded(bounds)
             if bounds.high.is_none_or(|was| high < was) && bounds.low <= high =>
         {
-            Class::Bounded(barb::Bounds {
-                high: Some(high),
-                ..bounds
-            })
+            Class::Bounded(barb::Bounds::new(bounds.low, Some(high)))
         }
         class => class,
     }

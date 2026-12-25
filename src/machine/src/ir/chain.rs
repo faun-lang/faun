@@ -116,6 +116,7 @@ fn covers(class: Class, asked: &[u64], last: u64) -> bool {
     let Class::Bounded(Bounds {
         low,
         high: Some(high),
+        ..
     }) = class
     else {
         return false;
