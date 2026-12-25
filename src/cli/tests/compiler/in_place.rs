@@ -256,6 +256,55 @@ fn element_write_back_in_place() {
 }
 
 #[test]
+fn element_emptied_before_it_is_written_over_in_place() {
+    // Two kinds of step write the emptied slot in a call, and one here. If
+    // that one wrote to the list before the slot was emptied, emptying it
+    // would copy the list in every step.
+    let package = Package::new(
+        "in-place-emptied",
+        r#"
+        Kind : [Full, Part, Open]
+
+        Slot = {names: List(Nat), kind: Kind, uses: Nat}
+
+        fill : (List(Slot), Nat, List(Nat), Nat) -> List(Slot)
+        fill(slots, at, names, 0) -> slots.set(at, {names, kind: Open, uses: 0})
+        fill(slots, at, names, left) -> fill(slots, at, names.append(left), left - 1)
+
+        kind : Nat -> Kind
+        kind(0) -> Full
+        kind(1) -> Part
+        kind(_) -> Open
+
+        turn : (List(Slot), Nat, Nat) -> List(Slot)
+        turn(slots, _, 0) -> slots
+        turn(slots, at, left) -> (
+          slots.get(at) is Ok(slot) else return slots
+          emptied = slots.set(at, {names: [], kind: Open, uses: 0})
+          next = slot.kind is (
+            Full then fill(emptied, at, slot.names, 2)
+            Part then fill(emptied, at, [], 1)
+            Open then emptied.set(at, {uses: slot.uses + 1, kind: kind(left % 9), *slot})
+          )
+          turn(next, (at + 1) % slots.size(), left - 1)
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          slots = List.repeat({names: [1], kind: Open, uses: 0}, 8000)
+          turned = turn(slots, 0, input.stdin.size())
+          "${turned.map(.uses).sum()} ${turned.map(|slot| slot.names.size()).sum()}"
+        )
+
+        main!(host) -> host.run_stdin!(app)
+    "#,
+    );
+    let Stepped { few, many } = measure_step_cost(&package, 8000);
+    assert_eq!(few, "100 8000");
+    assert_eq!(many, "200 8000");
+}
+
+#[test]
 fn write_back_keeps_old_lists() {
     let package = Package::new(
         "in-place-kept",

@@ -8,6 +8,7 @@
 mod arms;
 mod locals;
 mod matches;
+mod overwritten;
 mod semantic;
 
 use self::locals::{Locals, Mark};
@@ -300,11 +301,15 @@ fn rewrite(
         rewrite.written.clear();
         rewrite.calls.clear();
         rewrite.shapes.clear();
+        rewrite.overwrites = false;
         if rewrite.rules.reads_through() {
             rewrite.sole_readers = super::walk::sole_readers(rewrite.program, body, count);
             rewrite.sole_readers.sort_unstable();
         }
-        let body = rewrite.body(body, &mut Locals::themselves(count), count);
+        let mut body = rewrite.body(body, &mut Locals::themselves(count), count);
+        if rewrite.overwrites {
+            body = overwritten::skip(rewrite.program, &rewrite.recognised, body, count);
+        }
         if rewrite.inlining.is_some() {
             bodies.push(FunctionBody::new(id, body));
         } else {
@@ -393,6 +398,9 @@ struct Rewrite<'a> {
     shapes: HashMap<Vec<usize>, (Atom, ExprId)>,
     /// A constructor refined by an arm still has its original binding identity.
     shadowed: Vec<(usize, ExprId)>,
+    /// Whether an element just written was written over, which [`overwritten`]
+    /// looks at once the whole definition is written.
+    overwrites: bool,
 }
 
 /// What is left of a body from a binding on, with the locals it reads.
@@ -497,6 +505,7 @@ impl<'a> Rewrite<'a> {
             evaluations: HashMap::default(),
             shapes: HashMap::default(),
             shadowed: Vec::new(),
+            overwrites: false,
             sole_readers: Vec::new(),
             arms_of: None,
             reading_through: false,
@@ -1015,29 +1024,19 @@ impl Rewrite<'_> {
             ReverseOnto => return self.short_reverse(called, args, scope),
             Drop if self.small(args[1]) == Some(0) => args[0],
             Drop | Take | Replace if empty(0) => args[0],
-            Replace => return self.overwritten(called, args, scope),
+            Replace => {
+                self.overwrites |= self.overwritten(called, args);
+                return None;
+            }
             Length if empty(0) => self.number_of(called, 0, scope)?,
             _ => return None,
         })
     }
 
-    /// Two writes to the same position have the effect of the last alone,
-    /// even out of bounds.
-    fn overwritten(&mut self, called: FnId, args: &[Atom], scope: &mut Scope) -> Option<Atom> {
-        let &[list, at, value] = args else {
-            return None;
-        };
-        let Expr::Call(first, inputs) = self.written_as(list)? else {
-            return None;
-        };
-        let &[original, place, _] = self.program.atoms(inputs) else {
-            return None;
-        };
-        if called != first || at != place || self.shadowed.iter().any(|&(i, _)| i > list.0.index())
-        {
-            return None;
-        }
-        Some(self.emit(called, &[original, at, value], scope))
+    /// Whether `called` with `args` writes over what the write before it did.
+    fn overwritten(&self, called: FnId, args: &[Atom]) -> bool {
+        matches!(self.written_as(args[0]), Some(Expr::Call(first, inputs))
+            if first == called && self.program.atoms(inputs)[1] == args[1])
     }
 
     fn empty(&self, atom: Atom, ty: super::TypeId) -> bool {

@@ -1,5 +1,5 @@
 use crate::constructor;
-use crate::{Atom, Builder, FnId, Program, TypeId, Value, validate};
+use crate::{Atom, Builder, Expr, FnId, Program, TypeId, Value, validate};
 
 use super::{callees, run};
 
@@ -576,6 +576,122 @@ fn recognizes_replacements() {
     let of = |id: FnId| recognised.sequences[id.index()];
     assert_eq!(of(put), Some(crate::SequenceOperation::Replace));
     assert_eq!(of(bumped), None);
+}
+
+/// The local each write in a definition writes to, where the definition
+/// writes an element of its list and `then` goes on with the list that
+/// returns, given its walks, its write, and its parameters: the list, the
+/// place and a number. The definition is simplified, and means the same.
+fn written_lists(
+    then: impl Fn(&mut Builder, &Walks, FnId, &[Atom], Atom) -> Atom + Copy,
+) -> Vec<usize> {
+    let (mut p, w) = walks();
+    let put = crate::sequence::write_replace(&mut p, w.list, w.nat);
+    let id = p.declare("written", &[w.list, w.nat, w.nat], w.list);
+    p.define(id, |b, args| {
+        let first = b.call(put, &[args[0], args[1], args[2]]);
+        then(b, &w, put, args, first)
+    });
+    crate::fixture::enter(&mut p, &[id]);
+    validate(&p).unwrap();
+    let original = p.clone();
+    crate::normalize::simplify(&mut p);
+    crate::cleanup::cleanup(&mut p);
+    validate(&p).unwrap();
+    for (index, number) in (0..4).flat_map(|index| (0..4).map(move |number| (index, number))) {
+        let number_of = |value| crate::tests::nat(&original, w.nat, value);
+        let list = w.list_of(&original, &[4, 5, 6]);
+        let args = vec![list, number_of(index), number_of(number)];
+        let expected = run(&original, id, args.clone(), &mut vec![]);
+        assert_eq!(run(&p, id, args, &mut vec![]), expected);
+    }
+    crate::walk::within(&p, p.function(id).body().unwrap())
+        .filter_map(|expr| match p.expr(expr) {
+            Expr::Call(callee, args) if callee == put => Some(p.atoms(args)[0].0.index()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The first of two writes to one place goes where nothing else reads it,
+/// also from a run of them.
+#[test]
+fn skips_a_write_written_over() {
+    let lists = written_lists(|b, w, put, args, first| {
+        let zero = b.con(w.zero, &[]);
+        let second = b.call(put, &[first, args[1], zero]);
+        let one = b.con(w.succ, &[zero]);
+        b.call(put, &[second, args[1], one])
+    });
+    assert_eq!(lists, [0]);
+}
+
+/// Where one arm reads the first write otherwise, the write goes into the
+/// arm, and the other arm writes to the list before it.
+#[test]
+fn skips_a_write_that_one_other_arm_reads() {
+    let lists = written_lists(|b, w, put, args, first| {
+        b.match_(args[2], w.nat, |b, ctor, _| {
+            if ctor == w.zero {
+                let one = b.con(w.succ, &[args[2]]);
+                b.call(put, &[first, args[1], one])
+            } else {
+                first
+            }
+        })
+    });
+    assert_eq!(lists, [0, 0]);
+
+    // The arm may itself go two ways, each reading the write.
+    let lists = written_lists(|b, w, put, args, first| {
+        b.match_(args[2], w.nat, |b, ctor, fields| {
+            if ctor == w.zero {
+                let one = b.con(w.succ, &[args[2]]);
+                return b.call(put, &[first, args[1], one]);
+            }
+            b.match_(fields[0], w.nat, |b, ctor, fields| {
+                if ctor == w.zero {
+                    return first;
+                }
+                let elsewhere = b.con(w.succ, &[args[1]]);
+                b.call(put, &[first, elsewhere, fields[0]])
+            })
+        })
+    });
+    assert_eq!(lists.iter().filter(|&&list| list == 0).count(), 2);
+}
+
+/// Where two arms do, the write stays above them. A second write to the list
+/// before it would keep that list, which the first would then copy.
+#[test]
+fn keeps_a_write_that_two_other_arms_read() {
+    let lists = written_lists(|b, w, put, args, first| {
+        b.match_(args[2], w.nat, |b, ctor, fields| {
+            if ctor == w.zero {
+                return first;
+            }
+            b.match_(fields[0], w.nat, |b, ctor, fields| {
+                if ctor == w.zero {
+                    let one = b.con(w.succ, &[args[2]]);
+                    return b.call(put, &[first, args[1], one]);
+                }
+                let elsewhere = b.con(w.succ, &[args[1]]);
+                b.call(put, &[first, elsewhere, fields[0]])
+            })
+        })
+    });
+    assert_eq!(lists.iter().filter(|&&list| list == 0).count(), 1);
+}
+
+/// What reads the first write before the second is written needs it.
+#[test]
+fn keeps_a_write_read_before_it_is_written_over() {
+    let lists = written_lists(|b, w, put, args, first| {
+        let zero = b.con(w.zero, &[]);
+        let total = b.call(w.total, &[first, zero]);
+        b.call(put, &[first, args[1], total])
+    });
+    assert_eq!(lists, [0, 3]);
 }
 
 /// Declare a walk swapping an element of a list, putting back in its place
