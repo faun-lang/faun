@@ -614,6 +614,7 @@ impl Reading<'_> {
         let mut found = Constants {
             program: self.program,
             stores: Vec::new(),
+            held: HashMap::default(),
             outside: Vec::new(),
         };
         found.fields(constant);
@@ -823,11 +824,27 @@ impl Elements {
 
 struct Constants<'a> {
     program: &'a Program,
+    /// What the constant builds, but for each value that the ones before it
+    /// in its slot already hold. A table's rows would otherwise be settled
+    /// one by one at every walk.
     stores: Vec<SlotBounds>,
+    held: HashMap<usize, Bounds>,
     outside: Vec<TypeId>,
 }
 
 impl Constants<'_> {
+    fn store(&mut self, slot: usize, bounds: Bounds) {
+        if let Some(held) = self.held.get_mut(&slot) {
+            if bounds.within(*held) {
+                return;
+            }
+            *held = held.or(bounds);
+        } else {
+            self.held.insert(slot, bounds);
+        }
+        self.stores.push(SlotBounds { slot, bounds });
+    }
+
     fn fields(&mut self, value: super::Constant<'_>) {
         let super::ConstantView::Constructor(ctor) = value.view() else {
             if let super::ConstantView::Spine(spine) = value.view() {
@@ -837,10 +854,7 @@ impl Constants<'_> {
         };
         for (at, field) in ctor.fields().into_iter().enumerate() {
             let place = super::ranges::slot(self.program, ctor.constructor(), at);
-            self.stores.push(SlotBounds {
-                slot: place,
-                bounds: constant_bounds(self.program, field),
-            });
+            self.store(place, constant_bounds(self.program, field));
             self.fields(field);
         }
     }
@@ -866,23 +880,21 @@ impl Constants<'_> {
             return;
         };
         let element = usize::from(recursive == 0);
-        self.stores.push(SlotBounds {
-            slot: super::ranges::slot(self.program, cons, element),
-            bounds: Bounds {
+        self.store(
+            super::ranges::slot(self.program, cons, element),
+            Bounds {
                 low: u64::from(low),
                 high: Some(u64::from(high)),
             },
-        });
+        );
     }
 
     fn spine_elements(&mut self, spine: super::SpineView<'_>, cons: CtorId, recursive: usize) {
         for fields in spine.elements() {
             for (at, field) in fields.into_iter().enumerate() {
                 let at = if at >= recursive { at + 1 } else { at };
-                self.stores.push(SlotBounds {
-                    slot: super::ranges::slot(self.program, cons, at),
-                    bounds: constant_bounds(self.program, field),
-                });
+                let slot = super::ranges::slot(self.program, cons, at);
+                self.store(slot, constant_bounds(self.program, field));
                 self.fields(field);
             }
         }
