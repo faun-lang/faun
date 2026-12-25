@@ -286,15 +286,6 @@ impl<I> Code<I> {
     /// # Panics
     /// If `kept` does not have one entry per instruction.
     pub fn keep(&mut self, kept: &[bool]) {
-        self.keep_indexed(kept, &mut Vec::new());
-    }
-
-    /// Keep selected instructions and update a list of instruction positions
-    /// alongside their labels. Removed instructions leave the list as well.
-    ///
-    /// # Panics
-    /// If a position is invalid or the mask has the wrong length.
-    pub fn keep_indexed(&mut self, kept: &[bool], positions: &mut Vec<usize>) {
         assert_eq!(kept.len(), self.insts.len(), "a keep for every instruction");
         if kept.iter().all(|&retain| retain) {
             return;
@@ -307,11 +298,6 @@ impl<I> Code<I> {
         }
         moved.push(at);
         self.move_labels(&moved);
-        positions.retain_mut(|at| {
-            let keep = kept[*at];
-            *at = moved[*at];
-            keep
-        });
         let mut remaining = kept.iter();
         self.insts
             .retain(|_| *remaining.next().expect("a keep for every instruction"));
@@ -500,25 +486,6 @@ mod tests {
             (code.insts(), lines(&code)),
             (&['d', 'e', 'd', 'e', 'b', 'c'][..], vec![4, 5, 4, 5, 2, 3])
         );
-    }
-
-    #[test]
-    fn positions_follow_surviving_instructions_while_labels_follow_gaps() {
-        let mut code = Code::default();
-        let label = code.label();
-        code.push('a');
-        code.bind(label);
-        code.push('b');
-        code.push('c');
-        code.push('d');
-        let mut sites = vec![0, 1, 3];
-        code.keep_indexed(&[true, false, false, true], &mut sites);
-        assert_eq!(code.insts(), ['a', 'd']);
-        assert_eq!(code.position(label), Some(1));
-        assert_eq!(sites, [0, 1]);
-        code.keep_indexed(&[false, true], &mut sites);
-        assert_eq!(sites, [0]);
-        assert_eq!(code.position(label), Some(0));
     }
 
     #[test]

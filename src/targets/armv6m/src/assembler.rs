@@ -7,6 +7,7 @@
 
 use faun_machine::targets::bytes::Bytes;
 use faun_machine::targets::code::{Code, Label};
+use faun_machine::targets::jumps::{self, Flow, Transfer};
 use faun_regalloc::Register;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,6 +265,30 @@ pub(crate) enum Inst {
     },
 }
 
+impl Transfer for Inst {
+    fn flow(&self) -> Flow {
+        match *self {
+            Self::Jump { target } => Flow::Jump(target),
+            Self::JumpIf { target, .. } => Flow::Branch(target),
+            Self::Call { target } => Flow::Names(target),
+            Self::Return | Self::PopReturn { .. } => Flow::Leaves,
+            _ => Flow::Next,
+        }
+    }
+
+    fn retarget(&mut self, label: Label) {
+        if let Self::Jump { target } | Self::JumpIf { target, .. } = self {
+            *target = label;
+        }
+    }
+
+    fn invert(&mut self) {
+        if let Self::JumpIf { cond, .. } = self {
+            *cond = cond.invert();
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PoolEntry {
     /// Execution never reaches the pool.
@@ -374,7 +399,7 @@ impl Assembler {
     /// # Panics
     /// If a label something jumps to was never bound.
     pub(crate) fn lay_out(mut self, entered: &[Label]) -> Laid {
-        while tidy_jumps(&mut self.code, entered) {}
+        jumps::tidy(&mut self.code, entered);
         place_pools(&mut self.code);
         let mut reaches = vec![Reach::Near; self.code.insts().len()];
         loop {
@@ -396,74 +421,6 @@ impl Assembler {
             }
         }
     }
-}
-
-/// Removes what jumps make needless, and returns whether anything changed.
-fn tidy_jumps(code: &mut Code<Inst>, entered: &[Label]) -> bool {
-    let mut insts = code.insts().to_vec();
-    for inst in &mut insts {
-        if let Inst::Jump { target } | Inst::JumpIf { target, .. } = inst {
-            *target = final_target(code, *target);
-        }
-    }
-    let mut reached = vec![false; insts.len() + 1];
-    let targets = insts
-        .iter()
-        .filter_map(target)
-        .chain(entered.iter().copied());
-    for label in targets {
-        reached[position(code, label)] = true;
-    }
-    let mut kept = vec![true; insts.len()];
-    let mut live = true;
-    for at in 0..insts.len() {
-        live |= reached[at];
-        kept[at] = live;
-        if !live {
-            continue;
-        }
-        match (insts[at].clone(), insts.get(at + 1).cloned()) {
-            (Inst::Jump { target }, _) if position(code, target) == at + 1 => kept[at] = false,
-            (Inst::JumpIf { cond, target }, Some(Inst::Jump { target: other }))
-                if position(code, target) == at + 2 && !reached[at + 1] =>
-            {
-                kept[at] = false;
-                insts[at + 1] = Inst::JumpIf {
-                    cond: cond.invert(),
-                    target: other,
-                };
-            }
-            (inst, _) => live = !ends_path(&inst),
-        }
-    }
-    let changed = insts != code.insts() || kept.contains(&false);
-    code.insts_mut().clone_from_slice(&insts);
-    code.keep(&kept);
-    changed
-}
-
-const fn target(inst: &Inst) -> Option<Label> {
-    match *inst {
-        Inst::Jump { target } | Inst::JumpIf { target, .. } | Inst::Call { target } => Some(target),
-        _ => None,
-    }
-}
-
-/// A chain this long is a loop of jumps, which is already as short as it
-/// can be.
-const LONGEST_CHAIN: usize = 16;
-
-fn final_target(code: &Code<Inst>, label: Label) -> Label {
-    let mut at = label;
-    for _ in 0..LONGEST_CHAIN {
-        match code.insts().get(position(code, at)) {
-            Some(&Inst::Jump { target }) if position(code, target) != position(code, at) => {
-                at = target;
-            }
-            _ => return at,
-        }
-    }
-    label
 }
 
 const fn rank(reach: Reach) -> u8 {
@@ -549,7 +506,7 @@ fn place_pools(code: &mut Code<Inst>) {
         }
         waited += longest(inst);
         let last = at + 1 == insts.len();
-        let unreached = ends_path(inst);
+        let unreached = inst.flow().ends_path();
         let full = waited + 4 * pending.len() + 2 * LONGEST_BRANCH_BYTES > LITERAL_REACH;
         if last || full || (unreached && waited > LITERAL_PATIENCE) {
             let entered = if unreached {
@@ -563,13 +520,6 @@ fn place_pools(code: &mut Code<Inst>) {
         }
     }
     code.replace_all(pools);
-}
-
-const fn ends_path(inst: &Inst) -> bool {
-    matches!(
-        inst,
-        Inst::Jump { .. } | Inst::Return | Inst::PopReturn { .. }
-    )
 }
 
 const fn longest(inst: &Inst) -> usize {
