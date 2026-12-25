@@ -464,11 +464,7 @@ impl Parser<'_> {
     }
 
     fn section_lambda(&self, whole: ExprId) -> Option<SectionLambda<'_>> {
-        // Long code isn't shown in an error.
-        let section = self.tree[whole].span.text(self.source);
-        if section.contains('\n') || section.len() > 60 {
-            return None;
-        }
+        let section = self.short(self.tree[whole].span)?;
         let used = |name: &&str| {
             section
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
