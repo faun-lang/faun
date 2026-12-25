@@ -197,6 +197,7 @@ pub(crate) use remainders::remainders_if_needed;
 pub use residue::Residue;
 pub(crate) use rewrite::drop_unwritten;
 pub use rotate::rotate;
+pub(crate) use rotate::rotate_if_needed;
 pub use selects::expand_selects;
 pub use shifts::RegisterShifts;
 pub(crate) use shifts::expand_shifts;

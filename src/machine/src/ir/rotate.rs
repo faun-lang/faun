@@ -34,6 +34,10 @@
 //! program a little larger for a gain only a search of known length
 //! showed.
 
+use std::rc::Rc;
+
+use rustc_hash::FxHashMap as HashMap;
+
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
 
@@ -45,11 +49,46 @@ const HEADER: usize = 8;
 /// Rewrite every loop of that shape in `source`.
 #[must_use]
 pub fn rotate(source: &Program) -> Program {
+    rotate_if_needed(source).unwrap_or_else(|| source.clone())
+}
+
+pub(crate) fn rotate_if_needed(source: &Program) -> Option<Program> {
+    let loops = shapes(source);
+    if loops.is_empty() {
+        return None;
+    }
     let mut pass = Rotate {
-        known: known(source),
+        loops,
         ..Rotate::default()
     };
-    rewrite::rebuild(source, &mut pass)
+    Some(rewrite::rebuild(source, &mut pass))
+}
+
+/// Each loop to write again, by its body, and whether it has to ask before
+/// it begins.
+fn shapes(source: &Program) -> HashMap<RegionId, (Rc<Shape>, EntryTest)> {
+    let known = std::cell::OnceCell::new();
+    let mut shapes = HashMap::default();
+    for op in &source.ops {
+        let Op::Loop { initial, body } = *op else {
+            continue;
+        };
+        let Some(shape) = shape(source, body) else {
+            continue;
+        };
+        let known = known.get_or_init(|| self::known(source));
+        let step_when = matches!(shape.arms.exit_arm, ExitArm::Else);
+        let test = match shape.asked_first(source, known, source.values(initial)) {
+            Some(asked) if asked == step_when => EntryTest::Proven,
+            _ => EntryTest::Required,
+        };
+        // A step that may leave is written again only where nothing is
+        // written twice for it: where the loop is begun unasked.
+        if test == EntryTest::Proven || !shape.leaves {
+            shapes.insert(body, (Rc::new(shape), test));
+        }
+    }
+    shapes
 }
 
 #[derive(Clone, Copy)]
@@ -113,7 +152,6 @@ fn known(source: &Program) -> Vec<Option<ValueBounds>> {
 }
 
 /// A loop's body read as a header, a question, a result and a step.
-#[derive(Clone)]
 struct Shape {
     body: RegionId,
     params: Vec<ValueId>,
@@ -135,7 +173,6 @@ enum ExitArm {
     Else,
 }
 
-#[derive(Clone)]
 struct LoopArms {
     exit: RegionId,
     step: RegionId,
@@ -148,10 +185,64 @@ enum EntryTest {
     Required,
 }
 
+impl Shape {
+    /// What its question comes to for a loop started with
+    /// `initial`, where what is known of the numbers it compares says: the
+    /// least and the most each can be, a parameter's being what starts it.
+    ///
+    /// A count from zero to a length that is never zero is below it
+    /// the first time, whatever the length is; so the loop is a body and a
+    /// question after it, as one written to run at least once is.
+    fn asked_first(
+        &self,
+        source: &Program,
+        known: &[Option<ValueBounds>],
+        initial: &[ValueId],
+    ) -> Option<bool> {
+        let (op, _) = self
+            .header
+            .iter()
+            .find(|(_, results)| results.contains(&self.condition))?;
+        let Op::Compare {
+            relation,
+            left,
+            right,
+        } = *op
+        else {
+            return None;
+        };
+        let bounds = |value: ValueId| -> Option<ValueBounds> {
+            let value = match self.params.iter().position(|&param| param == value) {
+                Some(at) => *initial.get(at)?,
+                None => value,
+            };
+            match self
+                .header
+                .iter()
+                .find(|(_, results)| results.contains(&value))
+            {
+                Some((Op::Constant { value }, _)) => Some(ValueBounds {
+                    low: *value,
+                    high: *value,
+                }),
+                Some(_) => None,
+                None => known[value.index()].or_else(|| {
+                    let facts = source.class(value).facts()?;
+                    Some(ValueBounds {
+                        low: facts.low,
+                        high: facts.high?,
+                    })
+                }),
+            }
+        };
+        bounds(left)?.compare(relation, bounds(right)?)
+    }
+}
+
 struct ActiveLoop {
     depth: usize,
     branches: usize,
-    shape: Shape,
+    shape: Rc<Shape>,
 }
 
 /// Each loop being written again, by how deep it is in loops and its step
@@ -161,8 +252,7 @@ struct Rotate {
     rotating: Vec<ActiveLoop>,
     depth: usize,
     branches: usize,
-    /// What [`known`] found of the program being read.
-    known: Vec<Option<ValueBounds>>,
+    loops: HashMap<RegionId, (Rc<Shape>, EntryTest)>,
 }
 
 impl Pass for Rotate {
@@ -177,28 +267,15 @@ impl Pass for Rotate {
             return false;
         };
         self.depth += 1;
-        let found = shape(rebuild.source(), body).map(|shape| {
-            let step_when = matches!(shape.arms.exit_arm, ExitArm::Else);
-            let test = if self.test_initial_condition(rebuild.source(), &shape, initial)
-                == Some(step_when)
-            {
-                EntryTest::Proven
-            } else {
-                EntryTest::Required
-            };
-            (shape, test)
-        });
-        match found {
-            // A step that may leave is written again only where nothing
-            // is written twice for it: where the loop is begun unasked.
-            Some((shape, test)) if test == EntryTest::Proven || !shape.leaves => {
+        match self.loops.get(&body).cloned() {
+            Some((shape, test)) => {
                 let initial = rebuild.args(initial);
                 let fresh = self.rotated(rebuild, b, &shape, &initial, test, results);
                 for (&was, now) in results.iter().zip(fresh) {
                     rebuild.stands_for(was, now);
                 }
             }
-            _ => rebuild.copy(b, op, results, self),
+            None => rebuild.copy(b, op, results, self),
         }
         self.depth -= 1;
         true
@@ -234,59 +311,6 @@ impl Pass for Rotate {
 }
 
 impl Rotate {
-    /// What the question of `shape` comes to for a loop started with
-    /// `initial`, where what is known of the numbers it compares says: the
-    /// least and the most each can be, a parameter's being what starts it.
-    ///
-    /// A count from zero to a length that is never zero is below it
-    /// the first time, whatever the length is; so the loop is a body and a
-    /// question after it, as one written to run at least once is.
-    fn test_initial_condition(
-        &self,
-        source: &Program,
-        shape: &Shape,
-        initial: super::Range,
-    ) -> Option<bool> {
-        let initial = source.values(initial);
-        let (op, _) = shape
-            .header
-            .iter()
-            .find(|(_, results)| results.contains(&shape.condition))?;
-        let Op::Compare {
-            relation,
-            left,
-            right,
-        } = *op
-        else {
-            return None;
-        };
-        let bounds = |value: ValueId| -> Option<ValueBounds> {
-            let value = match shape.params.iter().position(|&param| param == value) {
-                Some(at) => *initial.get(at)?,
-                None => value,
-            };
-            match shape
-                .header
-                .iter()
-                .find(|(_, results)| results.contains(&value))
-            {
-                Some((Op::Constant { value }, _)) => Some(ValueBounds {
-                    low: *value,
-                    high: *value,
-                }),
-                Some(_) => None,
-                None => self.known[value.index()].or_else(|| {
-                    let facts = source.class(value).facts()?;
-                    Some(ValueBounds {
-                        low: facts.low,
-                        high: facts.high?,
-                    })
-                }),
-            }
-        };
-        bounds(left)?.compare(relation, bounds(right)?)
-    }
-
     /// Where the step iterates with `next`: the header and question
     /// again, then the result, leaving, or iterating.
     fn bottom(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, shape: &Shape, next: &[ValueId]) {
@@ -334,7 +358,7 @@ impl Rotate {
         &mut self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        shape: &Shape,
+        shape: &Rc<Shape>,
         initial: &[ValueId],
         test: EntryTest,
         results: &[ValueId],
@@ -389,7 +413,7 @@ impl Rotate {
         &mut self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        shape: &Shape,
+        shape: &Rc<Shape>,
         initial: &[ValueId],
         classes: &[super::Class],
     ) -> Vec<ValueId> {

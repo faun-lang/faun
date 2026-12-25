@@ -188,7 +188,9 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
             program
         }
     }),
-    ("rotate", |program, _| ir::rotate(&program)),
+    ("rotate", |program, _| {
+        rewritten(program, ir::rotate_if_needed)
+    }),
     ("byte-lanes", |program, machine| {
         match machine.tuning.packed_bytes {
             Some(batch) if machine.instructions.select => ir::byte_lanes::widen(program, batch),
