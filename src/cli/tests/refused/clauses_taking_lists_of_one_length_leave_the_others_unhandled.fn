@@ -1,4 +1,4 @@
-# A list of exactly two elements leaves the empty list, one element, and
-# three or more each unhandled.
+# `[a, b]` matches only lists of exactly two elements. The empty list, lists of
+# one element and lists of three or more are all unhandled.
 parse_cmd : List(Str) -> Str
 parse_cmd([a, b]) -> a

@@ -25,9 +25,9 @@
 //! f(i, n, acc) = match n { Zero -> acc; Succ(m) -> f(i, m, step(acc)) }
 //! ```
 //!
-//! A known value the definition held only to hand on is left out here, and
-//! cleanup leaves out other work that went only there. Lowering, which takes
-//! a parameter only where it is read, gives the definition none.
+//! This also removes a known value that the definition only passed on. Cleanup
+//! removes other work that was only used there. Lowering omits a parameter that
+//! is never read.
 //! Signatures stay as they were, so no caller changes otherwise. Whatever a
 //! parameter nothing reads is handed is pure work nothing needs, which a pass
 //! may leave out even where it would not have come back.
@@ -66,8 +66,8 @@ pub(crate) fn unread(program: &mut Program) {
     program.replace_bodies(bodies);
 }
 
-/// `body` without the values it starts by holding that nothing reads, since
-/// later passes know a walk by the match it opens with.
+/// Returns `body` without the values at its start that nothing reads. Later
+/// passes recognize a walk by the match at the start of its body.
 fn without_unread_values(program: &mut Program, id: FnId, body: Body) -> Body {
     let arity = program.params(id).len();
     let bindings = program.bindings(body.bindings).to_vec();

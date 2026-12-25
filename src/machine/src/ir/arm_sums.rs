@@ -1,9 +1,9 @@
-//! A branch whose arms work out one number two ways, written as the number.
+//! Replaces a branch whose arms calculate the same number in different ways.
 //!
-//! A signed integer held in one word is its magnitude or the complement of
-//! it, so an operation on two of them asks the sign of each and has an
-//! equation for every answer. In a word that wraps, all of them come to the
-//! same sum or product of the two words:
+//! An `Int` held in one word is a natural, or the complement of a natural if it
+//! is negative: `-3` is `!2`. An operation on two of them tests both signs and
+//! has a formula for each case. In a word that wraps, all of the formulas come
+//! to the same sum or product of the two words:
 //!
 //! ```text
 //! if x is positive then            if x is positive then x + y
@@ -15,12 +15,14 @@
 //! else ...
 //! ```
 //!
-//! Each arm's answer is read as a sum of products of what stands outside
-//! the branch, modulo the word. A difference stopping at zero is one where
-//! a branch around it says which number is greater. Where the arms agree on
-//! all they answer, that is worked out instead of the branch. A magnitude
-//! moved down is the word moved down below its sign, as the complement of
-//! one is of the other, so arms may agree on such a quotient too.
+//! The result of each arm is read as a sum of products of values from outside
+//! the branch, modulo the word. A difference that stops at zero can be read if
+//! a branch around it shows which number is greater. If the arms agree on every
+//! result, those sums replace the branch.
+//!
+//! Shifting that natural down is the same as shifting the signed word down and
+//! keeping its sign, because complementing before or after such a shift gives
+//! the same bits. So arms may also agree on a quotient by a power of two.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -31,18 +33,18 @@ use super::{Binary, Builder, Class, Direction, Op, Program, RegionId, Relation, 
 
 type Sum = super::sums::Sum<ValueId>;
 
-/// A sum moved down below its sign, by so many bits.
+/// A sum shifted down by `by` bits, keeping its sign.
 #[derive(Clone)]
 struct Quotient {
     sum: Sum,
     by: u16,
 }
 
-/// The most instructions read of one branch.
+/// The most instructions to read in one branch.
 const MOST_READ: usize = 200;
 
-/// `source` with what the arms of a branch agree on worked out without it,
-/// for a target whose word is `word_bits` wide.
+/// Returns `source` with each such branch replaced, or `None` if there is none.
+/// A word of the target has `word_bits` bits.
 #[must_use]
 pub(super) fn arm_sums(source: &Program, word_bits: u16) -> Option<Program> {
     let definitions = source.definitions();
@@ -80,7 +82,7 @@ pub(super) fn arm_sums(source: &Program, word_bits: u16) -> Option<Program> {
     Some(rewrite::rebuild(source, &mut Agree { sums, words }))
 }
 
-/// Whether `op` does nothing but give a number, so that it may be left out.
+/// Returns whether `op` only calculates a number, so that it can be removed.
 pub(super) const fn calculates(op: &Op) -> bool {
     matches!(
         op,
@@ -93,10 +95,10 @@ pub(super) const fn calculates(op: &Op) -> bool {
     )
 }
 
-/// What a branch's test says in each arm: a difference that is not negative
-/// where it holds and where it fails, and one that is zero where it holds.
+/// The facts that a branch's test proves in each arm.
 struct Found {
-    /// Where it fails, and where it holds.
+    /// A difference that isn't negative if the test fails, and one that isn't
+    /// if it holds.
     positive: [Option<Sum>; 2],
     zero: Option<Sum>,
 }
@@ -106,11 +108,11 @@ struct Reader<'a> {
     definitions: &'a Definitions<'a>,
     word_bits: u16,
     words: Words,
-    /// What the arms of the branch being read write.
+    /// The values written in the arms of the branch being read.
     inside: HashSet<ValueId>,
-    /// Differences that are not negative, as the branches around say.
+    /// Differences that the enclosing branches prove aren't negative.
     facts: Vec<Sum>,
-    /// The instructions still to be read.
+    /// How many more instructions may be read.
     left: usize,
 }
 
@@ -127,13 +129,16 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Whether `value` is a number a word holds.
+    /// Returns whether `value` is a number that fits in a word.
     fn is_word(&self, value: ValueId) -> bool {
         matches!(self.source.class(value), Class::Word) || self.has_spare(value, 0)
     }
 
-    /// Whether `value` is a number of at least `spare` bits fewer than a
-    /// word: of two, and the difference of two such numbers has a sign.
+    /// Returns whether `value` is a number with at least `spare` bits fewer
+    /// than a word.
+    ///
+    /// If two numbers each have two spare bits, the sign of their difference
+    /// can be read from the word.
     fn has_spare(&self, value: ValueId, spare: u16) -> bool {
         let class = self.source.class(value);
         matches!(class, Class::Bounded(_))
@@ -142,7 +147,8 @@ impl<'a> Reader<'a> {
                 .is_some_and(|bits| bits + spare <= self.word_bits)
     }
 
-    /// What the branch `op` answers at `at`, where both arms do and agree.
+    /// Returns the result of the branch `op` at index `at`, if both arms can be
+    /// read and agree.
     fn answer(&mut self, op: &Op, at: usize) -> Option<Quotient> {
         let Op::If {
             condition,
@@ -155,8 +161,9 @@ impl<'a> Reader<'a> {
         let found = self.tested(condition);
         let then = self.arm(then_region, at, found.as_ref()?.positive[1].clone())?;
         let otherwise = self.arm(else_region, at, found.as_ref()?.positive[0].clone())?;
-        // Where the test finds two numbers equal, the other arm's answer is
-        // this one's too if they differ by as much.
+        // If the test finds two numbers equal, their difference is zero in the
+        // `then` arm. The results of the two arms may then differ by it, and
+        // the `else` arm's result is right for both.
         let apart = self.words.minus(&otherwise.sum, &then.sum)?;
         let agree = apart.0.is_empty()
             || found?.zero.is_some_and(|zero| {
@@ -175,14 +182,14 @@ impl<'a> Reader<'a> {
         read
     }
 
-    /// `value` as a sum that is not moved down.
+    /// Reads `value` as a sum, if it isn't shifted down.
     fn sum(&mut self, value: ValueId) -> Option<Sum> {
         let read = self.quotient(value)?;
         (read.by == 0).then_some(read.sum)
     }
 
-    /// `value` as a sum of what stands outside the branch being read, or as
-    /// a quotient of one.
+    /// Reads `value` as a sum of products of values from outside the branch, or
+    /// as a quotient of such a sum.
     fn quotient(&mut self, value: ValueId) -> Option<Quotient> {
         let whole = |sum| Quotient { sum, by: 0 };
         if let Some(number) = self.source.constant_value(value) {
@@ -198,7 +205,7 @@ impl<'a> Reader<'a> {
         let (op, at) = self.definitions.result(value)?;
         match op {
             Op::Convert { value: from } if self.keeps(from, value) => self.quotient(from),
-            // Every bit flipped is one less than the negation.
+            // Flipping every bit of `x` gives `-x - 1`.
             Op::Binary {
                 op: Binary::Xor,
                 left,
@@ -219,7 +226,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Whether converting `from` to `value` keeps the number it is.
+    /// Returns whether converting `from` to `value` keeps the number.
     fn keeps(&self, from: ValueId, value: ValueId) -> bool {
         let [held, class] = [from, value].map(|value| self.source.class(value));
         self.source.fitted.contains(&value) || held.fits(class, self.source.word())
@@ -249,8 +256,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// `apart`, or zero where it is below, where the branches around say
-    /// which.
+    /// Returns a difference that stops at zero, if the known facts show which
+    /// of its numbers is greater.
     fn difference(&self, apart: Sum) -> Option<Sum> {
         if self.is_positive(&apart) {
             return Some(apart);
@@ -259,8 +266,8 @@ impl<'a> Reader<'a> {
         self.is_positive(&opposite).then(Sum::default)
     }
 
-    /// Whether a difference of two numbers with bits to spare is not below
-    /// zero.
+    /// Returns whether a difference of two numbers is known not to be negative.
+    /// Both must have two spare bits.
     fn is_positive(&self, apart: &Sum) -> bool {
         let small = |sum: Option<Sum>| {
             let number = sum.and_then(|sum| sum.known());
@@ -287,8 +294,8 @@ impl<'a> Reader<'a> {
                     zero: None,
                 })
             }
-            // A difference stopping at zero that is zero says which of its
-            // numbers is greater.
+            // `more` monus `less` is zero exactly if `more` isn't greater than
+            // `less`.
             (
                 Relation::Equal,
                 Some(Op::Binary {
@@ -311,9 +318,11 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// What is not negative where `more` is above `less`, and where it is
-    /// not: known where both have the bits to spare that give their
-    /// difference a sign.
+    /// Returns two differences that aren't negative: one if `more` is greater
+    /// than `less`, and one if it isn't.
+    ///
+    /// They are only known if both numbers have the two spare bits that give
+    /// their difference a sign.
     fn order(&mut self, more: ValueId, less: ValueId) -> [Option<Sum>; 2] {
         if !(self.has_spare(more, 2) && self.has_spare(less, 2)) {
             return [None, None];
@@ -328,7 +337,7 @@ impl<'a> Reader<'a> {
 }
 
 struct Agree {
-    /// What each branch answers, by the first of its results.
+    /// The results of each branch, keyed by its first result.
     sums: HashMap<ValueId, Vec<Quotient>>,
     words: Words,
 }
@@ -343,7 +352,9 @@ impl Pass for Agree {
                 b.convert(Class::Word, rebuild.value(value))
             });
             if by > 0 {
-                // With half of all a word holds added, none is below zero.
+                // The shift fills with zeros. Adding half of the word's range
+                // first makes every number nonnegative, and the same amount,
+                // shifted, is subtracted afterwards.
                 let half = self.words.mask / 2 + 1;
                 let [more, less] = [half, half >> by].map(|half| b.constant(Class::Word, half));
                 sum = b.binary(Binary::Add, sum, more);

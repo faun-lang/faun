@@ -1,14 +1,16 @@
-//! Sums of products, modulo the word a target calculates in, by which what
-//! the arms of a branch answer is compared.
+//! Sums of products, calculated modulo the target's word. They are used to
+//! test whether the arms of a branch compute the same number.
 
 use super::{Binary, Builder, Class, ValueId};
 
-/// The most products a sum is followed with.
+/// A sum with more products than this isn't followed any further.
 const MOST_TERMS: usize = 6;
 
-/// Products of `A`s and how many of each, modulo the word: in order, each
-/// product's factors in order, and none taken zero times. The empty product
-/// is one.
+/// Products of factors `A`, each with the number of times it is added, modulo
+/// the word.
+///
+/// The products are sorted, and so are the factors in each. No product has the
+/// number zero. The product without factors is one.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Sum<A>(pub(super) Vec<(Vec<A>, u64)>);
 
@@ -23,7 +25,7 @@ impl<A> Sum<A> {
         Self(vec![(vec![factor], 1)])
     }
 
-    /// The number it is, where it has no factors.
+    /// Returns the value of the sum if it is a constant.
     pub(super) const fn known(&self) -> Option<u64> {
         match self.0.as_slice() {
             [] => Some(0),
@@ -33,7 +35,7 @@ impl<A> Sum<A> {
     }
 }
 
-/// The arithmetic of a word, which wraps.
+/// Arithmetic that wraps at the size of a word.
 #[derive(Clone, Copy)]
 pub(super) struct Words {
     pub(super) mask: u64,
@@ -77,7 +79,7 @@ impl Words {
         self.collected(terms.collect())
     }
 
-    /// `left`, and `right` taken `times`.
+    /// Returns `left + right * times`.
     pub(super) fn plus<A: Copy + Ord>(
         self,
         left: &Sum<A>,
@@ -93,8 +95,9 @@ impl Words {
         self.plus(left, right, u64::MAX)
     }
 
-    /// `sum` worked out in words, each factor being what `word` says. What
-    /// is taken off goes last, so that there is something to take it from.
+    /// Writes instructions that compute `sum`, where `word` gives the value of
+    /// each factor. Products are subtracted last, after there is something to
+    /// subtract them from.
     pub(super) fn written<A: Copy>(
         self,
         b: &mut Builder,

@@ -1,14 +1,18 @@
-//! Generates random programs that pass files around, and checks that every
-//! path through each one consumes each file exactly once.
+//! Generates random programs that pass files around, and checks that every path
+//! through each one consumes each file exactly once.
 //!
-//! Each program opens one to three files and passes them to `run!`, whose
-//! body reads them, closes them, passes them to helpers, groups them in
+//! Each program opens one to three files and passes them to `run!`. The body of
+//! `run!` reads them, closes them, passes them to helpers, groups them in
 //! tuples, lists, a `Chain`, a `Result` or a `Bundle`, and branches on a
-//! `Bool`. Some bodies are then broken on one path: a file is left open,
-//! consumed twice, or read after it was consumed or moved. The checker must
-//! reject each broken program and accept each whole one. A whole one, run,
-//! must leave no file open and use none it closed, which catches a wrong
-//! acceptance even where the generator is wrong.
+//! `Bool`.
+//!
+//! Some bodies are then broken on one path: a file is left open, consumed
+//! twice, or read after it was consumed or moved. The checker must reject each
+//! broken program and accept the others.
+//!
+//! An accepted program is also run. It must leave no file open and use none
+//! that it closed. This finds a program that the checker shouldn't have
+//! accepted, even if the generator made it by mistake.
 
 use std::fmt::Write as _;
 
@@ -24,8 +28,8 @@ enum Kind {
     Tuple(Box<Self>, Box<Self>),
     Chain,
     Result,
-    /// `Bundle` and `Wrapper` refer to each other, as two types do when one
-    /// contains a file through the other.
+    /// `Bundle` and `Wrapper` refer to each other, so each can contain a file
+    /// through the other.
     Bundle,
     Wrapper,
 }
@@ -51,7 +55,8 @@ enum Step {
 }
 
 impl Step {
-    /// Includes the names moved into another value.
+    /// Returns the names that this step closes, passes on or moves into another
+    /// value.
     fn consumed_names(&self) -> Vec<String> {
         match self {
             Self::Read(_) | Self::Peek(_) => Vec::new(),
@@ -75,7 +80,7 @@ impl Step {
         }
     }
 
-    /// Whether this step closes what it consumes rather than moving it.
+    /// Returns whether this step closes what it consumes. Other steps move it.
     const fn is_consuming(&self) -> bool {
         matches!(
             self,
@@ -156,8 +161,8 @@ impl BodyBuilder<'_> {
 
     fn draw_step(&mut self, open: &mut Vec<Owned>) -> Step {
         loop {
-            // Types that refer to each other are drawn twice as often:
-            // containing a file through the other is the subtlest case.
+            // Types that refer to each other are drawn twice as often, because
+            // a file inside the other type is the hardest case to check.
             let choice = self.draw.below(20);
             let drawn = match choice {
                 0..=5 => self.draw_file_step(choice, open),
@@ -362,8 +367,9 @@ fn consume_again(name: &str, kind: &Kind, name_count: &mut usize) -> Step {
     }
 }
 
-/// Returns false where `block` cannot be broken as `broken` says. `open`
-/// contains the names live where `block` begins.
+/// Breaks `block` in the way that `broken` names, and returns false if that
+/// isn't possible. `open` contains the names that are live at the start of
+/// `block`.
 fn break_one(
     draw: &mut Draw,
     block: &mut Block,
@@ -475,8 +481,8 @@ fn spell_step(step: &Step, at: usize) -> String {
     }
 }
 
-/// The last line is the block's result. `next` numbers what each line
-/// binds.
+/// The last line is the result of the block. `next` numbers the names that the
+/// lines bind.
 fn spell_block(block: &Block, indent: usize, next: &mut usize) -> String {
     let pad = " ".repeat(indent);
     let mut written = String::new();

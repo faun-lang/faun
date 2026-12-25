@@ -58,6 +58,10 @@ instructions can form a longer dependency chain.
 - **Load spilled values before a loop only if it is a counting loop.** A loop
   that probes a hash table runs about one round each time it is entered, so
   loading before every loop made the tally probes slower.
+- **Before a loop, move values out of the registers its instructions need.** On
+  x86-64, `mulx` reads a factor in rdx. A value that was in rdx when the loop
+  started was moved away and back in every round. Moving it once, before the
+  loop, saved up to 8.6% of the instructions of probes that hash or sum.
 - **If every path spills a value, store it once, at its definition.** The store
   runs as often as one beside each call would, and takes less code.
 - **Split counted walks.** Without it, probes burn up to ten times the fuel on
@@ -98,6 +102,9 @@ change before trying again.
 - **Testing a natural's tag in place instead of copying first.** 1.8% more
   instructions on inflate. The copy is the allocator moving the value off the
   next edge.
+- **Counting a read after an inner loop as a read by the outer loop,** when
+  choosing what to spill before the outer loop. queens ran 6.8% more
+  instructions, strsort 2.3% and inflate 0.8%.
 - **A peephole joining a copy and the sum after it.** It never matched: only
   allocation can put a sum's result in another register.
 - **Merging branches on one condition by computing everything each

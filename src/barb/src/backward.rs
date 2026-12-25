@@ -1,24 +1,22 @@
-//! What a bound on an operation's answer says of its operands.
+//! Narrows the operands of an operation from a bound on its result.
 //!
-//! A guard narrows what it compares: `n >= 2.pow(high)` holding says the
-//! power is at most `n`. The power is evaluated from `high`, so a bound on
-//! it is a bound on `high` too, `high <= log2(n)`; and a quotient below `k`
-//! says its dividend is below `k` times the divisor. The solver relates
-//! two values only by which is smaller, so this narrows the operands of a
-//! product, a quotient, a remainder or a power by intervals alone, wherever
-//! a result is narrowed (`docs/ranges.md`).
+//! A guard narrows the values it compares. If `n >= 2.pow(high)` holds, the
+//! power is at most `n`, so `high <= log2(n)`. If a quotient is below `k`, its
+//! dividend is below `k` times the divisor. The solver only relates two values
+//! by which is smaller. This module uses intervals to narrow the operands of an
+//! operation whose result was narrowed ([ranges](../../../docs/ranges.md)).
 //!
-//! Each rule answers, given the result `r = a op b` lies within `result_bounds` and
-//! its operands within `a` and `b`, intervals each operand must lie within
-//! for that to be so. A rule may give back what it was given; it must
-//! never give less than every operand value for which the result is in
-//! `result_bounds`, since a bound too narrow compiles a word that can overflow.
+//! Each rule takes the result `r = a op b` with its interval, and the intervals
+//! of `a` and `b`. It returns an interval for each operand. The interval must
+//! contain every operand value that can give a result in `result_bounds`. If it
+//! were too narrow, the compiler could choose a word that overflows. It may be
+//! wider than necessary.
 
 use super::facts::Operation;
 use crate::Bounds;
 
-/// The naturals from `low` to `high`, a greatest past `u64` being no
-/// bound; nothing where the least is past the greatest.
+/// Returns the bounds from `low` to `high`, or `NOTHING` if `high < low`. A
+/// `high` that doesn't fit in a `u64` becomes no upper bound.
 fn between(low: u128, high: Option<u128>) -> Bounds {
     let bounds = Bounds {
         low: u64::try_from(low).unwrap_or(u64::MAX),
@@ -39,14 +37,13 @@ fn low(bounds: Bounds) -> u128 {
     u128::from(bounds.low)
 }
 
-/// The numbers from `least` up to `most` whose remainder by `m` lies from
-/// `rl` up to `rh`, as an interval: from the least such to the greatest.
+/// Returns the interval from the least to the greatest number in `least..=most`
+/// whose remainder by `m` is in `rl..=rh`.
 fn residues(least: u128, most: Option<u128>, m: u128, rl: u128, rh: Option<u128>) -> Bounds {
     let rh = rh.map_or(m - 1, |rh| rh.min(m - 1));
     if rl > rh {
         return Bounds::NOTHING;
     }
-    // The least number from `least` whose remainder is within.
     let (q, r) = (least / m, least % m);
     let low = if r < rl {
         q * m + rl
@@ -55,7 +52,6 @@ fn residues(least: u128, most: Option<u128>, m: u128, rl: u128, rh: Option<u128>
     } else {
         least
     };
-    // The greatest number up to `most` whose remainder is within.
     let high = most.and_then(|most| {
         let (q, r) = (most / m, most % m);
         if r > rh {
@@ -98,8 +94,10 @@ const fn log_ceiling(base: u128, n: u128) -> u128 {
     exponent
 }
 
-/// Round the endpoints inward. Only a square constrains one factor by
-/// both endpoints. Equal intervals alone do not imply equal factors.
+/// Returns the bounds of a number whose square is in `square`, rounded inward.
+///
+/// This holds only for a square. In `x * y`, equal intervals for `x` and `y`
+/// don't make the two values equal.
 pub(super) fn square_root(square: Bounds) -> Bounds {
     let floor = square.low.isqrt();
     Bounds {
@@ -119,8 +117,8 @@ impl OperandBounds {
     }
 }
 
-/// Intervals `a` and `b` lie within where `a op b` lies within `result_bounds`, or
-/// nothing where no rule says anything.
+/// Returns intervals for `a` and `b`, given that `a op b` is in
+/// `result_bounds`. Returns nothing if there is no rule for `op`.
 #[expect(
     clippy::too_many_lines,
     reason = "one rule for each operation, each short"
@@ -147,8 +145,8 @@ pub(super) fn operands(
                 rh.map(|rh| rh.saturating_sub(low(a))),
             ),
         )),
-        // `r = max(a - b, 0)`: `a <= r + b` always, `b >= a - r` always;
-        // and where `r >= 1`, `a = r + b` exactly.
+        // `r = max(a - b, 0)`, so `a <= r + b` and `b >= a - r`. If `r >= 1`,
+        // then `a = r + b` exactly.
         Operation::Monus => {
             let a_high = rh.zip(high(b)).map(|(rh, bh)| rh + bh);
             let b_low = low(a).saturating_sub(rh.unwrap_or(u128::MAX));
@@ -161,9 +159,9 @@ pub(super) fn operands(
                 Some(OperandBounds::new(between(0, a_high), between(b_low, None)))
             }
         }
-        // `r = a * b`. Where `r >= 1`, neither is zero. Where the other
-        // is at least `m`, this one is at most `r / m`; where the other is
-        // at most `m`, this one is at least `r / m`, rounded up.
+        // `r = a * b`. If `r >= 1`, neither factor is zero. If one factor is at
+        // least `m`, the other is at most `r / m`. If one is at most `m`, the
+        // other is at least `r / m`, rounded up.
         Operation::Mul => {
             let side = |other: Bounds| -> Bounds {
                 let least = if rl >= 1 {
@@ -184,9 +182,8 @@ pub(super) fn operands(
             };
             Some(OperandBounds::new(side(b), side(a)))
         }
-        // `r = a / b`, zero where `b` is. Where `r >= 1`, `b >= 1`; then
-        // `r * b <= a < (r + 1) * b`, so `a` lies within `r` times `b`'s
-        // least and one less than `r + 1` times its most.
+        // `r = a / b`, which is zero if `b` is zero. If `b >= 1`, then
+        // `r * b <= a < (r + 1) * b`.
         Operation::Div => {
             let b_least = u128::from(rl >= 1);
             if b.low == 0 && rl == 0 {
@@ -197,10 +194,9 @@ pub(super) fn operands(
                 .zip(high(b))
                 .and_then(|(rh, bh)| (rh + 1).checked_mul(bh))
                 .map(|most| most - 1);
-            // Where `b` may be zero the quotient is zero, which says
-            // nothing of `a` but where `r >= 1` rules it out.
+            // If `b` can be zero, a quotient of zero says nothing about `a`. A
+            // quotient of at least one shows that `b` isn't zero.
             let a_most = if b.low == 0 && rl == 0 { None } else { a_most };
-            // `b <= a / r` where `r >= 1`.
             let b_most = if rl >= 1 {
                 high(a).map(|ah| ah / rl)
             } else {
@@ -211,11 +207,10 @@ pub(super) fn operands(
                 between(b_least, b_most),
             ))
         }
-        // `r = a % b`, `a` where `b` is zero: `r <= a` always, and where
-        // `b >= 1`, `b > r`. Where `b` is a number `m`, `a`'s remainder lies
-        // within `r`'s bounds, so `a` lies between the least number from its
-        // own least, and the greatest up to its own most, whose remainder by
-        // `m` does: `n % 8 < 7` with `n <= 63` says `n <= 62`.
+        // `r = a % b`, which is `a` if `b` is zero. So `r <= a`, and `r < b` if
+        // `b >= 1`. If `b` is a known `m`, the bounds of `a` can move inward to
+        // numbers whose remainder is in the bounds of `r`. For example,
+        // `n % 8 < 7` and `n <= 63` give `n <= 62`.
         Operation::Mod => {
             let b_least = if b.low >= 1 { rl + 1 } else { 0 };
             let a_bounds = match high(b) {
@@ -224,12 +219,13 @@ pub(super) fn operands(
             };
             Some(OperandBounds::new(a_bounds, between(b_least, None)))
         }
-        // `r = a & b <= each`, and `r = a | b >= each`.
+        // `a & b` is at most each operand, and `a | b` is at least each
+        // operand.
         Operation::And => Some(OperandBounds::new(between(rl, None), between(rl, None))),
         Operation::Or => Some(OperandBounds::new(between(0, rh), between(0, rh))),
-        // `r = a ^ b`, one where `b` is zero. With `a >= 2`, `a^b` grows
-        // with `b`, so `b` lies between the logs of `r`'s bounds by `a`'s
-        // most and least; with `b >= 1`, `a <= r`.
+        // `r = a ^ b`. If `a >= 2`, the power grows with `b`, so `b` is between
+        // two logarithms of the bounds of `r`: the lower one uses the greatest
+        // `a`, and the upper one uses the least. If `b >= 1`, then `a <= r`.
         Operation::Pow => {
             let exponent = if a.low >= 2 {
                 let most = rh.map(|rh| log_floor(low(a), rh));
@@ -261,8 +257,8 @@ mod tests {
             && bounds.high.is_none_or(|high| *value <= BigUint::from(high))
     }
 
-    /// Values at the edges: zero, one, powers of two and their
-    /// neighbours, near the most a `u64` holds, and past it.
+    /// Returns small numbers, powers of two and their neighbours, and numbers
+    /// around and above the largest `u64`.
     fn edges() -> Vec<BigUint> {
         let mut values: Vec<BigUint> = (0u64..=20).map(BigUint::from).collect();
         for shift in [7u32, 8, 15, 16, 31, 32, 52, 53, 62, 63] {
@@ -290,8 +286,8 @@ mod tests {
         }
     }
 
-    /// An interval with ends drawn from `values`, the greatest sometimes
-    /// none.
+    /// Returns an interval between two of `values`, sometimes without an upper
+    /// bound.
     fn interval(random: &mut Lcg, values: &[BigUint]) -> Bounds {
         let as_u64 = |value: &BigUint| u64::try_from(value).unwrap_or(u64::MAX);
         let (first, second) = (
@@ -314,9 +310,9 @@ mod tests {
         }
     }
 
-    /// For every operation, operands drawn from the edges and intervals
-    /// drawn round them: wherever the result lies in the result's interval,
-    /// each operand lies in what the rule narrowed it to.
+    /// Checks random operands and intervals for each operation. If the result
+    /// is in its interval, each operand must be in the interval that the rule
+    /// returns.
     #[test]
     #[expect(
         clippy::too_many_lines,
@@ -339,8 +335,8 @@ mod tests {
         let values = edges();
         let mut random = Lcg(17);
         let mut checked = 0;
-        // Many intervals contain the same operands. Compute each exact
-        // power once, but still test every interval that contains it.
+        // Many intervals contain the same operands, so compute each exact power
+        // only once.
         let mut powers = std::collections::BTreeMap::new();
         for _ in 0..1200 {
             let op = operations[random.next(operations.len())];
@@ -358,8 +354,8 @@ mod tests {
             };
             for x in values.iter().filter(|x| contains(a, x)) {
                 for y in values.iter().filter(|y| contains(b, y)) {
-                    // A power past what `calculate` evaluates is past any
-                    // bound too.
+                    // `calculate` returns nothing for a power that is too large
+                    // to evaluate. Such a power is above every finite bound.
                     let calculated;
                     let result = if op == Operation::Pow {
                         powers
@@ -398,7 +394,7 @@ mod tests {
             second: exponent, ..
         } = operands(Operation::Pow, result_bounds, two, Bounds::ANY).unwrap();
         assert_eq!(exponent.high, Some(20));
-        // A base of zero or one says nothing of its exponent.
+        // If the base may be zero or one, the power doesn't limit the exponent.
         let small = Bounds {
             low: 0,
             high: Some(1),
@@ -438,7 +434,6 @@ mod tests {
         let OperandBounds { first: x, .. } =
             operands(Operation::Mul, result_bounds, Bounds::ANY, Bounds::at(8)).unwrap();
         assert_eq!(x.high, Some(12));
-        // A factor that may be zero bounds nothing.
         let OperandBounds { first: x, .. } = operands(
             Operation::Mul,
             result_bounds,

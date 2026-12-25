@@ -1,7 +1,7 @@
-# A loop putting into a list held in a `Result`, whose state holds the
-# list's start and length before its buffer and two other numbers after
-# it: the buffer was copied on entry with those two numbers taken for its
-# start and length, and the x86-64 image died on a signal. Seed 7305960.
+# A loop writes into a list held in a `Result`. The loop's state holds the
+# list's start and length before its buffer, and two other numbers after it. The
+# copy of the buffer on entry used those two numbers as the start and length,
+# and the x86-64 program died on a signal.
 
 package {}
 

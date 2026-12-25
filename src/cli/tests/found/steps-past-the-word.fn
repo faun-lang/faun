@@ -1,5 +1,5 @@
-# Two steps of a sum were read as one past the 6502's word, 65536, which
-# no 16-bit word holds, so the build stopped.
+# The compiler combined two steps of this sum into a single step of 65536. The
+# 6502 has 16-bit words, which can't hold that number, so the build failed.
 
 package {}
 

@@ -1,21 +1,21 @@
-//! A directory of source files a test writes, removed when dropped, and
-//! the small standard library the frontend's own tests load beside it.
+//! A directory of source files for a test, which is removed when dropped. It
+//! can also hold the small standard library that the frontend's own tests use.
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// How many directories this process has made, so two made in the same
-/// nanosecond differ.
+/// The number of directories that this process has made. It tells apart two
+/// made in the same nanosecond.
 static MADE: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    /// A directory of its own, named after `name`: the process and a count
-    /// keep tests run side by side, as nextest runs them, from sharing one
-    /// and removing it under each other.
+    /// Creates a directory with `name`, the process and a count in its name.
+    /// Tests can run at the same time, as in nextest, and must not share a
+    /// directory, or one would remove it while another uses it.
     pub(crate) fn new(name: &str) -> Self {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -28,7 +28,7 @@ impl Scratch {
         Self(root)
     }
 
-    /// `source` written at `name`, and where.
+    /// Writes `source` to the file `name` and returns its path.
     pub(crate) fn write(&self, name: &str, source: &str) -> PathBuf {
         let path = self.0.join(name);
         if let Some(parent) = path.parent() {
@@ -38,9 +38,11 @@ impl Scratch {
         path
     }
 
-    /// A standard library of `Bool`, `Order`, `Nat`, `Int`, `U8`, `List`,
-    /// `Result` and `Str`, each with only the methods literals, patterns
-    /// and comparisons need, all of them in its prelude: its root.
+    /// Writes a small standard library and returns its root.
+    ///
+    /// It has `Bool`, `Order`, `Nat`, `Int`, `U8`, `List`, `Result` and `Str`,
+    /// with only the methods that literals, patterns and comparisons need. Its
+    /// prelude exports all of them.
     pub(crate) fn standard(&self) -> PathBuf {
         self.write("bool.fn", "export {Bool.*}\nBool : [False, True].(not : Bool -> Bool\nnot(False) -> True\nnot(True) -> False\nand : (Bool, Bool) -> Bool\nand(True, True) -> True\nand(_, _) -> False\nor : (Bool, Bool) -> Bool\nor(False, False) -> False\nor(_, _) -> True)\n");
         self.write("nat.fn", "export {Nat.*}\nNat : [Zero, Succ(Nat)].(add : (Nat, Nat) -> Nat\nadd(0, y) -> y\nadd(Succ(n), y) -> Succ(n.add(y)))\n");

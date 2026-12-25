@@ -165,7 +165,8 @@ impl<'a> Checker<'a> {
         self.names.variables.clear();
     }
 
-    /// Recursive calls share provisional types until all clauses have been checked.
+    /// Infers a group of mutually recursive definitions. Their recursive calls
+    /// share provisional types until all the clauses are checked.
     fn infer_component(
         &mut self,
         functions: &[&'a n::Function],
@@ -182,8 +183,8 @@ impl<'a> Checker<'a> {
         self.close_parameters(functions, &monotypes)?;
         self.check_results(functions, &monotypes)?;
         let bounds = self.component_bounds(functions, marks)?;
-        // What waits on a top-level value is decided by its uses, not by each
-        // call.
+        // The uses of a top-level value decide its type. A type that depends on
+        // the value must stay the same in every call.
         let mut fixed = self.fixed(&names);
         fixed.extend(self.held_variables(self.work.pending_methods.len()));
         self.generalize_component(functions, methods, &monotypes, bounds, &fixed);
@@ -203,7 +204,8 @@ impl<'a> Checker<'a> {
             parameter_counts::check(function, self.symbols)?;
             let ty = if let Some(signature) = self.env.partial.get(name).cloned() {
                 let ty = self.signed_type(&signature, &mut HashMap::default());
-                // Each `*` is the caller's, as in a signature without `_`.
+                // The caller chooses what each `*` stands for, as in a
+                // signature without `_`.
                 let (ty, rests) = self.env.infer.rigid_rests(ty);
                 self.work.partial_rests.extend(rests);
                 ty
@@ -303,7 +305,7 @@ impl<'a> Checker<'a> {
         functions: &[&n::Function],
         marks: Marks,
     ) -> Result<HashMap<Symbol, Vec<Bound>>, PassError> {
-        // Resolve bound types so instantiation freshens all their
+        // Resolve the types in bounds, so that instantiation replaces all their
         // variables.
         let mut bounds = self.inferred_bounds(marks)?;
         for RequiredBound { bound, .. } in &mut bounds {
@@ -351,7 +353,8 @@ impl<'a> Checker<'a> {
             if self.work.held.contains(&name)
                 && let View::Function(_, result) = ty.view()
             {
-                // Resolved now, so later uses do not show through.
+                // Resolve the type now, so that a later use of the value can't
+                // change it.
                 self.work
                     .values
                     .insert(name, self.env.infer.resolve(result));
@@ -383,12 +386,11 @@ impl<'a> Checker<'a> {
             ty: opened,
             replacements: rigid,
         } = self.env.infer.skolemize(&scheme);
-        // The body answers the closed rows it writes, and specialization
-        // gives each value it returns in the rows its caller chose.
+        // The body returns values in the closed rows that it writes.
+        // Specialization converts each of them to the row that the caller
+        // chose.
         let ty = closed_result(opened);
         let opened = (ty != opened).then_some(opened);
-        // Check each clause with the signature's rigid variables and written
-        // bounds.
         self.work.current = self
             .env
             .bounds
@@ -529,7 +531,7 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// `ty` with each row its result gives a caller closed, as written.
+/// Closes each tag row in the result of `ty` that the caller could extend.
 fn closed_result(ty: Ty) -> Ty {
     fn close(ty: Ty) -> Ty {
         if !ty.has_variables() {

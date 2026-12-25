@@ -1,16 +1,17 @@
-//! What each arm of a branch appends, put straight after the list it goes on.
+//! Appends what each arm of a branch builds directly to the list it is added
+//! to.
 //!
-//! `flat_map` appends what its function answers, which is often a branch
-//! between a few short literals. Each would be built in a buffer of its own,
-//! copied after the list and thrown away.
+//! `flat_map` appends the result of its function, which is often a branch
+//! between a few short literals. Without this pass, each literal is built in a
+//! buffer of its own, copied to the end of the list and freed.
 //!
 //! ```text
 //! piece = if c then [] else [x]           list = if c then list
 //! list = extend list, piece                      else append list, x
 //! ```
 //!
-//! Every arm must answer a list of a known length. One too long to append an
-//! element at a time is still built and copied, in its own arm.
+//! Every arm must yield a list of known length. An arm whose list is too long
+//! to append one element at a time still builds it and copies it.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -21,11 +22,11 @@ use super::{
     ValueId,
 };
 
-/// The most elements an arm appends one at a time.
+/// The most elements that an arm appends one at a time.
 const SHORT: usize = 4;
 
-/// `source` with what each arm of a branch builds only to be appended put
-/// after the list there, if there is such a branch.
+/// Moves the append into the arms of each branch that builds a short list only
+/// to append it. Returns `None` if there is no such branch.
 #[must_use]
 pub(super) fn append_arms(source: &Program) -> Option<Program> {
     if !source
@@ -47,17 +48,17 @@ pub(super) fn append_arms(source: &Program) -> Option<Program> {
     (!plans.arms.is_empty()).then(|| rewrite::rebuild(source, &mut plans))
 }
 
-/// What one arm appends.
 enum Literal {
-    /// The fields of each element, first to last.
+    /// The operands of each push, from the first element to the last.
     Elements(Vec<Range>),
-    /// A list copied whole: one laid out with the program, or a long one.
+    /// A list that is copied as a whole, because it is a constant or has too
+    /// many elements.
     Whole(BufferSlice),
 }
 
 struct Arm {
-    /// Which of the values the arm answers is the list's buffer. Its start
-    /// is next.
+    /// The position of the list's buffer among the values that the arm yields.
+    /// Its start is the next value.
     at: usize,
     onto: BufferSlice,
     shape: ShapeId,
@@ -66,19 +67,19 @@ struct Arm {
 
 #[derive(Default)]
 struct Plans {
-    /// By where the values the arm answers are stored.
+    /// The arms to change, by the pool position of the values they yield.
     arms: HashMap<u32, Arm>,
-    /// The buffer and start a branch answers, by the appended buffer.
+    /// For each appended buffer that is no longer built, the buffer and start
+    /// that the branch now yields.
     appended: HashMap<ValueId, [ValueId; 2]>,
 }
 
-/// `piece` appended to `onto`.
 #[derive(Clone, Copy)]
 struct Join {
     onto: BufferSlice,
     piece: BufferSlice,
     shape: ShapeId,
-    /// The buffer it answers.
+    /// The buffer that the append returns.
     result: ValueId,
 }
 
@@ -91,7 +92,7 @@ struct Reader<'a> {
 impl Plans {
     fn region(&mut self, reader: &Reader<'_>, region: RegionId) {
         let source = reader.source;
-        // The last branch, with only arithmetic since.
+        // The most recent branch, if only arithmetic follows it.
         let mut branch: Option<(Op, &[ValueId])> = None;
         let mut since: Vec<ValueId> = Vec::new();
         for (&op, results) in source.walk(region) {
@@ -128,7 +129,8 @@ impl Plans {
         }
     }
 
-    /// Plan to append in the arms of `branch` what `join` appends after it.
+    /// Plans to do `join` in the arms of the branch before it, if every arm
+    /// yields a suitable list.
     fn join(&mut self, reader: &Reader<'_>, (op, answers): (Op, &[ValueId]), join: Join) {
         let Join {
             onto, piece, shape, ..
@@ -161,8 +163,9 @@ impl Literal {
 }
 
 impl Reader<'_> {
-    /// Whether every arm of `op` answers a literal as `piece`, one of its
-    /// `answers` that only the append reads. Each is added to `found`.
+    /// Returns whether every arm of `op` yields a list of known length as
+    /// `piece`, which must be read only by the append. Adds each arm's list to
+    /// `found`.
     fn answers_literals(
         &self,
         op: &Op,
@@ -196,7 +199,7 @@ impl Reader<'_> {
                     return false;
                 };
                 if end.exit != Exit::Yield {
-                    // It never reaches the append.
+                    // This arm leaves without reaching the append.
                     return true;
                 }
                 let values = self.source.values(end.values);
@@ -205,7 +208,7 @@ impl Reader<'_> {
                     found.push((end.values, at, literal));
                     return true;
                 }
-                // A branch at the arm's end may answer it.
+                // The arm may end in another branch that yields the list.
                 self.source
                     .walk(arm)
                     .next_back()
@@ -220,7 +223,8 @@ impl Reader<'_> {
         if count > SHORT || matches!(self.definitions.op(slice.buffer), Some(Op::Known(_))) {
             return Some(Literal::Whole(slice));
         }
-        // The last element is pushed first.
+        // A list is built by pushing onto its front, so the last element is
+        // pushed first.
         let mut elements = Vec::with_capacity(count);
         let mut rest = slice;
         for left in (0..count).rev() {
@@ -249,7 +253,8 @@ impl Reader<'_> {
 }
 
 impl Arm {
-    /// The list with the arm's elements after it.
+    /// Appends the arm's list to the target list, and returns the new buffer
+    /// and start.
     fn append(&self, rebuild: &Rebuild<'_>, b: &mut Builder) -> [ValueId; 2] {
         let renamed = |slice: BufferSlice| {
             BufferSlice::read(&slice.operands().map(|value| rebuild.value(value)))

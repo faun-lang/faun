@@ -1,8 +1,10 @@
-//! Patterns with alternatives, or that name one constructor of several.
+//! Specializes patterns that have alternatives, or that name one constructor of
+//! several.
 //!
-//! A clause or an arm gets a row for each choice of its alternatives. A
-//! lambda is a function of one clause, and a binding of such a pattern is an
-//! `is` of one arm, which coverage has shown to match every value.
+//! A clause or an arm gets a row for each choice of its alternatives. A lambda
+//! is a function with one clause. A binding with such a pattern becomes an `is`
+//! with one arm, and the coverage check has shown that the arm matches every
+//! value.
 
 use super::{
     Arm, Binding, Body, Defect, Expr, ExprKind, GuardedPattern, HashMap, LocateDefect, ModuleId,
@@ -11,8 +13,8 @@ use super::{
 };
 
 impl Specializer<'_> {
-    /// A row for each choice of the alternatives in `patterns`, which runs its
-    /// literal tests before `guard`.
+    /// Returns a row for each choice of the alternatives in `patterns`. The
+    /// tests of a row's literals run before `guard`.
     pub(super) fn rows(
         &mut self,
         site: ModuleSite,
@@ -44,7 +46,7 @@ impl Specializer<'_> {
         Ok(rows)
     }
 
-    /// The rows of an `is` or of an arm, which has one pattern.
+    /// Returns the rows of an `is` or of an arm, which has one pattern.
     pub(super) fn guarded_rows(
         &mut self,
         site: ModuleSite,
@@ -63,9 +65,11 @@ impl Specializer<'_> {
         Ok(rows.into_iter().map(only).collect())
     }
 
-    /// The lines of `body`, its value given at `target` if there is one. The
-    /// lines after `P = value` are the arm of `value is (P then …)` where `P`
-    /// tells constructors apart.
+    /// Specializes the lines of a body. If `target` is given, the value is
+    /// built at that type.
+    ///
+    /// If the pattern of a line `P = value` tells constructors apart, the lines
+    /// after it become the arm of `value is (P then …)`.
     pub(super) fn lines(
         &mut self,
         module: ModuleId,
@@ -88,7 +92,9 @@ impl Specializer<'_> {
                 });
                 continue;
             }
-            // The value may leave the body, which a matched one cannot.
+            // The value may contain a `?` or a `return` that leaves the body.
+            // That works in a binding but not in the subject of a match, so
+            // bind the value first.
             let whole = h::LocalId(self.test_locals);
             self.test_locals += 1;
             let subject = Expr {
@@ -130,9 +136,11 @@ impl Specializer<'_> {
         Ok(Body { bindings, result })
     }
 
-    /// Whether `pattern` has alternatives, or names a constructor of a type
-    /// with others. Coverage accepts a lone one only where the others have no
-    /// values, as `Error` of `Result(a, [])`.
+    /// Returns whether `pattern` has alternatives, or names one constructor of
+    /// a type that has several.
+    ///
+    /// The coverage check accepts a binding that names one of several only if
+    /// the others have no values, such as the `Error` of `Result(a, [])`.
     fn tells_apart(&self, pattern: &t::Pattern, ty: Type) -> Result<bool, Defect> {
         let parts: Vec<(&t::Pattern, Type)> = match (pattern, ty.kind()) {
             (t::Pattern::Or(_), _) => return Ok(true),

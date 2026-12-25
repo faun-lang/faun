@@ -157,7 +157,8 @@ fn function_entries<R: Register>(code: &Code<R>) -> Vec<Vec<BlockId>> {
 pub(super) struct Loops {
     /// The numbers of the loops that contain each block.
     around: Vec<Vec<usize>>,
-    heads: Vec<bool>,
+    /// The number of the loop that each block is the head of.
+    headed: Vec<Option<usize>>,
 }
 
 impl Loops {
@@ -192,12 +193,17 @@ impl Loops {
         }
         Self {
             around,
-            heads: numbers.iter().map(Option::is_some).collect(),
+            headed: numbers,
         }
     }
 
     pub(super) fn is_head(&self, block: BlockId) -> bool {
-        self.heads[block.index()]
+        self.headed[block.index()].is_some()
+    }
+
+    /// Whether the loop that starts at `head` contains `block`.
+    pub(super) fn contains(&self, head: BlockId, block: BlockId) -> bool {
+        self.headed[head.index()].is_some_and(|number| self.around[block.index()].contains(&number))
     }
 
     pub(super) fn is_in_loop(&self, block: BlockId) -> bool {

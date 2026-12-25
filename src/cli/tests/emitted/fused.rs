@@ -20,8 +20,9 @@ fn fma_is_one_instruction_on_aarch64() {
     assert!(!emitted.has("F64.fma") && !emitted.has("F32.fma"));
 }
 
-/// FMA3 is past x86-64's baseline, so each call asks what the start found
-/// and keeps the definition for a processor without it.
+/// FMA3 isn't in the x86-64 baseline. So each call checks what the program
+/// found out about the processor at its start, and the definition is kept for a
+/// processor without FMA3.
 #[test]
 fn fma_asks_the_processor_at_x86_64_v1() {
     let emitted = Emitted::of_level(Stage::Target, "x86-64-v1", FUSED);
@@ -31,8 +32,8 @@ fn fma_asks_the_processor_at_x86_64_v1() {
     assert_eq!(main.calls("F64.fma") + main.calls("F32.fma"), 2, "{main:?}");
 }
 
-/// From x86-64-v3, the default, every processor has FMA3, so nothing is
-/// asked.
+/// Every processor from x86-64-v3, the default level, has FMA3, so nothing is
+/// checked.
 #[test]
 fn fma_is_one_instruction_from_x86_64_v3() {
     for emitted in [
@@ -45,7 +46,7 @@ fn fma_is_one_instruction_from_x86_64_v3() {
     }
 }
 
-/// x86-64-v2 has `popcnt` but not FMA3, so the question stays.
+/// x86-64-v2 has `popcnt` but not FMA3, so the check stays.
 #[test]
 fn fma_asks_the_processor_at_x86_64_v2() {
     let emitted = Emitted::of_level(Stage::Target, "x86-64-v2", FUSED);
@@ -71,8 +72,8 @@ const PRODUCT_ERROR: &str = "
     )
 ";
 
-/// Where `fma` is one instruction, a product's error is the product and a
-/// fused multiply-subtract of it; `x * x` is the other product.
+/// If `fma` is one instruction, the error of a product takes the product and a
+/// fused multiply-subtract. The other product in the count is `x * x`.
 #[test]
 fn product_error_is_two_instructions_with_fma() {
     for emitted in [
@@ -87,9 +88,11 @@ fn product_error_is_two_instructions_with_fma() {
     }
 }
 
-/// Below x86-64-v3 a product's error asks what the start found, as `fma`
-/// does. Without FMA3 it is Dekker's product, inline, and the definition
-/// runs only past Dekker's range.
+/// Below x86-64-v3, the error of a product checks the processor in the same way
+/// as `fma`.
+///
+/// Without FMA3 it is computed inline with Dekker's product. The definition
+/// runs only for values outside Dekker's range.
 #[test]
 fn product_error_asks_the_processor_below_x86_64_v3() {
     let emitted = Emitted::of_level(Stage::Target, "x86-64-v1", PRODUCT_ERROR);
@@ -99,8 +102,9 @@ fn product_error_asks_the_processor_below_x86_64_v3() {
     assert_eq!(main.calls("F64.product_error"), 1, "{main:?}");
 }
 
-/// wasm32 has no fused multiply-add, so a product's error is Dekker's
-/// product, inline, and the definition runs only past Dekker's range.
+/// wasm32 has no fused multiply-add, so the error of a product is computed
+/// inline with Dekker's product. The definition runs only for values outside
+/// Dekker's range.
 #[test]
 fn product_error_is_dekker_on_wasm32() {
     let emitted = Emitted::of_target(Stage::Target, "wasm32-wasi", PRODUCT_ERROR);

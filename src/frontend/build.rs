@@ -1,6 +1,6 @@
-//! Build the standard library into the compiler: a table of every `.fn`
-//! file under `library/`, by its path there, each included as text, so
-//! the compiler is one file wherever it is put.
+//! Builds the standard library into the compiler, so that the compiler is a
+//! single file. Writes a table of every `.fn` file under `library/`, with its
+//! path there and its text.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ fn main() {
     fs::write(out.join("standard.rs"), table).expect("OUT_DIR is writable");
 }
 
-/// Every `.fn` file under `directory`, at any depth.
+/// Adds every `.fn` file under `directory` to `files`, at any depth.
 fn sources(directory: &Path, files: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).expect("library/ is readable") {
         let path = entry.expect("library/ is readable").path();

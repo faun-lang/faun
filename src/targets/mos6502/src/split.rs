@@ -1,10 +1,14 @@
-//! How the memory a program may write is split between its heap, from the
-//! bottom, and its frames, from the top.
+//! Divides the free memory between the heap at the bottom and the frames at the
+//! top.
 //!
-//! The split is made once, where the program is laid out, so nothing
-//! measures one against the other as it runs. Frames take what the deepest
-//! calls need. Only recursion can need more than there is sense in keeping
-//! for it, and then frames are kept a quarter of the memory and checked.
+//! The division is fixed when the program is laid out. If the program has no
+//! heap, the frames get all of the memory. Otherwise they get what the deepest
+//! calls need.
+//!
+//! For a program with recursion, that is the largest frame for every call that
+//! the hardware stack has room for. If that is more than a quarter of the
+//! memory, the frames get a quarter, and each function that has a frame checks
+//! that there is room for it.
 
 use faun_machine::ir::Program;
 use faun_machine::targets::Target as _;
@@ -13,19 +17,21 @@ use super::calls;
 use super::machine::Mos6502;
 use super::system;
 
-/// The hardware stack holds 128 return addresses, and the reset routine may
-/// run into the entry rather than call it.
+/// The largest number of frames in use at once. The hardware stack has room for
+/// 128 return addresses, and the entry can have a frame without one, because
+/// the start of the program may fall into it.
 const DEEPEST: u32 = 129;
 
-/// The smallest heap has one block, and a block is at least a header of
-/// three words and a word.
+/// The bytes of the smallest block: a header of three words, and one word of
+/// contents.
 const SMALLEST_HEAP: u16 = 8;
 
-/// What the frames of a program take at most.
+/// The most memory that a program's frames can need.
 #[derive(Clone, Copy, Debug)]
 enum FrameNeeds {
     Known(u32),
-    /// Recursion goes only as deep as the hardware stack.
+    /// The program has recursion. `most` is the size of [`DEEPEST`] frames,
+    /// each as large as the largest.
     Recursive {
         most: u32,
     },
@@ -37,13 +43,15 @@ pub(crate) struct MemorySplit {
     frames_top: u16,
     pub(crate) has_heap: bool,
     pub(crate) heap_start: u16,
-    /// The frames stop here. Without a heap they may reach its start.
+    /// The lowest address that the frames can use. If the program has no heap,
+    /// this is `heap_start`.
     pub(crate) frames_end: u16,
     pub(crate) checks_frames: bool,
 }
 
 impl MemorySplit {
-    /// `frames` is the bytes of each function's frame.
+    /// Divides the memory from `start` up. `frames` contains the bytes of each
+    /// function's frame.
     pub(crate) fn new(program: &Program, machine: Mos6502, frames: &[u32], start: u16) -> Self {
         let needs = calls::depth(program, frames, &[]).map_or_else(
             || FrameNeeds::Recursive {
@@ -62,7 +70,8 @@ impl MemorySplit {
         unsplit.starting_at(start)
     }
 
-    /// The same split of less memory, as the image grows.
+    /// Divides the memory again with a different start, which rises as the
+    /// image grows.
     pub(crate) fn starting_at(self, start: u16) -> Self {
         let room = u32::from(self.frames_top.saturating_sub(start));
         let kept = match self.needs {
@@ -74,7 +83,8 @@ impl MemorySplit {
         let kept = u16::try_from(kept).expect("no more than the memory");
         Self {
             heap_start: start,
-            // Every object is on an even address, so the heap ends on one.
+            // The heap's size must be even, because every object is at an even
+            // address.
             frames_end: (self.frames_top - kept) & !1,
             checks_frames,
             ..self
@@ -82,7 +92,8 @@ impl MemorySplit {
     }
 
     /// # Errors
-    /// Reports a heap too small to hold anything.
+    /// Returns a message if the program needs a heap and there isn't room for
+    /// the smallest one.
     pub(crate) fn check(self, machine: Mos6502) -> Result<(), String> {
         let room = self.frames_end.saturating_sub(self.heap_start);
         if self.has_heap && room < SMALLEST_HEAP {

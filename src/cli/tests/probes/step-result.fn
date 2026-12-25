@@ -1,18 +1,19 @@
-# `n` cards moved between two piles, one at a time: each move returns both
-# piles in `Ok`, or `Error` once the pile it takes from is spent.
+# Moves `n` cards between two piles, one at a time. Each move returns both piles
+# in `Ok`, or an `Error` if the pile it takes from has no card to move.
 
 package {}
 
 Fault = [Spent]
 
-# The first of `from` that is not zero put onto `onto`, one larger.
+# Moves the first nonzero card of `from` onto `onto`, adding 1 to it modulo 5.
+# Drops the zeros before that card.
 moved : (List(Nat), List(Nat)) -> Result((List(Nat), List(Nat)), Fault)
 moved([], _) -> Error(Spent)
 moved([0, *rest], onto) -> moved(rest, onto)
 moved([first, *rest], onto) -> Ok((rest, [(first + 1) % 5, *onto]))
 
-# `rounds` moves, the piles changing places after each, and dealt again
-# once a pile is spent.
+# Makes `rounds` moves and swaps the piles after each. After a move that fails,
+# deals six new cards.
 dealt : (Nat, List(Nat), List(Nat), Nat) -> Nat
 dealt(0, from, onto, sum) -> sum + from.size() + 2 * onto.size()
 dealt(rounds, from, onto, sum) -> moved(from, onto) is (

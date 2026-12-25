@@ -1,14 +1,14 @@
-//! Compact names used after source resolution.
+//! Names stored as small numbers.
 //!
-//! Parsed names remain spans. Crossing into resolved syntax interns each
-//! spelling once and stores this four-byte identity instead of allocating it
-//! again at every occurrence.
+//! The syntax tree stores a name as a range of the source. Resolution interns
+//! each spelling once, and from then on each occurrence of the name takes four
+//! bytes.
 
 use rustc_hash::{FxBuildHasher, FxHashMap as HashMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::hash::BuildHasher;
 
-/// An interned spelling owned by one [`Symbols`] collection.
+/// An interned spelling. It is only valid with the [`Symbols`] that created it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Symbol(u32);
 
@@ -19,15 +19,15 @@ impl Symbol {
     }
 }
 
-/// Own interned spellings for one frontend invocation.
+/// The spellings interned during one run of the frontend.
 ///
-/// A snapshot writes the spellings alone, in order, since a symbol is its
-/// index, and reading them back interns each again.
+/// A snapshot stores only the spellings, in order. A symbol is its index in
+/// that order, so interning them again gives the same symbols.
 #[derive(Clone, Debug, Default)]
 pub struct Symbols {
     names: Vec<Name>,
-    /// The last name of each hash, from which [`Name::before`] leads to the
-    /// others of the same hash.
+    /// The last name with each hash. [`Name::before`] leads to the others with
+    /// the same hash.
     last: HashMap<u64, Symbol>,
 }
 
@@ -40,8 +40,8 @@ struct Name {
 
 impl Name {
     fn new(text: Box<str>, before: Option<Symbol>) -> Self {
-        // A module prefix ends at the last separator. Its ASCII bytes
-        // cannot split a UTF-8 character.
+        // The prefix for the module ends at the last `$$`. Those bytes are
+        // ASCII, so the split can't be inside a UTF-8 character.
         let spelling_start = text
             .as_bytes()
             .windows(2)
@@ -81,19 +81,21 @@ impl Symbols {
         &self.names[symbol.index()].text
     }
 
-    /// A global's name as its program spells it: its text without the
-    /// module identity resolution prefixes it with, `$$`.
+    /// Returns a global's name as its program spells it. The full text starts
+    /// with the identity of the module and `$$`, which resolution adds.
     #[must_use]
     pub fn spelling(&self, symbol: Symbol) -> &str {
         let name = &self.names[symbol.index()];
         &name.text[name.spelling_start..]
     }
 
-    /// The order a record's fields and a tag row's tags are kept in
-    /// wherever it shows: by how the program spells them, and by the whole
-    /// text where two spellings are the same. It is fixed by the names
-    /// alone, so a type is laid out, compared and printed alike whatever
-    /// else the compilation interned first.
+    /// Compares two names in the order used for the fields of a record and the
+    /// tags of a row.
+    ///
+    /// Names are compared by spelling, and then by the whole text if the
+    /// spellings are equal. The order depends only on the names. A type is
+    /// therefore laid out, compared and printed the same way whatever was
+    /// interned first.
     #[must_use]
     pub fn order(&self, a: Symbol, b: Symbol) -> std::cmp::Ordering {
         self.spelling(a)
@@ -101,7 +103,7 @@ impl Symbols {
             .then_with(|| self.text(a).cmp(self.text(b)))
     }
 
-    /// `entries` in [`Self::order`] of their names.
+    /// Sorts `entries` by name, in the order of [`Self::order`].
     pub fn sort_named<T>(&self, entries: &mut [(Symbol, T)]) {
         entries.sort_by(|(a, _), (b, _)| self.order(*a, *b));
     }
@@ -202,8 +204,7 @@ mod tests {
         assert!(postcard::from_bytes::<Symbols>(&duplicate).is_err());
     }
 
-    /// Names are ordered by their spelling, not by when each was first
-    /// seen.
+    /// Interning `y` first doesn't put it before `x`.
     #[test]
     fn sorts_symbols_by_name() {
         let mut symbols = Symbols::default();

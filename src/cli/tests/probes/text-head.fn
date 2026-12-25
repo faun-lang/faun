@@ -1,6 +1,6 @@
-# The numbers below `n`, each modulo 1000, written out parted by commas:
-# each written, then the first piece taken and the rest folded onto it, a
-# comma before each, as `List.join` was once written.
+# Writes the numbers below `n`, each modulo 1000, with commas between them. This
+# version converts each number to text, takes the first piece, and folds a comma
+# and each other piece onto it.
 
 package {}
 

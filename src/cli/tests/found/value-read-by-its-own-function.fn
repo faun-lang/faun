@@ -1,5 +1,5 @@
-# `x` needs `f` and `f` may read `x`, but this call of it does not. Where every
-# call would, building the program never ended.
+# `x` calls `f`, and `f` can read `x`, but the call `f(3)` doesn't. When every
+# call of `f` read `x`, building the program never ended.
 
 package {}
 

@@ -19,8 +19,8 @@ total : (Nat, List(Nat), Nat) -> Nat
 total(_, [], sum) -> sum
 total(limit, [x, *xs], sum) -> total(limit, xs, sum + x)
 
-# Each of these has other arguments or another path, reads what it passes on, or
-# is an effect that may differ the next time.
+# No warning for these. The arguments change, another path avoids the call, the
+# function reads what it passes on, or an effect may differ the next time.
 swapped : (Nat, Nat) -> Nat
 swapped(0, b) -> b
 swapped(a, b) -> swapped(b, a)

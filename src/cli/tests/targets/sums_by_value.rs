@@ -1,6 +1,8 @@
-//! Tests that a sum held by value runs on every machine whatever its
-//! fields hold: two lists, or a tree, across calls, in a list and in a
-//! static table. `emitted_placement` checks that no cell is built.
+//! Tests sums that are held without a cell and contain two lists or a tree. The
+//! programs pass them across calls and store them in a list and a static table,
+//! on every machine.
+//!
+//! `emitted/placement.rs` checks that no cell is built.
 
 use crate::support::{MACHINES, Package, Ran, faun};
 

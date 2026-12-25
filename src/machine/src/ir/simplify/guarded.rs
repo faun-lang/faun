@@ -1,35 +1,37 @@
-//! A comparison an enclosing branch has already answered.
+//! Answers comparisons that an enclosing branch has already decided.
 //!
-//! Lowering a guard asks `at < len` to choose an arm, and an operation in
-//! that arm, written once for every caller, asks again whether `at` is
-//! within `len` before it reads or writes there. In the arm the guard
-//! chose, the result is known: a value is what it is wherever it is read,
-//! so what a branch found of two values holds everywhere under it, a loop
-//! iterating under it included.
+//! Lowering a guard tests `at < len` to choose an arm. The list operation in
+//! that arm tests again that `at` is less than `len`, because its code is the
+//! same for every caller. A value never changes, so what a branch found about
+//! two values holds everywhere under it, including inside loops.
 //!
-//! So each comparison is answered where a branch it sits under compared
-//! the same two values: `a < b` holding says `a < b`, and that `b < a` and
-//! `a == b` do not; `a < b` failing says it fails; `a == b` holding says
-//! both orders fail; and `a == b` failing says it fails. A branch whose
-//! condition is answered so is the arm it takes, and what that arm only
-//! forwards, evaluated before the branch, is what the branch returns.
+//! A comparison is answered from a branch above it that compared the same two
+//! values:
 //!
-//! The same for a difference that stops at zero: where a branch above
-//! it found what is taken off no more than what it is taken from -- `a <
-//! b` failing, or `b < a` holding, or `a < c` failing for a number `c` at
-//! least what is taken off -- it never stops, and is a plain difference.
+//! - If `a < b` is true, then `b < a` and `a == b` are false.
+//! - If `a < b` is false, the same comparison is false. That doesn't decide
+//!   `b < a` or `a == b`.
+//! - If `a == b` is true, then `b == a` is true, and `a < b` and `b < a` are
+//!   false.
+//! - If `a == b` is false, the same comparison and `b == a` are false.
 //!
-//! A bound found of a sum of a value and a number bounds every smaller sum
-//! of the same value: where `len < at + 4` failed, `at + 1 < len` holds
-//! and a suffix from `at + 3` is not empty, so reading four bytes from a
-//! window checked once tests none of them again. A test of two conditions,
-//! `at < end & at + 4 <= len`, is lowered to a branch answering a branch;
-//! where only one path through them answers what the arm was chosen by,
-//! the conditions along it are found too.
+//! If the condition of a branch is answered this way, the branch always takes
+//! the same arm. When that arm computes nothing and only yields values from
+//! before the branch, the branch's results are those values.
 //!
-//! Two calculations of one number are one value here, where the first has
-//! always run by the second: a guard of `at + n < len` and a read at `at +
-//! n` each work the sum out.
+//! A bound on a value plus a number also gives bounds on smaller sums of that
+//! value. If `len < at + 4` is false, then `at + 1 < len` is true, and a suffix
+//! from `at + 3` is not empty. Code that checks a window once and then reads
+//! four bytes from it therefore needs no more tests.
+//!
+//! A test of two conditions, such as `at < end & at + 4 <= len`, is lowered to
+//! a branch whose result another branch tests. If only one path through the
+//! first branch gives the result that was tested, the conditions on that path
+//! are known too.
+//!
+//! Two calculations with the same operands are treated as one value if the
+//! first has always run before the second. For example, a guard `at + n < len`
+//! and a read at `at + n` each compute the sum.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -37,26 +39,27 @@ use super::super::{Binary, Class, Op, Program, RegionId, Relation, ValueId, mode
 use super::Wrote;
 use barb::Bounds;
 
-/// The most numbers past the first a class can be for [`Walk::only`] to
-/// rule each out.
+/// The most other numbers a class can hold for [`Walk::only`] to check that
+/// each is ruled out.
 const FEW: u64 = 16;
 
-/// How deep [`Walk::chosen`] follows branches answering branches.
+/// The most nested branches that [`Walk::chosen`] follows.
 const DEPTH: usize = 4;
 
-/// Whether some path through branches answers a value as asked.
+/// Whether some path through nested branches gives a value the result that was
+/// asked about.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Path {
-    /// None does.
     Never,
-    /// Some does, and the conditions recorded are those it must take.
+    /// Only one path can, so the recorded conditions must hold if it does. The
+    /// path may have more conditions than those.
     Taken,
-    /// Some may, by conditions not followed.
+    /// Some paths may, but their conditions are not known.
     Unknown,
 }
 
-/// What one branch found: that `relation` of `left` and `right` holds, or
-/// fails.
+/// A fact from one branch: `relation` of `left` and `right` is true if `holds`
+/// is set, and false otherwise.
 #[derive(Clone, Copy)]
 struct Found {
     relation: Relation,
@@ -65,12 +68,12 @@ struct Found {
     holds: bool,
 }
 
-/// A calculation, by the operands it reads, and by its class where that wraps:
-/// at any other it is the number itself, however wide.
+/// The key for a calculation: its operation and operands, and its class if the
+/// result can wrap. A result that can't wrap is the same number in every class.
 type Calculation = (Option<Class>, Binary, ValueId, ValueId);
 
-/// What the branches above each comparison answered of it, by the value it
-/// writes.
+/// Returns the answer to each comparison that the branches above it decide,
+/// indexed by the comparison's result.
 pub(super) fn implied(program: &Program, wrote: &Wrote<'_>) -> Vec<Option<u64>> {
     let mut walk = Walk {
         program,
@@ -96,21 +99,21 @@ struct Walk<'a> {
     program: &'a Program,
     wrote: &'a Wrote<'a>,
     branch_returns: Vec<Option<u64>>,
-    /// The number each value is, where it is written as one.
+    /// The number that each value is, if it is a constant.
     constants: Vec<Option<u64>>,
-    /// What each value is known to be the same as: a branch's answer where
-    /// the arm it takes only forwards what was there before it, and a
-    /// calculation made before.
+    /// The value that each one is known to equal. This is an earlier equal
+    /// calculation, or what the taken arm yields when a branch is already
+    /// decided.
     same: Vec<ValueId>,
-    /// The value each one is the low bits of, where those are fewer than
-    /// its source's: never more than that source.
+    /// For a value that is the low bits of another, that other value. It is
+    /// never less than the low bits.
     narrowed: Vec<Option<ValueId>>,
     comparisons: Vec<Option<Comparison>>,
-    /// What the branches enclosing the walk found.
+    /// The facts from the branches around the current position.
     found: Vec<Found>,
-    /// What each calculation in the region walked and those around it
-    /// wrote. One in an arm left says nothing after: the class it was
-    /// written at can hold only in that arm.
+    /// The result of each calculation in the current region and those around
+    /// it. Leaving an arm removes the arm's calculations, because the class a
+    /// result has there may only be right in that arm.
     calculated: HashMap<Calculation, ValueId>,
     /// The keys of `calculated`, in the order they were added.
     entered: Vec<Calculation>,
@@ -148,8 +151,8 @@ impl Walk<'_> {
         }
     }
 
-    /// Note `result` as what an equal calculation before it wrote, if there
-    /// is one.
+    /// Records `result` as equal to the result of the same calculation, if
+    /// there is an earlier one.
     fn calculate(&mut self, op: Binary, left: ValueId, right: ValueId, result: ValueId) {
         let class = self.program.class(result);
         if !matches!(class, Class::Word | Class::Bounded(_)) {
@@ -166,7 +169,7 @@ impl Walk<'_> {
         }
     }
 
-    /// Note a comparison, and answer it where a branch above has.
+    /// Records a comparison, and answers it if a branch above decides it.
     fn compare(&mut self, relation: Relation, left: ValueId, right: ValueId, result: ValueId) {
         let (left, right) = (self.same[left.index()], self.same[right.index()]);
         self.comparisons[result.index()] = Some(Comparison {
@@ -199,7 +202,7 @@ impl Walk<'_> {
         {
             self.record_chosen(left, number, holds);
         }
-        // A nonempty suffix proves its starting index is in bounds.
+        // `len - at` stops at zero, so if it isn't zero then `at < len`.
         if !holds
             && relation == Relation::Equal
             && self.constants[right.index()] == Some(0)
@@ -228,8 +231,8 @@ impl Walk<'_> {
             self.region(arm);
             self.found.truncate(depth);
         }
-        // A branch answered already is the arm it takes, and where that arm
-        // writes nothing and forwards what was there, so is what it branch_returns.
+        // If the branch is already decided, its results are those of the arm it
+        // takes. This is only recorded for an arm that computes nothing.
         let Some(answer) = self.branch_returns[condition.index()] else {
             return;
         };
@@ -247,14 +250,14 @@ impl Walk<'_> {
         }
     }
 
-    /// Whether a branch enclosing the walk found `left` no less than
-    /// `right`.
+    /// Returns whether every number that `value`'s class allows also fits the
+    /// class of `result`.
     fn fits(&self, value: ValueId, result: ValueId) -> bool {
         let class = self.program.class(result);
         self.program.class(value).fits(class, self.program.word())
     }
 
-    /// Note `result` as the low bits of `value`, where both are numbers.
+    /// Records that `result` is the low bits of `value`, if both are numbers.
     fn narrow(&mut self, value: ValueId, result: ValueId) {
         let number = |class| matches!(class, Class::Word | Class::Bounded(_));
         if number(self.program.class(value)) && number(self.program.class(result)) {
@@ -262,15 +265,15 @@ impl Walk<'_> {
         }
     }
 
-    /// Whether `value` is no more than `big`: it is `big`, or `big`'s low
-    /// bits.
+    /// Returns whether `value` is known to be at most `big`, because it is
+    /// `big` or its low bits.
     fn below(&self, value: ValueId, big: ValueId) -> bool {
         value == big || self.narrowed[value.index()] == Some(big)
     }
 
-    /// What the branches above say of `relation` of `left` and `right`
-    /// through sums of one value and a number: where `len < at + 4` failed,
-    /// `at + 1 < len` holds, and a suffix from `at + 3` is not empty.
+    /// Answers `relation` of `left` and `right` from bounds on a value plus a
+    /// number. For example, if `len < at + 4` is false, then `at + 1 < len` is
+    /// true, and a suffix from `at + 3` is not empty.
     fn ordered(&self, relation: Relation, left: ValueId, right: ValueId) -> Option<bool> {
         match relation {
             Relation::Less if self.at_least(right, left, 1) => Some(true),
@@ -291,10 +294,11 @@ impl Walk<'_> {
         }
     }
 
-    /// Whether `big` is at least `small` and `by` more: `small` is `big`
-    /// less a number, or a branch above found it so, where each found bound
-    /// and `small` are sums of one value and a number, exact at their
-    /// classes.
+    /// Returns whether `big` is known to be at least `small + by`.
+    ///
+    /// Either `small` is `big` minus a number, or a branch above found a bound
+    /// of the form `x + n`, where `small` is also `x` plus a number. Sums that
+    /// can wrap are not used.
     fn at_least(&self, big: ValueId, small: ValueId, by: u64) -> bool {
         if self.takes_off(small, big, by) {
             return true;
@@ -304,9 +308,9 @@ impl Walk<'_> {
             return false;
         };
         self.found.iter().any(|found| {
-            // `big < x` failing: `big` is at least `x`. `x < big` holding:
-            // `big` is at least `x + 1`. What holds of `big`'s low bits
-            // holds of `big`, which is no less.
+            // If `big < x` is false, `big` is at least `x`. If `x < big` is
+            // true, `big` is at least `x + 1`. A bound on the low bits of `big`
+            // is also a bound on `big`, which is never less than them.
             let (bound, more) = match (found.relation, found.holds) {
                 (Relation::Less, false) if self.below(found.left, big) => (found.right, 0),
                 (Relation::Less, true) if self.below(found.right, big) => (found.left, 1),
@@ -317,8 +321,8 @@ impl Walk<'_> {
         })
     }
 
-    /// Whether `small` is a number no more than `big` less at least `by`,
-    /// exact at its class: a list is longer than its length less 16.
+    /// Returns whether `small` is `big` minus a constant of at least `by`, and
+    /// the subtraction can't wrap. An example is a list's length minus 16.
     fn takes_off(&self, small: ValueId, big: ValueId, by: u64) -> bool {
         let class = self.program.class(small);
         matches!(self.wrote.op(small), Some(Op::Binary {
@@ -331,9 +335,9 @@ impl Walk<'_> {
             && self.constants[right.index()].is_some_and(|taken| taken >= by))
     }
 
-    /// `value` as a value and the number added to it: `x + 4` is `x` and
-    /// four where the sum is exact at its class, and anything else is itself
-    /// and nothing.
+    /// Splits `value` into another value and the number added to it. For
+    /// example, `x + 4` gives `x` and 4 if the sum can't wrap. Any other value
+    /// gives itself and 0.
     fn offset(&self, value: ValueId) -> (ValueId, u64) {
         let value = self.same[value.index()];
         let class = self.program.class(value);
@@ -354,10 +358,12 @@ impl Walk<'_> {
         (value, 0)
     }
 
-    /// Note what a branch answering `value` says, where `value` is or is
-    /// not `number`: a nested branch whose arms answer numbers took the
-    /// only path that answers so, and its conditions are found too. A test
-    /// `at < end & at + 4 <= len` is written so.
+    /// Records what follows from `value` being `number`, or not being it if
+    /// `holds` is false.
+    ///
+    /// If `value` is the result of nested branches and only one path gives that
+    /// result, the conditions on the path are recorded too. A test such as
+    /// `at < end & at + 4 <= len` has this form.
     fn record_chosen(&mut self, value: ValueId, number: u64, holds: bool) {
         let mut taken = Vec::new();
         if self.chosen(value, number, holds, &mut taken, DEPTH) == Path::Taken {
@@ -374,8 +380,9 @@ impl Walk<'_> {
         }
     }
 
-    /// Whether a path answers `value` as `number`, where `holds`, or as
-    /// anything else, and where only one does, the conditions that take it.
+    /// Returns whether some path makes `value` equal to `number`, or different
+    /// from it if `holds` is false. If only one can, the conditions known to
+    /// hold on it are added to `taken`.
     fn chosen(
         &self,
         value: ValueId,
@@ -419,8 +426,8 @@ impl Walk<'_> {
         }
     }
 
-    /// The condition and arms of the branch answering `value`, and where
-    /// among its results `value` is.
+    /// Returns the condition and arms of the branch that `value` is a result
+    /// of, and the position of `value` among the results.
     fn answering(&self, value: ValueId) -> Option<(ValueId, [RegionId; 2], usize)> {
         match self.wrote.definitions.result(value)? {
             (
@@ -435,11 +442,14 @@ impl Walk<'_> {
         }
     }
 
-    /// That `left == right` holds, where one is a constant the other's
-    /// class can be and a branch enclosing the walk found the other is
-    /// none of the few other numbers its class can be: a pattern of two
-    /// elements asks of a length at most two whether it is zero, then one,
-    /// then two.
+    /// Answers `left == right` with 1 if one is a constant and the other can't
+    /// be anything else.
+    ///
+    /// The other's class must allow the constant and only a few more numbers,
+    /// and the branches above must have ruled out each of those.
+    ///
+    /// For example, matching a list of at most two elements tests whether its
+    /// length is zero, then one, then two. The last test is always true.
     fn only(&self, left: ValueId, right: ValueId) -> Option<u64> {
         let (value, asked) = match (self.constants[left.index()], self.constants[right.index()]) {
             (None, Some(asked)) => (left, asked),
@@ -476,8 +486,8 @@ impl Walk<'_> {
             .then_some(1)
     }
 
-    /// What a branch enclosing the walk says `relation` of `left` and
-    /// `right` is.
+    /// Returns the result of `relation` of `left` and `right`, if the branches
+    /// above decide it.
     fn answer(&self, relation: Relation, left: ValueId, right: ValueId) -> Option<u64> {
         if relation == Relation::Less
             && let Some(Op::Binary {

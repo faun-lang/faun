@@ -1,6 +1,6 @@
-# A list of `i * i % 1000` for each `i` below `n`, its length and sum
-# printed: each element put before what was built, the list reversed at
-# the end.
+# Builds a list of `i * i % 1000` for each `i` below `n`, and prints its length
+# and sum. This version puts each element before the ones already built, and
+# reverses the list at the end.
 
 package {}
 

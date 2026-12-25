@@ -1,6 +1,6 @@
-# With Barb's schedule skipped, main passing map2 a list of one was
-# dropped from what map2 is passed, so map2 answered an empty list: the
-# last walk of the range analysis ran out of walks apart a pass had.
+# `main!` passes `map2` a list of one element. With Barb's schedule skipped,
+# `map2` returned an empty list. Range analysis walks only so many calls apart
+# in a pass. Its last walk ran out of them and lost the arguments of this call.
 
 package {}
 

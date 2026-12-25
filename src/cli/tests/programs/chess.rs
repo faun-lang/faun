@@ -1,6 +1,8 @@
-//! The chess library's perft example, built for this machine, because these
-//! depths are too deep for the reference interpreter.
-//! The expected counts are the Chess Programming Wiki's perft results.
+//! Tests the chess library's perft example.
+//!
+//! It is built for this machine because these depths are too deep for the
+//! reference interpreter. The expected counts are the perft results of the
+//! Chess Programming Wiki.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
@@ -24,7 +26,8 @@ struct Position {
     count: u64,
 }
 
-/// The wiki's six positions, Kiwipete second and the fourth both ways round.
+/// The wiki's six positions. The second is known as Kiwipete, and the fourth is
+/// here for both sides.
 const POSITIONS: [Position; 7] = [
     Position {
         fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",

@@ -3,11 +3,12 @@ use super::{Checker, Coverage, CoverageRow, Mismatch, Symbol, Ty, View, h};
 use crate::diagnostic::Message;
 
 impl Checker<'_> {
-    /// Report a pattern's tag that no value of `ty` can have.
+    /// Returns an error if no value of `ty` can have the tag `label`.
     ///
-    /// A result's row is open only so that callers can join it with their own
-    /// tags, and a test must not join it. A row still being inferred may gain
-    /// the tag from a definition or a method not yet settled.
+    /// The row of a result is open only so that callers can combine it with
+    /// their own tags. A test must not add its tag to that row. While a row is
+    /// still being inferred, a definition or a method that isn't settled may
+    /// add the tag, so there is no error yet.
     pub(super) fn impossible_tag(&self, label: Symbol, ty: Ty) -> Option<Mismatch> {
         let View::Variants(tags, Some(tail)) = self.env.infer.resolve(ty).view() else {
             return None;
@@ -38,7 +39,8 @@ impl Checker<'_> {
             .iter()
             .any(|name| mentions(self.env.values[name].ty))
             || self.work.pending_methods.iter().any(|pending| {
-                // A row's own methods only read it.
+                // A method called on the row only reads it, so it can't add a
+                // tag.
                 !pending.resolved
                     && !matches!(
                         self.env.infer.resolve(pending.receiver).view(),
@@ -56,12 +58,13 @@ impl Checker<'_> {
                 .any(|input| mentions(input.ty) || mentions(self.work.joins[input.join].result_ty))
     }
 
-    /// Close a tag row when its patterns enumerate all accepted tags.
+    /// Closes a row of tags if the patterns list all the tags that are
+    /// accepted.
     ///
-    /// Without closure, clauses for only `A` and `B` would still let callers
-    /// pass a `C`. A guard may fail, so its pattern cannot cover remaining
-    /// tags. A rigid tail belongs to the caller, and coverage looks for the
-    /// catch-all it needs.
+    /// If clauses for only `A` and `B` left the row open, callers could pass a
+    /// `C`. A pattern with a guard may fail, so it can't cover the remaining
+    /// tags. A row with a rigid tail belongs to the caller and stays open. The
+    /// coverage check then looks for the catch-all that it needs.
     pub(super) fn close_rows(
         &mut self,
         ty: &Ty,
@@ -105,7 +108,8 @@ impl Checker<'_> {
                 };
                 match tail.map(Ty::view) {
                     Some(View::Rigid(_)) => {}
-                    // Unless something else closes it, it is the caller's.
+                    // If nothing else closes this row, the caller could add
+                    // tags to it.
                     Some(_) if tagged => {
                         let resolved = self.env.infer.resolve(ty);
                         self.env
@@ -228,7 +232,8 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Expand list constructors.
+    /// Rewrites a list pattern as the constructors it stands for, without the
+    /// name that an `As` pattern gives the list.
     pub(super) fn desugared(&self, pattern: h::Pattern) -> h::Pattern {
         if let h::Pattern::As(_, pattern) = pattern {
             return self.desugared(*pattern);

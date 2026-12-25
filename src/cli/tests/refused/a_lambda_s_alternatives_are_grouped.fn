@@ -10,5 +10,5 @@ whole(tags) -> tags.map(|all is A(n) | B(n)| (
   (m, all)
 ))
 
-# The same constructor twice is no choice of two.
+# Both patterns are `Circle(n)`, so the message doesn't suggest grouping them.
 circles(shapes) -> shapes.map(|Circle(n)| Circle(n) | n)

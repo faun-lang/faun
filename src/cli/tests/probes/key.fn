@@ -1,5 +1,5 @@
-# Whether each of `n` samples is an image's transparent color,
-# `key == [sample]`: a one-element list built to be compared.
+# Counts how many of `n` samples are the transparent color of an image. The test
+# `key == [sample]` builds a list of one element only to compare it.
 
 package {}
 

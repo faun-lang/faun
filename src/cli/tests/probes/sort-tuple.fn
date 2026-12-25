@@ -1,6 +1,6 @@
-# `n` items, item `i` scoring `i * 7919 % 101`, in order of score, then of
-# position, and the positions so ordered hashed:
-# each item a record, sorted on a tuple of its score and position.
+# Sorts `n` items by score and then by position, and hashes the positions in
+# that order. Item `i` scores `i * 7919 % 101`. This version sorts records by a
+# tuple of their score and position.
 
 package {}
 

@@ -1,15 +1,16 @@
-//! Tests that a map or a set returned at a wider row still finds its keys.
-//! Widening converts each key and keeps the index, so a tag's hash must be
-//! the same in both rows. Each `wide` takes a value that exists, since a call
-//! that builds one can build it at the wider row.
+//! Tests that a map or set returned as a type with more tags still finds its
+//! keys. Widening converts each key but keeps the index, so a tag must have the
+//! same hash in both types.
+//!
+//! Each `wide` takes an existing value. If it built the value itself, the
+//! compiler could build it with the wider type.
 
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// The machines with room for a map used in many places, whose code outgrows
-/// the 6502's 64 KiB.
+/// The machines with room for the larger programs. A map used in many places
+/// compiles to more code than the 6502's 64 KiB.
 const ROOMY: [&str; 2] = ["x86_64-linux", "wasm32-wasi"];
 
-/// Small enough for every machine.
 const SMALL: &str = r#"
         wide : Map([Beta, Delta], Nat) -> Map([Alpha, Beta, Delta], Nat)
         wide(map) -> map
@@ -24,8 +25,8 @@ const SMALL: &str = r#"
 
 const SMALL_PRINTS: &str = "[5, 0, 2]\n";
 
-/// `Beta` and `Delta` have other positions in the wider row. There are enough
-/// keys for the index to have grown.
+/// `Beta` and `Delta` have different positions in the wider row. The map has
+/// enough keys that its index has grown.
 const MAP: &str = r#"
         Narrow = [Beta, Delta(Nat)]
         Wide = [Alpha, Beta, Charlie, Delta(Nat)]
@@ -52,7 +53,7 @@ const MAP_PRINTS: &str = "\
 [8, 7, 0, 0, 0, 5, 13] 14
 ";
 
-/// A row of one tag, and one of none.
+/// Widens a set whose type has one tag, and one whose type has none.
 const SET: &str = r#"
         wide : Set([Remove]) -> Set([Add, Keep(Bool), Remove])
         wide(set) -> set
@@ -76,7 +77,8 @@ True False Set.of_list([Remove, Keep(False), Add]) Set.of_list([Keep(False), Add
 False True
 ";
 
-/// A key of type `KEY`, which `BUILT` builds from a number and a tag.
+/// Uses keys of type `KEY`. `BUILT` is the expression that makes a key from a
+/// number and a tag.
 const PART: &str = r#"
         Cell(a) : [Vacant, Full(Nat, a)].(
           equals : (Cell(a), Cell(a)) -> Bool where Equatable(a)

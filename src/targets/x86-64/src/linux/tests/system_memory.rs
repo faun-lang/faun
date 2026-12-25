@@ -10,9 +10,11 @@ fn keeps_each_memory_promise() {
     assert_eq!(u64::try_from(status), Ok(fixture::KEPT_PROMISES));
 }
 
-/// Whether or not the kernel has huge pages to give, which decides which way
-/// the routine goes, a mapping keeps what it held and its fresh bytes are
-/// zero, and it can still grow.
+/// The kernel may or may not have huge pages to give, and the routine handles
+/// the two cases differently.
+///
+/// In both, the mapping has to keep its contents, its new bytes have to be
+/// zero, and it must still be able to grow.
 #[test]
 fn asking_for_huge_pages_changes_no_byte() {
     use ir::{Class, Offset, Program, Returns, Width};

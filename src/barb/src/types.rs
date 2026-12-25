@@ -5,13 +5,12 @@ use super::{Ctor, CtorId, Type, TypeId};
 use crate::index::{Pool, Range};
 use crate::model::TypeDefinition;
 
-/// Structural behavior relevant to runtime representation selection.
+/// The structure of a type, which determines how it can be stored.
 ///
-/// Names and constructor order do not affect this classification. A spine has
-/// exactly one empty constructor and one constructor with exactly one recursive
-/// field. `Sequence` is the one-payload case; a wider spine preserves the
-/// general constructor shape rather than pretending its payload is one value,
-/// and so does a one-payload spine the program uses as a chain of cells.
+/// Names and the order of constructors don't matter. A `Spine` has an empty
+/// constructor and one with exactly one recursive field. If that constructor
+/// has one other field, the type is a `Sequence`, unless the program uses it as
+/// a chain of cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeShape {
     Uninhabited,
@@ -65,7 +64,8 @@ impl<'a> TypeInfo<'a> {
         }
     }
 
-    /// How many types are declared, which bounds any walk through them.
+    /// Returns the number of declared types. No path through nested types is
+    /// longer.
     pub(super) const fn count(self) -> usize {
         self.types.len()
     }
@@ -106,8 +106,8 @@ impl<'a> TypeInfo<'a> {
         }
     }
 
-    // Shape depends only on this declaration and direct field IDs. A field
-    // may refer to another type whose constructors are still unknown.
+    // The shape depends only on this declaration and the IDs of its field
+    // types. The constructors of those types may not be known yet.
     pub(super) fn definition(self, id: TypeId, constructors: Range) -> TypeDefinition {
         TypeDefinition::Defined {
             constructors,
@@ -189,8 +189,8 @@ impl<'a> TypeInfo<'a> {
     }
 }
 
-/// Read through one-field products, which add nothing to an encoding.
-/// Bounded by the number of declared types, so a cycle ends the walk.
+/// Looks through types with one constructor and one field, which add nothing to
+/// an encoding. Returns `None` if they form a cycle.
 pub(super) fn peeled(types: TypeInfo<'_>, mut id: TypeId) -> Option<TypeId> {
     for _ in 0..=types.count() {
         match types.shape(id) {

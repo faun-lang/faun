@@ -1,7 +1,7 @@
 import faun.host {Host, Stdout}
 
-# `Host` is open, but `Stdout` is not, so a program writes only with the
-# `Stdout` it was passed.
+# A program can build a `Host`, but it can't build a `Stdout`. It can write only
+# with the `Stdout` that it was given.
 main!(host) -> (
   _ = Host({stdout: Stdout, *host})
   host.exit!(0)

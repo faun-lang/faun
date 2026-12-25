@@ -1,9 +1,10 @@
-//! Checks that the standard containers, and the hashing that keys them,
-//! return what Ori's do. Each package is lowered for x86-64 and run on the
-//! reference interpreter. These cases live here, not in the standard
-//! library's own expectations that every target runs, because the larger
-//! ones exceed what folding may spend and the unfolded code outgrows the
-//! 6502's 64 KiB.
+//! Checks that the standard containers, and the hashing of their keys, return
+//! the same as Ori's. Each package is lowered for x86-64 and run on the
+//! reference interpreter.
+//!
+//! These cases aren't in the standard library's own expectations, because every
+//! target runs those. The larger cases cost more than folding may spend, and
+//! the code that isn't folded is larger than the 6502's 64 KiB.
 
 use crate::support;
 use crate::support::{Checked, Package};

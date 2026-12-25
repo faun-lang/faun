@@ -1,14 +1,16 @@
 //! The Nintendo Entertainment System, as a cartridge without a mapper.
 //!
-//! The cartridge is 32 KiB of read-only memory at `$8000`, and its pictures
-//! are in memory the program fills, so a game is one file. The host module
-//! reads the cartridge's own bytes by address, so the addresses from `READY`
-//! on must match what `targets/mos6502-nes/host.fn` names.
+//! The cartridge has 32 KiB of read-only memory at `$8000`. The memory for its
+//! pictures is writable, and the program fills it.
+//! `library/targets/mos6502-nes/host.fn` reads and writes the cartridge's
+//! variables by address, so the addresses it names must match [`SPRITES`] and
+//! the constants after it.
 //!
-//! The picture may change only while it is not being drawn, a little over
-//! two thousand cycles sixty times a second, and a program cannot count
-//! cycles. So a program writes memory and waits for the next frame, and the
-//! interrupt at the picture's end copies the sprites and the palette.
+//! The console draws the picture sixty times a second. Its picture memory can
+//! be written only between two frames, for a little over two thousand cycles,
+//! and a Faun program can't count cycles. A program therefore writes the next
+//! frame's sprites and colours to ordinary memory and waits. An interrupt at
+//! the end of each picture copies them to the console.
 
 use std::collections::HashMap;
 
@@ -19,41 +21,44 @@ use super::{Code, T0, T1};
 const PRG: u16 = 0x8000;
 const PRG_SIZE: usize = 0x8000;
 
-/// Each is a jump at the cartridge's start, so its address does not move
-/// with what follows.
+/// The entry points of the cartridge's two routines. Each is a `jmp` at the
+/// start of the cartridge, so its address stays the same when the routines
+/// change.
 pub(crate) const SHOW_FRAME: u16 = PRG;
 pub(crate) const HALT: u16 = PRG + 3;
 
-/// This must stay even, since the data begins here and every object is on
-/// an even address.
+/// The size of the routines below. The data starts after them and its objects
+/// must be at even addresses, so this must be even.
 const RUNTIME: u16 = 298;
 pub(crate) const DATA: u16 = PRG + RUNTIME;
 
-/// The 6502 reads its three vectors here, so the code must end before it.
+/// The address of the 6502's three interrupt vectors. The code must end before
+/// it.
 pub(crate) const VECTORS: usize = 0xFFFA;
 
 const SPRITES: u16 = 0x0200;
 
 const READY: u16 = 0x0300;
 const FRAMES: u16 = 0x0301;
-/// Each holds A, B, Select, Start, Up, Down, Left and Right, from the top
-/// bit down.
+/// A byte for each controller. From the highest bit to the lowest, the buttons
+/// are A, B, Select, Start, Up, Down, Left and Right.
 const PAD_ONE: u16 = 0x0302;
 const PAD_TWO: u16 = 0x0303;
-/// This uses the format of the console's mask register.
+/// The value for the console's mask register.
 const MASK: u16 = 0x0304;
 const HALTED: u16 = 0x0305;
 const STATUS: u16 = 0x0306;
 const PALETTE_CHANGED: u16 = 0x0307;
-/// This uses the format of the console's control register.
+/// The value for the console's control register.
 const CONTROL: u16 = 0x0308;
 const PALETTE: u16 = 0x0320;
 
 pub(crate) const GLOBALS: u16 = 0x0340;
 pub(crate) const RAM_END: u16 = 0x0800;
 
-/// An interrupt pushes where it was and three registers, on top of a call
-/// to a routine here.
+/// An interrupt pushes a return address, the flags and three registers, six
+/// bytes in all. The other two are the return address of a call to a routine in
+/// this file.
 pub(crate) const INTERRUPT_PUSHES: u32 = 8;
 
 const PPU_CONTROL: u16 = 0x2000;
@@ -69,8 +74,8 @@ const SOUND: u16 = 0x4015;
 const PAD_PORT_ONE: u16 = 0x4016;
 const PAD_PORT_TWO: u16 = 0x4017;
 
-/// This enables the interrupt at each picture's end and draws sprites from
-/// the second table of pictures, leaving the first to the background.
+/// Turns on the interrupt at the end of each picture. Sprites use the second
+/// table of tiles, and the background uses the first.
 const CONTROL_AT_START: u8 = 0x88;
 
 pub(crate) fn image(code: &Code, program: &Program) -> Vec<u8> {
@@ -108,8 +113,8 @@ struct Runtime {
     ignored: u16,
 }
 
-/// The routines have the same length for any arguments, so the data after
-/// them stays in place.
+/// Assembles the routines at the start of the cartridge. They have the same
+/// length for any arguments, so the data after them is always at [`DATA`].
 #[expect(
     clippy::too_many_lines,
     reason = "one routine after another, an instruction to a line"
@@ -141,8 +146,8 @@ fn runtime(entry: u16, copied: u16, length: u16) -> Runtime {
     asm.label("ignored");
     asm.op(RTI);
 
-    // Unless the program is waiting, the frame is only counted, and the
-    // picture is not touched under it.
+    // If the program isn't waiting, it may still be preparing the next frame.
+    // The interrupt then only counts the frame.
     asm.label("interrupt");
     asm.op(PHA);
     asm.op(TXA);
@@ -172,7 +177,7 @@ fn runtime(entry: u16, copied: u16, length: u16) -> Runtime {
     asm.imm(LDA_IMM, 0);
     asm.abs(STA, PALETTE_CHANGED);
     asm.label("coloured");
-    // Writing the palette moved where the picture is drawn from.
+    // Writing the palette also changed the scroll position, so set it again.
     asm.abs(LDA, CONTROL);
     asm.abs(STA, PPU_CONTROL);
     asm.imm(LDA_IMM, 0);
@@ -218,7 +223,8 @@ fn runtime(entry: u16, copied: u16, length: u16) -> Runtime {
     asm.abs(STX, PPU_MASK);
     asm.abs(STX, SAMPLE_CONTROL);
     asm.abs(STX, SOUND);
-    // The picture cannot be written until two frames have gone by.
+    // The console isn't ready for writes to its picture until two frames after
+    // a reset.
     asm.abs(BIT, PPU_STATUS);
     asm.label("first");
     asm.abs(BIT, PPU_STATUS);
@@ -238,8 +244,8 @@ fn runtime(entry: u16, copied: u16, length: u16) -> Runtime {
     asm.label("second");
     asm.abs(BIT, PPU_STATUS);
     asm.branch(BPL, "second");
-    // The pictures and the background start as anything, so clearing them
-    // keeps anything from showing before it is drawn.
+    // The contents of picture memory are undefined at first. Clear them so that
+    // they don't show.
     asm.imm(LDA_IMM, 0);
     asm.abs(STA, PPU_ADDRESS);
     asm.abs(STA, PPU_ADDRESS);
@@ -427,7 +433,6 @@ mod tests {
             assert_eq!(runtime.bytes[at], JMP);
             u16::from_le_bytes([runtime.bytes[at + 1], runtime.bytes[at + 2]])
         };
-        // Each jump lands inside the routines, past the two jumps.
         for known in [SHOW_FRAME, HALT] {
             let to = jump(known);
             assert!((PRG + 6..DATA).contains(&to), "{to:#X}");
@@ -449,7 +454,7 @@ mod tests {
         asm.label("again");
         asm.op(INX);
         asm.branch(BNE, "again");
-        // A branch counts from the byte after it, so this is three back.
+        // The offset is measured from the byte after the branch, so this is -3.
         assert_eq!(asm.finish(), [INX, BNE, 0xFD]);
     }
 }

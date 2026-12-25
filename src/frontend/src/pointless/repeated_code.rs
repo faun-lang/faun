@@ -1,9 +1,9 @@
-//! Find an `if` whose branches are the same code, and a test that is made
-//! again where it is already known to be false.
+//! Finds an `if` whose branches are the same code, and a test that is already
+//! known to be false.
 //!
-//! A value never changes, so a test without effects has one result, wherever
-//! it is made. Names bound since cannot change it either, since each has a
-//! local of its own.
+//! A value never changes, so a test without effects has the same result
+//! wherever it is made. A name that is bound in between can't change the result
+//! either, because each binding has its own local.
 
 use super::same_code::{Comparison, Free, has_effect, is_same};
 use super::{Found, Written};
@@ -26,7 +26,8 @@ pub(super) fn find(written: Written<'_>) -> Vec<Found> {
         }
         repeats.visit(&clause.body.result, Place::Last, &mut Vec::new());
     }
-    // The branches of a clause are clauses with one place for their patterns.
+    // Branches that share one pattern become several clauses, all with the
+    // spans of that pattern.
     let is_branch = |one: &t::Clause, next: &t::Clause| {
         !one.pattern_spans.is_empty() && one.pattern_spans == next.pattern_spans
     };
@@ -123,7 +124,8 @@ impl<'a> Repeats<'a, '_> {
         }
     }
 
-    /// Visits each test that `&` and `|` join, and what they join.
+    /// Visits a condition. If the whole condition is known to be false, it is
+    /// reported. Otherwise the tests that `&` and `|` join in it are visited.
     fn visit_condition(&mut self, test: &'a t::Expr, failed: &mut Vec<&'a t::Expr>) {
         let first = failed.iter().find(|earlier| is_same(earlier, test));
         if let Some(first) = first {
@@ -142,7 +144,7 @@ impl<'a> Repeats<'a, '_> {
         }
     }
 
-    /// Where `a | b` is false, so are both.
+    /// If `a | b` is false, both `a` and `b` are.
     fn failed_with(&self, condition: &'a t::Expr, failed: &mut Vec<&'a t::Expr>) {
         if !has_effect(condition, self.clause, self.written.symbols) {
             failed.extend(alternatives(condition, self.written));
@@ -150,8 +152,8 @@ impl<'a> Repeats<'a, '_> {
     }
 }
 
-/// What a branch returns. `return` leaves the whole clause, so it says nothing
-/// more only in the last place.
+/// Returns the value of a branch. In the last place, `return x` does the same
+/// as `x`. In any other place it also leaves the clause, so it isn't the same.
 fn returned(branch: &t::Expr, place: Place) -> &t::Expr {
     match &branch.kind {
         t::ExprKind::Return(value) if place == Place::Last => value,
@@ -159,8 +161,8 @@ fn returned(branch: &t::Expr, place: Place) -> &t::Expr {
     }
 }
 
-/// A line that returns early is an `if` whose other branch is the lines after
-/// it, in a block that has the place of the whole.
+/// An early return becomes an `if` whose other branch is a block of the lines
+/// after it. That block has the span of the whole `if`.
 fn same_results(whole: Span, yes: &t::Expr, no: &t::Expr) -> Found {
     let early_return = if no.span == whole {
         Some(yes)
@@ -192,7 +194,7 @@ fn alternatives<'a>(condition: &'a t::Expr, written: Written<'_>) -> Vec<&'a t::
     }
 }
 
-/// Every test in a condition, with those that `&` and `|` join.
+/// Adds a condition to `found`, and also each test that `&` and `|` join in it.
 fn tests<'a>(condition: &'a t::Expr, found: &mut Vec<&'a t::Expr>) {
     found.push(condition);
     if let t::ExprKind::Connective(_, left, right) = &condition.kind {
@@ -201,9 +203,11 @@ fn tests<'a>(condition: &'a t::Expr, found: &mut Vec<&'a t::Expr>) {
     }
 }
 
-/// A guard has no effects.
+/// A guard has no effects, so nothing here checks for them.
 fn find_in_branches(written: Written<'_>, branches: &[Branch<'_>], found: &mut Vec<Found>) {
-    // A pattern's `==name` is a test in the guard of each branch.
+    // A pattern such as `==name` adds a test to the guard of every branch,
+    // although the source has it once. Such a test starts before the end of the
+    // patterns.
     let is_plain = |branch: &Branch<'_>| {
         let mut guard = branch.guard.iter();
         guard.all(|guard| guard.span.start >= branch.patterns_end)
@@ -215,7 +219,7 @@ fn find_in_branches(written: Written<'_>, branches: &[Branch<'_>], found: &mut V
     find_same_results(written, branches, found);
 }
 
-/// A guard that repeats one that failed before it.
+/// Finds a guard that repeats a test that already failed in an earlier branch.
 fn find_failed_guards(written: Written<'_>, branches: &[Branch<'_>], found: &mut Vec<Found>) {
     for (at, branch) in branches.iter().enumerate() {
         let Some(guard) = branch.guard else {
@@ -237,7 +241,7 @@ fn find_failed_guards(written: Written<'_>, branches: &[Branch<'_>], found: &mut
     }
 }
 
-/// The last `if` and its `else`.
+/// Compares the results of the last `if` and its `else`.
 fn find_same_results(written: Written<'_>, branches: &[Branch<'_>], found: &mut Vec<Found>) {
     let [.., conditional, otherwise] = branches else {
         return;
@@ -273,8 +277,8 @@ fn keyword_before(condition: Span, source: &str) -> Span {
 }
 
 impl Branch<'_> {
-    /// Each branch binds the names of the patterns anew, and only an arm's can
-    /// read names from outside.
+    /// Compares two branches. Each branch binds the names of the patterns to
+    /// its own locals. Only the branches of an arm can read names from outside.
     fn compared(&self, other: &Self) -> Comparison {
         let free = match self.result {
             Outcome::Clause(_) => Free::None,

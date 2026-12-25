@@ -1,4 +1,4 @@
-//! Count how each function reads the text stored inside its values.
+//! Counts how each function reads the text stored inside its values.
 
 use super::Report;
 use crate::ir::{Op, Program, ValueId};

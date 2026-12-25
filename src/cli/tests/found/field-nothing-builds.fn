@@ -1,5 +1,6 @@
-# A field of a constructor that nothing builds, of a type that nothing builds
-# then: a match on it, in code that never runs, had no arm. Seed 5175.
+# Nothing builds the constructor that holds a certain field, and so nothing
+# builds the field's type either. A match on that field is in code that never
+# runs, but the compiler left the match without any arm.
 
 package {}
 

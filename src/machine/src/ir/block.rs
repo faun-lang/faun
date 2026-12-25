@@ -1,30 +1,31 @@
-//! Block memory: a copy, fill, comparison or search of a run of bytes as
-//! one operation, [`super::Op::Block`].
+//! Operations on runs of bytes: a copy, fill, comparison or search as one
+//! [`super::Op::Block`].
 //!
-//! Targets with string, bulk or wide instructions select it, and for any
-//! other [`expand_blocks`] writes it out as the loops the shared runtime
-//! always wrote. Passes read a copy or a fill as a store to its whole run
-//! and the others as loads of theirs. The operation moves bytes only:
-//! copying elements that hold claims is a copy and then a walk taking
-//! claims, as `seq.copy` is.
+//! Targets with string, bulk or wide instructions select the operation
+//! directly. For other targets, [`expand_blocks`] writes it out as loops.
+//! Passes treat a copy or a fill as a store to its whole run, and the other
+//! operations as loads.
+//!
+//! The operation only moves bytes. To copy elements that hold claims,
+//! `seq.copy` copies the bytes and then walks over the elements to take their
+//! claims.
 
 use super::program::Convertible;
 use super::{Binary, Builder, Class, FunctionId, Offset, Op, Program, Relation, ValueId, Width};
 
-/// What a target does with block operations itself.
+/// The block operations that a target selects itself. The rest are written out
+/// as loops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Native {
-    /// Every one is written out.
     Nothing,
-    /// Copies and fills are selected, and comparisons and searches written
-    /// out.
+    /// Copies and fills.
     Moves(Placement),
-    /// Copies, fills and searches are selected, and comparisons written out.
+    /// Copies, fills and searches.
     MovesAndSearches(Placement),
 }
 
 impl Native {
-    /// Where copies and fills go, if the target selects them.
+    /// Returns where copies and fills go, if the target selects them.
     #[must_use]
     pub const fn moves(self) -> Option<Placement> {
         match self {
@@ -39,24 +40,25 @@ impl Native {
     }
 }
 
-/// Where a copy or a fill whose count is not known to be short is placed.
+/// Where to put a copy or fill whose count isn't known to be short.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
-    /// Where it is needed: its selection is a few instructions.
+    /// At each use, for a target that needs only a few instructions.
     Inline,
-    /// Once, in a routine every use calls: its selection is long enough
-    /// that a copy at every use would grow an image by a tenth.
+    /// In one routine that every use calls. The instructions are so long that
+    /// writing them at every use would grow an image by a tenth.
     Shared,
 }
 
-/// The longest copy or fill of a known count written as loads and stores.
+/// Returns whether a copy or fill of `bytes` bytes is written as loads and
+/// stores.
 #[must_use]
 pub fn is_short(bytes: u64, word_bits: u16) -> bool {
     bytes <= 2 * u64::from(word_bits / 8)
 }
 
-/// `program` with each block operation the target does not select written
-/// out as loops, a word at a time where `words` allows.
+/// Writes out the block operations that the target doesn't select as loops.
+/// They go a word at a time if `words` allows it.
 #[must_use]
 pub fn expand_blocks(program: &Program, native: Native, words: Words) -> Program {
     let mut expanded = program.clone();
@@ -90,9 +92,8 @@ pub(crate) fn expand_owned(
     });
 }
 
-/// The block operation `op` with its arguments when `native` leaves it to be
-/// written out, and with its byte count when it is a copy or a fill the
-/// target selects only for long runs.
+/// Returns `op` and its arguments if it has to be written out. The byte count
+/// is given only for a short copy or fill on a target that selects longer ones.
 fn written_out(
     p: &Program,
     op: Op,
@@ -179,46 +180,47 @@ impl SharedComparison {
     }
 }
 
-/// What the operation does, and what is known of its runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Block {
     pub kind: BlockKind,
-    /// Both addresses and the count of bytes are multiples of this width.
+    /// The addresses and the count of bytes are multiples of this width.
     pub unit: Width,
 }
 
-/// The operands of each kind are in the order they are listed.
+/// The comments list the operands of each kind in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlockKind {
     /// `(source, destination, bytes)`.
     Copy(Overlap),
     /// `(destination, bytes, byte)`.
     Fill,
-    /// `(left, right, bytes)`, returning the index of the first byte that
-    /// differs, or `bytes` where none does.
+    /// `(left, right, bytes)`. Returns the index of the first byte that
+    /// differs, or `bytes` if none does.
     Difference,
-    /// `(left, right, bytes)`, returning one if the bytes are equal.
+    /// `(left, right, bytes)`. Returns one if the bytes are equal, and
+    /// otherwise zero.
     Equal,
-    /// `(start, bytes, byte)`, returning the index of the first byte that
-    /// matches `byte`, or `bytes` where none does.
+    /// `(start, bytes, byte)`. Returns the index of the first byte that matches
+    /// `byte`, or `bytes` if none does.
     Find(Match),
 }
 
-/// How a searched byte matches the operand.
+/// The test that a search applies to each byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Match {
     Equal,
-    /// Above an operand below 128, as a byte past ASCII is above 127.
+    /// The byte is greater than the operand, which must be below 128. A search
+    /// for a byte outside ASCII uses 127.
     Above,
-    /// Any of a set. The operand is not read.
+    /// The byte is in a set. The operand isn't read.
     Among(barb::ByteSet),
-    /// Equal to the operand's low byte, where the next byte of the run is
-    /// its high byte.
+    /// The byte equals the operand's low byte, and the byte after it equals the
+    /// operand's high byte.
     Pair,
 }
 
 impl Match {
-    /// How a search stops at the bytes of `set`, and its operand.
+    /// Returns the simplest match for the bytes of `set`, and its operand.
     pub(super) fn among(set: barb::ByteSet) -> (Self, u8) {
         match *set.runs() {
             [barb::ByteRun { low, high }] if low == high => (Self::Equal, low),
@@ -228,14 +230,14 @@ impl Match {
     }
 }
 
-/// How a copy's source and destination may lie.
+/// The ways that the source and destination of a copy can overlap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Overlap {
     Disjoint,
     /// Disjoint runs at most 16 bytes long.
     DisjointShort,
-    /// The destination is at or below the source, and the bytes are copied
-    /// from the lowest up, as moving a run towards its buffer's front needs.
+    /// The destination is at or below the source. Bytes are copied from the
+    /// lowest up, so a run can move towards the front of its buffer.
     Downward,
 }
 
@@ -275,7 +277,6 @@ impl Block {
         }
     }
 
-    /// The class each operand must fit.
     #[must_use]
     pub const fn operand_classes(self) -> [Class; 3] {
         const BYTE: Class = Class::fixed(8);
@@ -301,7 +302,7 @@ impl Block {
         matches!(self.kind, BlockKind::Copy(_) | BlockKind::Fill)
     }
 
-    /// The operand holding the count of bytes.
+    /// Returns the position of the operand that holds the count of bytes.
     #[must_use]
     pub const fn count_operand(self) -> usize {
         match self.kind {
@@ -346,10 +347,9 @@ fn write_out(
     }
 }
 
-/// A copy or a fill of a known count of at most two words, written as the
-/// loads and then the stores of at most two pieces, which may overlap:
-/// fewer instructions than a target's loop or string instruction starts
-/// with.
+/// Writes a copy or fill of at most two words as one or two loads and stores.
+/// The two pieces can overlap. This is shorter than the setup of a loop or a
+/// string instruction.
 fn short(
     b: &mut Builder<'_>,
     block: Block,
@@ -393,8 +393,8 @@ const fn block_count(block: Block, operands: [ValueId; 3]) -> ValueId {
     operands[block.count_operand()]
 }
 
-/// The widest width no wider than a word whose bytes, twice over, cover
-/// `bytes`, and its count of bytes; none for an empty run.
+/// Returns the widest piece, up to a word, that covers `bytes` when used once
+/// or twice, and its size. Returns `None` for an empty run.
 fn piece(bytes: u64, word: u64) -> Option<(Width, u64)> {
     let widths = [
         (Width::Byte, 1),
@@ -417,12 +417,13 @@ fn offset_of(at: u64) -> i32 {
     i32::try_from(at).expect("an offset within two words")
 }
 
-/// Whether a target copies a word at a time, and the width of its word.
+/// The width of a target's word and whether loads of one must be aligned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Words {
-    /// The target loads a word from any address.
+    /// A word can be loaded from any address.
     Anywhere { word_bits: u16 },
-    /// The target loads only aligned words, so a copy tests its addresses.
+    /// Only aligned addresses can be loaded, so a copy tests its addresses
+    /// first.
     Aligned { word_bits: u16 },
 }
 
@@ -434,15 +435,14 @@ impl Words {
     }
 }
 
-/// A word loop and then a byte loop, as `seq.move` has always run: the
-/// bytes are read and written from the lowest up, which a copy downward
-/// within one run needs.
+/// Writes a word loop and then a byte loop. Both go from the lowest byte up,
+/// which an overlapping [`Overlap::Downward`] copy needs.
 fn copy(b: &mut Builder<'_>, [source, dest]: [ValueId; 2], bytes: ValueId, words: Words) {
     let word = words.bytes();
     let zero = b.constant(Class::Word, 0);
     let whole = b.constant(Class::Word, word);
-    // Of a word, not of the count: the count may be known exactly, and
-    // neither these nor a loop from them is the count.
+    // These are computed in the class of a word. The class of `bytes` may hold
+    // only a known count, which these values aren't.
     let tail = b.binary_at(Class::Word, Binary::Mod, bytes, whole);
     let whole_bytes = b.binary_at(Class::Word, Binary::Sub, bytes, tail);
     let whole_bytes = match words {
@@ -505,8 +505,8 @@ fn equal(b: &mut Builder<'_>, runs: [ValueId; 2], bytes: ValueId, words: Words) 
             b.yield_(&[result]);
         },
         |b| {
-            // The final word can overlap its predecessor. Both loads
-            // stay in bounds and read only bytes of the given runs.
+            // The final word can overlap the one before. Both loads stay within
+            // the runs.
             let last = b.binary_at(Class::Word, Binary::Sub, bytes, word);
             let one = b.constant(Class::Word, 1);
             let before_end = b.binary_at(Class::Word, Binary::Sub, bytes, one);
@@ -518,7 +518,7 @@ fn equal(b: &mut Builder<'_>, runs: [ValueId; 2], bytes: ValueId, words: Words) 
     )[0]
 }
 
-// The first and last loads may overlap but neither crosses the end.
+// The first and last loads can overlap, but neither goes past the end.
 fn short_equality(
     b: &mut Builder<'_>,
     [left, right, count]: [ValueId; 3],
@@ -585,12 +585,12 @@ fn whole_words(b: &mut Builder<'_>, bytes: ValueId, step: u64) -> ValueId {
 enum Scan {
     Difference(ValueId, ValueId),
     Find(ValueId, ValueId, Match),
-    /// Where the byte of each run is the byte beside it.
+    /// The address of the byte beside the one at the current index.
     Pair([(ValueId, ValueId); 2]),
 }
 
-/// A pair ends at some byte after the run's first, so the search is one of
-/// the bytes from there on, each beside the byte before it.
+/// A pair ends after the first byte of the run. The search therefore starts at
+/// the second byte, and tests each byte together with the one before it.
 fn find_pair(
     b: &mut Builder<'_>,
     start: ValueId,
@@ -622,9 +622,11 @@ fn find_pair(
     )[0]
 }
 
-/// The first index below `bytes` where the scan stops, or `bytes`: whole
-/// words passed over first where the target reads them anywhere, then
-/// bytes from the word where one might stop.
+/// Writes a search for the first index where the scan stops, or `bytes` if
+/// there is none.
+///
+/// If the target can load words of 32 bits or more from any address, it first
+/// skips the whole words that can't contain a stop. Then it goes byte by byte.
 fn scan(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, words: Words) -> ValueId {
     let zero = b.constant(Class::Word, 0);
     let from = match words {
@@ -681,9 +683,9 @@ fn search(
     }
 }
 
-// In a little-endian word the trailing zeros locate the first matching
-// byte or the first byte where the two words differ. The final load
-// overlaps only bytes already known to have missed.
+// In a little-endian word, the trailing zeros of the mask give the first byte
+// that matches or differs. The final load overlaps only bytes that have already
+// been checked.
 fn search_words(b: &mut Builder<'_>, search: Scan, bytes: ValueId, bits: u16) -> ValueId {
     let step = b.constant(Class::Word, u64::from(bits / 8));
     let short = b.compare(Relation::Less, bytes, step);
@@ -736,8 +738,8 @@ fn first_byte(b: &mut Builder<'_>, mask: ValueId, bits: u16) -> ValueId {
     b.shift(Class::Word, super::Direction::Down, bit, 3)
 }
 
-/// The index of the first whole word where the scan might stop, or of the
-/// last bytes, fewer than a word.
+/// Writes a search for the first whole word where the scan might stop. If there
+/// is none, it returns the index of the remaining bytes, fewer than a word.
 fn scan_words(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, word_bits: u16) -> ValueId {
     let word = u64::from(word_bits / 8);
     let ones = (u64::MAX / 0xff) >> (64 - u32::from(word_bits));
@@ -768,10 +770,10 @@ fn scan_words(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, word_bits: u16) -
 
 #[derive(Clone, Copy)]
 struct Pattern {
-    /// The search's operands, each in every byte of a word, where there are
-    /// any.
+    /// For each byte operand, a word with that byte repeated. A search for a
+    /// set, or for a difference, has none.
     words: [Option<ValueId>; 2],
-    /// A one in every byte of a word.
+    /// A word with every byte equal to one.
     ones: u64,
 }
 
@@ -779,8 +781,8 @@ fn repeated(b: &mut Builder<'_>, scan: Scan, ones: u64) -> [Option<ValueId>; 2] 
     let bytes = match scan {
         Scan::Find(_, byte, Match::Equal) => [Some(byte), None],
         Scan::Pair([(_, first), (_, second)]) => [Some(first), Some(second)],
-        // Each byte's low seven bits plus `127 - bound` carry into its high
-        // bit exactly where the byte is above the bound.
+        // The low seven bits of a byte plus `127 - bound` carry into its high
+        // bit exactly when they are greater than `bound`.
         Scan::Find(_, bound, Match::Above) => {
             let bound = b.convert(Class::Word, bound);
             let most = b.constant(Class::Word, 0x7f);
@@ -829,7 +831,6 @@ fn stop_mask(b: &mut Builder<'_>, scan: Scan, at: ValueId, pattern: Pattern) -> 
     }
 }
 
-/// Whether `byte` is in `set`.
 fn is_among(b: &mut Builder<'_>, byte: ValueId, set: barb::ByteSet) -> ValueId {
     either(b, set.runs(), |b, run| {
         let [low, high] =
@@ -851,11 +852,12 @@ fn is_among(b: &mut Builder<'_>, byte: ValueId, set: barb::ByteSet) -> ValueId {
     })
 }
 
-/// A word whose bytes have their high bits set where those of `x` are in
-/// `set`. Their other bits say nothing.
+/// Returns a word with the high bit of a byte set if that byte of `x` is in
+/// `set`. The other bits can be anything.
 fn bytes_among(b: &mut Builder<'_>, x: ValueId, set: barb::ByteSet, ones: u64) -> ValueId {
     either(b, set.runs(), |b, run| {
-        // At or past `from`, for a byte `x` holds or any past ASCII.
+        // The high bit is set if a byte of `x` is at least `from`, or not
+        // ASCII.
         let reaches = |b: &mut Builder<'_>, from: u8| {
             let added = b.constant(Class::Word, ones * u64::from(128 - from));
             raised(b, x, added, ones)
@@ -893,8 +895,9 @@ fn either(
     })
 }
 
-/// A word whose bytes have their high bits set where those of `x` match.
-// A zero byte has its high bit clear in (x & lows) + lows | x.
+/// Returns a word with the high bit of a byte set if that byte of `x` matches.
+/// The other bits can be anything.
+// A zero byte has its high bit clear in `(x & lows) + lows | x`.
 fn matching_bytes(
     b: &mut Builder<'_>,
     x: ValueId,
@@ -915,8 +918,8 @@ fn matching_bytes(
     }
 }
 
-/// `(x & 0x7f7f…) + added | x`, where no byte of `added` is above 0x7f, so
-/// no byte carries into the next.
+/// Computes `(x & 0x7f7f…) + added | x`. No byte of `added` may be above 0x7f,
+/// so that no byte carries into the next.
 fn raised(b: &mut Builder<'_>, x: ValueId, added: ValueId, ones: u64) -> ValueId {
     let lows = b.constant(Class::Word, ones * 0x7f);
     let low = b.binary(Binary::And, x, lows);

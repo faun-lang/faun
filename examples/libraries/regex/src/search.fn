@@ -1,11 +1,11 @@
 # Finds the matches of a pattern in a text.
 #
-# A search reads forward and skips to the next place where a match can begin. It
-# looks for the bytes that every match begins with, by the two of them likely to
-# be rarest, or for any byte that a match can begin with. Trying places where
-# no match begins could take quadratic time. When those attempts have cost more than the skipping
-# saved, the search reads the rest of the text once from the end, which finds
-# every place where a match starts.
+# A search reads forward and skips to the next place where a match can begin. If
+# every match begins with the same bytes, it looks for the two of them that are
+# likely to be rarest. Otherwise it looks for any byte that a match can begin
+# with. Trying places where no match begins could take quadratic time. When those
+# attempts have cost more than the skipping saved, the search reads the rest of
+# the text once from the end, which finds every place where a match starts.
 
 import byte_set {ByteSet}
 import node {Node.*, Look.*, backwards}
@@ -41,7 +41,7 @@ Skip = [
   FromEnd,
   # Where `byte` lies `offset` bytes on.
   Before({byte: U8, offset: Nat}),
-  # Where a prefix begins, which has `pair` side by side from `offset` bytes on.
+  # The prefix has `pair` side by side, `offset` bytes from its start.
   AtPrefix({prefix: List(U8), pair: (U8, U8), offset: Nat}),
   # At a byte whose number has `True` here.
   At(List(Bool)),

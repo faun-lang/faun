@@ -1,6 +1,8 @@
-//! Programs the fuzzer found a target getting wrong, each now run on every
-//! target: `found/NAME.fn` beside `found/NAME.out`, whose first line is the
-//! program's argument and whose other lines are what it must print.
+//! Runs programs that the fuzzer found some target getting wrong, on every
+//! target. `found/NAME.fn` is the program.
+//!
+//! The first line of `found/NAME.out` is its argument, and the other lines are
+//! the output to expect.
 
 use std::fs;
 use std::path::Path;

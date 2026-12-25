@@ -1,12 +1,13 @@
-//! The first-order program resource checking and pattern compilation read.
+//! The first-order program that resource checking and pattern compilation read.
 //!
-//! [`crate::callbacks`] leaves no function value: every callback is made
-//! into the definition it is passed to, and every call of one is direct.
-//! What is left is the specialized program with nothing but data flowing
-//! between definitions, which these types say by being specialization's at
-//! [`FirstOrder`], a phase with no values, so that no function value can be
-//! built. Function signatures and the distinction between external
-//! providers and defined bodies survive callback lowering.
+//! [`crate::callbacks`] turns each callback into code of the definition it is
+//! passed to, and each call of a callback into a direct call. After that, only
+//! data passes between definitions.
+//!
+//! These types are the types of specialization with the phase [`FirstOrder`].
+//! That phase has no values, so an expression that contains a function value
+//! can't be built. Function signatures are kept, and so is the difference
+//! between an external provider and a defined body.
 
 use crate::specialize::{self as s, FirstOrder};
 

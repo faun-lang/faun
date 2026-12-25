@@ -1,7 +1,7 @@
-# A pair of constants stored as one list element, read back through a fold
-# over nothing: wasm32 printed (383, 1). Reading the first field kept only
-# its nine bits for the conversion after it, which took nothing off, so
-# the field's mask was left out. Seed 2869.
+# A pair of constants is stored as one list element and read back through a fold
+# over an empty list. wasm32 printed `(383, 1)`. The first field needs nine
+# bits. The read left out the mask for them, because it relied on the conversion
+# after it, and that conversion removed no bits.
 
 package {}
 

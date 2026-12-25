@@ -1,7 +1,13 @@
-//! A loop over a clipped prefix can stop at its index alone. While
-//! index < min(a, b), a counter starting at b and falling once per
-//! index increment cannot be zero. Check every back edge before erasing
-//! the second exit. Do this before claims obscure the two lengths.
+//! Removes a counter from a loop that reads at most `b` elements of a list.
+//!
+//! Such a loop runs while `index < min(a, b)`. It may also count down from `b`
+//! by one each time the index goes up by one, and stop when that counter is
+//! zero. While the index is less than `min(a, b)`, the counter can't be zero,
+//! so its test and its steps can be removed. This is checked for every way that
+//! the loop continues.
+//!
+//! The pass must run before claims are placed, because they make the two
+//! lengths harder to recognize.
 
 use super::{
     Binary, Builder, Class, Exit, Op, Pass, Program, Reading, Rebuild, RegionId, Relation,
@@ -146,9 +152,12 @@ impl Reading<'_> {
             && yields(else_region, right)
     }
 
-    /// The value `value` holds unchanged: what a conversion proved to fit
-    /// its range converts, as a list's length held at its proved bound.
-    /// A conversion without that proof may mask, so it is a value apart.
+    /// Follows conversions back to the value that was converted, as long as
+    /// each one is known to fit its class.
+    ///
+    /// An example is a list's length that was converted to a class with its
+    /// proved bound. A conversion without that proof can drop bits, so its
+    /// result counts as a different value.
     fn held(&self, mut value: ValueId) -> ValueId {
         while self.source.fitted.contains(&value)
             && let Some(Op::Convert { value: from }) = self.definitions.op(value)

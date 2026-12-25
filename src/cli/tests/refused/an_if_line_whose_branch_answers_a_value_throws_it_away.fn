@@ -1,5 +1,5 @@
-# An `if` on a line of its own continues with nothing only where each branch
-# returns `{}`; here one returns a number, which nothing keeps.
+# Every branch of an `if` on a line of its own must return `{}`. The second
+# branch here returns a number, which nothing reads.
 next : Nat -> Nat
 next(n) -> (
   x = n

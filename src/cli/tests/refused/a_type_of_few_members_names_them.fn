@@ -19,7 +19,7 @@ colour(lamp) -> lamp.colour
 next : Count -> Count
 next(count) -> count.next()
 
-# A `List` has too many methods to name.
+# A `List` has too many methods to name in a message.
 tallied : List(Nat) -> Nat
 tallied(numbers) -> numbers.tally()
 

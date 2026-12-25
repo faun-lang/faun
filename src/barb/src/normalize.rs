@@ -869,8 +869,8 @@ impl Rewrite<'_> {
         Some((ctor, atoms))
     }
 
-    /// A known value's constructor and its fields, each a known value. A long
-    /// list stays whole, since each of its fields would be a copy.
+    /// Returns the constructor and fields of a known value. A long list isn't
+    /// split, because each of its fields would be a copy.
     fn known_fields(
         &mut self,
         value: super::ConstId,

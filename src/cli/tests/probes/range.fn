@@ -1,5 +1,5 @@
-# Four bytes a pixel for each of `n` columns of `n` rows, written through
-# `List.range(n).fold`, as an image is read.
+# Writes four bytes for each pixel of an `n` by `n` image, with nested folds
+# over `List.range`.
 
 package {}
 

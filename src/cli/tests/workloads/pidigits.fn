@@ -1,34 +1,32 @@
-# Pidigits, after the benchmarks-game program of the same name: the first
-# `n` digits of pi, by the unbounded spigot, ten to a line.
+# This is the benchmarks-game program pidigits. It prints the first `n` digits
+# of pi with the unbounded spigot algorithm, ten to a line. The first argument
+# is `n`, and the output is the same as the game's.
 #
-# This is the benchmark of numbers past any machine word. The spigot keeps
-# three integers that grow by a few digits for every digit it gives, so it
-# measures `Int`'s arithmetic on many-digit numbers: multiplying and
-# dividing by small numbers, and dividing one large number by another. The
-# accumulator goes below zero where a digit is taken off, so they are
-# integers rather than naturals.
-#
-# The first argument is `n`. What is printed is the game's own output.
+# The spigot keeps three integers that grow by a few digits for each digit it
+# prints. The program measures how fast `Int` multiplies and divides numbers of
+# many digits by small numbers, and divides one large number by another. The
+# accumulator goes below zero when a digit is taken off, so the type is `Int`.
 
-# The spigot's state: a fraction's numerator, accumulator and denominator.
+# The numerator, accumulator and denominator of the spigot's fraction.
 Spigot = {num: Int, acc: Int, den: Int}
 
-# The next term, the `k`th, folded into the fraction.
+# Folds the `k`th term into the fraction.
 term : (Spigot, Int) -> Spigot
 term({num, acc, den}, k) -> (
   k2 = 2 * k + 1
   {num: num * k, acc: (acc + 2 * num) * k2, den: den * k2}
 )
 
-# The digit the fraction holds, where `nth` is 3 and 4 alike.
+# Extracts a digit from the fraction. The digit is final if it is the same with
+# `nth` as 3 and as 4.
 digit : (Spigot, Int) -> Int
 digit({num, acc, den}, nth) -> (num * nth + acc) / den
 
-# The fraction with the digit `d` taken off the front.
+# Takes the digit `d` off the front of the fraction.
 eliminated : (Spigot, Int) -> Spigot
 eliminated({num, acc, den}, d) -> {num: num * 10, acc: (acc - den * d) * 10, den}
 
-# The `n` digits left after `spigot`, the `k`th term the last folded in.
+# Returns the next `n` digits after `spigot`. `k` is the last term folded in.
 digits : (Spigot, Int, Nat) -> List(Int)
 digits(_, _, 0) -> []
 digits(spigot, k, n) -> (
@@ -39,8 +37,8 @@ digits(spigot, k, n) -> (
   [d, *digits(eliminated(spigot, d), k + 1, n - 1)]
 )
 
-# Ten digits to a line, each line ending with a tab, a colon and how many
-# digits so far; the last line filled out with spaces.
+# Writes ten digits to a line. Each line ends with a tab, a colon and the number
+# of digits so far. Spaces fill the last line.
 lines : List(Int) -> List(Str)
 lines(all) -> (
   blocks = all.blocks(10)

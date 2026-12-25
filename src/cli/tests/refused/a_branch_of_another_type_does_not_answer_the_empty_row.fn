@@ -1,4 +1,4 @@
-# The branch that never returns takes the `if`'s type from the other, a
-# numeral, which then meets the signature's `[]`.
+# The `if` takes its type from the branch that returns, which is a number. That
+# doesn't match the `[]` in the signature.
 f : Nat -> []
 f(n) -> if n == 0 then 3 else f(n)

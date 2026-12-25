@@ -1,12 +1,17 @@
-//! A slice can name fewer slots than its buffer owns.
-//! Only omit a recursive list's bounds when every store gives the complete
-//! initialized interval of a buffer grown by appending from slot zero.
+//! Finds recursive lists whose bounds don't have to be stored.
+//!
+//! In a tree whose nodes each hold a list of nodes, an element of a buffer
+//! contains a child list: a buffer, a start and a length. A slice can cover
+//! only a part of its buffer, so the start and length normally have to be
+//! stored. They can be left out if every child list that is stored covers its
+//! whole buffer, which was built by appending from the first slot.
 
 use crate::ir::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, ShapeId, ValueId, reuse};
 use std::collections::BTreeSet;
 
-// A shape can serve unrelated types. Reject it if even one writer
-// can put a partial slice there, regardless of the type name.
+// Returns the element shapes whose child list is always a whole buffer. Several
+// types can share a shape, so one operation that could store a partial slice
+// rules the shape out for all of them.
 pub(super) fn shapes(p: &Program, maps: &reuse::Maps) -> BTreeSet<ShapeId> {
     let mut candidates = super::shapes_of(p, |op| {
         let Op::BufferAppend { shape, operands } = op else {
@@ -43,9 +48,11 @@ fn recursive(p: &Program, shape: ShapeId, operands: crate::ir::Range) -> bool {
     ) && p.class(args[0]) == p.class(args[3])
 }
 
-// A recognized map reads exactly this child slice, recurses on it
-// and writes back the result. Both copying and in-place reuse preserve
-// a whole slice. The builders below establish it in the first place.
+// Returns the loop steps that append only elements whose child is a whole
+// buffer. A step of a map that `reuse` found qualifies: it reads a child, calls
+// itself on it and stores the result, so a whole slice stays whole. The other
+// steps are those that `builds` accepts, which create whole slices in the first
+// place.
 fn whole_steps(p: &Program, maps: &reuse::Maps) -> BTreeSet<RegionId> {
     p.functions
         .iter_enumerated()
@@ -85,8 +92,8 @@ fn branch(p: &Program, round: RegionId, state: &[ValueId]) -> Option<RegionId> {
     .then_some(step)
 }
 
-// A recursive call starts with an empty buffer. Its loop either returns
-// the trailing slice or appends to it and continues with one more element.
+// Returns whether each round of the loop either returns the list it has built
+// or appends one element to it, where the element's child is a whole buffer.
 fn builds(p: &Program, id: FunctionId, step: RegionId, state: &[ValueId]) -> bool {
     let Some(next) = p.region(step).terminator else {
         return false;
@@ -117,9 +124,11 @@ fn builds(p: &Program, id: FunctionId, step: RegionId, state: &[ValueId]) -> boo
     whole(p, id, &[step], children, shape)
 }
 
-/// Whether `slice` is a whole buffer: empty, what a call of `id` passed an
-/// empty buffer returns, or either by way of a branch. Its parts are defined
-/// in the innermost of `scopes` or, where they are only passed on, outside it.
+/// Returns whether `slice` covers its whole buffer. It does if it is empty, if
+/// it is the result of calling `id` with an empty buffer, or if a branch yields
+/// one of those from each arm.
+///
+/// The values of `slice` must be defined in one of `scopes`.
 fn whole(
     p: &Program,
     id: FunctionId,

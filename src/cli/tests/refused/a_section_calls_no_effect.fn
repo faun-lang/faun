@@ -1,4 +1,4 @@
-# A section is a lambda, and one passed to `map` is pure.
+# `map` takes a pure function, so this short lambda can't call an effect.
 
 shout! : Str => {}
 shout!(text) -> {}

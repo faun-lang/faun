@@ -1,9 +1,9 @@
-# `n` decimal numerals read back into numbers and added up: the standard
-# library's checked parse, one numeral of 64 at a time.
+# Parses `n` decimal numerals with the standard library's checked parser and
+# adds up the numbers. The numerals come from a list of 64.
 
 package {}
 
-# The numerals of 64 numbers that `n` shifts, so none is known in advance.
+# The numerals depend on `n`, so the compiler can't compute them in advance.
 numerals : Nat -> List(List(U8))
 numerals(n) -> List.range(64).map(|at| "${at * at * at * at * 1000003 + n}".to_utf8())
 

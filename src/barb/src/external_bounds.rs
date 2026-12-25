@@ -1,7 +1,7 @@
-//! Range analysis uses target assumptions for external values.
+//! The bounds that a target gives for values from outside the program.
 //!
-//! These assumptions describe values entering the program.
-//! Field bounds combine incoming and locally constructed values.
+//! A field's range combines these with the values that the program itself
+//! stores in it.
 
 use super::model::{CtorId, TypeId};
 use super::numeric::SlotBounds;
@@ -9,16 +9,17 @@ use super::program::Program;
 use super::ranges::slot;
 use super::{Bounds, TypeShape, type_shape};
 
-/// The bounds must match the type of the external value.
+/// The bounds of an external value. They must match its type.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ExternalValueBounds {
     #[default]
     Anything,
-    /// The bounds also cover bare tags and pass through wrappers.
+    /// Bounds on a natural or on the tag of an enumeration. The type may be
+    /// wrapped.
     Natural(Bounds),
-    /// Bounds follow constructor field order.
+    /// The bounds of each field, in order.
     Fields(Vec<Self>),
-    /// Element bounds pass through wrappers.
+    /// The bounds of each element of a list. The type may be wrapped.
     Elements(Box<Self>),
 }
 
@@ -37,7 +38,7 @@ impl<'a> Seeds<'a> {
         }
     }
 
-    /// The target description must match the program's declared type.
+    /// Records the bounds in `description` for a value of type `ty`.
     ///
     /// # Panics
     /// Panics if the description does not match the type.
@@ -56,7 +57,8 @@ impl<'a> Seeds<'a> {
                 self.anything(ty);
                 Bounds::ANY
             }
-            // Only explicit field bounds treat wrappers as constructors.
+            // Only `Fields` treats a wrapper as a constructor. The others look
+            // through it.
             (Natural(_) | Elements(_), TypeShape::Wrapper { constructor, field }) => {
                 let bounds = self.value(field, description, source);
                 self.seed(slot(program, constructor, 0), bounds);
@@ -74,7 +76,8 @@ impl<'a> Seeds<'a> {
             ) => {
                 let bounds = self.value(of, element, source);
                 self.seed(slot(program, push, 1 - recursive), bounds);
-                // The rest is bounded by the step in the sequence length.
+                // A list's length may grow with each step, so no bound is given
+                // for the rest.
                 self.seed(slot(program, push, recursive), Bounds::ANY);
                 Bounds::ANY
             }

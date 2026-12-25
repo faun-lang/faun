@@ -1,8 +1,9 @@
-//! A list built only to be walked once, or only to be compared, is never
-//! built: `List.range(n).fold(...)`, `List.repeat(x, n).sum()` and a walk
-//! through `List.range(n).map(...)` cost what the explicit loop costs, and
-//! so does `key == [grey]`, which the comparison destructures where the
-//! caller built it.
+//! Tests that a list is never built if it is only walked once or only compared.
+//!
+//! `List.range(n).fold(...)`, `List.repeat(x, n).sum()` and a walk through
+//! `List.range(n).map(...)` cost the same as the loop written by hand. So does
+//! `key == [grey]`, because the comparison destructures `key` where the caller
+//! built it.
 
 use crate::support::{Counted, Package, run_counting_fuel};
 
@@ -58,8 +59,8 @@ fn build_stepping_program(name: &str, source: &str) -> Package {
     )
 }
 
-/// `slack` is the percentage a natural step may cost above the explicit
-/// loop.
+/// `slack` is the percentage that a step may cost above the loop written by
+/// hand.
 fn assert_as_cheap(name: &str, slack: u64, natural: &str, by_hand: &str) {
     let natural = build_stepping_program(name, natural);
     let by_hand = build_stepping_program(&format!("{name}-by-hand"), by_hand);
@@ -98,8 +99,8 @@ fn folded_range() {
     );
 }
 
-/// The step ignores the element, so the index the range would pass it is
-/// never computed, and the fold costs what stepping `n.times` costs.
+/// The step ignores the element. So the range's index is never computed, and
+/// the fold costs the same as `n.times`.
 #[test]
 fn elementless_fold_costs_times() {
     assert_as_cheap(
@@ -116,8 +117,10 @@ fn elementless_fold_costs_times() {
     );
 }
 
-/// The input's byte count is added to the number its bytes spell in base
-/// 256, so nothing bounds it: as many zero bytes, that many.
+/// Returns a program that calls `fib` on a number read from its input, which is
+/// the input's bytes in base 256 plus their count. Nothing bounds that number.
+///
+/// To get the number `n`, a test passes `n` zero bytes.
 fn build_reading_program(name: &str, source: &str) -> Package {
     Package::new(
         name,
@@ -137,8 +140,8 @@ fn build_reading_program(name: &str, source: &str) -> Package {
     )
 }
 
-/// Taking one from a count that a pattern has already found to be a step
-/// costs what the step's own predecessor does, as `n.times` reads it.
+/// `n.times` counts down with the predecessor that a `Succ` pattern gives. Once
+/// a pattern has shown that `k` isn't zero, `k - 1` should cost the same.
 #[test]
 fn predecessor_costs_times() {
     let natural = build_reading_program(
@@ -199,7 +202,7 @@ fn summed_repeat() {
 
 #[test]
 fn recursive_filter_map() {
-    // Queens, which walks a range again for every queen placed.
+    // Queens walks a range again for every queen it places.
     assert_as_cheap(
         "unbuilt-queens",
         20,
@@ -244,17 +247,21 @@ fn recursive_filter_map() {
 
 #[test]
 fn compared_literal() {
-    // PNG's tRNS: a grey sample is hidden where it is the key's one element.
+    // This is PNG's tRNS test: a grey sample is hidden if it equals the only
+    // element of the key.
     assert_as_cheap(
         "unbuilt-literal",
-        // The literal's remainder is found before the list is looked at, and
-        // a remainder by a constant is several operations. The loop by hand
-        // gives up the key in the branch that matched it, which the literal's
-        // comparison, a call, cannot: some ten fuel a step. Its match also
-        // knows where the list `key` returns is the empty one, and leaves
-        // that unreleased: some seven more. And it is taken in `key`'s
-        // arms, which decide it, where the comparison's call is not: some
-        // seven more.
+        // The comparison costs more for four reasons. It computes the literal's
+        // remainder, which is several operations, before it looks at the list.
+        //
+        // The match by hand releases the key in the branch that matched it. The
+        // comparison is a call and can't do that, which costs about ten fuel a
+        // step.
+        //
+        // The match also knows where `key` returns the empty list, and doesn't
+        // release that one. This saves about seven fuel. It is evaluated inside
+        // the arms of `key`, which decide its result, and the comparison isn't.
+        // This saves about seven more.
         22,
         r"
         key : Nat -> List(Nat)
@@ -278,9 +285,10 @@ fn compared_literal() {
 
 #[test]
 fn longer_literal_by_element() {
-    // PNG's tRNS for an RGB sample, three elements against three. The literal
-    // is worked out before it is compared, where the comparison by hand stops
-    // at the first element that differs: some three fuel a step.
+    // For an RGB sample, PNG's tRNS test compares three elements with three.
+    // The literal is computed before the comparison starts, while the match by
+    // hand stops at the first element that differs. That costs about three
+    // fuel a step.
     assert_as_cheap(
         "unbuilt-literal-rgb",
         12,
@@ -306,8 +314,8 @@ fn longer_literal_by_element() {
 
 #[test]
 fn mapped_range_indexed() {
-    // `get` also reads two positions past the end, which find nothing there
-    // as they would in the list built.
+    // `get` also reads two positions past the end. It must find nothing there,
+    // as it would in a list that was built.
     assert_as_cheap(
         "unbuilt-positions",
         5,

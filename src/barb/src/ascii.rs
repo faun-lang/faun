@@ -126,10 +126,10 @@ pub struct Search {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchKey {
     Among(ByteSet),
-    /// The byte the walk's parameter at this position holds, which every
-    /// miss passes on unchanged.
+    /// The byte in the walk's parameter at this position. Every step that
+    /// continues passes it on unchanged.
     Parameter(usize),
-    /// Two bytes side by side.
+    /// A pair of adjacent bytes.
     Pair([ByteKey; 2]),
 }
 
@@ -137,8 +137,8 @@ pub enum SearchKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ByteKey {
     Literal(u8),
-    /// The byte the walk's parameter at this position holds, which every
-    /// miss passes on unchanged.
+    /// The byte in the walk's parameter at this position. Every step that
+    /// continues passes it on unchanged.
     Parameter(usize),
 }
 
@@ -162,9 +162,10 @@ enum Passed {
     /// The element, in its wrapper: this number.
     Wrapped(u64),
     Number(u64),
-    /// The next element of a [`Pair`], or the one after it, in its wrapper.
+    /// The next element of a [`Pair`], or the one after it, before it is
+    /// unwrapped.
     Element(usize),
-    /// The number in one of them.
+    /// The number inside one of those elements.
     Item(usize),
     /// The number in the walk's parameter at this position.
     Unwrapped(usize),
@@ -220,26 +221,27 @@ struct Scan {
     branch: Body,
 }
 
-/// One round of a walk, worked out from what its locals are.
+/// Evaluates one round of a walk from what is known about its locals.
 struct Round<'a> {
     ascii: &'a Ascii<'a>,
     function: FnId,
     pair: Option<&'a Pair<'a>>,
 }
 
-/// Whether the next two elements of a walk are the bytes it looks for.
+/// Evaluates whether the next two elements of a walk are the bytes that it
+/// looks for.
 struct Pair<'a> {
     list: &'a List,
     wrapper: Option<CtorId>,
     first: bool,
-    /// `None` where there is no second.
+    /// `None` if the list ends after the first.
     second: Option<bool>,
-    /// What each element is compared with, once it has been.
+    /// The byte that each element was compared with, if it was.
     keys: &'a [Cell<Option<ByteKey>>; 2],
 }
 
 impl Pair<'_> {
-    /// The fields of the list's cell that holds the element at `item`.
+    /// Returns the fields of the list cell that holds the element at `item`.
     const fn fields(&self, item: usize, rest: Passed) -> [Passed; 2] {
         let element = if self.wrapper.is_some() {
             Passed::Element(item)
@@ -251,8 +253,8 @@ impl Pair<'_> {
         fields
     }
 
-    /// Whether the element at `item` is `key`, which is the only one it may
-    /// be compared with.
+    /// Returns whether the element at `item` is `key`. An element may be
+    /// compared with only one key.
     fn item_is(&self, item: usize, key: Passed) -> Option<bool> {
         let key = match key {
             Passed::Number(number) => ByteKey::Literal(u8::try_from(number).ok()?),
@@ -364,8 +366,8 @@ impl Round<'_> {
         }
     }
 
-    /// The arm that a constructor without fields, an element or the rest of
-    /// the list takes, whose fields `known` gains.
+    /// Returns the arm that a constructor without fields, an element or the
+    /// rest of the list selects, and adds the arm's fields to `known`.
     fn chosen(&self, on: Atom, arms: Range, known: &mut Vec<Passed>) -> Option<Body> {
         let arms = self.ascii.program.arms(arms);
         match known[on.0.index()] {
@@ -405,8 +407,8 @@ impl Round<'_> {
 }
 
 impl Ascii<'_> {
-    /// The search a walk is that takes one same step unless the next two
-    /// elements are one byte and then another.
+    /// Recognizes a walk that takes the same step unless the next two elements
+    /// are one particular byte and then another.
     fn search_pair(&self, function: FnId) -> Option<Search> {
         let p = self.program;
         let params = p.params(function);
@@ -446,7 +448,7 @@ impl Ascii<'_> {
         })
     }
 
-    /// The step a walk takes for the next two elements.
+    /// Returns the step that a walk takes for the next two elements.
     fn pair_step(&self, function: FnId, cons: Body, pair: &Pair<'_>) -> Option<Step> {
         let params = self.program.params(function).len();
         let mut known: Vec<_> = (0..params).map(Passed::Param).collect();
@@ -459,8 +461,9 @@ impl Ascii<'_> {
         Step::of(&round.call_reached(cons, &mut known)?)
     }
 
-    /// The search a walk is that takes one same step for most of ASCII: what
-    /// it does for each byte says which, however its tests are written.
+    /// Recognizes a walk that takes the same step for most of ASCII. It
+    /// evaluates the walk for each byte, so the way its tests are written
+    /// doesn't matter.
     fn search_among(&self, function: FnId) -> Option<Search> {
         let p = self.program;
         let params = p.params(function);
@@ -505,8 +508,8 @@ impl Ascii<'_> {
         }
     }
 
-    /// Whether every path through `body` computes with numbers and goes on to
-    /// the next element.
+    /// Returns whether every path through `body` only computes with numbers and
+    /// then continues to the next element.
     fn only_computes(&self, function: FnId, body: Body) -> bool {
         let p = self.program;
         (p.bindings(body.bindings).iter()).all(|&expr| self.computes(expr))
@@ -519,7 +522,7 @@ impl Ascii<'_> {
             }
     }
 
-    /// Whether `expr` calls nothing but arithmetic.
+    /// Returns whether `expr` calls nothing except arithmetic.
     fn computes(&self, expr: ExprId) -> bool {
         let p = self.program;
         match p.expr(expr) {
@@ -532,8 +535,8 @@ impl Ascii<'_> {
         }
     }
 
-    /// The step a walk that tests each element for equality takes where one
-    /// is not equal, however it says so, if it does nothing else there.
+    /// Returns the step that a walk takes for an element that isn't equal to
+    /// its key, if the walk does nothing else there.
     fn miss(&self, scan: &Scan) -> Option<Step> {
         let Operation::Equals { no, .. } = scan.operation else {
             return None;

@@ -1,8 +1,8 @@
-//! Constants use a self-delimiting structural encoding.
+//! The encoding of constants as bytes.
 //!
-//! Constants share one byte buffer and refer to ranges within it.
-//! A `Nat` spine reduces to a count with logarithmic encoded size.
-//! Machine IR chooses the target layout.
+//! The encoding of a value shows where it ends. All constants share one buffer
+//! and refer to ranges of it. A `Nat` is encoded as its count, so its size is
+//! logarithmic. Machine IR chooses the layout on the target.
 
 use std::sync::{Arc, OnceLock};
 
@@ -23,23 +23,22 @@ pub(super) use pool::ConstantPool;
 pub use view::{Constant, ConstantView, ConstructorView, NaturalView, SpineView, TooWide};
 pub(super) use view::{DecodedConstructor, natural_size};
 
-/// Only the codec may construct this validated value.
+/// A valid encoded value, which only this module can create.
 ///
-/// A long encoding is shared, so passing it on copies nothing. A list is
-/// taken apart and put together without copying what follows its first
-/// element: the rest that matching leaves is read in place from the list it
-/// came from, and a list made from an element and a rest holds the rest.
-/// A walk down a list, or building one an element at a time, costs its
-/// length rather than its length times its size. The whole encoding is
-/// written out only where something reads it whole.
+/// A long encoding is shared, so copying the value is cheap. The rest of a list
+/// refers to the original list, and a list made from an element and a rest
+/// refers to the rest. So walking down a list, or building one element by
+/// element, takes time proportional to its length. The whole encoding is only
+/// written out if something reads all of it.
 #[derive(Clone, Debug)]
 pub(super) struct OwnedConstant {
     owner: TypeId,
     bytes: Held,
 }
 
-/// A short value is copied whole, which costs no more than sharing it,
-/// and the shortest, such as most numbers, are held in place.
+/// The bytes of an encoding. A short value is copied when it is split, which
+/// costs no more than sharing it. The shortest ones, such as most numbers, are
+/// stored inline.
 #[derive(Clone, Debug)]
 enum Held {
     Inline(u8, [u8; INLINE]),
@@ -47,22 +46,22 @@ enum Held {
     Shared(Arc<Encoding>),
 }
 
-/// The longest value held in place rather than allocated.
+/// The length of the longest encoding that is stored without an allocation.
 const INLINE: usize = 22;
 
 #[derive(Debug)]
 enum Encoding {
     Whole(Box<[u8]>),
-    /// The last `count` elements of the spine `list`, whose encoding is
-    /// whole, starting at its byte `at`.
+    /// The last `count` elements of `list`, whose whole encoding is available.
+    /// They start at its byte `at`.
     Rest {
         count: u64,
         list: Arc<Self>,
         at: usize,
         whole: OnceLock<Box<[u8]>>,
     },
-    /// A spine of `count` elements: one whose fields but the rest are
-    /// encoded in `head`, then the spine `rest`.
+    /// A list of `count` elements. `head` has the encoded fields of the first
+    /// element, and `rest` has the others.
     Linked {
         count: u64,
         head: Box<[u8]>,
@@ -96,8 +95,7 @@ impl Encoding {
         }
     }
 
-    /// A spine's count, read from its header or kept beside it, where a
-    /// word holds it.
+    /// Returns the number of elements, if it fits in 64 bits.
     fn count(&self) -> Option<u64> {
         match self {
             Self::Whole(bytes) => read_u64(bytes).0,
@@ -105,7 +103,7 @@ impl Encoding {
         }
     }
 
-    /// A spine's elements, as its encoding writes them after its count.
+    /// Writes the elements without the count in front of them.
     fn write_elements(&self, out: &mut Vec<u8>) {
         let mut at = self;
         loop {
@@ -127,8 +125,8 @@ impl Encoding {
 }
 
 impl Drop for Encoding {
-    /// A long linked list is let go of a link at a time rather than
-    /// recursively.
+    /// Drops a long linked list in a loop, because recursion could overflow the
+    /// stack.
     fn drop(&mut self) {
         let Self::Linked { rest, .. } = self else {
             return;
@@ -156,7 +154,6 @@ impl OwnedConstant {
         Self { owner, bytes }
     }
 
-    /// A value encoded in `bytes`, copied.
     pub(super) fn copied(owner: TypeId, bytes: &[u8]) -> Self {
         let Ok(len) = u8::try_from(bytes.len()) else {
             return Self::new(owner, bytes.to_vec());
@@ -191,7 +188,7 @@ impl OwnedConstant {
         }
     }
 
-    /// How many bytes it is encoded in, without writing it out.
+    /// Returns the length of the encoding without writing it out.
     pub(super) fn encoded_len(&self) -> usize {
         match &self.bytes {
             Held::Inline(len, _) => usize::from(*len),
@@ -201,14 +198,15 @@ impl OwnedConstant {
     }
 }
 
-/// How many bytes `value` is written in.
+/// Returns the number of bytes that `value` is encoded in.
 fn number_len(value: u64) -> usize {
     usize::try_from(value.bit_width().div_ceil(7).max(1)).expect("ten at most")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
-    /// Only `cons` has fields, with the rest at `recursive`.
+    /// A type with an empty constructor and one other, whose field at
+    /// `recursive` is the rest.
     Spine {
         nil: CtorId,
         cons: CtorId,
@@ -217,7 +215,7 @@ pub(crate) enum Shape {
     Tagged,
 }
 
-/// This constructor tree has yet to be encoded.
+/// A constructor tree that isn't encoded yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Value(pub CtorId, pub Vec<Self>);
 
@@ -252,7 +250,7 @@ pub(super) fn shape(types: TypeInfo<'_>, id: TypeId) -> Shape {
     }
 }
 
-/// The caller must validate the constructor tree before encoding it.
+/// Encodes `value`, which must be a valid value of the type `id`.
 fn encode(types: TypeInfo<'_>, id: TypeId, value: &Value, out: &mut Vec<u8>) {
     match shape(types, id) {
         Shape::Spine {
@@ -260,7 +258,8 @@ fn encode(types: TypeInfo<'_>, id: TypeId, value: &Value, out: &mut Vec<u8>) {
             cons,
             recursive,
         } => {
-            // Two passes avoid allocating a temporary chain of references.
+            // Counting first and then writing avoids a temporary list of the
+            // elements.
             let mut count = 0u64;
             let mut rest = value;
             while rest.0 == cons {
@@ -291,7 +290,7 @@ fn encode(types: TypeInfo<'_>, id: TypeId, value: &Value, out: &mut Vec<u8>) {
     }
 }
 
-/// Tests use this independent tree decoder as an oracle.
+/// Decodes a value into a tree. Tests compare the other readers with it.
 #[cfg(test)]
 pub(super) fn decode(program: &Program, id: TypeId, bytes: &[u8]) -> (Value, usize) {
     match shape(program.type_info(), id) {
@@ -356,7 +355,8 @@ fn decode_tagged(program: &Program, id: TypeId, bytes: &[u8]) -> (Value, usize) 
     (Value(ctor, fields), at)
 }
 
-/// The header may encode a value larger than a machine integer.
+/// Returns the bytes of the number at the start of `bytes`. The number may be
+/// larger than 64 bits.
 fn header_bytes(bytes: &[u8]) -> Option<&[u8]> {
     let end = bytes.iter().position(|byte| byte & 0x80 == 0)?;
     Some(&bytes[..=end])
@@ -388,7 +388,6 @@ pub(super) fn write_natural(value: &BigUint, out: &mut Vec<u8>) {
     }
 }
 
-/// Encoding a number directly avoids constructing a unary chain.
 pub(super) fn write_number(value: u64, out: &mut Vec<u8>) {
     leb128(value, out);
 }
@@ -405,8 +404,9 @@ fn leb128(mut value: u64, out: &mut Vec<u8>) {
     }
 }
 
-// The header must terminate even if the value overflows.
-// Zero padding is valid, so header length alone cannot prove overflow.
+// Reads a number, and returns `None` for it if it doesn't fit in 64 bits. The
+// bytes must contain its end. It may be padded with zeros, so a long number can
+// still fit.
 fn read_u64(bytes: &[u8]) -> (Option<u64>, usize) {
     let header = header_bytes(bytes).expect("a terminated number");
     let value = header.iter().rev().try_fold(0u64, |value, byte| {

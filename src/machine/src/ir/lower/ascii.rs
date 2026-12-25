@@ -30,8 +30,9 @@ impl Lowering<'_> {
         })
     }
 
-    // Stop before the first match. The original loop still handles the
-    // match and exhaustion, including any effects on those paths.
+    // Skips the bytes before the first match of a search loop. The original
+    // loop still handles the match and the end of the list, including any
+    // effects there.
     pub(super) fn skip_misses(
         &self,
         b: &mut Builder,
@@ -138,8 +139,8 @@ impl Lowering<'_> {
     }
 }
 
-/// The search counter `count` advanced by the `skip` bytes passed over, in
-/// the counter's own class.
+/// Returns the search counter `count` plus the `skip` bytes that were passed
+/// over, in the counter's class.
 fn counted(b: &mut Builder, count: ValueId, skip: ValueId) -> ValueId {
     let class = b.class(count);
     if class == Class::Natural {
@@ -151,8 +152,10 @@ fn counted(b: &mut Builder, count: ValueId, skip: ValueId) -> ValueId {
     b.convert(class, total)
 }
 
-/// How a search matches a byte, the byte it compares with, and the count of
-/// misses it adds to, when the byte fits eight bits and the count is a number.
+/// Returns how a search matches a byte, the byte it compares with, and the
+/// counter of misses if it has one.
+///
+/// The byte must fit in eight bits, and the counter must be a number.
 fn search_operands(
     b: &mut Builder,
     search: &Search,
@@ -188,7 +191,8 @@ fn search_operands(
     Some((matching, key, count))
 }
 
-/// A byte a search compares with, where its parameter is held as one.
+/// Returns the byte that a search compares with, if its parameter is stored
+/// as a byte.
 fn byte_key(b: &mut Builder, key: ByteKey, locals: &[Option<LoweredValue>]) -> Option<ValueId> {
     match key {
         ByteKey::Literal(byte) => Some(b.constant(Class::fixed(8), u64::from(byte))),

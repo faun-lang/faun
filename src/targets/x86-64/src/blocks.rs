@@ -32,10 +32,10 @@
 //! search among runs of bytes writes `xmm3` to `xmm10` too, and one for a
 //! pair `xmm3`.
 //!
-//! A pair ends at some byte after the run's first, so its search is one of the
-//! bytes from there on, and compares the vector a byte before each as well. The
-//! vector that starts aligned below the run's start is the last of its page,
-//! so the byte before it is in the same page.
+//! A pair ends after the first byte of the run, so its search starts at the
+//! second byte, and it also loads the vector that starts one byte earlier. When
+//! the first vector is aligned down below the run, it is the last vector of its
+//! page, so the byte before it is in the same page.
 
 use super::machine::{
     Alu, Assembler, ByteVector, Condition, IndexedAddress, Label, Lanes, MemoryWidth, Reg,
@@ -255,7 +255,7 @@ fn find(asm: &mut Assembler, matching: Match, lanes: Lanes) {
     asm.alu(Alu::Test, Reg::Rsi, Reg::Rsi, 64);
     asm.jump_if(Condition::Equal, empty);
     if matching == Match::Pair {
-        // The last byte of the run begins no pair.
+        // No pair begins at the last byte of the run.
         asm.alu_immediate(Alu::Compare, Reg::Rsi, 1, 64);
         asm.jump_if(Condition::Equal, empty);
         asm.alu_immediate(Alu::Add, Reg::Rdi, 1, 64);
@@ -282,7 +282,7 @@ fn find(asm: &mut Assembler, matching: Match, lanes: Lanes) {
     asm.bind(empty);
 }
 
-/// The first byte of a pair, in every byte of a register.
+/// The register that repeats the first byte of a pair.
 const FIRST: Reg = Reg::Xmm2;
 
 /// Every byte of `xmm1` set to the byte a search's bytes are compared

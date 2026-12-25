@@ -1,4 +1,4 @@
-//! Arguments carry bytes through to the application.
+//! Tests that a program receives the bytes of its arguments unchanged.
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::ffi::OsStr;
@@ -19,10 +19,11 @@ fn run_with_invalid(target: &str, program: &str) -> Output {
         .unwrap()
 }
 
-/// The targets whose runner passes any bytes on, as WASI's does not.
+/// The targets whose runner passes on any bytes. The runner for WASI doesn't.
 const TARGETS: [&str; 2] = ["x86_64-linux", "mos6502-sim65"];
 
-/// Checks the argument beside a rotation whose inferred range is wider than a byte.
+/// The program also computes a rotation whose inferred range is wider than a
+/// byte.
 #[test]
 fn argument_preserves_non_utf8_bytes() {
     for target in TARGETS {
@@ -58,7 +59,7 @@ fn stdin_runner_passes_non_utf8_arguments() {
     }
 }
 
-/// `run!` passes the app its arguments whether or not it reads them.
+/// `run!` passes the arguments to the app even if the app doesn't read them.
 #[test]
 fn unread_argument_need_not_be_text() {
     for target in TARGETS {
@@ -74,7 +75,8 @@ fn unread_argument_need_not_be_text() {
     }
 }
 
-/// The arguments outlast whatever else a program asks of the system.
+/// The arguments must stay the same whatever else the program asks of the
+/// system.
 #[test]
 fn arguments_stay_as_they_were() {
     let package = Package::new(

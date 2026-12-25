@@ -1,4 +1,5 @@
-//! Folding over the lines of standard input, and writing what they become.
+//! Tests of folding over the lines of standard input, and of writing a line for
+//! each one.
 
 use crate::support::{Exited, Package, run_counting_calls, run_file};
 
@@ -10,7 +11,7 @@ const MAPPED: &str = r#"main!(host) -> (
       host.exit!(if done == Ok({}) then 0 else 1)
     )"#;
 
-/// Enough lines, of every length up to 96, to fill several reads.
+/// Returns enough lines to fill several reads. The longest have 96 bytes.
 fn long_text() -> String {
     let text: String = (0..6000)
         .flat_map(|n| ["é".repeat(n % 49), "\n".to_owned()])
@@ -36,7 +37,7 @@ fn maps_lines_wherever_reads_cut_them() {
     }
 }
 
-/// A write for each line would be 6000.
+/// If each line were written by itself, there would be 6000 writes.
 #[test]
 fn mapped_lines_are_written_together() {
     let package = Package::new("map-lines-together", MAPPED);
@@ -46,8 +47,8 @@ fn mapped_lines_are_written_together() {
     assert!(writes <= 10, "{writes} writes");
 }
 
-/// Each line is answered before the next is sent, so what is written cannot
-/// wait for the input to end.
+/// The test sends each line only after the previous one was answered. So the
+/// program can't wait for the end of the input before it writes.
 #[test]
 fn mapped_lines_are_written_before_a_read_waits() {
     let package = Package::new("map-lines-waiting", MAPPED);
@@ -110,7 +111,6 @@ fn folds_lines_and_runs_an_effect_on_each() {
     assert_eq!((status, written.as_str()), (0, "<a>\n<>\n<b>\nOk({})\n"));
 }
 
-/// The lines before one that is not UTF-8 are still written.
 #[test]
 fn a_line_that_is_not_text_stops_after_those_before_it() {
     let package = Package::new(
@@ -142,9 +142,11 @@ fn map_lines_says_that_writing_failed() {
     assert_eq!((status, written.as_str()), (0, ""));
 }
 
-/// Splitting a line into words it matches needs no list, but only where the
-/// step is compiled once: a second copy for a last line without an ending
-/// would allocate for each line.
+/// A line can be split into the words that a pattern matches without building a
+/// list.
+///
+/// That works only if the step is compiled once. A second copy of the step, for
+/// a last line without a line ending, would allocate for each line.
 #[test]
 fn a_folded_step_is_compiled_once() {
     let package = Package::new(

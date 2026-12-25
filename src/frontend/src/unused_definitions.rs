@@ -1,4 +1,4 @@
-//! Warn of a definition that no code of its package reaches.
+//! Warns of the definitions that no code of their package reaches.
 
 use rustc_hash::FxHashSet as HashSet;
 
@@ -12,10 +12,11 @@ use crate::package_names::{Methods, Package};
 use crate::{ModuleId, Symbol};
 use faun_diagnostics::warnings::Warning;
 
-/// What the warning reads of a loaded program before resolution consumes it.
+/// The facts about a loaded program that the warning needs. They are copied
+/// before resolution consumes the program.
 pub(crate) struct Entrances {
-    /// What any module exports, `main!`, and what the compiler calls in a
-    /// host.
+    /// The exports of every module, `main!`, and the definitions that the
+    /// compiler calls in a host.
     names: Vec<Symbol>,
     methods: Methods,
 }
@@ -50,8 +51,9 @@ struct Candidate {
     span: Span,
 }
 
-/// A package with neither exports nor `main!` is still being written, and
-/// all of it is unused.
+/// Warns of each definition that isn't reached. A package with neither exports
+/// nor `main!` gets no warnings, because it is still being written and all of
+/// it is unused.
 pub(crate) fn warn(program: &h::Program, entrances: &Entrances, cx: &mut Context) {
     if entrances.names.is_empty() {
         return;
@@ -59,7 +61,8 @@ pub(crate) fn warn(program: &h::Program, entrances: &Entrances, cx: &mut Context
     let package = Package::of(program, cx);
     let candidates = candidates(program, cx);
     let names: HashSet<Symbol> = candidates.iter().map(|candidate| candidate.name).collect();
-    // The checker finds a method by its type, so each may be called.
+    // The checker finds a method by its receiver's type, so any method might be
+    // called. Count them all as used.
     let others = package.order.iter().filter(|name| !names.contains(name));
     let roots: Vec<Symbol> = others
         .chain(&entrances.names)
@@ -79,8 +82,11 @@ pub(crate) fn warn(program: &h::Program, entrances: &Entrances, cx: &mut Context
     }
 }
 
-/// The definitions outside a type, each where it is first written. A leading
-/// `_` marks one as unused, along with what only it reaches.
+/// Returns the definitions outside a type's block, each at the first place it
+/// is written.
+///
+/// A definition with a leading `_` is left out, because the name marks it as
+/// unused. What only it uses isn't reported either.
 fn candidates(program: &h::Program, cx: &Context) -> Vec<Candidate> {
     let mut seen = HashSet::default();
     let modules = program

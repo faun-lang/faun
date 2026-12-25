@@ -1,5 +1,6 @@
-//! Tests that a guard on an integer bounds it on both sides of zero, where
-//! what it proves of each sign is said by a match of its own.
+//! Tests that a guard on an integer bounds it on both sides of zero. The
+//! compiler matches on the sign separately, so each sign gets its bound from
+//! its own match.
 
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, faun};

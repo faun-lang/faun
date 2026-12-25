@@ -1,20 +1,19 @@
-//! Block operations over runs of every length a target treats differently:
-//! empty, shorter than a word, a word and a byte either side of one or two,
-//! and longer, at addresses off a word's alignment.
+//! Block operations with every kind of length that targets handle separately:
+//! zero, less than a word, one byte more or less than a word or two, and
+//! longer, all at unaligned addresses.
 //!
-//! [`checked`] runs each case twice, its count once a constant and once
-//! read from memory, on a run of its own, and returns zero where every case
-//! leaves what [`expected`] works out, or the number of the first that does
-//! not.
+//! [`checked`] runs each case twice, on separate bytes. The count is a constant
+//! the first time and is read from memory the second. The program returns zero
+//! if every case gives the result of [`expected`], and otherwise the number of
+//! the first that doesn't.
 
 use crate::ir::block::{Block, BlockKind, Match, Overlap};
 use crate::ir::{Binary, Builder, Class, DataId, Offset, Program, Relation, ValueId, Width};
 use barb::ByteSet;
 
-/// What a case does, and where in its run.
+/// An operation, with its position in the bytes that the case works on.
 #[derive(Clone, Copy, Debug)]
 pub enum Case {
-    /// Copies `bytes` from `from` to `to`.
     Copy {
         from: u16,
         to: u16,
@@ -26,8 +25,9 @@ pub enum Case {
         bytes: u16,
         byte: u8,
     },
-    /// The first difference of the run from `left` and the run from
-    /// `right`, where the byte at `changed` was made one more first.
+    /// Finds the first difference between the bytes at `left` and at `right`.
+    /// The two are equal except for the byte at `changed`, which is one higher
+    /// on the right.
     Difference {
         left: u16,
         right: u16,
@@ -37,13 +37,12 @@ pub enum Case {
     Find {
         start: u16,
         bytes: u16,
-        /// The search's operand: a byte, or the two of a pair.
+        /// The search's operand, which is one byte or a pair of them.
         key: u16,
         matching: Match,
     },
 }
 
-/// The cases [`checked`] runs.
 #[must_use]
 pub fn cases() -> Vec<Case> {
     const LENGTHS: [u16; 13] = [0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 40];
@@ -107,11 +106,12 @@ fn a_few_searches() -> impl Iterator<Item = Case> {
     })
 }
 
-/// Searches over runs of every length a vector of 16 or 32 bytes meets.
+/// Searches of lengths around a multiple of a vector's 16 or 32 bytes.
 ///
-/// Each looks for the first byte, the last, none, and the bytes either side
-/// of the run, which a vector holding them must not report: too many for a
-/// 6502's memory beside [`cases`].
+/// Each search looks for the first byte, the last byte, a byte that isn't
+/// there, and the bytes just before and after the range. A vector may load
+/// those two, but the search must not report them. These cases are separate
+/// from [`cases`] because a 6502 doesn't have memory for both.
 #[must_use]
 pub fn searches() -> Vec<Case> {
     let runs: [(u16, &[u16]); 2] = [
@@ -133,8 +133,8 @@ pub fn searches() -> Vec<Case> {
                     .map(|byte| find(start, bytes, byte, Match::Equal)),
             );
             cases.extend([0, 120, 127].map(|byte| find(start, bytes, byte, Match::Above)));
-            // The pairs that begin before the run, at its first byte, at its
-            // last two and past them, and one that is nowhere.
+            // Pairs that begin before the run, at its first byte, at its last
+            // two bytes and at its last byte, and a pair that is absent.
             let last = start + bytes;
             let mut pairs = vec![start - 1, start, last - 1, last];
             pairs.extend((bytes > 1).then_some(last - 2));
@@ -147,9 +147,11 @@ pub fn searches() -> Vec<Case> {
     cases
 }
 
-/// Sets of one to four runs: single bytes, runs of ASCII with and without
-/// its ends, and every byte past ASCII. The last is `ends`, the bytes
-/// either side of a run.
+/// Returns sets with one to four ranges of bytes.
+///
+/// Among them are single bytes, ranges of ASCII with and without its ends, and
+/// all bytes above ASCII. The last set holds `ends`, the bytes on either side
+/// of the searched range.
 fn sets(ends: [u8; 2]) -> impl Iterator<Item = ByteSet> {
     let tests: [fn(u8) -> bool; 5] = [
         |byte| byte < 32,
@@ -171,8 +173,8 @@ const fn find(start: u16, bytes: u16, key: u16, matching: Match) -> Case {
     }
 }
 
-/// The bytes of the run a case works on: past every byte it reads or
-/// writes, so a write past its end would show.
+/// Returns how many bytes a case works on. There are eight more than it reads
+/// or writes, so that a write past the end changes the checksum.
 #[must_use]
 pub fn run_bytes(case: Case) -> usize {
     let end = match case {
@@ -186,22 +188,22 @@ pub fn run_bytes(case: Case) -> usize {
     usize::from(end) + 8
 }
 
-/// The byte a run starts with at `at`: no two of 251 in a row alike, and
-/// some above 127.
+/// Returns the first value of the byte at `at`. Any 251 bytes in a row are all
+/// different, and some are above 127.
 #[must_use]
 pub fn initial(at: usize) -> u8 {
     u8::try_from(at * 5 % 251).unwrap_or(0)
 }
 
-/// The two bytes a run starts with at `at`, as a search for a pair takes
-/// them.
+/// Returns the two bytes at `at`, packed as the operand of a search for a
+/// pair.
 fn pair_at(at: u16) -> u16 {
     let at = usize::from(at);
     u16::from_le_bytes([initial(at), initial(at + 1)])
 }
 
-/// What a case leaves: its run's checksum and the index it returns, or
-/// zero.
+/// Returns the checksum of the bytes after the case, and the index that the
+/// operation returns. The index is zero for a copy or a fill.
 #[must_use]
 pub fn expected(case: Case) -> (u64, u64) {
     let mut run: Vec<u8> = (0..run_bytes(case)).map(initial).collect();
@@ -242,7 +244,7 @@ pub fn expected(case: Case) -> (u64, u64) {
     (checksum(&run), index)
 }
 
-/// The first byte a search stops at.
+/// Returns the first byte that a search stops at.
 fn found(run: &[u8], key: u16, matching: Match) -> Option<u16> {
     let stops = (0..run.len()).map(|i| match matching {
         Match::Equal => u16::from(run[i]) == key,
@@ -259,23 +261,24 @@ fn checksum(run: &[u8]) -> u64 {
         .fold(0, |sum, &byte| (sum * 3 + u64::from(byte)) % 251)
 }
 
-/// A program running every case of [`cases`].
+/// Returns a program that runs [`cases`].
 #[must_use]
 pub fn checked() -> Program {
     checking(&cases())
 }
 
-/// A program running every case of [`searches`].
+/// Returns a program that runs [`searches`].
 #[must_use]
 pub fn searched() -> Program {
     checking(&searches())
 }
 
-/// A program searching runs that start just before a page's end.
+/// Returns a program that searches from addresses just before the end of a
+/// page.
 ///
-/// It returns zero where each finds what it should, or the number of the
-/// first that does not. A search may treat such a start apart, since a
-/// vector from it would reach into the next page.
+/// A vector loaded there would reach into the next page, so a target may handle
+/// such an address separately. The program returns zero if every search is
+/// right, and otherwise the number of the first that isn't.
 #[must_use]
 pub fn searched_at_page_ends() -> Program {
     let (mut program, main) = Program::new("main");
@@ -304,8 +307,8 @@ const PAGE: u64 = 4096;
 const FILLER: u8 = b'x';
 const PLACED: u8 = 0xc0;
 
-/// A search of [`searched_at_page_ends`]: `bytes` bytes from `before`
-/// bytes ahead of a page, with [`PLACED`] at `hit` among [`FILLER`].
+/// A search of `bytes` bytes that starts `before` bytes ahead of a page
+/// boundary. The byte at `hit` is [`PLACED`] and the others are [`FILLER`].
 #[derive(Clone, Copy)]
 struct PageEnd {
     before: u16,
@@ -316,11 +319,13 @@ struct PageEnd {
 }
 
 impl PageEnd {
-    /// Searches from 1, 16, 17, 31, 32 and 33 bytes before a page, of one
-    /// byte, up to the page, a byte into it and 64 bytes, each with a hit
-    /// at its first byte, the last before the page, the first in it, its
-    /// last, or nowhere, for an equal byte, one above the filler, one of
-    /// a set, and a pair with it first or second.
+    /// Returns searches from 1, 16, 17, 31, 32 and 33 bytes before the
+    /// boundary.
+    ///
+    /// The lengths are one byte, up to the boundary, one byte past it, and 64.
+    /// The hit is at the first byte, on either side of the boundary, at the
+    /// last byte or nowhere. Each search looks for an equal byte, a greater
+    /// byte, a byte of a set, and a pair that has the byte first or second.
     fn all() -> Vec<Self> {
         let mut searches = Vec::new();
         for before in [1_u16, 16, 17, 31, 32, 33] {
@@ -356,8 +361,8 @@ impl PageEnd {
         searches
     }
 
-    /// Whether the search, run before `page`, gives an index other than
-    /// the one it should. It puts back the filler it replaced.
+    /// Runs the search and returns 1 if its index is wrong. Restores the filler
+    /// byte afterwards.
     fn misses(self, b: &mut Builder<'_>, page: ValueId) -> ValueId {
         let back = b.constant(Class::Word, u64::from(self.before));
         let start = b.binary(Binary::Sub, page, back);
@@ -422,15 +427,14 @@ fn checking(cases: &[Case]) -> Program {
     program
 }
 
-/// Whether a case's count is a constant, or read from memory, which no
-/// pass can see through, as the sum of the constant and a zero there.
+/// How the program gets a case's count. A count read from memory is the
+/// constant plus a zero that no pass can see is zero.
 #[derive(Clone, Copy)]
 enum Count {
     Known,
     Read(DataId),
 }
 
-/// An operand of a case's operation.
 #[derive(Clone, Copy)]
 enum Operand {
     At(u16),
@@ -439,7 +443,7 @@ enum Operand {
     Pair(u16),
 }
 
-/// Whether running `case` on its run from `start` leaves what it should not.
+/// Runs `case` on the bytes at `start` and returns 1 if the result is wrong.
 fn check(b: &mut Builder<'_>, case: Case, start: ValueId, count: Count) -> ValueId {
     if let Case::Difference {
         left,
@@ -469,8 +473,7 @@ fn check(b: &mut Builder<'_>, case: Case, start: ValueId, count: Count) -> Value
     b.binary(Binary::Or, failed, missed)
 }
 
-/// The operation `case` names, run on its run from `start`, and the index
-/// it returns, or zero.
+/// Runs the operation of `case` and returns its index, or zero if it has none.
 fn run(b: &mut Builder<'_>, case: Case, start: ValueId, count: Count) -> ValueId {
     let (kind, operands) = operation(case);
     let values = operands.map(|operand| match operand {
@@ -483,7 +486,6 @@ fn run(b: &mut Builder<'_>, case: Case, start: ValueId, count: Count) -> ValueId
     index.unwrap_or_else(|| b.constant(Class::Word, 0))
 }
 
-/// What `case` runs, and its operands.
 const fn operation(case: Case) -> (BlockKind, [Operand; 3]) {
     match case {
         Case::Copy {
@@ -548,7 +550,7 @@ fn differs(b: &mut Builder<'_>, value: ValueId, wanted: u64) -> ValueId {
     b.compare(Relation::Equal, same, zero)
 }
 
-/// The run's bytes folded as [`checksum`] folds them.
+/// Emits the loop that computes [`checksum`].
 fn checksum_of(b: &mut Builder<'_>, start: ValueId, bytes: usize) -> ValueId {
     let zero = b.constant(Class::Word, 0);
     b.loop_(&[zero, zero], &[Class::Word], |b, state| {

@@ -4,7 +4,8 @@ use crate::ir::{Class, Exit, FunctionId, Op, Passing, Program, RegionId, ShapeId
 
 mod local;
 
-/// Places where a byte view can use the ordinary reader's slice registers.
+/// The copies of byte views that can be avoided, because every use only reads
+/// the bytes. Such a view is passed in the registers of an ordinary slice.
 #[derive(Default)]
 pub(in crate::ir) struct ByteBorrows(BTreeSet<ValueId>);
 
@@ -205,8 +206,11 @@ impl Readers {
     }
 }
 
-/// A loop may advance the start and length of a borrowed slice. Its buffer
-/// can go around in the same parameter, with no other exit carrying it.
+/// Returns whether the end of `body` passes on `value` only in the parameter
+/// `carried` of a loop's next round, or not at all if that is absent.
+///
+/// A loop may advance the start and length of a borrowed slice, but its buffer
+/// has to stay in the same parameter.
 fn keeps_slot(p: &Program, body: RegionId, value: ValueId, carried: Option<usize>) -> bool {
     let Some(term) = p.region(body).terminator else {
         return true;

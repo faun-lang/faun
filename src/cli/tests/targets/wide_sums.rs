@@ -1,11 +1,14 @@
-//! A number wider than a 16-bit or a 32-bit word, in a sum beside a list or
-//! a string, is on every target what it is where a word holds it.
+//! Tests a number that is wider than a 16-bit or a 32-bit word, in a sum type
+//! that can also hold a list or a string. Every target must read back the same
+//! number as a target whose word can hold it.
 
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// A program printing numbers at and past `LIMIT`, each held in a sum
-/// whose other constructor is a list or a string: built in a branch, as a
-/// default, as a list's element, returned by a call and passed in a record.
+/// Prints numbers at and past `LIMIT`. Each is held in a sum type whose other
+/// constructor is a list or a string.
+///
+/// The sums are built in a branch, used as a default, stored in a list,
+/// returned by a call and passed in a record.
 const SOURCE: &str = r#"
         Held : [Listed(List(Nat)), Counted(Nat)]
 
@@ -51,7 +54,6 @@ const SOURCE: &str = r#"
         )
         "#;
 
-/// What the program prints for a list of `steps + 3` elements.
 fn expected(limit: u128, steps: u128) -> String {
     let len = steps + 3;
     let chosen = if steps > 0 { len } else { limit + len };

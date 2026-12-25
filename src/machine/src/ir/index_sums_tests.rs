@@ -3,19 +3,18 @@ use crate::ir::{Binary, Builder, Class, Op, Program, Relation, ValueId, validate
 
 use super::{clip, index_sums};
 
-/// What a round reads its sum for beside the index it is.
+/// How a round uses the sum, apart from as an index.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Reading {
-    /// Nothing else.
     Index,
-    /// The sum as a number where it was not found small.
+    /// It converts the sum to a word even if the sum isn't below ten.
     Unguarded,
-    /// The sum against a bound no class limits.
+    /// It compares the sum with a natural that has no bound.
     AgainstNatural,
 }
 
-/// A natural nothing outside a loop knows the value of: `word`, or where
-/// `squared` its square, which no word holds.
+/// Returns a natural whose value the pass can't see: `word`, or its square,
+/// which may be too large for a word.
 fn opaque(b: &mut Builder, word: u64, squared: bool) -> ValueId {
     let word = b.constant(Class::Word, word);
     let word = b.loop_(&[word], &[Class::Word], |b, state| b.break_(&[state[0]]))[0];
@@ -27,7 +26,7 @@ fn opaque(b: &mut Builder, word: u64, squared: bool) -> ValueId {
     }
 }
 
-/// What a round adds where `sum` is not below ten.
+/// Returns the number that a round adds if `sum` is at least ten.
 fn past_ten(b: &mut Builder, reading: Reading, sum: ValueId, start: ValueId) -> ValueId {
     match reading {
         Reading::Index => b.constant(Class::Word, 0),
@@ -36,7 +35,8 @@ fn past_ten(b: &mut Builder, reading: Reading, sum: ValueId, start: ValueId) -> 
     }
 }
 
-/// The sum over three rounds of `start + i + 1` where that is below ten.
+/// Adds up `start + i + 1` over three rounds, for each sum that is less than
+/// ten.
 fn indexed(start: u64, squared: bool, reading: Reading) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -94,8 +94,9 @@ fn natural_sums(p: &Program) -> usize {
         .count()
 }
 
-/// A start of any size, an object's or one either side of the clip,
-/// answers as it did, and is held clipped once, before the loop.
+/// The result must stay the same for any start, including an object and the
+/// numbers on both sides of the limit. The start is limited once, before the
+/// loop.
 #[test]
 fn adds_an_index_in_a_word_whatever_its_start() {
     let clip = clip(64);
@@ -123,8 +124,8 @@ fn adds_an_index_in_a_word_whatever_its_start() {
     }
 }
 
-/// A sum read as a number where it may be large, or compared with what may
-/// be, has to be the sum.
+/// If a round reads a sum that may be large, or compares it with a number that
+/// may be, the sum must be exact.
 #[test]
 fn leaves_a_sum_whose_size_is_read() {
     for reading in [Reading::Unguarded, Reading::AgainstNatural] {
