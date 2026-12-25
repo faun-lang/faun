@@ -124,6 +124,8 @@ pub(crate) enum Raw {
 pub(crate) struct Selection {
     pub(crate) selected: Selected,
     pub(crate) entry: faun_regalloc::FunctionId,
+    /// What selection proved about the values of the program.
+    pub(crate) facts: faun_machine::ir::ValueFacts,
 }
 
 impl Selection {

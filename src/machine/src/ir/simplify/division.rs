@@ -625,10 +625,12 @@ mod tests {
     /// Returns the classes of the conversions in `p` that are narrower than a
     /// word and can drop bits.
     fn masks(p: &Program) -> Vec<Class> {
-        let whole = crate::ir::conversions_taking_nothing(p);
+        let facts = crate::ir::ValueFacts::of(p);
         let body = p.function(p.entry()).body().expect("a body");
         p.walk_within(body)
-            .filter(|&(op, results)| matches!(op, Op::Convert { .. }) && !whole[results[0].index()])
+            .filter(|&(op, results)| {
+                matches!(op, Op::Convert { .. }) && !facts.is_lossless(results[0])
+            })
             .map(|(_, results)| p.class(results[0]))
             .filter(|class| class.width().is_some_and(|bits| bits < 64))
             .collect()

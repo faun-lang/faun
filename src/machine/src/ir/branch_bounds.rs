@@ -7,10 +7,10 @@
 //! drops bits. The target can then keep the result, and values computed from
 //! it, in narrower registers.
 //!
-//! A loop parameter is narrowed by the rules of [`super::bounds::highs`], if
-//! it starts within a bound and then counts down to zero, counts up to a
-//! bound, or stays unchanged. The loop's starting values and those of each
-//! round are converted to the narrower class.
+//! A loop parameter is narrowed if it starts within a bound and then counts
+//! down to zero, counts up to a bound, or stays unchanged. The loop's starting
+//! values and those of each round are converted to the narrower class.
+//! [`super::ValueFacts`] finds the bounds.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -82,14 +82,14 @@ fn narrowed_branches(
     answered: &[Option<u64>],
     most: u64,
 ) -> HashMap<RegionId, Vec<Class>> {
-    let (highs, params) = super::bounds::highs(source);
+    let facts = super::ValueFacts::of(source);
     let mut narrowed = HashMap::default();
     for (op, results) in source.regions.ids().flat_map(|region| source.walk(region)) {
         if let Op::Loop { body, .. } = *op {
             let own = source.values(source.region(body).params);
             let classes: Vec<Class> = own
                 .iter()
-                .map(|&param| narrower(source.class(param), params[param.index()], most))
+                .map(|&param| narrower(source.class(param), facts.most(param), most))
                 .collect();
             if classes
                 .iter()
@@ -105,7 +105,7 @@ fn narrowed_branches(
         };
         let classes: Vec<Class> = results
             .iter()
-            .map(|&result| narrower(source.class(result), highs[result.index()], most))
+            .map(|&result| narrower(source.class(result), facts.most(result), most))
             .collect();
         if results
             .iter()

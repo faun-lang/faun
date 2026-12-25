@@ -146,7 +146,7 @@ mod words;
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;
 pub(crate) use agreed::agreed;
-pub use bounds::{conversions_taking_nothing, nonzero_divisors};
+pub use bounds::ValueFacts;
 pub use builder::Builder;
 pub use choices::choose;
 pub(crate) use choices::choose_if_needed;
