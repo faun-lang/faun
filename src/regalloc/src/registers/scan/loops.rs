@@ -1,11 +1,11 @@
-//! Where values are kept as a loop starts.
+//! Moves values at the start of a loop, so that the loop doesn't move them on
+//! every iteration.
 //!
-//! What the walk does to the values at a loop's head is undone or repeated
-//! on every round, so a move made once, on the way in, pays for many. Before
-//! the head is allocated its values are moved three ways: those the loop
-//! never reads go to memory where registers run short, those in registers
-//! the loop overwrites go to others, and those in memory that it reads soon
-//! are loaded.
+//! If the loop needs more registers than there are, values that it doesn't
+//! read are spilled. A value in a register that the loop overwrites, or can't
+//! read it from, moves to another register. If none is free and the loop
+//! doesn't read the value, it goes to memory. If the loop is expected to
+//! repeat many times, values in memory that it reads soon are loaded.
 
 use std::cmp::Reverse;
 
@@ -18,9 +18,9 @@ use super::Walk;
 use super::entry::SOON;
 use crate::{RegSet, Register};
 
-/// The blocks from a head to the last that goes to it and is not allocated
-/// yet, in the order they are laid out. They stand for the loop, and are not
-/// quite it: a block after the loop that is laid out within counts as in it.
+/// The blocks from a loop's head to its last block, by block number. This
+/// approximates the loop: a block after the loop that is numbered between
+/// them is counted as part of it.
 #[derive(Clone, Copy)]
 struct Span<'a> {
     head: &'a BlockPoints,
@@ -33,59 +33,67 @@ impl<'a> Span<'a> {
     }
 }
 
-/// The most values live at once that take room in `bank`.
+/// The greatest number of values in `bank` that are live at once. A bank is a
+/// set of registers that some value can be kept in, such as the float
+/// registers.
 #[derive(Clone, Copy, Debug)]
 struct BankPressure {
     bank: RegSet,
     most: usize,
 }
 
-/// A value the loop reads in other registers than the one it is in, so that
-/// it may cross over on every round.
+/// A value that the loop reads, in a register that some instruction can't
+/// read it from. An example is an integer register for a value that is read
+/// by a float instruction. It might be copied on every iteration.
 struct Crossing {
     value: VReg,
-    /// The registers that every read of it takes, or where those have none
-    /// in common, that every read by an instruction of the loop does.
+    /// The registers that every read of the value allows. If there are none
+    /// and the loop contains no other loop, this only counts the reads in the
+    /// loop.
     uses: RegSet,
 }
 
 impl<'a, R: Register> Walk<'a, R> {
-    /// Moves the values that are live as `head` starts, where it starts a
-    /// loop.
+    /// Moves values at the start of `head`, if it has a predecessor that
+    /// isn't allocated yet. Such a block usually starts a loop. If it
+    /// doesn't, values may be spilled, but nothing else is moved.
     pub(super) fn prepare_loop(&mut self, head: &'a BlockPoints) {
         let Some(spanned) = self.span_from(head) else {
             return;
         };
         self.spill_across_loop(spanned);
-        // A join is entered as often as what follows it, so a value moved
-        // there saves nothing and is often wanted back where it was.
+        // A block where branches join runs as often as the code after it, so
+        // moving a value there saves nothing.
         if !self.input.flow.loops.is_head(head.block) {
             return;
         }
         let overwritten = self.overwritten_in(spanned);
         self.settle_for_loop(spanned, overwritten);
-        // Loading for a loop that runs about once saves nothing, and the
-        // registers taken move what follows the loop.
+        // Loading ahead of a loop that runs about once saves nothing, and
+        // uses registers that the code after it may need.
         if self.input.code.rounds.get(head.block.index()) == Some(&Rounds::Many) {
             self.load_for_loop(spanned, overwritten);
         }
     }
 
-    /// A predecessor that is not yet allocated goes back to the head, or is
-    /// an arm laid out after a join that is allocated first.
+    /// Returns the blocks from `head` to its last predecessor that isn't
+    /// allocated yet. That is usually the end of the loop, but can be an arm
+    /// of a branch if `head` is where the arms join.
     fn span_from(&self, head: &'a BlockPoints) -> Option<Span<'a>> {
         let last = (self.input.flow.incoming[head.block.index()].iter())
             .filter(|edge| !self.is_allocated(edge.from))
             .map(|&Predecessor { from, .. }| from.index())
             .max()?;
-        // A block's place in the layout is its number.
+        // Blocks are laid out in order of their numbers.
         let blocks = self.input.liveness.blocks.get(head.block.index()..=last)?;
         (!blocks.is_empty()).then_some(Span { head, blocks })
     }
 
-    /// Spills at the head of a loop as Braun and Hack do. Registers are
-    /// counted bank by bank: counting the whole file would leave the loop to
-    /// spill on every iteration and the back edge to reload.
+    /// Spills values that the loop doesn't read, if the loop needs their
+    /// registers. This follows Braun and Hack, "Register Spilling and
+    /// Live-Range Splitting for SSA-Form Programs", but counts each bank
+    /// separately. A loop can run out of float registers while integer
+    /// registers are free.
     fn spill_across_loop(&mut self, spanned: Span<'a>) {
         let mut candidates: Vec<_> = (self.live_at_head(spanned).iter())
             .filter(|&value| self.placement.register(value).is_some())
@@ -112,8 +120,9 @@ impl<'a, R: Register> Walk<'a, R> {
         self.input.liveness.live(spanned.head.entry)
     }
 
-    /// Whether each path to a read of `value` leaves a loop, either the one
-    /// that starts here or one within it.
+    /// Whether the next read of `value` is probably after a loop. Leaving a
+    /// loop adds [`LOOP_EXIT_COST`] to the distance. A read that far away in
+    /// the same loop also counts.
     fn is_unread_in_loop(&self, value: VReg) -> bool {
         self.ahead(value) >= LOOP_EXIT_COST
     }
@@ -129,7 +138,7 @@ impl<'a, R: Register> Walk<'a, R> {
         (self.input.flow).is_param_of(value, spanned.head.block)
     }
 
-    /// How many of the registers to assign are in `bank`.
+    /// The number of allocatable registers in `bank`.
     pub(super) fn room_in(&self, bank: RegSet) -> usize {
         bank.intersection(self.wishes.file).len()
     }
@@ -145,9 +154,9 @@ impl<'a, R: Register> Walk<'a, R> {
         let Some(bank) = self.one_bank(candidates, spanned) else {
             return self.loop_pressures(spanned);
         };
-        // Everything live is counted as taking room in the bank, and a value
-        // in memory from another provides its own, unless the loop reads it
-        // and so needs a register for it there.
+        // `most_live` counts every live value, whatever its bank. Values of
+        // other banks that are in memory take no register, so they are
+        // subtracted, unless the loop reads them.
         let elsewhere = (self.live_at_head(spanned).iter())
             .filter(|&value| self.placement.is_in_memory(value))
             .filter(|&value| !self.takes_room_in(value, bank) && self.is_unread_in_loop(value))
@@ -158,9 +167,10 @@ impl<'a, R: Register> Walk<'a, R> {
         }]
     }
 
-    /// The bank of all `candidates`, if no live value has a narrower one.
-    /// Counting everything live as taking room in it is close enough, and
-    /// much cheaper than counting bank by bank.
+    /// The bank of all `candidates`, if they share one and no live value has
+    /// a smaller one. Then the bank's registers are the ones that run out
+    /// first, and counting every live value is close enough. This is much
+    /// cheaper than counting each bank.
     fn one_bank(&self, candidates: &[VReg], spanned: Span<'a>) -> Option<RegSet> {
         let bank = self.home(*candidates.first()?);
         let shared = candidates.iter().all(|&value| self.home(value) == bank);
@@ -169,11 +179,13 @@ impl<'a, R: Register> Walk<'a, R> {
         (shared && narrowest).then_some(bank)
     }
 
-    /// The banks are ordered narrowest first, so that values spilled to make
-    /// room in one bank leave the count of every bank they take room in.
+    /// Returns the pressure on each bank, smallest bank first. A value that
+    /// is spilled for a small bank then also counts as spilled for the larger
+    /// ones that contain it.
     fn loop_pressures(&self, spanned: Span<'a>) -> Vec<BankPressure> {
         let liveness = self.input.liveness;
-        // No bank is short where all that is live fits the narrowest.
+        // A bank can only run out at a point where more values are live than
+        // fit the smallest one.
         let narrowest = self.wishes.narrowest;
         let mut crowded: Vec<_> = (spanned.blocks.iter())
             .filter(|block| self.wishes.pressure[block.block.index()] > narrowest)
@@ -181,7 +193,7 @@ impl<'a, R: Register> Walk<'a, R> {
             .map(|at| liveness.live_at(at))
             .filter(|live| live.len() > narrowest)
             .collect();
-        // Points that nothing changes between share their live values.
+        // Points with the same live values often share one slice.
         crowded.dedup_by(|left, right| std::ptr::eq(left.0, right.0));
         let mut banks = Vec::new();
         for value in crowded.iter().flat_map(|live| live.iter()) {
@@ -205,7 +217,7 @@ impl<'a, R: Register> Walk<'a, R> {
             .collect()
     }
 
-    /// How many values too many are in registers of the bank.
+    /// The number of values in registers of the bank that have to be spilled.
     fn over_in_bank(&self, spanned: Span<'a>, BankPressure { bank, most }: BankPressure) -> usize {
         let spilled = (self.live_at_head(spanned).iter())
             .filter(|&value| self.placement.is_in_memory(value))
@@ -214,8 +226,8 @@ impl<'a, R: Register> Walk<'a, R> {
         most.saturating_sub(self.room_in(bank) + spilled)
     }
 
-    /// A value in memory is reloaded into a register of `bank` only when it
-    /// can go nowhere else.
+    /// Whether `value` takes a register of `bank`. A value in memory only
+    /// counts if all of the registers that suit it are in `bank`.
     fn takes_room_in(&self, value: VReg, bank: RegSet) -> bool {
         match self.placement.register(value) {
             Some(reg) => bank.contains(reg),
@@ -224,9 +236,9 @@ impl<'a, R: Register> Walk<'a, R> {
         }
     }
 
-    /// Moves values out of the way of the loop, once, instead of out of the
-    /// way and back on every iteration. With no register to move to, a value
-    /// the loop never reads goes to memory.
+    /// Moves values out of registers that the loop overwrites or can't read
+    /// them from. If there is no free register for one that the loop doesn't
+    /// read, it goes to memory.
     fn settle_for_loop(&mut self, spanned: Span<'a>, overwritten: RegSet) {
         let crossing = self.crossing_in(spanned);
         let wanted = self.wanted_in(spanned, overwritten);
@@ -253,8 +265,8 @@ impl<'a, R: Register> Walk<'a, R> {
         }
     }
 
-    /// The registers the loop's instructions overwrite, but for those of the
-    /// results they choose.
+    /// The registers that the loop's instructions overwrite: those of calls,
+    /// scratch registers, and fixed result registers.
     fn overwritten_in(&self, spanned: Span<'a>) -> RegSet {
         let code = self.input.code;
         let mut overwritten = RegSet::EMPTY;
@@ -269,7 +281,9 @@ impl<'a, R: Register> Walk<'a, R> {
         overwritten
     }
 
-    /// Those of `overwritten` that the loop reads what is in them from.
+    /// The registers that some instruction of the loop has to read their
+    /// current value from. These values stay where they are, even if the loop
+    /// overwrites the register.
     fn wanted_in(&self, spanned: Span<'a>, overwritten: RegSet) -> RegSet {
         let code = self.input.code;
         let mut wanted = RegSet::EMPTY;
@@ -289,8 +303,8 @@ impl<'a, R: Register> Walk<'a, R> {
         wanted
     }
 
-    /// The values that may cross over in the loop, in order. A parameter
-    /// crosses over on the edges instead.
+    /// The [`Crossing`] values, in order. Parameters are left out, because
+    /// edges move them.
     fn crossing_in(&self, spanned: Span<'a>) -> Vec<Crossing> {
         let all_uses = &self.wishes.banks.uses;
         let mut crossing: Vec<_> = (self.live_at_head(spanned).iter())
@@ -304,8 +318,9 @@ impl<'a, R: Register> Walk<'a, R> {
                 uses: all_uses[value.index()],
             })
             .collect();
-        // Where reads disagree, those in the loop may not. An inner loop
-        // settles its own, so each instruction is looked at once.
+        // Reads that disagree over the whole program may agree in the loop.
+        // This only looks at innermost loops, so that each instruction is
+        // visited once.
         let inner = &spanned.blocks[1..];
         let is_innermost = !(inner.iter()).any(|block| self.input.flow.loops.is_head(block.block));
         if is_innermost && crossing.iter().any(|crossing| crossing.uses.is_empty()) {
@@ -314,8 +329,8 @@ impl<'a, R: Register> Walk<'a, R> {
         crossing
     }
 
-    /// Finds what the reads in the loop agree on, for the values whose reads
-    /// everywhere do not agree.
+    /// For the values whose reads disagree, sets `uses` to the registers that
+    /// every read in the loop allows.
     fn narrow_to_loop(&self, crossing: &mut [Crossing], spanned: Span<'a>) {
         let code = self.input.code;
         for crossing in &mut *crossing {
@@ -333,8 +348,7 @@ impl<'a, R: Register> Walk<'a, R> {
         }
     }
 
-    /// Loads on the way in what the loop reads soon, rather than on every
-    /// round.
+    /// Loads values that the loop reads soon, if registers are free.
     fn load_for_loop(&mut self, spanned: Span<'a>, overwritten: RegSet) {
         let mut read: Vec<_> = (self.live_at_head(spanned).iter())
             .filter(|&value| self.placement.is_in_memory(value) && self.ahead(value) < SOON)

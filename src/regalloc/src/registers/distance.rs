@@ -1,9 +1,11 @@
-//! How far ahead each value's next read is, counting loops.
+//! Computes how far away the next read of each value is.
 //!
-//! When registers run out, the value whose next read is furthest ahead is
-//! the one to spill, because it is the longest time before it has to be
-//! reloaded. Leaving a loop costs as much as a long path, so a value read
-//! after a loop is evicted ahead of one read inside the loop.
+//! The distance is the number of points until the read, on the shortest path.
+//! Leaving a loop adds [`LOOP_EXIT_COST`], which is more than the length of
+//! most loops. So a value that is only read after a loop counts as further
+//! away than the values that are read in it. When registers run out, the
+//! value with the greatest distance is spilled, because its register stays
+//! free for longest.
 
 use std::collections::VecDeque;
 
@@ -16,15 +18,17 @@ pub(super) const LOOP_EXIT_COST: u32 = 1 << 16;
 pub(super) const NEVER: u32 = u32::MAX;
 
 pub(super) struct Distances {
-    /// Where each block's part of `out` starts.
+    /// The index in `out` of each block's first distance.
     starts: Vec<usize>,
-    /// How far beyond each block's terminator the values live there are
-    /// read, in the order of its live values.
+    /// For each block, the distance from its terminator to the next read of
+    /// each value that is live there, in value order.
     out: Vec<u32>,
-    /// Absolute next read in the current block, or a point beyond its end.
-    /// A point plus a loop penalty can exceed u32 even for a valid distance.
+    /// The point of each value's next read, or `u64::MAX` if it has none. A
+    /// read in a later block is a point past the end of the current one. The
+    /// sum of a point and [`LOOP_EXIT_COST`] may not fit in 32 bits.
     reads: Vec<u64>,
-    /// Later reads hidden by the current instruction and those still ahead.
+    /// A stack of the reads that come after the ones in `reads`. The next
+    /// instruction's are at the top.
     later: Vec<u64>,
 }
 
@@ -47,8 +51,9 @@ impl Distances {
         distances
     }
 
-    /// Push each block's entry distances back to its predecessors. In DFS
-    /// finish order only cycles need to revisit a block.
+    /// Propagates the distances at the start of each block to its
+    /// predecessors until nothing changes. Blocks are visited after their
+    /// successors, so only loops need more than one visit.
     fn solve<R: Register>(
         &mut self,
         code: &Code<R>,
@@ -92,8 +97,8 @@ impl Distances {
         }
     }
 
-    /// A definition cuts off a read from preceding blocks. This leaves just
-    /// the live inputs in the table, even when an edge passes arguments.
+    /// Sets `reads` for the start of a block. A value that the block defines
+    /// has no read there, so it is cleared.
     fn entry_reads<R: Register>(
         &mut self,
         code: &Code<R>,
@@ -130,8 +135,9 @@ impl Distances {
         changed
     }
 
-    /// Allocation visits instructions in order. Walk backwards once to save
-    /// the next read after each operand, then undo these writes as we go.
+    /// Prepares `reads` for allocating a block's instructions in order. This
+    /// walks backward and pushes the next read after each operand onto
+    /// `later`. [`consumed`](Self::consumed) then pops one for each operand.
     pub(super) fn enter<R: Register>(
         &mut self,
         code: &Code<R>,
@@ -162,8 +168,9 @@ impl Distances {
         }
     }
 
-    /// Live exits have an absolute read, even when their distance saturates
-    /// to NEVER. Only an absent read releases the value in this block.
+    /// Whether `value` is read again. A value that is live at the end of the
+    /// block always is, even if its distance is so great that
+    /// [`next`](Self::next) returns [`NEVER`].
     pub(super) fn needed(&self, value: VReg) -> bool {
         self.reads[value.index()] != u64::MAX
     }
@@ -173,7 +180,7 @@ impl Distances {
     }
 }
 
-/// What each way out of a block adds to the distances beyond it.
+/// The cost that each edge out of a block adds to the distances across it.
 fn exit_costs<R: Register>(code: &Code<R>, loops: &Loops) -> Vec<[u32; 2]> {
     (code.blocks.iter_enumerated())
         .map(|(id, block)| {

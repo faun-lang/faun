@@ -1,32 +1,41 @@
 //! Register allocation for a machine with a file of registers.
 //!
-//! A target passes its code as [`Code`], whose values are unlimited in
-//! number, and gets back an [`Allocation`]: the register or stack slot each
-//! instruction finds and leaves its values in, and the moves between them.
-//! Register requirements are sets, which can describe banks, so this module
-//! does not need to know target-specific register classes, aliases,
-//! encodings or ABI rules.
+//! A target describes its code as [`Code`], which can use any number of
+//! values. [`allocate`] returns an [`Allocation`]. It gives the register or
+//! stack slot of each operand and result, and the moves to insert between
+//! instructions. For example, on a machine with two registers, code that
+//! computes three values and then reads them all gets a store of one value
+//! and a load before its read.
 //!
-//! When the registers run out, the value whose next read is furthest ahead,
-//! counting loops, goes to memory. A block starts with its values where an
-//! already allocated predecessor left them, so an edge moves only what
-//! changed. Giving each value one place for its whole life would be simpler,
-//! and a loop would then pay for registers that only the code around it
-//! needs.
+//! Each operand has a set of registers that it may use. A target with
+//! separate integer and float registers gives float operands the set of float
+//! registers, so this module needs no register classes.
 //!
-//! [`allocate`] runs these phases, each of which reads what the earlier ones
-//! returned:
+//! When there are more live values than registers, the allocator spills the
+//! value whose next read is furthest away. Leaving a loop adds a large
+//! distance, so a value that is only read after a loop is spilled before the
+//! values that the loop reads.
 //!
-//! 1. [`flow`] and [`liveness`] say where control and values go.
-//! 2. [`scan`] walks the blocks and keeps each value in a register or in
-//!    memory at every point. It decides nothing about slots.
-//! 3. [`spills`] chooses where each value in memory is written there.
-//! 4. [`slots`] gives values that are never in use at once one slot.
-//! 5. [`edges`] plans the moves between blocks, and [`slots`] then numbers
-//!    the slots again, the busiest first.
-//! 6. [`allocation`] puts together what the target reads.
+//! A value can be in different places at different times. For example, it can
+//! be in memory during a loop that doesn't read it and in a register
+//! afterward. Each block starts with its values where an allocated
+//! predecessor left them.
 //!
-//! [`verify`] checks the result in debug builds.
+//! [`allocate`] runs these phases. Each one reads the results of the earlier
+//! ones:
+//!
+//! 1. `flow` finds predecessors and loops, and `liveness` finds the live
+//!    values at each point.
+//! 2. `scan` goes through the blocks and chooses a register or memory for
+//!    every live value at every point.
+//! 3. `spills` chooses where to store each spilled value.
+//! 4. `slots` assigns stack slots. Values that are never live together can
+//!    share one.
+//! 5. `edges` plans the moves between blocks. `slots` then renumbers the
+//!    slots so that the most used ones come first.
+//! 6. `allocation` combines the results for the target.
+//!
+//! Debug builds check the result with `verify`.
 
 mod allocation;
 #[cfg(test)]
@@ -66,7 +75,7 @@ use slots::Ordered;
 
 index!(pub VReg, BlockId, InstId);
 
-/// The code and where its control and values go, which every phase reads.
+/// The input of every phase after `flow` and `liveness`.
 struct Input<'a, R: 'static> {
     code: &'a Code<R>,
     flow: &'a Flow,
@@ -81,12 +90,12 @@ impl<R> Clone for Input<'_, R> {
 
 impl<R> Copy for Input<'_, R> {}
 
-/// Returns the allocation and the points at which it was computed.
+/// Returns the allocation and the points that it refers to.
 ///
 /// # Errors
 ///
-/// Returns an error when `code` contradicts itself or an instruction needs
-/// more registers than there are.
+/// Returns an error when `code` is malformed or an instruction needs more
+/// registers than there are.
 pub fn allocate<R: Register>(code: &Code<R>) -> Result<(Liveness, Allocation<R>), String> {
     code.verify()?;
     let flow = Flow::new(code);
@@ -100,7 +109,7 @@ pub fn allocate<R: Register>(code: &Code<R>) -> Result<(Liveness, Allocation<R>)
     Ok((liveness, allocation))
 }
 
-/// Also returns what the walk decided, which tests look into.
+/// Returns the scan's result too, for tests.
 fn run<R: Register>(input: Input<'_, R>) -> Result<(Scanned<R>, Allocation<R>), String> {
     let scanned = scan::scan(input)?;
     let stores = spills::place_stores(input, &scanned);

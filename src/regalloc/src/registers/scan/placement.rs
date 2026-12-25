@@ -1,4 +1,4 @@
-//! What is where at one moment of the walk.
+//! Tracks where each value is during the scan.
 
 use super::super::states::Spot;
 use super::super::{Point, VReg};
@@ -9,12 +9,13 @@ pub(super) struct Placement<R> {
     spots: Vec<Option<Spot<R>>>,
     occupants: [Option<VReg>; 64],
     occupied: RegSet,
-    /// Each value moved since the last point, and where it was. Only a move
-    /// of a value that has a place is one.
+    /// The moves since the last recorded point, with the place each value
+    /// came from. Giving a new value its first place isn't a move.
     moved: Vec<Moved<R>>,
-    /// The parameter each register holds as the function starts.
+    /// The parameter that each register contains when the function is called.
     arrived: [Option<VReg>; 64],
-    /// The registers that have held anything else since.
+    /// The registers that this function has written so far. A parameter that
+    /// stays in its register doesn't count.
     written: RegSet,
 }
 
@@ -35,8 +36,8 @@ impl<R: Register> Placement<R> {
         }
     }
 
-    /// Starts counting the registers written. `arriving` gives the parameters
-    /// the function is called with, by register.
+    /// Starts a new function. `arriving` gives the register of each parameter
+    /// that is passed in one.
     pub(super) fn enter_function(&mut self, arriving: impl Iterator<Item = (R, VReg)>) {
         self.written = RegSet::EMPTY;
         self.arrived = [None; 64];
@@ -57,7 +58,8 @@ impl<R: Register> Placement<R> {
         self.spots[value.index()]
     }
 
-    /// The register `value` is in, if it is in one.
+    /// The register that contains `value`. Returns `None` if it is in memory
+    /// or has no place.
     pub(super) fn register(&self, value: VReg) -> Option<R> {
         match self.get(value) {
             Some(Spot::Register(reg)) => Some(reg),
@@ -80,7 +82,7 @@ impl<R: Register> Placement<R> {
         }
     }
 
-    /// A register's previous occupant must already have left it.
+    /// Moves `value` to `spot`. If that is a register, it must be free.
     pub(super) fn set(&mut self, value: VReg, spot: Spot<R>) {
         if let Some(from) = self.get(value) {
             if from == spot {
@@ -101,15 +103,15 @@ impl<R: Register> Placement<R> {
         self.spots[value.index()] = Some(spot);
     }
 
-    /// Forgets the moves made so far: a block's values are where they are as
-    /// it starts, and its edges bring them there.
+    /// Drops the moves so far. The scan calls this at the start of a block,
+    /// where the incoming edges put each value in its place.
     pub(super) fn forget_moves(&mut self) {
         self.moved.clear();
     }
 
-    /// Appends the moves made since the last point, in order of value. A
-    /// value may move several times to satisfy constraints, and only its
-    /// first source and its final destination count.
+    /// Appends the moves since the last point to `shifts`, sorted by value.
+    /// If a value moved several times, this combines them into one move from
+    /// its first place to its last.
     pub(super) fn take_shifts(&mut self, at: Point, shifts: &mut Vec<Shift<R>>) {
         self.moved.sort_by_key(|moved| moved.value);
         self.moved.dedup_by_key(|moved| moved.value);

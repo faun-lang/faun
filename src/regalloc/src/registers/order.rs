@@ -1,11 +1,14 @@
-//! The order in which blocks are allocated.
+//! Chooses the order in which blocks are allocated.
 //!
-//! A block allocated before all its predecessors makes each of them move
-//! values to match it. One allocated after only heavy predecessors makes the
-//! light edge move back what they moved out around their calls. So a block
-//! waits for a predecessor, and for a light one if it can be reached without
-//! the block. A function comes after those it calls, because a call
-//! overwrites only what the allocation of its callee writes.
+//! A block copies its starting state from a predecessor, so at least one
+//! predecessor should be allocated first. If that predecessor contains a
+//! call, most values are in memory at its end. Another predecessor without a
+//! call would then have to store its values to match. So a block also waits
+//! for a predecessor without a call, unless that predecessor can only be
+//! reached through the block.
+//!
+//! Callees are allocated before their callers, because a call only overwrites
+//! the registers that its callee turned out to use.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
@@ -13,13 +16,14 @@ use std::collections::{BTreeSet, BinaryHeap};
 use super::{BlockId, Code, Flow, Terminator};
 use crate::{FunctionId, Register};
 
-/// A function's blocks, in the order to allocate them.
+/// The blocks of a function, in the order to allocate them.
 pub(super) struct FunctionOrder {
     pub(super) function: FunctionId,
     pub(super) blocks: Vec<BlockId>,
 }
 
-/// `heavy` says of each block whether it runs seldom or has a call.
+/// A block is `heavy` if it rarely runs, or contains a call that overwrites
+/// most registers.
 pub(super) fn allocation_order<R: Register>(
     code: &Code<R>,
     flow: &Flow,
@@ -41,8 +45,9 @@ pub(super) fn allocation_order<R: Register>(
     functions
 }
 
-/// Each function's place in an order that has callees before callers, where
-/// they do not call each other.
+/// The position of each function in an order that puts callees before
+/// callers. Functions that call each other are next to each other, in any
+/// order.
 fn callees_first<R: Register>(code: &Code<R>, flow: &Flow) -> Vec<usize> {
     let calls: Vec<Vec<FunctionId>> = (flow.functions.iter())
         .map(|blocks| blocks.iter().flat_map(|&id| called_in(code, id)).collect())
@@ -67,13 +72,15 @@ fn called_in<R: Register>(code: &Code<R>, block: BlockId) -> impl Iterator<Item 
 struct Ordering<'a> {
     flow: &'a Flow,
     heavy: &'a [bool],
-    /// Every list here is indexed by block.
+    /// Indexed by block, as are `waiting` and `released`.
     done: Vec<bool>,
-    /// The blocks to look at again once each block is done.
+    /// The blocks to try again after each block is done.
     waiting: Vec<Vec<BlockId>>,
-    /// Those that wait only for a light predecessor, and could go now.
+    /// Blocks that have an allocated predecessor and still wait for one that
+    /// is not heavy.
     held: BTreeSet<BlockId>,
-    /// Those no longer to wait for one, because they wait for each other.
+    /// Blocks that no longer wait, because nothing else could be allocated
+    /// next.
     released: Vec<bool>,
     order: Vec<BlockId>,
 }
@@ -101,7 +108,7 @@ impl<'a> Ordering<'a> {
             self.released[block.index()] = true;
             self.take(block);
         }
-        // What is left is reached from nowhere.
+        // The remaining blocks are unreachable.
         let Self {
             mut order, done, ..
         } = self;
@@ -109,8 +116,8 @@ impl<'a> Ordering<'a> {
         order
     }
 
-    /// Adds `start` to the order if it waits for nothing, and then the blocks
-    /// that waited for it.
+    /// Adds `start` to the order if it has nothing to wait for, and then the
+    /// blocks that were waiting for it.
     fn take(&mut self, start: BlockId) {
         let mut ready = BinaryHeap::from([Reverse(start)]);
         while let Some(Reverse(block)) = ready.pop() {
@@ -148,8 +155,10 @@ impl<'a> Ordering<'a> {
         self.predecessors(block).any(|from| self.is_done(from))
     }
 
-    /// The predecessors `block` waits for: any where none is done, and
-    /// otherwise the light ones it does not lead to, unless one is done.
+    /// The predecessors that `block` still waits for. If none is done, it
+    /// waits for all of them. After that it waits until one that isn't heavy
+    /// is done, but not for a back edge. A released block doesn't wait for a
+    /// second one.
     fn pending_predecessors(&self, block: BlockId) -> Vec<BlockId> {
         if !self.has_done_predecessor(block) {
             return self.predecessors(block).collect();

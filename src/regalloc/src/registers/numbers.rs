@@ -1,21 +1,22 @@
-//! Numbers for some of the values of each function.
+//! Numbers the values of interest in each function from zero.
 
 use barb::index::{BitSet, Id};
 
 use super::VReg;
 use crate::FunctionId;
 
-/// Each value's number among those chosen in its function, so that a set of
-/// them is only as wide as the function needs.
+/// Numbers for some of the values of each function. A [`BitSet`] of these
+/// numbers has one bit for each chosen value, which is much smaller than one
+/// bit for each value of the program.
 pub(super) struct Numbers<I> {
     of: Vec<Option<I>>,
-    /// How many each function has.
+    /// The number of values that are numbered in each function.
     counts: Vec<usize>,
 }
 
 impl<I: Id> Numbers<I> {
-    /// Numbers those of `functions` that are to be `kept`, in order.
-    /// `values` is how many values there are.
+    /// Numbers the values that `kept` accepts. `functions` lists the values
+    /// of each function, and `values` is the number of values in the program.
     pub(super) fn new(values: usize, functions: &[Vec<VReg>], kept: impl Fn(VReg) -> bool) -> Self {
         let mut of = vec![None; values];
         let mut counts = Vec::with_capacity(functions.len());

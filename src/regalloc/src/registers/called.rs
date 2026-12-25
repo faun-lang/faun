@@ -1,23 +1,26 @@
-//! Which registers each call overwrites.
+//! Finds which registers each call overwrites.
 //!
-//! Every function and call of the program is known, so functions are
-//! allocated after those they call. A call then overwrites only what its
-//! callee's allocation writes, and its caller keeps values in the rest.
-//! Functions that call each other are allocated in no useful order: a call
-//! of one not yet finished overwrites every register a call may.
+//! The whole program is known, so each function is allocated after the
+//! functions it calls. If a callee only uses two registers, its caller can
+//! keep values in the others across the call. When functions call each other,
+//! some call is allocated before its callee. That call is assumed to
+//! overwrite every register that the calling convention lets it overwrite.
 
 use barb::index::Pool;
 
 use super::{Code, Flow, InstId, Terminator};
 use crate::{FunctionId, RegSet, Register};
 
-/// What each instruction overwrites besides its result.
+/// The registers that each instruction overwrites, apart from its scratch
+/// registers and its result's.
 pub(super) type Clobbers = Pool<InstId, RegSet>;
 
 pub(super) struct Called {
-    /// Those of a call are narrowed as its function is entered.
+    /// A call's set is narrowed when the function that contains it is
+    /// entered.
     clobbers: Clobbers,
-    /// What a call of each finished function may overwrite.
+    /// The registers that calling each function may overwrite, once the
+    /// function is allocated.
     writes: Vec<Option<RegSet>>,
 }
 
@@ -37,7 +40,8 @@ impl Called {
         self.clobbers
     }
 
-    /// Narrow what the calls in `function` overwrite, before it is allocated.
+    /// Narrows the sets of the calls in `function` to what their callees use.
+    /// This must run before `function` is allocated.
     pub(super) fn enter<R: Register>(&mut self, code: &Code<R>, flow: &Flow, function: FunctionId) {
         for &block in &flow.functions[function.index()] {
             for &at in code.instructions_in(block) {
@@ -49,7 +53,8 @@ impl Called {
         }
     }
 
-    /// Record that `function`, now allocated, writes `written` itself.
+    /// Records what a call of `function` overwrites. `written` contains the
+    /// registers that its own allocation uses.
     pub(super) fn finish<R: Register>(
         &mut self,
         code: &Code<R>,

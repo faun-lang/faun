@@ -1,4 +1,4 @@
-//! What a target gives the allocator.
+//! The allocator's input, which a target builds.
 
 use barb::index::{Pool, Range};
 
@@ -9,34 +9,41 @@ use crate::{FunctionId, RegSet, Register};
 pub enum Constraint<R> {
     Any,
     Fixed(R),
-    /// The register of the result, which is written over this operand.
+    /// The instruction overwrites this operand with its result, as x86's
+    /// two-operand `add` does. Both must be in the same register.
     Tied,
-    /// The second operand of a commutative instruction whose first is tied
-    /// to its result. The allocator ties this one instead where it is read
-    /// for the last time and the first is read again, so the result is
-    /// written over the operand that dies rather than over a copy of the
-    /// one that lives on. Otherwise it is [`Constraint::Any`].
+    /// The second operand of a commutative instruction whose first operand is
+    /// tied. The allocator may tie this one instead. In `v2 = v0 + v1`, where
+    /// `v0` is read again later and `v1` isn't, writing `v2` over `v1` saves
+    /// a copy of `v0`. If it isn't tied, this is the same as
+    /// [`Constraint::Any`].
     Commutes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OperandSpec<R> {
     pub constraint: Constraint<R>,
-    /// A fixed or tied register must be in this set too.
+    /// The registers that the operand may use. A fixed or tied register must
+    /// be one of them.
     pub allowed: RegSet,
 }
 
-/// `specs` lists the result first, if there is one, and then each operand.
+/// `specs` starts with the result's, if there is a result, followed by one
+/// for each operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Inst {
     pub operands: Range,
     pub result: Option<VReg>,
     pub specs: Range,
+    /// Registers that the instruction may overwrite before it has read all of
+    /// its operands, so no operand may be in one.
     pub scratch: RegSet,
-    /// Registers overwritten by the instruction, including caller-saved registers for calls.
+    /// The registers that the instruction overwrites after reading its
+    /// operands. For a call, these are the caller-saved registers.
     pub clobbers: RegSet,
-    /// The function it calls, whose own allocation says which of `clobbers`
-    /// it writes.
+    /// The function that the instruction calls, if it is a call. If that
+    /// function is allocated first, the allocator removes the registers it
+    /// doesn't use from `clobbers`.
     pub calls: Option<FunctionId>,
 }
 
@@ -54,9 +61,10 @@ pub enum Terminator<R: 'static> {
         else_target: BlockId,
         else_args: Range,
     },
-    /// `registers` names one register for each of `values`, at the same
-    /// position. A function the block `becomes` is entered in place of
-    /// returning, with `values` as its arguments, once the frame is closed.
+    /// Each of `values` is returned in the register at the same position in
+    /// `registers`. If `becomes` is set, this is a tail call: the block
+    /// closes its frame and jumps to that function, with `values` as its
+    /// arguments.
     Return {
         values: Range,
         registers: &'static [R],
@@ -85,26 +93,29 @@ pub struct Code<R: 'static> {
     pub operands: Vec<VReg>,
     pub instructions: Pool<InstId, Inst>,
     pub specs: Vec<OperandSpec<R>>,
-    /// Each block's instructions, in order.
+    /// The instructions of each block, in order.
     pub order: Vec<InstId>,
     pub block_params: Vec<VReg>,
     pub block_param_specs: Vec<OperandSpec<R>>,
     pub blocks: Pool<BlockId, Block<R>>,
     pub functions: Vec<Function>,
     pub registers: Vec<R>,
-    /// It must lie outside `registers`. The target's lowering must transfer a
-    /// complete scalar bit pattern between any allocatable register, this
-    /// scratch register, and a frame slot.
+    /// A register that breaks cycles of moves. It must not be in `registers`.
+    /// The target must be able to copy a whole value between it, any register
+    /// in `registers`, and a stack slot.
     pub copy_scratch: R,
-    /// Blocks to allocate later, including direct calls even on targets
-    /// where calls overwrite at most half the registers.
+    /// Whether each block rarely runs or calls a function. If possible, the
+    /// block after such a block starts with its values where another
+    /// predecessor left them. Blocks past the end of the list are not
+    /// deferred.
     pub deferred: Vec<bool>,
-    /// This list is indexed by block and read at loop heads. A block past
-    /// its end heads a loop expected to run few rounds.
+    /// How often the loop at each block is expected to repeat. This is only
+    /// read for loop heads, and defaults to [`Rounds::Few`] past the end of
+    /// the list.
     pub rounds: Vec<Rounds>,
 }
 
-/// How many rounds a loop is expected to run each time it is entered.
+/// How many times a loop is expected to repeat when it is entered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rounds {
     Few,
@@ -137,7 +148,8 @@ impl<R: Copy> Terminator<R> {
         .flatten()
     }
 
-    /// Where its operands are in [`Code::operands`].
+    /// The indices of its arguments or returned values in [`Code::operands`].
+    /// A branch's condition isn't one of them.
     pub(super) fn operands(self) -> impl Iterator<Item = usize> {
         let [first, second] = match self {
             Self::Jump { args, .. } => [args, Range::EMPTY],
@@ -160,7 +172,7 @@ impl<R: Copy> Terminator<R> {
     }
 }
 
-/// A way out of a block, with what it passes to the parameters of `target`.
+/// An edge to `target`, with the arguments for its parameters.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Edge {
     pub(super) target: BlockId,
@@ -189,7 +201,7 @@ impl<R: Register> Code<R> {
         &self.block_param_specs[self.blocks[block].params.range()]
     }
 
-    /// The values an edge passes, one for each parameter of its target.
+    /// The values that an edge passes, one for each parameter of its target.
     pub(super) fn args(&self, args: Range) -> &[VReg] {
         &self.operands[args.range()]
     }
@@ -207,7 +219,7 @@ impl<R: Register> Code<R> {
         self.specs[inst.specs.range()].first()
     }
 
-    /// One for each value `inst` reads.
+    /// The specifications of the operands of `inst`.
     pub(super) fn read_specs(&self, inst: &Inst) -> &[OperandSpec<R>] {
         &self.specs[inst.specs.range()][usize::from(inst.result.is_some())..]
     }
@@ -218,7 +230,7 @@ impl<R: Register> Code<R> {
         terminator.condition().into_iter().chain(args)
     }
 
-    /// One more than the greatest number of a function.
+    /// The greatest function number plus one.
     pub(super) fn function_count(&self) -> usize {
         self.functions
             .iter()
@@ -227,8 +239,8 @@ impl<R: Register> Code<R> {
             .map_or(0, |last| last + 1)
     }
 
-    /// Checks what the types leave open: that the lists agree in length, and
-    /// that some register satisfies each operand.
+    /// Checks that the lists agree in length and that some register satisfies
+    /// each operand.
     pub(super) fn verify(&self) -> Result<(), String> {
         let file = self.verify_file()?;
         if u32::try_from(self.values).is_err() {
@@ -270,9 +282,9 @@ impl<R: Register> Code<R> {
         Ok(())
     }
 
-    /// Edges pass a value for each parameter, two from one block to another
-    /// pass the same values, and none leads to where a function is entered,
-    /// whose parameters are where its callers put them.
+    /// Checks that each edge passes one value for each parameter of its
+    /// target and doesn't lead to a function's entry. If both sides of a
+    /// branch lead to the same block, they must pass the same values.
     fn verify_edges(&self) -> Result<(), String> {
         let mut is_entry = vec![false; self.blocks.len()];
         for function in &self.functions {
@@ -304,7 +316,7 @@ impl<R: Register> Code<R> {
         Ok(())
     }
 
-    /// Returns the registers there are to assign.
+    /// Returns the set of allocatable registers.
     fn verify_file(&self) -> Result<RegSet, String> {
         let mut file = RegSet::EMPTY;
         for &reg in &self.registers {
@@ -354,7 +366,7 @@ fn verify_return<R: Register>(values: &[VReg], registers: &[R]) -> Result<(), St
     if values.len() > registers.len() {
         return Err("a return has more values than registers".to_owned());
     }
-    // A value is in one register at a time.
+    // The allocator only tracks one register for each value.
     if (1..values.len()).any(|at| values[..at].contains(&values[at])) {
         return Err("a return has one value in two registers".to_owned());
     }

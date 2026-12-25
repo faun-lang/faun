@@ -1,15 +1,14 @@
-//! Decides where each spilled value is written to its slot.
+//! Chooses where to store each spilled value.
 //!
-//! A value never changes, so along any path only its first spill needs a
-//! store. A store at the definition covers every path, but runs each time
-//! the value is defined, even if the value is spilled only on a cold path.
-//! A store at the spill runs only there, but repeats on each iteration of a
-//! loop that contains the spill and not the definition, and several of them
-//! are more code.
+//! A value never changes, so it only needs to be stored once on any path.
+//! Storing it where it is defined is always correct, but wastes a store if
+//! the value is only spilled on a path that rarely runs. Storing it at each
+//! spill only runs when needed, but a spill in a loop would store the same
+//! value on every iteration.
 //!
-//! [`ahead`] chooses the stores worth making before the spills. A store is
-//! then left out where every path to it has written the value already
-//! ([`unwritten`]).
+//! [`ahead`] chooses values to store before they are spilled. [`unwritten`]
+//! then finds stores that can be left out because every path to them has
+//! already stored the value.
 
 mod ahead;
 mod unwritten;
@@ -21,18 +20,18 @@ use crate::Register;
 use ahead::Ahead;
 use unwritten::Unwritten;
 
-/// Where values are written to their slots.
+/// The stores of values to their slots.
 pub(super) struct Stores<R> {
-    /// Those made apart from moving the value to memory, in order of point.
+    /// The stores that [`ahead`] chose, sorted by point.
     pub(super) writes: Vec<Write<R>>,
-    /// The walk's shifts, but for those that take a value to a slot that
-    /// already contains it.
+    /// The scan's moves, without moves to memory of values that are already
+    /// stored.
     pub(super) shifts: Vec<Shift<R>>,
     at_definition: Vec<bool>,
     unwritten: Unwritten,
 }
 
-/// A value is written to its slot from the register it is in at a point.
+/// A store of `value` from the register it is in at a point.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Write<R> {
     pub(super) at: Point,
@@ -41,7 +40,7 @@ pub(super) struct Write<R> {
 }
 
 impl<R> Stores<R> {
-    /// Whether the slot of `value` contains it at the end of `from`.
+    /// Whether every path to the end of `from` has stored `value`.
     pub(super) fn is_written(&self, from: BlockId, value: VReg) -> bool {
         self.at_definition[value.index()] || self.unwritten.is_written(from, value)
     }
@@ -62,7 +61,7 @@ pub(super) fn place_stores<R: Register>(input: Input<'_, R>, scanned: &Scanned<R
 fn writes<R: Register>(input: Input<'_, R>, scanned: &Scanned<R>, ahead: &Ahead) -> Vec<Write<R>> {
     let Input { code, liveness, .. } = input;
     let mut writes = Vec::new();
-    // A parameter may start in its slot.
+    // A parameter that starts in memory needs no store.
     let mut write = |at, value, spot| {
         if let Some(Spot::Register(register)) = spot {
             writes.push(Write {

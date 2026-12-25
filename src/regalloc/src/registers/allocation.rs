@@ -1,4 +1,5 @@
-//! What the allocator returns: where everything is, and what moves.
+//! The allocator's result: where each value is, and the moves between
+//! instructions.
 
 use super::edges::EdgeMoves;
 use super::liveness::span;
@@ -10,7 +11,8 @@ use super::{BlockId, Input, Liveness, Point, VReg};
 use crate::parallel_copy::{Move, Place};
 use crate::{FrameOrder, FrameSlot, FunctionId, RegSet, Register};
 
-/// A place in a function's frame that values never needed at once share.
+/// A numbered stack slot in a function's frame. Values that are never live
+/// together can share one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpillSlot(pub u32);
 
@@ -28,9 +30,11 @@ pub const fn place<R: Register>(location: Location<R>) -> Place<R> {
     }
 }
 
-/// A move of a value at one of an instruction's points. Moves at the early
-/// point come before the instruction. At the late point, those that start
-/// from a register come before it and the others after it.
+/// A move of a value at a point.
+///
+/// Moves at an instruction's early point come before the instruction. At its
+/// late point, moves from a register come before the instruction, because it
+/// may overwrite that register, and moves from memory come after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Transition<R> {
     pub value: VReg,
@@ -39,8 +43,8 @@ pub struct Transition<R> {
     pub to: Location<R>,
 }
 
-/// A write of a value to its slot, where the value is produced or on entry
-/// to a block.
+/// A store of a value to its slot, right after the value is defined or at the
+/// start of a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Store<R> {
     pub at: Point,
@@ -51,36 +55,35 @@ pub struct Store<R> {
 
 #[derive(Debug)]
 pub struct Allocation<R> {
-    /// Where each operand is read, indexed as in
+    /// The place that each operand is read from, indexed like
     /// [`Code::operands`](super::Code::operands).
     pub operands: Vec<Location<R>>,
-    /// Where each operand is just before its instruction, indexed as
-    /// `operands`. A terminator's operand is where it is read.
+    /// The place of each operand just before its instruction, indexed like
+    /// `operands`. If it differs from the place in `operands`, the value is
+    /// copied there first. The two are the same for a terminator's operands.
     pub sources: Vec<Location<R>>,
     pub results: Vec<Option<Location<R>>>,
     pub conditions: Vec<Option<Location<R>>>,
     pub(crate) transitions: ByPoint<Transition<R>>,
     pub(crate) edge_moves: Vec<EdgeMoves<R>>,
-    /// A value never changes, so its slot contains it from its store on. A
-    /// value with no store here is written where it goes into memory, and
-    /// only where no path there has written it already.
+    /// Stores that are made ahead of a spill. A transition to memory stores
+    /// its value itself, and is left out if an earlier store already did.
     pub(crate) stores: ByPoint<Store<R>>,
-    /// What each function's slots take.
+    /// The size of each function's spill area and how often its slots are
+    /// used.
     pub(crate) frames: Vec<Frame>,
-    /// The registers that hold a value at each point.
+    /// The registers that contain a live value at each point.
     occupied: Vec<RegSet>,
 }
 
-/// Items in order of the point they are at. A lookup searches only the run
-/// of its own point.
+/// Items sorted by point, with an index that finds the ones at a given point.
 #[derive(Debug)]
 pub(crate) struct ByPoint<T> {
     items: Vec<T>,
-    /// Where each point's run starts, followed by where the last ends.
+    /// The index of each point's first item, followed by the number of items.
     starts: Vec<u32>,
 }
 
-/// Something that happens at a point.
 pub(crate) trait AtPoint {
     fn point(&self) -> Point;
 }
@@ -98,7 +101,7 @@ impl<R> AtPoint for Store<R> {
 }
 
 impl<T: AtPoint> ByPoint<T> {
-    /// `items` must be in order of point.
+    /// `items` must be sorted by point.
     fn new(items: Vec<T>, points: usize) -> Self {
         debug_assert!(items.is_sorted_by_key(|item| item.point().index()));
         let mut starts = vec![0; points + 1];
@@ -121,8 +124,7 @@ impl<T: AtPoint> ByPoint<T> {
     }
 }
 
-/// Puts together what the phases found, with each value in memory in its
-/// slot.
+/// Combines the results of the phases, replacing memory with slots.
 pub(super) fn assemble<R: Register>(
     input: Input<'_, R>,
     scanned: &Scanned<R>,
@@ -132,7 +134,8 @@ pub(super) fn assemble<R: Register>(
     frames: Vec<Frame>,
 ) -> Allocation<R> {
     let Input { code, liveness, .. } = input;
-    // The list of operands has some that nothing reads, which have no place.
+    // Selection leaves unused entries in the list of operands. They have no
+    // place, so any will do.
     let locate_operands = |spots: &[Option<Spot<R>>]| {
         (code.operands.iter().zip(spots))
             .map(|(&value, &spot)| {
@@ -184,12 +187,14 @@ fn located_stores<R: Register>(stores: &Stores<R>, slots: &Slots) -> Vec<Store<R
 }
 
 impl<R: Register> Allocation<R> {
-    /// Returns the values created at `point` that are written to memory there.
+    /// The stores to make at `point`, each as the register to store and its
+    /// slot.
     pub fn stores_at(&self, point: Point) -> impl Iterator<Item = (R, SpillSlot)> + '_ {
         (self.stores.at(point).iter()).map(|store| (store.register, store.slot))
     }
 
-    /// The moves on the edge from `from` to `target`, if there is one.
+    /// The moves on the edge from `from` to `target`, in order. Returns
+    /// `None` if there is no such edge.
     #[must_use]
     pub fn moves_on(&self, from: BlockId, target: BlockId) -> Option<&[Move<R>]> {
         let first = self.edge_moves.partition_point(|edge| edge.from < from);
@@ -199,13 +204,13 @@ impl<R: Register> Allocation<R> {
             .map(|edge| edge.moves.as_slice())
     }
 
-    /// How many slots `owner` needs in its frame.
+    /// The number of slots in the frame of `owner`, including slot zero.
     #[must_use]
     pub fn slots(&self, owner: FunctionId) -> u32 {
         (self.frames.get(owner.index())).map_or(0, |frame| frame.slots)
     }
 
-    /// Every transition, in order of point.
+    /// All transitions, sorted by point.
     #[must_use]
     pub fn transitions(&self) -> &[Transition<R>] {
         self.transitions.all()
@@ -216,8 +221,9 @@ impl<R: Register> Allocation<R> {
         self.transitions.at(point)
     }
 
-    /// Where `owner`'s slots go in its frame, and the `saved` registers it
-    /// keeps for its caller, each written and read `uses` times in all.
+    /// The layout of the frame of `owner`, with room for `saved` callee-saved
+    /// registers. Each of these is read and written `uses` times in total,
+    /// and slots that are used more often than that come before them.
     #[must_use]
     pub fn frame_order(&self, owner: FunctionId, saved: u32, uses: u32) -> FrameOrder {
         let Some(frame) = self.frames.get(owner.index()) else {

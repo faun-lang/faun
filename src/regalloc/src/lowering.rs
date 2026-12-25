@@ -1,8 +1,9 @@
-//! What a target with a register file reads from an allocation to emit it.
+//! Combines selected code with its allocation, in the form that a target
+//! needs to emit instructions.
 //!
-//! [`Assigned`] gives the moves at each point and on each edge, the
-//! registers each function saves for its caller, the size of its call areas,
-//! and the blocks in which its frame is open. Emitting them is the target's.
+//! [`Assigned`] returns the ordered moves around each instruction and on each
+//! edge. It also computes which registers each function saves, how large its
+//! call areas are, and which blocks need a stack frame.
 
 use crate::FunctionId;
 use crate::parallel_copy::{self, Move, MovePlan, Place};
@@ -17,27 +18,27 @@ use barb::index::Range;
 /// Selected code with the allocation of its registers.
 #[derive(Debug)]
 pub struct Assigned<'a, X, R: 'static> {
-    /// Starts each error reported.
+    /// The target's name, for error messages.
     pub target: &'static str,
     pub selected: &'a Selected<X, R>,
     pub liveness: &'a Liveness,
     pub allocation: &'a Allocation<R>,
     pub uses: Uses,
-    /// Where a cycle of moves among registers is broken.
+    /// The register that breaks cycles of moves.
     pub copy_scratch: R,
     pub callee_saved: &'static [R],
 }
 
-/// Which of the moves at an instruction's late point: a value leaves a
-/// register before the instruction may write it, and comes back from memory
-/// only after.
+/// Whether moves at an instruction's late point go before or after the
+/// instruction. A move from a register goes before, because the instruction
+/// may overwrite that register. A load goes after.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Before,
     After,
 }
 
-/// Whether the blocks a block is entered from have the frame open.
+/// Whether the frame is open in a block's predecessors.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entered {
     Nowhere,
@@ -45,12 +46,12 @@ enum Entered {
     Closed,
 }
 
-/// The words of stack a function's calls pass through.
+/// The stack areas for arguments and results, in words.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CallAreas {
-    /// What it passes to and receives from the functions it calls.
+    /// The area for calls that the function makes.
     pub outgoing: u32,
-    /// What it reads from and writes to its caller's frame.
+    /// The part of its caller's area that the function uses.
     pub incoming: u32,
 }
 
@@ -60,7 +61,8 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         self.selected.blocks[self.liveness.block_at(point)].owner
     }
 
-    /// Only recursion makes the depth of calls depend on the program's input.
+    /// Whether any function can call itself, directly or through others. If
+    /// not, the depth of the stack is known at compile time.
     #[must_use]
     pub fn can_recurse(&self) -> bool {
         let count = self
@@ -95,11 +97,12 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         removed < count
     }
 
-    /// The callee-saved registers each function writes. The entry saves none
-    /// because it never returns.
+    /// The callee-saved registers that each function has to save. The entry
+    /// function never returns, so it saves none.
     ///
     /// # Panics
-    /// If the allocation has more points than a [`Point`] numbers.
+    ///
+    /// Panics if a point of the allocation doesn't fit in 32 bits.
     #[must_use]
     pub fn kept_for_callers(&self, entry: FunctionId) -> Vec<Vec<R>> {
         let functions = self.allocation.frames.len();
@@ -125,8 +128,8 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
             .collect()
     }
 
-    /// Where each function's slots and `saved` registers go in its frame.
-    /// A saved register is written once and read at each return.
+    /// The frame layout of each function, given the registers it saves. A
+    /// saved register is written once and read at each return.
     #[must_use]
     pub fn frame_orders(&self, saved: &[Vec<R>]) -> Vec<FrameOrder> {
         let mut uses = vec![1; saved.len()];
@@ -144,11 +147,12 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
             .collect()
     }
 
-    /// Each function's call areas. A caller reuses one outgoing area for all
-    /// its calls, and recursion gets a separate area in each activation.
+    /// The call areas of each function. A function uses the same outgoing
+    /// area for all of its calls.
     ///
     /// # Errors
-    /// Where an area has more slots than can be counted.
+    ///
+    /// Returns an error if an area has too many slots to count.
     pub fn call_areas(&self) -> Result<Vec<CallAreas>, String> {
         let mut areas = vec![CallAreas::default(); self.allocation.frames.len()];
         for block in &self.selected.blocks {
@@ -175,7 +179,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         Ok(areas)
     }
 
-    /// How many bytes each function's locals take, by function.
+    /// The size in bytes of each function's locals.
     #[must_use]
     pub fn locals(&self) -> Vec<u32> {
         let mut locals = vec![0; self.allocation.frames.len()];
@@ -185,8 +189,8 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         locals
     }
 
-    /// Whether `result`, which the last instruction of a block writes, is
-    /// read only by the branch that ends the block.
+    /// Whether `result` is written by the last instruction of a block and
+    /// only read by the branch after it.
     #[must_use]
     pub fn is_branch_only_result(&self, points: &InstPoints, result: VReg) -> bool {
         let block = self.selected.blocks[self.liveness.block_at(points.late)];
@@ -198,9 +202,9 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         is_last && is_condition && self.uses.reads(result) == 1
     }
 
-    /// Whether `result`, which the instruction at `points` writes, is read
-    /// only as the condition of a select that comes next, or after nothing
-    /// but constants.
+    /// Whether `result`, written by the instruction at `points`, is only read
+    /// as the condition of a select, and nothing but constants comes between
+    /// them.
     #[must_use]
     pub fn is_select_only_result(&self, points: &InstPoints, result: VReg) -> bool {
         let block = self.selected.blocks[self.liveness.block_at(points.late)];
@@ -221,11 +225,13 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         is_condition && self.uses.reads(result) == 1
     }
 
-    /// The moves before an instruction: the transitions at its early point
-    /// and each operand into the place the instruction reads it from.
+    /// The moves at an instruction's early point, and the copies that bring
+    /// each operand to the place where the instruction reads it. The moves of
+    /// [`Side::Before`] come after these.
     ///
     /// # Errors
-    /// Where the moves cannot be ordered.
+    ///
+    /// Returns an error if the moves can't be ordered.
     pub fn setup_moves(&self, points: &InstPoints) -> Result<MovePlan<R>, String> {
         let inst = self.selected.instructions[points.instruction];
         let mut copies: Vec<_> = self
@@ -249,7 +255,8 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     /// The moves at an instruction's late point that go on `side` of it.
     ///
     /// # Errors
-    /// Where the moves cannot be ordered.
+    ///
+    /// Returns an error if the moves can't be ordered.
     pub fn late_moves(&self, points: &InstPoints, side: Side) -> Result<MovePlan<R>, String> {
         let transitions = self.allocation.transitions_at(points.late);
         if transitions.is_empty() {
@@ -266,10 +273,11 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         Ok(parallel_copy::plan(&copies, self.copy_scratch)?)
     }
 
-    /// The moves at a point that no instruction sits at.
+    /// The moves at the start or end of a block.
     ///
     /// # Errors
-    /// Where the moves cannot be ordered.
+    ///
+    /// Returns an error if the moves can't be ordered.
     pub fn moves_at(&self, point: Point) -> Result<MovePlan<R>, String> {
         let transitions = self.allocation.transitions_at(point);
         if transitions.is_empty() {
@@ -285,7 +293,8 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     /// The moves on the edge from `from` to `target`.
     ///
     /// # Errors
-    /// Where the allocation planned none for that edge.
+    ///
+    /// Returns an error if there is no such edge.
     pub fn edge_moves(&self, from: BlockId, target: BlockId) -> Result<&'a [Move<R>], String> {
         (self.allocation.moves_on(from, target)).ok_or_else(|| {
             format!(
@@ -297,12 +306,12 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         })
     }
 
-    /// The blocks in which a function's frame is open, indexed by block.
-    /// `needs_frame` adds the target's own reasons for a block to need it.
+    /// Returns whether the frame is open in each block of the program.
+    /// `needs_frame` returns whether the target itself needs a frame in a
+    /// block.
     ///
-    /// Opening the frame only where needed lets an early return that touches
-    /// nothing skip saving callee-saved registers and making room it never
-    /// uses.
+    /// A function often starts with a check that returns early. If that path
+    /// doesn't open the frame, it doesn't have to save any registers.
     pub fn open_blocks(
         &self,
         entry: FunctionId,
@@ -344,10 +353,9 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         opened
     }
 
-    /// A block that never returns gives nothing back to a caller, so one
-    /// entered only from blocks with the frame open stays in it: closing
-    /// the frame on the way to a failure is code that restores what
-    /// nothing reads again.
+    /// Keeps the frame open in blocks that halt and are only entered with the
+    /// frame open. Closing it would restore registers that nothing reads
+    /// again.
     fn keep_open_to_halts(&self, opened: &mut [bool]) {
         let mut entered = vec![Entered::Nowhere; opened.len()];
         for layout in &self.liveness.blocks {
@@ -386,7 +394,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         for layout in &self.liveness.blocks {
             let block = self.selected.blocks[layout.block];
             let (first, last) = (layout.entry.index(), layout.terminator.index());
-            // The address of a local may be read anywhere in its function.
+            // The address of a local may be used anywhere in its function.
             needs[layout.block.index()] = block.owner == entry
                 || locals[block.owner.index()] > 0
                 || needs_frame(layout)
@@ -395,7 +403,8 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
                     .iter()
                     .any(|&id| {
                         let inst = self.selected.instructions[id];
-                        // A callee writes the area even where the block doesn't.
+                        // The callee writes its results to the area, even if
+                        // the block doesn't read them.
                         inst.opcode.is_call_area_access()
                             || matches!(inst.immediate, Immediate::Function(callee) if callee.area > 0)
                     })
@@ -439,10 +448,8 @@ const fn copy_of<R: Register>(transition: Transition<R>) -> Move<R> {
     Move::between(place(transition.from), place(transition.to))
 }
 
-/// Where each value is defined and how often it is read.
-///
-/// This is gathered once so that a query about one value does not cost as
-/// much as the whole program.
+/// The definition and the number of uses of each value, computed once for the
+/// whole program.
 #[derive(Debug)]
 pub struct Uses {
     definitions: Vec<Option<InstId>>,
@@ -465,9 +472,9 @@ impl Uses {
                 uses.definitions[result.index()].get_or_insert_with(|| InstId::at(at));
             }
         }
-        // Selection rewrites operands by appending new ones, and the old ones
-        // read nothing. Counting them would make a number with one reader look
-        // shared, and would materialize a condition only a branch tests.
+        // Selection leaves old operands in the list when it replaces them.
+        // Counting those would make a value look like it has more readers
+        // than it does.
         let mut read = |range: Range| {
             for &operand in &selected.operands[range.range()] {
                 uses.operands[operand.index()] += 1;
@@ -497,25 +504,27 @@ impl Uses {
         uses
     }
 
-    /// The instruction that writes `value`, where one does.
+    /// The instruction that defines `value`. Returns `None` for a parameter.
     #[must_use]
     pub fn definition(&self, value: VReg) -> Option<InstId> {
         self.definitions[value.index()]
     }
 
-    /// The block `instruction` is in, where it is in one.
+    /// The block that contains `instruction`, if any.
     #[must_use]
     pub fn block_of(&self, instruction: InstId) -> Option<BlockId> {
         self.blocks[instruction.index()]
     }
 
-    /// How many operands of instructions, jumps and returns read `value`.
+    /// Returns the number of reads of `value`, except as the condition of a
+    /// branch.
     #[must_use]
     pub fn operand_reads(&self, value: VReg) -> u32 {
         self.operands[value.index()]
     }
 
-    /// How many operands read `value` and how many branches test it.
+    /// Returns the number of reads of `value`, including as the condition of
+    /// a branch.
     #[must_use]
     pub fn reads(&self, value: VReg) -> u32 {
         self.operands[value.index()] + self.branches[value.index()]

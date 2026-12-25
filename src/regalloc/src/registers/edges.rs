@@ -1,8 +1,10 @@
 //! Plans the moves on each edge between blocks.
 //!
-//! Blocks are allocated one at a time, so a block may start with a value in
-//! another place than the one before it left it in, even a value that is not
-//! a parameter. All of an edge's transfers happen at once.
+//! Blocks are allocated one at a time, so the end of one block and the start
+//! of the next may disagree about where a value is. For example, a value may
+//! be in a register at the end of an arm and in memory where the arms join.
+//! The edge then stores it. An edge also copies its arguments to the
+//! parameters of its target. All of these copies happen at once.
 
 use super::code::Edge;
 use super::slots::Slots;
@@ -19,7 +21,7 @@ pub struct EdgeMoves<R> {
     pub moves: Vec<Move<R>>,
 }
 
-/// Returns the moves in order of the blocks they come from.
+/// Returns one entry for each edge, in order of the block it comes from.
 pub(super) fn plan<R: Register>(
     input: Input<'_, R>,
     states: &States<R>,
@@ -59,7 +61,7 @@ fn copies<R: Register>(
         })
         .collect();
     for carried in states.carried(input, from, target) {
-        // A slot that already contains the value needs no move into it.
+        // The value's slot may already contain it from an earlier store.
         let is_there = carried.from == carried.to
             || carried.is_to_memory() && stores.is_written(from, carried.value);
         if is_there {

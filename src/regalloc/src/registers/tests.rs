@@ -109,8 +109,8 @@ pub(super) fn defines_then_reads(count: usize, reads: &[usize]) -> Code<Two> {
     code
 }
 
-/// `v0` passed from block 0 to `v1` in block 1, by both sides of a branch
-/// or by a jump.
+/// Block 0 passes `v0` to the parameter `v1` of block 1. It ends with a jump,
+/// or with a branch whose sides both lead to block 1.
 fn passes_v0(branches: bool) -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 3;
@@ -154,7 +154,8 @@ fn edges_pass_a_value_for_each_parameter() {
     assert!(error.contains("wrong number of values"), "{error}");
 }
 
-/// The moves of an edge are found by the blocks it joins.
+/// Edge moves are looked up by the two blocks, so both edges must need the
+/// same ones.
 #[test]
 fn edges_between_two_blocks_pass_the_same_values() {
     let mut code = passes_v0(true);
@@ -205,8 +206,8 @@ fn a_return_has_each_value_once() {
     assert!(error.contains("one value in two registers"), "{error}");
 }
 
-/// `v0` waits in A, which the instruction overwrites, and is read again
-/// after it, so the instruction writes over a copy in B.
+/// `A` is a scratch register of the instruction and `v0` is read again later.
+/// The result must be in `B`.
 #[test]
 fn value_copied_for_a_tie_leaves_a_scratch_register() {
     let mut code = defines_then_reads(1, &[]);
@@ -432,8 +433,9 @@ fn close(code: &mut Code<Two>, from: usize, terminator: Terminator<Two>) {
     });
 }
 
-/// Two rounds each define three values and read them back in turn, so
-/// each spills its first. `again` reads the first round's value at the end.
+/// Two groups of instructions each define three values and read them back, so
+/// each group spills its first value. With `again`, the first group's value
+/// is read again at the end.
 fn two_rounds(again: bool) -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 6;
@@ -455,15 +457,15 @@ fn two_rounds(again: bool) -> Code<Two> {
 
 #[test]
 fn values_spilled_apart_share_a_slot() {
-    // One slot breaks cycles of copies.
+    // The count includes slot zero, which is for breaking cycles.
     for (again, slots) in [(false, 2), (true, 3)] {
         let (_, allocation) = allocate(&two_rounds(again)).unwrap();
         assert_eq!(allocation.slots(FunctionId::at(0)), slots, "{again}");
     }
 }
 
-/// The value defined first is read once at the end, and the one defined
-/// later is read again after each of two rounds of pressure.
+/// `v0` is read once, at the end. `v3` is read after each of two groups that
+/// need every register.
 fn read_late_and_often() -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 8;
@@ -578,8 +580,8 @@ fn next_read_at_loop_end_distinguishes_back_edge_from_exit() {
     assert_eq!(next(VReg::at(3)), 0);
 }
 
-/// Keeping `v0` in memory gives the loop's own values both registers, so
-/// nothing is reloaded on each iteration.
+/// With `v0` in memory, the loop's own values get both registers, so the loop
+/// reloads nothing.
 #[test]
 fn loop_head_spills_values_unread_in_loop() {
     let Recorded {
@@ -596,8 +598,8 @@ fn loop_head_spills_values_unread_in_loop() {
     ));
 }
 
-/// A call leaves `v0` and `v1` in memory, and `v0` is read again before a
-/// loop that reads only `v1`, with a value of its own.
+/// A call leaves `v0` and `v1` in memory. `v0` is read again before a loop
+/// that only reads `v1` and its own values.
 fn loop_reading_from_memory() -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 4;
@@ -629,8 +631,9 @@ fn loop_reading_from_memory() -> Code<Two> {
     code
 }
 
-/// `v1` waits in memory but needs a register where the loop reads it, so
-/// `v0` leaves at the head rather than on every iteration.
+/// `v1` is in memory and the loop reads it, so it needs a register. `v0`
+/// should be spilled at the loop's head, so that it isn't spilled on every
+/// iteration.
 #[test]
 fn value_read_in_loop_from_memory_needs_room() {
     let Recorded {
@@ -649,8 +652,8 @@ fn value_read_in_loop_from_memory_needs_room() {
     assert!(!reloaded_in_loop, "{:?}", allocation.transitions());
 }
 
-/// `v0` waits in memory past a call, and the loop, block 1, reads it
-/// first every round with a register to spare.
+/// A call leaves `v0` in memory. The loop in block 1 reads it first on every
+/// iteration and has a register to spare.
 fn loop_reading_spilled(rounds: Rounds) -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 2;
@@ -695,8 +698,8 @@ fn loop_of_many_rounds_loads_on_entry() {
     }
 }
 
-/// A join, block 2, is reached from block 1 and from block 3, laid out
-/// after it, and passes `v0` to a call that overwrites `B`.
+/// Block 2 follows block 1 and block 3, which has a higher number. It passes
+/// `v0` to a call that overwrites `B`.
 fn join_before_its_arm(read_again: bool) -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 2;
@@ -722,8 +725,8 @@ fn join_before_its_arm(read_again: bool) -> Code<Two> {
     code
 }
 
-/// The join keeps `v0` where block 1 leaves it, even where the call is
-/// to overwrite a register `v0` is read from again after it.
+/// Block 2 keeps `v0` where block 1 leaves it, even if `v0` is read again
+/// after the call.
 #[test]
 fn join_keeps_a_value_read_by_its_call() {
     for read_again in [false, true] {
@@ -737,8 +740,8 @@ fn join_keeps_a_value_read_by_its_call() {
     }
 }
 
-/// The entry's parameter `v0` is returned in `B`, or, when `returned` is
-/// false, read by an instruction that takes any register.
+/// The entry has the parameter `v0`. It is returned in `B`, or if `returned`
+/// is false, read by an instruction that allows any register.
 fn parameter_returned(returned: bool) -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 1;
@@ -773,9 +776,9 @@ fn parameter_starts_in_the_register_it_is_returned_in() {
     }
 }
 
-/// `v0` is defined before a loop and read after it, where two more values
-/// leave it no register. `exit` says where the block after the loop is
-/// laid out.
+/// `v0` is defined before a loop and read at the end of the block after it.
+/// That block first defines and reads two other values, which leaves no
+/// register for `v0`. `exit` is where the block is laid out.
 fn spilled_after_loop(exit: Exit) -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 4;
@@ -829,7 +832,7 @@ fn value_spilled_after_a_loop_is_stored_where_spilled() {
     }
 }
 
-/// `v0` is read in a loop that has no register for it, and after.
+/// `v0` is read after a loop and in it, but the loop has no register for it.
 #[test]
 fn value_spilled_in_a_loop_is_stored_where_defined() {
     let mut code = defines_then_reads(0, &[]);
@@ -873,8 +876,9 @@ fn call(code: &mut Code<Two>) {
     code.instructions[id].clobbers = RegSet::of(&[Two::A, Two::B]);
 }
 
-/// `v0` lives across a call of a second function, which defines and
-/// reads `values` more at once and, where `calls_back`, calls the first.
+/// `v0` is live across a call of a second function. That function defines and
+/// reads `values` values that are live at once, and with `calls_back` it
+/// calls the first function.
 fn call_of_another(values: usize, calls_back: bool) -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 1 + values;
@@ -919,9 +923,9 @@ fn value_waits_in_a_register_its_callee_never_writes() {
     }
 }
 
-/// `v0` and `v1` live across a call on one arm of each of two branches,
-/// in blocks 1 and 4. With `crowded`, block 4 defines and reads `v2`
-/// instead of calling.
+/// `v0` and `v1` are live across two branches in a row. One arm of each
+/// contains a call, in blocks 1 and 4. With `crowded`, block 4 defines and
+/// reads `v2` instead of calling.
 fn two_calls_on_arms(rare: &[usize], crowded: bool) -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 3;
@@ -957,7 +961,7 @@ fn two_calls_on_arms(rare: &[usize], crowded: bool) -> Code<Two> {
     code
 }
 
-/// The blocks that store `value` ahead of its spills.
+/// The blocks that store `value` before it is spilled.
 fn blocks_storing(recorded: &Recorded<Two>, value: usize) -> Vec<usize> {
     (recorded.allocation.stores.all().iter())
         .filter(|store| store.value == VReg::at(value))
@@ -986,8 +990,8 @@ fn value_spilled_on_some_paths_is_stored_on_those() {
     }
 }
 
-/// A branch around block 1, which enters a loop that has no register for
-/// `v0`.
+/// A branch skips block 1 or goes through it. Block 1 enters a loop that has
+/// no register for `v0`.
 #[test]
 fn value_spilled_in_a_loop_on_one_arm_is_stored_before_the_loop() {
     let mut code = defines_then_reads(0, &[]);
@@ -1017,7 +1021,7 @@ fn value_spilled_in_a_loop_on_one_arm_is_stored_before_the_loop() {
     assert_eq!(blocks_storing(&recorded, 0), [1]);
 }
 
-/// `v0` and `v1` live across a call on each arm of a branch.
+/// `v0` and `v1` are live across a branch with a call on each arm.
 fn calls_on_both_arms() -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 2;
@@ -1048,8 +1052,8 @@ fn value_spilled_on_every_path_is_stored_where_defined() {
     }
 }
 
-/// What the checker says of an allocation whose stores and edge moves are
-/// changed by `spoil` before its slots are numbered.
+/// Allocates `code`, changes its stores and edge moves with `spoil`, and
+/// returns the checker's result.
 fn checked_without(
     code: &Code<Two>,
     spoil: impl FnOnce(&mut Vec<Write<Two>>, &mut Vec<EdgeMoves<Two>>),
@@ -1125,8 +1129,8 @@ fn exit_laid_out_first() -> Code<Two> {
     code
 }
 
-/// The exit starts with each value where the block that leads to it ends
-/// with it, so exiting the loop moves nothing.
+/// The exit starts with each value where the block before it leaves it, so
+/// the edge out of the loop has no moves.
 #[test]
 fn exit_before_loop_allocated_after_predecessor() {
     let code = exit_laid_out_first();
@@ -1191,8 +1195,8 @@ fn branch_on_v1(then_target: usize, else_target: usize) -> Terminator<Two> {
     }
 }
 
-/// A join whose only predecessor allocated so far runs rarely waits for
-/// its frequently taken predecessor, which is laid out after it.
+/// The join's first allocated predecessor rarely runs. The join waits for the
+/// other predecessor, even though that one has a higher number.
 #[test]
 fn join_allocated_after_frequent_predecessor() {
     for shape in [Shape::Straight, Shape::Loop] {
@@ -1238,8 +1242,9 @@ fn loop_with_two_back_edges() -> Code<Two> {
     code
 }
 
-/// An arm that goes back is not an exit from the loop that the other arm
-/// closes, so what it reads is read within the loop.
+/// Two blocks jump back to the same head. Neither edge leaves the loop, so
+/// the head's distance to a read of `v0` doesn't include
+/// [`distance::LOOP_EXIT_COST`].
 #[test]
 fn back_edges_sharing_head_form_one_loop() {
     let code = loop_with_two_back_edges();
@@ -1252,8 +1257,8 @@ fn back_edges_sharing_head_form_one_loop() {
     assert!(next < distance::LOOP_EXIT_COST, "{next}");
 }
 
-/// B is free, but an instruction overwrites B before `v0` is read. So `v0`
-/// moves to memory once, rather than to B and then on again.
+/// `B` is free, but an instruction overwrites it before `v0` is read. `v0`
+/// goes straight to memory, which is one move instead of two.
 #[test]
 fn evicted_value_avoids_clobbered_register() {
     let mut code = defines_then_reads(1, &[]);
@@ -1270,7 +1275,7 @@ fn evicted_value_avoids_clobbered_register() {
     let Recorded {
         liveness, states, ..
     } = allocate_recording(&code).unwrap();
-    // After the instruction that overwrites B, `v0` is read in B.
+    // `v0` is read in `B`, after the instruction that overwrites it.
     let overwritten = liveness.blocks[0].instructions[2].late.index();
     let in_b = (0..=overwritten).any(|at| {
         states.location(&liveness, Point(u32::try_from(at).unwrap()), VReg::at(0))
@@ -1279,9 +1284,9 @@ fn evicted_value_avoids_clobbered_register() {
     assert!(!in_b);
 }
 
-/// `v2 = v0 op v1`, commutative, then reads of `v0`, `v2` and, where
-/// `read_right_again`, `v1`; where the allocator placed the result, and
-/// where `v1` was.
+/// Allocates `v2 = v0 op v1` for a commutative `op`, followed by reads of
+/// `v0` and `v2`, and of `v1` with `read_right_again`. Returns where the
+/// result is and where `v1` was.
 fn commuted(read_right_again: bool) -> (Allocation<Two>, Location<Two>, Location<Two>) {
     let mut code = defines_then_reads(2, &[]);
     code.values = 3;
@@ -1305,9 +1310,9 @@ fn commuted(read_right_again: bool) -> (Allocation<Two>, Location<Two>, Location
     (allocation, written, read)
 }
 
-/// Where the left operand is read again and the right is not, the
-/// result is written over the right, and nothing moves. Where both are
-/// read again, the result is written over neither.
+/// If only the left operand is read again, the result overwrites the right
+/// one and nothing moves. If both are read again, the result overwrites
+/// neither.
 #[test]
 fn commutative_result_overwrites_the_operand_that_dies() {
     let (allocation, written, read) = commuted(false);
@@ -1321,8 +1326,7 @@ fn commutative_result_overwrites_the_operand_that_dies() {
     assert_ne!(written, read);
 }
 
-/// The instruction overwrites a copy of `v0` in the register that was
-/// left free.
+/// The instruction overwrites a copy of `v0` in the free register.
 #[test]
 fn tied_operand_leaves_live_value_in_place() {
     let mut code = defines_then_reads(1, &[]);
@@ -1345,7 +1349,7 @@ fn tied_operand_leaves_live_value_in_place() {
     );
 }
 
-/// An allocation, and the walk's record of where each value is.
+/// An allocation with the scan's record of where each value is.
 pub(super) struct Recorded<R> {
     pub(super) liveness: Liveness,
     pub(super) allocation: Allocation<R>,

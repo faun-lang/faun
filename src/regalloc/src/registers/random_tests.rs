@@ -1,6 +1,7 @@
-//! Random programs must compute the same on their values as on the places
-//! the allocation gives them. The allocated program runs the moves, stores
-//! and edges in the order a target's lowering emits them.
+//! Generates random programs and runs each one twice, once on its values and
+//! once on the registers and slots of its allocation. Both runs must give the
+//! same output. The second run makes the moves and stores in the order that a
+//! target emits them.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -164,12 +165,13 @@ fn program(seed: u64, size: usize) -> Program {
 struct Builder {
     code: Code<Small>,
     ops: Vec<Op>,
-    /// Each block's instructions, laid out in `order` once all are built.
+    /// The instructions of each block. They are copied to `order` once every
+    /// block is built.
     blocks: Vec<Vec<InstId>>,
     random: Random,
     budget: usize,
     owner: FunctionId,
-    /// The function that calls another, and that other.
+    /// The caller and the callee.
     call: Option<[FunctionId; 2]>,
 }
 
@@ -286,7 +288,7 @@ impl Builder {
         id
     }
 
-    /// Returns the block the statements end in.
+    /// Returns the block that the statements end in.
     fn statements(
         &mut self,
         mut block: BlockId,
@@ -318,8 +320,8 @@ impl Builder {
         if self.random.chance(30) {
             specs[1].constraint = Constraint::Tied;
         }
-        // A result is written after its operands are read, beside the
-        // scratch registers.
+        // The operands can't be in the scratch register, so there must be one
+        // more register than operands.
         if count < self.code.registers.len() && self.random.chance(20) {
             effects.scratch = RegSet::of(&[self.random.pick(&self.code.registers)]);
         }
@@ -337,8 +339,8 @@ impl Builder {
         self.emit_with(block, Op::Output, &operands, &specs, Effects::default());
     }
 
-    /// The arguments and the result are in fixed registers, and the call
-    /// overwrites all registers or all but the last.
+    /// A call with its arguments and result in fixed registers. It overwrites
+    /// every register, or every register but the last.
     fn call(&mut self, block: BlockId, available: &mut Vec<VReg>) {
         let registers = self.code.registers.clone();
         let most = self.random.below(3);
@@ -364,7 +366,7 @@ impl Builder {
         available.extend(self.code.instructions[id].result);
     }
 
-    /// Branches to one arm and to another or straight to the join.
+    /// A branch with one or two arms.
     fn diamond(&mut self, block: BlockId, available: &mut Vec<VReg>, depth: usize) -> BlockId {
         let tested = self.random.pick(available);
         let op = Op::Mix(self.random.next());
@@ -401,7 +403,8 @@ impl Builder {
         start
     }
 
-    /// A counted loop, at most three times round, carrying up to two values.
+    /// A loop that repeats at most three times and passes along up to two
+    /// values.
     fn repeat(&mut self, block: BlockId, available: &mut Vec<VReg>, depth: usize) -> BlockId {
         let limit = Op::Constant(self.random.next() % 4);
         let limit = self.emit(block, limit, &[], &[self.any()]);
@@ -435,8 +438,8 @@ impl Builder {
     }
 }
 
-/// The values each instruction makes, each branch taken and what is
-/// output and returned.
+/// What a run records: the result of each instruction, the branches taken,
+/// the output, and the returned values.
 fn run_values(code: &Code<Small>, ops: &[Op], function: Function) -> Result<Vec<u64>, String> {
     let mut values = vec![None; code.values];
     let mut trace = Vec::new();
@@ -600,7 +603,7 @@ impl Machine<'_> {
         self.store(points.late)
     }
 
-    /// The registers a call of `callee` writes as it runs.
+    /// The registers that a call of `callee` writes when it runs.
     fn call(&self, callee: FunctionId) -> Result<RegSet, String> {
         let function = (self.code.functions.iter())
             .find(|function| function.source == callee)
@@ -628,7 +631,7 @@ impl Machine<'_> {
         Ok(())
     }
 
-    /// Plans the moves as the shared lowering does.
+    /// Orders the moves as [`Assigned`](crate::lowering::Assigned) does.
     fn transitions(
         &mut self,
         transitions: &[Transition<Small>],

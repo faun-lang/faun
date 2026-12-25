@@ -1,23 +1,24 @@
-//! Where the walk kept each value.
+//! Records where the scan puts each value.
 
 use super::liveness::LiveSet;
 use super::{BlockId, Input, Liveness, Point, VReg};
 use crate::Register;
 
-/// Where the walk keeps a value. Which slot in memory is chosen after it.
+/// A register, or memory. The scan doesn't choose slots, so memory has no
+/// slot number yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Spot<R> {
     Register(R),
     Memory,
 }
 
-/// Where each live value is at some points: in release builds the start and
-/// end of each block, which is all the edges need, and in debug builds every
-/// point, for [`verify`](super::verify).
+/// The place of each live value at the recorded points. Release builds only
+/// record the start and end of each block. Debug builds record every point
+/// for [`verify`](super::verify).
 pub(super) struct States<R> {
-    /// The states in the order they were recorded, each in value order.
+    /// The recorded states, each in value order.
     spots: Vec<Spot<R>>,
-    /// Where each recorded point's state starts.
+    /// The index in `spots` where each recorded point's state starts.
     starts: Vec<Option<u32>>,
 }
 
@@ -34,14 +35,14 @@ impl<R: Register> States<R> {
         }
     }
 
-    /// `spots` gives the place of each value live at `point`, in order.
+    /// `spots` must give the place of each value that is live at `point`, in
+    /// value order.
     pub(super) fn record(&mut self, point: Point, spots: impl Iterator<Item = Spot<R>>) {
         let start = u32::try_from(self.spots.len()).expect("fewer than 4G live entries");
         self.starts[point.index()] = Some(start);
         self.spots.extend(spots);
     }
 
-    /// The state at `point`, if it is recorded.
     pub(super) fn at<'a>(
         &'a self,
         liveness: &'a Liveness,
@@ -73,8 +74,9 @@ impl<R: Register> States<R> {
         self.at(liveness, end).expect("an allocated block")
     }
 
-    /// The values that `target` receives from `from` other than as its
-    /// parameters, in order.
+    /// The values that are live across the edge from `from` to `target`, in
+    /// order. Arguments aren't included, unless they are also read as
+    /// themselves after the edge.
     pub(super) fn carried<'a>(
         &'a self,
         input: Input<'a, R>,
@@ -104,7 +106,7 @@ impl<R: Register> States<R> {
     }
 }
 
-/// A value that lives through an edge, and where it is at either end.
+/// A value that is live across an edge, and its place before and after it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Carried<R> {
     pub(super) value: VReg,
@@ -129,7 +131,7 @@ impl<'a, R: Copy> PointState<'a, R> {
         Some(self.spots[self.live.position(value)?])
     }
 
-    /// Iterates in ascending order of value.
+    /// Returns the values in ascending order.
     pub(super) fn values(self) -> impl Iterator<Item = (VReg, Spot<R>)> + use<'a, R> {
         self.live.iter().zip(self.spots.iter().copied())
     }

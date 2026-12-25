@@ -1,11 +1,12 @@
-//! The walk that keeps each value in a register or in memory at every point.
+//! Chooses a register or memory for each live value at every point.
 //!
-//! It takes one block at a time, in [`allocation_order`]. A block starts with
-//! its values where the blocks before it left them ([`entry`]), adjusted
-//! where it heads a loop ([`loops`]). Then each instruction brings its
-//! operands into registers it accepts and puts its result in another
-//! ([`instruction`]), displacing the values that are read furthest ahead
-//! ([`choose`]).
+//! The scan allocates one block at a time, in [`allocation_order`]. [`entry`]
+//! starts a block with its values where a predecessor left them, and
+//! [`loops`] adjusts this for a block that starts a loop. [`instruction`]
+//! then goes through the block. It puts each instruction's operands in
+//! registers that the instruction allows, and picks a register for its
+//! result. When none is free, [`choose`] spills the value whose next read is
+//! furthest away.
 
 mod choose;
 mod entry;
@@ -27,27 +28,30 @@ use choose::Avoid;
 use instruction::Reading;
 use placement::Placement;
 
-/// What the walk decided.
+/// The result of the scan.
 pub(super) struct Scanned<R> {
     pub(super) states: States<R>,
-    /// Where each operand is read, indexed as in [`Code::operands`].
+    /// The place that each operand is read from, indexed like
+    /// [`Code::operands`].
     pub(super) operands: Vec<Option<Spot<R>>>,
-    /// Where each operand is just before that.
+    /// The place of each operand just before its instruction.
     pub(super) sources: Vec<Option<Spot<R>>>,
     pub(super) results: Vec<Option<Spot<R>>>,
     pub(super) conditions: Vec<Option<Spot<R>>>,
-    /// The values moved at each point, by point and then by value.
+    /// The moves between instructions, sorted by point and then by value.
     pub(super) shifts: Vec<Shift<R>>,
     pub(super) occupied: Vec<RegSet>,
-    /// The values that go to memory in each function, in the order they first
-    /// did, even one that is back in a register by the next point.
+    /// The values of each function that are ever spilled, in the order they
+    /// are first spilled. This includes a value that was back in a register
+    /// by the next point.
     pub(super) spilled: Vec<Vec<VReg>>,
-    /// What each instruction overwrites, where a call overwrites only what
-    /// its callee turned out to write.
+    /// The registers that each instruction overwrites, apart from its scratch
+    /// registers. A call's set leaves out registers that its callee is known
+    /// not to use.
     pub(super) clobbers: Clobbers,
 }
 
-/// A value moves between instructions.
+/// A move of a value between instructions.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shift<R> {
     pub(super) value: VReg,
@@ -83,32 +87,32 @@ struct Walk<'a, R: 'static> {
     wishes: Wishes<R>,
     distances: Distances,
     called: Called,
-    /// The registers overwritten while each value is live, known once its
-    /// function is entered. A register outside them can hold the value
-    /// without a move.
+    /// The registers that are overwritten while each value is live, filled in
+    /// when its function is entered. A value can stay in any other register
+    /// for its whole life.
     hazards: Vec<RegSet>,
     /// The function being allocated.
     function: FunctionId,
     now: Point,
     placement: Placement<R>,
     scanned: Scanned<R>,
-    /// Whether each value has been in memory.
+    /// Whether each value is in `scanned.spilled` already.
     has_spilled: Vec<bool>,
 }
 
-/// What the code asks for, which the walk grants where it can, and how much
-/// room it has.
+/// Facts about the code that are computed before the scan starts, and the
+/// allocatable registers.
 struct Wishes<R> {
-    /// The registers to assign.
+    /// The allocatable registers.
     file: RegSet,
     preferences: Preferences<R>,
     banks: Banks,
-    /// The fewest registers that any value may be kept in.
+    /// The number of registers in the smallest set of `banks.homes`.
     narrowest: usize,
-    /// The most values live at once in each block.
+    /// The greatest number of values that are live at once in each block.
     pressure: Vec<usize>,
-    /// The blocks that run seldom, or make a call that costs more than a few
-    /// moves.
+    /// Whether each block rarely runs or contains a call that overwrites most
+    /// registers.
     heavy: Vec<bool>,
 }
 
@@ -159,7 +163,7 @@ impl<'a, R: Register> Walk<'a, R> {
             distances: Distances::new(code, liveness, flow),
             called: Called::new(code),
             hazards: vec![RegSet::EMPTY; code.values],
-            // Set as each function is entered.
+            // `enter_function` sets this.
             function: FunctionId::at(0),
             now: Point(0),
             placement: Placement::new(code.values),
@@ -181,7 +185,7 @@ impl<'a, R: Register> Walk<'a, R> {
     fn finish(self) -> Scanned<R> {
         let mut scanned = self.scanned;
         scanned.clobbers = self.called.into_clobbers();
-        // Blocks are not allocated in the order of their points.
+        // Blocks may be allocated in a different order than their points.
         let point = |shift: &Shift<R>| shift.at.0;
         if !scanned.shifts.is_sorted_by_key(point) {
             scanned.shifts.sort_by_key(point);
@@ -270,13 +274,13 @@ impl<'a, R: Register> Walk<'a, R> {
         Ok(())
     }
 
-    /// Where `value`, which is live, is now.
+    /// The current place of `value`, which must be live.
     fn spot(&self, value: VReg) -> Result<Spot<R>, String> {
         (self.placement.get(value))
             .ok_or_else(|| format!("v{} is read before it is written", value.index()))
     }
 
-    /// Frees the places of those of `values` that nothing reads again.
+    /// Frees the registers of the given values that aren't read again.
     fn expire(&mut self, values: &[VReg]) {
         for &value in values {
             if !self.distances.needed(value) {
@@ -285,14 +289,15 @@ impl<'a, R: Register> Walk<'a, R> {
         }
     }
 
-    /// Records a point where a block starts or ends, which its edges read.
+    /// Records the state at the start or end of a block, which
+    /// [`edges`](super::edges) reads.
     fn record_boundary(&mut self, point: Point) {
         self.record_moves(point);
         self.record_state(point);
     }
 
-    /// Records a point of an instruction. Only the verifier and the tests
-    /// look at where the values are there.
+    /// Records the moves at a point of an instruction. The state there is
+    /// only recorded for the verifier and the tests.
     fn record_within(&mut self, point: Point) {
         self.record_moves(point);
         if cfg!(any(debug_assertions, test)) {

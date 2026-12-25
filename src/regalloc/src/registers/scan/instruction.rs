@@ -1,5 +1,6 @@
-//! One instruction: its operands go into registers it accepts, what it
-//! overwrites moves out of the way, and its result gets a register.
+//! Allocates one instruction. Its operands go into registers that it allows,
+//! values in registers that it overwrites are moved out, and its result gets
+//! a register.
 
 use super::super::states::Spot;
 use super::super::{Code, Constraint, Inst, InstPoints, OperandSpec, Point, VReg};
@@ -7,24 +8,23 @@ use super::Walk;
 use super::choose::{Avoid, Destinations};
 use crate::{RegSet, Register};
 
-/// Where an instruction reads its operands, as far as that is decided.
+/// The operand registers chosen so far for one instruction.
 pub(super) struct Reading<R> {
-    /// The register of each operand that has one.
+    /// The register of each operand, if it is chosen.
     assigned: Vec<Option<R>>,
     registers: RegSet,
-    /// The register that is read and then holds the result.
+    /// The register of the operand that is tied to the result.
     tied: Option<R>,
 }
 
-/// What is known of an instruction's end before its operands are placed.
+/// Facts about the instruction that are needed while placing its operands.
 #[derive(Clone, Copy)]
 struct Ending {
     late: Point,
-    /// The registers it overwrites besides its result's. A value that waits
-    /// in one would only wait there to be moved again.
+    /// The registers it overwrites, apart from its result's. A value that is
+    /// moved out of the way shouldn't go to one of these.
     overwritten: RegSet,
-    /// Whether the result is tied to the second operand in place of the
-    /// first.
+    /// Whether the result is tied to the second operand instead of the first.
     commuted: bool,
 }
 
@@ -39,7 +39,7 @@ impl<R: Register> Default for Reading<R> {
 }
 
 impl<R: Register> Reading<R> {
-    /// Starts another instruction, in the same memory.
+    /// Resets this for the next instruction, keeping the allocated memory.
     fn start(&mut self, operands: usize) {
         self.assigned.clear();
         self.assigned.resize(operands, None);
@@ -59,7 +59,8 @@ impl<R: Register> Reading<R> {
         }
     }
 
-    /// The first of `allowed` that some operand reads `value` in already.
+    /// Returns an `allowed` register that another operand already reads
+    /// `value` from.
     fn holding(&self, operands: &[VReg], value: VReg, allowed: RegSet) -> Option<R> {
         (self.assigned.iter().zip(operands))
             .filter(|&(_, &other)| other == value)
@@ -67,17 +68,19 @@ impl<R: Register> Reading<R> {
     }
 }
 
-/// What an operand that may be in several registers asks for.
+/// The requirements of an operand that isn't fixed to one register.
 struct Request {
     allowed: RegSet,
-    /// Whether the result is written over it.
+    /// Whether the result overwrites it.
     is_tied: bool,
-    /// The result that may as well be written over a copy of it.
+    /// The result that overwrites this operand, if it is tied and the result
+    /// has no fixed register. `copy_for_result` decides whether to copy the
+    /// value first.
     copied_for: Option<VReg>,
 }
 
 impl Request {
-    /// Returns nothing for an operand that must be in one certain register.
+    /// Returns `None` for an operand with a fixed register.
     fn of<R: Register>(
         code: &Code<R>,
         inst: &Inst,
@@ -157,7 +160,7 @@ impl<R: Register> Walk<'_, R> {
         Ok(())
     }
 
-    /// Places the operands that must be in one certain register.
+    /// Places the operands that have a fixed register.
     fn read_fixed(
         &mut self,
         inst: &Inst,
@@ -181,8 +184,7 @@ impl<R: Register> Walk<'_, R> {
         Ok(())
     }
 
-    /// Places the operands that may be in several registers, or in the
-    /// result's.
+    /// Places the other operands.
     fn read_others(
         &mut self,
         inst: &Inst,
@@ -201,7 +203,8 @@ impl<R: Register> Walk<'_, R> {
                 copied_for,
             } = request;
             let free = allowed.without(reading.registers).without(inst.scratch);
-            // A value read twice may need two registers, even of two banks.
+            // If the instruction reads the value twice, both operands use one
+            // register, unless they allow different ones.
             let reg = if let Some(reg) = reading.holding(operands, value, allowed) {
                 reg
             } else if let Some(result) = copied_for
@@ -224,7 +227,7 @@ impl<R: Register> Walk<'_, R> {
         Ok(())
     }
 
-    /// Puts the result in the register `decided` on, or else in a good one.
+    /// Puts the result in `decided`, or else picks a register for it.
     fn write_result(
         &mut self,
         inst: &Inst,
@@ -234,8 +237,8 @@ impl<R: Register> Walk<'_, R> {
     ) -> Result<R, String> {
         let spec = self.input.code.result_spec(inst);
         let allowed = (spec.expect("a result has a constraint").allowed).without(inst.scratch);
-        // A preferred register is worth taking if it is free, but not worth
-        // moving another value for.
+        // Take the preferred register only if it is free. Moving another
+        // value out of it would cost as much as it saves.
         let chosen = decided.or_else(|| {
             (self.preferred_register(value))
                 .filter(|&reg| allowed.contains(reg) && self.placement.occupant(reg).is_none())
@@ -249,13 +252,9 @@ impl<R: Register> Walk<'_, R> {
         }
     }
 
-    /// Whether `inst` ties its result to its second operand in place of its
-    /// first: the first is read again after it and the second is not, so
-    /// tying the first would copy it. Where the result's register is to be
-    /// the first's, that copy is the other way round, and nothing is gained.
-    /// Where neither is read again, it is tied to the second where that is
-    /// in the register the result is to be in, such as where a loop keeps
-    /// what it becomes.
+    /// Whether to tie the result of a commutative instruction to its second
+    /// operand instead of its first. In `v2 = v0 + v1`, this saves a copy of
+    /// `v0` if `v0` is read again later and `v1` isn't.
     fn commutes(&self, inst: &Inst, late: Point) -> bool {
         let code = self.input.code;
         let (&[left, right], [tied, other], Some(def), Some(result)) = (
@@ -291,9 +290,9 @@ impl<R: Register> Walk<'_, R> {
         }
     }
 
-    /// The register to copy `value` to for the instruction to write `result`
-    /// over. Moving `value` itself out of the way would move one that goes
-    /// around a loop out and back on every iteration.
+    /// Returns a free register to copy `value` to, so that the instruction
+    /// overwrites the copy. Returns `None` if the value isn't read again, or
+    /// is already where the result is needed.
     fn copy_for_result(
         &self,
         value: VReg,

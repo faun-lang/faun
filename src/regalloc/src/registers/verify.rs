@@ -1,12 +1,13 @@
-//! Checks an allocation against the code, in debug builds.
+//! Checks an allocation against the code. This only runs in debug builds.
 //!
-//! No two values may share a register, each instruction must read its
-//! operands and leave its result where it accepts them, and nothing may stay
-//! in a register that is overwritten. Then [`Replay`] makes every move and
-//! store the allocation asks for and follows what each register and slot
-//! contains, along every path. Where paths meet, a place contains only what
-//! all of them leave there. Each value has to be where the walk says it is,
-//! and each operand where its instruction reads it.
+//! First it checks each point on its own: no register contains two values,
+//! every operand and result is in a register that its instruction allows, and
+//! no value stays in a register that is overwritten.
+//!
+//! Then [`Replay`] executes all moves, loads and stores along every path, and
+//! tracks which value each register and slot contains. This catches a missing
+//! store, for example, because the slot doesn't contain the value when it is
+//! loaded.
 
 use super::code::Edge;
 use super::scan::Scanned;
@@ -52,8 +53,8 @@ fn state<'a, R: Register>(
         .ok_or_else(|| format!("allocation has no state at p{}", point.index()))
 }
 
-/// Checks that no register holds two values, and that the allocation says
-/// which ones hold any.
+/// Checks that no register contains two values, and that `occupied` matches
+/// the state at each point.
 fn verify_occupied<R: Register>(
     input: Input<'_, R>,
     states: &States<R>,
@@ -77,7 +78,8 @@ fn verify_occupied<R: Register>(
     Ok(())
 }
 
-/// The register `value` is in, one of `allowed`.
+/// Returns the register that contains `value`, or an error if it isn't one of
+/// `allowed`.
 fn register_in<R: Register>(
     state: PointState<'_, R>,
     value: VReg,
@@ -92,7 +94,7 @@ fn register_in<R: Register>(
     }
 }
 
-/// The registers a specification accepts, ties aside.
+/// The registers that a specification allows, ignoring ties.
 fn accepted<R: Register>(spec: &OperandSpec<R>) -> RegSet {
     match spec.constraint {
         Constraint::Fixed(reg) => spec.allowed.intersection(RegSet::just(reg)),
@@ -100,7 +102,8 @@ fn accepted<R: Register>(spec: &OperandSpec<R>) -> RegSet {
     }
 }
 
-/// A parameter may start in memory, unless it must be in one register.
+/// Checks where a block's parameters start. A parameter without a fixed
+/// register may start in memory.
 fn verify_entry<R: Register>(
     input: Input<'_, R>,
     states: &States<R>,
@@ -157,11 +160,11 @@ fn verify_instruction<R: Register>(
     }
 }
 
-/// The registers an instruction reads.
+/// The registers that an instruction reads.
 struct Read<R> {
     registers: RegSet,
     tied: Option<R>,
-    /// That of the operand that may be tied in place of the first.
+    /// The register of the operand that may be tied instead.
     commuted: Option<R>,
 }
 
@@ -222,8 +225,8 @@ fn verify_terminator<R: Register>(
     Ok(())
 }
 
-/// The value each register and slot contains, where every path agrees on
-/// one.
+/// The value in each register and slot. `None` means that it is unknown, or
+/// differs between paths.
 #[derive(Clone, PartialEq, Eq)]
 struct Contents {
     registers: Vec<Option<VReg>>,
@@ -244,7 +247,8 @@ impl Contents {
         self.registers.iter_mut().chain(&mut self.slots)
     }
 
-    /// Keeps what `other` has too, and returns whether that is less.
+    /// Clears every place whose value differs in `other`. Returns whether
+    /// anything changed.
     fn meet(&mut self, other: &Self) -> bool {
         let mut changed = false;
         let other = other.registers.iter().chain(&other.slots);
@@ -257,7 +261,7 @@ impl Contents {
         changed
     }
 
-    /// Makes `copies` at once.
+    /// Performs `copies` in parallel.
     fn copy<R: Register>(&mut self, copies: &[Move<R>]) -> Result<(), String> {
         let read = (copies.iter().map(|copy| self.at(copy.source).copied()))
             .collect::<Result<Vec<_>, _>>()?;
@@ -267,8 +271,9 @@ impl Contents {
         Ok(())
     }
 
-    /// Writes a new `value` to `place`. What was left of it from an earlier
-    /// round of a loop is another.
+    /// Writes a new `value` to `place`. In a loop, other places may still
+    /// contain the value from the previous iteration. They are cleared,
+    /// because that is a different value.
     fn define<R: Register>(&mut self, value: VReg, place: Place<R>) -> Result<(), String> {
         for content in self.all().filter(|content| **content == Some(value)) {
             *content = None;
@@ -295,7 +300,8 @@ impl Contents {
     }
 }
 
-/// Makes the moves of an allocation, to see what is where.
+/// Executes the moves of an allocation and checks the contents of registers
+/// and slots.
 struct Replay<'a, R: 'static> {
     input: Input<'a, R>,
     scanned: &'a Scanned<R>,
@@ -304,9 +310,9 @@ struct Replay<'a, R: 'static> {
 }
 
 impl<R: Register> Replay<'_, R> {
-    /// Follows every path, starting again from a block where another path
-    /// leaves less in some place, until none does. What is wrong with less
-    /// known is wrong, so each block is checked every time.
+    /// Executes blocks until the contents at the start of each one stop
+    /// changing. When a second path reaches a block with different contents,
+    /// only the places that agree are kept, and the block is checked again.
     fn verify(&self) -> Result<(), String> {
         let Input { code, liveness, .. } = self.input;
         let mut entering: Vec<_> = vec![None; code.blocks.len()];
@@ -341,7 +347,8 @@ impl<R: Register> Replay<'_, R> {
         Ok(())
     }
 
-    /// A function starts with its parameters where its callers put them.
+    /// The contents at the start of a function, where only its parameters
+    /// have places.
     fn arriving(&self, entry: BlockId) -> Result<Contents, String> {
         let Input { code, liveness, .. } = self.input;
         let slots = self.allocation.slots(code.blocks[entry].owner);
@@ -358,7 +365,7 @@ impl<R: Register> Replay<'_, R> {
         Ok(contents)
     }
 
-    /// Turns the arguments an edge passes into the parameters they become.
+    /// Renames the arguments of an edge to the parameters they are passed to.
     fn pass(&self, edge: Edge, contents: &mut Contents) -> Result<(), String> {
         let Input { code, liveness, .. } = self.input;
         let entering = self.scanned.states.entering(liveness, edge.target);
@@ -366,15 +373,15 @@ impl<R: Register> Replay<'_, R> {
         for (&arg, &param) in code.args(edge.args).iter().zip(code.params(edge.target)) {
             let spot = entering.spot(param).ok_or("a parameter has no place")?;
             let place = self.slots.place(param, spot);
-            // Where paths do not agree on the argument, neither do they on
-            // the parameter.
+            // If the argument isn't there, the parameter isn't either.
             if *contents.at(place)? == Some(arg) && arg != param {
                 passed.push((param, place));
             } else if arg != param {
                 *contents.at(place)? = None;
             }
         }
-        // Another parameter may be passed what one of these held before.
+        // Clear the parameters' old values, which may still be somewhere from
+        // the previous iteration.
         for &(param, _) in &passed {
             for content in contents.all().filter(|content| **content == Some(param)) {
                 *content = None;
@@ -437,7 +444,7 @@ impl<R: Register> Replay<'_, R> {
         self.check(contents, points.late)
     }
 
-    /// The transitions at `point` whose source is one `chosen`.
+    /// The moves at `point` whose source `chosen` accepts.
     fn moves(&self, point: Point, chosen: impl Fn(Location<R>) -> bool) -> Vec<Move<R>> {
         (self.allocation.transitions_at(point).iter())
             .filter(|transition| chosen(transition.from))
@@ -455,7 +462,7 @@ impl<R: Register> Replay<'_, R> {
         Ok(())
     }
 
-    /// Checks that each live value is where the walk says it is.
+    /// Checks that each live value is where the scan recorded it.
     fn check(&self, contents: &mut Contents, point: Point) -> Result<(), String> {
         for (value, spot) in state(self.input, &self.scanned.states, point)?.values() {
             contents.expect(value, self.slots.place(value, spot), point)?;

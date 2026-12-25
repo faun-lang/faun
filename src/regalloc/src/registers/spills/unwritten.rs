@@ -1,4 +1,4 @@
-//! Finds which stores repeat one that every path to them has made.
+//! Finds stores of values that every path has already stored.
 
 use barb::index::{BitSet, index};
 
@@ -9,23 +9,23 @@ use super::super::{BlockId, BlockPoints, Input, VReg, successors};
 use super::ahead::Ahead;
 use crate::Register;
 
-// A value that is not written at its definition, by its place among those of
-// its function.
+// A number for each spilled value that isn't stored at its definition,
+// counted within its function.
 index!(Tracked);
 
-/// The values that some path to the end of each block leaves unwritten, of
-/// those that are not written at their definition.
+/// For each block, the values that some path to its end hasn't stored. Values
+/// that are stored at their definition aren't included.
 pub(super) struct Unwritten {
     numbers: Numbers<Tracked>,
-    /// Those that start each block in memory. Whatever put them there wrote
-    /// them.
+    /// The values that are in memory at the start of each block, which must
+    /// have been stored before.
     in_memory: Vec<Vec<Tracked>>,
     at_end: Vec<BitSet<Tracked>>,
 }
 
 impl Unwritten {
-    /// Every block's set starts empty and only grows. So a loop's head has
-    /// what either its entry or the path around the loop leaves unwritten.
+    /// Solves for the end of every block. The sets start empty and grow until
+    /// nothing changes.
     pub(super) fn solve<R: Register>(
         input: Input<'_, R>,
         scanned: &Scanned<R>,
@@ -50,11 +50,10 @@ impl Unwritten {
         unwritten
     }
 
-    /// Grows the sets at the ends of blocks until none changes.
+    /// Updates each block from its predecessors until nothing changes.
     fn settle<R: Register>(&mut self, input: Input<'_, R>, written: &[Vec<Tracked>]) {
         let Input { code, flow, .. } = input;
-        // Reverse finish order visits each predecessor first except on back
-        // edges.
+        // Blocks are visited after their predecessors, except on back edges.
         let mut pending = flow.finished.clone();
         let mut queued = vec![true; code.blocks.len()];
         let mut unwritten = BitSet::new(0);
@@ -79,7 +78,8 @@ impl Unwritten {
         }
     }
 
-    /// The values `block` writes, whatever came before it.
+    /// The values that are always stored by the end of `block`, whichever
+    /// path led to it.
     fn written_in<R: Register>(
         &self,
         scanned: &Scanned<R>,
@@ -95,8 +95,8 @@ impl Unwritten {
             .collect()
     }
 
-    /// Sets `unwritten` to what some path to the start of `block` leaves
-    /// unwritten.
+    /// Sets `unwritten` to the values that some path to the start of `block`
+    /// hasn't stored.
     fn enter<R>(&self, input: Input<'_, R>, block: BlockId, unwritten: &mut BitSet<Tracked>) {
         if let Some((first, rest)) = input.flow.incoming[block.index()].split_first() {
             unwritten.clone_from(&self.at_end[first.from.index()]);
@@ -116,7 +116,7 @@ impl Unwritten {
         (self.numbers.of(value)).is_some_and(|value| !self.at_end[from.index()].contains(value))
     }
 
-    /// Leaves out the stores of values that every path has written before:
+    /// Removes the stores of values that every path has already stored. It
     /// removes them from `at_entry`, and returns the shifts without them.
     pub(super) fn leave_out_repeats<R: Register>(
         &self,
@@ -136,8 +136,10 @@ impl Unwritten {
             for &value in &self.in_memory[block.block.index()] {
                 unwritten.remove(value);
             }
-            // Whether nothing had written the value, which something now does.
-            // One written at its definition has been.
+            // Returns whether this is the first store of the value on some
+            // path, and marks the value as stored. Values that are stored at
+            // their definition have no number, so their other stores are
+            // never first.
             let mut is_first = |value: VReg| {
                 self.numbers.of(value).is_some_and(|value| {
                     let is_first = unwritten.contains(value);
@@ -153,7 +155,7 @@ impl Unwritten {
     }
 }
 
-/// The tracked values in memory as `block` starts.
+/// The tracked values that are in memory at the start of `block`.
 fn in_memory<R: Register>(
     input: Input<'_, R>,
     scanned: &Scanned<R>,
@@ -169,7 +171,7 @@ fn in_memory<R: Register>(
         .collect()
 }
 
-/// Those of `shifts` made within a block.
+/// The shifts at the points of `block`.
 fn shifts_in<'a, R>(shifts: &'a [Shift<R>], block: &BlockPoints) -> &'a [Shift<R>] {
     let start = shifts.partition_point(|shift| shift.at.index() < block.entry.index());
     let end = shifts.partition_point(|shift| shift.at.index() <= block.terminator.index());

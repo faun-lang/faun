@@ -1,14 +1,15 @@
-//! Chooses the stores to make before the values are spilled.
+//! Chooses which values to store before they are spilled.
 //!
-//! A value spilled in one place outside a loop that does not define it is
-//! written there. Any other is written on entry to each first block from
-//! which every path spills it or enters a loop that does: a path that spills
-//! it mostly runs one store, and a path that does not mostly runs none. Where
-//! that block is the one defining it, it is written at its definition.
+//! If a value is spilled in one place, it is stored there, unless that place
+//! is in a loop that doesn't contain the definition. Any other value is
+//! stored at the first point from which every path spills it. For example, if
+//! both arms of a branch spill a value, it is stored once before the branch.
+//! If only one arm does, it is stored at the start of that arm. A spill in a
+//! loop counts as a spill in the block before the loop. If the first such
+//! block is the one that defines the value, the store goes right after the
+//! definition.
 //!
-//! [`Always`] finds the blocks from which every path spills each value, for
-//! all values at once. A search per value would visit every block the value
-//! is live in again.
+//! [`Always`] finds these blocks for all values at once.
 
 use std::collections::VecDeque;
 
@@ -20,14 +21,14 @@ use super::super::states::{Carried, Spot, States};
 use super::super::{BlockId, Input, VReg, successors};
 use crate::Register;
 
-/// Where values are written before they are spilled.
+/// Values to store before they are spilled.
 pub(super) struct Ahead {
     pub(super) at_definition: Vec<bool>,
-    /// The values written at the start of each block.
+    /// The values to store at the start of each block.
     pub(super) at_entry: Vec<Vec<VReg>>,
 }
 
-/// Where a value goes from a register to memory.
+/// A move of a value from a register to memory.
 struct Spill {
     value: VReg,
     at: Site,
@@ -36,11 +37,12 @@ struct Spill {
 #[derive(Clone, Copy)]
 enum Site {
     Within(BlockId),
-    /// On the edge from one block to another.
+    /// On the edge between two blocks.
     Between(BlockId, BlockId),
 }
 
-// A value to write ahead, by its place among those of its function, in order.
+// A number for each value that may be stored ahead, counted within its
+// function.
 index!(Candidate);
 
 pub(super) fn choose<R: Register>(input: Input<'_, R>, scanned: &Scanned<R>) -> Ahead {
@@ -89,7 +91,8 @@ fn spills<R: Register>(input: Input<'_, R>, scanned: &Scanned<R>) -> Vec<Spill> 
     spills
 }
 
-/// Whether `spill` is in a loop that does not define its value.
+/// Whether `spill` is in a loop that doesn't contain the definition of its
+/// value. It would then store the same value on every iteration.
 fn repeats<R>(input: Input<'_, R>, spill: &Spill) -> bool {
     let definition = input.flow.definition(spill.value);
     let deeper = |block| (input.flow.loops).is_in_deeper_loop(block, definition);
@@ -99,14 +102,15 @@ fn repeats<R>(input: Input<'_, R>, spill: &Spill) -> bool {
     }
 }
 
-/// Whether writing the value where `spills` spill it may not be as good.
+/// Whether the value has several spills, or one that repeats. A single spill
+/// that runs once is already the best place for the store.
 fn is_worth_writing_ahead<R>(input: Input<'_, R>, spills: &[Spill]) -> bool {
     spills.len() > 1 || spills.iter().any(|spill| repeats(input, spill))
 }
 
-/// Looks for the blocks that enter loops, in the same memory for each value.
+/// Finds the blocks before loops. This reuses its memory between values.
 struct EnteringLoops {
-    /// The value each block was last seen for.
+    /// The last value that each block was visited for.
     seen: Vec<Option<VReg>>,
 }
 
@@ -117,8 +121,9 @@ impl EnteringLoops {
         }
     }
 
-    /// The blocks that spill `value`, but for those in loops that do not
-    /// define it, the blocks that enter the loops.
+    /// Returns the blocks that spill `value`. For a spill in a loop that
+    /// doesn't define the value, this returns the blocks that enter the loop
+    /// instead.
     fn before_loops<R>(
         &mut self,
         input: Input<'_, R>,
@@ -126,8 +131,9 @@ impl EnteringLoops {
         spills: &[Spill],
     ) -> Vec<BlockId> {
         let flow = input.flow;
-        // The block after an edge starts with the value in memory, which says
-        // enough unless the edge is in a loop.
+        // A spill on an edge is skipped unless it repeats, because `Always`
+        // already records that the next block starts with the value in
+        // memory.
         let mut pending: Vec<_> = (spills.iter())
             .filter_map(|spill| match spill.at {
                 Site::Within(block) => Some(block),
@@ -149,16 +155,17 @@ impl EnteringLoops {
     }
 }
 
-/// The candidates that every path from each block spills before their
-/// definition is reached again.
+/// For each block, the candidates that every path from it spills before
+/// reaching their definition again.
 struct Always<'a, R: 'static> {
     input: Input<'a, R>,
     numbers: Numbers<Candidate>,
-    /// Those that each block starts with in memory but does not define.
+    /// The candidates that are in memory at the start of each block, except
+    /// its parameters.
     in_memory: Vec<BitSet<Candidate>>,
-    /// Those each block defines.
+    /// The candidates that each block defines.
     defined: Vec<Vec<Candidate>>,
-    /// Those known so far.
+    /// The result so far. Sets only grow.
     from: Vec<BitSet<Candidate>>,
 }
 
@@ -200,13 +207,13 @@ impl<'a, R: Register> Always<'a, R> {
         }
     }
 
-    /// Records that `block` spills `value`, which is a candidate.
+    /// Records that `block` spills `value`, which must be a candidate.
     fn add(&mut self, block: BlockId, value: VReg) {
         let candidate = self.numbers.of(value).expect("a candidate");
         self.from[block.index()].insert(candidate);
     }
 
-    /// Adds to each block's candidates those that all its successors have,
+    /// Adds to each block the candidates that all of its successors spill,
     /// until nothing changes.
     fn solve(&mut self) {
         let Input { code, flow, .. } = self.input;
@@ -231,8 +238,8 @@ impl<'a, R: Register> Always<'a, R> {
         }
     }
 
-    /// The candidates that every path out of `block` spills, or nothing where
-    /// there can be none.
+    /// The candidates that every path out of `block` spills. Returns `None`
+    /// if the block has no successors or its function has no candidates.
     fn leaving(&self, block: BlockId) -> Option<BitSet<Candidate>> {
         let code = self.input.code;
         if self.numbers.count(code.blocks[block].owner) == 0 {
@@ -253,9 +260,10 @@ impl<'a, R: Register> Always<'a, R> {
         Some(spilled)
     }
 
-    /// Where the paths that all spill a candidate start: at its definition,
-    /// or in each first block from which they do. One that starts with it in
-    /// memory was written before. `candidates` lists them by function.
+    /// Returns where to store each candidate: at its definition if every path
+    /// from there spills it, and otherwise at the start of each block that
+    /// always spills it and has a predecessor that doesn't. `candidates`
+    /// lists the values by function.
     fn first(&self, candidates: &[Vec<VReg>]) -> Ahead {
         let Input { code, flow, .. } = self.input;
         let mut ahead = Ahead {

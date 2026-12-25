@@ -1,10 +1,13 @@
-//! Plans simultaneous transfers between locations.
+//! Orders a set of copies that must all happen at once.
 //!
-//! Enter at [`plan`]. A plan preserves each source as it was before any
-//! destination was written. It breaks cycles through a register that the
-//! caller provides, or through slot zero. Moves stay symbolic: the later
-//! allocated lowering chooses how a stack-to-stack move expands and its
-//! scratch register.
+//! For example, a swap of `rax` and `rcx` copies `rax` to `rcx` and `rcx` to
+//! `rax`. Doing either copy first would overwrite the other's source.
+//! [`plan`] returns three moves that go through a scratch register: `rcx` to
+//! `r11`, `rax` to `rcx`, and `r11` to `rax`.
+//!
+//! A plan may contain moves between two stack slots. The target decides how
+//! to emit those, usually with a load and a store through the scratch
+//! register.
 
 use std::collections::BTreeSet;
 
@@ -18,8 +21,7 @@ pub enum Place<R> {
     Frame(FrameSlot),
 }
 
-/// One of the transfers to plan, all made at once, or one of a plan's, made
-/// in order.
+/// A copy from one place to another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Move<R> {
     pub source: Place<R>,
@@ -35,7 +37,8 @@ impl<R: Register> Move<R> {
         }
     }
 
-    /// A move from a slot to itself needs no register, so it is not in memory.
+    /// Whether this copies one slot to another. A move from a slot to itself
+    /// does nothing, so it doesn't count.
     const fn is_in_memory(self) -> bool {
         match (self.source, self.destination) {
             (Place::Frame(from), Place::Frame(to)) => from.number() != to.number(),
@@ -89,12 +92,16 @@ impl<R> MovePlan<R> {
     }
 }
 
-/// Orders `copies`, which happen at once. `scratch` must be free there.
+/// Orders `copies` so that no source is overwritten before it is read.
+/// `scratch` must be unused at this point.
+///
+/// If some copy goes between two slots, cycles are broken through slot zero,
+/// because the target needs `scratch` for that copy.
 ///
 /// # Errors
 ///
-/// Returns an error for a duplicate destination, or where a cycle has to be
-/// broken in a place that a copy uses.
+/// Returns an error if two copies have the same destination, or if a cycle
+/// needs a scratch place that a copy already uses.
 pub fn plan<R: Register>(copies: &[Move<R>], scratch: R) -> Result<MovePlan<R>, PlanError<R>> {
     validate(copies)?;
     let temporary = temporary(copies, scratch);
@@ -106,8 +113,8 @@ pub fn plan<R: Register>(copies: &[Move<R>], scratch: R) -> Result<MovePlan<R>, 
     Ok(MovePlan { moves })
 }
 
-/// An instruction or an edge usually needs only a few copies. For so few,
-/// searching is faster than indexing them. Both methods produce the same plan.
+/// Most plans have only a few copies. For those, searching the list is faster
+/// than building an index. Both methods return the same plan.
 const MAX_SEARCHED_COPIES: usize = 16;
 
 fn plan_searching<R: Register>(
@@ -154,14 +161,14 @@ fn plan_indexed<R: Register>(
     Ok(planning.moves)
 }
 
-/// Those of `copies` that change a place.
+/// The copies whose source and destination differ.
 fn moving<R: Register>(copies: &[Move<R>]) -> Vec<Move<R>> {
     (copies.iter().copied())
         .filter(|copy| copy.source != copy.destination)
         .collect()
 }
 
-/// `temporary`, where no copy reads or writes it.
+/// Returns `temporary`, or an error if a copy uses it.
 fn unused<R: Register>(temporary: Place<R>, copies: &[Move<R>]) -> Result<Place<R>, PlanError<R>> {
     if (copies.iter()).any(|copy| copy.destination == temporary || copy.source == temporary) {
         return Err(PlanError::TemporaryInUse(temporary));
@@ -169,7 +176,7 @@ fn unused<R: Register>(temporary: Place<R>, copies: &[Move<R>]) -> Result<Place<
     Ok(temporary)
 }
 
-/// The maps are keyed by place.
+/// The maps are keyed by [`key`].
 struct Planning<R> {
     pending: Vec<Move<R>>,
     reader_counts: HashMap<u64, usize>,
@@ -241,8 +248,7 @@ impl<R: Register> Planning<R> {
     }
 }
 
-/// Where to break a cycle among `copies`. A copy from slot to slot needs
-/// `scratch` itself, and then slot zero is used.
+/// The place to save a value in when `copies` contain a cycle.
 fn temporary<R: Register>(copies: &[Move<R>], scratch: R) -> Place<R> {
     if copies.iter().any(|copy| copy.is_in_memory()) {
         Place::Frame(FrameSlot::at(0))
@@ -251,7 +257,7 @@ fn temporary<R: Register>(copies: &[Move<R>], scratch: R) -> Place<R> {
     }
 }
 
-/// The result is different for every register and slot.
+/// A number that is unique to each register and slot.
 fn key<R: Register>(place: Place<R>) -> u64 {
     match place {
         Place::Register(reg) => u64::from(reg.number()),
@@ -364,7 +370,7 @@ mod tests {
         assert_eq!(temporary(&swap, Reg::Rdi), Place::Register(Reg::Rdi));
         let through = [Move::between(RAX, RCX), Move::between(frame(1), frame(2))];
         assert_eq!(temporary(&through, Reg::Rdi), frame(0));
-        // A copy from a slot to itself does not use the register.
+        // A copy from a slot to itself doesn't use the register.
         let staying = [
             Move::between(RAX, RCX),
             Move::between(RCX, RAX),

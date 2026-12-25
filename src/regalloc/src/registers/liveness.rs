@@ -1,8 +1,9 @@
-//! Which values are live at each point of the code.
+//! Computes which values are live at each point of the code.
 //!
-//! An instruction has an early point, where it reads its operands, and a
-//! late one, where its result is there. A block has a point for its start
-//! and one for its terminator.
+//! An instruction has two points. It reads its operands at the early point,
+//! and its result is defined at the late point. A block also has a point at
+//! its start and one at its terminator. So a block with a single instruction
+//! has four points.
 
 use super::{BlockId, Code, Flow, InstId, VReg};
 use crate::Register;
@@ -13,7 +14,7 @@ pub struct Point(pub(super) u32);
 impl Point {
     /// # Errors
     ///
-    /// Returns an error when `index` is past four billion points.
+    /// Returns an error when `index` doesn't fit in 32 bits.
     pub fn at(index: usize) -> Result<Self, String> {
         Ok(Self(
             u32::try_from(index).map_err(|_| "selected function has over 4G points")?,
@@ -22,7 +23,7 @@ impl Point {
 
     /// # Panics
     ///
-    /// Never panics on any machine whose pointers are at least 32 bits wide.
+    /// Panics if a pointer is narrower than 32 bits.
     #[must_use]
     pub fn index(self) -> usize {
         usize::try_from(self.0).expect("an allocation point that fits")
@@ -44,8 +45,10 @@ pub struct BlockPoints {
     pub terminator: Point,
 }
 
-/// A point stores only its live values, so the cost does not depend on every
-/// value at every point.
+/// The live values of each point.
+///
+/// Consecutive points of a block share one slice of `live` if they have the
+/// same live values.
 #[derive(Debug)]
 pub struct Liveness {
     live: Vec<VReg>,
@@ -64,7 +67,7 @@ pub(super) fn span(start: u32, end: u32) -> std::ops::Range<usize> {
     usize::try_from(start).expect("u32 fits usize")..usize::try_from(end).expect("u32 fits usize")
 }
 
-/// The values are in ascending order.
+/// Live values in ascending order.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LiveSet<'a>(pub(super) &'a [VReg]);
 
@@ -100,9 +103,11 @@ impl Liveness {
         self.at.len()
     }
 
+    /// The block that contains `point`.
+    ///
     /// # Panics
     ///
-    /// Panics if `point` is past every block.
+    /// Panics if `point` is after the last block.
     #[must_use]
     pub fn block_at(&self, point: Point) -> BlockId {
         self.point_blocks[point.index()]
@@ -110,7 +115,7 @@ impl Liveness {
 
     pub(super) fn build<R: Register>(code: &Code<R>, flow: &Flow) -> Result<Self, String> {
         let NumberedPoints { blocks, points } = number_points(code)?;
-        // Each block occupies a consecutive run of points, in block order.
+        // A block's points are consecutive, and the blocks are in order.
         let mut point_blocks = Vec::with_capacity(points);
         for layout in &blocks {
             point_blocks.resize(layout.terminator.index() + 1, layout.block);
@@ -146,9 +151,9 @@ impl Liveness {
         Ok(liveness)
     }
 
-    /// Nothing is written before a function's entry. A value that is live as
-    /// a block starts, and written in that block, is written too late unless
-    /// it is a parameter.
+    /// Rejects code that reads a value before it is defined. Such a value is
+    /// live at the start of the function, or at the start of the block that
+    /// defines it. Only parameters may be live there.
     fn verify_written<R: Register>(&self, code: &Code<R>, flow: &Flow) -> Result<(), String> {
         let mut is_entry = vec![false; code.blocks.len()];
         for function in &code.functions {
@@ -167,8 +172,8 @@ impl Liveness {
     }
 }
 
-/// The backward walk often crosses a point without changing the live
-/// values. Such points share one slice, already in program value order.
+/// The live values at the current point of a backward walk. `saved` is the
+/// slice that contains them, if they haven't changed since they were saved.
 #[derive(Default)]
 struct LiveValues {
     values: Vec<VReg>,
@@ -208,7 +213,8 @@ impl LiveValues {
         let at = self.insert(result);
         let late = self.save(entries);
         self.values.remove(at);
-        // Without its greatest value, a slice is the start of the one saved.
+        // If the result was the greatest value, the rest are a prefix of the
+        // slice that was just saved.
         self.saved = (at == self.values.len()).then(|| LiveSpan {
             end: late.end - 1,
             ..late

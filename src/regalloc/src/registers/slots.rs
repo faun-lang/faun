@@ -1,15 +1,13 @@
-//! Gives the values that go to memory their slots.
+//! Assigns stack slots to spilled values.
 //!
-//! [`share`] gives values that are never live at once the same slot: where
-//! neither is live at a point where the other is defined. Within a block a
-//! value is live from its definition, or the block's start, to its last
-//! read. A block parameter takes the slot of an argument passed to it where
-//! it can, so the edge moves nothing. Edges are planned after this, so their
-//! moves see the shared slots.
+//! [`share`] lets values use the same slot if they are never live at once. A
+//! block parameter gets the slot of one of its arguments if possible, because
+//! the edge then has nothing to move. Slots are assigned before the moves on
+//! edges are planned, since those depend on the slots.
 //!
-//! Once every move is known, [`Shared::put_in_order`] numbers the slots again
-//! from the one read and written most, because a slot's number decides how
-//! long its offset is.
+//! When all moves are known, [`Shared::put_in_order`] renumbers the slots so
+//! that the most used ones come first. Low numbers get small offsets, which
+//! take fewer bytes to encode on some targets.
 
 use std::cmp::Reverse;
 
@@ -26,14 +24,16 @@ use super::{BlockId, Input, Location, SpillSlot, VReg, place};
 use crate::parallel_copy::Place;
 use crate::{FrameSlot, FunctionId, Register};
 
-/// The slot of each value that is ever in memory, numbered within its
-/// function. Slot zero is kept for breaking cycles of copies.
+/// The slot of each spilled value, numbered within its function. Slot zero is
+/// reserved for breaking cycles of moves.
 pub(super) struct Slots(Vec<Option<SpillSlot>>);
 
 impl Slots {
+    /// The slot of `value`.
+    ///
     /// # Panics
     ///
-    /// Panics if `value` is never in memory.
+    /// Panics if `value` is never spilled.
     pub(super) fn of(&self, value: VReg) -> SpillSlot {
         self.0[value.index()].expect("a value in memory has a slot")
     }
@@ -50,25 +50,25 @@ impl Slots {
     }
 }
 
-/// Slots in the order they were needed, which are still to be put in order
-/// of use.
+/// Slots with temporary numbers. [`put_in_order`](Self::put_in_order) assigns
+/// the final ones.
 pub(super) struct Shared {
     pub(super) slots: Slots,
-    /// How many each function has beside slot zero.
+    /// The number of slots in each function, not counting slot zero.
     counts: Vec<usize>,
 }
 
-/// Slots in order of use, and what refers to them.
+/// The final slots, with the edges and frames that use their numbers.
 pub(super) struct Ordered<R> {
     pub(super) slots: Slots,
     pub(super) edges: Vec<EdgeMoves<R>>,
     pub(super) frames: Vec<Frame>,
 }
 
-// A value that goes to memory, by its place among those of its function.
+// A number for each spilled value, counted within its function.
 index!(Spilled);
 
-// A slot of a function, counted from the one after slot zero.
+// The index of a slot in its function, not counting slot zero.
 index!(SlotIndex);
 
 impl SlotIndex {
@@ -76,13 +76,14 @@ impl SlotIndex {
         SpillSlot(self.0 + 1)
     }
 
-    /// Returns nothing for slot zero.
+    /// Returns `None` for slot zero.
     fn of(SpillSlot(slot): SpillSlot) -> Option<Self> {
         slot.checked_sub(1).map(Self)
     }
 }
 
-/// `spilled` lists the values of each function that are ever in memory.
+/// Assigns a slot to each value in `spilled`, which lists the values of each
+/// function.
 pub(super) fn share<R: Register>(input: Input<'_, R>, spilled: &[Vec<VReg>]) -> Shared {
     let numbers = Numbers::new(input.code.values, spilled, |_| true);
     let mut shared = Shared {
@@ -106,7 +107,7 @@ pub(super) fn share<R: Register>(input: Input<'_, R>, spilled: &[Vec<VReg>]) -> 
     shared
 }
 
-/// One function, whose spilled values are to share slots.
+/// Assigns the slots of one function.
 struct Sharing<'a, R: 'static> {
     input: Input<'a, R>,
     numbers: &'a Numbers<Spilled>,
@@ -115,8 +116,8 @@ struct Sharing<'a, R: 'static> {
 }
 
 impl<R: Register> Sharing<'_, R> {
-    /// The slot of each value, the first that is free of those related to it
-    /// or else of all.
+    /// Assigns each value the first slot that no conflicting value uses.
+    /// Slots of its arguments or parameters are tried first.
     fn slots(&self) -> Vec<SlotIndex> {
         if self.count <= 1 {
             return (0..self.count).map(SlotIndex::at).collect();
@@ -142,8 +143,9 @@ impl<R: Register> Sharing<'_, R> {
         chosen
     }
 
-    /// The values each value is live at once with, one bit for each two. Of
-    /// two such values, one is live where the other is defined.
+    /// The values that are live at the same time as each value. If two values
+    /// are live at once, one of them is live where the other is defined, so
+    /// only definitions need to be checked.
     fn conflicts(&self) -> Vec<BitSet<Spilled>> {
         let Input { code, liveness, .. } = self.input;
         let mut conflicts = vec![BitSet::new(self.count); self.count];
@@ -169,8 +171,7 @@ impl<R: Register> Sharing<'_, R> {
         conflicts
     }
 
-    /// The arguments passed to each parameter, and the parameters each
-    /// argument is passed to.
+    /// Links each parameter to its arguments, in both directions.
     fn related(&self) -> Vec<Vec<Spilled>> {
         let code = self.input.code;
         let mut related = vec![Vec::new(); self.count];
@@ -189,17 +190,18 @@ impl<R: Register> Sharing<'_, R> {
     }
 }
 
-/// The slots one function needs in its frame.
+/// The slots that a function needs in its frame.
 #[derive(Clone, Debug)]
 pub(crate) struct Frame {
-    /// How many there are, counting slot zero.
+    /// The number of slots, including slot zero.
     pub(crate) slots: u32,
-    /// How often each is read and written, from slot one, most first.
+    /// The number of reads and writes of each slot, from slot one. Sorted
+    /// from most to least.
     pub(super) uses: Vec<u32>,
 }
 
 impl Shared {
-    /// Numbers the slots again from the one used most.
+    /// Renumbers the slots from most to least used.
     pub(super) fn put_in_order<R: Register>(
         self,
         input: Input<'_, R>,
@@ -232,8 +234,8 @@ impl Shared {
         }
     }
 
-    /// How many moves and stores read or write each slot of each function
-    /// but slot zero.
+    /// Counts the reads and writes of each slot of each function. Slot zero
+    /// isn't counted.
     fn count_uses<R: Register>(
         &self,
         input: Input<'_, R>,
@@ -277,8 +279,8 @@ impl Shared {
     }
 }
 
-/// The value of each of `operands` that is loaded as it is read, once for
-/// each register it is loaded into.
+/// The values that an instruction loads from memory for its operands. A value
+/// that is loaded into two registers is returned twice.
 fn loaded<R: Register>(
     input: Input<'_, R>,
     scanned: &Scanned<R>,
@@ -294,16 +296,16 @@ fn loaded<R: Register>(
         .map(|(value, _)| value)
 }
 
-/// The slots of one function from the one used most.
+/// The final order of one function's slots.
 struct Order {
-    /// Each slot's new number.
+    /// The new number of each slot.
     numbers: Vec<SlotIndex>,
     frame: Frame,
 }
 
 impl Order {
-    /// A slot that nothing reads or writes is left out of the frame. Its
-    /// values were back in registers before anything was moved.
+    /// Slots that are never read or written are left out of the frame. This
+    /// happens when a value is spilled and moved back before the next point.
     fn of(uses: &[u32]) -> Self {
         let mut order: Vec<_> = (0..uses.len()).map(SlotIndex::at).collect();
         order.sort_by_key(|slot| Reverse(uses[slot.index()]));
@@ -314,7 +316,7 @@ impl Order {
         let uses: Vec<_> = (order.iter().map(|slot| uses[slot.index()]))
             .take_while(|&uses| uses > 0)
             .collect();
-        // One that has any has slot zero too.
+        // A frame with any slots also has slot zero.
         let slots = match u32::try_from(uses.len()).expect("no more slots than values") {
             0 => 0,
             count => count + 1,

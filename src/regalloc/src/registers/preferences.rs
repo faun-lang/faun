@@ -1,21 +1,28 @@
-//! The registers each value would best be in.
+//! Finds which registers suit each value before allocation starts.
 //!
-//! An instruction or a return asks for fixed registers, and an operand's
-//! specification for a bank. A tied operand can take its result's register,
-//! and an argument its parameter's, so what is asked of one is asked of the
-//! other ([`propagate`]).
+//! A call may need its first argument in a certain register, and a float
+//! instruction needs its operands in float registers. Computing a value there
+//! in the first place saves a move.
+//!
+//! The same registers suit related values. If `v1` is tied to `v2`, meaning
+//! that the instruction writes `v2` over `v1`, then a register that suits
+//! `v2` suits `v1`. The same is true of an argument and the block parameter
+//! it is passed to. [`propagate`] applies this along whole chains of such
+//! links.
 
 use super::called::Clobbers;
 use super::code::Edge;
 use super::{BlockId, Code, Constraint, Input, Inst, Liveness, Terminator, VReg};
 use crate::{FunctionId, RegSet, Register};
 
-/// Where each value would best be, as the code around it asks.
+/// For each value, the register that suits it and the block parameters it is
+/// passed to.
 pub(super) struct Preferences<R> {
-    /// A value has one only when every fixed use of it agrees on one
-    /// register.
+    /// The one register that suits each value. If its uses need different
+    /// fixed registers, it has none of its own, but may still get one through
+    /// a link.
     pub(super) registers: Vec<Option<R>>,
-    /// The parameters each value is passed to.
+    /// The block parameters that each value is passed to.
     pub(super) passed: Vec<Vec<PassedAs>>,
 }
 
@@ -53,10 +60,9 @@ impl<R: Register> Preferences<R> {
     }
 }
 
-/// Passes over `links` until nothing changes, which takes as many passes as
-/// the longest chain of links in their order. Links in reverse order of the
-/// code take few. The first preference wins, so visit parameters first and
-/// ties in reverse instruction order.
+/// Calls `learn` on each link until no call returns true. This takes fewer
+/// passes if the links at the end of a chain come first, so callers list
+/// instructions from last to first.
 fn propagate(links: &[Link], mut learn: impl FnMut(usize, usize) -> bool) {
     loop {
         let mut changed = false;
@@ -77,7 +83,9 @@ fn first_tie<R: Register>(code: &Code<R>, inst: &Inst) -> Option<Link> {
 }
 
 fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec<Option<R>> {
-    // A disagreement cancels the direct request. A tie can still supply one.
+    // `Some(None)` marks a value whose uses need different registers. A value
+    // keeps the first register it gets, so links to parameters come before
+    // ties.
     let mut requested = vec![None; code.values];
     let mut request = |value: VReg, reg: R| {
         let entry = &mut requested[value.index()];
@@ -116,8 +124,8 @@ fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec
     preferred
 }
 
-/// Each value that `blocks` pass to a block that does not read it as itself,
-/// and what it is there, last block first.
+/// A link for each argument that `blocks` pass and that isn't live in the
+/// target block, in reverse order.
 fn passed_on<R: Register>(code: &Code<R>, live: &Liveness, blocks: &[BlockId]) -> Vec<Link> {
     let mut links = Vec::new();
     for &id in blocks.iter().rev() {
@@ -133,8 +141,9 @@ fn passed_on<R: Register>(code: &Code<R>, live: &Liveness, blocks: &[BlockId]) -
     links
 }
 
-/// The registers overwritten while each value of `function`, or what it is
-/// passed on as, is live.
+/// Adds to `hazards` the registers that are overwritten while each value of
+/// `function` is live. If its last use passes it to a parameter or ties it to
+/// a result, those that are overwritten while that one is live are added too.
 pub(super) fn find_hazards<R: Register>(
     input: Input<'_, R>,
     clobbers: &Clobbers,
@@ -167,7 +176,8 @@ pub(super) fn find_hazards<R: Register>(
             if disturbed.is_empty() {
                 continue;
             }
-            // Liveness removes only the result between the late and early points.
+            // At the late point, every live value except the result is live
+            // across the instruction.
             for value in after.iter() {
                 if Some(value) != inst.result {
                     hazards[value.index()] |= disturbed;
@@ -182,16 +192,20 @@ pub(super) fn find_hazards<R: Register>(
     });
 }
 
-/// The registers each value is to be in.
+/// The sets of registers that suit each value. On a machine with separate
+/// integer and float registers, this is usually one set or the other.
 pub(super) struct Banks {
-    /// Where it is kept: the bank it is defined in, and there what its first
-    /// use takes. A later use taking another bank gets a transfer.
+    /// The registers to keep each value in. This starts as the set that its
+    /// definition allows. Each use narrows it, from first to last, unless no
+    /// register would be left. Links to results and parameters narrow it
+    /// further.
     pub(super) homes: Vec<RegSet>,
-    /// Those every instruction reading it takes.
+    /// The registers that every instruction reading the value allows. This is
+    /// empty if they disagree.
     pub(super) uses: Vec<RegSet>,
 }
 
-/// `set`, and of that only what is in `by` if anything is.
+/// The intersection of `set` and `by`, or `set` if they are disjoint.
 const fn narrowed(set: RegSet, by: RegSet) -> RegSet {
     let both = set.intersection(by);
     if both.is_empty() { set } else { both }
@@ -201,7 +215,8 @@ pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
     let file = RegSet::of(&code.registers);
     let mut homes = vec![file; code.values];
     let mut uses = vec![file; code.values];
-    // What the first use takes, and of that what each later one takes too.
+    // The registers that the first use allows, narrowed by each later use
+    // that overlaps them.
     let mut agreed = vec![file; code.values];
     let mut ties = Vec::new();
     for (&value, spec) in code.block_params.iter().zip(&code.block_param_specs) {
@@ -238,10 +253,9 @@ pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
     Banks { homes, uses }
 }
 
-/// A value read once, by an instruction that writes its result over it, or
-/// passed to a block, takes the bank the result or parameter has where both
-/// allow it: a load that only feeds a float parameter then loads straight
-/// into a vector register rather than through an integer one.
+/// Narrows the set of a value to match the parameter it is passed to, or the
+/// result it is tied to if it has no other reader. A load that only feeds a
+/// float parameter then writes a float register directly.
 fn narrow_ties<R: Register>(code: &Code<R>, ties: &mut Vec<Link>, homes: &mut [RegSet]) {
     let mut reads = vec![0u8; code.values];
     for &value in &code.operands {

@@ -438,8 +438,9 @@ fn tied_chain_takes_consumer_bank() {
     }
 }
 
-/// A value either bank can hold, passed to a parameter that float
-/// instructions read, unless an integer instruction reads it too.
+/// `v0` can be in either bank and is passed to a parameter that float
+/// instructions read. It should be loaded into a float register, unless an
+/// integer instruction also reads it.
 #[expect(
     clippy::too_many_lines,
     reason = "one two-block fixture, its jump argument and its location"
@@ -505,7 +506,8 @@ fn an_argument_takes_its_parameter_bank() {
     ));
 }
 
-/// The place of a value made in `made` that `reads` read in turn.
+/// Defines a value in `made`, reads it once in each bank of `reads`, and
+/// returns where it was defined.
 fn made_and_read(made: RegSet, reads: &[RegSet]) -> Option<Spot<Reg>> {
     let mut code = code(1);
     let made = [spec(made, Constraint::Any)];
@@ -523,8 +525,10 @@ fn made_and_read(made: RegSet, reads: &[RegSet]) -> Option<Spot<Reg>> {
     states.location(&live, live.blocks[0].instructions[0].late, VReg::at(0))
 }
 
-/// A float compared as a number, and as bits only where that does not tell,
-/// would otherwise cross over at every comparison.
+/// A value that fits both banks is kept in the bank of the first read that
+/// only allows one. A float comparison reads its operand as a float first and
+/// rarely as bits. If the operand were kept in an integer register, every
+/// comparison would copy it.
 #[test]
 fn a_value_is_made_in_the_bank_its_first_read_takes() {
     let both = GP.union(FP);
@@ -543,9 +547,9 @@ fn a_value_is_made_in_the_bank_its_first_read_takes() {
     }
 }
 
-/// The loop needs both general registers, and the floating-point registers
-/// give no room for what it creates. A value not in memory from the head is
-/// moved out of the way and brought back each time the loop repeats.
+/// The loop needs both general registers for its own values. If the outer
+/// value stayed in one of them, it would be moved out and back on every
+/// iteration.
 #[test]
 #[expect(clippy::too_many_lines, reason = "one loop and its banks")]
 fn loop_head_spills_unread_mixed_bank_value() {
@@ -638,9 +642,9 @@ fn branch(condition: usize, allowed: RegSet, targets: [(usize, Range); 2]) -> Te
     }
 }
 
-/// `v0` lives across a call in rare block 2 of a loop and is read after
-/// the loop, and also far on in block 3 where `read_in_loop`. Block 3 joins
-/// the rare arm and the arm run often.
+/// `v0` is live across a call in block 2, which rarely runs and is inside a
+/// loop. It is read after the loop, and with `read_in_loop` also late in
+/// block 3. Block 3 follows both block 2 and the arm that usually runs.
 fn loop_calling_on_rare_arm(bank: RegSet, read_in_loop: bool) -> Code<Reg> {
     let mut code = code(2);
     let to = |target| (target, Range::EMPTY);
@@ -667,7 +671,7 @@ fn loop_calling_on_rare_arm(bank: RegSet, read_in_loop: bool) -> Code<Reg> {
     code
 }
 
-/// Where `value` is as `block` starts.
+/// Returns where `value` is at the start of `block`.
 fn at_entry(code: &Code<Reg>, block: usize, value: usize) -> Option<Spot<Reg>> {
     let Recorded {
         liveness, states, ..
@@ -687,8 +691,8 @@ fn rare_spill_stays_in_memory_without_a_spare_register() {
     assert!(matches!(left, Some(Spot::Memory)), "{left:?}");
 }
 
-/// Every register is overwritten in the loop. A value it reads starts in
-/// one all the same.
+/// The loop overwrites every register. A value that it reads should still
+/// start in one.
 #[test]
 fn value_unread_in_a_loop_overwriting_its_register_starts_in_memory() {
     let head = |read_in_loop| {
@@ -699,9 +703,9 @@ fn value_unread_in_a_loop_overwriting_its_register_starts_in_memory() {
     assert!(matches!(head(true), Some(Spot::Register(_))));
 }
 
-/// Loop head 1 takes `v2`. Block 2 passes on another value, made in `made`,
-/// and block 3 passes on `v2`, or its own value from `made` where
-/// `both_make`. They join in block 4, which goes round with what it takes.
+/// Loop head 1 has the parameter `v2`. Block 2 passes on a new value defined
+/// in `made`. Block 3 passes on `v2`, or with `both_make` another new value.
+/// They join in block 4, which jumps back to the head.
 fn loop_joining_what_goes_round(made: Reg, both_make: bool) -> Code<Reg> {
     let mut code = code(6);
     inst(
@@ -754,9 +758,9 @@ fn what_goes_round_a_loop_joins_in_the_register_an_edge_has_it_in() {
     }
 }
 
-/// `v0` is made in `G0` and read by the loop of block 1, in each bank of
-/// `reads`, and after it in those of `after`. Where `calls`, the loop
-/// overwrites every float register.
+/// `v0` is defined in `G0`. The loop in block 1 reads it in each bank of
+/// `reads`, and the code after the loop in each bank of `after`. With
+/// `calls`, the loop overwrites every float register.
 fn loop_reading_an_integer(reads: &[RegSet], after: &[RegSet], calls: bool) -> Code<Reg> {
     let mut code = code(2);
     let made = [spec(GP, Constraint::Fixed(Reg::G0))];
@@ -783,7 +787,8 @@ fn loop_reading_an_integer(reads: &[RegSet], after: &[RegSet], calls: bool) -> C
     code
 }
 
-/// It would otherwise cross over and back on every round.
+/// The value would otherwise be copied to the other bank and back on every
+/// iteration.
 #[test]
 fn a_loop_starts_with_a_value_in_the_bank_that_reads_it() {
     let bank = |reads: &[RegSet], after: &[RegSet], calls| {

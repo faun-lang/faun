@@ -1,4 +1,4 @@
-//! Where a block's values are as it starts.
+//! Chooses where each value is at the start of a block.
 
 use barb::index::Range;
 
@@ -9,14 +9,15 @@ use super::Walk;
 use super::choose::Avoid;
 use crate::{RegSet, Register};
 
-/// How near its next read is when a value is worth having in a register as a
-/// block starts. It is chosen by hand, and nothing has measured others.
+/// A value that is read within this many points is worth having in a register
+/// at the start of a block. This number was picked by hand, and no others
+/// have been measured.
 pub(in crate::registers) const SOON: u32 = 64;
 
-/// An edge from a block already allocated.
+/// An edge from an allocated block.
 #[derive(Clone, Copy, Debug)]
 struct Incoming<'a, R> {
-    /// The state at the end of that block.
+    /// The state at the end of the block it comes from.
     state: PointState<'a, R>,
     args: Range,
     heavy: bool,
@@ -28,16 +29,15 @@ struct Start<R> {
 }
 
 impl<R: Register> Walk<'_, R> {
-    /// Starts the block's values where a predecessor left them. A block
-    /// started from scratch would make every edge into it move everything
-    /// back.
+    /// Starts the block's values where a predecessor left them, so that the
+    /// edge from that predecessor needs few moves.
     pub(super) fn inherit(&mut self, layout: &BlockPoints) {
         for Start { value, spot } in self.inherited(layout) {
             match spot {
                 Spot::Register(reg) if self.placement.occupant(reg).is_none() => {
                     self.placement.set(value, spot);
                 }
-                // Another value left in the register came first.
+                // Another value already starts in this register.
                 Spot::Register(_) => {}
                 Spot::Memory => self.spill(value),
             }
@@ -46,9 +46,9 @@ impl<R: Register> Walk<'_, R> {
 
     fn inherited(&self, layout: &BlockPoints) -> Vec<Start<R>> {
         let incoming = self.incoming(layout.block);
-        // A predecessor that is neither rare nor makes a call comes first, so
-        // that a value that lived across a call is brought back on the call's
-        // path, where the call costs far more than the reload.
+        // Prefer a predecessor without a call, because most values are in
+        // memory after one. Reloading them on the edge from the call costs
+        // little compared to the call itself.
         let Some(first) = (incoming.iter().find(|edge| !edge.heavy)).or_else(|| incoming.first())
         else {
             return Vec::new();
@@ -80,10 +80,9 @@ impl<R: Register> Walk<'_, R> {
             .collect()
     }
 
-    /// A value another edge left in memory starts there unless the block reads
-    /// it soon. Reloading it on that edge only to wait would be for nothing.
-    /// A heavy edge into a loop with a register to spare reloads it all the
-    /// same, or the loop would reload it on every iteration for its head.
+    /// Returns where `value` starts, if the chosen predecessor left it in
+    /// `left`. A value that another edge has in memory, and that isn't read
+    /// soon, starts in memory. That saves a reload on the edge.
     fn carried_start(
         &self,
         layout: &BlockPoints,
@@ -103,9 +102,9 @@ impl<R: Register> Walk<'_, R> {
         if in_memory { Spot::Memory } else { left }
     }
 
-    /// A parameter starts in its argument's register only in its best bank,
-    /// or every loop iteration would move it. One already in its expected
-    /// register stays, or edges out of nested arms would move it to and fro.
+    /// The parameters that start in the register of an argument. If some
+    /// argument is in the register that the parameter should have, that one
+    /// is used, and otherwise the chosen predecessor's.
     fn parameter_starts(
         &self,
         block: BlockId,
@@ -138,10 +137,9 @@ impl<R: Register> Walk<'_, R> {
         starts
     }
 
-    /// A parameter that goes around a loop starts in the register the loop's
-    /// start keeps, where an edge has it there already. Any other in a loop
-    /// stays where the incoming edge left it, because that edge is taken on
-    /// every iteration and the return only once.
+    /// The register that a parameter should start in. In a loop, only the
+    /// register of a loop head's parameter counts, because any other may only
+    /// be needed after the loop.
     fn expected_register(&self, block: BlockId, param: VReg) -> Option<R> {
         match self.destinations(param).loop_head {
             Some(head) => Some(head),
@@ -150,8 +148,9 @@ impl<R: Register> Walk<'_, R> {
         }
     }
 
-    /// Places every value live as the block starts that has no place yet,
-    /// those read soonest first.
+    /// Gives a place to each value that is live at the start of the block and
+    /// has none yet. Parameters come first, then the values that are read
+    /// soonest.
     pub(super) fn place_entry(&mut self, layout: &BlockPoints) -> Result<(), String> {
         let code = self.input.code;
         let params = code.params(layout.block);
