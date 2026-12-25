@@ -2783,6 +2783,34 @@ fn consecutive_pushes_onto_an_empty_list_ask_for_one_buffer() {
     }
 }
 
+/// A single scalar pushed into an empty list has a known position in
+/// the workspace, with one more slot before it. A batch of two uses
+/// the full buffer so it can keep growing at the front.
+#[test]
+fn a_single_push_leaves_a_slot_at_the_front() {
+    for count in [1, 2] {
+        let (mut source, main) = test_support::program("main");
+        source.define(main, |b, _| {
+            let word = Class::Word;
+            let shape = b.shape(&[word]);
+            let mut buffer = b.buffer_empty(BUFFERS, shape);
+            let mut start = b.constant(word, 0);
+            for i in 0..count {
+                let at = b.constant(word, i);
+                [buffer, start] = b.buffer_push(BufferSlice::new(buffer, start, at), shape, &[at]);
+            }
+            let first = b.buffer_field(word, shape, BufferPosition::new(buffer, start), 0);
+            let answer = b.binary(Binary::Add, start, first);
+            b.ret(&[answer]);
+        });
+        let program = legalize(&source, GROWING_HEAP).unwrap();
+        let evaluation = run(&program, main, &[], 64);
+        let expected = if count == 1 { 1u8 } else { 31 };
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(expected)]);
+        assert_eq!(calls_to(&program, &evaluation, "seq.small"), 1);
+    }
+}
+
 /// Declares a function that appends seven to its list and reads it back.
 fn appending(p: &mut Program, shape: ShapeId) -> FunctionId {
     let word = Class::Word;

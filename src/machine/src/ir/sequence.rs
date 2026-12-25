@@ -1374,6 +1374,19 @@ impl Library {
             element,
             walkers: self.walkers.get(&key(element)).copied(),
         };
+        // The workspace and heap can give the same singleton different
+        // capacities. Start it at slot one in either case so its address
+        // folds and a second push still fits. A batch uses the whole front.
+        if end == super::reserved::End::Front
+            && b.constant_value(count) == Some(1)
+            && self.runtime.small.is_some()
+            && element.header() == Header::Scalar
+            && matches!(element.packed.size, 2 | 4 | 8)
+        {
+            let two = number(b, 2);
+            let destination = self.runtime.destination(b, two, layout);
+            return [destination.fresh, two];
+        }
         let room = Room {
             total: count,
             capacity: least_room(b, count, element.packed),
