@@ -63,11 +63,12 @@ import sockets {Socket.*, put!, close_all!}
 
 export {Poller, Id, Source.*, Event.*, Next.*, Started}
 
-# An event, or that nothing is left to wait for.
+# The next event, or `Empty` when nothing is left to wait for.
 Next(c) : [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 
-# Waits for sources and returns an event for each as it is over. The program's
-# loop takes one event at a time and adds what to wait for next.
+# Waits for sources, and returns an event for each one that finishes. The
+# program's loop takes one event at a time and adds the sources to wait for
+# next.
 #
 # What is ready takes turns, so nothing is kept waiting by a busy socket.
 Poller(c) : [Poller(Tools, List(Socket), Polling(Operation(c), c))].(
@@ -159,7 +160,8 @@ Poller(c) : [Poller(Tools, List(Socket), Polling(Operation(c), c))].(
     waiting
   )
 
-  # Waits for a source as `add!` does, and returns what `cancel` takes.
+  # Adds a source as `add!` does, and also returns the value to pass to
+  # `cancel`.
   start! : (Poller(c), Source(c)) => (Poller(c), Started)
   start!(poller, Accept(listener, value)) ->
     begin(poller, reading(listener.slot()), Accepting(listener, value), forever)
@@ -222,9 +224,9 @@ Poller(c) : [Poller(Tools, List(Socket), Polling(Operation(c), c))].(
     )
   )
 
-  # Has the poller return `WindowChanged` each time the window may have events,
-  # which `events!` then returns, until it is cancelled. Cancel it when the
-  # window closes.
+  # Watches a window, and returns it with the value to pass to `cancel`. Until
+  # then, the poller returns the event `WindowChanged` each time that `events!`
+  # may have events for the window. Cancel it when the window closes.
   watch_window! : (Poller(c), w, c) => (Poller(c), Result((w, Started), WatchError))
     where w.watch_with! : (w, Watcher, U64) => (Result(w, WatchError), Watcher)
   watch_window!(
@@ -323,7 +325,8 @@ deadline!(Poller(tools, _, _), within) -> elapsed!(tools, within)
 # What a poller calls the system with, and when it opened.
 Tools = {watcher: Watcher, monotonic: MonotonicClock, opened: Instant, stops: Stops}
 
-# The nanoseconds from when the poller opened until a duration from now.
+# Returns the nanoseconds between the opening of the poller and the end of a
+# duration that starts now.
 elapsed! : (Tools, Duration) => U64
 elapsed!(tools, more) -> (
   elapsed = tools.monotonic.now!().shift(more).since(tools.opened)
@@ -570,7 +573,7 @@ further : (Poller(c), Nat, Operation(c), U64) -> Poller(c)
 further(Poller(tools, sockets, state), side, operation, deadline) ->
   Poller(tools, sockets, with_deadline(state, side, operation, deadline))
 
-# Leaves a listener that failed alone for a while.
+# Stops trying a listener that failed for a while.
 pausing! : (Poller(c), Nat) => Poller(c)
 pausing!(Poller(tools, sockets, state), side) ->
   Poller(tools, sockets, paused(state, side, elapsed!(tools, retry_after)))
@@ -578,8 +581,8 @@ pausing!(Poller(tools, sockets, state), side) ->
 retry_after : Duration
 retry_after = Duration.of_milliseconds(100)
 
-# What is left of `pieces` after some of their bytes, from the first piece with
-# any.
+# Returns the part of `pieces` after its first `count` bytes, without empty
+# pieces at its start.
 unsent : (List(List(U8)), Nat) -> List(List(U8))
 unsent([], _) -> []
 unsent([piece, *rest], count)

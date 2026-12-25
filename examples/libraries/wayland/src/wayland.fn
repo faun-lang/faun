@@ -1,6 +1,6 @@
-# A window on a Wayland compositor that shows pixels a program computed. It is
-# ordinary Faun over the host's `Display`: the protocol is bytes on a socket, and
-# the pixels are written to memory the compositor reads.
+# A window on a Wayland compositor. The program computes the pixels. The library
+# is ordinary code over the host's `Display`: it sends the protocol's messages
+# through a socket, and writes the pixels to memory that the compositor reads.
 
 package {}
 
@@ -12,8 +12,8 @@ import keys {usage, button}
 
 export {WaylandWindow, WindowError}
 
-# A failure to connect to the compositor or open a window. `Malformed`
-# means the socket path is too long.
+# The reason that a window could not be opened, or the compositor not reached.
+# `Malformed` means that the socket's path is too long.
 WindowError = [
   Missing, Malformed, Denied, Refused, NoSpace, Unsupported, Disconnected, Other(Nat)
 ]
@@ -28,7 +28,7 @@ WaylandWindow : [WaylandWindow(LocalSocket, SharedMemory, State)].(
     introduced!(display, display.connect!()?, title, width, height)
 
   # Has the watcher report under the key when the window may have events. Watch
-  # a window once, before reading its events. It is closed on failure.
+  # a window once, before reading its events. On failure the window is closed.
   watch_with! :
     (WaylandWindow, Watcher, U64) => (Result(WaylandWindow, WatchError), Watcher)
   watch_with!(WaylandWindow(socket, memory, state), watcher, key) ->
@@ -40,17 +40,18 @@ WaylandWindow : [WaylandWindow(LocalSocket, SharedMemory, State)].(
       )
     )
 
-  # What has happened since it was last asked, without waiting. A compositor
-  # that is gone is a request to close, reported once.
+  # Returns the events since the last call, without waiting. When the compositor
+  # has closed the connection, the event is `CloseRequested`, once.
   events! : WaylandWindow => (WaylandWindow, List(WindowEvent))
   events!(WaylandWindow(socket, memory, state)) -> (
     heard = flushed!(socket, offered(received!(socket, state)))
     (WaylandWindow(socket, memory, {events: [], *heard}), heard.events)
   )
 
-  # Shows a picture of the size that the latest `Draw` asked for: a number to a
-  # pixel, its bytes from the least significant blue, green, red and one ignored,
-  # in rows from the top. Each `Draw` is for one picture.
+  # Shows a picture of the size in the latest `Draw`. It has one number for each
+  # pixel, in rows from the top. A number's bytes, from the least significant,
+  # are blue, green, red and one that is ignored. Each `Draw` allows one
+  # picture.
   present! : (WaylandWindow, List(U32)) => (WaylandWindow, Result({}, PresentError))
   present!(WaylandWindow(socket, memory, state), pixels)
     if !is_drawable(state) then (WaylandWindow(socket, memory, state), Error(NotReady))
@@ -77,12 +78,13 @@ WaylandWindow : [WaylandWindow(LocalSocket, SharedMemory, State)].(
   )
 )
 
-# Grows the memory where it is too small, and returns whether it is large enough.
+# Grows the memory if it is too small, and returns whether it is large enough.
 grown! : (SharedMemory, Nat, Nat) => Bool
 grown!(_, size, earlier) if size <= earlier then True
 grown!(memory, size, _) -> memory.resize!(size).is_ok()
 
-# Whether the compositor has said when to draw next.
+# The state of the callback that says when to draw next, with its id while it is
+# pending.
 Callback : [Done, Pending(Nat)]
 
 # Whether a configuration waits to be acknowledged with the picture drawn
@@ -93,11 +95,11 @@ Configure : [Acknowledged, Unacknowledged(Nat)]
 # reads it.
 Buffer = {id: Nat, width: Nat, height: Nat, offset: Nat, is_busy: Bool}
 
-# What the registry offers: its number for a global, its interface and version.
+# A global that the registry offers: its number, its interface and its version.
 Global = {name: Nat, interface: Str, version: Nat}
 
-# The objects a window asks for, by their ids, and zero for one not asked
-# for.
+# The ids of the objects that a window creates, or zero for one it has not
+# created.
 Ids = {
   compositor: Nat,
   shm: Nat,
@@ -114,8 +116,8 @@ Ids = {
   cursor: Nat,
 }
 
-# Everything a window knows, as a value: the step from each message is pure, and
-# the effects only move bytes.
+# The whole state of a window. The step from each message is a pure function,
+# and the effects only read and write bytes.
 State = {
   ids: Ids,
   globals: List(Global),
@@ -166,8 +168,8 @@ introduced!(display, socket, title, width, height) -> (
   )
 )
 
-# A window asking for the registry, and for a callback once the compositor has
-# sent each global in it.
+# Returns the state of a new window, which asks for the registry, and for a
+# callback after the compositor has listed the globals in it.
 greeting : (Nat, Nat) -> State
 greeting(width, height) -> {
   ids: {
@@ -206,8 +208,8 @@ greeting(width, height) -> {
   is_lost: False,
 }
 
-# The window's surface asked for, with the globals it needs bound, or
-# `Unsupported` where the compositor lacks one.
+# Binds the globals that the window needs and creates its surface, or returns
+# `Unsupported` when the compositor lacks one.
 bound : (State, Str) -> Result(State, [Unsupported])
 bound(state, title) -> (
   compositor = global(state, "wl_compositor")?
@@ -278,8 +280,8 @@ global : (State, Str) -> Result(Global, [Unsupported])
 global(state, interface) ->
   state.globals.find(|offered| offered.interface == interface).set_error(Unsupported)
 
-# A global bound at version one, which has every request and event a window
-# uses.
+# Returns the request that binds a global. Version one has every request and
+# event that a window uses.
 binding : (Global, Nat) -> List(U8)
 binding(offered, id) -> request(registry, 0, [
   uint(offered.name), string(offered.interface), uint(1), uint(id)
@@ -319,15 +321,16 @@ allocated(state) -> state.free_ids is (
 sent : (State, List(U8)) -> State
 sent(state, bytes) -> {outgoing: state.outgoing.concat(bytes), *state}
 
-# Whether a picture can be shown: the compositor has said to draw, and has let go
-# of a buffer to draw in.
+# Returns whether a picture can be shown. The compositor must have asked for
+# one, and a buffer must be free.
 is_drawable : State -> Bool
 is_drawable(state) -> state.is_configured
   & state.callback is Done
   & !state.is_lost
   & state.buffers.count(|buffer| buffer.is_busy & is_fitting(state, buffer)) < 2
 
-# The state asking for a picture, where one can be shown and none is asked for.
+# Adds a `Draw` event when a picture can be shown and none has been asked for
+# yet.
 offered : State -> State
 offered(state) if is_drawable(state) & !state.is_offered then
   {is_offered: True, *reported(state, Draw(state.width, state.height))}
@@ -382,7 +385,7 @@ lost : State -> State
 lost(state) if state.is_lost then state
 lost(state) -> {is_lost: True, outgoing: [], *reported(state, CloseRequested)}
 
-# The state after a message from the compositor.
+# Returns the state after a message from the compositor.
 handled : (State, Message) -> State
 handled(state, {object, opcode, arguments})
   if object == display then from_display(state, opcode, arguments)
@@ -400,7 +403,8 @@ handled(state, {object, opcode, arguments})
   if opcode == 0 then released(state, object)
   else state
 
-# An error ends the connection, and a deleted id may be used again.
+# Ends the connection after an error, and makes the id of a deleted object
+# available again.
 from_display : (State, Nat, List(U8)) -> State
 from_display(state, 0, _) -> lost(state)
 from_display(state, 1, arguments) ->
@@ -597,8 +601,8 @@ created(buffer, pool) -> request(pool, 0, [
   uint(1),
 ])
 
-# The buffer shown, with any size the compositor proposed acknowledged, and a
-# callback asked for when to draw next.
+# Shows a buffer, acknowledges any size that the compositor proposed, and asks
+# for a callback when it is time to draw again.
 attached : (State, Buffer) -> State
 attached(state, buffer) -> (
   (next, callback) = allocated(state)
@@ -629,7 +633,7 @@ attached(state, buffer) -> (
   )
 )
 
-# Every object the window asked for destroyed, the newest first.
+# Destroys the window's objects, the newest first.
 torn_down : State -> State
 torn_down(state) -> (
   ids = state.ids
@@ -661,7 +665,7 @@ listening = {
   *greeting(320, 240),
 }
 
-# The events and requests one message makes.
+# Returns the events and the requests that one message causes.
 answered : Message -> (List(WindowEvent), List(U8))
 answered(message) -> (
   state = handled({outgoing: [], *listening}, message)
@@ -735,7 +739,7 @@ expect handled(listening, {
   object: 2, opcode: 0, arguments: uint(1).concat(string("wl_seat")).concat(uint(7))
 }).globals == [{name: 1, interface: "wl_seat", version: 7}]
 
-# A window that can be drawn in, and what it reports once each message is handled.
+# A window that can be drawn in.
 ready : State
 ready = {callback: Done, is_configured: True, *listening}
 expect offered(listening).events == []

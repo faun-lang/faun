@@ -1,5 +1,6 @@
-# A key can only write to a hasher, never read a digest from it. A record or a
-# tuple writes its members in order, and a tag first writes a word for its name.
+# A `Hasher` has methods for writing but no method for reading a digest, so a
+# key can't depend on how its data is hashed. A record or a tuple writes its
+# members in order. A tag first writes a word for its name.
 
 export {Hasher}
 

@@ -6,9 +6,9 @@ expect "a\tb\nc".size() == 5
 expect "quote \" and backslash \\".size() == 23
 expect "Faun 🦌".size() == 9
 
-# An interpolation inserts text: a `Str` as it is, and any other value as its
-# `inspect()`. It may hold any expression that writes no string and no
-# brace, so it ends at its first `}`.
+# An interpolation inserts a `Str` as it is, and any other value as its
+# `inspect()`. It can contain any expression without a string or a brace, and
+# ends at its first `}`.
 name : Str
 name = "Faun"
 
@@ -21,15 +21,15 @@ inner = "inner ${name}"
 expect "${inner}" == "inner Faun"
 expect "${True}${False}" == "TrueFalse"
 
-# `pad_end` and `pad_start` pad text with spaces to a width, and leave
-# text wider than that whole. `"${value}"` is any value's text, as an
-# interpolation writes it, so any value pads through it.
+# `pad_end` and `pad_start` pad text with spaces to a width, and leave wider
+# text unchanged. `"${value}"` is any value's text, as an interpolation writes
+# it, so any value can be padded.
 expect "[${name.pad_end(6)}]" == "[Faun  ]"
 expect "[${name.pad_start(3)}]" == "[Faun]"
 expect "${42}".pad_start(5) == "   42"
 expect "${1 + 2}".pad_start(3).concat("${[1]}".pad_end(4)) == "  3[1] "
 
-# A character is its byte.
+# A character literal is a byte.
 expect 'a' == 97 & '\n' == 10 & '\\' == 92 & '\'' == 39
 
 # Numerals: decimal, hexadecimal, and ones longer than a word.

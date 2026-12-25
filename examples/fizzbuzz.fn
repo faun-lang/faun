@@ -1,5 +1,5 @@
-# FizzBuzz: count to a number, saying Fizz for threes, Buzz for fives
-# and FizzBuzz for both.
+# FizzBuzz: counts to a number, printing Fizz for multiples of 3, Buzz for
+# multiples of 5 and FizzBuzz for multiples of both.
 
 fizzbuzz : Nat -> Str
 fizzbuzz(n) -> (n % 3, n % 5) is (

@@ -1993,6 +1993,7 @@ fn started(layout: &Layout, entry: &Entry) -> Option<InitialState> {
         packs,
         narrowed: Vec::new(),
         shifts: Vec::new(),
+        cases: Rc::default(),
     };
     let holds = !empty && (0..layout.sizes.len()).all(|pack| state.sync(pack, &scope));
     Some(if holds {

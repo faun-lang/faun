@@ -3,7 +3,8 @@
 # The member's `compare` determines the order. See also `Set` for members in
 # insertion order.
 
-# A `SortedMap` whose keys are the members, so that only it balances a tree.
+# The set is a `SortedMap` whose keys are the members, so that the code for
+# balancing a tree is only there.
 
 import sorted_map {SortedMap}
 import bounds {Equatable, Ordered, Printable}
@@ -74,7 +75,8 @@ SortedSet(k) : SortedMap(k, Bool).(
 
   # Returns the set of values in both sets.
   #
-  # The members are the first set's. See also `union` and `difference`.
+  # When both sets have an equal member, the first set's is kept. See also
+  # `union` and `difference`.
   intersection : (SortedSet(k), SortedSet(k)) -> SortedSet(k) where Ordered(k)
   intersection(set, other) -> of_list(to_list(set).keep_if(|key| contains(other, key)))
   expect SortedSet.of_list([1, 2, 3])
@@ -147,7 +149,7 @@ SortedSet(k) : SortedMap(k, Bool).(
     == "SortedSet.of_list([\"a\", \"b\"])"
 )
 
-# Labels with one id are equal, whatever their text.
+# Labels with the same id are equal even when their text differs.
 Label : {id: Nat, text: Str}.(
   compare : (Label, Label) -> Order
   compare(Label({id: a, *}), Label({id: b, *})) -> a.compare(b)

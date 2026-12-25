@@ -1,7 +1,8 @@
-# Passes a list of files between functions. `inspect_all!` borrows them,
-# `close_head!` closes one and returns the rest, and `close_all!` closes every
-# one. No signature says so: the compiler finds it from what each does, and
-# checks that each file is closed once.
+# Splits, merges and closes files stored in a list, as Ori's `resource-list`
+# does. Each file is closed exactly once. `inspect_all!` leaves the files open
+# for its caller, `close_head!` closes the first and returns the rest, and
+# `close_all!` closes them all. The signatures do not state this, so the
+# compiler infers it from the bodies.
 
 import faun.host {OutputFile, Files, IoError, OutputMode.*}
 

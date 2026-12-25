@@ -1,22 +1,22 @@
-# The bounds a type's own `equals`, `compare`, `inspect` and `hash_into` meet,
-# each named once, so a signature asks for one by name: `where Ordered(k)`
-# rather than `where k.compare : (k, k) -> Order`. Each is an alias, so a type
-# meets one by having the member, and nothing declares that it does.
+# Names for the bounds that signatures use most. `where Ordered(k)` is short for
+# `where k.compare : (k, k) -> Order`. Each name is an alias, so a type meets
+# the bound as soon as it has the methods and needs no declaration.
 
 import order {Order}
 import mixer {Mixer}
 
 export {Equatable, Ordered, Printable, Hashable}
 
-# A type with an `equals` method, as `==` and `!=` need.
+# A type with an `equals` method, which `==` and `!=` require.
 Equatable(a) = where a.equals : (a, a) -> Bool
 
-# A type with a `compare` method, as `<` and sorting need.
+# A type with a `compare` method, which `<` and sorting require.
 Ordered(a) = where a.compare : (a, a) -> Order
 
-# A type with an `inspect` method, as string interpolation needs.
+# A type with an `inspect` method, which string interpolation requires.
 Printable(a) = where a.inspect : a -> Str
 
-# A type that can be a `Map`'s key or a `Set`'s member: it has `equals`, and
-# a `hash_into` that feeds the map's own hasher.
+# A type that can be a key of a `Map` or a member of a `Set`. It has an `equals`
+# method and a `hash_into` method that accepts a `Mixer`, the hasher that both
+# use.
 Hashable(a) = where a.equals : (a, a) -> Bool & a.hash_into : (a, Mixer) -> Mixer

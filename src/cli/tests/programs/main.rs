@@ -3,7 +3,6 @@ mod support;
 
 mod chess;
 mod cores;
-mod crc;
 mod desktop;
 mod directories;
 mod examples;

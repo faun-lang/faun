@@ -651,7 +651,7 @@ expect described(next_step(receiving)) == "wait 2000000"
 expect described(next_step(after(wait_for_time(receiving, 1000000, "tick"))))
   == "wait 1000000"
 
-# A socket just registered is tried at once, once the round starts.
+# A socket that was just registered is tried as soon as the round starts.
 expect steps(
   reported(after(wait_on(with_sockets(1), reading(1), "read", forever)), [], 1), 9
 ) == ["perform read", "finish"]
@@ -787,7 +787,8 @@ expect (
     == ["timer tick False", "finish"]
 )
 
-# A request to stop ends each wait for one, and a window's changes go on.
+# A request to stop finishes every wait for one, and a window can change many
+# times.
 expect (
   state = after(wait_for_stop(after(wait_for_stop(polling, "one")), "two"))
   steps(reported(state, [change(stops_key, readable)], 1), 9)

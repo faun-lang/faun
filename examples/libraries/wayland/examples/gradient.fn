@@ -1,5 +1,5 @@
-# Open a window and draw a moving gradient until it is asked to close, or for
-# as many frames as the first argument says.
+# Opens a window and draws a moving gradient until the window is asked to close,
+# or for the number of frames in the first argument.
 #
 #     faun run gradient.fn 120
 
@@ -38,8 +38,9 @@ main!(host) -> (
   )
 )
 
-# Draws a picture each time the window can show one, until it is asked to close or
-# `last` are drawn, where `last` is not zero, and returns how many it drew.
+# Draws a picture each time that the window can show one, until the window is
+# asked to close or `last` pictures are drawn. Zero for `last` means no limit.
+# Returns the number drawn.
 drawn! : (Host, Watcher, WaylandWindow, Nat, Nat) => Nat
 drawn!(host, watcher, window, count, last) -> (
   watcher.wait!()
@@ -58,7 +59,8 @@ drawn!(host, watcher, window, count, last) -> (
   )
 )
 
-# Blue across, green down, and red moving with time.
+# Returns a picture with blue increasing across, green increasing down, and red
+# changing with time.
 picture : (Nat, Nat, Nat) -> List(U32)
 picture(width, height, time) -> List.range(width * height).map(|at| (
   blue = at % width * 255 / width

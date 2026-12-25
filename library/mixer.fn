@@ -1,6 +1,6 @@
-# Only the type is exported from the standard library, so a program can write to
-# a `Mixer` but neither start one nor read its digest. The mixing can therefore
-# change without changing any program.
+# The standard library exports only the type. A program can write to a `Mixer`
+# but can't create one or read its digest, so we can change the mixing without
+# breaking any program.
 
 export {Mixer, mixer_seeded, mixer_finish}
 
@@ -11,7 +11,7 @@ Mixer : {state: U64, point: U64, high_point: U64}.(
   write_u64 : (Mixer, U64) -> Mixer
   # The words are a polynomial's coefficients modulo 2^61 - 1, evaluated at a
   # secret point. The last word is added without a multiplication. A word's top
-  # four bits do not fit beside the rest, so they have a secret of their own
+  # four bits don't fit with the rest, so they are multiplied by a second secret
   # (docs/language/collections.md#hashing).
   write_u64(Mixer({state, point, high_point}), word) -> (
     low = word & 0xfffffffffffffff
@@ -28,8 +28,8 @@ Mixer : {state: U64, point: U64, high_point: U64}.(
   # Returns the hasher after writing the byte string's length and then its
   # bytes.
   #
-  # Feeding the count first makes two byte strings written in sequence hash
-  # apart from one string holding both.
+  # The length distinguishes two byte strings written in sequence from one
+  # string of the same bytes.
   write_bytes : (Mixer, List(U8)) -> Mixer
   write_bytes(mixer, bytes) ->
     write_words(write_u64(mixer, U64.wrap(bytes.size())), bytes)
@@ -40,8 +40,9 @@ Mixer : {state: U64, point: U64, high_point: U64}.(
     != mixer_finish(mixer_seeded(0).write_bytes([1, 0]))
 )
 
-# Two pairs of words cancelled under every seed when the mixer multiplied
-# modulo 2^64. The other words are equal modulo 2^61 - 1, or complements.
+# The first two pairs had equal digests under every seed when the mixer
+# multiplied modulo 2^64. The words in the other pairs are equal to 1 and 2
+# modulo 2^61 - 1, or are their complements.
 expect (
   words = [
     [1, 2],
@@ -59,7 +60,7 @@ expect (
   ))
 )
 
-# Feeds the bytes eight to a word, the last word padded with zeros.
+# Writes the bytes as words of eight bytes, padding the last word with zeros.
 write_words : (Mixer, List(U8)) -> Mixer
 write_words(mixer, [a, b, c, d, e, f, g, h, *rest]) ->
   write_words(mixer.write_u64(U64.of_le_bytes(a, b, c, d, e, f, g, h)), rest)
@@ -67,9 +68,9 @@ write_words(mixer, []) -> mixer
 write_words(mixer, rest) ->
   mixer.write_u64(rest.fold(0, |word, byte| word.shift_left(8) | U64.of_u8(byte)))
 
-# `a * b + c` modulo 2^61 - 1, for `b` below 2^31 and `c` below 2^60 + 2^37. It
-# is not fully reduced: the quotient leaves out the low half of `a`, so the
-# result is only below 2^63 + 2^61 + 2^60 + 2^38, which fits.
+# Computes `a * b + c` modulo 2^61 - 1, for `b` below 2^31 and `c` below 2^60 +
+# 2^37. The result is not fully reduced, because the quotient leaves out the low
+# half of `a`. It is below 2^63 + 2^61 + 2^60 + 2^38, which fits in a word.
 multiply_add : (U64, U64, U64) -> U64
 multiply_add(a, b, c) -> (
   quotient = (a.shift_right(32) * b) >> 29
@@ -89,10 +90,10 @@ expect (
   ))
 )
 
-# Returns the hasher that hashing under a seed begins from.
+# Returns the starting hasher for a seed.
 #
-# An unseeded map's seed is 0. Scrambling is one to one, so a random seed's
-# two secrets are random and independent.
+# A map without a seed uses 0. Scrambling is one to one, so a random seed's two
+# secrets are random and independent.
 mixer_seeded : U64 -> Mixer
 mixer_seeded(seed) -> (
   secrets = scrambled(seed)
@@ -101,7 +102,7 @@ mixer_seeded(seed) -> (
 expect mixer_finish(mixer_seeded(0).write_u64(0))
   != mixer_finish(mixer_seeded(1).write_u64(0))
 
-# One step of SplitMix64, which is one to one.
+# Computes one step of SplitMix64, which is one to one.
 scrambled : U64 -> U64
 scrambled(word) -> (
   start = word + 0x9e3779b97f4a7c15
@@ -113,7 +114,8 @@ expect scrambled(0) == 0xe220a8397b1dcdaf
 
 # Returns the hasher's digest.
 #
-# Scrambling keeps different states different. Without it, keys that count up
-# crowd into neighbouring places of an index under about 1% of seeds.
+# Scrambling is one to one, so different states give different digests. Without
+# it, consecutive numbers crowd into neighbouring places of the index under
+# about 1% of seeds.
 mixer_finish : Mixer -> U64
 mixer_finish(Mixer({state, *})) -> scrambled(state)

@@ -1,9 +1,8 @@
-# What stands where: a bitboard for each side and one for each role, as
-# shakmaty's and cozy-chess's boards hold them, a piece standing where its
-# side's set and its role's meet. It says which squares a piece attacks
-# and which pieces attack a square, which is all the rules ask of it
-# beyond placing pieces; whose turn it is and what rights remain are the
-# position's.
+# The pieces on the board: a bitboard for each side and one for each role, as in
+# shakmaty and cozy-chess. A piece is where the set of its side and the set of
+# its role meet. The board computes which squares a piece attacks and which
+# pieces attack a square. The side to move, the castling rights and the rest of
+# the state belong to the position.
 
 import square {Square.*}
 import direction {Direction.*, step}
@@ -14,7 +13,7 @@ import bitboard {Bitboard.*}
 
 export {Board, forward, pawn_captures}
 
-# The squares of each side's pieces, and of each role's, either side.
+# The squares of each side's pieces, and of each role's on either side.
 Sets = {
   white: Bitboard,
   black: Bitboard,
@@ -27,7 +26,7 @@ Sets = {
 }
 
 Board : Sets.(
-  # A board with nothing on it.
+  # The board with no pieces on it.
   empty : Board
   empty = Board({
     white: Bitboard.empty,
@@ -41,18 +40,18 @@ Board : Sets.(
   })
   expect Board.empty.occupied().is_empty()
 
-  # The squares holding a piece.
+  # Returns the squares that have a piece.
   occupied : Board -> Bitboard
   occupied(Board(sets)) -> sets.white | sets.black
   expect Board.start.occupied().count() == 32
 
-  # The squares holding a piece of `color`.
+  # Returns the squares that have a piece of `color`.
   by_color : (Board, Color) -> Bitboard
   by_color(Board(sets), White) -> sets.white
   by_color(Board(sets), Black) -> sets.black
   expect Board.start.by_color(Black).squares().first() == Ok(A7)
 
-  # The squares holding a piece of `role`, of either side.
+  # Returns the squares that have a piece of `role`, of either side.
   by_role : (Board, Role) -> Bitboard
   by_role(Board(sets), Pawn) -> sets.pawns
   by_role(Board(sets), Knight) -> sets.knights
@@ -62,7 +61,7 @@ Board : Sets.(
   by_role(Board(sets), King) -> sets.kings
   expect Board.start.by_role(King).squares() == [E1, E8]
 
-  # What stands on `square`.
+  # Returns the piece on `square`, or `Error(Empty)` when there is none.
   piece_at : (Board, Square) -> Result(Piece, [Empty])
   piece_at(board, square) -> (
     board.occupied().contains(square) else return Error(Empty)
@@ -76,7 +75,7 @@ Board : Sets.(
   expect Board.start.piece_at(D8) == Ok(Piece(Black, Queen))
   expect Board.start.piece_at(E4) == Error(Empty)
 
-  # The board with `piece` on `square`, in place of whatever stood there.
+  # Returns the board with `piece` on `square`, replacing any piece there.
   put : (Board, Square, Piece) -> Board
   put(board, square, Piece(color, role)) -> (
     Board(sets) = board.remove(square)
@@ -87,7 +86,7 @@ Board : Sets.(
   )
   expect Board.empty.put(A1, Piece(White, Rook)).pieces() == [(A1, Piece(White, Rook))]
 
-  # The board with nothing on `square`.
+  # Returns the board with no piece on `square`.
   remove : (Board, Square) -> Board
   remove(Board(sets), square) -> Board({
     white: sets.white.without(square),
@@ -101,7 +100,7 @@ Board : Sets.(
   })
   expect Board.empty.put(A1, Piece(White, Rook)).remove(A1) == Board.empty
 
-  # Every piece on the board and its square, `a1` first.
+  # Returns every piece on the board with its square, `a1` first.
   pieces : Board -> List((Square, Piece))
   pieces(board) -> board
     .occupied()
@@ -112,17 +111,17 @@ Board : Sets.(
     ))
   expect Board.start.pieces().size() == 32
 
-  # Where `color`'s king stands. A position always has one; a board
-  # without one returns `a1`.
+  # Returns the square of `color`'s king. A board without one returns `a1`, but
+  # a position always has one.
   king : (Board, Color) -> Square
   king(board, color) ->
     (board.by_color(color) & board.by_role(King)).squares().first().ok_or(A1)
   expect Board.start.king(Black).name() == "e8"
 
-  # The squares the piece on `square` attacks: those it could take a piece
-  # of the other side on, each slider's up to the first piece in its way,
-  # whichever side's that is, and a pawn's the two ahead of it diagonally.
-  # An empty square attacks nothing.
+  # Returns the squares that the piece on `square` attacks, where it could take
+  # a piece of the other side. A bishop, rook or queen attacks up to and
+  # including the first piece in its way, of either side. A pawn attacks the two
+  # squares diagonally ahead of it. An empty square returns the empty set.
   attacks_from : (Board, Square) -> Bitboard
   attacks_from(board, square) -> board.piece_at(square) is (
     Ok(Piece(color, role)) then attacks(role, color, square, board.occupied())
@@ -132,10 +131,10 @@ Board : Sets.(
   expect Board.start.attacks_from(D1).squares() == [C1, E1, C2, D2, E2]
   expect Board.start.attacks_from(E4) == Bitboard.empty
 
-  # The pieces of `by` that attack `square`: each found by looking from
-  # `square` as that piece would, since a piece attacks a square just
-  # where one of its kind there would attack it, a pawn's ways turned
-  # round.
+  # Returns the pieces of `by` that attack `square`. A knight attacks `square`
+  # exactly when a knight on `square` would attack it, and the same holds for
+  # every role except a pawn, whose direction is reversed. So the search starts
+  # from `square`.
   attackers : (Board, Square, Color) -> Bitboard
   attackers(board, square, by) -> (
     occupied = board.occupied()
@@ -155,7 +154,7 @@ Board : Sets.(
   )
   expect Board.start.attackers(F3, White).squares() == [G1, E2, G2]
 
-  # Whether a piece of `by` attacks `square`.
+  # Returns whether a piece of `by` attacks `square`.
   is_attacked : (Board, Square, Color) -> Bool
   is_attacked(board, square, by) -> !board.attackers(square, by).is_empty()
   expect Board.start.is_attacked(F3, White)
@@ -178,9 +177,9 @@ Board : Sets.(
   )
   expect Board.start.to_fen() == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
 
-  # The board FEN's first field writes: each rank from the eighth down,
-  # parted by `/`, its squares from the `a` file, a piece's letter for a
-  # piece and a digit for so many empty squares.
+  # Parses the first field of a FEN, or returns `Error(InvalidBoard)`. The field
+  # lists the ranks from the eighth down, separated by `/`, and each rank from
+  # the `a` file. A letter is a piece, and a digit is a number of empty squares.
   from_fen : Str -> Result(Board, [InvalidBoard])
   from_fen(text) -> (
     rows = text.split("/")
@@ -195,7 +194,7 @@ Board : Sets.(
   expect Board.from_fen("8/8/8/8/8/8/8") == Error(InvalidBoard)
   expect Board.from_fen("8/8/8/8/8/8/8/7x") == Error(InvalidBoard)
 
-  # The board as FEN's first field writes it.
+  # Returns the board as the first field of a FEN.
   to_fen : Board -> Str
   to_fen(board) -> (
     cells = List.range(64).map(|n| board.piece_at(Square.at(n)))
@@ -210,14 +209,14 @@ Board : Sets.(
   equals : (Board, Board) -> Bool
 )
 
-# The board with each square's piece, `a1` first.
+# Returns the board with each square's piece, `a1` first.
 of_cells : List(Result(Piece, [Empty])) -> Board
 of_cells(cells) -> cells.with_index().fold(Board.empty, |board, (n, cell)| cell is (
   Ok(piece) then board.put(Square.at(n), piece)
   Error(Empty) then board
 ))
 
-# The sets with `square` added to `role`'s.
+# Returns the sets with `square` added to those of `role`.
 with_role : (Sets, Role, Square) -> Sets
 with_role(sets, Pawn, square) -> {pawns: sets.pawns.with(square), *sets}
 with_role(sets, Knight, square) -> {knights: sets.knights.with(square), *sets}
@@ -226,8 +225,8 @@ with_role(sets, Rook, square) -> {rooks: sets.rooks.with(square), *sets}
 with_role(sets, Queen, square) -> {queens: sets.queens.with(square), *sets}
 with_role(sets, King, square) -> {kings: sets.kings.with(square), *sets}
 
-# The squares a piece of `role` and `color` on `square` attacks, the
-# pieces on `occupied` standing in a slider's way.
+# Returns the squares that a piece of `role` and `color` on `square` attacks.
+# The pieces on `occupied` can block a bishop, rook or queen.
 attacks : (Role, Color, Square, Bitboard) -> Bitboard
 attacks(Pawn, color, square, _) -> pawn_attacks(color, square)
 attacks(Knight, _, square, _) -> knight_attacks(square)
@@ -236,9 +235,9 @@ attacks(Rook, _, square, occupied) -> sliding(Direction.straight, square, occupi
 attacks(Queen, _, square, occupied) -> sliding(Direction.all, square, occupied)
 attacks(King, _, square, _) -> king_attacks(square)
 
-# The squares a knight on `square` attacks, evaluated once for every
-# square: one step along a file or a rank, then one along a diagonal
-# leading on from it.
+# Returns the squares that a knight on `square` attacks, from a table computed
+# once. A jump is one step along a file or a rank, and then one step along a
+# diagonal that leads on from it.
 knight_attacks : Square -> Bitboard
 knight_attacks(square) -> knight_table.get(square.index()).ok_or(Bitboard.empty)
 expect knight_attacks(A1).squares() == [C2, B3]
@@ -263,8 +262,8 @@ knight_table = List.range(64).map(|n|
   )
 )
 
-# The squares a king on `square` attacks, evaluated once for every
-# square: one step any way.
+# Returns the squares that a king on `square` attacks, one step in any
+# direction, from a table computed once.
 king_attacks : Square -> Bitboard
 king_attacks(square) -> king_table.get(square.index()).ok_or(Bitboard.empty)
 expect king_attacks(A1).squares() == [B1, A2, B2]
@@ -277,8 +276,8 @@ king_table = List.range(64).map(|n|
   ))
 )
 
-# The squares a pawn of `color` on `square` attacks: one step forward to
-# either side.
+# Returns the squares that a pawn of `color` on `square` attacks: one step
+# diagonally forward to either side.
 pawn_attacks : (Color, Square) -> Bitboard
 pawn_attacks(color, square) -> pawn_captures(color).fold(Bitboard.empty, |taken, way|
   step(square, way) is (
@@ -288,15 +287,15 @@ pawn_attacks(color, square) -> pawn_captures(color).fold(Bitboard.empty, |taken,
 )
 expect pawn_attacks(Black, E5).squares() == [D4, F4]
 
-# The squares a slider on `square` reaches along each of `ways`: every
-# square to the first piece of `occupied` in the way, and that piece's.
+# Returns the squares that a slider on `square` reaches along each of `ways`, up
+# to and including the first piece of `occupied`.
 sliding : (List(Direction), Square, Bitboard) -> Bitboard
 sliding(ways, square, occupied) ->
   ways.fold(Bitboard.empty, |reached, way| reached | ray(square, way, occupied))
 expect sliding(Direction.straight, A1, Board.start.occupied()).squares() == [B1, A2]
 
-# The squares from `square` the way `way` points, to the first piece of
-# `occupied` and that piece's square.
+# Returns the squares from `square` in the direction `way`, up to and including
+# the first piece of `occupied`.
 ray : (Square, Direction, Bitboard) -> Bitboard
 ray(square, way, occupied) -> step(square, way) is (
   Ok(next) if occupied.contains(next) then Bitboard.of_square(next)
@@ -304,17 +303,17 @@ ray(square, way, occupied) -> step(square, way) is (
   Error(OffBoard) then Bitboard.empty
 )
 
-# The way `color`'s pawns move.
+# Returns the direction in which `color`'s pawns move.
 forward : Color -> Direction
 forward(White) -> North
 forward(Black) -> South
 
-# The two ways `color`'s pawns take.
+# Returns the two directions in which `color`'s pawns take.
 pawn_captures : Color -> List(Direction)
 pawn_captures(White) -> [NorthWest, NorthEast]
 pawn_captures(Black) -> [SouthWest, SouthEast]
 
-# The eight squares of a rank FEN writes.
+# Parses the eight squares of one rank of a FEN.
 row : Str -> Result(List(Result(Piece, [Empty])), [InvalidBoard])
 row(text) -> (
   cells = text.to_utf8().try_fold([], |cells, letter| (
@@ -326,16 +325,15 @@ row(text) -> (
   if cells.size() == 8 then Ok(cells) else Error(InvalidBoard)
 )
 
-# A rank's squares as FEN writes them, after `empty` empty squares not yet
-# written and the letters `out` holds.
+# Returns the text of a rank's squares in a FEN. `empty` is the number of empty
+# squares not yet written, and `out` has the letters written so far.
 written : (List(Result(Piece, [Empty])), Nat, List(U8)) -> Str
 written([], empty, out) -> Str.from_ascii(counted(empty, out)).ok_or("")
 written([Error(Empty), *rest], empty, out) -> written(rest, empty + 1, out)
 written([Ok(piece), *rest], empty, out) ->
   written(rest, 0, counted(empty, out).append(piece_letter(piece)))
 
-# `out` with the count of `empty` squares written after it, where there
-# are any.
+# Returns `out` with the digit for `empty` squares after it, if there are any.
 counted : (Nat, List(U8)) -> List(U8)
 counted(0, out) -> out
 counted(empty, out) -> out.append('0' + U8.wrap(empty))

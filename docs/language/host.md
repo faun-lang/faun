@@ -96,11 +96,13 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 - A name is relative to where the program starts. A zero byte returns
   `Error(Malformed)` before the system sees the name. A path that leaves the
-  working directory returns `Error(Escapes)`. On sim65 the check covers
-  absolute paths and `..` components only. macOS must be version 15.4 or later. Nothing
-  stops an older one from running a program, and it follows a link that leaves.
-- Nothing a program opens takes the number of a standard stream that was closed
-  when it started, so what it prints cannot end up in a file or a connection.
+  working directory returns `Error(Escapes)`, or `Error(Denied)` on macOS 15.
+  On sim65 the check covers absolute paths and `..` components only. macOS must
+  be version 15.4 or later. An older one still runs the program, but follows a
+  link that leaves the directory.
+- A program can be started with a standard stream closed. Its files and
+  connections never take that stream's number, so what it prints cannot end up
+  in one of them.
 - What a file is opened for is its type: `open!` returns an `InputFile`,
   `open_output!` an `OutputFile` and `open_edit!` an `EditFile`, and none has a
   method that opening it that way would refuse.

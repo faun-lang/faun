@@ -1,6 +1,5 @@
-# The three throws, and the one fact everything else derives from: `counter`
-# names the throw that beats its argument. `beats` reads it backwards, and
-# the rotating bot walks the same cycle forwards.
+# The three throws. `counter` returns the throw that beats its argument, `beats`
+# is defined by it, and the rotating bot steps through the same cycle.
 
 export {Throw.*}
 
@@ -17,15 +16,13 @@ Throw : [Rock, Paper, Scissors].(
   beats : (Throw, Throw) -> Bool
   beats(a, b) -> a == counter(b)
 
-  # The throw at `n` modulo 3, counting Rock, Paper, Scissors in the order
-  # `counter` cycles them. Any `n` will do, so a random word needs no
-  # reducing first.
+  # Returns the throw at `n` modulo 3, in the order Rock, Paper, Scissors. Any
+  # `n` is valid, such as a random word.
   of_nat : Nat -> Throw
   of_nat(n) -> cycle_at(n % 3)
 )
 
-# The throw at position `i` of the cycle, for an `i` `of_nat` has already
-# brought below three.
+# Returns the throw at position `i` of the cycle, where `i` is below three.
 cycle_at(0) -> Rock
 cycle_at(1) -> Paper
 cycle_at(_) -> Scissors

@@ -1,12 +1,12 @@
-# Heapsort as a benchmark: `count` scattered keys pushed one at a time, then
-# popped cheapest first, returning how many came out, whether they came out
-# in order, and their sum.
+# Benchmarks a heapsort. It pushes `count` scattered keys one at a time and pops
+# them cheapest first. It returns how many came out, whether they were in order,
+# and their sum.
 
 package {uses: {heap: "../src/heap"}}
 
 import heap {Heap}
 
-# `count` keys scattered by Knuth's multiplicative hash, below a prime.
+# Returns `count` keys scattered by Knuth's multiplicative hash, below a prime.
 scattered : Nat -> List(Nat)
 scattered(count) -> List.range(count).map(|index| index * 2654435761 % 1000003)
 

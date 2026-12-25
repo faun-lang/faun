@@ -1,5 +1,6 @@
-# Copies the start of a file to another. `close_after!` closes each, whether or
-# not its use fails.
+# Copies up to 4096 bytes of a file. It reads `input.txt` once, from the
+# directory where the program runs, and writes what it read to `output.txt`.
+# `close_after!` closes each file even when the read or the write fails.
 
 import faun {close_after!}
 import faun.host {Files, Stdout, Chunk, IoError, OutputMode.*}
@@ -18,11 +19,13 @@ main!(host) -> (
   host.exit!(status(copied))
 )
 
-# The bytes read, which are none at the end of the file.
+# Returns the bytes of a read, which are none at the end of the file.
 bytes : Chunk -> List(U8)
 bytes(Data(read)) -> read
 bytes(End) -> []
 
+# Returns the exit status: zero when the copy succeeded, and otherwise a number
+# for the error.
 status : Result(Nat, IoError) -> U8
 status(Ok(_)) -> 0
 status(Error(Missing)) -> 2

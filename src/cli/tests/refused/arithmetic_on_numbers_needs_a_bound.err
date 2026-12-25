@@ -1,0 +1,9 @@
+error: these operands have different types
+ --> arithmetic_on_numbers_needs_a_bound.fn:2:13
+  |
+2 | f(x) -> x + 2 * 3
+  |         -   ^^^^^ expected `a`, found `Nat`
+  |         |
+  |         expected because this is `a`
+  |
+  = note: this needs a bound in the signature's `where`: `a.mul : (a, a) -> a`

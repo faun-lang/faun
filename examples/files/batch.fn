@@ -1,5 +1,6 @@
-# Opens several files, then writes to each and closes it. The compiler checks
-# that each file in the list is closed once.
+# One recursive function opens the files and returns them in a list. Another
+# writes to each and closes it. The compiler checks that every file is closed
+# exactly once.
 
 import faun {close_after!}
 import faun.host {Host, Files, OutputFile, OutputMode.*}
@@ -11,11 +12,12 @@ main!(host) -> (
   host.exit!(U8.wrap(written))
 )
 
-# Writes each name to the file it names, and counts the files written.
+# Writes its own name to each file that opens, closes it, and returns how many
+# were written and closed without an error.
 batch! : (Files, List(Str)) => Nat
 batch!(files, names) -> writing!(opening!(files, names))
 
-# Opens a file for each name, leaving out those that fail to open.
+# Returns each of `names` that opens for writing, with its file.
 opening! : (Files, List(Str)) => List((Str, OutputFile))
 opening!(_, []) -> []
 opening!(files, [name, *names]) -> (
@@ -27,7 +29,8 @@ opening!(files, [name, *names]) -> (
   )
 )
 
-# Closes every file, whether or not writing to it fails.
+# Writes each file's name to it and closes it, even when the write fails.
+# Returns how many were written and closed without an error.
 writing! : List((Str, OutputFile)) => Nat
 writing!([]) -> 0
 writing!([(name, file), *opened]) -> (
@@ -36,7 +39,7 @@ writing!([(name, file), *opened]) -> (
   if wrote.is_ok() then others + 1 else others
 )
 
-# Writes the contents of each file to standard output.
+# Writes the contents of each of `names` to standard output, in turn.
 echoed! : (Host, List(Str)) => {}
 echoed!(_, []) -> {}
 echoed!(host, [name, *names]) -> (
@@ -44,7 +47,8 @@ echoed!(host, [name, *names]) -> (
   echoed!(host, names)
 )
 
-# Returns nothing for a file that cannot be opened or read.
+# Returns the contents of `name`, or an empty list when it cannot be opened or
+# read.
 read_back! : (Files, Str) => List(U8)
 read_back!(files, name) -> files.open!(name) is (
   Ok(file) then close_after!(file, .read_all!()).ok_or([])

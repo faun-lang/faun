@@ -60,7 +60,8 @@ where it lies. Anything shared is copied first.
 - `out.concat(out.slice(i, n))` appends a run of a list to itself in
   place, where the run is taken in the same function.
 - A rebuilt cell reuses the block of a cell of its size just given up, as
-  each node on the path of a tree insert does.
+  each node on the path of a tree insert does. A shared one that keeps half
+  its fields or more is copied whole by a routine every such place calls.
 
 The compiler makes a count of one more common: it moves a pure read before
 the write that would invalidate it, and empties an element of a list while
@@ -122,7 +123,7 @@ so keeping pages maps no more than the program once needed. The heap unmaps
 what is kept before it grows.
 
 A program that runs out of memory exits with status 2, and one that runs out
-of stack with status 3.
+of stack with status 3. On WASI the engine ends one that is out of stack.
 
 ## Seeing what a program does
 

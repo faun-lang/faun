@@ -1,7 +1,8 @@
-# A 128-bit word as its high and low halves. Arithmetic on it wraps.
+# A 128-bit word, stored as its high and low halves. Arithmetic wraps.
 #
-# `format.fn` rounds a fused multiply-add once with it, and `trig.fn` uses it
-# for CORE-MATH's `u128`. The root republishes none of it.
+# `format.fn` uses it for `fma` and for conversion to and from decimal text, and
+# `trig.fn` uses it for CORE-MATH's `u128`. The standard library doesn't export
+# it.
 
 export {Wide, add, sub, less, product}
 

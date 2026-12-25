@@ -20,14 +20,14 @@ export {
   starts,
 }
 
-# Which way an automaton reads the text.
+# The direction in which an automaton reads the text.
 Direction = [Forward, Backward]
 
-# The bytes as a pattern tells them apart: each byte's class, and a byte of
-# each class.
+# The bytes in classes that a pattern does not tell apart: the class of each
+# byte, and one byte of each class.
 Alphabet = {classes: Classes, representatives: List(U8)}
 
-# The class of each byte, and how many there are.
+# The class of each byte, and the number of classes.
 Classes = {of_byte: List(U8), count: Nat}
 
 # A state is the pattern still to match and the byte read last, which is
@@ -49,14 +49,15 @@ Automaton = {
   cells: List(U32),
 }
 
-# The state nothing can match from. It has no row.
+# The state from which nothing can match. It has no row.
 dead : U32
 dead = 2
 
 first_row : Nat
 first_row = 4
 
-# How many states compiling evaluates. A search evaluates any more it meets.
+# The number of states that compiling evaluates. A search evaluates any others
+# that it reaches.
 ahead : Nat
 ahead = 1024
 
@@ -115,11 +116,11 @@ of_kind(kind) -> List.range(256)
   .map(U8.wrap)
   .fold(ByteSet.empty, |set, byte| if kind_of(byte) == kind then set.insert(byte) else set)
 
-# A row's size is even, so that a row's number is.
+# Returns the size of a row, which is even so that the number of each row is.
 row_size : Classes -> Nat
 row_size({count, *}) -> (count + 2) / 2 * 2
 
-# The automaton with the states `node` begins in.
+# Adds the states in which `node` begins.
 entered : (Automaton, Node) -> (Automaton, Entries)
 entered(dfa, node) -> (
   (patterns, id) = intern(dfa.patterns, node)
@@ -130,7 +131,8 @@ entered(dfa, node) -> (
 kinds : List(Kind)
 kinds = [Other, Word, Newline, Continuation, Edge]
 
-# The state to begin in at `at`, reading forward or backward from there.
+# Returns the state in which to begin at `at`, reading forward or backward from
+# there.
 entry : (Automaton, Entries, List(U8), Nat) -> U32
 entry(_, [row], _, _) -> row
 entry({direction, *}, rows, bytes, at) -> (
@@ -143,7 +145,7 @@ entry({direction, *}, rows, bytes, at) -> (
   rows.get(index).ok_or(dead)
 )
 
-# The row of a state, a new one where the state is new.
+# Returns the row of a state, and adds one when the state is new.
 state_row : (Automaton, Id, Kind) -> (Automaton, U32)
 state_row(dfa, id, kind) -> (
   if id == bottom return (dfa, dead)
@@ -161,7 +163,7 @@ state_row(dfa, id, kind) -> (
   )
 )
 
-# The automaton with one cell evaluated.
+# Evaluates one cell.
 stepped : (Automaton, U32, Nat) -> Automaton
 stepped(dfa, row, column) -> (
   number = (row.to_nat() - first_row) / row_size(dfa.classes)
@@ -185,7 +187,7 @@ sides(direction, before, after) -> direction is (
   Backward then {left: after, right: before}
 )
 
-# The automaton with every cell evaluated, or those of the first states.
+# Evaluates every cell, or only those of the first `ahead` states.
 explored : Automaton -> Automaton
 explored(dfa) -> explored_from(dfa, 0)
 
@@ -199,7 +201,7 @@ explored_from(dfa, id) -> (
   explored_from(filled, id + 1)
 )
 
-# Whether a match can begin with each byte, from any of the states.
+# Returns whether a match can begin with each byte, from any of the states.
 leads : (Automaton, Entries) -> List(Bool)
 leads({cells, classes, *}, rows) -> classes.of_byte.map(|class|
   rows.any(|row|
@@ -212,8 +214,9 @@ leads({cells, classes, *}, rows) -> classes.of_byte.map(|class|
 # `walked` and `walked_back` read evaluated cells alone. Where they meet one
 # that is not, the function around them evaluates it and continues.
 
-# Where a walk stopped, in which state, and the last place a match ended.
-# The state is `dead` unless the walk met a cell that is not evaluated.
+# The place where a walk stopped, its state there, and the last place where a
+# match ended. The state is `dead` unless the walk reached a cell that is not
+# evaluated.
 Walk = {at: Nat, row: U32, last: Result(Nat, [Missing])}
 
 # Reads forward from `at` for as long as a match is possible. Returns where
@@ -226,7 +229,7 @@ longest(dfa, begin, bytes, at) -> (
   if walk.row == dead then walk else longest_from(dfa, bytes, walk)
 )
 
-# The walk continued from a cell that is not evaluated.
+# Continues a walk from a cell that is not evaluated.
 longest_from : (Automaton, List(U8), Walk) -> Walk
 longest_from(dfa, bytes, {at, row, last}) -> (
   grown = stepped(dfa, row, column_of(dfa.classes, bytes.get(at)))
@@ -244,14 +247,14 @@ walked(cells, classes, bytes, at, row, last) -> (
   walked(cells, classes, bytes, at + 1, cell & !1, last)
 )
 
-# Whether nothing can match after the cell.
+# Returns whether nothing can match after the cell.
 is_last : U32 -> Bool
 is_last(cell) -> cell <= dead + 1
 
 is_match : U32 -> Bool
 is_match(cell) -> (cell & 1) != 0
 
-# Every place from `at` to `limit` where a match ends, in order.
+# Returns every place from `at` to `limit` where a match ends, in order.
 ends : (Automaton, Entries, List(U8), Nat, Nat) -> List(Nat)
 ends(dfa, begin, bytes, at, limit) ->
   ends_from(dfa, bytes, at, limit.min(bytes.size()), entry(dfa, begin, bytes, at), [])
@@ -268,9 +271,9 @@ ends_from(dfa, bytes, at, limit, row, found) -> (
   )
 )
 
-# Every place from `at` down to `limit` where a match starts, the last
-# first, of the matches that end at `at` or, where the automaton skips text
-# first, before it.
+# Returns every place from `at` down to `limit` where a match starts, the last
+# first. The matches end at `at`. In an automaton that skips text first, they
+# can also end before it.
 starts : (Automaton, Entries, List(U8), Nat, Nat) -> List(Nat)
 starts(dfa, finish, bytes, at, limit) -> starts_from(
   dfa,

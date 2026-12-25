@@ -1,11 +1,12 @@
 # AArch64 macOS target
 
-Builds a self-signed Mach-O program for macOS 15.4 or later on Apple
-Silicon. The program makes its system calls itself, with `svc #0x80`.
-libSystem is loaded, as every macOS program must load it. A program that
-opens a window also calls AppKit, Core Graphics and the Objective-C
-runtime, whose functions dyld binds into a table in `__DATA` as it loads
-them.
+This crate builds a self-signed Mach-O program for macOS 15.4 or later on Apple
+Silicon. The program makes its system calls directly, with `svc #0x80`. It also
+loads libSystem, as every macOS program must. A program that opens a window
+calls functions of the Objective-C runtime, Core Foundation, Core Graphics and
+libSystem, and uses AppKit's classes through the runtime. dyld writes the
+addresses of these functions to a table in `__DATA` when it loads the
+libraries.
 
 ```sh
 cargo build --locked --release -p faun
@@ -14,43 +15,47 @@ target/release/faun build --target aarch64-macos examples/hello.fn -o target/hel
 
 ## What differs from x86-64
 
-- Every instruction reads its operands where they are and writes its
-  result anywhere, so no operand is tied to a register. Only calls, system
-  calls and returns name registers.
-- Each system routine is an entry of the table in
-  [src/system.rs](src/system.rs), which builds it where the program
-  calls it, during selection, from ordinary instructions around a system
-  call. Registers are then allocated for it as for any code.
-- Darwin reports a failed call by setting the carry, with the error's
-  number in x0. A `csneg` after the call turns that into `-errno`, as Linux
-  returns.
-- The monotonic clock is the system counter over its frequency, read
-  without a system call. Sleeping is a loop in Faun that calls `select` on
-  nothing until the clock passes the deadline.
-- An integer product that only a sum or difference reads is one `madd`
-  or `msub`. Float products never are, since Faun rounds each float
-  operation on its own.
-- A choice or branch on one bit, such as a sign, tests that bit where it
-  is, with `tst` and `csel` or with `tbz` and `tbnz`.
-- A call of a library's function, listed in [src/import.rs](src/import.rs),
-  loads its address from the table and `blr`s to it, with integers in x0
-  up and floats in d0 up. Only the libraries of the functions called are
-  loaded, so a program that opens no window is the image it was. A window
-  is AppKit's, driven in Faun in `library/targets/aarch64-macos/windows.fn`.
-- Files open beneath the working directory by `O_RESOLVE_BENEATH`.
-- Sockets are opened and then closed on `exec` by `fcntl`, since Darwin's
-  `socket` and `accept` have no flag for it. Their addresses start with a
-  length byte.
-- The watcher is `kqueue`. Each descriptor is registered once, with
+- An instruction can write its result to a different register than its
+  operands, so no operand is tied to the result. Only calls, system calls and
+  returns need particular registers.
+- The table in [src/system.rs](src/system.rs) has a function for each system
+  routine. During selection, it builds the routine where the program calls it,
+  from ordinary instructions around a system call. Registers are then
+  allocated for it as for any code.
+- When a system call fails, Darwin sets the carry flag and returns the error
+  number in x0. A `csneg` after the call turns that into `-errno`, which is
+  what Linux returns.
+- The monotonic clock divides the system counter by its frequency, so it needs
+  no system call. A sleep is a loop in Faun that calls `select` without any
+  descriptors until the clock passes the deadline.
+- If only a sum or difference reads an integer product, the two become one
+  `madd` or `msub`. The compiler doesn't combine a float product and sum,
+  because Faun rounds each float operation separately. Only a call to `fma`
+  compiles to a fused instruction.
+- A choice or branch on one bit, such as a sign, tests that bit directly, with
+  `tst` and `csel` or with `tbz` and `tbnz`.
+- To call a library function listed in [src/import.rs](src/import.rs), the
+  program loads its address from the table and jumps to it with `blr`. The
+  integers are in registers from x0 and the floats in registers from d0. An
+  image loads only the libraries that it needs, so a program without windows
+  loads only libSystem. Windows are AppKit's, and the Faun code that uses them
+  is in `library/targets/aarch64-macos/windows.fn`.
+- `O_RESOLVE_BENEATH` keeps the files a program opens beneath its working
+  directory.
+- `fcntl` marks each socket to be closed on `exec` just after it is opened,
+  since Darwin's `socket` and `accept` have no flag for this. Socket addresses
+  start with a length byte.
+- The watcher is a `kqueue`. Each descriptor is registered once, with
   `EV_CLEAR`.
-- A program that can recurse prints `stack overflow` and ends with status
-  3 where the stack runs out, from a handler on a stack of its own. Any
-  other fault ends it as the fault would have.
+- If a program that can recurse runs out of stack, a signal handler with its
+  own stack prints `stack overflow` and exits with status 3. After any other
+  fault, the handler lets the signal end the program as usual.
 - `--symbols` writes a symbol table, which `nm`, `sample` and `lldb` read.
-- Images are whole 16 KiB pages, so their sizes say little.
+- The code and the data in an image are each rounded up to whole 16 KiB pages,
+  so a small change often doesn't show in the image's size.
 
 ## Testing
 
-The shared conformance cases run on an Apple Silicon Mac, as in CI's `macos`
-job, which also runs programs through the CLI with
+The shared conformance cases need an Apple Silicon Mac. CI runs them in its
+`macos` job, which also runs programs through the CLI with
 `cargo test -p faun --test macos`.

@@ -1,6 +1,5 @@
-# A set of squares, held as the 64 bits of a word, a bit a square, `a1`
-# the lowest: what shakmaty and cozy-chess call a bitboard. The set
-# operations are the word's bitwise ones, so `&`, `|`, `^` and `!` are
+# A set of squares, stored as the 64 bits of a word, with `a1` the lowest.
+# shakmaty and cozy-chess also call it a bitboard. `&`, `|`, `^` and `!` are
 # intersection, union, symmetric difference and complement.
 
 import square {Square.*}
@@ -8,73 +7,73 @@ import square {Square.*}
 export {Bitboard.*}
 
 Bitboard : U64.(
-  # No square.
+  # The set with no square in it.
   empty : Bitboard
   empty = Bitboard(0)
   expect Bitboard.empty.is_empty() & Bitboard.empty.count() == 0
 
-  # Every square.
+  # The set of every square.
   full : Bitboard
   full = Bitboard(!0)
   expect Bitboard.full.count() == 64
 
-  # The set of `square` alone.
+  # Returns the set that contains only `square`.
   of_square : Square -> Bitboard
   of_square(square) -> Bitboard(1 << square.index())
   expect Bitboard.of_square(E4).squares() == [E4]
 
-  # Whether `square` is in the set.
+  # Returns whether `square` is in the set.
   contains : (Bitboard, Square) -> Bool
   contains(Bitboard(bits), square) -> (bits.shift_right(square.index()) & 1) == 1
   expect Bitboard.full.contains(E4) & !Bitboard.empty.contains(E4)
 
-  # The set with `square` added.
+  # Returns the set with `square` added.
   with : (Bitboard, Square) -> Bitboard
   with(board, square) -> board | of_square(square)
   expect Bitboard.empty.with(E4).contains(E4)
 
-  # The set with `square` taken out.
+  # Returns the set with `square` removed.
   without : (Bitboard, Square) -> Bitboard
   without(board, square) -> board & !of_square(square)
   expect Bitboard.full.without(E4).count() == 63
 
-  # How many squares the set holds.
+  # Returns the number of squares in the set.
   count : Bitboard -> Nat
   count(Bitboard(bits)) -> bits.count_ones()
   expect corners.count() == 4
 
-  # Whether the set holds no square.
+  # Returns whether the set is empty.
   is_empty : Bitboard -> Bool
   is_empty(Bitboard(bits)) -> bits == 0
   expect !corners.is_empty()
 
-  # The squares of the set, `a1` first and `h8` last.
+  # Returns the squares of the set, `a1` first and `h8` last.
   squares : Bitboard -> List(Square)
   squares(Bitboard(bits)) -> lowest_first(bits, [])
   expect corners.squares() == [A1, H1, A8, H8]
 
-  # The squares in both sets: `a & b`.
+  # Returns the squares in both sets: `a & b`.
   and : (Bitboard, Bitboard) -> Bitboard
   and(Bitboard(a), Bitboard(b)) -> Bitboard(a & b)
   expect (corners & first_rank).squares() == [A1, H1]
 
-  # The squares in either set: `a | b`.
+  # Returns the squares in either set: `a | b`.
   or : (Bitboard, Bitboard) -> Bitboard
   or(Bitboard(a), Bitboard(b)) -> Bitboard(a | b)
   expect (corners | first_rank).count() == 10
 
-  # The squares in one set and not the other: `a ^ b`.
+  # Returns the squares in exactly one of the sets: `a ^ b`.
   xor : (Bitboard, Bitboard) -> Bitboard
   xor(Bitboard(a), Bitboard(b)) -> Bitboard(a ^ b)
   expect (corners ^ first_rank).count() == 8
 
-  # The squares not in the set: `!a`.
+  # Returns the squares not in the set: `!a`.
   not : Bitboard -> Bitboard
   not(Bitboard(bits)) -> Bitboard(!bits)
   expect (!corners).count() == 60
 
-  # The set as a grid, the eighth rank first, `x` for a square in it and
-  # `.` for one not, as a board is drawn from White's side.
+  # Returns the set as a grid drawn from White's side, with the eighth rank
+  # first. A square is `x` when it is in the set and `.` otherwise.
   to_grid : Bitboard -> Str
   to_grid(board) -> List.range(8)
     .reverse()
@@ -90,7 +89,7 @@ Bitboard : U64.(
   equals : (Bitboard, Bitboard) -> Bool
 )
 
-# The laws the operators' symbols promise, shown on a few sets.
+# A few sets that show the laws the operators follow.
 samples : List(Bitboard)
 samples = [
   Bitboard.empty, Bitboard.full, corners, first_rank, !corners, corners ^ first_rank
@@ -114,9 +113,9 @@ corners = Bitboard(0x8100000000000081)
 first_rank : Bitboard
 first_rank = Bitboard(0xff)
 
-# The squares of `bits`, lowest first, after those `found` holds: the
-# lowest set bit is the square as many places up as there are zeros below
-# it, and `bits & (bits - 1)` is `bits` without it.
+# Returns the squares of `bits`, lowest first, after those in `found`. The
+# number of zeros below the lowest set bit is the index of its square, and
+# `bits & (bits - 1)` clears that bit.
 lowest_first : (U64, List(Square)) -> List(Square)
 lowest_first(0, found) -> found
 lowest_first(bits, found) ->

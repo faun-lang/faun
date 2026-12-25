@@ -1,0 +1,8 @@
+error: this lambda cannot use the effect `show!`
+ --> an_effect_in_a_pure_parameter_hides_its_errors.fn:4:33
+  |
+4 |   _ = Nat.from_str("1").try_map(|n| show!(n))
+  |                                 ^^^^^^^^^^^^
+  |
+  = note: only a parameter whose type has `=>` takes an effect
+  = help: pass it to a definition with such a parameter, such as `List.each!`

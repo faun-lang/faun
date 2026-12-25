@@ -1,14 +1,12 @@
-# Compile small HTML templates into ordinary Faun functions.
-# Templates are data at build time: a shell wrapper supplies the file on stdin,
-# this library emits Faun source, and the generated function is checked together
-# with the rest of the application.
+# Compiles small HTML templates into ordinary Faun functions. A build script
+# passes the template on standard input and stores the source that this returns,
+# which is then checked with the rest of the application.
 #
-# `{{ expression }}` turns an interpolated `Str` into escaped `Html`;
+# `{{ expression }}` turns an interpolated `Str` into escaped `Html`, and
 # `{{{ expression }}}` inserts an existing `Html` value. `{% if expression %}`
-# and `{% for pattern in expression %}`
-# provide one-level conditional and list blocks. Expressions are intentionally
-# left as Faun source, so records, methods, and application types remain the
-# language's responsibility.
+# and `{% for pattern in expression %}` begin conditional and list blocks, which
+# cannot be nested. The expressions are copied as Faun source, so they can use
+# the application's own types and functions.
 
 package {}
 
@@ -28,7 +26,8 @@ TemplateError : [
   UnsafeBlockContext,
   UnclosedHtmlTag,
 ].(
-  # Describes the error in words, as `template interpolation cannot be empty`.
+  # Returns a description of the error, such as
+  # `template interpolation cannot be empty`.
   message : TemplateError -> Str
   message(InvalidTemplateName) -> "template name must be an Ori identifier"
   message(EmptyInterpolation) -> "template interpolation cannot be empty"
@@ -60,8 +59,8 @@ TemplateNode : [
   equals : (TemplateNode, TemplateNode) -> Bool
 )
 
-# The consumed text is wrapped as `Str`, leaving exactly one `List(U8)` field:
-# the rest of the input the parser continues with.
+# The result of reading up to a delimiter: the text before it, and the input
+# after it.
 TemplateRead : [TemplateFound(Str, List(U8)), TemplateNotFound]
 
 TemplateListHeader :
@@ -93,14 +92,11 @@ compile_template_checked(True, name, source) -> (
   Ok(template_module(name, template_parse(source.to_utf8())?))
 )
 
-# The current generator preserves literal markup rather than rebuilding every
-# tag. This context walk still prevents text escaping from being used where it
-# is not sufficient: tag names and unquoted attributes reject interpolation,
-# raw `Html` rejects every attribute context, and control blocks stay between
-# tags. Quoted attribute interpolation is safe because Html.text escapes both
-# quote characters as well as `&`, `<`, and `>`. Both the byte shape and the
-# context are arguments, so they dispatch together in the head; the reads that
-# skip an interpolation are computed, so `template_validate_read` takes them.
+# Checks that each interpolation and block is in a place where it is safe. An
+# interpolation cannot be in a tag's name or in an unquoted attribute, raw
+# `Html` can only be in text, and a block must be between tags. An interpolation
+# in a quoted attribute is safe because `Html.text` escapes both quotes as well
+# as `&`, `<` and `>`. The rest of the markup is copied to the output unchanged.
 template_validate_context :
   (List(U8), TemplateHtmlContext) -> Result(Bool, TemplateError)
 template_validate_context([], TemplateTextContext) -> Ok(True)
@@ -145,22 +141,16 @@ template_validate_context(['\'', *rest], context) ->
 template_validate_context([_, *rest], context) ->
   template_validate_context(rest, context)
 
-# A skipped interpolation either fails to close or resumes after its end.
+# Continues after an interpolation, or fails with `error` when it is not closed.
 template_validate_read :
   (TemplateRead, TemplateHtmlContext, TemplateError) -> Result(Bool, TemplateError)
 template_validate_read(TemplateNotFound, _, error) -> Error(error)
 template_validate_read(TemplateFound(_, after), context, _) ->
   template_validate_context(after, context)
 
-# Blocks are deliberately one level deep in this version. Their bodies still
-# support escaped and raw interpolation. Keeping the block parser separate from
-# the inline parser keeps each a walk over the text it is passed, with no
-# depth counter; nested block support needs a first-order parser stack rather
-# than recursion over a remainder hidden inside a parse result.
-#
-# The recursion rides a remainder pulled out of a computed `template_read_until`
-# and dispatched through head-matching helpers, each handing on less of the
-# text than it was passed.
+# Parses the template. Blocks cannot be nested, so the body of a block has a
+# parser of its own, `template_parse_inline`, which accepts interpolations and
+# rejects block tags.
 template_parse : List(U8) -> Result(List(TemplateNode), TemplateError)
 template_parse([]) -> Ok([])
 template_parse(['{', '{', '{', *rest]) ->
@@ -174,8 +164,7 @@ template_parse(['{', '%', ' ', 'f', 'o', 'r', ' ', *rest]) ->
 template_parse(['{', '%', *]) -> Error(UnexpectedBlockTag)
 template_parse([byte, *rest]) -> Ok(template_prepend_text(byte, template_parse(rest)?))
 
-# Each block helper matches the read result in its head — the remainder rode
-# out of `read_until` below the opening delimiter, so recursing on it descends.
+# Adds a raw interpolation and parses the rest of the template.
 template_block_raw : TemplateRead -> Result(List(TemplateNode), TemplateError)
 template_block_raw(TemplateNotFound) -> Error(UnclosedRawInterpolation)
 template_block_raw(TemplateFound(expression, after)) -> (
@@ -190,8 +179,8 @@ template_block_interp(TemplateFound(expression, after)) -> (
   template_parse(after).map(.prepend(TemplateInterpolation(trimmed)))
 )
 
-# `{% if … %}`: read the condition, require it non-empty, read to `{% endif %}`,
-# then parse both arms and continue past the block.
+# Parses a `{% if … %}` block, whose condition cannot be empty, up to
+# `{% endif %}`. Then parses the rest of the template.
 template_if_open : TemplateRead -> Result(List(TemplateNode), TemplateError)
 template_if_open(TemplateNotFound) -> Error(UnclosedConditional)
 template_if_open(TemplateFound(condition, after_open)) ->
@@ -215,8 +204,8 @@ template_if_end(TemplateFound(body, after), condition) -> (
   )))
 )
 
-# `{% for … %}`: read the header, split it into item and expression, read to
-# `{% endfor %}`, then parse the body and continue.
+# Parses a `{% for … %}` block up to `{% endfor %}`. Its header is split into an
+# item and an expression. Then parses the rest of the template.
 template_for_open : TemplateRead -> Result(List(TemplateNode), TemplateError)
 template_for_open(TemplateNotFound) -> Error(UnclosedList)
 template_for_open(TemplateFound(header, after_open)) ->
@@ -248,9 +237,7 @@ template_parse_inline(['{', '%', *]) -> Error(UnexpectedBlockTag)
 template_parse_inline([byte, *rest]) ->
   Ok(template_prepend_text(byte, template_parse_inline(rest)?))
 
-# The read result carries the remainder; matching it in a head lets the parse
-# continue past the interpolation. The remainder rode out of `read_until` two
-# constructors below `{{{`, so the recursion descends across the helper.
+# Adds a raw interpolation and parses the rest of the block's body.
 template_inline_raw : TemplateRead -> Result(List(TemplateNode), TemplateError)
 template_inline_raw(TemplateNotFound) -> Error(UnclosedRawInterpolation)
 template_inline_raw(TemplateFound(expression, after)) -> (
@@ -265,8 +252,8 @@ template_inline_interp(TemplateFound(expression, after)) -> (
   template_parse_inline(after).map(.prepend(TemplateInterpolation(trimmed)))
 )
 
-# The body up to `{% else %}` and the rest; absent an else, the whole body is
-# the true arm. Not recursive — a computed read dispatched through a head.
+# Splits a body at `{% else %}`. Without one, the whole body is the first
+# branch.
 template_if_body : List(U8) -> TemplateIfBody
 template_if_body(bytes) ->
   template_if_body_split(template_read_until(bytes, "{% else %}".to_utf8(), []), bytes)
@@ -276,7 +263,7 @@ template_if_body_split(TemplateNotFound, bytes) -> TemplateIfBody(bytes, [])
 template_if_body_split(TemplateFound(true_bytes, false_bytes), _) ->
   TemplateIfBody(true_bytes.to_utf8(), false_bytes)
 
-# `item in expression`, both sides non-empty after trimming.
+# Splits `item in expression`. Neither side can be blank.
 template_list_header : List(U8) -> TemplateListHeader
 template_list_header(bytes) ->
   template_list_header_split(template_read_until(bytes, " in ".to_utf8(), []))
@@ -332,8 +319,7 @@ template_trim_left(bytes) -> bytes.drop_while(template_horizontal_space)
 template_horizontal_space : U8 -> Bool
 template_horizontal_space(byte) -> byte is (' ' | '\t' | '\n' | 0x0d)
 
-# The identifier check is structural; reserved words are dispatched in the
-# helper's head.
+# Returns whether a name is an identifier and not a reserved word.
 template_valid_name : Str -> Bool
 template_valid_name(name) ->
   template_valid_identifier(name.to_utf8()) & template_not_keyword(name)

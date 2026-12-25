@@ -1,5 +1,5 @@
-# Kruskal's minimum spanning forest, observed from outside: edges taken
-# cheapest first, each kept where its ends are still in different sets.
+# Kruskal's algorithm for a minimum spanning forest. It takes the edges cheapest
+# first, and keeps each one whose ends are still in different sets.
 
 package {uses: {unionfind: "../src/unionfind"}}
 
@@ -7,7 +7,8 @@ import unionfind {UnionFind}
 
 Edge = {from: Nat, to: Nat, weight: Nat}
 
-# The edges of a cheapest forest spanning `count` nodes, cheapest first.
+# Returns the edges of a cheapest forest that spans `count` nodes, the cheapest
+# first.
 spanning : (Nat, List(Edge)) -> List(Edge)
 spanning(count, edges) -> (
   (_, kept) = edges
@@ -32,6 +33,7 @@ example = [
 
 expect total(spanning(7, example)) == 39 & spanning(7, example).size() == 6
 expect spanning(7, example).keep(2).map(|edge| (edge.from, edge.to)) == [(0, 3), (2, 4)]
-# Two islands span as two trees: one edge fewer than the nodes for each.
+# Two separate pairs of nodes give two trees, each with one edge fewer than its
+# nodes.
 expect spanning(4, [{from: 0, to: 1, weight: 3}, {from: 2, to: 3, weight: 1}]).size()
   == 2

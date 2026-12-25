@@ -3,10 +3,10 @@
 Draw repeatable pseudorandom numbers, choose from a list or shuffle it with
 PCG32.
 
-Each draw returns the generator to draw from next. To draw from the old one again
-repeats the draw. `choice` and `shuffle` take a 32-bit draw modulo the size, so
-where the size does not divide 2^32 the first elements are very slightly more
-likely. Draw secrets from `host.entropy` instead.
+Pass the returned generator to the next draw. Using the old one again repeats
+the draw. `choice` and `shuffle` take a 32-bit draw modulo the range, so some
+results can be slightly more likely than others. Draw cryptographic secrets
+from `host.entropy` instead.
 
 ## Examples
 

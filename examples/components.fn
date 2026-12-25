@@ -1,15 +1,14 @@
-# Connected components, after the Python cookbook's `connected`: from each
-# node not yet seen, a depth-first walk gathers every node it reaches, and
-# `seen` is shared by the walks, so no node is gathered twice. The graph is
-# each node's neighbors by name. Followed one way, as written, a walk
-# gathers what its first node reaches; with each edge written both ways,
-# the groups are the connected components.
+# Finds connected components, following the Python cookbook's `connected`. The
+# graph maps each node's name to its neighbors. A depth-first walk starts at
+# each node that no earlier walk reached, and collects the nodes it reaches.
+# When every edge is listed in both directions, the groups are the connected
+# components. Otherwise a group is whatever its first node reaches, apart from
+# the nodes in earlier groups.
 
 package {}
 
-# The nodes grouped by which a walk from each group's first node reaches,
-# the groups in the order of their first nodes, each in the order the walk
-# reached them.
+# Groups the nodes by the walk that reached them. The groups are in the order of
+# their first nodes, and the nodes of each in the order the walk reached them.
 connected : SortedMap(Str, List(Str)) -> List(List(Str))
 connected(graph) -> (
   start = {seen: Set.empty, groups: []}
@@ -17,15 +16,16 @@ connected(graph) -> (
   found.groups
 )
 
-# The group a walk from `node` reaches, where no earlier walk reached it.
+# Adds the group that a walk from `node` reaches, unless an earlier walk reached
+# `node`.
 component(_, node, found) if found.seen.contains(node) then found
 component(graph, node, {seen, groups}) -> (
   walked = walk(graph, [node], {seen, path: []})
   {seen: walked.seen, groups: groups.append(walked.path)}
 )
 
-# Take the top of the stack: seen before, pass over it; otherwise add it to
-# the path and push its neighbors, the first on top.
+# Takes the top of the stack. A node seen before is skipped. Any other is added
+# to the path, and its neighbors go on top of the stack in order.
 walk(graph, [current, *stack], walked) if walked.seen.contains(current) then
   walk(graph, stack, walked)
 walk(graph, [current, *stack], {seen, path}) -> (
