@@ -307,40 +307,132 @@ fn a_short_literal_joins_without_the_routine() {
     }
 }
 
-/// A run of appends makes room once. A text nothing else holds goes to the
-/// routine, which may write the list before it instead of copying it.
+/// A run of appends to the text a loop builds makes room once, in an arm too.
+/// A text built outwards goes to the routine, which may write what comes
+/// before it in place instead of copying it.
 #[test]
-fn a_run_of_appends_leaves_an_unshared_text_to_the_routine() {
-    let joined = |piece: &str| {
+fn a_run_of_appends_leaves_a_text_built_outwards_to_the_routine() {
+    let turned = r#"Str.from_utf8(line.to_utf8().reverse()).ok_or("")"#;
+    let inward = |piece: &str| {
         format!(
-            r#"
+            r#"(
+              written = if line.is_empty() then out else out.concat("<").concat({piece}).concat(">")
+              written.concat(";")
+            )"#
+        )
+    };
+    for (row, joins, written) in [
+        (inward("line"), 0, "<ab>;;<cd>;"),
+        (inward(turned), 0, "<ba>;;<dc>;"),
+        (
+            format!(r#"{turned}.concat("<").concat(out).concat(">")"#),
+            1,
+            "dc<<ba<>>>",
+        ),
+    ] {
+        let source = folded(&row);
+        let main = Emitted::of(Stage::Target, &source);
+        assert_eq!(main.count(Pattern::CallPrefix("seq.join.")), joins, "{row}");
+        assert_eq!(written_by(&source), written, "{row}");
+    }
+}
+
+/// A program that prints what folding the lines it reads into `out` makes.
+fn folded(row: &str) -> String {
+    printed(&format!(r#"text.lines().fold("", |out, line| {row})"#))
+}
+
+fn printed(text: &str) -> String {
+    format!(
+        r#"
         main!(host) -> (
           text = host.stdin.read_text!().ok_or("")
-          joined = text.lines().fold("", |out, line| (
-            written = if line.is_empty() then out else out.concat("<").concat({piece}).concat(">")
-            written.concat("
-")
-          ))
-          host.print!(joined)
+          host.print!({text})
           host.exit!(0)
         )
     "#
-        )
-    };
-    let turned = r#"Str.from_utf8(line.to_utf8().reverse()).ok_or("")"#;
-    for (piece, joins, written) in [("line", 0, "<ab>\n\n<cd>\n"), (turned, 1, "<ba>\n\n<dc>\n")] {
-        let source = joined(piece);
+    )
+}
+
+fn written_by(source: &str) -> String {
+    let run = support::Package::new("rows", source)
+        .compile()
+        .run(b"ab\n\ncd\n");
+    assert_eq!(run.status, 0);
+    run.written
+}
+
+/// A row built only to add to a loop's text is added a piece at a time, of
+/// which only the digits of a number are copied by the routine.
+#[test]
+fn a_loop_adds_the_pieces_of_a_row_to_its_text() {
+    for (text, joins, written) in [
+        (
+            r#"text.lines().fold("", |out, line| out.concat("<${line}>"))"#,
+            0,
+            "<ab><><cd>",
+        ),
+        (
+            r#"text.lines().fold("", |out, line| if line.is_empty() then out else out.concat("<${line}>"))"#,
+            0,
+            "<ab><cd>",
+        ),
+        (
+            r#"text.lines().fold("", |out, line| out.concat(["<", line, ">"].join("")))"#,
+            0,
+            "<ab><><cd>",
+        ),
+        (
+            r#"text.lines().fold("", |out, line| out.concat("<${line.size()}:").concat("${line}>"))"#,
+            1,
+            "<2:ab><0:><2:cd>",
+        ),
+        (
+            r#"text.lines().map(|line| "<${line}>").join(", ")"#,
+            0,
+            "<ab>, <>, <cd>",
+        ),
+    ] {
+        let source = printed(text);
         let main = Emitted::of(Stage::Target, &source);
         assert_eq!(
             main.count(Pattern::CallPrefix("seq.join.")),
             joins,
-            "{piece}"
+            "{text}"
         );
-        let run = support::Package::new("runs", &source)
-            .compile()
-            .run(b"ab\n\ncd\n");
-        assert_eq!(run.status, 0);
-        assert_eq!(run.written, written);
+        assert_eq!(written_by(&source), written, "{text}");
+    }
+}
+
+/// A row is built whole where it is read twice, is of the loop's own text, or
+/// goes inside it, and where the routine writes all of a long one.
+#[test]
+fn a_loop_builds_a_row_that_is_more_than_added() {
+    for (row, extends, written) in [
+        (
+            r#"(
+              row = "<${line}>"
+              out.concat(row).concat(row)
+            )"#,
+            4,
+            "<ab><ab><><><cd><cd>",
+        ),
+        (
+            r#"out.concat("<${out}${line}>")"#,
+            4,
+            "<ab><<ab>><<ab><<ab>>cd>",
+        ),
+        (r#"line.concat("<${out}>")"#, 3, "cd<<ab<>>>"),
+        (
+            r#"out.concat("<${line}|${line}|${line}|${line}>")"#,
+            1,
+            "<ab|ab|ab|ab><|||><cd|cd|cd|cd>",
+        ),
+    ] {
+        let source = folded(row);
+        let main = Emitted::of(Stage::Claims, &source);
+        assert_eq!(main.count(Pattern::BufferExtend), extends, "{row}");
+        assert_eq!(written_by(&source), written, "{row}");
     }
 }
 
@@ -1806,7 +1898,7 @@ fn a_fold_over_mapped_rows_carries_its_state_across_row_boundaries() {
 #[test]
 fn nested_products_map_without_a_list_and_respect_a_shared_result() {
     let source = "
-        import faun.combinatorics {product3}
+        product3(xs, ys, zs) -> xs.flat_map(|x| ys.flat_map(|y| zs.map(|z| (x, y, z))))
 
         app(input) -> (
           n = input.stdin.size()

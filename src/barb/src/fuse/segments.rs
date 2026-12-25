@@ -1,7 +1,8 @@
 //! A walk can append a whole segment at a time: concatenating it to the
 //! output, or reversing each onto an accumulator and that once at the end.
 //! Feed each segment to the same fold, carrying its answer across
-//! boundaries. This requires the empty arm to return the state
+//! boundaries. A segment built by a walk is folded as it is built, and one
+//! that is already a list is folded where it lies. This requires the empty arm to return the state
 //! unchanged and each step to preserve every other fold argument.
 
 use super::{
@@ -15,12 +16,23 @@ pub(super) struct Segments {
     pub(super) outer: Producer,
     arms: Range,
     step: Arm,
-    inner: FnId,
-    args: Range,
-    producer: Producer,
+    segment: Segment,
     prefix: usize,
     /// Whether the walk keeps what its accumulator starts with, in order.
     forward: bool,
+}
+
+/// Where a walk's next segment comes from.
+#[derive(Clone, Copy)]
+enum Segment {
+    /// A walk of its own, to join to the fold.
+    Built {
+        inner: FnId,
+        args: Range,
+        producer: Producer,
+    },
+    /// A list this local of the step holds.
+    Held(Atom),
 }
 
 /// How a walk's next segment, evaluated on its own, joins the output.
@@ -70,8 +82,11 @@ impl Fusion<'_> {
             None => self.forward_segment(id, acc, step),
         };
         let join = reverse.map_or(Join::Concatenated, Join::Reversed);
-        let joined = usize::from(onto_output.is_none());
-        let (inner, args, producer) = onto_output.or_else(|| self.segment(id, join, acc, step))?;
+        // What the step binds last builds or joins the segment.
+        let (segment, joined) = onto_output
+            .map(|segment| (segment, 1))
+            .or_else(|| self.segment(id, join, acc, step).map(|s| (s, 2)))
+            .or_else(|| Some((self.held(id, join, acc, step)?, 1)))?;
         Some(Segments {
             outer: Producer {
                 list,
@@ -80,23 +95,16 @@ impl Fusion<'_> {
             },
             arms,
             step,
-            inner,
-            args,
-            producer,
+            segment,
             forward: reverse.is_none(),
-            prefix: size - 1 - joined,
+            prefix: size - joined,
         })
     }
 
     // After fusing a map into a segmented walk the inner producer may
     // append directly to the running output. Only append preserves an
     // existing prefix, even when a prepend would work on an empty seed.
-    fn forward_segment(
-        &mut self,
-        id: FnId,
-        acc: usize,
-        step: Arm,
-    ) -> Option<(FnId, Range, Producer)> {
+    fn forward_segment(&mut self, id: FnId, acc: usize, step: Arm) -> Option<Segment> {
         let p = &*self.program;
         let body = step.body;
         let base = p.params(id).len() + p.fields(step.ctor).len();
@@ -117,7 +125,11 @@ impl Fusion<'_> {
             return None;
         }
         let producer = self.appending(inner)?;
-        (self.program.atoms(args)[producer.acc] == local(acc)).then_some((inner, args, producer))
+        (self.program.atoms(args)[producer.acc] == local(acc)).then_some(Segment::Built {
+            inner,
+            args,
+            producer,
+        })
     }
 
     // A nested walk preserves the incoming prefix only if each level
@@ -173,13 +185,7 @@ impl Fusion<'_> {
         Some((Some(reverse), acc))
     }
 
-    fn segment(
-        &mut self,
-        id: FnId,
-        join: Join,
-        acc: usize,
-        step: Arm,
-    ) -> Option<(FnId, Range, Producer)> {
+    fn segment(&mut self, id: FnId, join: Join, acc: usize, step: Arm) -> Option<Segment> {
         let p = &*self.program;
         let arity = p.params(id).len();
         let base = arity + p.fields(step.ctor).len();
@@ -215,7 +221,38 @@ impl Fusion<'_> {
             base,
             self.program.atoms(args)[producer.acc],
         )?;
-        Some((inner, args, producer))
+        Some(Segment::Built {
+            inner,
+            args,
+            producer,
+        })
+    }
+
+    /// A segment that is a list however it came about: one stored, or the
+    /// result of a branch.
+    fn held(&self, id: FnId, join: Join, acc: usize, step: Arm) -> Option<Segment> {
+        let p = &*self.program;
+        let base = p.params(id).len() + p.fields(step.ctor).len();
+        let body = step.body;
+        let (&joining, prefix) = p.bindings(body.bindings).split_last()?;
+        let Expr::Call(_, operands) = p.expr(joining) else {
+            return None;
+        };
+        let Expr::Call(again, next) = p.expr(body.tail) else {
+            return None;
+        };
+        let segment = p.atoms(operands).get(match join {
+            Join::Reversed(_) => 0,
+            Join::Concatenated => 1,
+        })?;
+        let joined = base + prefix.len();
+        (again == id
+            && segment.0.index() != acc
+            && self.joins(joining, join, acc, segment.0.index())
+            && p.atoms(next)[acc] == local(joined)
+            && self.reads(body, acc) == 1
+            && self.reads_after(body, base, joined) == 1)
+            .then_some(Segment::Held(*segment))
     }
 
     /// Whether `expr` joins the segment at one level to the accumulator.
@@ -258,7 +295,7 @@ impl Fusion<'_> {
         reader.is_some_and(|id| self.fold_state(id).is_some())
     }
 
-    fn fold_state(&mut self, id: FnId) -> Option<usize> {
+    pub(super) fn fold_state(&mut self, id: FnId) -> Option<usize> {
         let step = self.fold(id)?.step;
         let p = &*self.program;
         let Expr::Atom(Atom(state)) = p.expr(step.empty.tail) else {
@@ -316,13 +353,12 @@ impl Fusion<'_> {
         for &e in &bindings[..s.prefix] {
             locals.push(copy::expr(self.program, e, &locals, &mut scope, None));
         }
-        let source = OriginalCall::mapped(s.inner, self.program.atoms(s.args), &locals);
         let mut reader = OriginalCall {
             callee: pair.consumer,
             args: pair.c_locals.clone(),
         };
-        let combined = self.combine(&source, s.producer, &reader, 0, &mut scope);
-        reader.args[state] = combined.emit(self.program, &mut scope);
+        let folded = self.fold_segment(s.segment, &reader, &locals, &mut scope);
+        reader.args[state] = folded.emit(self.program, &mut scope);
         let Expr::Call(_, again) = self.program.expr(body.tail) else {
             unreachable!()
         };
@@ -336,5 +372,32 @@ impl Fusion<'_> {
         }
         .emit(self.program, &mut scope);
         copy::close(self.program, scope, result)
+    }
+
+    fn fold_segment(
+        &mut self,
+        segment: Segment,
+        reader: &OriginalCall,
+        locals: &[Atom],
+        scope: &mut Scope,
+    ) -> OriginalCall {
+        match segment {
+            Segment::Built {
+                inner,
+                args,
+                producer,
+            } => {
+                let source = OriginalCall::mapped(inner, self.program.atoms(args), locals);
+                self.combine(&source, producer, reader, 0, scope)
+            }
+            Segment::Held(list) => {
+                let mut args = reader.args.clone();
+                args[0] = locals[list.0.index()];
+                OriginalCall {
+                    callee: reader.callee,
+                    args,
+                }
+            }
+        }
     }
 }

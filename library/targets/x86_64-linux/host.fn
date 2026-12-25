@@ -230,6 +230,16 @@ Host : {
     Error(_) then host.exit!(1)
   )
 
+  # Writes the text followed by a newline to standard error. Ignores a failure
+  # to write, since there is nowhere left to report it.
+  #
+  # Use `host.stderr.write!` to handle the error yourself.
+  eprintln! : (Host, Str) => {}
+  eprintln!(host, text) -> (
+    _ = host.stderr.write!("${text}\n".to_utf8())
+    {}
+  )
+
   # Runs the app with the command-line arguments, prints its result followed
   # by a newline and exits.
   #

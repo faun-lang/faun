@@ -237,6 +237,8 @@ U16 : Nat.(
   expect U16.wrap(5).rotate_right(16) == 5
 
   # Counts the set bits.
+  #
+  # For the clear bits, count those set in the complement, `(!word).count_ones()`.
   count_ones : U16 -> Nat
   # Counted in place a pair, then a nibble, then a byte at a time, and the
   # bytes summed by one multiplication: Hacker's Delight's count, with no loop.
@@ -251,28 +253,6 @@ U16 : Nat.(
   expect U16.wrap(0xffff).count_ones() == 16
 
   expect U16.wrap(0x8000).count_ones() == 1
-
-  # Counts the clear bits.
-  #
-  # Zero gives 16, the width. See also `count_ones`.
-  count_zeros : U16 -> Nat
-  count_zeros(word) -> count_ones(!word)
-  expect U16.wrap(0x0580).count_zeros() == 13
-  expect U16.wrap(0).count_zeros() == 16
-  expect U16.wrap(0xffff).count_zeros() == 0
-
-  expect U16.wrap(0x8000).count_zeros() == 15
-
-  # Counts the set bits above the highest clear bit.
-  #
-  # A word with every bit set gives 16, the width. See also `leading_zeros`.
-  leading_ones : U16 -> Nat
-  leading_ones(word) -> leading_zeros(!word)
-  expect U16.wrap(0xfff8).leading_ones() == 13
-  expect U16.wrap(0).leading_ones() == 0
-  expect U16.wrap(0xffff).leading_ones() == 16
-
-  expect U16.wrap(0x8000).leading_ones() == 1
 
   # Counts the clear bits above the highest set bit.
   #
@@ -291,20 +271,9 @@ U16 : Nat.(
   expect U16.wrap(1).leading_zeros() == 15
   expect U16.wrap(0x8000).leading_zeros() == 0
 
-  # Counts the set bits below the lowest clear bit.
-  #
-  # A word with every bit set gives 16, the width. See also `trailing_zeros`.
-  trailing_ones : U16 -> Nat
-  trailing_ones(word) -> trailing_zeros(!word)
-  expect U16.wrap(0x1fff).trailing_ones() == 13
-  expect U16.wrap(0).trailing_ones() == 0
-  expect U16.wrap(0xffff).trailing_ones() == 16
-
-  expect U16.wrap(1).trailing_ones() == 1
-
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
-  # Zero has no bit set, so it gives 16, the width. See also `trailing_ones`.
+  # Zero has no bit set, so it gives 16, the width. See also `leading_zeros`.
   trailing_zeros : U16 -> Nat
   # Subtracting one sets every bit below the lowest set bit, and the complement
   # has only those of them that were clear.

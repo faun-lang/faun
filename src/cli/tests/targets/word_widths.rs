@@ -53,7 +53,7 @@ const OPERATIONS: [Operation; 22] = [
         rust: |x| x.leading_zeros_of(x.value),
     },
     Operation {
-        faun: "x.leading_ones()",
+        faun: "(!x).leading_zeros()",
         rust: |x| x.leading_zeros_of(x.not()),
     },
     Operation {
@@ -61,7 +61,7 @@ const OPERATIONS: [Operation; 22] = [
         rust: |x| u64::from(x.value.trailing_zeros()).min(x.bits),
     },
     Operation {
-        faun: "x.trailing_ones()",
+        faun: "(!x).trailing_zeros()",
         rust: |x| u64::from(x.value.trailing_ones()),
     },
     Operation {
@@ -69,7 +69,7 @@ const OPERATIONS: [Operation; 22] = [
         rust: |x| u64::from(x.value.count_ones()),
     },
     Operation {
-        faun: "x.count_zeros()",
+        faun: "(!x).count_ones()",
         rust: |x| u64::from(x.not().count_ones()),
     },
     Operation {
