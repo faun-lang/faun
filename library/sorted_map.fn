@@ -3,15 +3,9 @@
 # The key's `compare` determines the order. See also `Map` for entries in
 # insertion order.
 
-# The representation is an AVL tree, and that sentence belongs only here: the
-# constructors are not exported, so callers build through `empty`/`insert`/
-# `of_list` and observe through `get`/`size`/`to_list`. Every observation is
-# stated in key order, which any ordered representation can honour — swapping
-# the tree for a B-tree is this file's business alone.
-#
-# `equals` compares contents, by `to_list`: two maps with the same entries
-# may have different shapes (insertion order decides), so the trees
-# themselves are never compared.
+# An AVL tree. Its constructors are private, so another ordered tree could
+# replace it. Insertion order decides its shape, so `equals` compares the
+# entries rather than the trees.
 
 import bounds {Equatable, Ordered, Printable}
 

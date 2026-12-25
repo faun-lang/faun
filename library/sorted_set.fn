@@ -3,10 +3,7 @@
 # The member's `compare` determines the order. See also `Set` for members in
 # insertion order.
 
-# A SortedMap whose keys are the members. The wrapper is private, so what the map carries beside each key is
-# nobody's business — and the balancing, the key-order observation, and any
-# future change of representation are inherited from SortedMap rather than
-# maintained twice.
+# A `SortedMap` whose keys are the members, so that only it balances a tree.
 
 import sorted_map {SortedMap}
 import bounds {Equatable, Ordered, Printable}

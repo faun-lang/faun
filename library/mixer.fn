@@ -1,10 +1,6 @@
-# The standard library's own hasher, and what only its own containers may
-# do with one: start it from a seed and read its digest. The standard
-# package exports the type alone, so a program can bound a key over `Map`
-# by `k.hash_into : (k, Mixer) -> Mixer`; its wrapper is private, and
-# neither a seed nor a digest is exported, so a program feeds one through
-# the write methods and nothing else, and how it mixes, and the digest it
-# yields, are free to change without changing any program.
+# Only the type is exported from the standard library, so a program can write to
+# a `Mixer` but neither start one nor read its digest. The mixing can therefore
+# change without changing any program.
 
 export {Mixer, mixer_seeded, mixer_finish}
 
