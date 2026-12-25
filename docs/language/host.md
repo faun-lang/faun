@@ -49,7 +49,7 @@ And in every contract:
 | windows of pixels, keys, pointer    | yes   | yes   |         |      |       |
 | sound                               | yes   |       |         |      |       |
 | cores, workers, channels            | yes   |       |         |      |       |
-| [tasks](../tasks.md)               | yes   |       |         |      |       |
+| [tasks](../tasks.md)                | yes   | yes   |         |      |       |
 
 The NES has a picture and a controller, and the board has pins and a timer.
 
