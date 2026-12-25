@@ -13,7 +13,7 @@ use super::super::distance::LOOP_EXIT_COST;
 use super::super::flow::{Loops, Predecessor};
 use super::super::liveness::LiveSet;
 use super::super::states::Spot;
-use super::super::{BlockPoints, Constraint, InstId, Rounds, VReg};
+use super::super::{BlockPoints, Constraint, Input, InstId, Rounds, VReg};
 use super::Walk;
 use super::entry::SOON;
 use crate::{RegSet, Register};
@@ -267,7 +267,8 @@ impl<'a, R: Register> Walk<'a, R> {
                 self.placement.set(value, Spot::Register(free));
                 continue;
             }
-            if !overwritten.contains(current) || wanted.contains(current) {
+            let disturbed = overwritten.intersection(self.disturbing(value, spanned));
+            if !disturbed.contains(current) || wanted.contains(current) {
                 continue;
             }
             if let Some(free) = self.free_register(self.home(value).without(overwritten)) {
@@ -278,18 +279,34 @@ impl<'a, R: Register> Walk<'a, R> {
         }
     }
 
+    /// The registers that are overwritten while `value` is live. For a
+    /// parameter of the loop's head, this includes the registers that are
+    /// overwritten while its value for the next iteration is live.
+    fn disturbing(&self, value: VReg, spanned: Span<'a>) -> RegSet {
+        let Input { code, flow, .. } = self.input;
+        let head = spanned.head.block;
+        let mut disturbing = self.hazards[value.index()];
+        if let Some(at) = code.params(head).iter().position(|&param| param == value) {
+            for edge in flow.incoming[head.index()]
+                .iter()
+                .filter(|edge| edge.closes_loop)
+            {
+                disturbing |= self.hazards[code.args(edge.args)[at].index()];
+            }
+        }
+        disturbing
+    }
+
     /// The registers that the loop's instructions overwrite: those of calls,
-    /// scratch registers, and fixed result registers.
+    /// scratch registers, and fixed operand and result registers.
     fn overwritten_in(&self, spanned: Span<'a>) -> RegSet {
         let code = self.input.code;
         let mut overwritten = RegSet::EMPTY;
         for id in spanned.instructions() {
             let inst = &code.instructions[id];
-            overwritten |= self.called.clobbers()[id].union(inst.scratch);
-            if let Some(Constraint::Fixed(reg)) = code.result_spec(inst).map(|spec| spec.constraint)
-            {
-                overwritten.insert(reg);
-            }
+            overwritten |= self.called.clobbers()[id]
+                .union(inst.scratch)
+                .union(code.fixed_registers(inst));
         }
         overwritten
     }
