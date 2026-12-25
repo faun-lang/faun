@@ -1,4 +1,21 @@
-//! Folds of an instruction into the ones written just before it.
+//! Shorter code for an operation, from the instructions before it.
+//!
+//! Lowering writes one operation at a time. Here `5` has a register of its own
+//! until the addition that reads it, which can take it as an immediate:
+//!
+//! ```text
+//! mov ecx, 5            add rax, 5
+//! add rax, rcx
+//! ```
+//!
+//! So the addition calls [`Assembler::fold_alu_immediate`] first. It finds the
+//! `mov`, removes it, writes `add rax, 5` and returns true. A fold that finds
+//! nothing changes nothing, and lowering then writes the usual instruction.
+//!
+//! The caller has to know that nothing else reads the register whose value is
+//! folded, because the instruction that wrote it goes. The folds check the
+//! rest: that the value is still there, and that no jump can land between the
+//! two instructions.
 
 use faun_regalloc::RegSet;
 
@@ -8,111 +25,50 @@ use crate::machine::{
     RegisterWidth, ShiftDirection,
 };
 
+/// How many instructions a fold looks back through. A loop that loads an
+/// element and then computes what to multiply it by can have ten instructions
+/// between the two.
+const REACH: usize = 16;
+
+/// Constants.
 impl Assembler {
-    pub(crate) fn narrow(&mut self, target: Reg, bits: u16) {
-        if !self.code.labelled_from(self.code.insts().len())
-            && bits == 32
-            && let Some(Inst::Alu { op, dst, bits, .. } | Inst::AluImmediate { op, dst, bits, .. }) =
-                self.code.insts_mut().last_mut()
-            && *dst == target
-            && op.writes_plain_result()
-        {
-            // A 32-bit result clears the high half. The low half is the same
-            // even for an immediate sign-extended to 64 bits.
-            *bits = 32;
-            return;
-        }
-        if !self.code.labelled_from(self.code.insts().len())
-            && bits == 32
-            && let Some(Inst::Add3 { dst, width, .. }) = self.code.insts_mut().last_mut()
-            && *dst == target
-        {
-            *width = RegisterWidth::Low32;
-            return;
-        }
-        self.push(Inst::Narrow { dst: target, bits });
-    }
-
-    /// Tests the low `bits` of what `dst` was just copied from, in place of
-    /// the copy, for a `dst` nothing reads but the flags. Whether it did:
-    /// the flags then say `NotEqual` where those bits are not all zero.
-    pub(crate) fn test_low_bits_of_copied(&mut self, dst: Reg, bits: u16) -> bool {
-        let len = self.code.insts().len();
-        let Some(&Inst::Move { dst: copy, src, .. }) = self.code.insts().last() else {
+    /// Writes `dst = dst op constant`, if `src` holds a constant.
+    pub(crate) fn fold_alu_immediate(&mut self, op: Alu, dst: Reg, src: Reg, bits: u16) -> bool {
+        let Some(immediate) = self.take_constant(src, bits) else {
             return false;
         };
-        if copy != dst || !(1..=7).contains(&bits) || src.is_xmm() || self.code.labelled_from(len) {
-            return false;
+        if op == Alu::Compare && immediate == 0 {
+            // This sets the same flags and is shorter.
+            self.alu(Alu::Test, dst, dst, bits);
+        } else if op != Alu::Add || !self.add_to_scale(dst, immediate, bits) {
+            self.alu_immediate(op, dst, immediate, bits);
         }
-        self.remove(len - 1);
-        self.push(Inst::TestLowBits { src, bits });
         true
     }
 
-    pub(crate) fn shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
-        if direction == ShiftDirection::Left && by == 1 && bits > 32 && self.double_copied(dst) {
-            return;
+    /// Writes `dst = base + constant`, if `src` holds a constant.
+    pub(crate) fn fold_add3(&mut self, dst: Reg, base: Reg, src: Reg, bits: u16) -> bool {
+        if base == src {
+            return false;
         }
-        self.push(Inst::Shift {
-            direction,
-            dst,
-            by,
-            bits,
-        });
-    }
-
-    /// Doubles what `dst` was just copied from into `dst`, in place of the
-    /// copy, as one `lea`. Whether it did.
-    fn double_copied(&mut self, dst: Reg) -> bool {
-        let Some(src) = self.copied_before(dst, self.code.insts().len()) else {
+        let Some(plus) = self.take_constant(src, bits) else {
             return false;
         };
-        self.remove(self.code.insts().len() - 1);
-        self.add3(dst, src, Some(src), 0);
+        self.sum(dst, base, None, plus, bits);
         true
     }
 
-    /// The register the instruction before `end` copied the word in `dst`
-    /// from.
-    fn copied_before(&self, dst: Reg, end: usize) -> Option<Reg> {
-        let Some(&Inst::Move {
-            dst: copy,
-            src,
-            width: RegisterWidth::Word,
-        }) = self.code.insts()[..end].last()
-        else {
-            return None;
-        };
-        (copy == dst && !src.is_xmm() && !self.code.labelled_from(end)).then_some(src)
-    }
-
-    /// Makes a copy into `dst` and the constant just subtracted from it one
-    /// `lea`, which sets no flags.
-    pub(crate) fn subtract_from_copied(&mut self, dst: Reg) {
-        let len = self.code.insts().len();
-        if let Some(&Inst::AluImmediate {
-            op: Alu::Subtract,
-            dst: from,
-            immediate,
-            bits: 33..,
-        }) = self.code.insts().last()
-            && from == dst
-            && let Some(plus) = immediate.checked_neg()
-            && let Some(base) = self.copied_before(dst, len - 1)
-        {
-            self.remove(len - 1);
-            self.remove(len - 2);
-            self.add3(dst, base, None, plus);
-        }
-    }
-
-    /// Returns whether the constant just written into `src` could be folded
-    /// into the multiply as an immediate.
+    /// Writes `dst = dst * constant`, if `src` holds a constant.
     pub(crate) fn fold_multiply_immediate(&mut self, dst: Reg, src: Reg, bits: u16) -> bool {
-        let Some(immediate) = self.remove_written_constant(src, bits) else {
+        let Some(immediate) = self.take_constant(src, bits) else {
             return false;
         };
-        let src = self.multiply_source(dst, bits);
+        let copied = if bits > 32 {
+            self.take_copied(dst)
+        } else {
+            None
+        };
+        let src = copied.unwrap_or(dst);
         self.push(match immediate {
             3 | 5 | 9 => Inst::Scale {
                 dst,
@@ -131,139 +87,167 @@ impl Assembler {
         true
     }
 
-    /// A copy immediately before a multiply can feed its source register
-    /// directly. A label can also reach the multiply with the copy skipped,
-    /// and `imul` cannot read an XMM register, where the allocator may keep
-    /// an integer.
-    fn multiply_source(&mut self, dst: Reg, bits: u16) -> Reg {
-        let insts = self.code.insts();
-        let Some(&Inst::Move {
-            dst: copied,
-            src,
-            width,
-        }) = insts.last()
-        else {
-            return dst;
+    /// Stores a constant, if `src` holds one.
+    pub(crate) fn fold_store_immediate(
+        &mut self,
+        width: MemoryWidth,
+        src: Reg,
+        address: Address,
+        displacement: i32,
+    ) -> bool {
+        let bits = match width {
+            MemoryWidth::Word => 64,
+            _ => 32,
         };
-        let at = insts.len() - 1;
-        if copied != dst
-            || width != RegisterWidth::Word
-            || bits <= 32
-            || src.is_xmm()
-            || self.code.labelled_from(at + 1)
-        {
-            return dst;
-        }
-        self.remove(at);
-        src
+        let Some(immediate) = self.take_constant(src, bits) else {
+            return false;
+        };
+        let Address { base, index, scale } = address;
+        self.push(Inst::StoreImmediate {
+            width,
+            base,
+            index,
+            scale,
+            displacement,
+            immediate,
+        });
+        true
     }
 
-    /// Finds the last instruction that reads or writes `reg`, if the code from
-    /// there on has no label, jump or call. That instruction can then move to
-    /// the end, as far as `reg` is concerned.
-    fn last_touch(&self, reg: Reg) -> Option<usize> {
-        let insts = self.code.insts();
-        let recent = insts.len().saturating_sub(REACH)..insts.len();
-        let at = recent.rev().find(|&at| insts[at].effects().touches(reg))?;
-        (!self.code.labelled_from(at + 1)).then_some(at)
+    /// Compares zero with `right`, if `zero` was just set to zero. The flags
+    /// are then `NotEqual` where zero is below `right`.
+    pub(crate) fn fold_zero_below(&mut self, zero: Reg, right: Reg, bits: u16) -> bool {
+        if zero == right || self.last() != Some(Inst::XorSelf { dst: zero }) {
+            return false;
+        }
+        self.remove_last();
+        self.alu(Alu::Test, right, right, bits);
+        true
+    }
+
+    /// Compares `dst` with `src`, if `src` was just set to the number whose
+    /// only one bit is the sign bit. The flags are then `NotSign` where `dst`
+    /// is below it.
+    pub(crate) fn fold_below_sign_bit(&mut self, dst: Reg, src: Reg, bits: u16) -> bool {
+        let sign_bit = match self.last() {
+            Some(Inst::MoveImmediate32 { dst, value }) if bits == 32 => {
+                dst == src && value == 1 << 31
+            }
+            Some(Inst::MoveImmediate64 { dst, value }) if bits == 64 => {
+                dst == src && value == 1 << 63
+            }
+            _ => false,
+        };
+        if !sign_bit || src == dst {
+            return false;
+        }
+        self.remove_last();
+        self.alu(Alu::Test, dst, dst, bits);
+        true
     }
 
     /// Removes the load of a float constant into `src` and returns the
-    /// constant. The caller must be the only reader of `src`.
+    /// constant.
     pub(crate) fn fold_float_constant(&mut self, src: Reg) -> Option<u64> {
-        let at = self.last_touch(src)?;
-        let Inst::LoadConstant { value, .. } = self.code.insts()[at] else {
+        let block = self.code.since_label();
+        let at = last_touch(block, src)?;
+        let Inst::LoadConstant { value, .. } = block[at] else {
             return None;
         };
         self.remove(at);
         Some(value)
     }
 
-    /// Finds the load that wrote `loaded`, if the next instruction can read
-    /// the same memory itself. No instruction since the load may write memory or
-    /// use `loaded`.
-    ///
-    /// Adding a constant to a register of the address is fine. After
-    /// `mov eax, [rcx]` and `add rcx, 8`, the same number is at `[rcx - 8]`.
-    fn load_of(&self, loaded: Reg) -> Option<(usize, MemoryWidth, Memory)> {
-        let at = self.last_touch(loaded)?;
-        let (load, since) = self.code.insts()[at..].split_first()?;
-        let (width, memory) = memory_loaded(load, loaded)?;
-        let mut added = Vec::new();
-        let mut written = RegSet::EMPTY;
-        for inst in since {
-            let effects = inst.effects();
-            if effects.writes_memory {
-                return None;
+    /// Removes the instructions that set `src` to a constant and returns the
+    /// constant, if an operation on `bits` can take it as an immediate.
+    fn take_constant(&mut self, src: Reg, bits: u16) -> Option<i32> {
+        let block = self.code.since_label();
+        let at = last_touch(block, src)?;
+        let constant = match block[at] {
+            Inst::XorSelf { .. } => 0,
+            Inst::MoveSignExtendedImmediate32 { value, .. } => value,
+            // The processor extends the sign of an immediate to 64 bits.
+            Inst::MoveImmediate32 { value, .. }
+                if bits <= 32 || value <= i32::MAX.cast_unsigned() =>
+            {
+                value.cast_signed()
             }
-            match constant_added(inst) {
-                Some(sum) => added.push(sum),
-                None => written |= effects.writes,
+            Inst::Pop { .. } => {
+                let push = at.checked_sub(1)?;
+                let Inst::PushImmediate(value) = block[push] else {
+                    return None;
+                };
+                self.remove(at);
+                self.remove(push);
+                return Some(value.into());
             }
-        }
-        if written.intersects(memory.registers()) {
-            return None;
-        }
-        Some((at, width, memory.before(&added)?))
+            _ => return None,
+        };
+        self.remove(at);
+        Some(constant)
     }
 
-    /// Where the load that wrote `loaded`, for the next instruction alone,
-    /// read it, once that instruction is to read the memory itself.
+    /// Adds a constant to the product that the last instruction wrote to
+    /// `dst`, if that instruction can also add.
+    fn add_to_scale(&mut self, dst: Reg, constant: i32, bits: u16) -> bool {
+        if let Some(Inst::Scale {
+            dst: product,
+            plus,
+            bits: scaled,
+            ..
+        }) = self.last_mut()
+            && *product == dst
+            && *scaled == bits
+            && let Some(sum) = plus.checked_add(constant)
+        {
+            *plus = sum;
+            return true;
+        }
+        false
+    }
+}
+
+/// Loads.
+impl Assembler {
+    /// Removes the load that wrote a float of `bits` to `loaded`, and returns
+    /// the address and displacement it read.
     pub(crate) fn fold_float_load(&mut self, loaded: Reg, bits: u16) -> Option<(Address, i32)> {
-        let (at, width, memory) = self.load_of(loaded)?;
-        // A binary32 operation reads the low half of a word.
-        let holds = width == MemoryWidth::Word || (width == MemoryWidth::Bits32 && bits == 32);
-        let Memory::At(address, displacement) = memory else {
+        let load = Load::into(loaded, self.code.since_label())?;
+        let Memory::At(address, displacement) = load.memory else {
             return None;
         };
-        if !holds {
+        let holds_float = match load.width {
+            MemoryWidth::Word => true,
+            MemoryWidth::Bits32 => bits == 32,
+            MemoryWidth::Bits16 | MemoryWidth::Byte => false,
+        };
+        if !holds_float {
             return None;
         }
-        self.remove(at);
+        self.remove(load.at);
         Some((address, displacement))
     }
 
-    /// Compare the number a load wrote to `loaded`, for this comparison
-    /// alone, in memory instead.
+    /// Compares a number in memory with `against`, if a load wrote the number
+    /// to `loaded`.
     pub(crate) fn fold_compared_load(&mut self, loaded: Reg, against: Against, bits: u16) -> bool {
-        let Some((at, width, memory)) = self.load_of(loaded) else {
+        let Some(load) = Load::into(loaded, self.code.since_label()) else {
             return false;
         };
-        let compared = RegisterWidth::of(bits);
-        let width = match (memory, compared) {
-            (Memory::Frame(_), RegisterWidth::Low32) => MemoryWidth::Bits32,
-            _ => width,
-        };
-        // A narrower load cleared the bits above it, so what it is compared
-        // with must have none there either.
-        let holds = match (width, against) {
-            (MemoryWidth::Word, _) => compared == RegisterWidth::Word,
-            (MemoryWidth::Bits32, Against::Immediate(immediate)) => {
-                compared == RegisterWidth::Low32 || immediate >= 0
-            }
-            // A longer immediate would change the length of the instruction
-            // by its prefix, which decodes slowly.
-            (MemoryWidth::Bits16, Against::Immediate(immediate)) => (0..=0x7F).contains(&immediate),
-            (MemoryWidth::Byte, Against::Immediate(immediate)) => (0..=0xFF).contains(&immediate),
-            (MemoryWidth::Bits32, _) => bits <= 32,
-            (MemoryWidth::Bits16, _) => bits <= 16,
-            (MemoryWidth::Byte, _) => bits <= 8,
-        };
-        if !holds {
+        let Some(width) = load.width_compared(against, bits) else {
             return false;
-        }
-        self.remove(at);
-        self.compare_memory(width, memory, against);
+        };
+        self.remove(load.at);
+        self.compare_memory(width, load.memory, against);
         true
     }
 
-    /// As [`Self::fold_compared_load`], for the comparison with an immediate
+    /// Does the same for the comparison of `loaded` with a constant that was
     /// just written.
     pub(crate) fn fold_compared_immediate(&mut self, loaded: Reg) -> bool {
-        let Some(end) = self.code.insts().len().checked_sub(1) else {
+        let Some((&compare, before)) = self.code.since_label().split_last() else {
             return false;
         };
-        let compare = self.code.insts()[end];
         let (immediate, bits) = match compare {
             Inst::Alu {
                 op: Alu::Test,
@@ -279,274 +263,183 @@ impl Assembler {
             } if dst == loaded => (immediate, bits),
             _ => return false,
         };
-        if self.code.labelled_from(end) {
+        let against = Against::Immediate(immediate);
+        let Some(load) = Load::into(loaded, before) else {
             return false;
+        };
+        let Some(width) = load.width_compared(against, bits) else {
+            return false;
+        };
+        self.remove_last();
+        self.remove(load.at);
+        self.compare_memory(width, load.memory, against);
+        true
+    }
+}
+
+/// Copies and narrowing.
+impl Assembler {
+    /// Clears the bits of `target` from `bits` up.
+    pub(crate) fn narrow(&mut self, target: Reg, bits: u16) {
+        // An instruction on the low 32 bits clears the rest.
+        if bits == 32 {
+            match self.last_mut() {
+                Some(
+                    Inst::Alu { op, dst, bits, .. } | Inst::AluImmediate { op, dst, bits, .. },
+                ) if *dst == target && op.writes_plain_result() => {
+                    *bits = 32;
+                    return;
+                }
+                Some(Inst::Add3 { dst, width, .. }) if *dst == target => {
+                    *width = RegisterWidth::Low32;
+                    return;
+                }
+                _ => {}
+            }
         }
-        self.remove(end);
-        let folded = self.fold_compared_load(loaded, Against::Immediate(immediate), bits);
-        if !folded {
-            self.push(compare);
-        }
-        folded
+        self.push(Inst::Narrow { dst: target, bits });
     }
 
-    /// The exit keeps only the low byte of the status.
-    ///
-    /// A narrowing to fewer bits removes more than the exit does, so it stays.
-    pub(crate) fn omit_redundant_exit_narrow(&mut self) {
-        let len = self.code.insts().len();
-        match self.code.insts().get(len.saturating_sub(2)..) {
-            Some(
-                [
-                    Inst::Narrow {
-                        dst: narrowed,
-                        bits,
-                    },
-                    Inst::Move {
-                        dst: Reg::Rdi,
-                        src,
-                        width: RegisterWidth::Word,
-                    },
-                ],
-            ) if narrowed == src && *bits == 8 => {
-                self.remove(len - 2);
-                let Some(Inst::Move { width, .. }) = self.code.insts_mut().last_mut() else {
-                    unreachable!("the matched exit transfer remains last");
-                };
-                *width = RegisterWidth::Low32;
-            }
-            _ if matches!(
-                self.code.insts().last(),
-                Some(Inst::Narrow {
-                    dst: Reg::Rdi,
-                    bits: 8
-                })
-            ) =>
-            {
-                self.remove(len - 1);
-            }
-            _ => {}
-        }
-    }
-
-    /// Zero is below a register exactly when the register is not zero.
-    ///
-    /// After a fold, the flags say `NotEqual` where zero was below.
-    pub(crate) fn fold_zero_below(&mut self, zero: Reg, right: Reg, bits: u16) -> bool {
-        let len = self.code.insts().len();
-        if self.code.labelled_from(len) {
+    /// Tests the low `bits` of a register that was just copied to `dst`, and
+    /// removes the copy. The flags are then `NotEqual` where one of the bits
+    /// is set.
+    pub(crate) fn test_low_bits_of_copied(&mut self, dst: Reg, bits: u16) -> bool {
+        // `test` has a short form for a byte whose sign extends to zeros.
+        if !(1..=7).contains(&bits) {
             return false;
         }
-        match self.code.insts().last() {
-            Some(&Inst::XorSelf { dst }) if dst == zero && zero != right => {
-                self.remove(len - 1);
-                self.alu(Alu::Test, right, right, bits);
+        match self.last() {
+            Some(Inst::Move { dst: copy, src, .. }) if copy == dst && !src.is_xmm() => {
+                self.remove_last();
+                self.push(Inst::TestLowBits { src, bits });
                 true
             }
             _ => false,
         }
     }
 
-    /// Whether the instruction just written added `addend` into `sum`, so
-    /// the carry says `sum` is below `addend`, as a comparison would.
-    pub(crate) fn is_carry_of_sum(&self, sum: Reg, addend: Reg, bits: u16) -> bool {
-        let len = self.code.insts().len();
-        matches!(
-            self.code.insts().last(),
-            Some(&Inst::Alu { op: Alu::Add, dst, src, bits: width })
-                if dst == sum && src == addend && dst != src && width == bits
-        ) && !self.code.labelled_from(len)
-    }
-
-    /// An unsigned word is below its high bit alone when its sign bit is clear.
-    ///
-    /// The caller checks that the comparison is the only use of the constant.
-    pub(crate) fn fold_below_sign_bit(&mut self, dst: Reg, src: Reg, bits: u16) -> bool {
-        let len = self.code.insts().len();
-        let Some(last) = self.code.insts().last() else {
-            return false;
-        };
-        let (mask_reg, mask) = match (*last, bits) {
-            (Inst::MoveImmediate32 { dst, value }, 32) => (dst, u64::from(value)),
-            (Inst::MoveImmediate64 { dst, value }, 64) => (dst, value),
-            _ => return false,
-        };
-        if mask_reg != src || src == dst || mask != 1 << (bits - 1) || self.code.labelled_from(len)
+    pub(crate) fn shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
+        if direction == ShiftDirection::Left
+            && by == 1
+            && bits > 32
+            && let Some(src) = self.take_copied(dst)
         {
-            return false;
+            self.add3(dst, src, Some(src), 0);
+            return;
         }
-        self.remove(len - 1);
-        self.alu(Alu::Test, dst, dst, bits);
-        true
-    }
-
-    pub(crate) fn fold_add3(&mut self, dst: Reg, base: Reg, constant: Reg, bits: u16) -> bool {
-        if base == constant {
-            return false;
-        }
-        let Some(plus) = self.remove_written_constant(constant, bits) else {
-            return false;
-        };
-        self.sum(dst, base, None, plus, bits);
-        true
-    }
-
-    pub(crate) fn fold_alu_immediate(&mut self, op: Alu, dst: Reg, src: Reg, bits: u16) -> bool {
-        let len = self.code.insts().len();
-        // A test of a register against itself sets the same flags as a
-        // comparison with zero and needs no immediate.
-        if op == Alu::Compare
-            && let Some(&Inst::XorSelf { dst: materialized }) = self.code.insts().last()
-            && materialized == src
-        {
-            self.remove(len - 1);
-            self.push(Inst::Alu {
-                op: Alu::Test,
-                dst,
-                src: dst,
-                bits,
-            });
-            return true;
-        }
-        let Some(immediate) = self.remove_written_constant(src, bits) else {
-            return false;
-        };
-        if op == Alu::Add && self.displace_scale(dst, immediate, bits) {
-            return true;
-        }
-        self.push(Inst::AluImmediate {
-            op,
+        self.push(Inst::Shift {
+            direction,
             dst,
-            immediate,
+            by,
             bits,
         });
-        true
     }
 
-    /// Removes the instructions that wrote a constant into `src` and returns
-    /// the constant. The caller must be the only reader of `src`.
-    ///
-    /// The allocator often spills the register that an operation is about to
-    /// overwrite, so there can be a store between the constant and its reader.
-    fn remove_written_constant(&mut self, src: Reg, bits: u16) -> Option<i32> {
-        let last = self.last_touch(src)?;
-        let WrittenConstant {
-            instructions,
-            immediate,
-        } = written_constant(&self.code.insts()[..=last], src, bits)?;
-        let first = last + 1 - instructions;
-        // A jump to `first` still works. A jump to `last` would skip the push.
-        if self.code.labelled_from(first + 1) {
-            return None;
-        }
-        for at in (first..=last).rev() {
-            self.remove(at);
-        }
-        Some(immediate)
-    }
-
-    /// Storing the constant itself needs one instruction and no register.
-    pub(crate) fn fold_store_immediate(
-        &mut self,
-        width: MemoryWidth,
-        src: Reg,
-        address: Address,
-        displacement: i32,
-    ) -> bool {
-        let len = self.code.insts().len();
-        // A jump to the constant enters the store in its place.
-        if self.code.labelled_from(len) || src.is_xmm() {
-            return false;
-        }
-        let bits = match width {
-            MemoryWidth::Word => 64,
-            _ => 32,
-        };
-        let immediate = if matches!(self.code.insts().last(), Some(&Inst::XorSelf { dst }) if dst == src)
+    /// Merges a copy to `dst` and the subtraction of a constant from it, if
+    /// they are the last two instructions. The result sets no flags.
+    pub(crate) fn subtract_from_copied(&mut self, dst: Reg) {
+        if let [
+            ..,
+            Inst::Move {
+                dst: copy,
+                src,
+                width: RegisterWidth::Word,
+            },
+            Inst::AluImmediate {
+                op: Alu::Subtract,
+                dst: from,
+                immediate,
+                bits: 33..,
+            },
+        ] = *self.code.since_label()
+            && copy == dst
+            && from == dst
+            && !src.is_xmm()
+            && let Some(plus) = immediate.checked_neg()
         {
-            self.remove(len - 1);
-            0
-        } else if let Some(immediate) = self.remove_written_constant(src, bits) {
-            immediate
-        } else {
-            return false;
-        };
-        let Address { base, index, scale } = address;
-        self.push(Inst::StoreImmediate {
-            width,
-            base,
-            index,
-            scale,
-            displacement,
-            immediate,
-        });
-        true
+            self.remove_last();
+            self.remove_last();
+            self.add3(dst, src, None, plus);
+        }
     }
 
-    fn displace_scale(&mut self, dst: Reg, immediate: i32, bits: u16) -> bool {
-        let len = self.code.insts().len();
-        if len == 0 || self.code.labelled_from(len) {
-            return false;
+    /// Removes a narrowing of the exit status to a byte, since the system
+    /// does the same.
+    pub(crate) fn omit_redundant_exit_narrow(&mut self) {
+        match *self.code.since_label() {
+            [
+                ..,
+                Inst::Narrow {
+                    dst: Reg::Rdi,
+                    bits: 8,
+                },
+            ] => self.remove_last(),
+            [
+                ..,
+                Inst::Narrow { dst, bits: 8 },
+                Inst::Move {
+                    dst: Reg::Rdi,
+                    src,
+                    width: RegisterWidth::Word,
+                },
+            ] if dst == src => {
+                self.remove_last();
+                self.remove_last();
+                self.mov_reg(Reg::Rdi, src, RegisterWidth::Low32);
+            }
+            _ => {}
         }
-        let Some(Inst::Scale {
-            dst: scaled_dst,
-            plus,
-            bits: scaled,
-            ..
-        }) = self.code.insts_mut().last_mut()
-        else {
-            return false;
-        };
-        let Some(sum) = plus.checked_add(immediate) else {
-            return false;
-        };
-        if *scaled_dst != dst || *scaled != bits {
-            return false;
-        }
-        *plus = sum;
-        true
     }
 
-    /// The call counts only where nothing may land after it, so that what
-    /// follows always follows the call.
-    pub(crate) fn last_call(&self) -> Option<Label> {
-        let at = self.code.insts().len().checked_sub(1)?;
-        match self.code.insts()[at] {
-            Inst::Call { target } if !self.code.labelled_from(at + 1) => Some(target),
+    /// Removes the last instruction and returns `src`, if the instruction
+    /// copied all of the general register `src` to `dst`.
+    fn take_copied(&mut self, dst: Reg) -> Option<Reg> {
+        match self.last()? {
+            Inst::Move {
+                dst: copy,
+                src,
+                width: RegisterWidth::Word,
+            } if copy == dst && !src.is_xmm() => {
+                self.remove_last();
+                Some(src)
+            }
             _ => None,
         }
     }
+}
 
-    pub(crate) fn remove_last_call(&mut self) {
-        let at = self.code.insts().len() - 1;
-        debug_assert!(matches!(self.code.insts()[at], Inst::Call { .. }));
-        self.remove(at);
-    }
-
-    /// The condition the flags already give for the low `bits` of `reg` not
-    /// being zero, which a branch reads rather than testing `reg` again.
+/// Flags.
+impl Assembler {
+    /// The condition that holds where the low `bits` of `reg` are not zero, if
+    /// the flags already show it.
     pub(crate) fn nonzero_by_flags(&self, reg: Reg, bits: u16) -> Option<Condition> {
-        self.nonzero_by_flags_at(self.code.insts().len(), reg, bits)
+        nonzero_by_flags(self.code.since_label(), reg, bits)
     }
 
-    fn nonzero_by_flags_at(&self, end: usize, reg: Reg, tested: u16) -> Option<Condition> {
-        let at = self.flags_writer(reg, end)?;
-        let says_zero = match self.code.insts()[at] {
-            Inst::SetIf { condition, .. } => return Some(condition),
-            Inst::Narrow { bits, .. } => Narrowing::of(bits).sets_flags(),
-            Inst::Alu { op, bits, .. } | Inst::AluImmediate { op, bits, .. } => {
-                can_skip_zero_test(op, bits, tested)
-            }
-            Inst::Shift { by, bits, .. } => shift_sets_zero(by, bits, tested),
-            _ => false,
+    /// Removes a test of `reg` against itself if the flags already show
+    /// whether `reg` is zero. The carry flag can be different afterwards.
+    pub(crate) fn drop_zero_test(&mut self, reg: Reg, bits: u16) -> bool {
+        let Some((&last, before)) = self.code.since_label().split_last() else {
+            return false;
         };
-        says_zero.then_some(Condition::NotEqual)
+        let test = Inst::Alu {
+            op: Alu::Test,
+            dst: reg,
+            src: reg,
+            bits,
+        };
+        let redundant =
+            last == test && nonzero_by_flags(before, reg, bits) == Some(Condition::NotEqual);
+        if redundant {
+            self.remove_last();
+        }
+        redundant
     }
 
-    /// A comparison used only to test its result against zero can branch
-    /// on the opposite condition without materializing a boolean.
+    /// Removes a condition just written to `reg` and the test of it against
+    /// zero. Returns the opposite condition, which holds where `reg` would
+    /// have been zero.
     pub(crate) fn fold_test_of_condition(&mut self, reg: Reg) -> Option<Condition> {
-        let insts = self.code.insts();
         let [
             ..,
             Inst::SetIf { condition, dst },
@@ -556,67 +449,149 @@ impl Assembler {
                 src: right,
                 ..
             },
-        ] = *insts
+        ] = *self.code.since_label()
         else {
             return None;
         };
-        let last = insts.len() - 1;
-        if dst != reg || left != reg || right != reg || self.code.labelled_from(last) {
+        if dst != reg || left != reg || right != reg {
             return None;
         }
-        self.remove(last);
-        self.remove(last - 1);
+        self.remove_last();
+        self.remove_last();
         Some(condition.inverse())
     }
 
-    /// After a drop, only whether `reg` is zero reads the same; the carry
-    /// flag differs.
-    pub(crate) fn drop_zero_test(&mut self, reg: Reg, bits: u16) -> bool {
-        let len = self.code.insts().len();
-        if len == 0
-            || self.code.labelled_from(len - 1)
-            || self.code.insts()[len - 1]
-                != (Inst::Alu {
-                    op: Alu::Test,
-                    dst: reg,
-                    src: reg,
-                    bits,
-                })
-        {
-            return false;
-        }
-        let redundant = self.nonzero_by_flags_at(len - 1, reg, bits) == Some(Condition::NotEqual);
-        if redundant {
-            self.remove(len - 1);
-        }
-        redundant
-    }
-
-    /// The instruction before `end` that wrote `reg`, where nothing since has
-    /// changed the flags.
-    fn flags_writer(&self, reg: Reg, end: usize) -> Option<usize> {
-        let insts = self.code.insts();
-        let recent = end.saturating_sub(REACH)..end;
-        let at = recent.rev().find(|&at| {
-            let effects = insts[at].effects();
-            effects.changes_flags || effects.writes.contains(reg)
-        })?;
-        let written = insts[at].effects().writes == RegSet::just(reg);
-        (written && !self.code.labelled_from(at + 1)).then_some(at)
+    /// Whether the last instruction added `addend` to `sum`. The carry flag
+    /// is then set where `sum` is below `addend`, as after a comparison.
+    pub(crate) fn is_carry_of_sum(&self, sum: Reg, addend: Reg, bits: u16) -> bool {
+        let add = Inst::Alu {
+            op: Alu::Add,
+            dst: sum,
+            src: addend,
+            bits,
+        };
+        sum != addend && self.last() == Some(add)
     }
 }
 
-/// A step at 32 bits or fewer clears the register above them, so a test at
-/// any width reads it alike, but the flags of a whole word do not describe
-/// its low half.
-const fn can_skip_zero_test(op: Alu, wrote: u16, tested: u16) -> bool {
-    op.writes_plain_result() && (wrote <= 32 || tested > 32)
+/// Calls.
+impl Assembler {
+    /// The function that the last instruction calls.
+    pub(crate) fn last_call(&self) -> Option<Label> {
+        match self.last()? {
+            Inst::Call { target } => Some(target),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn remove_last_call(&mut self) {
+        debug_assert!(self.last_call().is_some());
+        self.remove_last();
+    }
 }
 
-/// How many instructions a fold looks back through. A loop that loads an
-/// element and then computes what to multiply it by can have ten instructions
-/// between the two.
-const REACH: usize = 16;
+impl Assembler {
+    /// The last instruction, unless a label follows it.
+    fn last(&self) -> Option<Inst> {
+        self.code.since_label().last().copied()
+    }
+
+    /// A caller may only change what the instruction computes, and not which
+    /// register it writes.
+    fn last_mut(&mut self) -> Option<&mut Inst> {
+        if self.code.since_label().is_empty() {
+            return None;
+        }
+        self.code.insts_mut().last_mut()
+    }
+
+    fn remove_last(&mut self) {
+        self.remove(self.code.since_label().len() - 1);
+    }
+
+    /// Removes the instruction at position `at` after the last label.
+    fn remove(&mut self, at: usize) {
+        let start = self.code.insts().len() - self.code.since_label().len();
+        let removed = self.code.remove(start + at);
+        self.contents.forget(removed.effects().writes);
+    }
+}
+
+/// Finds the last instruction that reads or writes `reg`.
+///
+/// If that instruction only writes `reg`, it can move to the end of `insts`,
+/// as far as `reg` is concerned. A jump or a call reads every register, so the
+/// search never passes one.
+fn last_touch(insts: &[Inst], reg: Reg) -> Option<usize> {
+    let recent = insts.len().saturating_sub(REACH)..insts.len();
+    recent.rev().find(|&at| insts[at].effects().touches(reg))
+}
+
+/// A load that an instruction after `insts` can replace by reading the memory
+/// itself.
+struct Load {
+    /// Its position.
+    at: usize,
+    width: MemoryWidth,
+    /// Where the loaded number is now, after `insts`.
+    memory: Memory,
+}
+
+impl Load {
+    /// Finds the load that wrote `loaded`. It returns `None` if an instruction
+    /// since may have changed the memory or its address.
+    ///
+    /// Adding a constant to a register of the address is fine. After
+    /// `mov eax, [rcx]` and `add rcx, 8`, the same number is at `[rcx - 8]`.
+    fn into(loaded: Reg, insts: &[Inst]) -> Option<Self> {
+        let at = last_touch(insts, loaded)?;
+        let (width, memory) = memory_loaded(&insts[at], loaded)?;
+        let mut added = Vec::new();
+        let mut written = RegSet::EMPTY;
+        for inst in &insts[at + 1..] {
+            let effects = inst.effects();
+            if effects.writes_memory {
+                return None;
+            }
+            match constant_added(inst) {
+                Some(sum) => added.push(sum),
+                None => written |= effects.writes,
+            }
+        }
+        if written.intersects(memory.registers()) {
+            return None;
+        }
+        let memory = memory.before(&added)?;
+        Some(Self { at, width, memory })
+    }
+
+    /// The width at which the number in memory can be compared with `against`,
+    /// if the result is the same as for the low `bits` of the loaded register.
+    ///
+    /// A load of 8, 16 or 32 bits clears the rest of the register, so
+    /// `against` must have no bits there either.
+    fn width_compared(&self, against: Against, bits: u16) -> Option<MemoryWidth> {
+        let compared = RegisterWidth::of(bits);
+        let width = match (self.memory, compared) {
+            (Memory::Frame(_), RegisterWidth::Low32) => MemoryWidth::Bits32,
+            _ => self.width,
+        };
+        let same = match (width, against) {
+            (MemoryWidth::Word, _) => compared == RegisterWidth::Word,
+            (MemoryWidth::Bits32, Against::Immediate(immediate)) => {
+                compared == RegisterWidth::Low32 || immediate >= 0
+            }
+            // A 16-bit immediate would be correct, but its prefix changes the
+            // length of the instruction, and that is slow to decode.
+            (MemoryWidth::Bits16, Against::Immediate(immediate)) => (0..=0x7F).contains(&immediate),
+            (MemoryWidth::Byte, Against::Immediate(immediate)) => (0..=0xFF).contains(&immediate),
+            (MemoryWidth::Bits32, _) => bits <= 32,
+            (MemoryWidth::Bits16, _) => bits <= 16,
+            (MemoryWidth::Byte, _) => bits <= 8,
+        };
+        same.then_some(width)
+    }
+}
 
 /// Returns what a load into `loaded` read, or `None` for any other
 /// instruction.
@@ -656,8 +631,8 @@ fn memory_loaded(inst: &Inst, loaded: Reg) -> Option<(MemoryWidth, Memory)> {
     (dst == loaded).then_some((width, memory))
 }
 
-/// The register an instruction adds a constant to at word width, and the
-/// constant, where it writes nothing else but the flags.
+/// Returns the register and the constant, if all `inst` does is add a constant
+/// to a 64-bit register. It may also change the flags.
 fn constant_added(inst: &Inst) -> Option<(Reg, i32)> {
     match *inst {
         Inst::AluImmediate {
@@ -684,54 +659,28 @@ fn constant_added(inst: &Inst) -> Option<(Reg, i32)> {
     }
 }
 
-/// A shift by a constant other than zero sets the zero flag by what it
-/// wrote, as an operation of [`can_skip_zero_test`] does; a shift by zero
-/// leaves the flags as they were.
-const fn shift_sets_zero(by: u8, wrote: u16, tested: u16) -> bool {
-    by != 0 && (wrote <= 32 || tested > 32)
-}
-
-struct WrittenConstant {
-    instructions: usize,
-    immediate: i32,
-}
-
-impl WrittenConstant {
-    const fn new(instructions: usize, immediate: i32) -> Self {
-        Self {
-            instructions,
-            immediate,
+/// The condition that holds after `insts` where the low `tested` bits of `reg`
+/// are not zero, if the flags show it.
+fn nonzero_by_flags(insts: &[Inst], reg: Reg, tested: u16) -> Option<Condition> {
+    let changes = |inst: &&Inst| {
+        let effects = inst.effects();
+        effects.changes_flags || effects.writes.contains(reg)
+    };
+    // An instruction that wrote 32 bits or fewer cleared the rest of the
+    // register. The flags of a 64-bit one don't show whether the low 32 bits
+    // are zero.
+    let covers = |wrote| wrote <= 32 || tested > 32;
+    let shown = match *insts.iter().rev().take(REACH).find(changes)? {
+        Inst::SetIf { condition, dst } if dst == reg => return Some(condition),
+        Inst::Narrow { dst, bits } => dst == reg && Narrowing::of(bits).sets_flags(),
+        Inst::Alu { op, dst, bits, .. } | Inst::AluImmediate { op, dst, bits, .. } => {
+            dst == reg && op.writes_plain_result() && covers(bits)
         }
-    }
-}
-
-/// A move counts only where the operation's immediate sign-extends to the
-/// value the move wrote.
-fn written_constant(insts: &[Inst], src: Reg, bits: u16) -> Option<WrittenConstant> {
-    match insts {
-        [
-            ..,
-            Inst::PushImmediate(immediate),
-            Inst::Pop { dst: materialized },
-        ] if *materialized == src => Some(WrittenConstant::new(2, i32::from(*immediate))),
-        [
-            ..,
-            Inst::MoveSignExtendedImmediate32 {
-                dst: materialized,
-                value,
-            },
-        ] if *materialized == src => Some(WrittenConstant::new(1, *value)),
-        [
-            ..,
-            Inst::MoveImmediate32 {
-                dst: materialized,
-                value,
-            },
-        ] if *materialized == src && (bits <= 32 || i32::try_from(*value).is_ok()) => {
-            Some(WrittenConstant::new(1, value.cast_signed()))
-        }
-        _ => None,
-    }
+        // A shift by zero leaves the flags alone.
+        Inst::Shift { dst, by, bits, .. } => dst == reg && by != 0 && covers(bits),
+        _ => false,
+    };
+    shown.then_some(Condition::NotEqual)
 }
 
 #[cfg(test)]
@@ -847,8 +796,6 @@ mod tests {
         );
     }
 
-    /// A zero-extended constant folds only where the sign-extended immediate
-    /// means the same value.
     #[test]
     fn a_store_takes_the_place_of_its_constant_unless_a_jump_skips_it() {
         let address = Address {
@@ -871,6 +818,8 @@ mod tests {
         }
     }
 
+    /// An immediate is sign-extended, so `cmp rax, -1` in 64 bits does not
+    /// compare with the zero-extended constant 0xffffffff. In 32 bits it does.
     #[test]
     fn folds_constant_when_immediate_matches() {
         let mut builder = Assembler::default();
@@ -935,8 +884,8 @@ mod tests {
         );
     }
 
-    /// The flags of a whole word's sum do not describe its low half, so the
-    /// 32-bit test of it stays.
+    /// The low 32 bits of a sum can be zero when all 64 are not, so a 32-bit
+    /// test after a 64-bit `add` stays.
     #[test]
     fn drops_test_of_flags_already_set() {
         let test = |reg, bits| Inst::Alu {
@@ -964,8 +913,8 @@ mod tests {
         assert_eq!(program.instructions()[5], test(Reg::Rsi, 64));
     }
 
-    /// A count taken down before a float is added is still known to be zero
-    /// or not after it. An address written over the count is not the count.
+    /// `addsd` and `lea` leave the flags alone, so a test of `rax` after
+    /// `sub eax, 1` can be dropped, unless the `lea` writes `rax`.
     #[test]
     fn drops_test_past_what_leaves_the_flags() {
         for (address, dropped) in [(Reg::Rcx, true), (Reg::Rax, false)] {
@@ -992,8 +941,8 @@ mod tests {
         }
     }
 
-    /// A shift by a constant has set the flags a test would, as long as the
-    /// test reads no more than it wrote.
+    /// A shift by a constant sets the zero flag for the width it shifts. A
+    /// 32-bit test after a 64-bit shift stays.
     #[test]
     fn drops_test_after_shift() {
         let mut builder = Assembler::default();
@@ -1010,9 +959,9 @@ mod tests {
         assert_eq!(builder.finish().unwrap().instructions().len(), 3);
     }
 
-    /// A zero extension to 8 or 16 bits and a move of the low 32 leave the
-    /// flags of whatever came before, so the test after one stays and a
-    /// branch tests the register; only a narrowing done by an `and` answers.
+    /// Narrowing to 8, 16 or 32 bits is a move, which leaves the flags alone,
+    /// so the test after it stays. Narrowing to most other widths is an `and`,
+    /// which sets them.
     #[test]
     fn keeps_test_after_narrowing_that_leaves_flags() {
         for bits in 0..=64 {
@@ -1227,7 +1176,7 @@ mod tests {
             operation: barb::float::Operation::Mul,
         };
         builder.float_load(mul, Reg::Xmm2, Reg::Xmm0, field, 8);
-        // Neither the sum nor the product touches `xmm1` or its address.
+        // Neither the `lea` nor the multiplication changes `xmm1`, `rdi` or `r9`.
         let cell = Address {
             base: Reg::Rdi,
             index: Some(Reg::R9),
@@ -1289,7 +1238,7 @@ mod tests {
             index: Some(Reg::Rsi),
             scale: 3,
         };
-        // One more at eight bytes each, and a base 20 bytes lower.
+        // `rsi` is 1 higher, times 8, and `rdi` is 20 lower: -8 + 20 = 12.
         assert_eq!(builder.fold_float_load(Reg::Xmm1, 64), Some((cell, 12)));
         let mut narrow = loaded_then(|b| b.alu_immediate(Alu::Add, Reg::Rsi, 1, 32));
         assert_eq!(narrow.fold_float_load(Reg::Xmm1, 64), None);
@@ -1425,9 +1374,8 @@ mod tests {
         ));
     }
 
-    /// A copy that was not the last instruction, one of another register,
-    /// one a jump may land after, and a width `test` has no short form for
-    /// all stay.
+    /// The copy stays if it wrote another register, if a jump may land after
+    /// it, or if the test is of 8 bits or more.
     #[test]
     fn tests_low_bits_in_place_of_a_copy_only_narrowed() {
         let mut builder = Assembler::default();
@@ -1455,8 +1403,8 @@ mod tests {
         );
     }
 
-    /// A copy then a doubling is one `lea`; a doubling of another register,
-    /// by more than one place, or after a label stays a shift.
+    /// `mov rdi, r13` and `shl rdi, 1` become one `lea`. A shift of another
+    /// register, by 2, or after a label stays.
     #[test]
     fn doubles_a_copy_as_one_address_sum() {
         let mut builder = Assembler::default();
@@ -1480,8 +1428,8 @@ mod tests {
         assert_eq!(shifts, 3);
     }
 
-    /// A constant is summed in the address though the other operand was
-    /// loaded after it, but not where a label comes between.
+    /// The constant may be followed by a load of the other operand, but not
+    /// by a label.
     #[test]
     fn sums_a_constant_written_before_a_reload() {
         for labelled in [false, true] {
@@ -1500,8 +1448,8 @@ mod tests {
         }
     }
 
-    /// A copy less a constant is one `lea`; a constant subtracted from
-    /// another register, in fewer bits, or after a label stays a `sub`.
+    /// `mov rdi, r13` and `sub rdi, 1` become one `lea`. A `sub` from another
+    /// register, in 32 bits, or after a label stays.
     #[test]
     fn subtracts_from_a_copy_as_one_address_sum() {
         let subtractions = |from, bits, labelled| {
@@ -1525,8 +1473,8 @@ mod tests {
         assert_eq!(subtractions(Reg::Rdi, 64, true), 1);
     }
 
-    /// After `add` the carry says whether the sum is below what was added;
-    /// a comparison with anything else, or after a label, is still written.
+    /// After `add r14, rdi`, the carry flag is set exactly when `r14 < rdi`.
+    /// Any other comparison, or one after a label, has to be written.
     #[test]
     fn reads_the_carry_of_a_sum_as_a_comparison() {
         let mut builder = Assembler::default();

@@ -476,7 +476,7 @@ impl<'a> Lowering<'a> {
         {
             return Condition::NotSign;
         }
-        if (unique || self.is_only_zero(right.value))
+        if unique
             && self
                 .asm
                 .fold_alu_immediate(Alu::Compare, left.reg, right.reg, bits)

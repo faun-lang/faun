@@ -240,9 +240,9 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("hello", [308, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
-    ("runtime Mul", [167, 209, 142]),
-    ("runtime Div", [181, 247, 150]),
-    ("runtime Mod", [176, 245, 148]),
+    ("runtime Mul", [166, 209, 142]),
+    ("runtime Div", [180, 247, 150]),
+    ("runtime Mod", [175, 245, 148]),
 ];
 
 /// The `src` directory, found from whichever crate includes this file:

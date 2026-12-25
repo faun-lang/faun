@@ -106,11 +106,6 @@ impl Assembler {
         self.code.push(inst);
     }
 
-    fn remove(&mut self, at: usize) {
-        let removed = self.code.remove(at);
-        self.contents.forget(removed.effects().writes);
-    }
-
     /// Says how often what follows runs.
     pub(crate) const fn write_for(&mut self, runs: Runs) {
         self.runs = runs;
