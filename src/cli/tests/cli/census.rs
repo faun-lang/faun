@@ -38,6 +38,33 @@ fn census_keeps_stdout_and_balances_a_growing_list() {
     assert_eq!(report["acquisitions"], report["releases"]);
 }
 
+/// A sort needs the list and one more of its length. Its first pass shares the
+/// list it reads, and must not leave it shared for the second to copy again.
+#[test]
+fn a_sort_holds_two_lists_at_most() {
+    let package = Package::new(
+        "sort-room",
+        r#"
+    main!(host) -> (
+        args = host.args!()
+        Nat.from_utf8(args.get(1).ok_or([])) is Ok(n) else return host.exit!(2)
+        sorted = List.range(n).map(|at| U64.wrap(at) * 0x9e3779b97f4a7c15).sort()
+        host.println!("${sorted.fold(0, |digest, value| digest * 31 + value)}")
+        host.exit!(0)
+    )"#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .arg("census")
+        .arg(package.entry())
+        .args(["--", "100000"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    let live = report["peak_live"]["live"].as_u64().unwrap();
+    assert!((1_600_000..2_000_000).contains(&live), "{live}");
+}
+
 #[test]
 fn code_counts_bulk_bytes_and_skips_the_continuation_on_early_exit() {
     let package = Package::new(

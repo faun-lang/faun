@@ -1,0 +1,313 @@
+# A DFA of a pattern's derivatives, each state evaluated once.
+
+import byte_set {ByteSet}
+import node {Node, Kind.*, kind_of, sets, looks}
+import derivatives {
+  Patterns, Id, no_patterns, bottom, intern, derive, nullable, looking
+}
+
+export {
+  Automaton,
+  Direction,
+  Entries,
+  alphabet_of,
+  automaton,
+  entered,
+  explored,
+  leads,
+  longest,
+  ends,
+  starts,
+}
+
+# Which way an automaton reads the text.
+Direction = [Forward, Backward]
+
+# The bytes as a pattern tells them apart: each byte's class, and a byte of
+# each class.
+Alphabet = {classes: Classes, representatives: List(U8)}
+
+# The class of each byte, and how many there are.
+Classes = {of_byte: List(U8), count: Nat}
+
+# A state is the pattern still to match and the byte read last, which is
+# `Other` wherever the pattern does not look at it.
+State = (Id, Kind)
+
+# A state is named by where its row of `cells` begins. A row has a cell for
+# each class and one for the end of the text. A cell is the row of the state
+# that the class leads to, plus one where a match ends before the byte.
+# A zero cell has not been evaluated yet.
+Automaton = {
+  direction: Direction,
+  classes: Classes,
+  # A byte of each class.
+  representatives: List(U8),
+  patterns: Patterns,
+  states: List(State),
+  rows: Map(State, U32),
+  cells: List(U32),
+}
+
+# The state nothing can match from. It has no row.
+dead : U32
+dead = 2
+
+first_row : Nat
+first_row = 4
+
+# How many states compiling evaluates. A search evaluates any more it meets.
+ahead : Nat
+ahead = 1024
+
+# The state to begin in after each `Kind` of byte, or one state for all.
+Entries = List(U32)
+
+automaton : (Direction, Alphabet) -> Automaton
+automaton(direction, {classes, representatives}) -> {
+  direction,
+  classes,
+  representatives,
+  patterns: no_patterns,
+  states: [],
+  rows: Map.empty,
+  cells: List.repeat(0, first_row),
+}
+
+# Two bytes share a class where every set of the nodes has both or
+# neither.
+alphabet_of : List(Node) -> Alphabet
+alphabet_of(nodes) -> (
+  looked_at = if nodes.any(looks) then [words, newlines, continuations] else []
+  told_apart = nodes.fold(looked_at, |found, node| sets(node, found))
+  (_, of_byte, representatives) = List.range(256).fold(
+    (Map.empty, [], []),
+    |(seen, of_byte, representatives), number| (
+      byte = U8.wrap(number)
+      key = told_apart.map(|set| set.contains(byte))
+      seen.get(key) is (
+        Ok(class) then (seen, of_byte.append(class), representatives)
+        Error(_) then (
+          class = U8.wrap(representatives.size())
+          (
+            seen.insert(key, class),
+            of_byte.append(class),
+            representatives.append(byte),
+          )
+        )
+      )
+    ),
+  )
+  {classes: {of_byte, count: representatives.size()}, representatives}
+)
+
+words : ByteSet
+words = of_kind(Word)
+
+newlines : ByteSet
+newlines = of_kind(Newline)
+
+continuations : ByteSet
+continuations = of_kind(Continuation)
+
+of_kind : Kind -> ByteSet
+of_kind(kind) -> List.range(256)
+  .map(U8.wrap)
+  .fold(ByteSet.empty, |set, byte| if kind_of(byte) == kind then set.insert(byte) else set)
+
+# A row's size is even, so that a row's number is.
+row_size : Classes -> Nat
+row_size({count, *}) -> (count + 2) / 2 * 2
+
+# The automaton with the states `node` begins in.
+entered : (Automaton, Node) -> (Automaton, Entries)
+entered(dfa, node) -> (
+  (patterns, id) = intern(dfa.patterns, node)
+  kinds_before = if looking(patterns, id) then kinds else [Other]
+  kinds_before.map_with_state({patterns, *dfa}, |grown, kind| state_row(grown, id, kind))
+)
+
+kinds : List(Kind)
+kinds = [Other, Word, Newline, Continuation, Edge]
+
+# The state to begin in at `at`, reading forward or backward from there.
+entry : (Automaton, Entries, List(U8), Nat) -> U32
+entry(_, [row], _, _) -> row
+entry({direction, *}, rows, bytes, at) -> (
+  place = direction is (
+    Forward then at.checked_sub(1)
+    Backward then Ok(at)
+  )
+  kind = place.try_map(|index| bytes.get(index)).map(kind_of).ok_or(Edge)
+  index = kinds.find_index(|other| other == kind).ok_or(0)
+  rows.get(index).ok_or(dead)
+)
+
+# The row of a state, a new one where the state is new.
+state_row : (Automaton, Id, Kind) -> (Automaton, U32)
+state_row(dfa, id, kind) -> (
+  if id == bottom return (dfa, dead)
+  state = (id, if looking(dfa.patterns, id) then kind else Other)
+  if dfa.rows.get(state) is Ok(row) return (dfa, row)
+  row = U32.wrap(dfa.cells.size())
+  (
+    {
+      states: dfa.states.append(state),
+      rows: dfa.rows.insert(state, row),
+      cells: dfa.cells.concat(List.repeat(0, row_size(dfa.classes))),
+      *dfa,
+    },
+    row,
+  )
+)
+
+# The automaton with one cell evaluated.
+stepped : (Automaton, U32, Nat) -> Automaton
+stepped(dfa, row, column) -> (
+  number = (row.to_nat() - first_row) / row_size(dfa.classes)
+  (id, before) = dfa.states.get(number).ok_or((bottom, Other))
+  byte = dfa.representatives.get(column)
+  after = byte.map(kind_of).ok_or(Edge)
+  around = sides(dfa.direction, before, after)
+  matched = nullable(dfa.patterns, id, around)
+  (patterns, next) = byte is (
+    Ok(read) then
+      derive(dfa.patterns, id, {class: U8.wrap(column), byte: read, before, around})
+    Error(_) then (dfa.patterns, bottom)
+  )
+  (dfa, target) = state_row({patterns, *dfa}, next, after)
+  cell = if matched then target + 1 else target
+  {cells: dfa.cells.set(row.to_nat() + column, cell), *dfa}
+)
+
+sides(direction, before, after) -> direction is (
+  Forward then {left: before, right: after}
+  Backward then {left: after, right: before}
+)
+
+# The automaton with every cell evaluated, or those of the first states.
+explored : Automaton -> Automaton
+explored(dfa) -> explored_from(dfa, 0)
+
+explored_from : (Automaton, Nat) -> Automaton
+explored_from(dfa, id) -> (
+  if id >= dfa.states.size() | id >= ahead return dfa
+  row = U32.wrap(first_row + id * row_size(dfa.classes))
+  filled = List.range(dfa.classes.count + 1).fold(dfa, |grown, column|
+    stepped(grown, row, column)
+  )
+  explored_from(filled, id + 1)
+)
+
+# Whether a match can begin with each byte, from any of the states.
+leads : (Automaton, Entries) -> List(Bool)
+leads({cells, classes, *}, rows) -> classes.of_byte.map(|class|
+  rows.any(|row|
+    row != dead & cells.get(row.to_nat() + class.to_nat()).ok_or(0) != dead
+  )
+)
+
+# -- Reading a text ----------------------------------------------------
+#
+# `walked` and `walked_back` read evaluated cells alone. Where they meet one
+# that is not, the function around them evaluates it and continues.
+
+# Where a walk stopped, in which state, and the last place a match ended.
+# The state is `dead` unless the walk met a cell that is not evaluated.
+Walk = {at: Nat, row: U32, last: Result(Nat, [Missing])}
+
+# Reads forward from `at` for as long as a match is possible. Returns where
+# reading stopped, and the end of the longest match.
+longest : (Automaton, Entries, List(U8), Nat) -> Walk
+longest(dfa, begin, bytes, at) -> (
+  row = entry(dfa, begin, bytes, at)
+  if row == dead return {at, row, last: Error(Missing)}
+  walk = walked(dfa.cells, dfa.classes, bytes, at, row, Error(Missing))
+  if walk.row == dead then walk else longest_from(dfa, bytes, walk)
+)
+
+# The walk continued from a cell that is not evaluated.
+longest_from : (Automaton, List(U8), Walk) -> Walk
+longest_from(dfa, bytes, {at, row, last}) -> (
+  grown = stepped(dfa, row, column_of(dfa.classes, bytes.get(at)))
+  walk = walked(grown.cells, grown.classes, bytes, at, row, last)
+  if walk.row == dead then walk else longest_from(grown, bytes, walk)
+)
+
+walked : (List(U32), Classes, List(U8), Nat, U32, Result(Nat, [Missing])) -> Walk
+walked(cells, classes, bytes, at, row, last) -> (
+  byte = bytes.get(at)
+  cell = cells.get(row.to_nat() + column_of(classes, byte)).ok_or(0)
+  if cell == 0 return {at, row, last}
+  last = if is_match(cell) then Ok(at) else last
+  if is_last(cell) | byte.is_error() return {at, row: dead, last}
+  walked(cells, classes, bytes, at + 1, cell & !1, last)
+)
+
+# Whether nothing can match after the cell.
+is_last : U32 -> Bool
+is_last(cell) -> cell <= dead + 1
+
+is_match : U32 -> Bool
+is_match(cell) -> (cell & 1) != 0
+
+# Every place from `at` to `limit` where a match ends, in order.
+ends : (Automaton, Entries, List(U8), Nat, Nat) -> List(Nat)
+ends(dfa, begin, bytes, at, limit) ->
+  ends_from(dfa, bytes, at, limit.min(bytes.size()), entry(dfa, begin, bytes, at), [])
+
+ends_from : (Automaton, List(U8), Nat, Nat, U32, List(Nat)) -> List(Nat)
+ends_from(dfa, bytes, at, limit, row, found) -> (
+  if row == dead | at > limit return found
+  column = column_of(dfa.classes, bytes.get(at))
+  cell = dfa.cells.get(row.to_nat() + column).ok_or(0)
+  if cell == 0 return
+    ends_from(stepped(dfa, row, column), bytes, at, limit, row, found)
+  ends_from(
+    dfa, bytes, at + 1, limit, cell & !1, if is_match(cell) then found.append(at) else found
+  )
+)
+
+# Every place from `at` down to `limit` where a match starts, the last
+# first, of the matches that end at `at` or, where the automaton skips text
+# first, before it.
+starts : (Automaton, Entries, List(U8), Nat, Nat) -> List(Nat)
+starts(dfa, finish, bytes, at, limit) -> starts_from(
+  dfa,
+  bytes,
+  limit.min(bytes.size()),
+  {at: at.min(bytes.size()), row: entry(dfa, finish, bytes, at), found: []},
+)
+
+WalkBack = {at: Nat, row: U32, found: List(Nat)}
+
+starts_from : (Automaton, List(U8), Nat, WalkBack) -> List(Nat)
+starts_from(dfa, bytes, limit, {at, row, found}) -> (
+  if row == dead return found
+  walk = walked_back(dfa.cells, dfa.classes, bytes, at, limit, row, found)
+  if walk.row == dead return walk.found
+  grown = stepped(dfa, walk.row, column_of(dfa.classes, byte_before(bytes, walk.at)))
+  starts_from(grown, bytes, limit, walk)
+)
+
+walked_back : (List(U32), Classes, List(U8), Nat, Nat, U32, List(Nat)) -> WalkBack
+walked_back(cells, classes, bytes, at, limit, row, found) -> (
+  cell = cells.get(row.to_nat() + column_of(classes, byte_before(bytes, at))).ok_or(0)
+  if cell == 0 return {at, row, found}
+  if is_last(cell) return {at, row: dead, found: with_match(found, cell, at)}
+  found = with_match(found, cell, at)
+  if at <= limit return {at, row: dead, found}
+  walked_back(cells, classes, bytes, at - 1, limit, cell & !1, found)
+)
+
+with_match : (List(Nat), U32, Nat) -> List(Nat)
+with_match(found, cell, at) -> if is_match(cell) then found.append(at) else found
+
+column_of : (Classes, Result(U8, _)) -> Nat
+column_of({of_byte, count}, byte) -> byte is (
+  Ok(number) then of_byte.get(number.to_nat()).ok_or(0).to_nat()
+  Error(_) then count
+)
+
+byte_before : (List(U8), Nat) -> Result(U8, [OutOfBounds])
+byte_before(bytes, at) -> if at == 0 then Error(OutOfBounds) else bytes.get(at - 1)
