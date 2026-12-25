@@ -26,14 +26,6 @@ const STEPS: usize = 8;
 /// The most blocks a value is followed through to find where it is wanted.
 const MOST_LIVE: usize = 64;
 
-enum Evaluation {
-    Known(Carried),
-    Unknown,
-    /// The instruction has an effect or is not arithmetic, so its block
-    /// cannot be passed.
-    Stops,
-}
-
 /// Every `VReg` here is a value the edge's source already has.
 #[derive(Clone, Copy)]
 enum Carried {
@@ -45,9 +37,23 @@ enum Carried {
     },
 }
 
+/// Threading adds nothing to a block but numbers, so what holds before the
+/// first edge moves holds after.
 struct Facts {
-    numbers: HashMap<VReg, u64>,
-    entries: Vec<bool>,
+    numbers: Numbers,
+    /// The blocks an edge can go through: no function's entry, and nothing
+    /// in them but arithmetic with no effect.
+    passable: Vec<bool>,
+}
+
+/// The number each value is, where a constant writes it.
+struct Numbers(Vec<Option<u64>>);
+
+impl Numbers {
+    /// A value written for an edge that moved is no number here.
+    fn get(&self, value: VReg) -> Option<u64> {
+        self.0.get(value.index()).copied().flatten()
+    }
 }
 
 /// Where the values read outside the blocks that write them are still to be
@@ -117,13 +123,15 @@ struct Landing {
 impl<X: Copy + Eq, R: Register> Draft<X, R> {
     #[expect(clippy::too_many_lines, reason = "one rewrite per kind of edge")]
     pub fn thread(&mut self) {
-        let mut entries = vec![false; self.blocks.len()];
+        let mut passable: Vec<_> = (self.blocks.iter())
+            .map(|block| self.is_passable(block))
+            .collect();
         for function in &self.functions {
-            entries[function.entry.index()] = true;
+            passable[function.entry.index()] = false;
         }
         let facts = Facts {
             numbers: self.numbers(),
-            entries,
+            passable,
         };
         let mut wanted = self.wanted();
         let mut changed = false;
@@ -234,20 +242,38 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         })
     }
 
-    fn numbers(&self) -> HashMap<VReg, u64> {
-        self.instructions
-            .iter()
-            .filter_map(|inst| match (inst.opcode, inst.immediate, inst.result) {
-                (Opcode::Constant, Immediate::Integer(number), Some(result)) => {
-                    Some((result, number))
-                }
-                _ => None,
-            })
-            .collect()
+    fn numbers(&self) -> Numbers {
+        let mut numbers = vec![None; self.widths.len()];
+        for inst in &self.instructions {
+            if let (Opcode::Constant, Immediate::Integer(number), Some(result)) =
+                (inst.opcode, inst.immediate, inst.result)
+            {
+                numbers[result.index()] = Some(number);
+            }
+        }
+        Numbers(numbers)
+    }
+
+    /// Whether [`Self::evaluate`] says all `block` does.
+    fn is_passable(&self, block: &BlockDraft<R>) -> bool {
+        matches!(
+            block.terminator,
+            Some(Terminator::Jump { .. } | Terminator::Branch { .. })
+        ) && block.instructions.iter().all(|&inst| {
+            let inst = &self.instructions[inst];
+            inst.result.is_some()
+                && matches!(
+                    (inst.opcode, inst.immediate),
+                    (Opcode::Constant, Immediate::Integer(_))
+                        | (Opcode::Equal | Opcode::Below, Immediate::Bits(_))
+                        | (Opcode::Convert, Immediate::None | Immediate::Bits(_))
+                )
+        })
     }
 
     /// The block that writes each value.
-    fn homes(&self) -> Vec<Option<BlockId>> {
+    #[must_use]
+    pub fn homes(&self) -> Vec<Option<BlockId>> {
         let mut homes = vec![None; self.widths.len()];
         for (id, block) in self.blocks.iter_enumerated() {
             let results = block.instructions.iter();
@@ -310,13 +336,16 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         from: BlockId,
         target: BlockId,
         args: Range,
-        Facts { numbers, entries }: &Facts,
+        Facts { numbers, passable }: &Facts,
         wanted: &mut Wanted,
     ) -> Option<Edge> {
+        if !passable[target.index()] {
+            return None;
+        }
         let mut carried: Vec<Carried> = self.operands[args.range()]
             .iter()
-            .map(|&value| match numbers.get(&value) {
-                Some(&number) => Carried::Number {
+            .map(|&value| match numbers.get(value) {
+                Some(number) => Carried::Number {
                     number,
                     holder: Some(value),
                     width: self.widths[value.index()],
@@ -329,7 +358,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         let mut known: HashMap<VReg, Option<Carried>> = HashMap::default();
         let mut escaping = Vec::new();
         for _ in 0..STEPS {
-            if at == from || entries[at.index()] {
+            if at == from || !passable[at.index()] {
                 break;
             }
             let block = &self.blocks[at];
@@ -337,39 +366,23 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                 known.insert(param, Some(value));
             }
             escaping.extend(block.params.iter().filter(|&&param| wanted.outside(param)));
-            let mut passable = true;
             for &inst in &block.instructions {
                 let inst = self.instructions[inst];
-                let Some(result) = inst.result else {
-                    passable = false;
-                    break;
-                };
+                let result = inst.result.expect("a passable block has only arithmetic");
                 if wanted.outside(result) {
                     escaping.push(result);
                 }
-                match self.evaluate(inst, &known, numbers) {
-                    Evaluation::Known(value) => known.insert(result, Some(value)),
-                    Evaluation::Unknown => known.insert(result, None),
-                    Evaluation::Stops => {
-                        passable = false;
-                        break;
-                    }
-                };
-            }
-            if !passable {
-                break;
+                known.insert(result, self.evaluate(inst, &known, numbers));
             }
             let read = |value: VReg| match known.get(&value) {
                 Some(&written) => written,
-                None => Some(
-                    numbers
-                        .get(&value)
-                        .map_or(Carried::Value(value), |&number| Carried::Number {
-                            number,
-                            holder: Some(value),
-                            width: self.widths[value.index()],
-                        }),
-                ),
+                None => Some(numbers.get(value).map_or(Carried::Value(value), |number| {
+                    Carried::Number {
+                        number,
+                        holder: Some(value),
+                        width: self.widths[value.index()],
+                    }
+                })),
             };
             let (next, edge, decides) = match block.terminator {
                 Some(Terminator::Jump { target, args }) => (target, args, false),
@@ -425,47 +438,35 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         })
     }
 
+    /// What an instruction of a passable block writes, where it is known.
     fn evaluate(
         &self,
         inst: Inst<X>,
         known: &HashMap<VReg, Option<Carried>>,
-        numbers: &HashMap<VReg, u64>,
-    ) -> Evaluation {
+        numbers: &Numbers,
+    ) -> Option<Carried> {
         let operands = &self.operands[inst.operands.range()];
         let number = |at: usize| match known.get(&operands[at]) {
             Some(Some(Carried::Number { number, .. })) => Some(*number),
             Some(_) => None,
-            None => numbers.get(&operands[at]).copied(),
+            None => numbers.get(operands[at]),
         };
-        let Some(result) = inst.result else {
-            return Evaluation::Stops;
-        };
-        let width = self.widths[result.index()];
-        let computed = match (inst.opcode, inst.immediate) {
-            (Opcode::Constant, Immediate::Integer(number)) => Some(number),
-            (Opcode::Equal | Opcode::Below, Immediate::Bits(bits)) => {
-                match (number(0), number(1)) {
-                    (Some(left), Some(right)) => {
-                        let (left, right) = (masked(left, bits), masked(right, bits));
-                        Some(u64::from(if inst.opcode == Opcode::Equal {
-                            left == right
-                        } else {
-                            left < right
-                        }))
-                    }
-                    _ => None,
-                }
+        let number = match (inst.opcode, inst.immediate) {
+            (Opcode::Constant, Immediate::Integer(number)) => number,
+            (Opcode::Equal, Immediate::Bits(bits)) => {
+                u64::from(masked(number(0)?, bits) == masked(number(1)?, bits))
             }
-            (Opcode::Convert, Immediate::None) => number(0),
-            (Opcode::Convert, Immediate::Bits(bits)) => number(0).map(|value| masked(value, bits)),
-            _ => return Evaluation::Stops,
+            (Opcode::Below, Immediate::Bits(bits)) => {
+                u64::from(masked(number(0)?, bits) < masked(number(1)?, bits))
+            }
+            (Opcode::Convert, Immediate::None) => number(0)?,
+            (Opcode::Convert, Immediate::Bits(bits)) => masked(number(0)?, bits),
+            _ => return None,
         };
-        computed.map_or(Evaluation::Unknown, |number| {
-            Evaluation::Known(Carried::Number {
-                number,
-                holder: None,
-                width,
-            })
+        Some(Carried::Number {
+            number,
+            holder: None,
+            width: self.widths[inst.result?.index()],
         })
     }
 
@@ -565,10 +566,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
     }
 }
 
-fn constant_branch<R>(
-    terminator: &Terminator<R>,
-    numbers: &HashMap<VReg, u64>,
-) -> Option<Terminator<R>> {
+fn constant_branch<R>(terminator: &Terminator<R>, numbers: &Numbers) -> Option<Terminator<R>> {
     let Terminator::Branch {
         condition,
         then_target,
@@ -580,7 +578,7 @@ fn constant_branch<R>(
     else {
         return None;
     };
-    let (target, args) = if *numbers.get(&condition)? == 0 {
+    let (target, args) = if numbers.get(condition)? == 0 {
         (else_target, else_args)
     } else {
         (then_target, then_args)
