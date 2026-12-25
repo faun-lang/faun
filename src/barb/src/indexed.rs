@@ -9,6 +9,7 @@ mod overwrite;
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::copy::UNREAD;
 use super::copy::{self, Scope};
 use super::facts::Recognised;
 use super::split::{RecursiveArgument, scoped, self_calls};
@@ -16,9 +17,6 @@ use super::{
     Arm, Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
     SequenceOperation, TypeShape, type_shape, walk,
 };
-
-/// Any accidental read of this invalid local fails validation.
-const UNREAD: Atom = Atom(Local(u32::MAX));
 
 pub(crate) fn positions(program: &mut Program) {
     let recognised = program.recognised().clone();

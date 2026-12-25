@@ -25,6 +25,9 @@ impl Scope {
     }
 }
 
+/// Stands for a local that nothing copied reads.
+pub(super) const UNREAD: Atom = Atom(Local(u32::MAX));
+
 /// Write an arm whose first field takes `level`, its `fields` standing for
 /// themselves, then take them and what the arm bound out of `locals`.
 pub(super) fn within_arm<T>(
