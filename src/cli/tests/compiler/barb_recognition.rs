@@ -67,14 +67,7 @@ const fn bit_count(count: barb::Count, bits: u16) -> barb::BitCount {
 fn every_bit_count() -> Package {
     let mut calls = String::new();
     for word in ["U8", "U16", "U32", "U64"] {
-        for method in [
-            "count_ones",
-            "count_zeros",
-            "trailing_zeros",
-            "trailing_ones",
-            "leading_zeros",
-            "leading_ones",
-        ] {
+        for method in ["count_ones", "trailing_zeros", "leading_zeros"] {
             write!(calls, " + {word}.wrap(n).{method}()").unwrap();
         }
     }
@@ -100,8 +93,6 @@ fn recognizes_bit_counts_at_each_width() {
             expected.insert(format!("U{bits}.{method}"), bit_count(count, bits));
         }
     }
-    // Each complement count counts the complement, so it is a call of a
-    // recognized count and not a count of its own.
     assert_eq!(found, expected);
 }
 

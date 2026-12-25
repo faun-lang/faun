@@ -60,7 +60,7 @@ Order : [Lt, Eq, Gt].(
   # Returns whether the two are the same order.
   equals : (Order, Order) -> Bool
 
-  # Returns the hasher with the comparison tag fed to it.
+  # Returns the hasher after writing the order's tag.
   hash_into : (Order, h) -> h where Hasher(h)
 
   # Returns `"Lt"`, `"Eq"` or `"Gt"`, the order as it is written.

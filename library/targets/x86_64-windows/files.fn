@@ -45,6 +45,9 @@ export {Files.*, InputFile, OutputFile, EditFile}
 # link does. On macOS 15 the error may be `Error(Denied)`. A reserved name on
 # Windows, such as `CON`, returns `Error(Malformed)`.
 #
+# On WASI, paths start at the first folder that the runtime gives the program.
+# If it gives none, every open fails.
+#
 # ```faun
 # import faun {close_after!}
 # import faun.host {Files, IoError, OutputMode.*}
@@ -67,6 +70,9 @@ Files : [Files].(
   open!(_, name) -> opening!(path(name)?, Reading, 8).map(InputFile)
 
   # Opens a file to write, in the given mode.
+  #
+  # `Overwrite` empties the file when it opens, so a later failed write leaves
+  # the file with only what was written.
   open_output! : (Files, Str, OutputMode) => Result(OutputFile, OpenError)
   open_output!(_, name, mode) -> opening!(path(name)?, Writing(mode), 8).map(OutputFile)
 
@@ -132,6 +138,7 @@ InputFile : [InputFile(Handle)].(
   #
   # Strips line endings as `Str.lines` does. Stops at the first read error
   # or returns `Error(NotUtf8)` for a line with invalid UTF-8.
+  # `Reader.fold_lines!` passes lines as bytes, whatever they contain.
   fold_lines! :
     (InputFile, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), NotUtf8])
   fold_lines!(file, state, step) -> without_writing(fold_every_line!(file, state, step))

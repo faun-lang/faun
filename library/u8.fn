@@ -233,6 +233,8 @@ U8 : Nat.(
   expect U8.wrap(5).rotate_right(8) == 5
 
   # Counts the set bits.
+  #
+  # For the clear bits, count those set in the complement, `(!word).count_ones()`.
   count_ones : U8 -> Nat
   # Counted in place a pair, then a nibble at a time: Hacker's Delight's
   # count, with no loop.
@@ -246,28 +248,6 @@ U8 : Nat.(
   expect U8.wrap(0xff).count_ones() == 8
 
   expect U8.wrap(0x80).count_ones() == 1
-
-  # Counts the clear bits.
-  #
-  # It is the count of set bits in the complement. See also `count_ones`.
-  count_zeros : U8 -> Nat
-  count_zeros(word) -> count_ones(!word)
-  expect U8.wrap(0x58).count_zeros() == 5
-  expect U8.wrap(0).count_zeros() == 8
-  expect U8.wrap(0xff).count_zeros() == 0
-
-  expect U8.wrap(0x80).count_zeros() == 7
-
-  # Counts the set bits above the highest clear bit.
-  #
-  # It is the leading zeros of the complement, so a word of all ones gives 8.
-  leading_ones : U8 -> Nat
-  leading_ones(word) -> leading_zeros(!word)
-  expect U8.wrap(0xf8).leading_ones() == 5
-  expect U8.wrap(0).leading_ones() == 0
-  expect U8.wrap(0xff).leading_ones() == 8
-
-  expect U8.wrap(0x80).leading_ones() == 1
 
   # Counts the clear bits above the highest set bit.
   #
@@ -285,23 +265,12 @@ U8 : Nat.(
   expect U8.wrap(1).leading_zeros() == 7
   expect U8.wrap(0x80).leading_zeros() == 0
 
-  # Counts the set bits below the lowest clear bit.
-  #
-  # It is the trailing zeros of the complement, so a word of all ones gives 8.
-  trailing_ones : U8 -> Nat
-  trailing_ones(word) -> trailing_zeros(!word)
-  expect U8.wrap(0x1f).trailing_ones() == 5
-  expect U8.wrap(0).trailing_ones() == 0
-  expect U8.wrap(0xff).trailing_ones() == 8
-
-  expect U8.wrap(1).trailing_ones() == 1
-
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
-  # Zero has no bit set, so it gives 8, the width. Subtracting one borrows from
-  # the lowest set bit and sets every bit below it, and those are the bits
-  # counted.
+  # Zero has no bit set, so it gives 8, the width. See also `leading_zeros`.
   trailing_zeros : U8 -> Nat
+  # Subtracting one sets every bit below the lowest set bit, and the complement
+  # has only those of them that were clear.
   trailing_zeros(word) -> count_ones(!word & (word - 1))
   expect U8.wrap(0x58).trailing_zeros() == 3
   expect U8.wrap(0).trailing_zeros() == 8
@@ -324,6 +293,14 @@ U8 : Nat.(
   is_ascii_letter(byte) -> byte.is_ascii_lower() | byte.is_ascii_upper()
   expect 'a'.is_ascii_letter() & 'Z'.is_ascii_letter()
   expect !'1'.is_ascii_letter()
+
+  # Returns whether the byte is an ASCII letter of either case or an ASCII digit.
+  #
+  # See also `is_ascii_letter` and `is_ascii_digit`.
+  is_ascii_alphanumeric : U8 -> Bool
+  is_ascii_alphanumeric(byte) -> byte.is_ascii_letter() | byte.is_ascii_digit()
+  expect 'x'.is_ascii_alphanumeric() & '7'.is_ascii_alphanumeric()
+  expect !'_'.is_ascii_alphanumeric()
 
   # Returns whether the byte is an ASCII lowercase letter, `'a'` to `'z'`.
   is_ascii_lower : U8 -> Bool
@@ -355,7 +332,7 @@ U8 : Nat.(
   expect 'q'.to_ascii_upper() == 'Q'
   expect '1'.to_ascii_upper() == '1'
 
-  # Feeds the word to the hasher, widened to a `U64`, and returns the hasher.
+  # Returns the hasher after writing the word, widened to a `U64`.
   hash_into : (U8, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(U64.wrap(to_nat(a)))
 

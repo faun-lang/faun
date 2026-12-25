@@ -1,0 +1,26 @@
+# Two cases of a tag keep lists of different elements in one slot. A loop
+# that starts with one of them may come to hold the other.
+Leaf = [Empty, Code(List(U8), List(U8)), Table(List(List(U8)))]
+
+read : (Leaf, U8) -> Leaf
+read(Empty, byte) if byte == 't' then Table([[byte]])
+read(Empty, byte) -> Code([byte], [])
+read(Code(code, blanks), byte) if byte == ' ' then Code(code, blanks.append(byte))
+read(Code(code, blanks), byte) -> Code(code.concat(blanks).append(byte), [])
+read(Table(rows), byte) -> Table(rows.append([byte]))
+
+Rows = [Lines(List(List(U8))), Line(List(U8))]
+
+# `!` turns each of the two into the other.
+turn : (Rows, U8) -> Rows
+turn(Lines(rows), byte) if byte == '!' then Line(rows.join([]))
+turn(Lines(rows), byte) -> Lines(rows.append([byte]))
+turn(Line(row), byte) if byte == '!' then Lines([row, row])
+turn(Line(row), byte) -> Line(row.append(byte))
+
+main!(host) -> (
+  text = host.args!().last().ok_or([])
+  host.println!("${text.fold(Empty, read)}")
+  host.println!("${text.fold(Lines([text]), turn)}")
+  host.exit!(0)
+)

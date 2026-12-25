@@ -196,16 +196,11 @@ pub(super) enum JoinBuffer {
     BothViews,
     FirstView,
     LastView,
-    /// The second slice is one or two bytes of immutable static data.
+    /// The second slice is one or two bytes of immutable static data, which
+    /// is not known before the program runs.
     ShortStatic,
     Separate,
     Shared,
-}
-
-#[derive(Clone, Copy)]
-enum ClaimRelease {
-    WhenTrue,
-    WhenFalse,
 }
 
 #[derive(Clone, Copy)]
@@ -923,9 +918,9 @@ impl Library {
     /// second and it has room before or is strictly longer, so a sequence built
     /// by joining pieces before it is copied a bounded number of times.
     ///
-    /// Where `run` says both are held in the same buffer value, as
-    /// `out.concat(out.drop(k).take(n))` holds them, the join is written
-    /// out as [`Library::joined_run`] does it.
+    /// Where `join` says both are held in the same buffer value, as
+    /// `out.concat(out.drop(k).take(n))` holds them, this takes one claim for
+    /// the two, and the join is written out as [`Library::joined_run`] does it.
     ///
     /// # Panics
     /// If the layout was not said to be extended.
@@ -944,10 +939,10 @@ impl Library {
                 [buffer, number(b, 0)]
             }
             JoinBuffer::FirstView => {
-                self.place(b, element, then, [first], super::reserved::End::Front)
+                self.place(b, element, then, &[first], super::reserved::End::Front)
             }
             JoinBuffer::LastView => {
-                self.place(b, element, first, [then], super::reserved::End::Back)
+                self.place(b, element, first, &[then], super::reserved::End::Back)
             }
             JoinBuffer::ShortStatic => self.append_short(b, element, first, then),
             JoinBuffer::Shared => self.extended(b, element, first, then, Joining::Run),
@@ -971,12 +966,12 @@ impl Library {
 
     /// Reserve at the writable end of the owned slice before copying
     /// borrowed byte ranges. The holder lives through the copy.
-    pub(super) fn place<const N: usize>(
+    pub(super) fn place(
         &self,
         b: &mut Builder,
         element: Element<'_>,
         first: BufferSlice,
-        parts: [BufferSlice; N],
+        parts: &[BufferSlice],
         end: super::reserved::End,
     ) -> [ValueId; 2] {
         let mut count = parts[0].len;
@@ -992,7 +987,7 @@ impl Library {
             }
         };
         let mut into = element.address(b, room, offset, self.word_bits);
-        for part in parts {
+        for &part in parts {
             let address = element.address(b, part.buffer, part.start, self.word_bits);
             self.moving.copy(
                 b,
@@ -1189,7 +1184,9 @@ impl Library {
             no_first,
             &[A, W],
             |b| {
-                b.call(element.held.buffer, &[first]);
+                if !matches!(joining, Joining::Run) {
+                    b.call(element.held.buffer, &[first]);
+                }
                 b.yield_(&[then, then_start]);
             },
             |b| {
@@ -1198,7 +1195,9 @@ impl Library {
                     no_then,
                     &[A, W],
                     |b| {
-                        b.call(element.held.buffer, &[then]);
+                        if !matches!(joining, Joining::Run) {
+                            b.call(element.held.buffer, &[then]);
+                        }
                         b.yield_(&[first, first_start]);
                     },
                     |b| {
@@ -1433,86 +1432,57 @@ impl Library {
     }
 
     /// Two sequences neither of which is empty, held in the same buffer
-    /// value, joined as [`Library::extend`] joins them.
+    /// value with one claim for the two, joined as [`Library::extend`]
+    /// joins them.
     ///
     /// Where the second is a run of the first, as
-    /// `out.concat(out.drop(k).take(n))` is, its claim is given up
-    /// first, which never frees the buffer, since the first holds it too;
-    /// so where nothing else holds the buffer the first is written after
-    /// where it lies, its run read from before where the writing starts,
-    /// rather than the whole of it copied because two claims hold it. Where
-    /// the first is copied to a new buffer, its run is read from the copy.
+    /// `out.concat(out.drop(k).take(n))` is, one claim is all it needs: the
+    /// first is written after where it lies if nothing else holds the
+    /// buffer, its run read from before where the writing starts, and
+    /// otherwise its run is read from the copy. A second that is no such
+    /// run could be written over there, so a claim of its own has the first
+    /// copied to a new buffer.
     fn joined_run(
         &self,
         b: &mut Builder<'_>,
         element: Element<'_>,
-        BufferSlice {
-            buffer: first,
-            start: first_start,
-            len: first_len,
-        }: BufferSlice,
-        BufferSlice {
-            buffer: then,
-            start: then_start,
-            len: then_len,
-        }: BufferSlice,
+        first: BufferSlice,
+        then: BufferSlice,
     ) -> [ValueId; 2] {
-        let after = self.routines[&(Growth::Extend, key(element))];
-        let inside = run_of(
-            b,
-            BufferSlice::new(first, first_start, first_len),
-            BufferSlice::new(then, then_start, then_len),
-        );
-        Self::release_where(
-            b,
-            inside,
-            ClaimRelease::WhenTrue,
-            (element.held.buffer, then),
-        );
-        let [room, start] = extended_start(
-            b,
-            after,
-            BufferSlice::new(first, first_start, first_len),
-            then_len,
-        );
-        let end = b.binary(Binary::Add, start, first_len);
-        let into = element.address(b, room, end, self.word_bits);
-        let source = b.if_(
-            inside,
+        let before = b.compare(Relation::Less, then.start, first.start);
+        let outside = b.if_(
+            before,
+            &[W],
+            |b| b.yield_(&[before]),
+            |b| {
+                let first_end = b.binary(Binary::Add, first.start, first.len);
+                let then_end = b.binary(Binary::Add, then.start, then.len);
+                let past = b.compare(Relation::Less, first_end, then_end);
+                b.yield_(&[past]);
+            },
+        )[0];
+        let joined = b.if_(
+            outside,
             &[A, W],
             |b| {
-                let offset = b.binary(Binary::Sub, then_start, first_start);
-                let at = b.binary(Binary::Add, start, offset);
-                b.yield_(&[room, at]);
+                self.claims
+                    .retain(b, super::packing::BUFFER, then.buffer, None);
+                let joined = self.joined(b, element, first, then);
+                b.yield_(&joined);
             },
-            |b| b.yield_(&[then, then_start]),
+            |b| {
+                let after = self.routines[&(Growth::Extend, key(element))];
+                let [room, start] = extended_start(b, after, first, then.len);
+                let end = b.binary(Binary::Add, start, first.len);
+                let into = element.address(b, room, end, self.word_bits);
+                let offset = b.binary(Binary::Sub, then.start, first.start);
+                let at = b.binary(Binary::Add, start, offset);
+                let from = element.address(b, room, at, self.word_bits);
+                self.copy(b, element, BufferMove::new(from, then.len, into));
+                b.yield_(&[room, start]);
+            },
         );
-        let from = element.address(b, source[0], source[1], self.word_bits);
-        self.copy(b, element, BufferMove::new(from, then_len, into));
-        Self::release_where(
-            b,
-            inside,
-            ClaimRelease::WhenFalse,
-            (element.held.buffer, then),
-        );
-        [room, start]
-    }
-
-    /// Give up `buffer`'s claim, by `release`, where `condition` is `yes`.
-    fn release_where(
-        b: &mut Builder<'_>,
-        condition: ValueId,
-        release_on: ClaimRelease,
-        (release, buffer): (FunctionId, ValueId),
-    ) {
-        let release = |b: &mut Builder<'_>| {
-            b.call(release, &[buffer]);
-            b.yield_(&[]);
-        };
-        match release_on {
-            ClaimRelease::WhenTrue => b.if_(condition, &[], release, |b| b.yield_(&[])),
-            ClaimRelease::WhenFalse => b.if_(condition, &[], |b| b.yield_(&[]), release),
-        };
+        [joined[0], joined[1]]
     }
 
     /// Two sequences neither of which is empty, the second grown at its
@@ -1703,29 +1673,6 @@ impl Library {
             },
         )[0]
     }
-}
-
-fn run_of(
-    b: &mut Builder<'_>,
-    BufferSlice {
-        start: first_start,
-        len: first_len,
-        ..
-    }: BufferSlice,
-    BufferSlice {
-        start: then_start,
-        len: then_len,
-        ..
-    }: BufferSlice,
-) -> ValueId {
-    let one = number(b, 1);
-    let before = b.compare(Relation::Less, then_start, first_start);
-    let from_first = b.binary(Binary::Sub, one, before);
-    let first_end = b.binary(Binary::Add, first_start, first_len);
-    let then_end = b.binary(Binary::Add, then_start, then_len);
-    let past = b.compare(Relation::Less, first_end, then_end);
-    let to_end = b.binary(Binary::Sub, one, past);
-    b.binary(Binary::Mul, from_first, to_end)
 }
 
 /// Where a sequence of `start` in `buffer` starts once room after it is
