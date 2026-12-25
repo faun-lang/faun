@@ -9,8 +9,8 @@ in its source are its examples and tests.
   [trie](trie/README.md), [unionfind](unionfind/README.md)
 - **Algorithms:** [memoize](memoize/README.md),
   [orderbook](orderbook/README.md), [random](random/README.md),
-  [rational](rational/README.md), [select](select/README.md) (ranked
-  elements, and sorts), [strings](strings/README.md) (searching)
+  [select](select/README.md) (ranked elements, and sorts),
+  [strings](strings/README.md) (searching)
 - **Formats:** [crc](crc/README.md), [datetime](datetime/README.md),
   [flate](flate/README.md) (DEFLATE), [gzip](gzip/README.md),
   [png](png/README.md), [roman](roman/README.md)
@@ -26,5 +26,6 @@ in its source are its examples and tests.
 Libraries that other repositories use have repositories of their own:
 [base64](https://github.com/faun-lang/base64),
 [json](https://github.com/faun-lang/json),
-[md5](https://github.com/faun-lang/md5) and
+[md5](https://github.com/faun-lang/md5),
+[numbers](https://github.com/faun-lang/numbers) and
 [sha256](https://github.com/faun-lang/sha256). Nothing here depends on them.
