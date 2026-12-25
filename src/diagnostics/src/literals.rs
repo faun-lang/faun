@@ -42,7 +42,10 @@ impl From<&LiteralElaborationError> for Message {
                 "this negative number cannot be {}",
                 with_article(name)
             ))
-            .help(NEGATIVE_NUMBERS),
+            .note(NEGATIVE_NUMBERS_NOTE)
+            .help(format!(
+                "to wrap one around, call `{name}.wrap`: `{name}.wrap(-1)`"
+            )),
             E::TooLarge {
                 written,
                 character,
@@ -65,6 +68,7 @@ impl From<&LiteralElaborationError> for Message {
 }
 
 const NEGATIVE_NUMBERS: &str = "use `Int`, which has negative numbers";
+const NEGATIVE_NUMBERS_NOTE: &str = "of the integer types, only `Int` has negative numbers";
 
 fn not_one_byte(scalar: char, name: &str) -> Message {
     let mut encoded = [0; 4];

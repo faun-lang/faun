@@ -1,0 +1,5 @@
+f : Nat -> Int
+f(n) -> n - 1
+
+g : Nat -> F64
+g(n) -> n / 2

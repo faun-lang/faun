@@ -6,10 +6,7 @@ use faun_diagnostics::coverage::{Alone, ParameterName};
 /// The candidate closest to `name`, or `None` where none is close enough to
 /// suggest. Equally close candidates go by alphabetical order, so a hash map's
 /// order never reaches a message.
-pub(crate) fn closest<'a>(
-    name: &str,
-    candidates: impl IntoIterator<Item = &'a str>,
-) -> Option<&'a str> {
+pub fn closest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let written: Vec<char> = name.chars().collect();
     let lowered = name.to_lowercase();
     // A third of the name, as in rustc. Any one-letter name is one edit from
@@ -82,6 +79,10 @@ pub(crate) fn familiar<'a>(
 
 /// Faun's names for what other languages call the method `name`, the
 /// likeliest first. Each type has only some of them.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm for each method that other languages have"
+)]
 fn familiar_methods(name: &str) -> &'static [&'static str] {
     match name {
         "len" | "length" => &["size"],
@@ -99,6 +100,14 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "sublist" | "subarray" => &["slice"],
         "abs_diff" => &["distance"],
         "take_while" => &["keep_while"],
+        "scan" => &["running_fold"],
+        "chunks" | "chunked" | "chunks_exact" => &["blocks"],
+        "concat_map" => &["flat_map"],
+        "zip_with" => &["map2"],
+        "some" => &["any"],
+        "every" => &["all"],
+        "maximum" => &["max"],
+        "minimum" => &["min"],
         "skip_while" => &["drop_while"],
         "bind" | "and_then" | "then" => &["try_map", "flat_map"],
         "head" => &["first"],
@@ -112,6 +121,11 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "index_of" | "position" => &["find_index"],
         "foreach!" | "for_each!" | "foreach" | "for_each" | "each" => &["each!"],
         "strip" => &["trim"],
+        "startswith" => &["starts_with"],
+        "endswith" => &["ends_with"],
+        "strip_prefix" | "removeprefix" => &["drop_prefix"],
+        "strip_suffix" | "removesuffix" => &["drop_suffix"],
+        "splitlines" => &["lines"],
         "split_whitespace" => &["words"],
         "nth" | "at" => &["get"],
         "unwrap" | "unwrap_or" | "with_default" | "get_or" => &["ok_or"],
@@ -163,6 +177,9 @@ pub(crate) enum Purpose {
     Text,
     Open,
     Input,
+    /// `let x = 1`
+    Bind,
+    Await,
 }
 
 pub(crate) fn foreign_purpose(name: &str) -> Option<Purpose> {
@@ -176,6 +193,8 @@ pub(crate) fn foreign_purpose(name: &str) -> Option<Purpose> {
         "string" | "repr" => Purpose::Text,
         "open" | "read_file" | "readFile" => Purpose::Open,
         "input" | "gets" | "read_line" | "readline" => Purpose::Input,
+        "let" | "var" | "val" | "const" => Purpose::Bind,
+        "await" => Purpose::Await,
         _ if converts_to_text(name) => Purpose::Text,
         _ => return None,
     })
@@ -232,15 +251,22 @@ pub(crate) fn conversions(from: &str) -> impl Iterator<Item = String> {
 /// value of the type, so it is called as `List.range(3)`.
 pub(crate) fn is_type_function(name: &str) -> bool {
     converted_type(name).is_some()
-        || name.starts_with("with_")
         || matches!(
             name,
-            "range" | "repeat" | "wrap" | "grouped" | "counted" | "hex" | "is_ascii" | "is_utf8"
+            "with_seed"
+                | "range"
+                | "repeat"
+                | "wrap"
+                | "grouped"
+                | "counted"
+                | "hex"
+                | "is_ascii"
+                | "is_utf8"
         )
 }
 
 /// `name` in words separated by `_`, as Faun writes `isEmpty`.
-fn snake_case(name: &str) -> String {
+pub(crate) fn snake_case(name: &str) -> String {
     let mut words = String::with_capacity(name.len() + 2);
     for letter in name.chars() {
         if letter.is_ascii_uppercase() && !words.is_empty() {

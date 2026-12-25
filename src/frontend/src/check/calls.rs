@@ -70,9 +70,30 @@ impl Checker<'_> {
             })
             .copied()
         else {
+            let taken = self.work.current.iter().find_map(|bound| {
+                let is_method =
+                    bound.reach != Reach::Type && bound.member == member && bound.owner == owner;
+                match bound.ty.view() {
+                    View::Function(taken, _) if is_method => Some(taken.len()),
+                    _ => None,
+                }
+            });
             let name = self.symbols.text(variable);
             let member = self.symbols.text(member);
-            return Err(methods::unbounded_member(name, member).at(module, span));
+            return Err(match (taken, arguments) {
+                (Some(_), Some([receiver, rest @ ..])) => {
+                    let rest = rest.first().map(|first| Span {
+                        start: first.span.start,
+                        end: span.end,
+                    });
+                    return Err(methods::method_of_variable_called(name, member)
+                        .at(module, span)
+                        .rewritten(methods::call_on_first(receiver.span, member, rest)));
+                }
+                (Some(taken), _) => methods::method_of_variable_passed(name, member, taken),
+                (None, _) => methods::unbounded_member(name, member),
+            }
+            .at(module, span));
         };
         let View::Function(parameters, result) = bound.ty.view() else {
             unreachable!("a bound's member is a function")
@@ -396,14 +417,18 @@ impl Checker<'_> {
                 .collect();
             return calls::extra_arguments(error, &extra);
         }
+        let at = self.left_out(module, arguments, argument_types, parameters);
+        let is_given = |position: &usize| !at.contains(position);
+        let given_to = (0..parameter_count)
+            .filter(is_given)
+            .map(|at| parameters[at]);
         let names = &self.names;
         let missing: Vec<String> = self.env.infer.probe(|trial| {
-            for (argument, parameter) in argument_types.iter().zip(parameters) {
+            for (argument, parameter) in argument_types.iter().zip(given_to) {
                 let _ = trial.unify(*argument, parameter);
             }
-            parameters[argument_count..]
-                .iter()
-                .map(|parameter| show(trial.resolve(parameter), names))
+            at.iter()
+                .map(|&at| show(trial.resolve(parameters[at]), names))
                 .collect()
         });
         let parenthesized = Span {
@@ -432,6 +457,7 @@ impl Checker<'_> {
                 callee: written.as_deref(),
                 given: &given,
                 types: &missing,
+                at: &at,
             },
         );
         let Some(name) = written.filter(|_| argument_count > 0) else {
@@ -442,10 +468,48 @@ impl Checker<'_> {
         {
             return calls::suggest_builder(error, &name);
         }
-        if self.is_passed(ModuleSite { module, span }) {
+        if at[0] == argument_count && self.is_passed(ModuleSite { module, span }) {
             return calls::pass_rest_later(error, &name, &given, missing.len());
         }
         error
+    }
+
+    /// The positions of the parameters that a call with too few arguments leaves
+    /// out: the last, unless the arguments fit only where they leave out
+    /// others.
+    fn left_out(
+        &self,
+        module: ModuleId,
+        arguments: &[h::Expr],
+        argument_types: &[Ty],
+        parameters: &[Ty],
+    ) -> Vec<usize> {
+        let (given, taken) = (arguments.len(), parameters.len());
+        let could_take = |parameter: usize, argument: usize| {
+            let written = ModuleSite {
+                module,
+                span: arguments[argument].span,
+            };
+            let parameter = self.env.infer.resolve(parameters[parameter]);
+            self.could_be(argument_types[argument], parameter)
+                && (!self.is_numeral(written) || self.is_numeric(parameter))
+        };
+        let last: Vec<usize> = (given..taken).collect();
+        if (0..given).all(|at| could_take(at, at)) {
+            return last;
+        }
+        // Give each argument the first parameter after the one before it that
+        // could take it.
+        let mut left_out = Vec::new();
+        let mut argument = 0;
+        for parameter in 0..taken {
+            if argument < given && could_take(parameter, argument) {
+                argument += 1;
+            } else {
+                left_out.push(parameter);
+            }
+        }
+        if argument == given { left_out } else { last }
     }
 
     /// Whether a call passes the marked code as an argument, where a lambda can
@@ -583,7 +647,12 @@ impl Checker<'_> {
                 ) {
                     let returned = Ty::named(self.prelude.result, vec![unknown, error]);
                     let error = self.mismatch(module, span, &returned, &join_ty, &reason);
-                    returns::returns_error_early(error)
+                    let error = returns::returns_error_early(error);
+                    if error.advice.help().is_empty() && error.rewrite.is_none() {
+                        returns::name_or_convert_error(error, value.span)
+                    } else {
+                        error
+                    }
                 } else {
                     let [found, expected] = types.map(|ty| show(ty, &self.names));
                     returns::returns_other_error(&found, &expected)
@@ -659,7 +728,22 @@ impl Checker<'_> {
         let conflict = match reason {
             Mismatch::Conflict(conflict) => *conflict,
             Mismatch::NotAmong { tags, row } => {
+                let is_record = matches!(row.view(), View::Record(..));
+                if is_record
+                    && self.env.infer.resolve(actual) == self.env.infer.resolve(*row)
+                    && self.is_record_written(ModuleSite { module, span })
+                    && !matches!(tags[..], [field] if self.similar_entry(field, *row).is_some())
+                {
+                    let fields: Vec<_> =
+                        tags.iter().map(|field| self.symbols.text(*field)).collect();
+                    return types::record_needs(&fields).at(module, span);
+                }
                 let error = reason.message(&self.names).at(module, span);
+                let error = if is_record {
+                    self.mark_missing(error, reason)
+                } else {
+                    error
+                };
                 if let [tag] = tags[..]
                     && let Some(similar) = self.similar_entry(tag, *row)
                 {
@@ -686,8 +770,15 @@ impl Checker<'_> {
         let actual = self.env.infer.resolve(actual);
         let types = [actual, self.env.infer.resolve(expected)];
         if let Some(counts) = callback_counts(&self.env.infer.resolve(expected), &actual) {
-            let error = calls::miscounted_callback(counts.parameter_count, counts.argument_count);
-            return error.at(module, span);
+            let is_tuple = matches!(types[1].view(), View::Function([only], _)
+                if matches!(self.env.infer.resolve(*only).view(), View::Tuple(members)
+                    if members.len() == counts.parameter_count));
+            return if is_tuple {
+                calls::callback_takes_members(ModuleSite { module, span }, counts.parameter_count)
+            } else {
+                calls::miscounted_callback(counts.parameter_count, counts.argument_count)
+                    .at(module, span)
+            };
         }
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
         let shown = show_mismatch(self.env.infer.resolve(expected), actual, &self.names);
@@ -718,8 +809,19 @@ impl Checker<'_> {
         {
             return error;
         }
+        let is_list = matches!(actual.view(), View::Named(owner, _) if owner == self.prelude.list);
+        if is_list && let Some(error) = self.meant_as_list(error.clone(), expected) {
+            return error;
+        }
         let error = self.convert(error, actual, expected);
         types::because_of_conflict(error, conflict)
+    }
+
+    fn is_record_written(&self, at: ModuleSite) -> bool {
+        let is_record = |expression: &h::Expr| {
+            expression.span == at.span && matches!(expression.kind, h::ExprKind::Record(_))
+        };
+        self.program.find_expression(at.module, is_record).is_some()
     }
 
     /// Whether the marked code is a block that returns `{}` for want of a last
@@ -772,6 +874,11 @@ impl Checker<'_> {
 
     fn undeclared_constructor(&self, module: ModuleId, owner: Symbol, tag: Symbol) -> Message {
         let error = constructors::unknown(self.symbols.spelling(owner), self.symbols.text(tag));
+        if owner == self.prelude.result
+            && spelling::familiar_constructor(self.symbols.text(tag)).is_none()
+        {
+            return constructors::wrap_in_error(error, self.symbols.text(tag));
+        }
         match self.similar_constructor(module, owner, tag) {
             Some(similar) => error.did_you_mean(Some(similar)),
             None => self.name_constructors(error, module, owner),

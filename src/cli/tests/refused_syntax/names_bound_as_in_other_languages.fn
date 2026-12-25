@@ -1,0 +1,20 @@
+doubled(x) -> let y = x + 1 in y * 2
+
+halved(x) -> y / 2 where y = x + 1
+
+counted(xs, limit) -> (
+  mut count = xs.size()
+  if count > limit then count = limit
+  count
+)
+
+summed(xs, start) -> (
+  total = xs.size()
+  if start > 0 then (total = total + start)
+  total
+)
+
+parsed(text) -> (
+  try n = Nat.from_str(text)
+  Ok(n + 1)
+)

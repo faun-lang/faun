@@ -266,14 +266,14 @@ pub enum RowKind {
 }
 
 impl RowKind {
-    const fn noun(self) -> &'static str {
+    pub(super) const fn noun(self) -> &'static str {
         match self {
             Self::Tags => "tag row",
             Self::Fields => "record type",
         }
     }
 
-    const fn members(self) -> &'static str {
+    pub(super) const fn members(self) -> &'static str {
         match self {
             Self::Tags => "tags",
             Self::Fields => "fields",

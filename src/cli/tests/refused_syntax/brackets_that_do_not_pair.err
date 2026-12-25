@@ -1,0 +1,31 @@
+error: this `)` ends its block too early
+ --> brackets_that_do_not_pair.fn:5:48
+  |
+5 |   most = xs.fold(0, |most, x| most.max(key(x))))
+  |                                                ^
+  |
+  = note: the next line is indented as part of the block
+  = help: remove it
+
+error: this `(` needs a closing `)`
+  --> brackets_that_do_not_pair.fn:14:13
+   |
+14 |   rounded = (n + 1
+   |             ^
+
+error: this `->` needs a `(` after it
+  --> brackets_that_do_not_pair.fn:21:11
+   |
+21 | total(xs) ->
+   |           ^^
+   |
+   = help: write `-> (`
+
+error: this `]` ends its list too early
+  --> brackets_that_do_not_pair.fn:31:4
+   |
+31 |   3],
+   |    ^
+   |
+   = note: the next line is indented as part of the list
+   = help: remove it

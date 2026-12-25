@@ -1,0 +1,39 @@
+error: unknown keyword `let`
+ --> names_bound_as_in_other_languages.fn:1:15
+  |
+1 | doubled(x) -> let y = x + 1 in y * 2
+  |               ^^^
+  |
+  = help: bind the name above the result, in a block: `-> ( y = x + 1 … )`
+
+error: unknown keyword `where`
+ --> names_bound_as_in_other_languages.fn:3:20
+  |
+3 | halved(x) -> y / 2 where y = x + 1
+  |                    ^^^^^
+  |
+  = help: bind the name above the result, in a block: `-> ( y = x + 1 … )`
+
+error: unknown keyword `mut`
+ --> names_bound_as_in_other_languages.fn:6:3
+  |
+6 |   mut count = xs.size()
+  |   ^^^
+  |
+  = help: start with the name: `count = xs.size()`
+
+error: this `if` cannot bind `total` in only one branch
+  --> names_bound_as_in_other_languages.fn:13:3
+   |
+13 |   if start > 0 then (total = total + start)
+   |   ^^
+   |
+   = help: bind the result of the `if`: `total = if start > 0 then total + start else total`
+
+error: unknown keyword `try`
+  --> names_bound_as_in_other_languages.fn:18:3
+   |
+18 |   try n = Nat.from_str(text)
+   |   ^^^
+   |
+   = help: return an `Error` early with `?` after the value: `Nat.from_str(text)?`

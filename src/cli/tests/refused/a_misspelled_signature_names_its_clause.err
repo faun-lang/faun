@@ -1,0 +1,7 @@
+error: `T.pasre` needs a clause
+ --> a_misspelled_signature_names_its_clause.fn:3:3
+  |
+3 |   pasre : Nat -> T
+  |   ^^^^^^^^^^^^^^^^
+  |
+  = help: name its clauses alike: `parse` has no signature

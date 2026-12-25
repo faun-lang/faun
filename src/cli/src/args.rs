@@ -7,7 +7,7 @@ use bpaf::{
     Args, Doc, OptionParser, ParseFailure, Parser, choice, construct, long, positional, short,
 };
 use faun_diagnostics::commands;
-use faun_frontend::Selection;
+use faun_frontend::{Selection, closest};
 use faun_machine::targets::{SymbolTable, Target};
 
 use crate::diagnostics::report_diagnostic;
@@ -133,6 +133,9 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
         return ParseOutcome::Misused(help(&parser, &["--help"]));
     }
     let separated = help_asked(given).unwrap_or_else(|| separate_program_arguments(given));
+    if let Some(command) = separated.first().and_then(|first| unknown_command(first)) {
+        return ParseOutcome::Misused(command);
+    }
     match parser.run_inner(Args::from(&separated[..]).set_name("faun")) {
         Ok(invocation) => ParseOutcome::Command(invocation),
         Err(ParseFailure::Stdout(doc, full)) => {
@@ -149,7 +152,7 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
             let message = message.trim_end();
             ParseOutcome::Misused(
                 describe_missing_stage(&parser, message)
-                    .unwrap_or_else(|| commands::misused(message, given_file(&given[0]))),
+                    .unwrap_or_else(|| commands::misused(message, &given[0].to_string_lossy())),
             )
         }
     }
@@ -282,11 +285,33 @@ fn describe_missing_stage(parser: &OptionParser<Invocation>, message: &str) -> O
     })
 }
 
+const COMMANDS: [&str; 8] = [
+    "run", "build", "test", "check", "docs", "bundle", "emit", "census",
+];
+
+/// The error of a first argument that is neither a command nor an option.
+fn unknown_command(first: &OsStr) -> Option<String> {
+    let written = first.to_string_lossy();
+    if written.starts_with('-') || COMMANDS.contains(&&*written) {
+        return None;
+    }
+    if let Some(file) = given_file(first) {
+        return Some(commands::file_as_command(file));
+    }
+    let meant = match &*written {
+        "compile" => Some("build"),
+        "exec" => Some("run"),
+        "version" => Some("--version"),
+        _ => closest(&written, COMMANDS),
+    };
+    Some(commands::unknown_command(&written, meant))
+}
+
 /// The file that was given where a command goes.
 fn given_file(first: &OsStr) -> Option<&Path> {
     let path = Path::new(first);
     let is_file = path.extension().is_some_and(|extension| extension == "fn") || path.is_file();
-    (is_file && !first.to_string_lossy().starts_with('-')).then_some(path)
+    is_file.then_some(path)
 }
 
 fn check() -> impl Parser<Invocation> {
@@ -367,12 +392,19 @@ fn source(role: &str) -> impl Parser<PathBuf> {
     let help = format!("{role}, or a folder with a `main.fn`; by default the folder you are in");
     positional::<PathBuf>("PATH")
         .help(&help[..])
-        .map(|path| {
-            if path.is_dir() {
-                path.join(ROOT_MODULE)
-            } else {
-                path
+        .parse(|path| {
+            if !path.is_dir() {
+                return Ok(path);
             }
+            let root = path.join(ROOT_MODULE);
+            if root.is_file() {
+                return Ok(root);
+            }
+            let folder = path
+                .file_name()
+                .map(|name| path.join(name).with_extension("fn"));
+            let module = folder.filter(|module| module.is_file());
+            Err(commands::no_source_file_in(&path, module.as_deref()))
         })
         .fallback_with(|| {
             let root = PathBuf::from(ROOT_MODULE);

@@ -1,0 +1,55 @@
+error: this type cannot have a `&` before it
+ --> types_that_no_type_is.fn:1:9
+  |
+1 | first : &Str -> Nat
+  |         ^
+  |
+  = help: remove it
+
+error: this function's type needs a parameter
+ --> types_that_no_type_is.fn:4:12
+  |
+4 | started : () -> Nat
+  |            ^
+  |
+  = help: write the type of a value: `Nat`
+
+error: `()` is not a type
+ --> types_that_no_type_is.fn:6:17
+  |
+6 | ended : Nat -> ()
+  |                 ^
+  |
+  = help: write the empty record: `{}`
+
+error: type variable `list` cannot have arguments
+ --> types_that_no_type_is.fn:8:10
+  |
+8 | listed : list(Nat) -> Nat
+  |          ^^^^
+  |
+  = help: start a type's name with a capital letter: `List(Nat)`
+
+error: this tag row cannot include `Problem`
+  --> types_that_no_type_is.fn:11:22
+   |
+11 | status : [TimedOut, *Problem] -> Nat
+   |                      ^^^^^^^
+   |
+   = help: list its tags here, or write `*` alone for any others
+
+error: this record type cannot include `rest`
+  --> types_that_no_type_is.fn:13:23
+   |
+13 | width : {width: Nat, *rest} -> Nat
+   |                       ^^^^
+   |
+   = help: list its fields here, or write `*` alone for any others
+
+error: expected `)`, `,`, `->` or `=>`, found `List`
+  --> types_that_no_type_is.fn:15:18
+   |
+15 | matched : (Regex List(U8)) -> Bool
+   |                  ^^^^
+   |
+   = help: write a comma between them: `Regex, List(U8)`

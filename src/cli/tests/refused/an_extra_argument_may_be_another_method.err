@@ -1,0 +1,15 @@
+error: `sort` takes 0 arguments, but 1 was given
+ --> an_extra_argument_may_be_another_method.fn:1:23
+  |
+1 | xs = [{n: 1}, {n: 2}].sort(|p| p.n)
+  |                       ^^^^ ------- unexpected argument of type `_ -> _`
+  |
+  = help: did you mean `sort_on`?
+
+error: `get` takes 1 argument, but 2 were given
+ --> an_extra_argument_may_be_another_method.fn:4:7
+  |
+4 | x = m.get("a", 0)
+  |       ^^^      - unexpected argument
+  |
+  = help: give the value for an `Error` to `ok_or`: `m.get("a").ok_or(0)`

@@ -20,13 +20,11 @@ pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), SyntaxError
     };
     let span = Span::new(start, start + character.len_utf8());
     let next = tokens.partition_point(|token| token.end <= span.start);
-    let is_text = tokens.get(next).is_some_and(|token| {
-        token.start <= span.start && matches!(token.kind, Kind::StrText | Kind::Char)
-    });
-    let message = if is_text {
-        literals::reordered_string(character)
-    } else {
-        literals::reordered_comment(character)
+    let within = tokens.get(next).filter(|token| token.start <= span.start);
+    let message = match within.map(|token| token.kind) {
+        Some(Kind::StrText) => literals::reordered_string(character),
+        Some(Kind::Char) => literals::reordered_character(character),
+        _ => literals::reordered_comment(character),
     };
     Err(SyntaxError::late(LateCheck::ReorderedText, span, message))
 }

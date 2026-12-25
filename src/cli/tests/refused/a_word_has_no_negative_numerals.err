@@ -4,4 +4,5 @@ error: this negative number cannot be a `U8`
 4 | main!(host) -> host.exit!(U8.wrap(byte(-1).to_nat()))
   |                                        ^^
   |
-  = help: use `Int`, which has negative numbers
+  = note: of the integer types, only `Int` has negative numbers
+  = help: to wrap one around, call `U8.wrap`: `U8.wrap(-1)`
