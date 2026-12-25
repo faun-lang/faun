@@ -402,8 +402,8 @@ impl Library {
     /// element held.
     ///
     /// Returns an unshared buffer, where the sequence starts in it, and the
-    /// address of the element. If the elements hold no claims, the case of an
-    /// unshared buffer is inlined, as in [`Library::room`].
+    /// address of the element. For elements with few claims the unshared
+    /// case can release them inline.
     ///
     /// # Panics
     /// If the layout was not said to be written over.
@@ -415,27 +415,25 @@ impl Library {
         index: ValueId,
     ) -> [ValueId; 3] {
         let slice = BufferSlice::new(buffer, start, len);
+        let claims = element.held.leaves.len();
+        if self.giving == SmallPaths::Call || claims > INLINE_GIVING {
+            let own = self.routines[&(Growth::Replace, key(element))];
+            let owned = b.call_one(own, &[buffer, start, len, index]);
+            return self.replaced_at(b, element, slice, owned, index);
+        }
+        if claims > 0 {
+            return self.replace_keeping(b, element, slice, index, &[], |_, _| {});
+        }
         // A short copy may need room for an append. On wider records the
         // pending stores compete with the copy's arguments for registers.
         let short = b
             .constant_value(len)
             .is_some_and(|n| n <= minimum_capacity(element.packed.size));
-        if self.giving == SmallPaths::Inline
-            && !short
-            && element.packed.units.len() <= 2
-            && element.claims().next().is_none()
-        {
-            // Keep the start returned by the ownership check instead of
-            // comparing the two buffers again.
+        if !short && element.packed.units.len() <= 2 {
             let [owned, first] = self.own(b, element, slice);
             return self.replace_unique(b, element, BufferSlice::new(owned, first, len), index);
         }
-        let owned = if self.giving == SmallPaths::Call || element.claims().count() > INLINE_GIVING {
-            let own = self.routines[&(Growth::Replace, key(element))];
-            b.call_one(own, &[buffer, start, len, index])
-        } else {
-            self.replace_existing(b, element, slice, index)
-        };
+        let owned = self.replace_scalar(b, element, slice, index);
         self.replaced_at(b, element, slice, owned, index)
     }
 
@@ -516,39 +514,32 @@ impl Library {
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
         let one = number(b, 1);
         let alone = b.compare(Relation::Equal, refs, one);
+        // The shared path always copies to the front of a fresh buffer.
+        // Return the start here to avoid comparing the buffers afterwards.
         let owned = b.if_(
             alone,
-            &[A],
+            &[A, W],
             |b| {
                 let at = b.binary(Binary::Add, start, index);
                 let place = element.address(b, buffer, at, self.word_bits);
                 self.release_except(b, element, place, kept);
-                b.yield_(&[buffer]);
+                b.yield_(&[buffer, start]);
             },
             |b| {
                 let fresh = b.call_one(own, &[buffer, start, len, index]);
                 for &leaf in kept {
                     reclaim(b, leaf);
                 }
-                b.yield_(&[fresh]);
+                let zero = number(b, 0);
+                b.yield_(&[fresh, zero]);
             },
-        )[0];
-        self.replaced_at(
-            b,
-            element,
-            BufferSlice::new(buffer, start, len),
-            owned,
-            index,
-        )
+        );
+        self.replace_unique(b, element, BufferSlice::new(owned[0], owned[1], len), index)
     }
 
-    /// Returns the buffer to write element `index` in, for elements that hold
-    /// claims, wide records and short lists that may grow.
-    ///
-    /// In an unshared buffer, the old element's claims are released here, one
-    /// leaf at a time, which avoids calling the routine. A shared buffer is
-    /// copied by the routine, which releases the copy's claims.
-    fn replace_existing(
+    /// Returns the buffer for a wide scalar record or a short scalar list
+    /// that may grow. Only a shared buffer needs the call.
+    fn replace_scalar(
         &self,
         b: &mut Builder<'_>,
         element: Element<'_>,
@@ -562,17 +553,7 @@ impl Library {
         b.if_(
             alone,
             &[A],
-            |b| {
-                let at = b.binary(Binary::Add, start, index);
-                let place = element.address(b, buffer, at, self.word_bits);
-                for ((offset, kind), last) in element.claims() {
-                    let bytes = number(b, offset);
-                    let leaf = byte_offset(b, place, bytes);
-                    let known = b.load(Width::Word, leaf, Offset::Words(0));
-                    self.claims.release_replaced(b, kind, known, last);
-                }
-                b.yield_(&[buffer]);
-            },
+            |b| b.yield_(&[buffer]),
             |b| {
                 let fresh = b.call_one(own, &[buffer, start, len, index]);
                 b.yield_(&[fresh]);
