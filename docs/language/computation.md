@@ -29,8 +29,9 @@ effect depends on a loop in three ways, and each is sure to hold it back:
   return.
 - **By a value.** An effect runs only once the values it is passed are
   computed.
-- **By a `!` call, or one whose type is `[]`.** Neither is ever left out,
-  whether or not it does anything. To stop a program for good, write
+- **By a `!` call.** It is never left out, whether or not it does anything. A
+  pure call whose result is unused may be, even one that never returns. To stop
+  a program for good, write
 
   ```ruby
   halt! : {} => []
