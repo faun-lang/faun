@@ -165,6 +165,21 @@ and list walks. Each proof chooses the values it needs to keep. If the
 evaluator runs out of work or reaches a call it cannot account for,
 Barb leaves the operation unrecognized.
 
+### When can Barb unfold a recursive call?
+
+Suppose a tree node has a stop flag and a subtree. If the flag says to
+stop, the caller can get the answer even when the subtree is unknown.
+Barb [plans one step](../src/barb/src/partial/step.rs) with the same partial
+evaluator. It follows the selected arm for a known flag and counts the
+calls in every arm for an unknown one. Each recursive call must take a
+field of the node as its next input.
+
+A short list needs just one plan for the repeated step. For a tree, Barb
+counts each visit to a shared subtree. The [inliner](../src/barb/src/inline.rs)
+checks the cost of the walk and the extra copies of its helpers before
+copying the first call. The [rewriter](../src/barb/src/normalize/semantic.rs)
+keeps effects in their original order.
+
 ### Why are floats recognized by a fingerprint?
 
 The compiler can't work out from the code that a routine rounds the way
