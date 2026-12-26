@@ -579,13 +579,15 @@ impl Plan {
         let rounds = super::calls::rounds(&calls);
         let mut rank = vec![0; count];
         let mut recursive = vec![false; count];
+        let bounds = purpose == Purpose::Bounds;
         let mut counts_down = vec![Vec::new(); count];
         for (at, members) in rounds.iter().enumerate() {
             for id in members {
                 rank[id.index()] = at;
                 recursive[id.index()] = members.len() > 1 || calls[id.index()].contains(id);
-                if members.len() == 1
-                    && calls[id.index()].contains(id)
+                if bounds
+                    && members.len() == 1
+                    && recursive[id.index()]
                     && let Evaluation::Body(body) = &numeric.functions[id.index()].evaluation
                 {
                     counts_down[id.index()] =
@@ -593,7 +595,6 @@ impl Plan {
                 }
             }
         }
-        let bounds = purpose == Purpose::Bounds;
         for each in &mut readers {
             each.sort_unstable();
             each.dedup();
@@ -1882,12 +1883,13 @@ fn narrowed(
     stored: &Propagation,
     spare: Option<Propagation>,
 ) -> Propagation {
-    let mut next = if let Some(mut spare) = spare {
-        spare.reset(numeric, plan);
-        spare
-    } else {
-        Propagation::with_growth(numeric, plan, numeric.terms, stored.grown.clone())
-    };
+    let mut next = spare.map_or_else(
+        || Propagation::with_growth(numeric, plan, numeric.terms, stored.grown.clone()),
+        |mut spare| {
+            spare.reset(numeric, plan);
+            spare
+        },
+    );
     next.phase = stored.phase;
     for at in 0..numeric.functions.len() {
         let Some(last) = walk_narrowing(numeric, plan, stored, at) else {
