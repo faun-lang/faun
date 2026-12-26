@@ -267,7 +267,7 @@ impl<'a> Writer<'a> {
             return false;
         };
         let functions: HashMap<_, _> = (self.program.functions.iter())
-            .map(|function| (&function.key, &function.definition))
+            .map(|function| (&function.key, function))
             .collect();
         let mut seen = HashSet::from_iter([entry]);
         let mut waiting = vec![entry];
@@ -275,11 +275,8 @@ impl<'a> Writer<'a> {
             if workers.iter().any(|worker| worker.start == *key) {
                 return true;
             }
-            let Some(d::Definition::Body(clauses)) = functions.get(key) else {
-                continue;
-            };
-            for expression in clauses.iter().flat_map(d::Clause::exprs) {
-                expression.for_each_within(&mut |inner| {
+            if let Some(function) = functions.get(key) {
+                function.for_each_expr(|inner| {
                     if let ExprKind::DirectCall(called, _) = &inner.kind
                         && seen.insert(called)
                     {
