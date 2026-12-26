@@ -1,109 +1,78 @@
-//! Plan one step before unfolding a walk. The only values that matter are
-//! the fields bound by the outer match. A recursive call must descend to
-//! one of them. Other calls stay in the program, including effects.
+//! Plan one arm before unfolding a walk. A symbol is just the index of
+//! an outer field. Look up its tag only if the body matches on it.
 
 use super::{Arm, Branch, Call, ConstId, CtorId, Domain, FnId, Program};
 
-pub(crate) struct Step {
+type Field = Option<usize>;
+
+pub(crate) enum Input<'a> {
+    Fold(usize),
+    Tree(&'a dyn Fn(usize) -> Option<CtorId>),
+}
+
+pub(crate) struct Step<'a> {
     walk: FnId,
     subject: usize,
-    tail: Option<usize>,
+    input: Input<'a>,
     reads: usize,
     pub(crate) children: Vec<usize>,
     pub(crate) helpers: Vec<FnId>,
 }
 
-impl Step {
-    /// A fold may only pass its tail as the subject of a recursive call.
-    /// Any other use would duplicate work or observe the wrong suffix
-    /// when reading from the end of a list.
-    pub(crate) fn fold(
-        program: &Program,
-        walk: FnId,
-        arm: Arm,
-        subject: usize,
-        tail: usize,
-    ) -> Option<Self> {
-        let step = Self::plan(program, walk, arm, subject, Some(tail), |_| None)?;
-        (step.reads > 0 && step.reads == step.children.len()).then_some(step)
+/// A tree can descend into any direct child. A fold must use its tail
+/// exclusively as the subject of recursive calls.
+pub(crate) fn step<'a>(
+    program: &Program,
+    walk: FnId,
+    subject: usize,
+    arm: Arm,
+    input: Input<'a>,
+) -> Option<Step<'a>> {
+    let params = program.params(walk).len();
+    let fields = program.fields(arm.ctor).len();
+    let remaining = 1024usize.checked_sub(params + fields)?;
+    let mut args = vec![None; params];
+    args.extend((0..fields).map(Some));
+    let mut step = Step {
+        walk,
+        subject,
+        input,
+        reads: 0,
+        children: vec![],
+        helpers: vec![],
+    };
+    super::run(program, &mut step, arm.body, args, remaining, 0)?;
+    if matches!(step.input, Input::Fold(_))
+        && (step.reads == 0 || step.reads != step.children.len())
+    {
+        return None;
     }
-
-    /// A tag is known only for a field built with a nullary constructor.
-    pub(crate) fn tree(
-        program: &Program,
-        walk: FnId,
-        arm: Arm,
-        subject: usize,
-        tag: impl Fn(usize) -> Option<CtorId>,
-    ) -> Option<Self> {
-        Self::plan(program, walk, arm, subject, None, tag)
-    }
-
-    fn plan(
-        program: &Program,
-        walk: FnId,
-        arm: Arm,
-        subject: usize,
-        tail: Option<usize>,
-        tag: impl Fn(usize) -> Option<CtorId>,
-    ) -> Option<Self> {
-        let params = program.params(walk).len();
-        let fields = program.fields(arm.ctor).len();
-        // Bound locals, expressions and operand reads together. A call
-        // with many arguments can cost more than the rest of the body.
-        let remaining = 1024usize.checked_sub(params + fields)?;
-        let mut args = vec![None; params];
-        args.extend((0..fields).map(|index| {
-            Some(Field {
-                index,
-                tag: tag(index),
-            })
-        }));
-        let mut step = Self {
-            walk,
-            subject,
-            tail,
-            reads: 0,
-            children: vec![],
-            helpers: vec![],
-        };
-        super::run(program, &mut step, arm.body, args, remaining, 0)?;
-        Some(step)
-    }
+    Some(step)
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Field {
-    index: usize,
-    tag: Option<CtorId>,
-}
+impl Domain for Step<'_> {
+    type Value = Field;
 
-impl Domain for Step {
-    type Value = Option<Field>;
-
-    fn read(&mut self, value: &Self::Value, remaining: &mut usize) -> Option<Self::Value> {
+    fn read(&mut self, value: &Field, remaining: &mut usize) -> Option<Field> {
         *remaining = remaining.checked_sub(1)?;
-        self.reads += usize::from(value.is_some_and(|f| Some(f.index) == self.tail));
+        if let Input::Fold(tail) = self.input {
+            self.reads += usize::from(*value == Some(tail));
+        }
         Some(*value)
     }
 
-    fn constant(&mut self, _: ConstId) -> Option<Self::Value> {
+    fn constant(&mut self, _: ConstId) -> Option<Field> {
         Some(None)
     }
 
-    fn construct(&mut self, _: CtorId, _: Vec<Self::Value>) -> Option<Self::Value> {
+    fn construct(&mut self, _: CtorId, _: Vec<Field>) -> Option<Field> {
         Some(None)
     }
 
-    fn call(
-        &mut self,
-        called: FnId,
-        args: Vec<Self::Value>,
-        _: usize,
-    ) -> Option<Call<Self::Value>> {
+    fn call(&mut self, called: FnId, args: Vec<Field>, _: usize) -> Option<Call<Field>> {
         if called == self.walk {
-            let field = args[self.subject]?.index;
-            if self.tail.is_some_and(|tail| field != tail) {
+            let field = args[self.subject]?;
+            if matches!(self.input, Input::Fold(tail) if field != tail) {
                 return None;
             }
             self.children.push(field);
@@ -113,13 +82,15 @@ impl Domain for Step {
         Some(Call::Return(None))
     }
 
-    fn branch(&mut self, value: &Self::Value, _: &[Arm]) -> Option<Branch<Self::Value>> {
-        if value.is_some_and(|f| Some(f.index) == self.tail) {
-            return None;
+    fn branch(&mut self, value: &Field, _: &[Arm]) -> Option<Branch<Field>> {
+        match self.input {
+            Input::Fold(tail) if *value == Some(tail) => None,
+            Input::Tree(tag) => Some(
+                value
+                    .and_then(tag)
+                    .map_or(Branch::Visit(None), |ctor| Branch::Take(ctor, vec![])),
+            ),
+            Input::Fold(_) => Some(Branch::Visit(None)),
         }
-        if let Some(tag) = value.and_then(|field| field.tag) {
-            return Some(Branch::Take(tag, vec![]));
-        }
-        Some(Branch::Visit(None))
     }
 }

@@ -1993,31 +1993,27 @@ fn unfold_a_constant_tree_with_a_dynamic_argument() {
     assert_eq!(trace, [before, before, after, after]);
 }
 
-fn guarded_walk(
-    program: &mut Program,
-    nat: TypeId,
-    bool_: TypeId,
-    true_: crate::CtorId,
-    visit: FnId,
-) -> FnId {
-    let steps = program.declare_type("Steps");
-    program.define_type(
+fn guarded_walk(lib: &mut crate::fixture::Library) -> (FnId, FnId) {
+    let p = &mut lib.program;
+    let steps = p.declare_type("Steps");
+    p.define_type(
         steps,
         &[
             constructor("Stop", &[]),
-            constructor("Guard", &[bool_, steps]),
+            constructor("Guard", &[lib.bool_, steps]),
             constructor("Next", &[steps]),
         ],
     );
-    let walk = program.declare("walk!", &[steps, nat], nat);
-    program.define(walk, |b, args| {
+    let visit = p.declare("visit!", &[], lib.nat);
+    let walk = p.declare("walk!", &[steps, lib.nat], lib.nat);
+    p.define(walk, |b, args| {
         b.match_(args[0], steps, |b, _, fields| match fields {
             [] => args[1],
             [rest] => b.call(walk, &[*rest, args[1]]),
             [stop, rest] => {
                 b.call(visit, &[]);
-                b.match_(*stop, bool_, |b, ctor, _| {
-                    if ctor == true_ {
+                b.match_(*stop, lib.bool_, |b, ctor, _| {
+                    if ctor == lib.true_ {
                         args[1]
                     } else {
                         b.call(walk, &[*rest, args[1]])
@@ -2027,43 +2023,32 @@ fn guarded_walk(
             _ => unreachable!(),
         })
     });
-    walk
+    (walk, visit)
 }
 
-/// A known stop flag can make the unknown rest of the input irrelevant.
+/// Only a known stop flag makes the unknown rest of the input irrelevant.
 #[test]
 fn unfolds_only_when_the_known_arm_skips_the_unknown_tail() {
     for flag in [Some(true), Some(false), None] {
-        let crate::fixture::Library {
-            mut program,
-            bool_,
-            true_,
-            false_,
-            nat,
-            ..
-        } = crate::fixture::Library::new();
-        let visit = program.declare("visit!", &[], nat);
-        let walk = guarded_walk(&mut program, nat, bool_, true_, visit);
-        let steps = program.params(walk)[0];
-        let guard = program.ctor_at(steps, 1);
-        let main = program.declare("main!", &[steps, nat, bool_], nat);
-        program.define(main, |b, args| {
-            let stop = flag.map_or_else(
-                || args[2],
-                |value| b.con(if value { true_ } else { false_ }, &[]),
-            );
-            let root = b.con(guard, &[stop, args[0]]);
+        let mut lib = crate::fixture::Library::new();
+        let (walk, visit) = guarded_walk(&mut lib);
+        let mut p = lib.program;
+        let steps = p.params(walk)[0];
+        let main = p.declare("main!", &[steps, lib.nat, lib.bool_], lib.nat);
+        let guarded = p.ctor_at(steps, 1);
+        p.define(main, |b, args| {
+            let stop = match flag {
+                Some(value) => b.con(if value { lib.true_ } else { lib.false_ }, &[]),
+                None => args[2],
+            };
+            let root = b.con(guarded, &[stop, args[0]]);
             b.call(walk, &[root, args[1]])
         });
-        program.set_entry(main);
-        normalize_with_limits(&mut program, InlineLimits::default());
-        validate(&program).unwrap();
+        p.set_entry(main);
+        normalize_with_limits(&mut p, InlineLimits::default());
+        validate(&p).unwrap();
         let unfolds = flag == Some(true);
-        assert_eq!(
-            calls_to(&program, main, walk),
-            usize::from(!unfolds),
-            "{flag:?}"
-        );
-        assert_eq!(calls_to(&program, main, visit), usize::from(unfolds));
+        assert_eq!(calls_to(&p, main, walk), usize::from(!unfolds), "{flag:?}");
+        assert_eq!(calls_to(&p, main, visit), usize::from(unfolds));
     }
 }

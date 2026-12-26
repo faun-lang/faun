@@ -3,7 +3,7 @@
 //! Failure anywhere, including an unused binding, abandons the proof.
 
 mod step;
-pub(super) use step::Step;
+pub(super) use step::{Input, step};
 
 use super::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range};
 

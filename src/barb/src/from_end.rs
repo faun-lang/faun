@@ -18,6 +18,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::partial::{self, Input};
 use super::recognised::Recognised;
 use super::scoped::{self, Origin, is_empty};
 use super::sequence;
@@ -225,7 +226,7 @@ impl Walk {
         }
         let seq = sequence::sequence(program, program.params(walk)[list])?;
         let [empty, step] = split_arms(program, arms, seq.empty, seq.push)?;
-        super::partial::Step::fold(program, walk, step, list, seq.recursive)?;
+        partial::step(program, walk, list, step, Input::Fold(seq.recursive))?;
         let reads_list = |arm: Arm| walk::reads(program, walk::within(program, arm.body), list) > 0;
         (!reads_list(step) && !reads_list(empty) && !walk::calls(program, empty.body, walk))
             .then_some(Self { empty, step })

@@ -1655,20 +1655,20 @@ impl Rewrite<'_> {
         {
             return None;
         }
-        if self.inlining.as_ref()?.breaks_cycle(called) {
-            self.inlining
-                .as_ref()?
+        let inlining = self.inlining.as_ref()?;
+        let planned = if inlining.breaks_cycle(called) {
+            inlining
                 .can_unfold(called, self.inline_depth, 1)
                 .then_some(())?;
-            let body = self.partial(called, args)?;
-            self.inlining
-                .as_mut()?
-                .callee(self.program, called, self.inline_depth)?;
-            return Some(body);
-        }
-        self.inlining
+            Some(self.partial(called, args)?)
+        } else {
+            None
+        };
+        let body = self
+            .inlining
             .as_mut()?
-            .callee(self.program, called, self.inline_depth)
+            .callee(self.program, called, self.inline_depth)?;
+        Some(planned.unwrap_or(body))
     }
 
     fn args(&self, args: Range, locals: &Locals) -> Vec<Atom> {
