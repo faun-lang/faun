@@ -205,17 +205,17 @@ const REDUCTION: &[Pass<Lowered>] = &[
     }),
 ];
 
-/// The passes of [`REDUCTION`] that run again after loops are unrolled. The
-/// others would find too little to be worth their time.
-const AFTER_WRITING_OUT: [&str; 7] = [
-    "simplify",
-    "steady-words",
-    "common",
-    "prune",
-    "unread-params",
-    "join-ifs",
-    "thread",
-];
+/// Which passes of [`REDUCTION`] find enough work after writing out
+/// calls and loops to run a second time.
+fn repeat_after_writing_out(name: &str, word_bits: u16) -> bool {
+    match name {
+        "simplify" | "steady-words" | "common" | "prune" | "unread-params" | "join-ifs" => true,
+        // On 32-bit targets, threading the newly adjacent branches
+        // again saves tests. On 64-bit targets it rarely changes code.
+        "thread" => word_bits == 32,
+        _ => false,
+    }
+}
 
 /// A pass that writes out some of a program's loops or calls, or returns `None`
 /// if none is worth it.
@@ -298,7 +298,7 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
     }
     if is_written_out {
         for (name, pass) in REDUCTION {
-            if AFTER_WRITING_OUT.contains(name) {
+            if repeat_after_writing_out(name, program.word().bits()) {
                 program = pass(program, &machine);
             }
         }
