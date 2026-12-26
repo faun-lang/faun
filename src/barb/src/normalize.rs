@@ -1602,7 +1602,7 @@ impl Rewrite<'_> {
         if self.inlining.as_ref()?.breaks_cycle(called) {
             self.inlining
                 .as_ref()?
-                .can_unfold(called, self.inline_depth)
+                .can_unfold(called, self.inline_depth, 1)
                 .then_some(())?;
             let body = self.partial(called, args)?;
             self.inlining

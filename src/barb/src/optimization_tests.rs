@@ -1761,7 +1761,9 @@ fn leaves_helpers_called_outside_an_innermost_loop() {
 
 #[test]
 fn unfold_a_known_tree_only_while_the_whole_walk_fits() {
-    for (depth, remaining) in [(2, 0), (3, 1)] {
+    // Two calls can read the very same field. Both execute even if a
+    // later pass can share their results.
+    for (depth, right_field, remaining) in [(2, 1, 0), (3, 1, 1), (2, 0, 0), (3, 0, 1)] {
         let mut p = library();
         let nat = p.function(named(&p, "add")).result;
         let tree = p.declare_type("Tree");
@@ -1782,7 +1784,7 @@ fn unfold_a_known_tree_only_while_the_whole_walk_fits() {
                     return fields[0];
                 }
                 let left = b.call(sum, &[fields[0]]);
-                let right = b.call(sum, &[fields[1]]);
+                let right = b.call(sum, &[fields[right_field]]);
                 b.call(add, &[left, right])
             })
         });
@@ -1832,7 +1834,17 @@ fn repeat_steps(p: &mut Program, nat: TypeId, effects: [FnId; 2], stalled: bool)
 
 #[test]
 fn unfold_in_order_and_leave_a_stalled_call_alone() {
-    for (count, stalled, remaining) in [(8, false, 0), (9, false, 1), (1, true, 1)] {
+    let default = InlineLimits::default();
+    let shallow = InlineLimits {
+        max_depth: 1,
+        ..default
+    };
+    for (count, stalled, limits, remaining) in [
+        (8, false, default, 0),
+        (9, false, default, 1),
+        (1, true, default, 1),
+        (2, false, shallow, 1),
+    ] {
         let mut p = library();
         let nat = p.function(named(&p, "add")).result;
         let before = p.declare("before!", &[], nat);
@@ -1850,9 +1862,12 @@ fn unfold_in_order_and_leave_a_stalled_call_alone() {
             b.call(repeat, &[times, args[0]])
         });
         p.set_entry(main);
-        normalize_with_limits(&mut p, InlineLimits::default());
+        normalize_with_limits(&mut p, limits);
         validate(&p).unwrap();
         assert_eq!(calls_to(&p, main, repeat), remaining);
+        if remaining != 0 {
+            assert_eq!(calls_to(&p, main, before), 0);
+        }
         if !stalled {
             let x = crate::tests::nat(&p, nat, 7);
             let mut trace = Vec::new();
@@ -1864,4 +1879,31 @@ fn unfold_in_order_and_leave_a_stalled_call_alone() {
             assert_eq!(trace, expected);
         }
     }
+}
+
+#[test]
+fn unfold_a_constant_tree_with_a_dynamic_argument() {
+    let mut p = library();
+    let nat = p.function(named(&p, "add")).result;
+    let before = p.declare("before!", &[], nat);
+    let after = p.declare("after!", &[], nat);
+    let repeat = repeat_steps(&mut p, nat, [before, after], false);
+    let steps = p.params(repeat)[0];
+    let stop = Value(p.ctor_at(steps, 0), vec![]);
+    let next = Value(p.ctor_at(steps, 1), vec![stop]);
+    let times = Value(p.ctor_at(steps, 2), vec![next]);
+    let main = p.declare("main", &[nat], nat);
+    p.define(main, |b, args| {
+        let value = b.value(steps, &times).unwrap();
+        let known = b.known(value);
+        b.call(repeat, &[known, args[0]])
+    });
+    p.set_entry(main);
+    normalize_with_limits(&mut p, InlineLimits::default());
+    validate(&p).unwrap();
+    assert_eq!(calls_to(&p, main, repeat), 0);
+    let x = crate::tests::nat(&p, nat, 7);
+    let mut trace = Vec::new();
+    assert_eq!(run(&p, main, vec![x.clone()], &mut trace), x);
+    assert_eq!(trace, [before, before, after, after]);
 }

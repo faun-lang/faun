@@ -1955,6 +1955,161 @@ fn expands_a_fold_only_over_a_short_known_sequence() {
 }
 
 #[test]
+fn expands_a_fold_over_a_constant_within_the_same_length_limit() {
+    for length in [8u8, 9] {
+        let (mut p, w) = walks();
+        let main = p.declare("main", &[w.nat], w.nat);
+        let values = w.list_of(&p, &vec![2; usize::from(length)]);
+        p.define(main, |b, args| {
+            let constant = b.value(w.list, &values).unwrap();
+            let list = b.known(constant);
+            b.call(w.total, &[list, args[0]])
+        });
+        p.set_entry(main);
+        crate::normalize_with_limits(&mut p, crate::InlineLimits::default());
+        validate(&p).unwrap();
+        assert_eq!(callees(&p, main).contains(&w.total), length > 8);
+        let n = |i| crate::tests::nat(&p, w.nat, i);
+        assert_eq!(
+            run(&p, main, vec![n(3)], &mut vec![]),
+            n(3 + 2 * u64::from(length))
+        );
+    }
+}
+
+fn first_over(p: &mut Program, w: &Walks, result: TypeId, visit: FnId) -> FnId {
+    let (ok, error) = (p.ctor_at(result, 0), p.ctor_at(result, 1));
+    let find = p.declare("find", &[w.list, w.nat], result);
+    p.define(find, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                let missing = b.con(w.false_, &[]);
+                return b.con(error, &[missing]);
+            }
+            b.call(visit, &[fields[0]]);
+            let hit = b.call(w.less_than, &[args[1], fields[0]]);
+            b.match_(hit, w.bool_, |b, ctor, _| {
+                if ctor == w.true_ {
+                    b.con(ok, &[fields[0]])
+                } else {
+                    b.call(find, &[fields[1], args[1]])
+                }
+            })
+        })
+    });
+    find
+}
+
+#[test]
+fn expands_a_search_only_for_known_elements_and_stops_at_the_first_hit() {
+    for known in [true, false] {
+        let (mut p, w) = walks();
+        let result = p.declare_type("Result");
+        p.define_type(
+            result,
+            &[
+                constructor("Ok", &[w.nat]),
+                constructor("Error", &[w.bool_]),
+            ],
+        );
+        let (ok, error) = (p.ctor_at(result, 0), p.ctor_at(result, 1));
+        let visit = p.declare("visit!", &[w.nat], w.nat);
+        let find = first_over(&mut p, &w, result, visit);
+        let main = p.declare("main", &[w.nat, w.nat], result);
+        p.define(main, |b, args| {
+            let mut list = b.con(w.nil, &[]);
+            for number in [5, 3] {
+                let value = b.number(w.nat, number).unwrap();
+                let element = b.known(value);
+                list = b.con(w.cons, &[element, list]);
+            }
+            let first = if known { b.con(w.zero, &[]) } else { args[0] };
+            let list = b.con(w.cons, &[first, list]);
+            b.call(find, &[list, args[1]])
+        });
+        p.set_entry(main);
+        crate::normalize_with_limits(&mut p, crate::InlineLimits::default());
+        validate(&p).unwrap();
+        assert_eq!(callees(&p, main).contains(&find), !known);
+        let n = |i| crate::tests::nat(&p, w.nat, i);
+        let mut trace = vec![];
+        let hit = Value(ok, vec![n(3)]);
+        assert_eq!(run(&p, main, vec![n(0), n(2)], &mut trace), hit);
+        assert_eq!(trace, [visit, visit]);
+        trace.clear();
+        let missing = Value(error, vec![Value(w.false_, vec![])]);
+        assert_eq!(run(&p, main, vec![n(0), n(5)], &mut trace), missing);
+        assert_eq!(trace, [visit, visit, visit]);
+    }
+}
+
+#[test]
+fn bounds_copies_of_the_step_of_a_short_fold() {
+    for length in [4_u8, 8] {
+        let (mut p, w) = walks();
+        let step = p.declare("step", &[w.nat, w.nat], w.nat);
+        p.define(step, |b, args| {
+            let sum = b.call(w.add, args);
+            (0..15).fold(sum, |n, _| b.con(w.succ, &[n]))
+        });
+        let fold = p.declare("fold", &[w.list, w.nat], w.nat);
+        p.define(fold, |b, args| {
+            b.match_(args[0], w.list, |b, ctor, fields| {
+                if ctor == w.nil {
+                    return args[1];
+                }
+                let next = b.call(step, &[args[1], fields[0]]);
+                b.call(fold, &[fields[1], next])
+            })
+        });
+        let main = p.declare("main", &[w.nat], w.nat);
+        let values = w.list_of(&p, &vec![1; usize::from(length)]);
+        p.define(main, |b, args| {
+            let id = b.value(w.list, &values).unwrap();
+            let list = b.known(id);
+            b.call(fold, &[list, args[0]])
+        });
+        p.set_entry(main);
+        crate::normalize_with_limits(&mut p, crate::InlineLimits::default());
+        validate(&p).unwrap();
+        assert_eq!(callees(&p, main).contains(&fold), length == 8);
+        let n = |i| crate::tests::nat(&p, w.nat, i);
+        assert_eq!(
+            run(&p, main, vec![n(2)], &mut vec![]),
+            n(2 + 16 * u64::from(length))
+        );
+    }
+}
+
+#[test]
+fn keeps_a_fold_that_also_walks_each_suffix() {
+    let (mut p, w) = walks();
+    let fold = p.declare("suffix_totals", &[w.list, w.nat], w.nat);
+    p.define(fold, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            let next = b.call(w.total, &[fields[1], args[1]]);
+            b.call(fold, &[fields[1], next])
+        })
+    });
+    let main = p.declare("main", &[w.nat], w.nat);
+    let values = w.list_of(&p, &[1, 2, 3, 4]);
+    p.define(main, |b, args| {
+        let id = b.value(w.list, &values).unwrap();
+        let list = b.known(id);
+        b.call(fold, &[list, args[0]])
+    });
+    p.set_entry(main);
+    crate::normalize_with_limits(&mut p, crate::InlineLimits::default());
+    validate(&p).unwrap();
+    assert!(callees(&p, main).contains(&fold));
+    let n = |i| crate::tests::nat(&p, w.nat, i);
+    assert_eq!(run(&p, main, vec![n(1)], &mut vec![]), n(21));
+}
+
+#[test]
 fn evaluates_the_elements_once_before_the_fold_steps() {
     let (mut p, w) = walks();
     let left = p.declare("left!", &[], w.nat);

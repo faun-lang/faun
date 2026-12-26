@@ -181,16 +181,38 @@ impl Inlining {
         self.breakers[called.index()]
     }
 
-    pub(super) fn can_unfold(&self, called: FnId, depth: usize) -> bool {
+    /// Check room for every direct recursive call before copying the
+    /// first one. Each copy still pays the usual charge when inlined.
+    pub(super) fn can_unfold(&self, called: FnId, depth: usize, calls: usize) -> bool {
         let at = called.index();
         !self.mutual[at]
-            && depth < self.limits.max_depth
-            && self.costs[at]
-                <= self
-                    .limits
-                    .max_callee
-                    .min(self.function_left)
-                    .min(self.total_left)
+            && calls <= self.limits.max_depth.saturating_sub(depth)
+            && self.costs[at] <= self.limits.max_callee
+            && self.costs[at].saturating_mul(calls) <= self.function_left.min(self.total_left)
+    }
+
+    /// Expanding a walk can copy a helper once per step. Allow all extra
+    /// copies together the budget of one inlined function.
+    pub(super) fn fits_helpers(
+        &self,
+        program: &Program,
+        recognised: &Recognised,
+        copies: impl Iterator<Item = Body>,
+    ) -> bool {
+        let mut left = self.limits.max_callee;
+        for id in copies.flat_map(|body| walk::within(program, body)) {
+            if let Expr::Call(f, _) = program.expr(id)
+                && !self.breaks_cycle(f)
+                && !recognised.is_recognised(f)
+                && self.costs[f.index()] <= self.limits.max_callee
+            {
+                let Some(rest) = left.checked_sub(self.costs[f.index()]) else {
+                    return false;
+                };
+                left = rest;
+            }
+        }
+        true
     }
 
     /// Returns the body of `called` if it may be inlined, and charges its cost
