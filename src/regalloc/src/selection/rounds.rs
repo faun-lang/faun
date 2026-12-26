@@ -116,14 +116,7 @@ impl<'a> Read<'a> {
 
     fn op(&mut self, op: Op, results: &[ValueId], regions: &mut Vec<RegionId>) {
         match (op, results) {
-            (
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                },
-                _,
-            ) => regions.extend([then_region, else_region]),
+            (Op::If { .. }, _) => regions.extend(op.regions()),
             (
                 Op::Binary {
                     op: op @ (Binary::Add | Binary::Sub | Binary::Monus),

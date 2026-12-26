@@ -680,17 +680,8 @@ impl Plan {
             {
                 self.plan_call(program.name(symbol));
             }
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.plan_region(program, then_region);
-                    self.plan_region(program, else_region);
-                }
-                Op::Loop { body, .. } => self.plan_region(program, body),
-                _ => {}
+            for child in op.regions() {
+                self.plan_region(program, child);
             }
         }
     }
@@ -850,16 +841,9 @@ impl Lowering<'_> {
                         .is_some_and(|routine| routine.ends)
                         && !(role == FunctionRole::Entry && self.is_zero_status(args))
                 }
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.region_needs_proc_exit(then_region, role)
-                        || self.region_needs_proc_exit(else_region, role)
-                }
-                Op::Loop { body, .. } => self.region_needs_proc_exit(body, role),
-                _ => false,
+                _ => op
+                    .regions()
+                    .any(|child| self.region_needs_proc_exit(child, role)),
             })
     }
 

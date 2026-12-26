@@ -51,20 +51,11 @@ fn collect_loop_contents<'p>(
     outgoing.extend_from_slice(program.outgoing(region));
     for (op, results) in program.walk(region) {
         ops.push((op, results));
-        match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                collect_loop_contents(program, then_region, ops, outgoing, loop_params);
-                collect_loop_contents(program, else_region, ops, outgoing, loop_params);
-            }
-            Op::Loop { body, .. } => {
-                loop_params.extend_from_slice(program.params(body));
-                collect_loop_contents(program, body, ops, outgoing, loop_params);
-            }
-            _ => {}
+        if let Op::Loop { body, .. } = *op {
+            loop_params.extend_from_slice(program.params(body));
+        }
+        for child in op.regions() {
+            collect_loop_contents(program, child, ops, outgoing, loop_params);
         }
     }
 }
@@ -593,15 +584,10 @@ fn path_to_continue(program: &Program, region: RegionId, path: &mut Vec<Step>) -
         return true;
     }
     for (index, op) in ops.iter().enumerate() {
-        let Op::If {
-            then_region,
-            else_region,
-            ..
-        } = *op
-        else {
+        let Some((_, arms)) = op.branch() else {
             continue;
         };
-        for child in [then_region, else_region] {
+        for child in arms {
             path.push(Step {
                 region,
                 descended: index,
@@ -631,13 +617,8 @@ fn paths_to_continues(
 ) {
     let ops = program.ops(region);
     for (index, op) in ops.iter().enumerate() {
-        if let Op::If {
-            then_region,
-            else_region,
-            ..
-        } = *op
-        {
-            for child in [then_region, else_region] {
+        if let Some((_, arms)) = op.branch() {
+            for child in arms {
                 path.push(Step {
                     region,
                     descended: index,
@@ -675,12 +656,7 @@ fn tested_below(
 ) -> bool {
     path.windows(2).any(|step| {
         let (Step { region, descended }, taken) = (step[0], step[1].region);
-        let Op::If {
-            condition,
-            then_region,
-            ..
-        } = program.ops(region)[descended]
-        else {
+        let Some((condition, [then_region, _])) = program.ops(region)[descended].branch() else {
             return false;
         };
         then_region == taken
@@ -2127,13 +2103,10 @@ impl Lowering<'_> {
     ) {
         for op in self.program.ops(region) {
             match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.survey(then_region, depth, weight, uses, values);
-                    self.survey(else_region, depth, weight, uses, values);
+                Op::If { .. } => {
+                    for arm in op.regions() {
+                        self.survey(arm, depth, weight, uses, values);
+                    }
                 }
                 Op::Loop { body, .. } => self.survey(body, depth + 1, weight, uses, values),
                 _ => {}
@@ -2183,13 +2156,10 @@ impl Lowering<'_> {
                 Op::Call { function, .. } if program.function(function).body().is_some() => {
                     spans.calls.push(*at);
                 }
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.span_region(then_region, params, at, spans);
-                    self.span_region(else_region, params, at, spans);
+                Op::If { .. } => {
+                    for arm in op.regions() {
+                        self.span_region(arm, params, at, spans);
+                    }
                 }
                 Op::Loop { body, .. } => {
                     let from = *at;
@@ -2431,18 +2401,9 @@ impl Lowering<'_> {
     fn reads_place(&self, op: &Op, param: ValueId) -> bool {
         let program = self.program;
         program.operands(op).any(|read| self.origin(read) == param)
-            || match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.region_reads_place(then_region, param)
-                        || self.region_reads_place(else_region, param)
-                }
-                Op::Loop { body, .. } => self.region_reads_place(body, param),
-                _ => false,
-            }
+            || op
+                .regions()
+                .any(|child| self.region_reads_place(child, param))
     }
 
     fn region_reads_place(&self, region: RegionId, param: ValueId) -> bool {
@@ -2787,15 +2748,11 @@ impl Lowering<'_> {
                 just_written = results.first().copied();
             }
             match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.share_joins(then_region, shared, out);
-                    self.share_joins(else_region, shared, out);
+                Op::If { .. } | Op::Loop { .. } => {
+                    for child in op.regions() {
+                        self.share_joins(child, shared, out);
+                    }
                 }
-                Op::Loop { body, .. } => self.share_joins(body, shared, out),
                 _ => {
                     if let Some(low) = self.joined_low(op)
                         && before != Some(low)
@@ -3151,15 +3108,11 @@ impl Lowering<'_> {
         let steps: Vec<(&Op, &[ValueId])> = program.walk(region).collect();
         for (index, &(op, values)) in steps.iter().enumerate() {
             match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.mark_fetched(then_region, uses);
-                    self.mark_fetched(else_region, uses);
+                Op::If { .. } | Op::Loop { .. } => {
+                    for child in op.regions() {
+                        self.mark_fetched(child, uses);
+                    }
                 }
-                Op::Loop { body, .. } => self.mark_fetched(body, uses),
                 Op::Load {
                     width,
                     address,
@@ -3339,19 +3292,8 @@ impl Lowering<'_> {
                 _ => {}
             }
         }
-        for op in ops {
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.mark(then_region, uses);
-                    self.mark(else_region, uses);
-                }
-                Op::Loop { body, .. } => self.mark(body, uses),
-                _ => {}
-            }
+        for child in ops.into_iter().flat_map(Op::regions) {
+            self.mark(child, uses);
         }
     }
 
@@ -3724,16 +3666,11 @@ impl Lowering<'_> {
     /// the others. Where every arm, however deep, ends with zero or one,
     /// each instead jumps to the one place its number is written.
     fn plan_shared_leaves(&mut self, op: &Op, result: ValueId) {
-        let &Op::If {
-            then_region,
-            else_region,
-            ..
-        } = op
-        else {
+        let Some((_, arms)) = op.branch() else {
             return;
         };
         let mut nested = false;
-        let leaves = [then_region, else_region]
+        let leaves = arms
             .into_iter()
             .all(|arm| self.ends_in_bits(arm, &mut nested));
         if !leaves || !nested || !matches!(self.source[result.index()], Source::Home(_)) {
@@ -3763,22 +3700,16 @@ impl Lowering<'_> {
         if let Some(number) = self.constant(value) {
             return number <= 1;
         }
-        let Some((
-            &Op::If {
-                then_region,
-                else_region,
-                ..
-            },
-            _,
-        )) = program
+        let Some((_, arms)) = program
             .walk(region)
             .last()
             .filter(|(_, results)| *results == [value])
+            .and_then(|(op, _)| op.branch())
         else {
             return false;
         };
         *nested = true;
-        self.ends_in_bits(then_region, nested) && self.ends_in_bits(else_region, nested)
+        arms.into_iter().all(|arm| self.ends_in_bits(arm, nested))
     }
 
     /// Write the number each of a nested choice's arms jumped to write.
@@ -4199,14 +4130,7 @@ impl Lowering<'_> {
             .iter()
             .position(|&index| matches!(ops[index], Op::If { .. }))?;
         let (op, results) = program.walk(body).nth(order[at])?;
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = *op
-        else {
-            return None;
-        };
+        let (condition, [then_region, else_region]) = op.branch()?;
         // A branch with results is rejected, because what follows reads them.
         if !results.is_empty() {
             return None;
@@ -4852,11 +4776,7 @@ impl Lowering<'_> {
                 op,
                 Binary::Mul | Binary::MulHigh | Binary::Div | Binary::Mod
             ),
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => self.sets_y_only_to(then_region, held) && self.sets_y_only_to(else_region, held),
+            Op::If { .. } => op.regions().all(|arm| self.sets_y_only_to(arm, held)),
             Op::Load {
                 width: Width::Byte,
                 address,
