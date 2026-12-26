@@ -21,6 +21,9 @@ anywhere in an expression except where they might be skipped: to the right of
 discards its result, and discarding a `Result` is a warning. Write
 `_ = call!()` to show that you meant to.
 
+[Tasks](../tasks.md) take turns on one thread on Linux and macOS. On Linux,
+`host.cores` runs pure functions on other threads and `host.workers` runs effects.
+
 ## Host and capabilities
 
 `main!` is passed the program's `Host`. It returns `[]`, a type with no values,
@@ -181,7 +184,3 @@ when the output is part of the program's behaviour.
 
 - **Calling C.** A binding would be trusted code in a target, generated from
   a small annotation beside a header. Faun source would see no pointer.
-- **Concurrency.** Code that runs at once could exchange only values, or
-  resources passed whole. With nothing shared, it would need no locks. Waiting
-  for many sockets at once already works, as in the
-  [poller](../../examples/libraries/poller/README.md).

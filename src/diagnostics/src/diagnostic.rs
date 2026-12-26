@@ -10,11 +10,9 @@ use std::path::{Path, PathBuf};
 
 mod render;
 mod rewrite;
-mod style;
 
 pub use render::{Class, Colored, Highlight, Paint, cells, painted, shown, visible};
 pub use rewrite::{Piece, Rewrite};
-use style::{DETAIL, MESSAGE, checked};
 
 use crate::source::BYTE_ORDER_MARK;
 use crate::source::Source;
@@ -144,7 +142,7 @@ pub(crate) trait Advised: HasAdvice {
 
     #[must_use]
     fn label(mut self, label: impl Into<String>) -> Self {
-        self.advice().label = checked(label, DETAIL);
+        self.advice().label = label.into();
         self
     }
 
@@ -158,13 +156,13 @@ pub(crate) trait Advised: HasAdvice {
 
     #[must_use]
     fn note(mut self, note: impl Into<String>) -> Self {
-        self.advice().notes.push(checked(note, DETAIL));
+        self.advice().notes.push(note.into());
         self
     }
 
     #[must_use]
     fn help(mut self, help: impl Into<String>) -> Self {
-        self.advice().help.push(checked(help, DETAIL));
+        self.advice().help.push(help.into());
         self
     }
 }
@@ -242,7 +240,7 @@ pub struct Message {
 impl Message {
     pub(crate) fn new(text: impl Into<String>) -> Self {
         Self {
-            text: checked(text, MESSAGE),
+            text: text.into(),
             advice: Box::default(),
         }
     }
@@ -298,7 +296,7 @@ impl PassError {
     ) -> Self {
         self.secondary.push(SiteLabel {
             site: ModuleSite { module, span },
-            text: checked(text, DETAIL),
+            text: text.into(),
         });
         self
     }
@@ -327,7 +325,7 @@ impl PassError {
     }
 
     pub(crate) fn retitled(mut self, message: impl Into<String>) -> Self {
-        self.message = checked(message, MESSAGE);
+        self.message = message.into();
         self
     }
 
@@ -336,7 +334,7 @@ impl PassError {
         let mut advice = *self.advice;
         let help = self
             .rewrite
-            .map(|rewrite| checked(rewrite.written(source(module).text()), DETAIL));
+            .map(|rewrite| rewrite.written(source(module).text()));
         advice.help.extend(help);
         let diagnostic = Diagnostic::new(self.message).at(source(module), span);
         let mut diagnostic = diagnostic.advised(advice);
@@ -493,13 +491,10 @@ impl Diagnostic {
     /// The text for this, [`Self::secondary`], [`Self::note`] and
     /// [`Self::help`] follows `docs/diagnostics.md`. It starts with a lowercase
     /// letter and has no full stop at the end.
-    ///
-    /// # Panics
-    /// Panics in a debug build if the message breaks a rule that is checked.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             severity: Severity::Error,
-            message: checked(message, MESSAGE),
+            message: message.into(),
             labels: Vec::new(),
             notes: Vec::new(),
             help: Vec::new(),
@@ -554,7 +549,7 @@ impl Diagnostic {
     /// Sets the text of the primary label. Does nothing without a location.
     pub(crate) fn label(mut self, text: impl Into<String>) -> Self {
         if let Some(primary) = self.labels.first_mut() {
-            primary.text = checked(text, DETAIL);
+            primary.text = text.into();
         }
         self
     }
@@ -573,9 +568,6 @@ impl Diagnostic {
     /// it. This is public for tools.
     ///
     /// Does nothing if the error has no location yet.
-    ///
-    /// # Panics
-    /// Panics as [`Self::new`] does.
     pub fn secondary(self, source: &Source, span: Span, text: impl Into<String>) -> Self {
         let location = Location::of(source, span);
         self.secondary_at(location, text)
@@ -584,10 +576,9 @@ impl Diagnostic {
     /// Does nothing if the error has no location yet.
     pub(crate) fn secondary_at(mut self, location: Location, text: impl Into<String>) -> Self {
         if !self.labels.is_empty() {
-            let text = checked(text, DETAIL);
             self.labels.push(Label {
                 location,
-                text,
+                text: text.into(),
                 types: None,
             });
         }
@@ -614,20 +605,14 @@ impl Diagnostic {
 
     /// Adds a statement of the fact that makes the code wrong. This is public
     /// for tools.
-    ///
-    /// # Panics
-    /// Panics as [`Self::new`] does.
     pub fn note(mut self, note: impl Into<String>) -> Self {
-        self.notes.push(checked(note, DETAIL));
+        self.notes.push(note.into());
         self
     }
 
     /// Adds an instruction for what to type instead. This is public for tools.
-    ///
-    /// # Panics
-    /// Panics as [`Self::new`] does.
     pub fn help(mut self, help: impl Into<String>) -> Self {
-        self.help.push(checked(help, DETAIL));
+        self.help.push(help.into());
         self
     }
 }

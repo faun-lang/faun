@@ -131,8 +131,6 @@ What a result means is Faun, in the target's `calls.fn`:
 - **Room for no bytes is never asked for,** since the empty list is read-only.
 - **What decides without calling anything is a module that does not import
   `system`,** so that its examples run on every machine.
-- **Try each function on a stream that is closed, full, never waits, or is a
-  directory,** and count its system calls with `strace`.
 
 ## The Rust crate
 

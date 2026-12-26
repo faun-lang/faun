@@ -149,7 +149,9 @@ Next, read the [tutorial](https://faun-lang.org/tutorial/).
 
 Faun works well for command-line tools and for scripts you'd otherwise write in Python. You can also write simple web servers and numerical code.
 
-Design began in April 2026, and the language still changes. There is no multithreading, C interop or GPU support yet. Programs can't read environment variables or start other programs, and the networking libraries are basic.
+Design began in April 2026, and the language still changes. Programs can read environment variables on Linux, macOS, Windows and WASI. Linux and macOS support [tasks](docs/tasks.md). On Linux, programs can also use multiple threads and start other programs. See [the host API](docs/language/host.md#what-is-built) for the features available on each target.
+
+Faun has no general C interop or GPU support yet.
 
 ## Why not Faun
 
