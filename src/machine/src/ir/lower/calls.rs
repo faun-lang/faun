@@ -454,13 +454,9 @@ impl Lowering<'_> {
         value: barb::Atom,
         locals: &Locals,
     ) -> (super::ShapeId, Vec<ValueId>) {
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, self.barb.params(function)[0])
-        else {
-            unreachable!("writing an element requires a sequence");
-        };
-        let element = usize::from(recursive == 0);
+        let (push, element) =
+            super::externals::element_field(self.barb, self.barb.params(function)[0])
+                .expect("writing an element requires a sequence");
         let fields = self.element_leaves(b, push, element, value, locals);
         (self.element_shape(b, push, element), fields)
     }
@@ -555,16 +551,13 @@ impl Lowering<'_> {
             && !b.class(count).fits(Class::Word, word)
         {
             let more = word.compare(b, Relation::Less, len, count);
-            return b.if_(
+            // In the second arm count is at most len, so it fits a word.
+            return b.if_one(
                 more,
-                &[Class::Word],
-                |b| b.yield_(&[len]),
-                // `count` is at most `len` here, so it fits a word.
-                |b| {
-                    let count = b.convert(Class::Word, count);
-                    b.yield_(&[count]);
-                },
-            )[0];
+                Class::Word,
+                |_| len,
+                |b| b.convert(Class::Word, count),
+            );
         }
         if b.class(count) == Class::Natural {
             return Self::natural_skipped(b, count, len);
