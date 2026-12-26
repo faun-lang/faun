@@ -30,9 +30,7 @@ use runtime::define_walkers;
 use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
-use runtime::{
-    CopyOrder, Destination, ElementLayout, Mover, Room, Runtime, Walkers, least_room, room_for,
-};
+use runtime::{CopyOrder, Destination, ElementLayout, Mover, Runtime, Walkers, room_for};
 
 use std::collections::BTreeMap;
 
@@ -1387,12 +1385,7 @@ impl Library {
             let destination = self.runtime.destination(b, two, layout);
             return [destination.fresh, two];
         }
-        let room = Room {
-            total: count,
-            capacity: least_room(b, count, element.packed),
-        };
-        let none = number(b, 0);
-        self.runtime.placed(b, room, none, layout, end.placed())
+        self.runtime.begin(b, count, layout, end.placed())
     }
 
     /// Allocates a buffer for a short byte builder that starts empty. The first

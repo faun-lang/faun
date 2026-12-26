@@ -53,9 +53,9 @@ pub(super) struct ElementLayout<'a> {
 
 /// How many elements a grown buffer holds, and how many it has room for.
 #[derive(Clone, Copy)]
-pub(super) struct Room {
-    pub(super) total: ValueId,
-    pub(super) capacity: ValueId,
+struct Room {
+    total: ValueId,
+    capacity: ValueId,
 }
 
 pub(super) struct Destination {
@@ -247,7 +247,7 @@ impl Runtime {
     /// Allocates a buffer for `total` elements and returns it with the
     /// position where the caller must write its `len` elements, which `placed`
     /// decides.
-    pub(super) fn placed(
+    fn placed(
         self,
         b: &mut Builder<'_>,
         Room { total, capacity }: Room,
@@ -271,6 +271,27 @@ impl Runtime {
             b.store(Width::Word, fresh, Offset::Words(HIGH), high);
         }
         [fresh, at]
+    }
+
+    fn immortal(self, b: &mut Builder<'_>, refs: ValueId) -> ValueId {
+        let immortal = number(b, u64::MAX >> (64 - self.word_bits()));
+        b.compare(Relation::Equal, refs, immortal)
+    }
+
+    /// Allocates the first batch of slots, counting any claims in them.
+    pub(super) fn begin(
+        self,
+        b: &mut Builder<'_>,
+        total: ValueId,
+        layout: ElementLayout<'_>,
+        placed: Placed,
+    ) -> [ValueId; 2] {
+        let room = Room {
+            total,
+            capacity: least_room(b, total, layout.element.packed),
+        };
+        let zero = number(b, 0);
+        self.placed(b, room, zero, layout, placed)
     }
 
     /// Copies the `len` elements from `start` of `object` to a new buffer,
@@ -549,7 +570,7 @@ pub(super) fn room_for(
 
 /// Returns `capacity`, or the smallest capacity a buffer may have if that is
 /// larger.
-pub(super) fn least_room(b: &mut Builder<'_>, capacity: ValueId, element: &Packed) -> ValueId {
+fn least_room(b: &mut Builder<'_>, capacity: ValueId, element: &Packed) -> ValueId {
     let least = number(b, minimum_capacity(element.size));
     greater(b, capacity, least)
 }
@@ -1112,17 +1133,12 @@ fn begin_if_immortal(
     len: ValueId,
     count: ValueId,
 ) {
-    let immortal = number(b, u64::MAX >> (64 - runtime.word_bits()));
-    let fixed = b.compare(Relation::Equal, refs, immortal);
+    let fixed = runtime.immortal(b, refs);
     let zero = number(b, 0);
     let empty = b.compare(Relation::Equal, len, zero);
     let first = b.binary(Binary::And, fixed, empty);
     b.exit_if(first, |b| {
-        let room = Room {
-            total: count,
-            capacity: least_room(b, count, layout.element.packed),
-        };
-        let fresh = runtime.placed(b, room, zero, layout, Placed::AtStart);
+        let fresh = runtime.begin(b, count, layout, Placed::AtStart);
         b.ret(&fresh);
     });
 }
@@ -1580,14 +1596,21 @@ fn define_begin(
     let id = program.declare(name, &[A, W], &[A]);
     program.define(id, |b, args| {
         let (object, total) = (args[0], args[1]);
-        let room = Room {
-            total,
-            capacity: least_room(b, total, layout.element.packed),
-        };
-        let none = number(b, 0);
-        let [fresh, _] = runtime.placed(b, room, none, layout, placed);
-        let last = layout.element.held.last();
-        runtime.claims.release_replaced(b, BUFFER, object, last);
+        let [fresh, _] = runtime.begin(b, total, layout, placed);
+        if layout.walkers.is_some() {
+            // Managed queues often start from a shared slice. Keep the
+            // inline decrement for claims that are not the last one.
+            let last = layout.element.held.last();
+            runtime.claims.release_replaced(b, BUFFER, object, last);
+        } else {
+            // A scalar builder usually starts with the empty constant.
+            // An empty slice of a heap buffer must still give up its claim.
+            let refs = b.load(Width::Word, object, Offset::Words(1));
+            let fixed = runtime.immortal(b, refs);
+            b.unless(fixed, |b| {
+                b.call(layout.element.held.buffer, &[object]);
+            });
+        }
         b.ret(&[fresh]);
     });
     id

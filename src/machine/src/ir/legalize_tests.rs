@@ -2826,13 +2826,11 @@ fn appending(p: &mut Program, shape: ShapeId) -> FunctionId {
     grown
 }
 
-/// Appending to a list with elements copies it to a larger buffer. An empty
-/// list only needs a new buffer, so a routine that copies nothing is called.
-///
-/// A target with little room for code uses the same routine for both.
+/// When code space permits, growth from an empty constant skips both
+/// the copy and the release. A shared slice needs a release even if empty.
 #[test]
 fn growing_an_unknown_empty_list_copies_nothing() {
-    for filled in [false, true] {
+    for (shared, filled) in [(false, false), (true, false), (true, true)] {
         let (mut p, main) = test_support::program("main");
         let word = Class::Word;
         let shape = p.shape(&[word]);
@@ -2842,8 +2840,8 @@ fn growing_an_unknown_empty_list_copies_nothing() {
             let one = b.constant(word, 1);
             let empty = b.buffer_empty(BUFFERS, shape);
             let [list, from] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[one]);
-            let passed = if filled {
-                [list, from, one]
+            let passed = if shared {
+                [list, from, if filled { one } else { zero }]
             } else {
                 [empty, zero, zero]
             };
@@ -2862,9 +2860,14 @@ fn growing_an_unknown_empty_list_copies_nothing() {
             assert_eq!(evaluation.returned(), Some(&[BigUint::from(8u8)][..]));
             no_live_objects(&legalized, &evaluation, config);
             assert_eq!(calls_to(&legalized, &evaluation, "seq.after"), 0);
-            let begun = u64::from(inline_small && !filled);
-            assert_eq!(calls_to(&legalized, &evaluation, "seq.begin"), begun);
-            assert_eq!(calls_to(&legalized, &evaluation, "seq.move"), 1 - begun);
+            let copy = u64::from(!inline_small || filled);
+            assert_eq!(calls_to(&legalized, &evaluation, "seq.begin"), 1 - copy);
+            assert_eq!(calls_to(&legalized, &evaluation, "seq.move"), copy);
+            let release = u64::from(!inline_small || shared);
+            assert_eq!(
+                calls_to(&legalized, &evaluation, "nat.release"),
+                2 + release
+            );
         }
     }
 }
