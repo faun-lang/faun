@@ -378,11 +378,7 @@ impl Pass<'_> {
             let held = b.load_as(unit.width, from.object, at(from), class);
             b.store(unit.width, to.object, at(to), held);
         }
-        let claims = self
-            .cells
-            .as_ref()
-            .expect("cell helpers were requested")
-            .claims;
+        let claims = self.cell_library().claims;
         for (index, &class) in self.source.shaped(shape).iter().enumerate() {
             if managed(class) {
                 let index = u32::try_from(index).expect("checked leaf index");
@@ -507,11 +503,7 @@ impl Pass<'_> {
 
     /// What gives up an object of `family`.
     fn last(&self, family: Option<Family>) -> crate::ir::cell::Last {
-        self.cells
-            .as_ref()
-            .expect("cell helpers were requested")
-            .releases
-            .of(family)
+        self.cell_library().releases.of(family)
     }
 
     fn empty_buffer(
@@ -522,11 +514,7 @@ impl Pass<'_> {
         shape: ShapeId,
     ) -> ValueId {
         self.record(b, Storage::Room);
-        let allocate = self
-            .cells
-            .as_ref()
-            .expect("cell helpers were requested")
-            .allocate;
+        let allocate = self.cell_library().allocate;
         let size = self.shapes.packed(shape).size;
         let count = word(b, self.value(count));
         if self.shapes.packed(shape).managed().next().is_some() {
@@ -712,9 +700,8 @@ impl Pass<'_> {
             };
         }
         let bytes = b.constant(Class::Word, header.capacity(fields));
-        let library = self.cells.as_ref().expect("cell helpers were requested");
         NewBlock {
-            at: b.call_one(library.allocate, &[bytes]),
+            at: b.call_one(self.cell_library().allocate, &[bytes]),
             header: Written::No,
         }
     }
@@ -1010,6 +997,10 @@ impl Pass<'_> {
         }
         self.store_kept(b, element, shape, kept, &claimed);
         [owned, front]
+    }
+
+    const fn cell_library(&self) -> &CellLibrary {
+        self.cells.as_ref().expect("cell helpers were requested")
     }
 
     const fn sequence_library(&self) -> &SequenceLibrary {
@@ -1329,11 +1320,7 @@ impl Pass<'_> {
             let element = self.element(result, shape);
             self.sequence_library().counted_room(b, element, count)
         } else {
-            let allocate = self
-                .cells
-                .as_ref()
-                .expect("cell helpers were requested")
-                .allocate;
+            let allocate = self.cell_library().allocate;
             sequence::allocate(b, allocate, stride, count, self.word_bytes)
         };
         let start = b.constant(Class::Word, 0);
