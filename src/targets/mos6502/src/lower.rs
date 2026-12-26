@@ -5434,18 +5434,17 @@ impl Lowering<'_> {
     /// the first byte of a sum and set for a difference's.
     fn starting(&mut self, op: Binary) -> Mnemonic {
         match op {
-            Binary::Add => {
-                if self.asm.known_carry() != Some(false) {
-                    self.asm.clc();
-                }
-                Mnemonic::Adc
-            }
-            Binary::Sub => {
-                if self.asm.known_carry() != Some(true) {
-                    self.asm.sec();
-                }
-                Mnemonic::Sbc
-            }
+            Binary::Add => self.asm.clc(),
+            Binary::Sub => self.asm.sec(),
+            _ => {}
+        }
+        Self::byte_op(op)
+    }
+
+    fn byte_op(op: Binary) -> Mnemonic {
+        match op {
+            Binary::Add => Mnemonic::Adc,
+            Binary::Sub => Mnemonic::Sbc,
             Binary::And => Mnemonic::And,
             Binary::Or => Mnemonic::Ora,
             Binary::Xor => Mnemonic::Eor,
@@ -5933,42 +5932,22 @@ impl Lowering<'_> {
     }
 
     fn accumulate(&mut self, op: Binary, byte: ByteOperand) {
-        match (op, byte) {
-            (Binary::Add, ByteOperand::Imm(value)) => self.asm.adc_imm(value),
-            (Binary::Add, ByteOperand::Zero(at)) => self.asm.adc_zp(at),
-            (Binary::Sub, ByteOperand::Imm(value)) => self.asm.sbc_imm(value),
-            (Binary::Sub, ByteOperand::Zero(at)) => self.asm.sbc_zp(at),
-            (Binary::And, byte) => self.asm.logic(Mnemonic::And, byte),
-            (Binary::Or, byte) => self.asm.logic(Mnemonic::Ora, byte),
-            (Binary::Xor, byte) => self.asm.logic(Mnemonic::Eor, byte),
-            _ => unreachable!("multiply/divide use bitwise legalization"),
-        }
+        self.asm.op_byte(Self::byte_op(op), byte);
     }
 
     fn compare_byte(&mut self, left: ByteOperand, right: ByteOperand) {
         // Comparing through X preserves a different byte already in A. The
         // argument hook returns a word in A:X, so its high half can be tested
         // without a spill.
-        if self.asm.needs_load(left) && self.asm.is_in_x(left) {
-            match right {
-                ByteOperand::Imm(value) => self.asm.cpx_imm(value),
-                ByteOperand::Zero(at) => self.asm.cpx_zp(at),
-            }
-            return;
-        }
-        // An index `Y` holds in its place is compared where it is.
-        if self.asm.is_in_y(left) {
-            match right {
-                ByteOperand::Imm(value) => self.asm.cpy_imm(value),
-                ByteOperand::Zero(at) => self.asm.cpy_zp(at),
-            }
-            return;
-        }
-        self.load(left);
-        match right {
-            ByteOperand::Imm(value) => self.asm.cmp_imm(value),
-            ByteOperand::Zero(at) => self.asm.cmp_zp(at),
-        }
+        let mnemonic = if self.asm.needs_load(left) && self.asm.is_in_x(left) {
+            Mnemonic::Cpx
+        } else if self.asm.is_in_y(left) {
+            Mnemonic::Cpy
+        } else {
+            self.load(left);
+            Mnemonic::Cmp
+        };
+        self.asm.op_byte(mnemonic, right);
     }
 
     /// The result is in Z only, and a branch on carry must not read it.

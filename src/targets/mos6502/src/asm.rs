@@ -127,10 +127,10 @@ instructions! {
     Clc { Implied 0x18 }
     Sec { Implied 0x38 }
     Adc { Zero 0x65 => adc_zp, Indirect 0x71, Imm 0x69 => adc_imm }
-    Sbc { Indirect 0xF1, Zero 0xE5 => sbc_zp, Imm 0xE9 => sbc_imm }
-    Cmp { Indirect 0xD1, Imm 0xC9 => cmp_imm, Zero 0xC5 => cmp_zp }
-    Cpx { Imm 0xE0 => cpx_imm, Zero 0xE4 => cpx_zp }
-    Cpy { Imm 0xC0 => cpy_imm, Zero 0xC4 => cpy_zp }
+    Sbc { Indirect 0xF1, Zero 0xE5, Imm 0xE9 => sbc_imm }
+    Cmp { Indirect 0xD1, Imm 0xC9, Zero 0xC5 }
+    Cpx { Imm 0xE0 => cpx_imm, Zero 0xE4 }
+    Cpy { Imm 0xC0, Zero 0xC4 }
     Inc { Zero 0xE6 => inc_zp }
     Dec { Zero 0xC6 => dec_zp }
     Rts { Implied 0x60 => rts }
@@ -897,10 +897,7 @@ impl Assembler {
         if !self.needs_load(byte) {
             return;
         }
-        match byte {
-            ByteOperand::Imm(value) => self.lda_imm(value),
-            ByteOperand::Zero(at) => self.lda_zp(at),
-        }
+        self.op_byte(Mnemonic::Lda, byte);
     }
 
     pub(crate) fn copy_byte(&mut self, from: ByteOperand, to: u8) {
@@ -1796,11 +1793,7 @@ impl Assembler {
         self.state.flags.carry = Some(set);
     }
 
-    pub(crate) fn logic(&mut self, mnemonic: Mnemonic, byte: ByteOperand) {
-        debug_assert!(matches!(
-            mnemonic,
-            Mnemonic::And | Mnemonic::Ora | Mnemonic::Eor
-        ));
+    pub(crate) fn op_byte(&mut self, mnemonic: Mnemonic, byte: ByteOperand) {
         let operand = match byte {
             ByteOperand::Imm(value) => Operand::Imm(value),
             ByteOperand::Zero(at) => Operand::Zero(at),
@@ -2243,7 +2236,7 @@ mod tests {
         asm.ldx_zp(0x22);
         assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x21)));
         assert!(asm.is_reflected_in_z(ByteOperand::Zero(0x22)));
-        asm.cmp_imm(3);
+        asm.op_byte(Mnemonic::Cmp, ByteOperand::Imm(3));
         assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x21)));
         assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x22)));
     }
