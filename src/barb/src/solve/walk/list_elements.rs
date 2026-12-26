@@ -36,7 +36,7 @@ impl FunctionWalk<'_> {
 
     pub(super) fn built_record(&self, ctor: usize, built: &Built, args: &[Var]) -> Record {
         let Some(&Some(item)) = self.numeric.list_elements.constructors.get(ctor) else {
-            let mut record = self.record_with_fields(ctor, args);
+            let mut record = self.record_with_fields(ctor, args.iter().copied());
             if matches!(built, Built::Wrap) {
                 record.elements = self.elements(args[0]);
             }
@@ -57,15 +57,20 @@ impl FunctionWalk<'_> {
         record
     }
 
-    pub(super) fn record_with_fields(&self, ctor: usize, args: &[Var]) -> Record {
-        let fields = args.iter().map(|&arg| self.state.values[arg]).collect();
-        if args.iter().any(|&arg| self.elements(arg).is_some()) {
-            let elements = args.iter().map(|&arg| self.elements(arg)).collect();
+    pub(super) fn record_with_fields(
+        &self,
+        ctor: usize,
+        mut args: impl ExactSizeIterator<Item = Var> + Clone,
+    ) -> Record {
+        let fields = args.clone().map(|arg| self.state.values[arg]).collect();
+        if args.clone().any(|arg| self.elements(arg).is_some()) {
+            let elements = args.map(|arg| self.elements(arg)).collect();
             Record::of_fields(ctor, fields, elements)
         } else {
             let mut record = Record::of(ctor, fields);
-            if let [arg] = args
-                && let Some(inner) = &self.records[*arg]
+            if args.len() == 1
+                && let Some(arg) = args.next()
+                && let Some(inner) = &self.records[arg]
             {
                 record.set_payload(inner.unary());
             }
@@ -137,7 +142,8 @@ impl FunctionWalk<'_> {
         }
     }
 
-    pub(super) fn slot_bounds(&self, on: Var, arm: &Arm, at: usize, slot: usize) -> Bounds {
+    pub(super) fn slot_bounds(&mut self, on: Var, arm: &Arm, at: usize, slot: usize) -> Bounds {
+        self.reads.slots.push(slot);
         let global = self.fields[slot].unwrap_or(Bounds::NOTHING);
         self.bound_element(on, arm, at)
             .map_or(global, |local| global.and(local))

@@ -7,8 +7,6 @@
 //! known to end. A result may be unread because it was replaced by a range,
 //! and that range only holds if the call or loop ends.
 
-use barb::index::append_range;
-
 use super::contract::Effects;
 use super::rewrite::Replacements;
 use super::{
@@ -26,6 +24,7 @@ pub(crate) fn prune(mut program: Program) -> Program {
         dropped: vec![false; program.ops.len()],
         forwarded: Replacements::default(),
         read: &read,
+        masks: Vec::new(),
     };
     for id in program.functions.ids() {
         if let Some(body) = program.functions[id].body() {
@@ -189,22 +188,12 @@ fn range(span: &Span) -> (usize, usize) {
     (start, len)
 }
 
-/// Rebuilds the signature pool without the classes of deleted results.
+/// Only move the result runs that shrink. Other signatures retain their offsets.
 fn sign_again(program: &mut Program, returned: &[bool]) {
-    let source = std::mem::take(&mut program.signature);
-    let signature = &mut program.signature;
-    signature.reserve(source.len());
     for function in &mut program.functions {
-        function.params = append_range(signature, &source[function.params.range()]);
-        let Returns::Values(returns) = function.returns else {
-            continue;
-        };
-        let start = signature.len();
-        let classes = source[returns.range()]
-            .iter()
-            .zip(&returned[returns.range()]);
-        signature.extend(classes.filter(|&(_, &kept)| kept).map(|(&class, _)| class));
-        function.returns = Returns::Values(Range::of(start, signature.len() - start));
+        if let Returns::Values(run) = &mut function.returns {
+            *run = keep_run(&mut program.signature, *run, &returned[run.range()]);
+        }
     }
 }
 
@@ -220,6 +209,8 @@ struct Cut<'a> {
     read: &'a Read,
     dropped: Vec<bool>,
     forwarded: Replacements,
+    /// One scratch mask per nesting level, shared by sibling regions and bodies.
+    masks: Vec<Vec<bool>>,
 }
 
 impl Cut<'_> {
@@ -239,6 +230,13 @@ impl Cut<'_> {
         }
     }
 
+    fn mask(&mut self, values: &[ValueId]) -> Vec<bool> {
+        let mut mask = self.masks.pop().unwrap_or_default();
+        mask.clear();
+        mask.extend(values.iter().map(|value| self.read.values[value.index()]));
+        mask
+    }
+
     fn op(&mut self, program: &mut Program, at: usize, kept: Kept<'_>) {
         let (op, run) = (program.ops[at], program.results[at]);
         if !self.read.is_needed(program, &op, program.values(run)) {
@@ -251,33 +249,47 @@ impl Cut<'_> {
                 else_region,
                 ..
             } => {
-                let mut mask = self.read.read_of(program.values(run));
+                let mut mask = self.mask(program.values(run));
                 self.forward_shared(program, [then_region, else_region], run, &mut mask);
                 let yielded = &mask;
                 let kept = Kept { yielded, ..kept };
                 self.region(program, then_region, kept);
                 self.region(program, else_region, kept);
                 program.results[at] = keep(program, run, kept.yielded);
+                self.masks.push(mask);
             }
             Op::Loop { body, .. } => {
+                let mask = self.mask(program.values(run));
                 let kept = Kept {
                     returned: kept.returned,
                     yielded: &[],
-                    broken: &self.read.read_of(program.values(run)),
+                    broken: &mask,
                 };
                 self.region(program, body, kept);
                 program.results[at] = keep(program, run, kept.broken);
+                self.masks.push(mask);
             }
             Op::Call { function, args, .. } => {
-                if self.forward(program, function, args, run).is_some() {
-                    self.dropped[at] = true;
-                } else {
-                    let kept = &self.read.usage.returned
-                        [program.function(function).returns.classes().range()];
-                    program.results[at] = keep(program, run, kept);
-                }
+                self.call(program, at, function, args, run);
             }
             _ => {}
+        }
+    }
+
+    fn call(
+        &mut self,
+        program: &mut Program,
+        at: usize,
+        function: FunctionId,
+        args: Range,
+        run: Range,
+    ) {
+        if self.forward(program, function, args, run).is_some() {
+            self.dropped[at] = true;
+        } else {
+            let kept =
+                &self.read.usage.returned[program.function(function).returns.classes().range()];
+            program.results[at] = keep(program, run, kept);
         }
     }
 
@@ -364,16 +376,22 @@ impl Cut<'_> {
     }
 }
 
-/// Returns the values of `run` that `kept` marks, as a new range.
 fn keep(program: &mut Program, run: Range, kept: &[bool]) -> Range {
-    if kept.iter().all(|&kept| kept) {
+    keep_run(&mut program.operands, run, kept)
+}
+
+/// Shortens one run without moving any others. The old run may be shared.
+pub(super) fn keep_run<T: Copy>(pool: &mut Vec<T>, run: Range, kept: &[bool]) -> Range {
+    if !kept.contains(&false) {
         return run;
     }
-    let values: Vec<_> = (program.values(run).iter().zip(kept))
-        .filter(|&(_, &kept)| kept)
-        .map(|(&value, _)| value)
-        .collect();
-    program.store_operands(&values)
+    let start = pool.len();
+    for (at, &keep) in run.range().zip(kept) {
+        if keep {
+            pool.push(pool[at]);
+        }
+    }
+    Range::of(start, pool.len() - start)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -419,6 +437,13 @@ struct Demands {
 }
 
 impl Demands {
+    fn clear(&mut self) {
+        self.returned.clear();
+        self.globals.clear();
+        self.stores.clear();
+        self.tails.clear();
+    }
+
     fn collect(&self, source: &Program, caller: Range, current: &Usage, next: &mut Usage) {
         for &slot in &self.returned {
             next.returned[slot] = true;
@@ -498,7 +523,7 @@ impl Read {
             for (id, body, results, demands) in &mut bodies {
                 if demands.affected(*results, &next, &self.usage) {
                     self.clear(source, *body);
-                    *demands = Demands::default();
+                    demands.clear();
                     self.region(source, *id, *body, RegionResults::default(), demands);
                 }
             }
@@ -633,13 +658,6 @@ impl Read {
             self.values[value.index()] |= kept;
             self.escape(value, next);
         }
-    }
-
-    fn read_of(&self, values: &[ValueId]) -> Vec<bool> {
-        values
-            .iter()
-            .map(|value| self.values[value.index()])
-            .collect()
     }
 
     /// Returns whether an instruction has to stay, before its regions have

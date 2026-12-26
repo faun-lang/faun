@@ -1475,11 +1475,33 @@ fn final_arguments_follow_the_inputs_of_the_walk() {
     assert_eq!(arguments[0], [Bounds::ANY, Bounds::at(5)]);
     assert!(plan.final_walk(0, &stored, LastWalk::Trusted).is_none());
 
+    // No recursive call reads this definition's own result.
     stored.results[0] = Some(Bounds::at(1));
-    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_some());
     stored.results[0] = None;
     stored.entries[0].values[1] = Some(Bounds::at(7));
     assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+}
+
+#[test]
+fn cached_walk_depends_only_on_fields_read_from_the_global_store() {
+    use super::{Phase, Plan, Propagation, walk_narrowing};
+
+    for contract in [None, Some(Bounds::at(42))] {
+        let program = external_record(contract);
+        let plan = Plan::new(&program);
+        let mut stored = Propagation::start(&program, &plan, program.terms);
+        stored.phase = Phase::Narrowing;
+        stored.results[1] = Some(Bounds::at(0));
+        let first = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
+        assert_eq!(first.result.computed, contract.unwrap_or(Bounds::ANY));
+        stored.fields[0] = Some(Bounds::at(7));
+        assert_eq!(plan.last_walk(0, &stored).is_some(), contract.is_some());
+        let next = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
+        assert_eq!(next.result.computed, contract.unwrap_or(Bounds::at(7)));
+        stored.results[1] = None;
+        assert!(plan.last_walk(0, &stored).is_none());
+    }
 }
 
 #[test]

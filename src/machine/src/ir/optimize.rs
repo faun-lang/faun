@@ -142,8 +142,12 @@ const REDUCTION: &[Pass<Lowered>] = &[
     }),
     ("prune", |program, _| prune(program)),
     // Parameters that a function or a loop only passes to itself are removed.
-    ("unread-params", |program, _| {
-        swept(program, super::unread_params::unread_params)
+    ("unread-params", |mut program, _| {
+        if super::unread_params::unread_params(&mut program) {
+            prune(program)
+        } else {
+            program
+        }
     }),
     // If a branch builds a short list only to append it, each arm appends its
     // elements directly.
@@ -319,10 +323,14 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
 /// legalized program, and removes parameters that nothing reads any more.
 pub(crate) fn settle_constants(mut program: Program) -> Program {
     if super::agreed(&mut program) {
-        rewritten(prune(program), super::unread_params::unread_params)
-    } else {
-        program
+        program = prune(program);
+        if super::unread_params::unread_params(&mut program) {
+            // Legalization can leave conversions of newly constant arguments.
+            // Run them through the builder before discovering steady inputs.
+            return super::rewrite::rebuild(&program, &mut Canonicalize);
+        }
     }
+    program
 }
 
 /// Prints a message to standard error if pruning left values that nothing
@@ -338,5 +346,19 @@ pub(crate) fn report_unused(pruned: &Program) {
     let unused = super::residue::unused_values(pruned);
     if unused != 0 {
         eprintln!("compiler check: pruning left {unused} values that nothing reads");
+    }
+}
+
+struct Canonicalize;
+
+impl super::rewrite::Pass for Canonicalize {
+    fn op(
+        &mut self,
+        _: &super::rewrite::Rebuild<'_>,
+        _: &mut super::Builder,
+        _: super::Op,
+        _: &[super::ValueId],
+    ) -> bool {
+        false
     }
 }

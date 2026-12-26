@@ -40,6 +40,8 @@ pub(super) fn walk(
     arguments: Option<&mut Vec<Argument>>,
     scratch: &mut Scratch,
 ) -> Option<WalkResult> {
+    scratch.reads.slots.clear();
+    scratch.reads.result_bounds.clear();
     let layout = &plan.layouts[at];
     let entry = &stored.entries[at];
     let cached = plan.started.borrow()[at]
@@ -96,6 +98,7 @@ pub(super) fn walk(
         result_implications: None,
         exact: &mut scratch.exact,
         snapshots: &mut scratch.snapshots,
+        reads: &mut scratch.reads,
         scope,
         state,
         phase: stored.phase,
@@ -264,7 +267,7 @@ struct PackPair {
 struct Destructured {
     scrutinee: Var,
     ctor: usize,
-    fields: Vec<Var>,
+    fields: std::ops::Range<Var>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -287,6 +290,7 @@ pub(super) struct Scratch {
     coordinates: grid::Coordinates,
     exact: Vec<Option<u128>>,
     snapshots: Snapshots,
+    pub(super) reads: super::Reads,
 }
 
 #[derive(Default)]
@@ -371,6 +375,7 @@ struct FunctionWalk<'a> {
     result_implications: Option<Rc<Implications>>,
     exact: &'a mut Vec<Option<u128>>,
     snapshots: &'a mut Snapshots,
+    reads: &'a mut super::Reads,
     record_terms: bool,
     arguments: Option<&'a mut Vec<Argument>>,
 }
@@ -1218,7 +1223,10 @@ impl FunctionWalk<'_> {
         result
     }
 
-    fn called_record(&self, callee: usize) -> Option<Rc<Record>> {
+    fn called_record(&mut self, callee: usize) -> Option<Rc<Record>> {
+        // Ordinary calls consult the result and its shape together. A counted
+        // list call can also ask for the shape alone.
+        self.reads.result_bounds.push(callee);
         if let Some(Some(record)) = self.numeric.external_records.get(callee) {
             return Some(Rc::new(Record::of(record.ctor, record.fields.clone())));
         }
@@ -1369,16 +1377,13 @@ impl FunctionWalk<'_> {
             self.plan.loops[callee].as_ref(),
             None,
         );
-        let read = self.plan.read(
-            callee,
-            Known {
-                results: self.results,
-                result_shape: self.result_bounds,
-                fields: self.fields,
-                entries: self.entries,
-            },
-        );
-        if let Some(kept) = self.plan.kept(callee, &entry, &read) {
+        let known = Known {
+            results: self.results,
+            result_shape: self.result_bounds,
+            fields: self.fields,
+            entries: self.entries,
+        };
+        if let Some(kept) = self.plan.kept(callee, &entry, known) {
             return Some(self.record_specialization(&kept));
         }
         // Only a cache miss consumes budget.
@@ -1419,6 +1424,7 @@ impl FunctionWalk<'_> {
             result_implications: None,
             exact: &mut scratch.exact,
             snapshots: &mut scratch.snapshots,
+            reads: &mut scratch.reads,
             phase: self.phase,
             record_terms: self.record_terms,
             arguments: self.arguments.as_deref_mut(),
@@ -1432,7 +1438,7 @@ impl FunctionWalk<'_> {
         let kept = Rc::new(Kept {
             callee,
             entry,
-            read,
+            read: self.plan.reads[callee].snapshot(known),
             computed,
             taken,
             found,
@@ -1922,8 +1928,10 @@ impl FunctionWalk<'_> {
         self.defined.truncate(level);
         self.coordinates.truncate(level);
         self.exact.truncate(level);
-        self.destructured
-            .retain(|arm| arm.fields.iter().all(|&field| field < level));
+        self.destructured.truncate(
+            self.destructured
+                .partition_point(|arm| arm.fields.end <= level),
+        );
     }
 
     fn record_of(&self, value: Var) -> Option<Rc<Record>> {
@@ -1933,17 +1941,15 @@ impl FunctionWalk<'_> {
             .rev()
             .find(|arm| arm.scrutinee == value)
         else {
-            let mut record = self.records[value].clone();
+            let mut record = self.records[value].clone()?;
             for field in self.state.cases.iter() {
-                if field.value == value
-                    && let Some(record) = &mut record
-                {
-                    Rc::make_mut(record).narrow_field(field.ctor, field.at, field.bounds);
+                if field.value == value {
+                    Rc::make_mut(&mut record).narrow_field(field.ctor, field.at, field.bounds);
                 }
             }
-            return record;
+            return Some(record);
         };
-        let mut record = self.record_with_fields(*ctor, fields);
+        let mut record = self.record_with_fields(*ctor, fields.clone());
         record.elements = self.elements(value);
         Some(Rc::new(record))
     }
@@ -2202,7 +2208,7 @@ impl FunctionWalk<'_> {
             .iter()
             .all(|binding| matches!(binding.field, Field::Slot { .. }));
         if slots {
-            let fields = (first..first + arm.fields.len()).collect();
+            let fields = first..first + arm.fields.len();
             self.destructured.push(Destructured {
                 scrutinee: on,
                 ctor: arm.ctor,

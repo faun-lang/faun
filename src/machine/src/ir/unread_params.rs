@@ -17,114 +17,72 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use barb::index::append_range;
-
 use super::model::{Exit, Terminator};
-use super::rewrite::{self, Declarations, Pass, Rebuild};
-use super::{Builder, Class, FunctionId, Op, Program, RegionId, ValueId};
+use super::prune::keep_run;
+use super::{Class, FunctionId, Op, Program, Range, RegionId, ValueId};
 
-/// Removes the unread parameters of `source`. Returns `None` if there are none.
+/// Removes unread parameters. Like pruning, this leaves unwritten values for
+/// the final compaction, so other bodies keep their original value IDs.
 #[must_use]
-pub(crate) fn unread_params(source: &Program) -> Option<Program> {
-    let read = Read::of(source);
-    let functions: HashMap<FunctionId, Vec<bool>> = source
-        .functions
-        .iter_enumerated()
-        .filter_map(|(id, function)| {
-            let body = function.body()?;
-            let kept = read.kept(source, body);
-            kept.contains(&false).then_some((id, kept))
-        })
-        .collect();
-    let loops: HashMap<RegionId, Vec<bool>> = read
-        .loops
-        .iter()
-        .filter_map(|&body| {
-            let kept = read.kept(source, body);
-            kept.contains(&false).then_some((body, kept))
-        })
-        .collect();
-    if functions.is_empty() && loops.is_empty() {
-        return None;
+pub(crate) fn unread_params(program: &mut Program) -> bool {
+    let Walk {
+        read,
+        boundaries,
+        sites,
+        ..
+    } = Walk::of(program);
+    let mut masks = HashMap::default();
+    for (body, function) in boundaries {
+        let params = program.params(body);
+        if params.iter().all(|param| read[param.index()]) {
+            continue;
+        }
+        let kept: Vec<_> = params.iter().map(|param| read[param.index()]).collect();
+        let run = &mut program.regions[body].params;
+        *run = keep_run(&mut program.operands, *run, &kept);
+        if let Some(id) = function {
+            let f = &mut program.functions[id];
+            f.params = keep_run(&mut program.signature, f.params, &kept);
+            f.parameters = keep_run(&mut program.parameters, f.parameters, &kept);
+        }
+        masks.insert(body, kept);
     }
-    let declared = declarations(source, &functions);
-    Some(rewrite::rebuild_declared(
-        source,
-        declared,
-        &mut Unread {
-            functions,
-            loops,
-            continues: Vec::new(),
-        },
-    ))
+    if masks.is_empty() {
+        return false;
+    }
+    // Chunk positions refer to operands before the edit.
+    program.chunks.clear();
+    for (body, site) in sites {
+        if let Some(kept) = masks.get(&body) {
+            site.cut(program, kept);
+        }
+    }
+    true
 }
 
-/// The values that something reads.
-struct Read {
-    read: Vec<bool>,
-    loops: Vec<RegionId>,
+/// A boundary in the caller. The analysis records its location while the loop
+/// stack is known. Editing needs neither a second traversal nor a new body.
+enum Site {
+    Instruction(usize),
+    Exit(RegionId),
 }
 
-/// The parameter that a passed value becomes: the function and the position of
-/// the argument, or the loop's body and the position of the parameter.
-#[derive(Clone, Copy)]
-enum Slot {
-    Function(FunctionId, usize),
-    Loop(RegionId, usize),
-}
-
-impl Read {
-    fn of(source: &Program) -> Self {
-        let mut walk = Walk {
-            source,
-            read: vec![false; source.values_count()],
-            passed: Vec::new(),
-            loops: Vec::new(),
+impl Site {
+    fn cut(self, program: &mut Program, kept: &[bool]) {
+        let run = match self {
+            Self::Instruction(at) => match &mut program.ops[at] {
+                Op::Call { args, .. } | Op::Loop { initial: args, .. } => args,
+                _ => unreachable!("recorded a call or a loop"),
+            },
+            Self::Exit(region) => {
+                &mut program.regions[region]
+                    .terminator
+                    .as_mut()
+                    .expect("recorded a tail call or a continue")
+                    .values
+            }
         };
-        for (id, function) in source.functions.iter_enumerated() {
-            let Some(body) = function.body() else {
-                continue;
-            };
-            if reshapable(source, id) {
-                walk.list_parts(body);
-            } else {
-                walk.read_all(source.params(body));
-            }
-            walk.region(body, None);
-        }
-        let mut read = walk.read;
-        // If a parameter is read, the values passed to it are read. Those may
-        // be parameters too, so this repeats until nothing changes.
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &(value, slot) in &walk.passed {
-                let param = match slot {
-                    Slot::Function(function, at) => source
-                        .function(function)
-                        .body()
-                        .map(|body| source.params(body)[at]),
-                    Slot::Loop(body, at) => Some(source.params(body)[at]),
-                };
-                if !read[value.index()] && param.is_none_or(|param| read[param.index()]) {
-                    read[value.index()] = true;
-                    changed = true;
-                }
-            }
-        }
-        Self {
-            read,
-            loops: walk.loops,
-        }
-    }
-
-    /// Returns which parameters of `region` are read.
-    fn kept(&self, source: &Program, region: RegionId) -> Vec<bool> {
-        source
-            .params(region)
-            .iter()
-            .map(|param| self.read[param.index()])
-            .collect()
+        *run = keep_run(&mut program.operands, *run, kept);
     }
 }
 
@@ -146,11 +104,46 @@ struct Walk<'a> {
     source: &'a Program,
     read: Vec<bool>,
     /// Each value that is passed on, with the parameter it becomes.
-    passed: Vec<(ValueId, Slot)>,
-    loops: Vec<RegionId>,
+    passed: Vec<(ValueId, ValueId)>,
+    boundaries: Vec<(RegionId, Option<FunctionId>)>,
+    sites: Vec<(RegionId, Site)>,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
+    fn of(source: &'a Program) -> Self {
+        let mut walk = Self {
+            source,
+            read: vec![false; source.values_count()],
+            passed: Vec::new(),
+            boundaries: Vec::new(),
+            sites: Vec::new(),
+        };
+        for (id, function) in source.functions.iter_enumerated() {
+            let Some(body) = function.body() else {
+                continue;
+            };
+            if reshapable(source, id) {
+                walk.boundaries.push((body, Some(id)));
+                walk.list_parts(body);
+            } else {
+                walk.read_all(source.params(body));
+            }
+            walk.region(body, None);
+        }
+        // Follow demand through arguments until even recursive calls agree.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &(value, param) in &walk.passed {
+                if !walk.read[value.index()] && walk.read[param.index()] {
+                    walk.read[value.index()] = true;
+                    changed = true;
+                }
+            }
+        }
+        walk
+    }
+
     fn read_all(&mut self, values: &[ValueId]) {
         for value in values {
             self.read[value.index()] = true;
@@ -169,9 +162,20 @@ impl Walk<'_> {
         }
     }
 
-    fn pass(&mut self, values: &[ValueId], slot: impl Fn(usize) -> Slot) {
-        for (at, &value) in values.iter().enumerate() {
-            self.passed.push((value, slot(at)));
+    fn pass(&mut self, args: Range, body: Option<RegionId>, site: Site) {
+        let values = self.source.values(args);
+        let Some(body) = body else {
+            self.read_all(values);
+            return;
+        };
+        if !values.is_empty() {
+            self.sites.push((body, site));
+            self.passed.extend(
+                values
+                    .iter()
+                    .copied()
+                    .zip(self.source.params(body).iter().copied()),
+            );
         }
     }
 
@@ -179,15 +183,17 @@ impl Walk<'_> {
     /// body of the innermost loop around it.
     fn region(&mut self, region: RegionId, looping: Option<RegionId>) {
         let source = self.source;
-        for (op, _) in source.walk(region) {
+        for at in source.region(region).ops.range() {
+            let op = &source.ops[at];
             match *op {
-                Op::Call { function, args, .. } if source.function(function).body().is_some() => {
-                    self.pass(source.values(args), |at| Slot::Function(function, at));
+                Op::Call { function, args, .. } => {
+                    let target = source.function(function).body();
+                    self.pass(args, target, Site::Instruction(at));
                 }
                 Op::Loop { initial, body } => {
-                    self.loops.push(body);
+                    self.boundaries.push((body, None));
                     self.list_parts(body);
-                    self.pass(source.values(initial), |at| Slot::Loop(body, at));
+                    self.pass(initial, Some(body), Site::Instruction(at));
                     self.region(body, Some(body));
                 }
                 Op::If {
@@ -200,141 +206,20 @@ impl Walk<'_> {
                     self.region(else_region, looping);
                 }
                 _ => {
-                    let operands: Vec<_> = source.operands(op).collect();
-                    self.read_all(&operands);
+                    for value in source.operands(op) {
+                        self.read[value.index()] = true;
+                    }
                 }
             }
         }
         let Some(Terminator { exit, values, .. }) = source.region(region).terminator else {
             return;
         };
-        let values = source.values(values);
-        match (exit, looping) {
-            (Exit::TailCall(function), _) if source.function(function).body().is_some() => {
-                self.pass(values, |at| Slot::Function(function, at));
-            }
-            (Exit::Continue, Some(body)) => self.pass(values, |at| Slot::Loop(body, at)),
-            _ => self.read_all(values),
-        }
-    }
-}
-
-/// Returns the declarations without the parameters that `kept` leaves out.
-fn declarations(source: &Program, kept: &HashMap<FunctionId, Vec<bool>>) -> Declarations {
-    let mut declared = Declarations::of(source);
-    for (&id, kept) in kept {
-        let function = &mut declared.functions[id];
-        let classes: Vec<Class> = cut(source.signature(function.params), kept);
-        let names = cut(&source.parameters[function.parameters.range()], kept);
-        function.params = append_range(&mut declared.signature, &classes);
-        function.parameters = append_range(&mut declared.parameters, &names);
-    }
-    declared
-}
-
-/// Returns the values that `kept` marks.
-fn cut<T: Copy>(values: &[T], kept: &[bool]) -> Vec<T> {
-    values
-        .iter()
-        .zip(kept)
-        .filter(|&(_, &kept)| kept)
-        .map(|(&value, _)| value)
-        .collect()
-}
-
-struct Unread {
-    functions: HashMap<FunctionId, Vec<bool>>,
-    loops: HashMap<RegionId, Vec<bool>>,
-    /// The parameters that each loop around the current region keeps, innermost
-    /// last. An entry is `None` if the loop keeps all of them.
-    continues: Vec<Option<Vec<bool>>>,
-}
-
-/// Returns a new value for each old parameter. A removed one gets a constant,
-/// which nothing reads.
-fn placed(b: &mut Builder, kept: &[bool], params: &[ValueId]) -> Vec<ValueId> {
-    let mut params = params.iter();
-    kept.iter()
-        .map(|&kept| {
-            if kept {
-                *params.next().expect("a parameter for each one kept")
-            } else {
-                b.constant(Class::Word, 0)
-            }
-        })
-        .collect()
-}
-
-impl Pass for Unread {
-    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        match op {
-            Op::Call { function, args, .. } if self.functions.contains_key(&function) => {
-                let args = cut(&rebuild.args(args), &self.functions[&function]);
-                let fresh = b.call(function, &args);
-                rebuild.stand(results, &fresh);
-                true
-            }
-            Op::Loop { initial, body } => {
-                let fresh = self.looped(rebuild, b, initial, body, &rebuild.classes(results));
-                rebuild.stand(results, &fresh);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn enter(
-        &mut self,
-        _: &Rebuild<'_>,
-        b: &mut Builder,
-        function: FunctionId,
-        params: &[ValueId],
-    ) -> Option<Vec<ValueId>> {
-        self.continues.clear();
-        self.functions
-            .get(&function)
-            .map(|kept| placed(b, kept, params))
-    }
-
-    fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
-        let kept = match terminator.exit {
-            Exit::TailCall(function) => self.functions.get(&function),
-            Exit::Continue => self.continues.last().and_then(Option::as_ref),
+        let target = match exit {
+            Exit::TailCall(function) => source.function(function).body(),
+            Exit::Continue => looping,
             _ => None,
         };
-        let Some(kept) = kept else {
-            return false;
-        };
-        let values = cut(&rebuild.args(terminator.values), kept);
-        b.leave(terminator.exit, &values);
-        true
-    }
-}
-
-impl Unread {
-    /// Writes the loop without its unread parameters and returns its results.
-    fn looped(
-        &mut self,
-        rebuild: &Rebuild<'_>,
-        b: &mut Builder,
-        initial: super::Range,
-        body: RegionId,
-        classes: &[Class],
-    ) -> Vec<ValueId> {
-        let kept = self.loops.get(&body).cloned();
-        let (mut held, mut initial) = (rebuild.held(body), rebuild.args(initial));
-        if let Some(kept) = &kept {
-            held = cut(&held, kept);
-            initial = cut(&initial, kept);
-        }
-        self.continues.push(kept.clone());
-        let fresh = b.loop_at(&held, &initial, classes, |b, params| {
-            let params = kept
-                .as_ref()
-                .map_or_else(|| params.to_vec(), |kept| placed(b, kept, params));
-            rebuild.region(b, body, &params, self);
-        });
-        self.continues.pop();
-        fresh
+        self.pass(values, target, Site::Exit(region));
     }
 }

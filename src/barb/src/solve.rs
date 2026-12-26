@@ -593,9 +593,7 @@ impl Plan {
                 slots_read: &slots_read,
                 counts_down: &counts_down,
             };
-            (0..count)
-                .map(|at| Reads::of(numeric, at, &dependencies))
-                .collect()
+            (0..count).map(|at| Reads::of(at, &dependencies)).collect()
         } else {
             Vec::new()
         };
@@ -845,28 +843,7 @@ struct Reads {
 }
 
 impl Reads {
-    /// Compare in place. Only a new walk needs an owned copy of its inputs.
-    fn unchanged(&self, read: &Read, known: Known<'_>) -> bool {
-        self.result_bounds
-            .iter()
-            .zip(&read.result_bounds)
-            .all(|(&id, (bounds, shape))| {
-                known.results[id] == *bounds && known.result_shape[id] == *shape
-            })
-            && self
-                .slots
-                .iter()
-                .zip(&read.fields)
-                .all(|(&id, field)| known.fields[id] == *field)
-            && self
-                .entries
-                .iter()
-                .zip(&read.entries)
-                .all(|(&id, entry)| known.entries[id] == *entry)
-    }
-
     fn of(
-        numeric: &Numeric,
         at: usize,
         DependencyGraph {
             result_dependencies,
@@ -874,7 +851,10 @@ impl Reads {
             counts_down,
         }: &DependencyGraph<'_>,
     ) -> Self {
-        if !matches!(numeric.functions[at].evaluation, Evaluation::Body(_)) {
+        // Only a countdown or a direct caller of one needs a transitive
+        // snapshot. Ordinary walks record the globals they actually read.
+        let ordinary = |&id: &usize| counts_down[id].is_empty();
+        if ordinary(&at) && result_dependencies[at].iter().all(ordinary) {
             return Self::default();
         }
         // A recursive call can depend on the function's own result.
@@ -914,44 +894,56 @@ impl Reads {
     }
 }
 
-#[derive(PartialEq, Eq)]
+/// A path through a definition may need only a fraction of its global
+/// inputs. A match supplied by a local record never consults the slot.
 struct Read {
-    result_bounds: Vec<(Option<Bounds>, Shape)>,
-    fields: Vec<Option<Bounds>>,
-    entries: Vec<Entry>,
+    result_bounds: Vec<(usize, Option<Bounds>, Shape)>,
+    fields: Vec<(usize, Option<Bounds>)>,
+    entries: Vec<(usize, Entry)>,
 }
 
-impl Plan {
-    fn read(
-        &self,
-        at: usize,
-        Known {
-            results,
-            result_shape,
-            fields,
-            entries,
-        }: Known<'_>,
-    ) -> Read {
-        let reads = &self.reads[at];
-        Read {
-            result_bounds: reads
-                .result_bounds
-                .iter()
-                .map(|&id| (results[id], result_shape[id].clone()))
-                .collect(),
-            fields: reads.slots.iter().map(|&slot| fields[slot]).collect(),
-            entries: reads
+impl Read {
+    fn unchanged(&self, known: Known<'_>) -> bool {
+        self.result_bounds.iter().all(|(id, bounds, shape)| {
+            known.results[*id] == *bounds && known.result_shape[*id] == *shape
+        }) && self
+            .fields
+            .iter()
+            .all(|&(id, field)| known.fields[id] == field)
+            && self
                 .entries
                 .iter()
-                .map(|&id| entries[id].clone())
+                .all(|(id, entry)| known.entries[*id] == *entry)
+    }
+}
+
+impl Reads {
+    fn snapshot(&self, known: Known<'_>) -> Read {
+        Read {
+            result_bounds: self
+                .result_bounds
+                .iter()
+                .map(|&id| (id, known.results[id], known.result_shape[id].clone()))
+                .collect(),
+            fields: self
+                .slots
+                .iter()
+                .map(|&slot| (slot, known.fields[slot]))
+                .collect(),
+            entries: self
+                .entries
+                .iter()
+                .map(|&id| (id, known.entries[id].clone()))
                 .collect(),
         }
     }
+}
 
-    fn kept(&self, at: usize, entry: &Entry, read: &Read) -> Option<Rc<Kept>> {
+impl Plan {
+    fn kept(&self, at: usize, entry: &Entry, known: Known<'_>) -> Option<Rc<Kept>> {
         self.kept.borrow()[at]
             .iter()
-            .find(|kept| kept.entry == *entry && kept.read == *read)
+            .find(|kept| kept.entry == *entry && kept.read.unchanged(known))
             .cloned()
     }
 
@@ -959,11 +951,21 @@ impl Plan {
         let walked = self.walked.borrow();
         let cached = walked[at].as_ref()?;
         let reads = &self.reads[at];
-        // Narrowing and specialization agree when no call can specialize.
-        ((cached.phase == stored.phase || reads.entries.is_empty())
-            && cached.entry == stored.entries[at]
-            && reads.unchanged(&cached.read, stored.into()))
-        .then(|| Rc::clone(cached))
+        // Widening may relate unreached operands. Never carry narrowing
+        // back into a resumed climb, or a widening-only proof out of it.
+        let compatible = match stored.phase {
+            Phase::Widening => cached.phase == Phase::Widening,
+            Phase::Narrowing => {
+                !cached.result.found.widening_only
+                    && (cached.phase != Phase::Specializing || reads.entries.is_empty())
+            }
+            Phase::Specializing => {
+                !cached.result.found.widening_only
+                    && (cached.phase == Phase::Specializing || reads.entries.is_empty())
+            }
+        };
+        (compatible && cached.entry == stored.entries[at] && cached.read.unchanged(stored.into()))
+            .then(|| Rc::clone(cached))
     }
 
     /// A specialization can consume a different budget on the last walk.
@@ -1837,25 +1839,26 @@ fn once(
     }
     let mut arguments = Vec::new();
     let keep = !stored.terms.is_empty() && !plan.reads.is_empty();
+    // Replay every effect in schedule order, even on a hit. Growth and
+    // widening thresholds count scheduled visits, not interpretations.
+    if keep && let Some(last) = plan.last_walk(at, stored) {
+        apply_walk(plan, stored, at, &last.result, waiting);
+        return;
+    }
     let record = keep.then_some(&mut arguments);
     let Some(walked) = walk(numeric, plan, stored, at, record, scratch) else {
         return;
     };
     // Only specialization walks a call apart.
     debug_assert!(walked.found.parts.is_empty());
-    replay(
-        &walked.found.written,
-        &mut stored.terms,
-        &mut stored.matched,
-    );
     apply_walk(plan, stored, at, &walked, waiting);
     // The queue sends a definition back to itself if it changed anything
     // it reads. Otherwise its inputs still describe the completed walk.
-    if keep && !walked.found.widening_only && !waiting.contains(at) {
+    if keep && !waiting.contains(at) {
         plan.walked.borrow_mut()[at] = Some(Rc::new(CachedWalk {
-            phase: Phase::Narrowing,
+            phase: Phase::Widening,
             entry: stored.entries[at].clone(),
-            read: plan.read(at, (&*stored).into()),
+            read: scratch.reads.snapshot((&*stored).into()),
             result: walked,
             arguments,
         }));
@@ -1871,6 +1874,7 @@ fn apply_walk(
 ) {
     let computed = walked.computed;
     let found = &walked.found;
+    replay(&found.written, &mut stored.terms, &mut stored.matched);
     stored.learn_walk(plan, at, found, waiting);
     let wide = stored
         .grown
@@ -1938,7 +1942,13 @@ fn walk_narrowing(
     let kept = Rc::new(CachedWalk {
         phase: stored.phase,
         entry: stored.entries[at].clone(),
-        read: plan.read(at, stored.into()),
+        // Calls walked apart can consult transitive inputs, including
+        // countdown entries. Retain the full dependency closure for them.
+        read: if stored.phase == Phase::Specializing && !plan.reads[at].entries.is_empty() {
+            plan.reads[at].snapshot(stored.into())
+        } else {
+            scratch.reads.snapshot(stored.into())
+        },
         result: WalkResult {
             computed,
             found: flattened(found),
