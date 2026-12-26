@@ -537,8 +537,8 @@ impl FunctionWalk<'_> {
         if x == y {
             return bound >= 0;
         }
-        self.state.fresh.set(x, false);
-        self.state.fresh.set(y, false);
+        self.state.fresh[x] = false;
+        self.state.fresh[y] = false;
         let (first, second) = (self.state.values[x], self.state.values[y]);
         if first.is_nothing() || second.is_nothing() {
             return false;
@@ -582,23 +582,18 @@ impl FunctionWalk<'_> {
         }
         // A fresh value has no relations to preserve, so assigning it from an
         // existing one can use the fast path.
-        if self.state.fresh.get(x).unwrap_or(false) {
-            self.state.fresh.set(x, false);
+        if self.state.fresh[x] {
+            self.state.fresh[x] = false;
             if self.state.pack(pack).assign(at, other, least, most) {
                 self.state.sync(pack, &self.scope);
             }
             return;
         }
-        self.state.fresh.set(x, false);
-        self.state.fresh.set(y, false);
-        let mut said = Vec::with_capacity(2);
-        if let Some(most) = most {
-            said.push(Constraint::difference(at, other, most));
-        }
-        if let Some(least) = least {
-            said.push(Constraint::difference(other, at, -least));
-        }
-        if self.state.pack(pack).add_all(&said) {
+        self.state.fresh[y] = false;
+        let domain = self.state.pack(pack);
+        if most.is_none_or(|bound| domain.add(Constraint::difference(at, other, bound)))
+            && least.is_none_or(|bound| domain.add(Constraint::difference(other, at, -bound)))
+        {
             self.state.sync(pack, &self.scope);
         }
     }
@@ -735,14 +730,20 @@ impl FunctionWalk<'_> {
     }
 
     fn apply(&mut self, said: &[Said]) -> bool {
-        let mut packed: Vec<Vec<Constraint>> = vec![Vec::new(); self.state.packs.len()];
+        if let [Said::Holds(constraint)] = said {
+            return self.constrain(*constraint);
+        }
+        let mut packed: Vec<Vec<Constraint>> = Vec::new();
         for &said in said {
             let holds = match said {
                 Said::Holds(constraint) => {
                     let Constraint { x, y, .. } = constraint;
                     if let Some(pair) = self.constraint_pack(x, y) {
-                        self.state.fresh.set(x, false);
-                        self.state.fresh.set(y, false);
+                        self.state.fresh[x] = false;
+                        self.state.fresh[y] = false;
+                        if packed.len() <= pair.pack {
+                            packed.resize_with(pair.pack + 1, Vec::new);
+                        }
                         packed[pair.pack].push(constraint.renamed(pair.first, pair.second));
                         true
                     } else {
@@ -1786,8 +1787,13 @@ impl FunctionWalk<'_> {
         let level = self.state.values.len();
         let mut outer = None;
         while let Some(arm) = arms.next() {
-            if let Some(saved) = &outer {
-                self.state.clone_from(saved);
+            if let Some(saved) = outer.take() {
+                if arms.peek().is_none() {
+                    self.state = saved;
+                } else {
+                    self.state.clone_from(&saved);
+                    outer = Some(saved);
+                }
                 self.truncate(level);
             } else if arms.peek().is_some() {
                 outer = Some(self.state.clone());
@@ -2046,14 +2052,17 @@ impl FunctionWalk<'_> {
         let Some(implications) = self.implied[on].clone() else {
             return true;
         };
-        let mut chosen: Option<Vec<Said>> = None;
-        for (tags, said) in implications.iter() {
-            if tags.low <= tag && tags.high.is_none_or(|high| tag <= high) {
-                chosen =
-                    Some(chosen.map_or_else(|| said.clone(), |chosen| join_said(&chosen, said)));
-            }
-        }
-        if !chosen.is_some_and(|said| self.apply(&said)) {
+        let mut choices = implications
+            .iter()
+            .filter(|(tags, _)| tags.low <= tag && tags.high.is_none_or(|high| tag <= high));
+        let Some((_, first)) = choices.next() else {
+            return false;
+        };
+        let chosen = choices.fold(
+            std::borrow::Cow::Borrowed(first.as_slice()),
+            |known, (_, said)| std::borrow::Cow::Owned(join_said(&known, said)),
+        );
+        if !self.apply(&chosen) {
             return false;
         }
         if let Some(Defined::Operation(

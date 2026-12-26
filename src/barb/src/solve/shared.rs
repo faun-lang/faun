@@ -54,10 +54,6 @@ impl<T: Copy + PartialEq> Shared<T> {
         }
     }
 
-    pub(super) fn get(&self, at: usize) -> Option<T> {
-        (at < self.len).then(|| self[at])
-    }
-
     pub(super) fn to_vec(&self) -> Vec<T> {
         let chunks = self.chunks.iter().flat_map(|chunk| chunk.iter());
         chunks.take(self.len).copied().collect()
@@ -76,9 +72,20 @@ impl<T: Copy + PartialEq> Shared<T> {
 
     /// Replace each value that differs from the one of `other` in its place.
     pub(super) fn merge(&mut self, other: &Self, merged: impl Fn(T, T) -> T) {
-        let changed: Vec<_> = self.changed(other, self.len.min(other.len)).collect();
-        for at in changed {
-            self.set(at, merged(self[at], other[at]));
+        let len = self.len.min(other.len);
+        for (at, (chunk, right)) in self.chunks.iter_mut().zip(&other.chunks).enumerate() {
+            if Rc::ptr_eq(chunk, right) {
+                continue;
+            }
+            for (slot, &value) in right.iter().take(len - at * CHUNK).enumerate() {
+                let left = chunk[slot];
+                if left != value {
+                    let joined = merged(left, value);
+                    if left != joined {
+                        Rc::make_mut(chunk)[slot] = joined;
+                    }
+                }
+            }
         }
     }
 }

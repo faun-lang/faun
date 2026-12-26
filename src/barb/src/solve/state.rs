@@ -90,7 +90,7 @@ pub(super) struct State {
     pub(super) values: Shared<Bounds>,
     pub(super) packs: Vec<Rc<Orders>>,
     /// Whether each value is related to nothing yet, but by its bounds.
-    pub(super) fresh: Shared<bool>,
+    pub(super) fresh: Vec<bool>,
     /// The values narrowed since this was last emptied, which what they
     /// were evaluated from may learn from during backward propagation.
     pub(super) narrowed: Vec<usize>,

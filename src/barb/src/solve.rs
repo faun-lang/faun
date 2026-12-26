@@ -2015,7 +2015,7 @@ fn started(layout: &Layout, entry: &Entry) -> Option<InitialState> {
         packs.push(Rc::new(domain));
     }
     let mut state = State {
-        fresh: values.iter().map(|_| false).collect(),
+        fresh: vec![false; params],
         values: values.into_iter().collect(),
         packs,
         narrowed: Vec::new(),
