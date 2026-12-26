@@ -37,18 +37,22 @@ impl Lowering<'_> {
         locals: &mut Vec<Option<LoweredValue>>,
         statics: &mut Vec<Option<Fact>>,
     ) -> ReturnValue<LoweredValue> {
-        if let Some(result) = self.byte_order_as_equality(b, binding, &mut later, locals) {
-            return ReturnValue::Value(result);
-        }
-        if let barb::Expr::Call(function, arguments) = self.barb.expr(binding)
-            && matches!(
+        if let barb::Expr::Call(function, arguments) = self.barb.expr(binding) {
+            let call = CallSite {
+                function,
+                arguments,
+            };
+            if let Some(result) = self.byte_equality(b, binding, call, locals, Some(&mut later)) {
+                return ReturnValue::Value(result);
+            }
+            if matches!(
                 self.callees[function.index()],
                 Callee::Sequence(barb::SequenceOperation::Drop)
-            )
-            && later.all(|expr| self.leaves_empty_unread(expr, locals.len()))
-        {
-            let dropped = self.dropped(b, binding, arguments, locals, DroppedStart::Unread);
-            return ReturnValue::Value(dropped);
+            ) && later.all(|expr| self.leaves_empty_unread(expr, locals.len()))
+            {
+                let dropped = self.dropped(b, binding, arguments, locals, DroppedStart::Unread);
+                return ReturnValue::Value(dropped);
+            }
         }
         self.body_expr(b, binding, modular, locals, statics)
     }
@@ -75,12 +79,11 @@ impl Lowering<'_> {
                         barb::type_shape(self.barb, owner),
                         barb::TypeShape::Sequence { empty, .. } if empty != arm.ctor
                     );
-                let bindings = self.barb.bindings(arm.body.bindings);
                 holds_some
-                    || bindings
-                        .iter()
-                        .chain([&arm.body.tail])
-                        .all(|&inner| self.leaves_empty_unread(inner, local))
+                    || self
+                        .barb
+                        .expressions(arm.body)
+                        .all(|inner| self.leaves_empty_unread(inner, local))
             }),
         }
     }
@@ -124,13 +127,13 @@ impl Lowering<'_> {
         {
             return ReturnValue::Value(result);
         }
-        if let Some(result) = self.direct_byte_equality(b, expr, function, arguments, locals) {
-            return ReturnValue::Value(result);
-        }
         let call = CallSite {
             function,
             arguments,
         };
+        if let Some(result) = self.byte_equality(b, expr, call, locals, None) {
+            return ReturnValue::Value(result);
+        }
         if let Some(filled) = self.repetition(b, expr, call, locals) {
             return ReturnValue::Value(filled);
         }
