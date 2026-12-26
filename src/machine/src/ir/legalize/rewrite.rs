@@ -400,6 +400,13 @@ impl Pass<'_> {
             .expect("validated SSA operand has been rebuilt")
     }
 
+    fn classes(&self, results: &[ValueId]) -> Vec<Class> {
+        results
+            .iter()
+            .map(|&old| representation(self.source.class(old)))
+            .collect()
+    }
+
     fn values(&self, old: &[ValueId]) -> Vec<ValueId> {
         old.iter().map(|&value| self.value(value)).collect()
     }
@@ -2220,10 +2227,7 @@ impl Pass<'_> {
         arms: [RegionId; 2],
         results: &[ValueId],
     ) -> Vec<ValueId> {
-        let mut classes: Vec<_> = results
-            .iter()
-            .map(|&old| representation(self.source.class(old)))
-            .collect();
+        let mut classes = self.classes(results);
         let is_root = |&(_, root): &(usize, &ValueId)| self.plan.roots.contains(root);
         let roots: Vec<_> = results.iter().enumerate().filter(is_root).collect();
         if !roots.is_empty() {
@@ -2315,22 +2319,15 @@ impl Pass<'_> {
     )]
     pub(super) fn op(&self, b: &mut Builder, op: Op, results: &[ValueId]) -> Vec<ValueId> {
         let v = |old| self.value(old);
-        let classes = || {
-            results
-                .iter()
-                .map(|&old| representation(self.source.class(old)))
-                .collect::<Vec<_>>()
-        };
+        let result_class = || self.source.class(results[0]);
         let one = match op {
-            Op::Constant { .. } | Op::NaturalConstant(_)
-                if self.source.class(results[0]) == Class::Natural =>
-            {
+            Op::Constant { .. } | Op::NaturalConstant(_) if result_class() == Class::Natural => {
                 match self.constants[&results[0]] {
                     Known::Small(n) => self.library.small(b, n).expect("a small constant"),
                     Known::Object(data) => Library::constant_handle(b, data),
                 }
             }
-            Op::Constant { value } => b.constant(self.source.class(results[0]), value),
+            Op::Constant { value } => b.constant(result_class(), value),
             Op::NaturalConstant(data) => b.natural_constant_at(data),
             Op::AddressOf(data) => b.address_of(data),
             Op::Frame { bytes, align } => {
@@ -2342,7 +2339,7 @@ impl Pass<'_> {
                 then,
                 otherwise,
             } => b.select_at(
-                representation(self.source.class(results[0])),
+                representation(result_class()),
                 v(condition),
                 v(then),
                 v(otherwise),
@@ -2559,16 +2556,16 @@ impl Pass<'_> {
                     }
                 }
             },
-            Op::Binary { op, left, right } => {
-                b.binary_at(self.source.class(results[0]), op, v(left), v(right))
-            }
+            Op::Binary { op, left, right } => b.binary_at(result_class(), op, v(left), v(right)),
             Op::Float { float, operands } => {
                 let operands = self.values(self.source.values(operands));
                 b.float(float, &operands)
             }
             Op::Count { count, value } => b.count(count, v(value)),
             Op::SwapBytes { bits, value } => b.swap_bytes(bits, v(value)),
-            Op::Truncate { format, value } => b.truncate_at(classes()[0], format, v(value)),
+            Op::Truncate { format, value } => {
+                b.truncate_at(representation(result_class()), format, v(value))
+            }
             Op::Block { block, operands } => {
                 let operands = self.values(self.source.values(operands));
                 match b.block(block, &operands) {
@@ -2582,7 +2579,7 @@ impl Pass<'_> {
                 direction,
                 value,
                 by,
-            } => b.shift(self.source.class(results[0]), direction, v(value), by),
+            } => b.shift(result_class(), direction, v(value), by),
             Op::Compare {
                 relation,
                 left,
@@ -2605,7 +2602,7 @@ impl Pass<'_> {
                 width,
                 address,
                 offset,
-            } => b.load_as(width, v(address), offset, self.source.class(results[0])),
+            } => b.load_as(width, v(address), offset, result_class()),
             Op::Store {
                 width,
                 address,
@@ -2659,7 +2656,7 @@ impl Pass<'_> {
                 let roots = self.source.values(initial_roots);
                 let initial = self.owned_on_entry(roots, b, body, initial);
                 let initial = self.reserved_on_entry(roots, b, body, initial);
-                return b.loop_(&initial, &classes(), |b, params| {
+                return b.loop_(&initial, &self.classes(results), |b, params| {
                     self.region(b, body, params);
                 });
             }
