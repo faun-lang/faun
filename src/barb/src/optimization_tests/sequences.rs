@@ -569,9 +569,74 @@ fn keeps_a_reversal_or_repetition_that_has_an_effect() {
     };
     let plain = repeat(&mut p, "repeat", false);
     let loud = repeat(&mut p, "repeat!", true);
-    let repeated = crate::repeat::analyze(&p);
-    assert_eq!(repeated[plain.index()], Some(crate::Repeated::Parameter));
-    assert_eq!(repeated[loud.index()], None);
+    p.set_entry(plain);
+    let facts = p.analyze();
+    assert_eq!(facts.repeated(plain), Some(crate::Repeated::Parameter));
+    assert_eq!(facts.repeated(loud), None);
+}
+
+#[derive(Clone, Copy)]
+enum RepeatCase {
+    Fixed,
+    ByCount,
+    WrongCount,
+    WrongSeed,
+    Twice,
+    LoudBase,
+}
+
+fn write_repeat(p: &mut Program, w: &Walks, step: RepeatCase, constant: crate::ConstId) -> FnId {
+    use RepeatCase::{ByCount, LoudBase, Twice, WrongCount, WrongSeed};
+    let effect = p.declare("effect!", &[], w.nat);
+    let id = p.declare("repeat", &[w.nat, w.nat, w.list], w.list);
+    p.define(id, |b, args| {
+        // The constant is bound before the match on the count.
+        let seven = b.known(constant);
+        b.match_(args[1], w.nat, |b, ctor, fields| {
+            if ctor == w.zero {
+                if matches!(step, LoudBase) {
+                    b.call(effect, &[]);
+                }
+                return if matches!(step, WrongSeed) {
+                    b.con(w.nil, &[])
+                } else {
+                    args[2]
+                };
+            }
+            let value = if matches!(step, ByCount) {
+                fields[0]
+            } else {
+                seven
+            };
+            let list = b.con(w.cons, &[value, args[2]]);
+            let count = if matches!(step, WrongCount) {
+                args[1]
+            } else {
+                fields[0]
+            };
+            if matches!(step, Twice) {
+                b.call(id, &[args[0], count, list]);
+            }
+            b.call(id, &[args[0], count, list])
+        })
+    });
+
+    id
+}
+
+#[test]
+fn repeat_must_return_the_seed_and_recur_once_on_the_predecessor() {
+    use RepeatCase::{ByCount, Fixed, LoudBase, Twice, WrongCount, WrongSeed};
+
+    for step in [Fixed, ByCount, WrongCount, WrongSeed, Twice, LoudBase] {
+        let (mut p, w) = walks();
+        let constant = p.intern_number(w.nat, 7).unwrap();
+        let id = write_repeat(&mut p, &w, step, constant);
+        p.set_entry(id);
+        validate(&p).unwrap();
+        let expected = matches!(step, Fixed).then_some(crate::Repeated::Constant(constant));
+        assert_eq!(p.analyze().repeated(id), expected);
+    }
 }
 
 /// A walk that rebuilds a list with one element replaced is recognized. One
