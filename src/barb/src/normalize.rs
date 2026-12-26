@@ -429,7 +429,25 @@ enum Evaluated {
     Declined(u64),
 }
 
-pub(super) struct Called(FnId, Vec<Atom>);
+/// Keep common arities inline both while rewriting and in the sharing table.
+#[derive(PartialEq, Eq, Hash)]
+enum Arguments<T> {
+    One([T; 1]),
+    Two([T; 2]),
+    Other(Vec<T>),
+}
+
+impl<T> Arguments<T> {
+    fn mapped(args: &[Atom], map: impl Fn(Atom) -> T) -> Self {
+        match *args {
+            [a] => Self::One([map(a)]),
+            [a, b] => Self::Two([map(a), map(b)]),
+            _ => Self::Other(args.iter().copied().map(map).collect()),
+        }
+    }
+}
+
+pub(super) struct Called(FnId, Arguments<Atom>);
 
 struct BinaryCall {
     callee: FnId,
@@ -449,8 +467,17 @@ struct ConstantOperand {
 }
 
 impl Called {
+    const fn binary(called: FnId, a: Atom, b: Atom) -> Self {
+        Self(called, Arguments::Two([a, b]))
+    }
+
     fn parts(&self) -> (FnId, &[Atom]) {
-        (self.0, &self.1)
+        let args: &[Atom] = match &self.1 {
+            Arguments::One(args) => args,
+            Arguments::Two(args) => args,
+            Arguments::Other(args) => args,
+        };
+        (self.0, args)
     }
 }
 
@@ -464,12 +491,12 @@ pub(super) struct Matching {
 
 type MatchStep = rules::Step<Matching, Atom>;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Call(FnId, Vec<Operand>);
+#[derive(PartialEq, Eq, Hash)]
+struct Call(FnId, Arguments<Operand>);
 
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Operand {
-    Local(usize),
+    Local(super::Local),
     /// A value is one constant however many times it is written.
     Value(super::ConstId),
 }
@@ -735,7 +762,7 @@ impl Rewrite<'_> {
                 self.program.terms.map_atoms(args, |a| locals.read(a)),
             ),
             Expr::Call(called, args) => {
-                let args = self.args(args, locals);
+                let args = Arguments::mapped(self.program.atoms(args), |a| locals.read(a));
                 return self.call(Called(called, args), scope);
             }
             Expr::Match(value, arms) => match self.match_site(id, value, arms, locals, scope) {
@@ -843,14 +870,14 @@ impl Rewrite<'_> {
 
     fn call(&mut self, site: Called, scope: &mut Scope) -> Atom {
         let mut pending = None;
-        let Called(called, args) =
-            match rules::rewrite(site, |s| self.call_rule(scope, s, &mut pending)) {
-                Ok(result) => return result,
-                Err(site) => site,
-            };
+        let site = match rules::rewrite(site, |s| self.call_rule(scope, s, &mut pending)) {
+            Ok(result) => return result,
+            Err(site) => site,
+        };
         // Running out of fuel can leave a final site that no rule saw.
-        let call = pending.or_else(|| self.sharing(called, &args));
-        let args = self.store_operands(&args);
+        let (called, args) = site.parts();
+        let call = pending.or_else(|| self.sharing(called, args));
+        let args = self.store_operands(args);
         let value = self.push(Expr::Call(called, args), scope);
         if let Some(call) = call {
             let wrote = self.wrote(value).expect("a call just written");
@@ -1115,7 +1142,7 @@ impl Rewrite<'_> {
             .filter(|_| inner_op == op)?;
         let combine = if op == Monus { Add } else { Mul };
         let combined = self.calculate(combine, called, inner_constant, outer, scope)?;
-        Some(Again(Called(called, vec![dynamic, combined])))
+        Some(Again(Called::binary(called, dynamic, combined)))
     }
 
     /// `(x + a) monus b` is `x + (a - b)` where `a` is at least `b`, since
@@ -1144,10 +1171,10 @@ impl Rewrite<'_> {
         let (added, taken) = (self.number(scope, constant)?, self.number(scope, by)?);
         Some(Again(if added >= taken {
             let rest = self.calculate(Monus, called, constant, by, scope)?;
-            Called(add, vec![dynamic, rest])
+            Called::binary(add, dynamic, rest)
         } else {
             let rest = self.calculate(Monus, called, by, constant, scope)?;
-            Called(called, vec![dynamic, rest])
+            Called::binary(called, dynamic, rest)
         }))
     }
 
@@ -1166,7 +1193,7 @@ impl Rewrite<'_> {
                 .recognised
                 .operation_over(self.program, Mod, params, result)
                 .filter(|_| number == left)?;
-            return Some(Again(Called(modulo, vec![number, by])));
+            return Some(Again(Called::binary(modulo, number, by)));
         }
         [(left, right), (right, left)]
             .into_iter()
@@ -1224,7 +1251,7 @@ impl Rewrite<'_> {
             side,
         } = self.one_constant(scope, left, right)?;
         let commuted = matches!(side, ConstantSide::Left)
-            .then(|| Again(Called(called, vec![inner, constant])));
+            .then(|| Again(Called::binary(called, inner, constant)));
         let Some(BinaryCall {
             operation: inner_op,
             operands: [l, r],
@@ -1242,7 +1269,7 @@ impl Rewrite<'_> {
             ..
         } = self.one_constant(scope, l, r)?;
         let combined = self.calculate(op, called, constant, inner_constant, scope)?;
-        Some(Again(Called(called, vec![dynamic, combined])))
+        Some(Again(Called::binary(called, dynamic, combined)))
     }
 
     fn calculate(
@@ -1409,18 +1436,17 @@ impl Rewrite<'_> {
         {
             return None;
         }
-        let mut operands: Vec<_> = args
-            .iter()
-            .map(|&atom| {
-                self.known(atom)
-                    .map_or_else(|| Operand::Local(atom.0.index()), Operand::Value)
-            })
-            .collect();
-        if matches!(
-            self.recognised.operation(called),
-            Some(Add | Mul | And | Or | Xor | Equals { .. })
-        ) {
-            operands.sort();
+        let mut operands = Arguments::mapped(args, |atom| {
+            self.known(atom)
+                .map_or(Operand::Local(atom.0), Operand::Value)
+        });
+        if let Arguments::Two(pair) = &mut operands
+            && matches!(
+                self.recognised.operation(called),
+                Some(Add | Mul | And | Or | Xor | Equals { .. })
+            )
+        {
+            pair.sort_unstable();
         }
         Some(Call(called, operands))
     }
@@ -1509,15 +1535,15 @@ impl Rewrite<'_> {
         } else {
             self.remainder(called, right, modulus, scope)
         };
-        let sum = self.call(Called(inner, vec![low, high]), scope);
-        Some(Again(Called(called, vec![sum, modulus])))
+        let sum = self.call(Called::binary(inner, low, high), scope);
+        Some(Again(Called::binary(called, sum, modulus)))
     }
 
     fn remainder(&mut self, called: FnId, side: Atom, modulus: Atom, scope: &mut Scope) -> Atom {
         if self.within(scope, side, modulus) {
             side
         } else {
-            self.call(Called(called, vec![side, modulus]), scope)
+            self.call(Called::binary(called, side, modulus), scope)
         }
     }
 

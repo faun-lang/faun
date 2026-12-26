@@ -308,7 +308,7 @@ impl Rewrite<'_> {
                 self.program.params(called),
             )
             .find(|&id| result(id) == result(called))?;
-        Some(Again(Called(function, vec![value, value])))
+        Some(Again(Called::binary(function, value, value)))
     }
 }
 
