@@ -1,4 +1,4 @@
-use super::{Builder, Class, Op, Packed, PackedField, Pass, Payload, RegionId, ValueId};
+use super::{Builder, Class, Op, Packed, Pass, Payload, RegionId, ValueId};
 use crate::ir::{BufferSlice, FunctionId, Relation, reuse::Map};
 
 struct Walk<'a> {
@@ -103,11 +103,8 @@ impl Pass<'_> {
                     if walk.deferred[usize::try_from(index).expect("checked leaf index")]
                         .is_some() => {}
                 Op::BufferField { index, .. } => {
-                    let field = PackedField {
-                        layout: packed,
-                        index,
-                    };
-                    self.mapped(results[0], self.load_leaf(b, results[0], slot, field));
+                    let value = slot.load(b, packed, index, self.source.class(results[0]));
+                    self.mapped(results[0], value);
                 }
                 Op::Claim { value } if value == map.child || map.retained.contains(&value) => {}
                 Op::Call { args, function, .. }
@@ -238,7 +235,7 @@ impl Pass<'_> {
                 && self.source.class(value).is_number()
             {
                 let index = u32::try_from(at).expect("checked leaf index");
-                let loaded = self.load_leaf(b, value, slot, PackedField { layout, index });
+                let loaded = slot.load(b, layout, index, self.source.class(value));
                 let previous = self.values[value.index()]
                     .replace(Some(loaded))
                     .expect("a mapped field");
@@ -253,7 +250,7 @@ impl Pass<'_> {
         for (index, &value) in walk.deferred.iter().enumerate() {
             if let Some(value) = value {
                 let index = u32::try_from(index).expect("checked leaf index");
-                let loaded = self.load_leaf(b, value, slot, PackedField { layout, index });
+                let loaded = slot.load(b, layout, index, self.source.class(value));
                 self.mapped(value, loaded);
             }
         }

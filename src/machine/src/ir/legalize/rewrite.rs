@@ -76,11 +76,41 @@ impl Payload {
     const fn new(object: ValueId, offset: u64) -> Self {
         Self { object, offset }
     }
-}
 
-struct PackedField<'a> {
-    layout: &'a Packed,
-    index: u32,
+    /// Read a field as its source class. Claims for managed fields are
+    /// separate instructions.
+    fn load(self, b: &mut Builder, packed: &Packed, index: u32, class: Class) -> ValueId {
+        let Self { object, offset: at } = self;
+        let index = usize::try_from(index).expect("checked leaf index");
+        if let Some(value) = packed.read_stored(b, object, at, index) {
+            return value;
+        }
+        if packed.whole_child && index == 2 {
+            let offset = i32::try_from(at + packed.leaves[0].offset).expect("checked offset");
+            let child = b.load(Width::Word, object, Offset::Bytes(offset));
+            let child = b.convert(Class::Address, child);
+            return b.load(Width::Word, child, Offset::Words(sequence::HIGH));
+        }
+        let leaf = packed.leaves[index];
+        let represented = representation(class);
+        let Some(width) = leaf.width else {
+            // What takes no room can only be zero.
+            return b.constant(represented, 0);
+        };
+        let offset = i32::try_from(at + leaf.offset).expect("checked object layout");
+        // A leaf a load reads whole holds what was written there, which was
+        // of its class: read as that, nothing is taken off it.
+        if leaf.shift == 0 && leaf.mask.is_none() && matches!(represented, Class::Bounded(_)) {
+            return b.load_as(width, object, Offset::Bytes(offset), represented);
+        }
+        let value = b.load(width, object, Offset::Bytes(offset));
+        let value = leaf.unpacked(b, value);
+        if represented == Class::Word {
+            value
+        } else {
+            b.convert(represented, value)
+        }
+    }
 }
 
 /// What earlier instructions of a region left for later ones.
@@ -362,31 +392,22 @@ impl Pass<'_> {
         let shape = constructor.built.shape;
         let packed = self.shapes.packed(shape);
         let copy = self.new_cell(b, constructor);
-        let (from, to) = (
-            Payload::new(object, self.fields_at()),
-            Payload::new(copy, self.fields_at()),
-        );
+        let to = Payload::new(copy, self.fields_at());
         for unit in &packed.units {
             let class = match unit.width {
                 Width::Bits64 => Class::fixed(64),
                 _ => Class::Word,
             };
-            let at = |payload: Payload| {
-                let bytes = i32::try_from(payload.offset + unit.offset);
-                Offset::Bytes(bytes.expect("checked object layout"))
-            };
-            let held = b.load_as(unit.width, from.object, at(from), class);
-            b.store(unit.width, to.object, at(to), held);
+            let bytes = i32::try_from(to.offset + unit.offset).expect("checked object layout");
+            let at = Offset::Bytes(bytes);
+            let held = b.load_as(unit.width, object, at, class);
+            b.store(unit.width, copy, at, held);
         }
         let claims = self.cell_library().claims;
         for (index, &class) in self.source.shaped(shape).iter().enumerate() {
             if managed(class) {
                 let index = u32::try_from(index).expect("checked leaf index");
-                let field = PackedField {
-                    layout: packed,
-                    index,
-                };
-                let value = Self::load_leaf_as(b, class, to, field);
+                let value = to.load(b, packed, index, class);
                 claims.retain(b, super::super::packing::kind(class), value, None);
             }
         }
@@ -665,8 +686,7 @@ impl Pass<'_> {
                 self.new_cell(b, constructor)
             }
         };
-        let fields = self.fields_at();
-        Self::store_leaves(b, Payload::new(object, fields), packed, claimed);
+        packed.write(b, object, self.fields_at(), claimed);
         self.tagged(b, object, constructor)
     }
 
@@ -782,12 +802,7 @@ impl Pass<'_> {
         let bytes = b.constant(Class::Word, size);
         let chunks = self.chunks.expect("region constructor");
         let object = b.call_one(chunks.allocate, &[bytes]);
-        Self::store_leaves(
-            b,
-            Payload::new(object, chunks.payload_offset),
-            packed,
-            fields,
-        );
+        packed.write(b, object, chunks.payload_offset, fields);
         object
     }
 
@@ -805,12 +820,6 @@ impl Pass<'_> {
         self.shapes.header.fields()
     }
 
-    /// Store each leaf of `packed` from `values`, the first `at` bytes past
-    /// `object`.
-    fn store_leaves(b: &mut Builder, payload: Payload, packed: &Packed, values: &[ValueId]) {
-        packed.write(b, payload.object, payload.offset, values);
-    }
-
     fn store_units<'u>(
         b: &mut Builder,
         Payload { object, offset: at }: Payload,
@@ -822,63 +831,6 @@ impl Pass<'_> {
             let value = unit.value_from(b, values);
             b.store(unit.width, object, Offset::Bytes(offset), value);
         }
-    }
-
-    /// Load leaf `index` of `packed`, the first `at` bytes past `object`,
-    /// as `old_result` is read. A caller-rooted cell field may be borrowed.
-    fn load_leaf(
-        &self,
-        b: &mut Builder,
-        old_result: ValueId,
-        payload: Payload,
-        field: PackedField<'_>,
-    ) -> ValueId {
-        Self::load_leaf_as(b, self.source.class(old_result), payload, field)
-    }
-
-    /// The leaf `index` of `packed`, `at` bytes past `object`, read as
-    /// `class`.
-    fn load_leaf_as(
-        b: &mut Builder,
-        class: Class,
-        Payload { object, offset: at }: Payload,
-        PackedField {
-            layout: packed,
-            index,
-        }: PackedField<'_>,
-    ) -> ValueId {
-        let index = usize::try_from(index).expect("checked leaf index");
-        if let Some(value) = packed.read_stored(b, object, at, index) {
-            return value;
-        }
-        if packed.whole_child && index == 2 {
-            let offset = i32::try_from(at + packed.leaves[0].offset).expect("checked offset");
-            let child = b.load(Width::Word, object, Offset::Bytes(offset));
-            let child = b.convert(Class::Address, child);
-            return b.load(Width::Word, child, Offset::Words(sequence::HIGH));
-        }
-        let leaf = packed.leaves[index];
-        let represented = representation(class);
-        let Some(width) = leaf.width else {
-            // What takes no room can only be zero.
-            return b.constant(represented, 0);
-        };
-        let offset = i32::try_from(at + leaf.offset).expect("checked object layout");
-        // A leaf a load reads whole holds what was written there, which was
-        // of its class: read as that, nothing is taken off it.
-        if leaf.shift == 0 && leaf.mask.is_none() && matches!(represented, Class::Bounded(_)) {
-            return b.load_as(width, object, Offset::Bytes(offset), represented);
-        }
-        let value = b.load(width, object, Offset::Bytes(offset));
-        let value = leaf.unpacked(b, value);
-        let value = if represented == Class::Word {
-            value
-        } else {
-            b.convert(represented, value)
-        };
-        // The claim a managed field's value holds is its own instruction.
-        let _ = class;
-        value
     }
 
     /// Insert at either end, using a reservation if this is a counted
@@ -948,7 +900,7 @@ impl Pass<'_> {
                 } else {
                     sequences.after(b, element, sequence)
                 };
-                Self::store_leaves(b, Payload::new(at, 0), packed, claimed);
+                packed.write(b, at, 0, claimed);
                 [room, start]
             }
         }
@@ -1003,9 +955,8 @@ impl Pass<'_> {
         if self.unique.cleared.contains(&result) {
             return [owned, front];
         }
-        let payload = Payload::new(element, 0);
         if packed.has_stored() || kept.is_empty() {
-            Self::store_leaves(b, payload, packed, &claimed);
+            packed.write(b, element, 0, &claimed);
             return [owned, front];
         }
         self.store_kept(b, element, shape, kept, &claimed);
@@ -1415,15 +1366,7 @@ impl Pass<'_> {
             let element = form.read(b, buffer, packed, start, self.shapes.header.word_bits());
             Payload::new(element, 0)
         };
-        self.load_leaf(
-            b,
-            old_result,
-            payload,
-            PackedField {
-                layout: packed,
-                index,
-            },
-        )
+        payload.load(b, packed, index, self.source.class(old_result))
     }
 
     fn cell_field(
@@ -1441,15 +1384,7 @@ impl Pass<'_> {
         } else {
             self.payload(b, cell)
         };
-        self.load_leaf(
-            b,
-            old_result,
-            payload,
-            PackedField {
-                layout: packed,
-                index,
-            },
-        )
+        payload.load(b, packed, index, self.source.class(old_result))
     }
 
     /// Walk one region, writing each instruction for the target, a claim
@@ -2159,15 +2094,7 @@ impl Pass<'_> {
                     self.retained(b, class, again);
                 }
             } else {
-                let value = Self::load_leaf_as(
-                    b,
-                    class,
-                    payload,
-                    PackedField {
-                        layout: packed,
-                        index,
-                    },
-                );
+                let value = payload.load(b, packed, index, class);
                 let family = self.families.of_value(cell);
                 let child = self.families.child(family, shape, index);
                 self.release(b, class, value, (child, self.family_code(child)));
