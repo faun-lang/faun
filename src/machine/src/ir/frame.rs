@@ -146,11 +146,7 @@ fn keeps_from_loops(
     passes_none: &impl Fn(RegionId) -> bool,
 ) -> bool {
     program.walk(region).all(|(op, _)| match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => [then_region, else_region].into_iter().all(|arm| {
+        branch @ Op::If { .. } => branch.regions().all(|arm| {
             let exit = program.region(arm).terminator.map(|last| last.exit);
             (exit == Some(Exit::Yield) || passes_none(arm))
                 && keeps_from_loops(program, arm, passes_none)

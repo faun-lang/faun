@@ -137,15 +137,7 @@ fn reads(source: &Program, region: RegionId, value: ValueId) -> bool {
     terminator.is_some_and(|terminator| source.values(terminator.values).contains(&value))
         || source.walk(region).any(|(op, _)| {
             source.operands(op).any(|operand| operand == value)
-                || match *op {
-                    Op::If {
-                        then_region,
-                        else_region,
-                        ..
-                    } => reads(source, then_region, value) || reads(source, else_region, value),
-                    Op::Loop { body, .. } => reads(source, body, value),
-                    _ => false,
-                }
+                || op.regions().any(|inner| reads(source, inner, value))
         })
 }
 

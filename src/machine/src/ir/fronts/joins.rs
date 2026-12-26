@@ -890,11 +890,7 @@ pub(in crate::ir) fn observable(source: &Program, op: Op) -> bool {
             .any(|(&op, _)| effect_here(source, op))
     };
     match op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => reads_effect(then_region) || reads_effect(else_region),
+        branch @ Op::If { .. } => branch.regions().any(reads_effect),
         Op::Loop { body, .. } => reads_effect(body),
         _ => effect_here(source, op),
     }

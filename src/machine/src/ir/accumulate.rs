@@ -568,11 +568,7 @@ fn is_pure(source: &Program, op: &Op) -> bool {
         source.yielded(region).is_some() && source.ops(region).iter().all(|op| is_pure(source, op))
     };
     match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => answers(then_region) && answers(else_region),
+        branch @ Op::If { .. } => branch.regions().all(answers),
         _ => pure(op),
     }
 }

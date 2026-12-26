@@ -824,20 +824,11 @@ fn finds_reads(source: &Program, op: &Op, missing: &mut HashMap<ValueId, usize>)
         }
     };
     source.operands(op).for_each(&mut find);
-    let regions: &[RegionId] = match op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => &[*then_region, *else_region],
-        Op::Loop { body, .. } => &[*body],
-        _ => &[],
-    };
-    for &region in regions {
+    for region in op.regions() {
         source.outgoing(region).iter().copied().for_each(&mut find);
     }
     missing.is_empty()
-        || regions.iter().any(|&region| {
+        || op.regions().any(|region| {
             let mut ops = source.walk(region);
             ops.any(|(inner, _)| finds_reads(source, inner, missing))
         })

@@ -239,11 +239,7 @@ fn ends(source: &Program, region: RegionId) -> bool {
     };
     within(ops)
         && match last {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => ends(source, then_region) && ends(source, else_region),
+            branch @ Op::If { .. } => branch.regions().all(|arm| ends(source, arm)),
             Op::Loop { body, .. } => {
                 // One that never returns ends its caller too, which goes on
                 // past the call.
@@ -269,11 +265,7 @@ fn leaves(source: &Program, op: Op, may: bool) -> bool {
             || source.walk(region).any(|(&op, _)| leaves(source, op, may))
     };
     match op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => region(then_region, may) || region(else_region, may),
+        branch @ Op::If { .. } => branch.regions().any(|arm| region(arm, may)),
         Op::Loop { body, .. } => region(body, false),
         _ => false,
     }

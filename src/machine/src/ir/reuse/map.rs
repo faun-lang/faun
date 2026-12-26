@@ -439,11 +439,7 @@ impl<'a> Step<'a> {
         let leaves = |end: Terminator| end.exit.is_leaving();
         !source.region(region).terminator.is_some_and(leaves)
             && source.walk(region).all(|(&op, results)| match op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => self.rounds(then_region) && self.rounds(else_region),
+                branch @ Op::If { .. } => branch.regions().all(|arm| self.rounds(arm)),
                 _ => self.computation(op, results),
             })
     }

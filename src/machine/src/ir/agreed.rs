@@ -240,12 +240,8 @@ impl<'a> Facts<'a> {
     fn op(&mut self, op: &Op, results: &'a [ValueId], leaving: Leaving<'a>) {
         match *op {
             Op::Constant { value } => self.values[results[0].index()] = Known::Always(value),
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                for arm in [then_region, else_region] {
+            branch @ Op::If { .. } => {
+                for arm in branch.regions() {
                     let yielded = results;
                     self.region(arm, Leaving { yielded, ..leaving });
                 }

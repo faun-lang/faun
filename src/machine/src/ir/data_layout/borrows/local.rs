@@ -192,17 +192,8 @@ impl Read<'_> {
             {
                 return None;
             }
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.check(then_region, aliases, next)?;
-                    self.check(else_region, aliases, next)?;
-                }
-                Op::Loop { body, .. } => self.check(body, aliases, next)?,
-                _ => (),
+            for inner in op.regions() {
+                self.check(inner, aliases, next)?;
             }
         }
         for (place, value) in self.program.outgoing(region).iter().enumerate() {

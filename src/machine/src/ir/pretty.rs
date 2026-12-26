@@ -284,17 +284,8 @@ impl<'a> Printer<'a> {
                 continue;
             }
             let _ = writeln!(out, "{indent}  {}", self.instruction(*op, results));
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.region(out, then_region, depth + 2);
-                    self.region(out, else_region, depth + 2);
-                }
-                Op::Loop { body, .. } => self.region(out, body, depth + 2),
-                _ => {}
+            for inner in op.regions() {
+                self.region(out, inner, depth + 2);
             }
         }
         if let Some(term) = region.terminator {

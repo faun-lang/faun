@@ -294,12 +294,8 @@ impl<'a> Tracer<'a> {
     ) -> Echo {
         let source = self.source;
         match source.ops[at] {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => [then_region, else_region]
-                .into_iter()
+            branch @ Op::If { .. } => branch
+                .regions()
                 .filter_map(|arm| source.yielded(arm))
                 .fold(Echo::Open, |echo, yielded| {
                     echo.meet(self.origin(echoes, params, yielded[position], seen))

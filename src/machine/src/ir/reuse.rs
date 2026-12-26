@@ -269,11 +269,7 @@ impl Search<'_> {
     fn only_rounds_or_yields(&self, region: RegionId) -> bool {
         self.source.ops(region).iter().all(|op| match *op {
             Op::Loop { .. } => false,
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => [then_region, else_region].iter().all(|&arm| {
+            branch @ Op::If { .. } => branch.regions().all(|arm| {
                 self.source
                     .region(arm)
                     .terminator
@@ -329,11 +325,7 @@ impl Search<'_> {
             return true;
         }
         self.source.ops(arm).iter().all(|op| match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => self.leaving(then_region, out) && self.leaving(else_region, out),
+            branch @ Op::If { .. } => branch.regions().all(|arm| self.leaving(arm, out)),
             Op::Loop { body, .. } => !self.returns(body),
             _ => true,
         })
@@ -344,15 +336,11 @@ impl Search<'_> {
     fn returns(&self, region: RegionId) -> bool {
         let terminator = self.source.region(region).terminator;
         terminator.is_none_or(|terminator| terminator.exit.is_leaving())
-            || self.source.ops(region).iter().any(|op| match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => self.returns(then_region) || self.returns(else_region),
-                Op::Loop { body, .. } => self.returns(body),
-                _ => false,
-            })
+            || self
+                .source
+                .ops(region)
+                .iter()
+                .any(|op| op.regions().any(|inner| self.returns(inner)))
     }
 }
 
@@ -436,12 +424,8 @@ impl<'a> Wanted<'a> {
                         self.pass(source.values(args), params);
                     }
                 }
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    for arm in [then_region, else_region] {
+                branch @ Op::If { .. } => {
+                    for arm in branch.regions() {
                         self.flow(arm, within);
                         self.leave(arm, Exit::Yield, results);
                     }

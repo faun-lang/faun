@@ -232,12 +232,8 @@ fn is_loaded(program: &Program, defined: &Definitions<'_>, value: ValueId) -> bo
             | Op::Convert { .. }
             | Op::Select { .. }
             | Op::Shift { .. } => program.operands(&op).collect(),
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => [then_region, else_region]
-                .into_iter()
+            branch @ Op::If { .. } => branch
+                .regions()
                 .filter_map(|arm| Some(program.yielded(arm)?[result]))
                 .collect(),
             _ => continue,

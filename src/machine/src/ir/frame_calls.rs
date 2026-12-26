@@ -485,12 +485,8 @@ impl<'a> Tracer<'a> {
         };
         let source = self.source;
         match source.ops[at] {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                for arm in [then_region, else_region] {
+            branch @ Op::If { .. } => {
+                for arm in branch.regions() {
                     if let Some(yielded) = source.yielded(arm) {
                         self.origin(params, yielded[position], seen, found);
                     }

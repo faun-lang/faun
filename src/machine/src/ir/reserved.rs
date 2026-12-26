@@ -323,11 +323,7 @@ fn scalar_step(source: &Program, op: &Op, results: &[ValueId]) -> bool {
         Op::Binary { left, right, .. } | Op::Compare { left, right, .. } => {
             number(&left) && number(&right)
         }
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => [then_region, else_region].iter().all(|&arm| {
+        branch @ Op::If { .. } => branch.regions().all(|arm| {
             source
                 .walk(arm)
                 .all(|(op, results)| scalar_step(source, op, results))
@@ -381,11 +377,7 @@ fn reckons(source: &Program, op: &Op) -> bool {
         | Op::Shift { .. }
         | Op::Convert { .. }
         | Op::Select { .. } => true,
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => [then_region, else_region].into_iter().all(|region| {
+        branch @ Op::If { .. } => branch.regions().all(|region| {
             source
                 .yielded(region)
                 .is_some_and(|values| values.iter().all(|&v| !source.class(v).is_buffer()))

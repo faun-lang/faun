@@ -549,11 +549,7 @@ fn writes_nothing(source: &Program, op: &Op, results: &[ValueId]) -> bool {
 /// Whether the instruction after `op` is reached wherever `op` is.
 fn goes_on(source: &Program, op: &Op) -> bool {
     match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => [then_region, else_region].into_iter().all(|arm| {
+        branch @ Op::If { .. } => branch.regions().all(|arm| {
             source.region(arm).terminator.map(|end| end.exit) == Some(Exit::Yield)
                 && source.walk(arm).all(|(op, _)| goes_on(source, op))
         }),

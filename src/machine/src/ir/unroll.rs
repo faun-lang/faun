@@ -113,11 +113,7 @@ fn leaves(source: &Program, region: RegionId) -> bool {
         .terminator
         .is_some_and(|terminator| terminator.exit != Exit::Yield)
         || source.walk(region).any(|(op, _)| match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => leaves(source, then_region) || leaves(source, else_region),
+            branch @ Op::If { .. } => branch.regions().any(|arm| leaves(source, arm)),
             _ => false,
         })
 }
@@ -239,12 +235,8 @@ impl<'a> Counted<'a> {
         }
         match op {
             Op::Constant { .. } | Op::Convert { .. } => return,
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                for arm in [then_region, else_region] {
+            branch @ Op::If { .. } => {
+                for arm in branch.regions() {
                     for (&op, results) in source.walk(arm) {
                         self.count(op, results);
                     }

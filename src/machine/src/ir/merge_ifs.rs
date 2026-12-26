@@ -294,13 +294,9 @@ impl Growing<'_> {
     /// write once.
     fn weight(&self, op: &Op) -> Option<usize> {
         match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => [then_region, else_region]
-                .iter()
-                .flat_map(|&region| self.source.walk(region))
+            branch @ Op::If { .. } => branch
+                .regions()
+                .flat_map(|region| self.source.walk(region))
                 .map(|(op, _)| self.weight(op))
                 .sum::<Option<usize>>()
                 .map(|inner| inner + 1),
@@ -392,17 +388,8 @@ fn reads_of(source: &Program, op: &Op, reads: &mut HashMap<ValueId, u32>) {
     for value in source.operands(op) {
         *reads.entry(value).or_default() += 1;
     }
-    match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => {
-            reads_within(source, then_region, reads);
-            reads_within(source, else_region, reads);
-        }
-        Op::Loop { body, .. } => reads_within(source, body, reads),
-        _ => {}
+    for inner in op.regions() {
+        reads_within(source, inner, reads);
     }
 }
 

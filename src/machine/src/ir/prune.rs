@@ -646,11 +646,7 @@ fn leaves(source: &Program, region: RegionId) -> bool {
         return true;
     }
     source.walk(region).any(|(op, _)| match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => leaves(source, then_region) || leaves(source, else_region),
+        branch @ Op::If { .. } => branch.regions().any(|arm| leaves(source, arm)),
         // A `break` or `continue` in a loop doesn't leave the region around
         // the loop.
         Op::Loop { body, .. } => returns(source, body),
@@ -670,13 +666,7 @@ fn returns(source: &Program, region: RegionId) -> bool {
     {
         return true;
     }
-    source.walk(region).any(|(op, _)| match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => returns(source, then_region) || returns(source, else_region),
-        Op::Loop { body, .. } => returns(source, body),
-        _ => false,
-    })
+    source
+        .walk(region)
+        .any(|(op, _)| op.regions().any(|inner| returns(source, inner)))
 }

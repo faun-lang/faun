@@ -36,17 +36,8 @@ pub(super) const fn managed(class: Class) -> bool {
 /// regions it holds and what they leave with, once per reading.
 pub(super) fn deep_uses(source: &Program, op: &Op, out: &mut Vec<ValueId>) {
     out.extend(source.operands(op));
-    match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => {
-            region_uses(source, then_region, out);
-            region_uses(source, else_region, out);
-        }
-        Op::Loop { body, .. } => region_uses(source, body, out),
-        _ => {}
+    for inner in op.regions() {
+        region_uses(source, inner, out);
     }
 }
 
@@ -523,17 +514,8 @@ fn consumed_in(
 ) {
     for (op, results) in source.walk(region) {
         taken_by(source, op, results, ownership, out);
-        match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                consumed_in(source, then_region, ownership, out);
-                consumed_in(source, else_region, ownership, out);
-            }
-            Op::Loop { body, .. } => consumed_in(source, body, ownership, out),
-            _ => {}
+        for inner in op.regions() {
+            consumed_in(source, inner, ownership, out);
         }
     }
     if let Some(terminator) = source.region(region).terminator {
