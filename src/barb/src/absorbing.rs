@@ -356,20 +356,8 @@ fn shifted(program: &mut Program, expr: ExprId, level: usize, by: usize) -> Expr
     let copied = match program.expr(expr) {
         Expr::Atom(a) => Expr::Atom(atom(a)),
         Expr::Static(value) => Expr::Static(value),
-        Expr::Con(ctor, fields) => {
-            let fields = program.atoms(fields).to_vec();
-            Expr::Con(
-                ctor,
-                program.terms.store_atoms(fields.into_iter().map(atom)),
-            )
-        }
-        Expr::Call(callee, args) => {
-            let args = program.atoms(args).to_vec();
-            Expr::Call(
-                callee,
-                program.terms.store_atoms(args.into_iter().map(atom)),
-            )
-        }
+        Expr::Con(ctor, fields) => Expr::Con(ctor, program.terms.map_atoms(fields, atom)),
+        Expr::Call(callee, args) => Expr::Call(callee, program.terms.map_atoms(args, atom)),
         Expr::Match(on, arms) => {
             let mut arms = program.arms(arms).to_vec();
             for arm in &mut arms {

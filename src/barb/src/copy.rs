@@ -140,18 +140,12 @@ fn flat(
     scope: &mut Scope,
     edit: Option<&mut Edit<'_>>,
 ) -> Atom {
-    let map = |atoms: &[Atom]| -> Vec<Atom> { atoms.iter().map(|a| locals[a.0.index()]).collect() };
+    let atom = |a: Atom| locals[a.0.index()];
     let copied = match program.expr(id) {
         Expr::Atom(atom) => return locals[atom.0.index()],
         static_ @ Expr::Static(_) => static_,
-        Expr::Con(ctor, fields) => {
-            let fields = map(program.atoms(fields));
-            Expr::Con(ctor, program.terms.store_atoms(fields))
-        }
-        Expr::Call(callee, args) => {
-            let args = map(program.atoms(args));
-            Expr::Call(callee, program.terms.store_atoms(args))
-        }
+        Expr::Con(ctor, fields) => Expr::Con(ctor, program.terms.map_atoms(fields, atom)),
+        Expr::Call(callee, args) => Expr::Call(callee, program.terms.map_atoms(args, atom)),
         Expr::Match(..) => unreachable!("a match has arms"),
     };
     let outer = program.terms.write_at(program.terms.place(id));

@@ -131,6 +131,16 @@ impl TermArena {
         range
     }
 
+    /// Append a renamed copy without allocating a temporary argument list.
+    pub(super) fn map_atoms(&mut self, source: Range, rename: impl Fn(Atom) -> Atom) -> Range {
+        let range = Range::of(self.atoms.len(), source.len());
+        self.atoms.reserve(source.len());
+        for at in source.range() {
+            self.atoms.push(rename(self.atoms[at]));
+        }
+        range
+    }
+
     pub(super) fn store_body(&mut self, bindings: &[ExprId], tail: ExprId) -> Body {
         Body {
             bindings: append_range(&mut self.bindings, bindings),
