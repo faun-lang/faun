@@ -102,10 +102,7 @@ impl Arrows {
     /// a callback is an effect.
     fn of_function(function: &typed::Function) -> Option<Self> {
         let mut arrows = Self::of_type(function.scheme.ty)?;
-        let typed::Definition::Body(clauses) = &function.definition else {
-            return Some(arrows);
-        };
-        for clause in clauses {
+        for clause in function.clauses() {
             for (pattern, taken) in clause.patterns.iter().zip(&mut arrows.parameters) {
                 if let typed::Pattern::Bind(local) = pattern
                     && clause.effects.iter().any(|effect| effect.local == *local)

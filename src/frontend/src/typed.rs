@@ -124,6 +124,13 @@ impl WrittenSignature {
 }
 
 impl Function {
+    pub(crate) fn clauses(&self) -> &[Clause] {
+        match &self.definition {
+            Definition::Body(clauses) => clauses,
+            Definition::External(_) => &[],
+        }
+    }
+
     pub(crate) const fn site(&self) -> ModuleSite {
         ModuleSite {
             module: self.module,
@@ -239,6 +246,18 @@ pub struct Clause {
 }
 
 impl Clause {
+    /// Visit bindings of this clause and its nested blocks, including guards.
+    pub(crate) fn for_each_binding<'a>(&'a self, mut visit: impl FnMut(&'a Binding)) {
+        self.body.bindings.iter().for_each(&mut visit);
+        for expression in self.exprs() {
+            expression.for_each_within(&mut |inner| {
+                if let ExprKind::Block(body) = &inner.kind {
+                    body.bindings.iter().for_each(&mut visit);
+                }
+            });
+        }
+    }
+
     /// Returns the guard and then the body's expressions. Public for tools.
     pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
         self.guard.iter().chain(self.body.exprs())

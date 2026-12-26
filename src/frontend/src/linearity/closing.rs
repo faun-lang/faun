@@ -102,18 +102,8 @@ impl Facts<'_> {
         };
         let functions = self.declared.functions.iter();
         for function in functions.filter(|function| function.module == bound.module) {
-            let t::Definition::Body(clauses) = &function.definition else {
-                continue;
-            };
-            for clause in clauses {
-                clause.body.bindings.iter().for_each(&mut find);
-                for expression in clause.exprs() {
-                    expression.for_each_within(&mut |inner| {
-                        if let t::ExprKind::Block(block) = &inner.kind {
-                            block.bindings.iter().for_each(&mut find);
-                        }
-                    });
-                }
+            for clause in function.clauses() {
+                clause.for_each_binding(&mut find);
             }
         }
         name
