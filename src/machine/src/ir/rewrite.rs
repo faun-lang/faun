@@ -375,31 +375,33 @@ impl<'a> Rebuild<'a> {
     }
 
     fn copied<P: Pass>(&self, b: &mut Builder, op: Op, results: &[ValueId], pass: &mut P) {
-        let fresh = match op {
+        match op {
             Op::If {
                 condition,
                 then_region,
                 else_region,
-            } => self.if_(
-                b,
-                self.value(condition),
-                results,
-                then_region,
-                else_region,
-                pass,
-            ),
+            } => {
+                self.if_(
+                    b,
+                    self.value(condition),
+                    results,
+                    then_region,
+                    else_region,
+                    pass,
+                );
+            }
             Op::Loop { initial, body } => {
                 // Keep the loop's own classes, even if its new starting values
                 // are narrower.
                 let held = self.held(body);
                 let initial = self.args(initial);
-                b.loop_at(&held, &initial, &self.classes(results), |b, params| {
+                let fresh = b.loop_at(&held, &initial, &self.classes(results), |b, params| {
                     self.region(b, body, params, pass);
-                })
+                });
+                self.stand(results, &fresh);
             }
-            plain => return self.plainly(b, plain, results),
-        };
-        self.stand(results, &fresh);
+            plain => self.plainly(b, plain, results),
+        }
     }
 
     pub(super) fn stand(&self, results: &[ValueId], fresh: &[ValueId]) {
@@ -476,6 +478,11 @@ impl<'a> Rebuild<'a> {
             }
         }
         let extended = op.extends().map(|run| b.class(b.values(run)[0]));
+        if let &[old] = results {
+            let class = extended.unwrap_or_else(|| self.source.class(old));
+            self.stands_for(old, b.push_one(op, class));
+            return;
+        }
         let classes = results.iter().enumerate().map(|(at, &old)| match extended {
             Some(buffer) if at == 0 => buffer,
             _ => self.source.class(old),
@@ -494,13 +501,12 @@ impl<'a> Rebuild<'a> {
         then_region: RegionId,
         else_region: RegionId,
         pass: &mut P,
-    ) -> Vec<ValueId> {
-        // Both arms need the pass mutably, but `b.if_` builds them one after
+    ) {
+        // Both arms need the pass mutably, but `b.branch` builds them one after
         // the other, so they never borrow it at the same time.
         let pass = std::cell::RefCell::new(pass);
-        b.if_(
+        let op = b.branch(
             condition,
-            &self.classes(results),
             |b| {
                 let mut pass = pass.borrow_mut();
                 self.region(b, then_region, &[], &mut **pass);
@@ -509,7 +515,9 @@ impl<'a> Rebuild<'a> {
                 let mut pass = pass.borrow_mut();
                 self.region(b, else_region, &[], &mut **pass);
             },
-        )
+        );
+        let fresh = b.write(op, results.iter().map(|&old| self.source.class(old)));
+        self.stand(results, b.values(fresh));
     }
 
     /// Writes a terminator with its values renamed.

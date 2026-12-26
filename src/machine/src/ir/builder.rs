@@ -905,14 +905,23 @@ impl Builder<'_> {
         then: impl FnOnce(&mut Builder),
         otherwise: impl FnOnce(&mut Builder),
     ) -> Vec<ValueId> {
-        let then_region = self.region(&[], |builder, _| then(builder));
-        let else_region = self.region(&[], |builder, _| otherwise(builder));
-        let op = Op::If {
-            condition,
-            then_region,
-            else_region,
-        };
+        let op = self.branch(condition, then, otherwise);
         self.push(op, results)
+    }
+
+    /// Build both arms before minting the results, so that a rewrite can
+    /// supply their classes directly from the old instruction.
+    pub(super) fn branch(
+        &mut self,
+        condition: ValueId,
+        then: impl FnOnce(&mut Builder),
+        otherwise: impl FnOnce(&mut Builder),
+    ) -> Op {
+        Op::If {
+            condition,
+            then_region: self.region(&[], |builder, _| then(builder)),
+            else_region: self.region(&[], |builder, _| otherwise(builder)),
+        }
     }
 
     /// A branch whose arms each yield one value. Use [`Self::if_`] if
@@ -924,9 +933,8 @@ impl Builder<'_> {
         then: impl FnOnce(&mut Builder) -> ValueId,
         otherwise: impl FnOnce(&mut Builder) -> ValueId,
     ) -> ValueId {
-        self.if_(
+        let op = self.branch(
             condition,
-            &[class],
             |b| {
                 let value = then(b);
                 b.yield_(&[value]);
@@ -935,7 +943,8 @@ impl Builder<'_> {
                 let value = otherwise(b);
                 b.yield_(&[value]);
             },
-        )[0]
+        );
+        self.push_one(op, class)
     }
 
     /// Short-circuiting lets a target branch without materializing booleans.
@@ -1144,7 +1153,7 @@ impl Builder<'_> {
     }
 
     /// Avoid allocating a result vector for a single value.
-    fn push_one(&mut self, op: Op, class: Class) -> ValueId {
+    pub(super) fn push_one(&mut self, op: Op, class: Class) -> ValueId {
         self.open();
         let minted = self.program.mint_one(class);
         self.ops.push(op);
