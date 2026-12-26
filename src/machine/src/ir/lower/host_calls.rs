@@ -256,7 +256,7 @@ impl Lowering<'_> {
     /// Returns how a list of byte strings stores each string.
     fn piece(&self, b: &mut Builder, ty: barb::TypeId) -> Piece {
         let list = super::peeled(self.barb, ty).expect("a list is not cyclic");
-        let (push, at) = super::externals::element_field(self.barb, list)
+        let (push, at) = super::element_field(self.barb, list)
             .expect("byte strings are passed as a list of them");
         Piece {
             push,

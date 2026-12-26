@@ -323,27 +323,13 @@ pub(super) fn byte_element(
     stored_number(program, facts, carries, id).unwrap_or(Class::fixed(8))
 }
 
-/// The non-recursive field of a sequence's push constructor.
-pub(super) fn element_field(
-    program: &barb::Program,
-    id: barb::TypeId,
-) -> Option<(barb::CtorId, usize)> {
-    let barb::TypeShape::Sequence {
-        push, recursive, ..
-    } = barb::type_shape(program, id)
-    else {
-        return None;
-    };
-    Some((push, 1 - recursive))
-}
-
 fn stored_number(
     program: &barb::Program,
     facts: &barb::Facts,
     carries: &[Storage],
     id: barb::TypeId,
 ) -> Option<Class> {
-    let (push, at) = element_field(program, peeled(program, id)?)?;
+    let (push, at) = super::element_field(program, peeled(program, id)?)?;
     match field_carried(program, facts, carries, push, at)? {
         Carried::One(class) => Some(class),
         Carried::Flat(_) => None,

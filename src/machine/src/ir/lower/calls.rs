@@ -454,9 +454,8 @@ impl Lowering<'_> {
         value: barb::Atom,
         locals: &Locals,
     ) -> (super::ShapeId, Vec<ValueId>) {
-        let (push, element) =
-            super::externals::element_field(self.barb, self.barb.params(function)[0])
-                .expect("writing an element requires a sequence");
+        let (push, element) = super::element_field(self.barb, self.barb.params(function)[0])
+            .expect("writing an element requires a sequence");
         let fields = self.element_leaves(b, push, element, value, locals);
         (self.element_shape(b, push, element), fields)
     }

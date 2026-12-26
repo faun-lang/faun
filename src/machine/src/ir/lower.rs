@@ -809,6 +809,17 @@ fn width(bounds: barb::Bounds) -> Class {
     }
 }
 
+/// The non-recursive field of a sequence's push constructor.
+fn element_field(program: &barb::Program, id: barb::TypeId) -> Option<(barb::CtorId, usize)> {
+    let barb::TypeShape::Sequence {
+        push, recursive, ..
+    } = barb::type_shape(program, id)
+    else {
+        return None;
+    };
+    Some((push, 1 - recursive))
+}
+
 fn uninhabited(program: &barb::Program, id: barb::TypeId) -> bool {
     barb::type_shape(program, id) == barb::TypeShape::Uninhabited
 }
@@ -1244,13 +1255,9 @@ impl Lowering<'_> {
 
     fn sequence_shape(&self, b: &mut super::Builder, ty: barb::TypeId) -> ShapeId {
         let owner = peeled(self.barb, ty).expect("a sequence is not cyclic");
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, owner)
-        else {
-            unreachable!("a sequence operation is of a sequence");
-        };
-        self.element_shape(b, push, usize::from(recursive == 0))
+        let (push, element) =
+            element_field(self.barb, owner).expect("a sequence operation is of a sequence");
+        self.element_shape(b, push, element)
     }
 
     fn fields_carried(&self, ctor: barb::CtorId) -> impl Iterator<Item = Option<Carried>> + '_ {
@@ -1483,13 +1490,9 @@ impl Lowering<'_> {
 
     fn element_classes(&self, ty: barb::TypeId) -> Vec<Class> {
         let owner = peeled(self.barb, ty).expect("a sequence is not cyclic");
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, owner)
-        else {
+        let Some((push, element)) = element_field(self.barb, owner) else {
             return Vec::new();
         };
-        let element = usize::from(recursive == 0);
         let Some(carried) = self.field_carried(push, element) else {
             return Vec::new();
         };
