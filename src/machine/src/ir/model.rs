@@ -765,7 +765,8 @@ impl Op {
     }
 
     /// The condition and the regions taken for true and false, in that order.
-    pub(super) const fn branch(self) -> Option<(ValueId, [RegionId; 2])> {
+    #[must_use]
+    pub const fn branch(self) -> Option<(ValueId, [RegionId; 2])> {
         match self {
             Self::If {
                 condition,

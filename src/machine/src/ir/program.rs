@@ -360,7 +360,9 @@ impl Program {
         std::str::from_utf8(&self.names[at.range()]).expect("a name was written as text")
     }
 
-    pub(super) fn params(&self, region: RegionId) -> &[ValueId] {
+    /// The values bound on entry to the region, in parameter order.
+    #[must_use]
+    pub fn params(&self, region: RegionId) -> &[ValueId] {
         self.values(self.region(region).params)
     }
 
