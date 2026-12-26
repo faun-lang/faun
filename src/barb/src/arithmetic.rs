@@ -628,7 +628,7 @@ impl<'a> Equation<'a> {
 impl Domain for Equation<'_> {
     type Value = Term;
 
-    fn read(value: &Term, remaining: &mut usize) -> Option<Term> {
+    fn read(&mut self, value: &Term, remaining: &mut usize) -> Option<Term> {
         paid(value, remaining)?;
         Some(value.clone())
     }

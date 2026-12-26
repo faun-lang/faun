@@ -2,6 +2,9 @@
 //! it can represent and decides which calls and matches can be reduced.
 //! Failure anywhere, including an unused binding, abandons the proof.
 
+mod step;
+pub(super) use step::Step;
+
 use super::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range};
 
 pub(super) enum Call<V> {
@@ -13,13 +16,16 @@ pub(super) enum Branch<V> {
     Take(CtorId, Vec<V>),
     /// Keep a match on an unknown enum, with a result for every arm.
     Cases(fn(Box<V>, Vec<(CtorId, V)>) -> V),
+    /// Visit all arms for the calls they contain. The fields and result
+    /// are unknown. No branch has been chosen in the emitted program.
+    Visit(V),
 }
 
 pub(super) trait Domain {
     type Value: Clone;
 
     /// Trees charge for copying their nodes. Shared values copy a reference.
-    fn read(value: &Self::Value, _remaining: &mut usize) -> Option<Self::Value> {
+    fn read(&mut self, value: &Self::Value, _remaining: &mut usize) -> Option<Self::Value> {
         Some(value.clone())
     }
 
@@ -75,15 +81,19 @@ impl<D: Domain> Evaluation<'_, D> {
             self.program
                 .atoms(range)
                 .iter()
-                .map(|a| D::read(&scope[a.0.index()], &mut self.remaining))
+                .map(|a| self.domain.read(&scope[a.0.index()], &mut self.remaining))
                 .collect::<Option<Vec<_>>>()
         };
         match self.program.expr(id) {
-            Expr::Atom(a) => D::read(&scope[a.0.index()], &mut self.remaining),
+            Expr::Atom(a) => self.domain.read(&scope[a.0.index()], &mut self.remaining),
             Expr::Static(id) => self.domain.constant(id),
-            Expr::Con(ctor, fields) => self.domain.construct(ctor, args(fields)?),
+            Expr::Con(ctor, fields) => {
+                let fields = args(fields)?;
+                self.domain.construct(ctor, fields)
+            }
             Expr::Call(callee, fields) => {
-                match self.domain.call(callee, args(fields)?, self.depth)? {
+                let args = args(fields)?;
+                match self.domain.call(callee, args, self.depth)? {
                     Call::Return(value) => Some(value),
                     Call::Expand(mut values) => {
                         self.depth = self.depth.checked_sub(1)?;
@@ -109,8 +119,18 @@ impl<D: Domain> Evaluation<'_, D> {
                 scope.extend(fields);
                 self.body(arm.body, scope)?
             }
+            Branch::Visit(unknown) => {
+                for arm in arms {
+                    let fields = self.program.fields(arm.ctor).len();
+                    self.remaining = self.remaining.checked_sub(fields)?;
+                    scope.resize(mark + fields, unknown.clone());
+                    self.body(arm.body, scope)?;
+                    scope.truncate(mark);
+                }
+                unknown
+            }
             Branch::Cases(build) => {
-                let subject = Box::new(D::read(value, &mut self.remaining)?);
+                let subject = Box::new(self.domain.read(value, &mut self.remaining)?);
                 let mut cases = Vec::new();
                 for arm in arms {
                     if !self.program.fields(arm.ctor).is_empty() {

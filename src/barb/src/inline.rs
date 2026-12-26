@@ -199,14 +199,12 @@ impl Inlining {
     /// copies together the budget of one inlined function.
     pub(super) fn fits_helpers(
         &self,
-        program: &Program,
         recognised: &Recognised,
-        copies: impl Iterator<Item = Body>,
+        copies: impl Iterator<Item = FnId>,
     ) -> bool {
         let mut left = self.limits.max_callee;
-        for id in copies.flat_map(|body| walk::within(program, body)) {
-            if let Expr::Call(f, _) = program.expr(id)
-                && !self.breaks_cycle(f)
+        for f in copies {
+            if !self.breaks_cycle(f)
                 && !recognised.is_recognised(f)
                 && self.costs[f.index()] <= self.limits.max_callee
             {

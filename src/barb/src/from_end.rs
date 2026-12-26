@@ -223,10 +223,9 @@ impl Walk {
         if subject != list {
             return None;
         }
-        let params = program.params(walk);
-        let seq = sequence::sequence(program, params[list])?;
+        let seq = sequence::sequence(program, program.params(walk)[list])?;
         let [empty, step] = split_arms(program, arms, seq.empty, seq.push)?;
-        walk::fold_calls(program, walk, step.body, list, params.len() + seq.recursive)?;
+        super::partial::Step::fold(program, walk, step, list, seq.recursive)?;
         let reads_list = |arm: Arm| walk::reads(program, walk::within(program, arm.body), list) > 0;
         (!reads_list(step) && !reads_list(empty) && !walk::calls(program, empty.body, walk))
             .then_some(Self { empty, step })
