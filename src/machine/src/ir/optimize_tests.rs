@@ -3905,17 +3905,17 @@ fn pruning_follows_a_discarded_result_back_through_callers() {
         let values = [7, 42].map(|n| b.constant(Class::Word, n));
         b.ret(&values);
     });
-    let mut called = leaf;
+    let mut inner = leaf;
     for name in ["inner", "outer"] {
         let caller = program.declare(name, &[], &pair);
         program.define(caller, |b, _| {
-            let values = b.call(called, &[]);
+            let values = b.call(inner, &[]);
             b.ret(&values);
         });
-        called = caller;
+        inner = caller;
     }
     program.define(main, |b, _| {
-        let values = b.call(called, &[]);
+        let values = b.call(inner, &[]);
         b.ret(&values[1..]);
     });
     let pruned = super::prune::prune(program);

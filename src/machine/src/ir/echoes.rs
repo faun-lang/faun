@@ -347,7 +347,7 @@ mod tests {
     fn forwards_through_two_calls_without_renaming_their_results() {
         let (mut program, main) = Program::new("main");
         let identity = program.declare("identity", &[Class::Word], &[Class::Word]);
-        program.define(identity, |b, params| b.ret(params));
+        program.define(identity, |b, params| b.ret(&[params[0]]));
         program.define(main, |b, _| {
             let seven = b.constant(Class::Word, 7);
             let first = b.call_one(identity, &[seven]);
