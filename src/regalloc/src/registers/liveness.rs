@@ -182,11 +182,21 @@ struct LiveValues {
 
 impl LiveValues {
     fn start(&mut self, values: Vec<VReg>) {
-        self.values = values;
+        if values.is_empty() {
+            self.values.clear();
+        } else {
+            self.values = values;
+        }
         self.saved = None;
     }
 
     fn insert(&mut self, value: VReg) -> usize {
+        // Results are usually numbered after their live operands.
+        if self.values.last().is_none_or(|&last| last < value) {
+            self.values.push(value);
+            self.saved = None;
+            return self.values.len() - 1;
+        }
         match self.values.binary_search(&value) {
             Ok(at) => at,
             Err(at) => {
