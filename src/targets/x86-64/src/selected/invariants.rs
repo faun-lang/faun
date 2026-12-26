@@ -325,30 +325,25 @@ impl Live {
             .map(BlockId::at)
             .filter(|&id| owners.contains(&draft.blocks[id].owner))
             .collect();
-        let mut live_in = vec![Set::<VReg>::default(); count];
+        let mut predecessors = vec![Vec::new(); count];
         let mut writes = vec![Set::<VReg>::default(); count];
+        let mut pending = Vec::new();
         for &id in &blocks {
-            (live_in[id.index()], writes[id.index()]) = reads_and_writes(draft, id, &counted);
+            for target in successors(draft.blocks[id].terminator) {
+                predecessors[target.index()].push(id);
+            }
+            let (reads, written) = reads_and_writes(draft, id, &counted);
+            pending.extend(reads.into_iter().map(|value| (id, value)));
+            writes[id.index()] = written;
         }
+        // Follow each read backwards to its definition. Each block passes
+        // a value on at most once, even around a loop.
         let mut out = vec![Set::<VReg>::default(); count];
-        // The sets only grow, so this ends.
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &id in blocks.iter().rev() {
-                let at = id.index();
-                for target in successors(draft.blocks[id].terminator) {
-                    let added: Vec<VReg> = live_in[target.index()]
-                        .iter()
-                        .filter(|value| !out[at].contains(value))
-                        .copied()
-                        .collect();
-                    for value in added {
-                        out[at].insert(value);
-                        if !writes[at].contains(&value) && live_in[at].insert(value) {
-                            changed = true;
-                        }
-                    }
+        while let Some((id, value)) = pending.pop() {
+            for &from in &predecessors[id.index()] {
+                let at = from.index();
+                if out[at].insert(value) && !writes[at].contains(&value) {
+                    pending.push((from, value));
                 }
             }
         }
