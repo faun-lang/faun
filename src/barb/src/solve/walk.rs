@@ -17,7 +17,7 @@ use crate::packs::{Layout, PackPosition};
 
 use super::state::{CaseField, Joined, Record, Scope, Shape, State};
 use super::steps::Pair;
-use super::{Argument, PendingCall, RecordedBounds};
+use super::{Argument, RecordedBounds};
 use super::{
     COUNTED, CachedStart, CallInputs, Entry, Found, InitialState, Kept, Known, Phase, Plan,
     Propagation, SPECIALIZATION_BUDGET, WalkResult, started,
@@ -997,7 +997,10 @@ impl FunctionWalk<'_> {
         let args = &call.args;
         let float = call.float.as_ref();
         let arithmetic = call.recognition.arithmetic;
-        let stored: Vec<Bounds> = args.iter().map(|&at| self.state.values[at]).collect();
+        let mut values = std::mem::take(&mut self.found.calls.values);
+        let start = values.len();
+        values.extend(args.iter().map(|&at| self.state.values[at]));
+        let stored = &values[start..];
         let mut computed = match (arithmetic, call.recognition.sequence) {
             (
                 Some(ArithmeticRecognition {
@@ -1008,40 +1011,43 @@ impl FunctionWalk<'_> {
             ) => operation(op, tags, stored[0], stored[1]),
             (None, Some(op)) => {
                 self.sequence_elements(callee, op, args);
-                self.sequence(op, &stored)
+                self.sequence(op, stored)
             }
             (None, None)
                 if let Evaluation::Capped(cap) = &self.numeric.functions[callee].evaluation =>
             {
                 stored[0].and(*cap)
             }
-            (None, None) if let Some(Some(radix)) = self.plan.digit_builds.get(callee) => radix
-                .length(&stored)
-                .and(self.length.unwrap_or(Bounds::ANY)),
+            (None, None) if let Some(Some(radix)) = self.plan.digit_builds.get(callee) => {
+                radix.length(stored).and(self.length.unwrap_or(Bounds::ANY))
+            }
             (None, None) if let Some(length) = &self.plan.counted_results[callee] => {
                 self.result_record =
-                    if self.tracks_list_result(callee) && self.covered(callee, args, &stored) {
+                    if self.tracks_list_result(callee) && self.covered(callee, args, stored) {
                         self.called_record(callee)
                     } else {
                         None
                     };
-                self.counted_call_bounds(callee, length, &stored)
+                self.counted_call_bounds(callee, length, stored)
             }
             (None, None)
                 if float.is_none()
                     && let Some((computed, record)) =
-                        self.try_specialize_call(callee, args, &stored) =>
+                        self.try_specialize_call(callee, args, stored) =>
             {
                 self.result_record = record;
-                return if call.exit == CallExit::Diverges {
+                let answer = if call.exit == CallExit::Diverges {
                     Bounds::NOTHING
                 } else {
-                    self.returned_lengths(callee, &stored, computed)
+                    self.returned_lengths(callee, stored, computed)
                 };
+                values.truncate(start);
+                self.found.calls.values = values;
+                return answer;
             }
             // The callee's entry may exclude calls analyzed separately, so its
             // result tells us nothing about those calls.
-            (None, None) if !self.covered(callee, args, &stored) => {
+            (None, None) if !self.covered(callee, args, stored) => {
                 self.result_record = None;
                 Bounds::ANY
             }
@@ -1083,13 +1089,13 @@ impl FunctionWalk<'_> {
             computed = computed.and(Bounds::new(0, Some(greatest)));
         }
         if let Some(count) = call.count
-            && let [input] = stored.as_slice()
+            && let [input] = stored
             && let Some(bounds) = count.bounds(*input)
         {
             computed = computed.and(bounds);
         }
         if let Some(format) = call.truncation
-            && let [input] = stored.as_slice()
+            && let [input] = stored
             && let Some(bounds) = format.truncated_bounds(*input)
         {
             computed = computed.and(bounds);
@@ -1103,7 +1109,7 @@ impl FunctionWalk<'_> {
             slots,
         }) = float
         {
-            let finite = operation.nonnegative(&stored);
+            let finite = operation.nonnegative(stored);
             for &slot in slots {
                 self.found.built.push(SlotBounds {
                     slot,
@@ -1120,9 +1126,10 @@ impl FunctionWalk<'_> {
         {
             self.result_implications = Some(Rc::new(self.comparison(compare, tags, args)));
         }
-        computed = self.returned_lengths(callee, &stored, computed);
-        let inputs = self.build_call_inputs(callee, args, stored);
-        self.found.calls.push(PendingCall { callee, inputs });
+        computed = self.returned_lengths(callee, stored, computed);
+        let inputs = self.build_call_inputs(callee, args, &mut values[start..]);
+        self.found.calls.values = values;
+        self.found.calls.push(callee, args.len(), inputs);
         if call.exit == CallExit::Diverges {
             Bounds::NOTHING
         } else {
@@ -1183,7 +1190,12 @@ impl FunctionWalk<'_> {
 
     /// Propagate only changed extrema on monotone recursive arguments so caller
     /// bounds settle without one update per iteration.
-    fn build_call_inputs(&self, called: usize, atoms: &[usize], values: Vec<Bounds>) -> CallInputs {
+    fn build_call_inputs(
+        &self,
+        called: usize,
+        atoms: &[usize],
+        values: &mut [Bounds],
+    ) -> CallInputs {
         let mut inputs = self.unmodified_inputs(called, atoms, values);
         // Specialized inputs may be outside the general entry's bounds, so
         // propagate them unchanged.
@@ -1198,7 +1210,6 @@ impl FunctionWalk<'_> {
                 {
                     inputs.set_elements(at, Bounds::NOTHING);
                 }
-                let values = &mut inputs.values;
                 if atom == at {
                     values[at] = Bounds::NOTHING;
                 } else if self.no_more(atom, at) && !values[at].is_nothing() {
@@ -1217,7 +1228,7 @@ impl FunctionWalk<'_> {
                 Bounds::NOTHING
             } else {
                 self.elements(atoms[at])
-                    .and_then(|seed| growth.bound(&inputs.values, seed, self.numeric.length))
+                    .and_then(|seed| growth.bound(values, seed, self.numeric.length))
                     .unwrap_or(Bounds::ANY)
             };
             inputs.set_elements(at, elements);
@@ -1288,11 +1299,11 @@ impl FunctionWalk<'_> {
         args: &[Var],
         stored: &[Bounds],
     ) -> Option<(Bounds, Option<Rc<Record>>)> {
-        let inputs = self.unmodified_inputs(callee, args, stored.to_vec());
+        let inputs = self.unmodified_inputs(callee, args, stored);
         let mut entry = Entry::new(args.len(), &self.layouts[callee]);
-        entry.merge_inputs(&inputs, None, None);
+        entry.merge_inputs(stored, &inputs, None, None);
         entry.merge_induction(
-            &inputs.values,
+            stored,
             inputs.relations.as_ref(),
             &inputs.products,
             self.plan.loops[callee].as_ref(),
@@ -1380,15 +1391,16 @@ impl FunctionWalk<'_> {
         {
             return true;
         }
-        let inputs = self.build_call_inputs(callee, args, stored.to_vec());
+        let mut values = stored.to_vec();
+        let inputs = self.build_call_inputs(callee, args, &mut values);
         let mut entry = self.entries[callee].clone();
-        !entry.merge_inputs(&inputs, None, self.plan.loops[callee].as_ref())
+        !entry.merge_inputs(&values, &inputs, None, self.plan.loops[callee].as_ref())
     }
 
-    fn unmodified_inputs(&self, called: usize, atoms: &[usize], values: Vec<Bounds>) -> CallInputs {
+    fn unmodified_inputs(&self, called: usize, atoms: &[usize], values: &[Bounds]) -> CallInputs {
         let (relations, unknown) = if self.layouts[called].relates_parameters {
             let unknown = values.iter().map(|stored| stored.is_nothing()).collect();
-            (Some(self.related(atoms, &values)), unknown)
+            (Some(self.related(atoms, values)), unknown)
         } else {
             (None, Vec::new())
         };
@@ -1401,7 +1413,6 @@ impl FunctionWalk<'_> {
         }
         CallInputs {
             products: self.product_limits(called, atoms),
-            values,
             records,
             relations,
             unknown,

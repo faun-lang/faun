@@ -1162,13 +1162,12 @@ fn carries_parameter_order_through_copies() {
         orders.assume(Constraint::difference(x, y, -1));
         let inputs = super::CallInputs {
             products: Vec::new(),
-            values: vec![Bounds::ANY; 2],
             records: vec![None; 2],
             relations: Some(orders),
             unknown: vec![false; 2],
             from_itself: false,
         };
-        entry.merge_inputs(&inputs, None, None);
+        entry.merge_inputs(&[Bounds::ANY; 2], &inputs, None, None);
         let Some(super::InitialState::Reachable { state, .. }) = super::started(layout, &entry)
         else {
             panic!("either order is possible");
@@ -1503,22 +1502,22 @@ fn an_omitted_record_still_widens_a_known_constructor() {
 
     let mut entry = Entry::new(3, &Layout::default());
     let known = Rc::new(Record::of(0, vec![Bounds::at(2)]));
+    let values = [Bounds::at(3), Bounds::at(2), Bounds::NOTHING];
     let mut inputs = CallInputs {
         products: Vec::new(),
-        values: vec![Bounds::at(3), Bounds::at(2), Bounds::NOTHING],
         records: vec![None, Some(Rc::clone(&known))],
         relations: None,
         unknown: Vec::new(),
         from_itself: false,
     };
-    assert!(entry.merge_inputs(&inputs, None, None));
+    assert!(entry.merge_inputs(&values, &inputs, None, None));
     assert_eq!(
         entry.records,
         [Shape::Unknown, Shape::Seen(known), Shape::Unseen]
     );
-    assert!(!entry.merge_inputs(&inputs, None, None));
+    assert!(!entry.merge_inputs(&values, &inputs, None, None));
     inputs.records.clear();
-    assert!(entry.merge_inputs(&inputs, None, None));
+    assert!(entry.merge_inputs(&values, &inputs, None, None));
     assert_eq!(entry.records[1], Shape::Unknown);
 }
 
@@ -1750,4 +1749,39 @@ fn joins_nested_fields_only_for_matching_constructors() {
     assert_eq!(inner.fields(1).unwrap(), &[Bounds::new(0, Some(15))]);
     shape.take(Some(&wrapped(2, 99)), None);
     assert!(shape.record().unwrap().payload(0).is_none());
+}
+
+#[test]
+fn appending_walks_preserves_arguments_and_recursive_calls() {
+    use super::{CallInputs, Calls};
+
+    let mut calls = Calls::default();
+    calls.push(0, 0, CallInputs::default());
+    calls.values.push(Bounds::at(1));
+    calls.push(
+        1,
+        1,
+        CallInputs {
+            from_itself: true,
+            ..CallInputs::default()
+        },
+    );
+    calls.values.extend([Bounds::at(2), Bounds::at(3)]);
+    calls.push(2, 2, CallInputs::default());
+    let mut joined = calls.clone();
+    joined.append(&calls);
+    let mut read = joined.iter();
+    for _ in 0..2 {
+        assert!(matches!(read.next(), Some((0, [], None))));
+        let (1, [one], Some(extra)) = read.next().unwrap() else {
+            panic!()
+        };
+        assert_eq!(*one, Bounds::at(1));
+        assert!(extra.from_itself);
+        let (2, pair, None) = read.next().unwrap() else {
+            panic!()
+        };
+        assert_eq!(pair, [Bounds::at(2), Bounds::at(3)]);
+    }
+    assert!(read.next().is_none());
 }

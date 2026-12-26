@@ -1003,7 +1003,7 @@ fn flattened(mut flat: Found) -> Found {
             continue;
         }
         let found = &kept.found;
-        flat.calls.extend(found.calls.iter().cloned());
+        flat.calls.append(&found.calls);
         flat.built.extend_from_slice(&found.built);
         flat.resets.extend_from_slice(&found.resets);
         flat.apart.extend(found.apart.iter().cloned());
@@ -1175,15 +1175,30 @@ impl SumState {
 }
 
 impl Entry {
-    fn remember_sums(&mut self, inputs: &CallInputs, widen: Option<&Thresholds>) -> bool {
-        if inputs.from_itself || inputs.values.iter().any(|value| value.is_nothing()) {
+    /// A call carrying only numbers needs no copy of the entry to check it.
+    fn holds_values(&self, values: &[Bounds]) -> bool {
+        self.sums.is_empty()
+            && values.iter().enumerate().all(|(at, &value)| {
+                let mut held = self.values[at];
+                !settle(&mut held, value, None)
+                    && (value.is_nothing() || self.records[at] == Shape::Unknown)
+            })
+    }
+
+    fn remember_sums(
+        &mut self,
+        values: &[Bounds],
+        inputs: &CallInputs,
+        widen: Option<&Thresholds>,
+    ) -> bool {
+        if inputs.from_itself || values.iter().any(|value| value.is_nothing()) {
             return false;
         }
         let mut grew = false;
         for sum in &mut self.sums {
             let initial = super::ranges::sums::Initial::new(
-                inputs.values[sum.count].and(sum.count_limit),
-                inputs.values[sum.total],
+                values[sum.count].and(sum.count_limit),
+                values[sum.total],
             );
             let had_initial = sum.initial.is_some();
             let more = sum.include(&initial);
@@ -1275,11 +1290,12 @@ impl Entry {
 
     fn merge_inputs(
         &mut self,
+        values: &[Bounds],
         inputs: &CallInputs,
         widen: Option<&Thresholds>,
         stepping: Option<&Loop>,
     ) -> bool {
-        self.merge_inputs_with_limits(inputs, widen, &[], stepping)
+        self.merge_inputs_with_limits(values, inputs, widen, &[], stepping)
     }
 
     /// Widening uses the smallest threshold that the bound has not passed.
@@ -1288,14 +1304,15 @@ impl Entry {
     /// passes nothing of what the closed form bounds.
     fn merge_inputs_with_limits(
         &mut self,
+        values: &[Bounds],
         inputs: &CallInputs,
         widen: Option<&Thresholds>,
         stops: &[Vec<Bound>],
         stepping: Option<&Loop>,
     ) -> bool {
-        let passed = Passed::new(stepping, inputs.from_itself, &inputs.values);
-        let mut grew = self.remember_sums(inputs, widen);
-        for (at, (stored, &found)) in self.values.iter_mut().zip(&inputs.values).enumerate() {
+        let passed = Passed::new(stepping, inputs.from_itself, values);
+        let mut grew = self.remember_sums(values, inputs, widen);
+        for (at, (stored, &found)) in self.values.iter_mut().zip(values).enumerate() {
             if !passed.skips(at) {
                 let stops = stops.get(at).map_or(&[][..], Vec::as_slice);
                 grew |= settle_stopping(stored, passed.value(at, found), widen, stops);
@@ -1307,7 +1324,7 @@ impl Entry {
         }
         if !inputs.from_itself {
             grew |= self.merge_induction(
-                &inputs.values,
+                values,
                 inputs.relations.as_ref(),
                 &inputs.products,
                 stepping,
@@ -1372,10 +1389,9 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct CallInputs {
     products: Vec<ProductLimit>,
-    values: Vec<Bounds>,
     /// Missing positions have no known constructor. A call passing only
     /// numbers needs no record storage.
     records: Vec<Option<Rc<Record>>>,
@@ -1714,11 +1730,16 @@ impl Propagation {
         {
             return false;
         }
-        let passed = found.calls.iter().all(|call| {
-            let entry = &self.entries[call.callee];
+        let numbers = CallInputs::default();
+        let passed = found.calls.iter().all(|(callee, values, inputs)| {
+            let entry = &self.entries[callee];
+            let stepping = plan.loops[callee].as_ref();
+            if inputs.is_none() && stepping.is_none() && entry.holds_values(values) {
+                return true;
+            }
             let mut merged = entry.clone();
-            !merged.merge_inputs(&call.inputs, None, plan.loops[call.callee].as_ref())
-                || starts_alike(&plan.layouts[call.callee], entry, &merged)
+            !merged.merge_inputs(values, inputs.unwrap_or(&numbers), None, stepping)
+                || starts_alike(&plan.layouts[callee], entry, &merged)
         });
         let built = found.built.iter().all(|built| {
             let mut held = self.fields[built.slot];
@@ -1759,13 +1780,14 @@ impl Propagation {
                 plan.readers[slot].iter().copied().for_each(&mut queue);
             }
         }
-        for call in &found.calls {
-            let called = call.callee;
+        let numbers = CallInputs::default();
+        for (called, values, inputs) in found.calls.iter() {
             let wide =
                 (climbing && self.grown.wide(GrowthKey::Entry(called))).then_some(&plan.thresholds);
             let stops = plan.thresholds.tested(called);
             let grew = self.entries[called].merge_inputs_with_limits(
-                &call.inputs,
+                values,
+                inputs.unwrap_or(&numbers),
                 wide,
                 stops,
                 plan.loops[called].as_ref(),
@@ -2073,10 +2095,56 @@ fn widened(thresholds: &Thresholds, high: Bound, stops: &[Bound]) -> Option<u64>
     (wide < INFINITE).then(|| u64::try_from(wide).unwrap_or(u64::MAX))
 }
 
-#[derive(Clone)]
+/// One walk owns its calls. Store all arguments together, and only keep
+/// extra facts for calls that pass records, relations or induction bounds.
+#[derive(Clone, Default)]
+struct Calls {
+    order: Vec<PendingCall>,
+    values: Vec<Bounds>,
+    extra: Vec<CallInputs>,
+}
+
+#[derive(Clone, Copy)]
 struct PendingCall {
     callee: usize,
-    inputs: CallInputs,
+    arity: usize,
+    extra: bool,
+}
+
+impl Calls {
+    fn push(&mut self, callee: usize, arity: usize, inputs: CallInputs) {
+        let extra = inputs.from_itself
+            || !inputs.products.is_empty()
+            || !inputs.records.is_empty()
+            || inputs.relations.is_some();
+        if extra {
+            self.extra.push(inputs);
+        }
+        self.order.push(PendingCall {
+            callee,
+            arity,
+            extra,
+        });
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (usize, &[Bounds], Option<&CallInputs>)> {
+        let mut values = self.values.as_slice();
+        let mut extra = self.extra.iter();
+        self.order.iter().map(move |call| {
+            let (args, rest) = values.split_at(call.arity);
+            values = rest;
+            let inputs = call
+                .extra
+                .then(|| extra.next().expect("a call with extra facts"));
+            (call.callee, args, inputs)
+        })
+    }
+
+    fn append(&mut self, other: &Self) {
+        self.order.extend_from_slice(&other.order);
+        self.values.extend_from_slice(&other.values);
+        self.extra.extend_from_slice(&other.extra);
+    }
 }
 
 #[derive(Clone)]
@@ -2103,7 +2171,7 @@ struct Found {
     /// What the definition's answer was built as, where every way it is
     /// made is seen.
     result_shape: Option<Rc<Record>>,
-    calls: Vec<PendingCall>,
+    calls: Calls,
     built: Vec<SlotBounds>,
     resets: Vec<SlotBounds>,
     /// Each definition walked apart: what it was passed and answered.
