@@ -399,6 +399,50 @@ impl BufferSlice {
     }
 }
 
+/// The slice and element of a [push](Op::BufferPush) or [append](Op::BufferAppend).
+#[derive(Clone, Copy, Debug)]
+pub struct BufferInsertion<'a> {
+    pub slice: BufferSlice,
+    pub fields: &'a [ValueId],
+}
+
+impl<'a> BufferInsertion<'a> {
+    /// # Panics
+    ///
+    /// If the operands do not name a complete slice.
+    #[must_use]
+    pub const fn read(operands: &'a [ValueId]) -> Self {
+        let (slice, fields) = operands.split_at(3);
+        Self {
+            slice: BufferSlice::read(slice),
+            fields,
+        }
+    }
+}
+
+/// The slice, index and new element of a [replacement](Op::BufferReplace).
+#[derive(Clone, Copy, Debug)]
+pub struct BufferReplacement<'a> {
+    pub slice: BufferSlice,
+    pub index: ValueId,
+    pub fields: &'a [ValueId],
+}
+
+impl<'a> BufferReplacement<'a> {
+    /// # Panics
+    ///
+    /// If the operands do not name a complete slice and an index.
+    #[must_use]
+    pub const fn read(operands: &'a [ValueId]) -> Self {
+        let (prefix, fields) = operands.split_at(4);
+        Self {
+            slice: BufferSlice::read(prefix),
+            index: prefix[3],
+            fields,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BufferPosition {
     pub buffer: ValueId,

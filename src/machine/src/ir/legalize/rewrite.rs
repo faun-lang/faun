@@ -11,7 +11,10 @@ use crate::ir::ownership::OwnedParameters;
 use crate::ir::reserved::End;
 use crate::ir::reuse::{Reuse, Site};
 use crate::ir::uniqueness::{Owned, Rewrite};
-use crate::ir::{BufferMove, BufferPosition, BufferSlice, FunctionId, Relation};
+use crate::ir::{
+    BufferInsertion, BufferMove, BufferPosition, BufferReplacement, BufferSlice, FunctionId,
+    Relation,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -946,33 +949,36 @@ impl Pass<'_> {
     fn replace(
         &self,
         b: &mut Builder,
-        operands: crate::ir::Range,
+        BufferReplacement {
+            slice,
+            index,
+            fields,
+        }: BufferReplacement<'_>,
         shape: ShapeId,
         result: ValueId,
     ) -> [ValueId; 2] {
-        let operands = self.source.values(operands);
-        let buffer = self.value(operands[0]);
-        let [start, len, index] = [1, 2, 3].map(|at| word(b, self.value(operands[at])));
+        let buffer = self.value(slice.buffer);
+        let [start, len, index] = [slice.start, slice.len, index].map(|id| word(b, self.value(id)));
         let sequence = BufferSlice::new(buffer, start, len);
-        let claimed: Vec<_> = operands[4..].iter().map(|&old| self.value(old)).collect();
+        let claimed: Vec<_> = fields.iter().map(|&old| self.value(old)).collect();
         let packed = self.shapes.packed(shape);
         let sequences = self.sequence_library();
         let kept = self.unique.kept.get(&result).map_or(&[][..], Vec::as_slice);
-        let typed = self.element(operands[0], shape);
+        let typed = self.element(slice.buffer, shape);
         let [owned, front, element] = if self.unique.replaced.contains_key(&result) {
-            self.record_change(b, Storage::ReplaceUnique, operands[0]);
+            self.record_change(b, Storage::ReplaceUnique, slice.buffer);
             let written = sequences.replace_unique(b, typed, sequence, index);
             let mut retained = self.retained_leaves(result);
             // A refill follows a logical clear which already gave up
             // the old claims, even though the bytes are still there, but
             // for those of the leaves it left alone.
-            if self.unique.cleared.contains(&operands[0]) {
+            if self.unique.cleared.contains(&slice.buffer) {
                 retained.extend((0..claimed.len()).filter(|leaf| !kept.contains(leaf)));
             }
             sequences.release_except(b, typed, written[2], &retained);
             written
         } else if let Some(leaves) = self.keeping(result) {
-            self.record_change(b, Storage::Replace, operands[0]);
+            self.record_change(b, Storage::Replace, slice.buffer);
             let at: Vec<_> = leaves.iter().map(|&(leaf, _)| leaf).collect();
             let reclaim = |b: &mut Builder, leaf: usize| {
                 let (_, value) = leaves[at.iter().position(|&at| at == leaf).expect("kept")];
@@ -980,7 +986,7 @@ impl Pass<'_> {
             };
             sequences.replace_keeping(b, typed, sequence, index, &at, reclaim)
         } else {
-            self.record_change(b, Storage::Replace, operands[0]);
+            self.record_change(b, Storage::Replace, slice.buffer);
             sequences.replace(b, typed, sequence, index)
         };
         if self.unique.cleared.contains(&result) {
@@ -2455,63 +2461,57 @@ impl Pass<'_> {
                 return Vec::new();
             }
             Op::BufferPush { operands, shape } => {
-                let operands = self.source.values(operands);
-                let old = BufferSlice::read(operands);
+                let BufferInsertion { slice: old, fields } =
+                    BufferInsertion::read(self.source.values(operands));
                 let buffer = v(old.buffer);
                 let (start, len) = (word(b, v(old.start)), word(b, v(old.len)));
-                let claimed: Vec<_> = operands[old.operands().len()..]
-                    .iter()
-                    .map(|&old| v(old))
-                    .collect();
+                let claimed: Vec<_> = fields.iter().map(|&old| v(old)).collect();
                 if self.reserved.written.contains(&results[0]) || self.reserved.front(results[0]) {
                     let sequence = BufferSlice::new(buffer, start, len);
                     return self.write_reserved(
                         b,
                         sequence,
                         End::Front,
-                        (shape, self.list_form(operands[0])),
+                        (shape, self.list_form(old.buffer)),
                         &claimed,
                     );
                 }
-                let element = self.element(operands[0], shape);
+                let element = self.element(old.buffer, shape);
                 let batch = self.reserved.batches.get(&results[0]);
-                if batch.is_some() || self.starts_empty(b, operands[0], len) {
+                if batch.is_some() || self.starts_empty(b, old.buffer, len) {
                     let sequence = BufferSlice::new(buffer, start, len);
                     let count = u64::from(batch.copied().unwrap_or(1));
                     let count = b.constant(Class::Word, count);
-                    self.record_change(b, Storage::Reserve, operands[0]);
+                    self.record_change(b, Storage::Reserve, old.buffer);
                     let [room, front] =
-                        self.reserve(b, operands[0], element, sequence, count, End::Front);
+                        self.reserve(b, old.buffer, element, sequence, count, End::Front);
                     return self.write_reserved(
                         b,
                         BufferSlice::new(room, front, len),
                         End::Front,
-                        (shape, self.list_form(operands[0])),
+                        (shape, self.list_form(old.buffer)),
                         &claimed,
                     );
                 }
-                let ownership = self.grown(b, results[0], operands[0]);
+                let ownership = self.grown(b, results[0], old.buffer);
                 let sequence = BufferSlice::new(buffer, start, len);
                 return self
                     .push(b, sequence, ownership, element, &claimed)
                     .to_vec();
             }
             Op::BufferAppend { operands, shape } => {
-                let operands = self.source.values(operands);
-                let old = BufferSlice::read(operands);
+                let BufferInsertion { slice: old, fields } =
+                    BufferInsertion::read(self.source.values(operands));
                 let buffer = v(old.buffer);
                 let (start, len) = (word(b, v(old.start)), word(b, v(old.len)));
-                let claimed: Vec<_> = operands[old.operands().len()..]
-                    .iter()
-                    .map(|&old| v(old))
-                    .collect();
+                let claimed: Vec<_> = fields.iter().map(|&old| v(old)).collect();
                 if let Some(&count) = self.reserved.batches.get(&results[0]) {
                     let sequence = BufferSlice::new(buffer, start, len);
                     let element = self.element(old.buffer, shape);
                     let count = b.constant(Class::Word, u64::from(count));
-                    self.record_change(b, Storage::Reserve, operands[0]);
+                    self.record_change(b, Storage::Reserve, old.buffer);
                     let [room, front] =
-                        self.reserve(b, operands[0], element, sequence, count, End::Back);
+                        self.reserve(b, old.buffer, element, sequence, count, End::Back);
                     return self.write_reserved(
                         b,
                         BufferSlice::new(room, front, len),
@@ -2526,19 +2526,20 @@ impl Pass<'_> {
                         b,
                         sequence,
                         End::Back,
-                        (shape, self.list_form(operands[0])),
+                        (shape, self.list_form(old.buffer)),
                         &claimed,
                     );
                 }
-                let ownership = self.grown(b, results[0], operands[0]);
+                let ownership = self.grown(b, results[0], old.buffer);
                 let sequence = BufferSlice::new(buffer, start, len);
-                let element = self.element(operands[0], shape);
+                let element = self.element(old.buffer, shape);
                 return self
                     .append(b, sequence, ownership, element, &claimed)
                     .to_vec();
             }
             Op::BufferReplace { operands, shape } => {
-                return self.replace(b, operands, shape, results[0]).to_vec();
+                let write = BufferReplacement::read(self.source.values(operands));
+                return self.replace(b, write, shape, results[0]).to_vec();
             }
             Op::BufferMove { operands, shape } => {
                 let operands = self.source.values(operands);

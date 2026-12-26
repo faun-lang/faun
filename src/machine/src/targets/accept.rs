@@ -23,8 +23,8 @@ use super::{Instructions, SymbolTable, Target};
 use crate::ir::block::BlockKind;
 use crate::ir::natural::DIGIT_RUNS;
 use crate::ir::{
-    Binary, Class, Function, Layout, Op, Program, RegisterShifts, Relation, Returns, ValueId,
-    validate,
+    Binary, Class, Function, Layout, Op, Primitive, Program, RegisterShifts, Relation, Returns,
+    ValueId, validate,
 };
 use crate::platform::{Fused, Routine};
 
@@ -181,60 +181,37 @@ impl Check<'_> {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one line for each operation, so that a new one is decided on"
-    )]
     fn runs(&self, op: &Op) -> bool {
         let (word, has) = (self.target.word(), self.instructions);
-        match *op {
-            Op::Constant { .. }
-            | Op::AddressOf(_)
-            | Op::Shift { .. }
-            | Op::Convert { .. }
-            | Op::Call { .. }
-            | Op::If { .. }
-            | Op::Loop { .. } => true,
-            Op::Binary { op, .. } => match op {
+        let Some(op) = self.program.primitive(*op) else {
+            return false;
+        };
+        match op {
+            Primitive::Constant { .. }
+            | Primitive::AddressOf(_)
+            | Primitive::Shift { .. }
+            | Primitive::Convert { .. }
+            | Primitive::Call { .. }
+            | Primitive::If { .. }
+            | Primitive::Loop { .. } => true,
+            Primitive::Binary { op, .. } => match op {
                 Binary::ShiftUp | Binary::ShiftDown => has.shifts != RegisterShifts::Unavailable,
                 Binary::MulHigh => has.wide_product,
                 _ => true,
             },
-            Op::Compare { relation, .. } => {
+            Primitive::Compare { relation, .. } => {
                 has.floats || !matches!(relation, Relation::FloatNotAbove(_))
             }
-            Op::Load { width, .. } | Op::Store { width, .. } => {
+            Primitive::Load { width, .. } | Primitive::Store { width, .. } => {
                 width.bytes(word) * 8 <= self.target.widest()
             }
-            Op::Frame { .. } => has.frame_slots,
-            Op::Select { .. } => has.select,
-            Op::Float { float, .. } => self.computes(float),
-            Op::Count { count, .. } => has.counts.has(count.count) && count.bits <= word,
-            Op::SwapBytes { bits, .. } => has.swaps_bytes && bits <= word,
-            Op::Truncate { .. } => has.truncates,
-            Op::Block { block, .. } => self.selects(block.kind),
-            Op::NaturalConstant(_)
-            | Op::Cell { .. }
-            | Op::CellTag { .. }
-            | Op::CellField { .. }
-            | Op::Known(_)
-            | Op::BufferEmpty { .. }
-            | Op::BufferPush { .. }
-            | Op::BufferAppend { .. }
-            | Op::BufferReplace { .. }
-            | Op::BufferMove { .. }
-            | Op::BufferPrepend { .. }
-            | Op::BufferExtend { .. }
-            | Op::BufferConcat { .. }
-            | Op::BufferReserve { .. }
-            | Op::BufferDifference { .. }
-            | Op::BufferRepeat { .. }
-            | Op::BufferRoom { .. }
-            | Op::BufferAt { .. }
-            | Op::BufferField { .. }
-            | Op::Keep { .. }
-            | Op::Claim { .. }
-            | Op::Release { .. } => false,
+            Primitive::Frame { .. } => has.frame_slots,
+            Primitive::Select { .. } => has.select,
+            Primitive::Float { float, .. } => self.computes(float),
+            Primitive::Count { count, .. } => has.counts.has(count.count) && count.bits <= word,
+            Primitive::SwapBytes { bits, .. } => has.swaps_bytes && bits <= word,
+            Primitive::Truncate { .. } => has.truncates,
+            Primitive::Block { block, .. } => self.selects(block.kind),
         }
     }
 

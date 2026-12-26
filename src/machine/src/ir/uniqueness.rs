@@ -22,7 +22,8 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::ownership::{self, OwnedParameters};
 use super::{
-    Binary, Class, Exit, FunctionId, Op, Program, Range, RegionId, ShapeId, Terminator, ValueId,
+    Binary, BufferReplacement, BufferSlice, Class, Exit, FunctionId, Op, Program, RegionId,
+    ShapeId, Terminator, ValueId,
 };
 
 mod calls;
@@ -697,7 +698,8 @@ impl<'a> Walk<'a> {
         for (at, instruction) in self.ops.iter().enumerate() {
             let result = instruction.results.first();
             if let Op::BufferReplace { operands, shape } = instruction.op {
-                self.keeps(at, operands, shape, plain, found);
+                let write = BufferReplacement::read(self.source.values(operands));
+                self.keeps(at, &write, shape, plain, found);
             }
             if self.in_place(instruction, plain, carried, known).is_none() {
                 continue;
@@ -717,14 +719,13 @@ impl<'a> Walk<'a> {
     fn keeps(
         &self,
         at: usize,
-        operands: Range,
+        write: &BufferReplacement<'_>,
         shape: ShapeId,
         plain: &dyn Fn(ShapeId) -> bool,
         found: &mut Unique,
     ) {
-        let replaced = self.source.values(operands);
-        let (buffer, result) = (replaced[0], self.ops[at].results[0]);
-        let unchanged = self.unchanged_fields(at, replaced, &replaced[4..], shape);
+        let (buffer, result) = (write.slice.buffer, self.ops[at].results[0]);
+        let unchanged = self.unchanged_fields(at, write, write.fields, shape);
         if !unchanged.is_empty() {
             found.kept.insert(result, unchanged);
         }
@@ -732,14 +733,14 @@ impl<'a> Walk<'a> {
             return;
         }
         let kept =
-            if let Some(Cleared { first, left }) = self.cleared(at, operands, shape, &found.kept) {
-                let kept = self.claims_left(first, at, operands, shape, &left);
+            if let Some(Cleared { first, left }) = self.cleared(at, write, shape, &found.kept) {
+                let kept = self.claims_left(first, at, write.fields, shape, &left);
                 found.cleared.insert(buffer);
                 found.replaced.insert(result, left.clone());
                 found.kept.insert(result, left);
                 kept
             } else {
-                self.kept_claims(at, operands, shape)
+                self.kept_claims(at, write, shape)
             };
         let (leaves, claims): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
         if !leaves.is_empty() {
@@ -763,12 +764,11 @@ impl<'a> Walk<'a> {
     fn cleared(
         &self,
         at: usize,
-        operands: Range,
+        write: &BufferReplacement<'_>,
         shape: ShapeId,
         kept: &HashMap<ValueId, Vec<usize>>,
     ) -> Option<Cleared> {
-        let args = self.source.values(operands);
-        let buffer = args[0];
+        let buffer = write.slice.buffer;
         let Def::Result(first, 0) = *self.defs.get(&buffer)? else {
             return None;
         };
@@ -780,19 +780,19 @@ impl<'a> Walk<'a> {
         else {
             return None;
         };
-        let previous = self.source.values(operands);
+        let previous = BufferReplacement::read(self.source.values(operands));
         if old != shape
             || clear.place.0 != self.ops[at].place.0
-            || clear.results[1] != args[1]
-            || previous[3] != args[3]
+            || clear.results[1] != write.slice.start
+            || previous.index != write.index
             || self.uses.get(&buffer)?.len() != 1
         {
             return None;
         }
         let mut left = kept.get(&buffer).cloned().unwrap_or_default();
-        left.retain(|&leaf| previous[4 + leaf] == args[4 + leaf]);
+        left.retain(|&leaf| previous.fields[leaf] == write.fields[leaf]);
         let classes = self.source.shaped(shape);
-        let put_back = self.unchanged_fields(first, previous, &args[4..], shape);
+        let put_back = self.unchanged_fields(first, &previous, write.fields, shape);
         left.extend(
             put_back
                 .into_iter()
@@ -800,7 +800,7 @@ impl<'a> Walk<'a> {
         );
         left.sort_unstable();
         left.dedup();
-        self.empty_claims(&previous[4..], shape, &left)
+        self.empty_claims(previous.fields, shape, &left)
             .then_some(Cleared { first, left })
     }
 
@@ -825,11 +825,10 @@ impl<'a> Walk<'a> {
         &self,
         first: usize,
         at: usize,
-        operands: Range,
+        fields: &[ValueId],
         shape: ShapeId,
         left: &[usize],
     ) -> Vec<((usize, ValueId), Place)> {
-        let fields = &self.source.values(operands)[4..];
         let classes = self.source.shaped(shape);
         left.iter()
             .filter(|&&leaf| ownership::managed(classes[leaf]))
@@ -875,15 +874,13 @@ impl<'a> Walk<'a> {
     fn unchanged_fields(
         &self,
         at: usize,
-        replaced: &[ValueId],
+        write: &BufferReplacement<'_>,
         fields: &[ValueId],
         shape: ShapeId,
     ) -> Vec<usize> {
-        let &[buffer, start, len, index, ..] = replaced else {
-            unreachable!("a replacement names a sequence and index");
-        };
+        let BufferSlice { buffer, start, len } = write.slice;
         let first = self.unwritten_from(at);
-        let element = (buffer, start, self.clamped(index, len), shape);
+        let element = (buffer, start, self.clamped(write.index, len), shape);
         fields
             .iter()
             .zip(self.source.shaped(shape))
@@ -922,14 +919,13 @@ impl<'a> Walk<'a> {
     fn kept_claims(
         &self,
         at: usize,
-        operands: Range,
+        write: &BufferReplacement<'_>,
         shape: ShapeId,
     ) -> Vec<((usize, ValueId), Place)> {
-        let &[buffer, start, len, index, ref fields @ ..] = self.source.values(operands) else {
-            unreachable!("a replacement names a sequence and index");
-        };
+        let BufferSlice { buffer, start, len } = write.slice;
+        let fields = write.fields;
         let first = self.unwritten_from(at);
-        let element = (buffer, start, self.clamped(index, len), shape);
+        let element = (buffer, start, self.clamped(write.index, len), shape);
         fields
             .iter()
             .zip(self.source.shaped(shape))

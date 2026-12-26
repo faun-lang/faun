@@ -22,7 +22,10 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::natural::ReferenceCounts;
 use super::tail::{Lent, Site};
-use super::{Class, Function, FunctionId, Op, Program, RegionId, Returns, ValueId};
+use super::{
+    BufferInsertion, BufferReplacement, Class, Function, FunctionId, Op, Program, RegionId,
+    Returns, ValueId,
+};
 
 /// Whether a value's class carries a reference count.
 pub(super) const fn managed(class: Class) -> bool {
@@ -466,12 +469,14 @@ pub(super) const fn held_by_address(class: Class) -> bool {
 pub(super) fn sequence_taken(op: &Op, operands: &[ValueId], out: &mut Vec<ValueId>) {
     match op {
         Op::BufferPush { .. } | Op::BufferAppend { .. } => {
-            out.push(operands[0]);
-            out.extend_from_slice(&operands[3..]);
+            let write = BufferInsertion::read(operands);
+            out.push(write.slice.buffer);
+            out.extend_from_slice(write.fields);
         }
         Op::BufferReplace { .. } => {
-            out.push(operands[0]);
-            out.extend_from_slice(&operands[4..]);
+            let write = BufferReplacement::read(operands);
+            out.push(write.slice.buffer);
+            out.extend_from_slice(write.fields);
         }
         Op::BufferMove { .. } | Op::BufferReserve { .. } => out.push(operands[0]),
         Op::BufferPrepend { .. } | Op::BufferExtend { .. } => {

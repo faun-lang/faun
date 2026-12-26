@@ -7,9 +7,9 @@
 use barb::index::{Pool, Range};
 use faun_machine::ir::natural::Run;
 use faun_machine::ir::{
-    Binary, Class, Direction, Exit, FrameLayout, FunctionId, Line, Offset, Op as SourceOp, Program,
-    RegionId, Relation, Slot, Terminator as SourceTerminator, ValueFacts, ValueId, float_reads,
-    word_rotates as rotates,
+    Binary, Class, Direction, Exit, FrameLayout, FunctionId, Line, Offset, Op as SourceOp,
+    Primitive, Program, RegionId, Relation, Slot, Terminator as SourceTerminator, ValueFacts,
+    ValueId, float_reads, word_rotates as rotates,
 };
 
 use super::addresses::linear_step;
@@ -1177,54 +1177,25 @@ impl<M: Machine> Selector<'_, M> {
                     continue;
                 }
             }
-            match *op {
-                SourceOp::NaturalConstant(_) => {
-                    return Err(format!(
-                        "{} selection received an arbitrary-precision constant",
-                        M::NAME
-                    ));
-                }
-                SourceOp::Cell { .. }
-                | SourceOp::CellTag { .. }
-                | SourceOp::CellField { .. }
-                | SourceOp::BufferEmpty { .. }
-                | SourceOp::Known(_)
-                | SourceOp::BufferPush { .. }
-                | SourceOp::BufferAppend { .. }
-                | SourceOp::BufferReplace { .. }
-                | SourceOp::BufferMove { .. }
-                | SourceOp::BufferPrepend { .. }
-                | SourceOp::BufferExtend { .. }
-                | SourceOp::BufferReserve { .. }
-                | SourceOp::BufferConcat { .. }
-                | SourceOp::BufferRoom { .. }
-                | SourceOp::BufferAt { .. }
-                | SourceOp::BufferDifference { .. }
-                | SourceOp::BufferRepeat { .. }
-                | SourceOp::Keep { .. }
-                | SourceOp::Claim { .. }
-                | SourceOp::Release { .. }
-                | SourceOp::BufferField { .. } => {
-                    return Err(format!(
-                        "{} selection received an abstract cell operation",
-                        M::NAME
-                    ));
-                }
-                SourceOp::Constant { value } => self.emit(
+            let primitive = source.primitive(*op).ok_or_else(|| {
+                format!("{} selection received {op:?} before legalization", M::NAME)
+            })?;
+            match primitive {
+                Primitive::Constant { value } => self.emit(
                     block,
                     Opcode::Constant,
                     results.first().copied(),
                     &[],
                     Immediate::Integer(value),
                 ),
-                SourceOp::AddressOf(data) => self.emit(
+                Primitive::AddressOf(data) => self.emit(
                     block,
                     Opcode::DataAddress,
                     results.first().copied(),
                     &[],
                     Immediate::Data(data),
                 ),
-                SourceOp::Select {
+                Primitive::Select {
                     condition,
                     then,
                     otherwise,
@@ -1235,14 +1206,14 @@ impl<M: Machine> Selector<'_, M> {
                     &[condition, then, otherwise],
                     Immediate::None,
                 ),
-                SourceOp::Frame { .. } => self.emit(
+                Primitive::Frame { .. } => self.emit(
                     block,
                     Opcode::FrameAddress,
                     results.first().copied(),
                     &[],
                     Immediate::Integer(self.locals.offset(results[0]).into()),
                 ),
-                SourceOp::Binary { op, left, right } => {
+                Primitive::Binary { op, left, right } => {
                     // A monus whose left operand can be no less than its
                     // right never borrows, so it equals the difference.
                     let borrows = || {
@@ -1284,7 +1255,7 @@ impl<M: Machine> Selector<'_, M> {
                         Immediate::Bits(bits),
                     );
                 }
-                SourceOp::Compare {
+                Primitive::Compare {
                     relation,
                     left,
                     right,
@@ -1302,7 +1273,7 @@ impl<M: Machine> Selector<'_, M> {
                         Immediate::Bits(bits),
                     );
                 }
-                SourceOp::Load {
+                Primitive::Load {
                     width,
                     address,
                     offset,
@@ -1329,7 +1300,7 @@ impl<M: Machine> Selector<'_, M> {
                         },
                     );
                 }
-                SourceOp::Store {
+                Primitive::Store {
                     width,
                     address,
                     offset,
@@ -1360,8 +1331,8 @@ impl<M: Machine> Selector<'_, M> {
                         },
                     );
                 }
-                SourceOp::Convert { value } if self.forward(results[0], value) => {}
-                SourceOp::Convert { value } => {
+                Primitive::Convert { value } if self.forward(results[0], value) => {}
+                Primitive::Convert { value } => {
                     // A value that an enclosing comparison has already put
                     // below what the conversion keeps loses nothing to it, so
                     // the conversion gives no width.
@@ -1378,7 +1349,7 @@ impl<M: Machine> Selector<'_, M> {
                         kept,
                     );
                 }
-                SourceOp::Shift {
+                Primitive::Shift {
                     direction,
                     value,
                     by,
@@ -1394,52 +1365,49 @@ impl<M: Machine> Selector<'_, M> {
                         bits: source.class(results[0]).bits(M::WORD_BITS),
                     },
                 ),
-                SourceOp::Block {
+                Primitive::Block {
                     block: operation,
                     operands,
                 } => {
-                    let operands = source.values(operands).to_vec();
                     self.emit(
                         block,
                         Opcode::Block,
                         results.first().copied(),
-                        &operands,
+                        operands,
                         Immediate::Block(operation),
                     );
                 }
-                SourceOp::Count { count, value } => self.emit(
+                Primitive::Count { count, value } => self.emit(
                     block,
                     Opcode::CountBits,
                     results.first().copied(),
                     &[value],
                     Immediate::Count(count),
                 ),
-                SourceOp::SwapBytes { bits, value } => self.emit(
+                Primitive::SwapBytes { bits, value } => self.emit(
                     block,
                     Opcode::SwapBytes,
                     results.first().copied(),
                     &[value],
                     Immediate::Bits(bits),
                 ),
-                SourceOp::Truncate { format, value } => self.emit(
+                Primitive::Truncate { format, value } => self.emit(
                     block,
                     Opcode::Truncate,
                     results.first().copied(),
                     &[value],
                     Immediate::Bits(format.bits()),
                 ),
-                SourceOp::Float { float, operands } => {
-                    let operands = source.values(operands).to_vec();
+                Primitive::Float { float, operands } => {
                     self.emit(
                         block,
                         Opcode::Float,
                         results.first().copied(),
-                        &operands,
+                        operands,
                         Immediate::Float(float),
                     );
                 }
-                SourceOp::Call { function, args, .. } => {
-                    let args = source.values(args);
+                Primitive::Call { function, args, .. } => {
                     if let Some(symbol) = source.function(function).external() {
                         let name = source.name(symbol);
                         let result = results.first().copied();
@@ -1510,7 +1478,7 @@ impl<M: Machine> Selector<'_, M> {
                         }
                     }
                 }
-                SourceOp::If {
+                Primitive::If {
                     condition,
                     then_region,
                     else_region,
@@ -1556,12 +1524,12 @@ impl<M: Machine> Selector<'_, M> {
                     )?;
                     block = join;
                 }
-                SourceOp::Loop { initial, body } => {
+                Primitive::Loop { initial, body } => {
                     let head = self.block(owner, source.values(source.region(body).params));
                     self.draft.blocks[head].rounds = rounds::rounds(source, body);
                     let exit = self.result_block(owner, results);
                     self.set_preheaders(exit, flow.preheader, flow.loop_preheader);
-                    let args = self.edge_args(source.values(initial));
+                    let args = self.edge_args(initial);
                     self.terminate(block, Terminator::Jump { target: head, args });
                     self.region(
                         owner,

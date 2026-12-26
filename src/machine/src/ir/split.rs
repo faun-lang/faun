@@ -35,7 +35,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use super::{BufferMove, BufferPosition, BufferSlice};
+use super::{BufferInsertion, BufferMove, BufferPosition, BufferReplacement, BufferSlice};
 use num_bigint::BigUint;
 
 use barb::index::append_range;
@@ -1249,42 +1249,29 @@ impl Split {
                     b.buffer_field(bounded, split, at_buffer, at)
                 })
             }
-            Op::BufferPush { operands, shape } => {
+            Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
                 let split = split(b, shape)?.shape;
-                let operands = source.values(operands);
-                let (sequence, fields) = operands.split_at(3);
+                let BufferInsertion { slice, fields } =
+                    BufferInsertion::read(source.values(operands));
                 let fields = self.fields(rebuild, b, fields, shape);
-                b.buffer_push(
-                    BufferSlice::new(v(sequence[0]), v(sequence[1]), v(sequence[2])),
-                    split,
-                    &fields,
-                )
-                .to_vec()
-            }
-            Op::BufferAppend { operands, shape } => {
-                let split = split(b, shape)?.shape;
-                let operands = source.values(operands);
-                let (sequence, fields) = operands.split_at(3);
-                let fields = self.fields(rebuild, b, fields, shape);
-                b.buffer_append(
-                    BufferSlice::new(v(sequence[0]), v(sequence[1]), v(sequence[2])),
-                    split,
-                    &fields,
-                )
+                let slice = BufferSlice::new(v(slice.buffer), v(slice.start), v(slice.len));
+                if matches!(op, Op::BufferPush { .. }) {
+                    b.buffer_push(slice, split, &fields)
+                } else {
+                    b.buffer_append(slice, split, &fields)
+                }
                 .to_vec()
             }
             Op::BufferReplace { operands, shape } => {
                 let split = split(b, shape)?.shape;
-                let operands = source.values(operands);
-                let (sequence, fields) = operands.split_at(4);
+                let BufferReplacement {
+                    slice,
+                    index,
+                    fields,
+                } = BufferReplacement::read(source.values(operands));
                 let fields = self.fields(rebuild, b, fields, shape);
-                b.buffer_replace(
-                    BufferSlice::new(v(sequence[0]), v(sequence[1]), v(sequence[2])),
-                    v(sequence[3]),
-                    split,
-                    &fields,
-                )
-                .to_vec()
+                let slice = BufferSlice::new(v(slice.buffer), v(slice.start), v(slice.len));
+                b.buffer_replace(slice, v(index), split, &fields).to_vec()
             }
             Op::BufferMove { operands, shape } => {
                 let split = split(b, shape)?.shape;

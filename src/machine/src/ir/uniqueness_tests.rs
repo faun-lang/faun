@@ -1,6 +1,6 @@
 use super::*;
 use crate::ir::test_support::{self, BUFFERS};
-use crate::ir::{BufferPosition, BufferSlice, Builder, Offset, Relation, Width, validate};
+use crate::ir::{BufferPosition, Builder, Offset, Relation, Width, validate};
 
 #[derive(Clone, Copy, Debug)]
 enum Replacement {
