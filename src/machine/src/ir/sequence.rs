@@ -1374,7 +1374,7 @@ impl Library {
             walkers: self.walkers.get(&key(element)).copied(),
         };
         // Request only two slots for a singleton on the heap. A workspace
-        // slot can hold more. Use its whole prefix for subsequent pushes.
+        // slot can hold more. Leave room to grow at either end.
         if end == super::reserved::End::Front
             && b.constant_value(count) == Some(1)
             && self.runtime.small.is_some()
@@ -1383,7 +1383,10 @@ impl Library {
         {
             let two = number(b, 2);
             let destination = self.runtime.destination(b, two, layout);
-            return [destination.fresh, destination.capacity];
+            let bit = b.constant(Class::fixed(1), 1);
+            let middle = b.binary(Binary::ShiftDown, destination.capacity, bit);
+            let end = b.binary(Binary::Add, middle, count);
+            return [destination.fresh, end];
         }
         self.runtime.begin(b, count, layout, end.placed())
     }

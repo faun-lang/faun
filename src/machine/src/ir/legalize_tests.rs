@@ -2783,10 +2783,10 @@ fn consecutive_pushes_onto_an_empty_list_ask_for_one_buffer() {
     }
 }
 
-/// A singleton can use the whole prefix of a free workspace slot.
+/// A singleton in a workspace slot can grow in both directions.
 /// Once all three are in use, it leaves one more slot on the heap.
 #[test]
-fn a_single_push_uses_the_available_prefix() {
+fn a_single_push_leaves_room_on_both_sides_in_the_workspace() {
     let (mut source, main) = test_support::program("main");
     source.define(main, |b, _| {
         let word = Class::Word;
@@ -2806,10 +2806,12 @@ fn a_single_push_uses_the_available_prefix() {
         let answer = b.binary(Binary::Add, prefix, sum);
         b.ret(&[answer]);
     });
+    source.bind_layout(GROWING_HEAP.layout()).unwrap();
     let program = legalize(&source, GROWING_HEAP).unwrap();
+    validate(&program).unwrap();
     let evaluation = run(&program, main, &[], 64);
-    // The first start is 31, the fourth is 1, and the four values sum to 10.
-    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(42u8)]);
+    // The first start is 16, the fourth is 1, and the four values sum to 10.
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(27u8)]);
     assert_eq!(calls_to(&program, &evaluation, "seq.small"), 4);
     assert_eq!(calls_to(&program, &evaluation, "nat.allocate"), 1);
 }
