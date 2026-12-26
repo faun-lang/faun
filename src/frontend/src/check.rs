@@ -156,6 +156,7 @@ mod render;
 mod survey;
 mod ty;
 mod unify;
+pub(crate) use unify::TyEmbedding;
 mod unimported;
 mod written;
 

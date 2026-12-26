@@ -29,7 +29,6 @@ pub(crate) struct Type(&'static Node);
 struct Node {
     /// The number of types that were made before this one.
     number: u32,
-    size: u32,
     kind: TypeKind,
 }
 
@@ -58,8 +57,15 @@ static TYPES: LazyLock<Mutex<HashMap<&'static TypeKind, Type>>> =
 impl Type {
     /// Converts this type to the form that the checker uses.
     pub(crate) fn to_checked(self) -> Ty {
+        // Cache by interned node so shared subtrees are converted only once.
+        thread_local! {
+            static CHECKED: std::cell::RefCell<HashMap<Type, Ty>> = std::cell::RefCell::default();
+        }
+        if let Some(ty) = CHECKED.with_borrow(|types| types.get(&self).copied()) {
+            return ty;
+        }
         let all = |types: &[Self]| types.iter().map(|ty| ty.to_checked()).collect();
-        match self.kind() {
+        let ty = match self.kind() {
             TypeKind::Named(name, arguments) => Ty::named(*name, all(arguments)),
             TypeKind::Function(signature) => Ty::function(
                 all(&signature.parameters),
@@ -80,7 +86,9 @@ impl Type {
                 None,
             ),
             TypeKind::Tuple(members) => Ty::tuple(all(members)),
-        }
+        };
+        CHECKED.with_borrow_mut(|types| types.insert(self, ty));
+        ty
     }
 
     /// The type with the structure `kind`. It is made if it doesn't exist yet.
@@ -92,11 +100,7 @@ impl Type {
             return ty;
         }
         let number = u32::try_from(types.len()).expect("fewer than 4G types");
-        let size = kind
-            .parts()
-            .iter()
-            .fold(1, |size: u32, part| size.saturating_add(part.size()));
-        let node: &'static Node = Box::leak(Box::new(Node { number, size, kind }));
+        let node: &'static Node = Box::leak(Box::new(Node { number, kind }));
         let ty = Self(node);
         types.insert(&node.kind, ty);
         ty
@@ -104,11 +108,6 @@ impl Type {
 
     pub(crate) const fn kind(self) -> &'static TypeKind {
         &self.0.kind
-    }
-
-    /// The number of types in the whole structure, including this one.
-    pub(super) const fn size(self) -> u32 {
-        self.0.size
     }
 
     pub(crate) fn named(name: Symbol, arguments: Vec<Self>) -> Self {
@@ -121,26 +120,6 @@ impl Type {
 
     pub(crate) fn tuple(members: Vec<Self>) -> Self {
         Self::new(TypeKind::Tuple(members))
-    }
-}
-
-impl TypeKind {
-    /// The types directly inside this one, in order.
-    pub(super) fn parts(&self) -> Vec<Type> {
-        match self {
-            Self::Named(_, parts) | Self::Tuple(parts) => parts.clone(),
-            Self::Function(signature) => signature
-                .parameters
-                .iter()
-                .copied()
-                .chain([signature.result])
-                .collect(),
-            Self::Variants(tags) => tags
-                .iter()
-                .flat_map(|(_, fields)| fields.iter().copied())
-                .collect(),
-            Self::Record(fields) => fields.iter().map(|(_, field)| *field).collect(),
-        }
     }
 }
 

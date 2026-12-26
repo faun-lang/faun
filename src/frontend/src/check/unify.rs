@@ -771,12 +771,12 @@ pub(super) fn ty_embeds(small: impl Into<Ty>, large: impl Into<Ty>) -> bool {
 }
 
 #[derive(Default)]
-struct TyEmbedding {
+pub(crate) struct TyEmbedding {
     known: HashMap<(Ty, Ty), bool>,
 }
 
 impl TyEmbedding {
-    fn embeds(&mut self, small: Ty, large: Ty) -> bool {
+    pub(crate) fn embeds(&mut self, small: Ty, large: Ty) -> bool {
         if small.size() > large.size() {
             return false;
         }
