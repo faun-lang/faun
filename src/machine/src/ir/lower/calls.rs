@@ -716,6 +716,18 @@ impl Lowering<'_> {
         })
     }
 
+    fn passed_arguments(&self, id: barb::FnId) -> impl Iterator<Item = (usize, Carried)> {
+        super::parameter_layouts(
+            self.barb,
+            &self.carries,
+            &self.takes[id.index()],
+            id,
+            std::iter::repeat(barb::Bounds::ANY),
+        )
+        .enumerate()
+        .filter_map(|(at, layout)| Some((at, layout?)))
+    }
+
     /// Returns the machine values to pass, with the leaves of each carried
     /// argument side by side.
     fn call_arguments(
@@ -725,27 +737,15 @@ impl Lowering<'_> {
         reserve: Option<&(usize, LoweredValue)>,
     ) -> Vec<ValueId> {
         let mut values = Vec::new();
-        for (at, ((atom, ty), &used)) in self
-            .barb
-            .atoms(call.arguments)
-            .iter()
-            .zip(self.barb.params(call.function))
-            .zip(&self.takes[call.function.index()])
-            .enumerate()
-        {
-            if !used || !self.carries[ty.index()].carried() {
-                continue;
-            }
-            if let Some((index, slice)) = reserve
-                && *index == at
-            {
-                values.extend_from_slice(slice.values());
-            } else {
-                let lowered = locals[atom.0.index()]
+        let atoms = self.barb.atoms(call.arguments);
+        for (at, _) in self.passed_arguments(call.function) {
+            let argument = match reserve {
+                Some((index, slice)) if *index == at => slice,
+                _ => locals[atoms[at].0.index()]
                     .as_ref()
-                    .expect("a demanded call argument to carry a value");
-                values.extend_from_slice(lowered.values());
-            }
+                    .expect("a demanded call argument to carry a value"),
+            };
+            values.extend_from_slice(argument.values());
         }
         values
     }
@@ -859,17 +859,7 @@ impl Lowering<'_> {
         }
         let bounds = self.facts.argument_bounds(expr);
         let mut next = 0;
-        for (at, (&ty, &used)) in self
-            .barb
-            .params(function)
-            .iter()
-            .zip(&self.takes[function.index()])
-            .enumerate()
-        {
-            if !used || !self.carries[ty.index()].carried() {
-                continue;
-            }
-            let carried = self.carried(ty, barb::Bounds::ANY);
+        for (at, carried) in self.passed_arguments(function) {
             for _ in self.classes(&carried) {
                 let arg = args[next];
                 let class = required[next];

@@ -205,10 +205,10 @@ impl<'a> Demand<'a> {
     pub(super) fn parameters(&self, id: barb::FnId) -> impl Iterator<Item = Option<Carried>> {
         super::parameter_layouts(
             self.program,
-            self.facts,
             &self.carries,
             &self.takes[id.index()],
             id,
+            self.facts.parameter_bounds(id).iter().copied(),
         )
     }
 

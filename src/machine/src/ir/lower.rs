@@ -683,21 +683,21 @@ fn below(b: &super::Builder, index: ValueId, len: ValueId) -> bool {
     matches!((most, least), (Some(most), Some(least)) if most < least)
 }
 
-/// The machine representation of each source parameter, in source order.
-/// An unused parameter can have an undemanded type, so skip it before looking up its layout.
+/// Keep source positions even for erased and unused arguments. Intrinsics
+/// need argument shapes, but may have no inferred parameter bounds.
 fn parameter_layouts<'a>(
     program: &'a barb::Program,
-    facts: &'a barb::Facts,
     carries: &'a [Storage],
     takes: &'a [bool],
     id: barb::FnId,
+    bounds: impl Iterator<Item = barb::Bounds> + 'a,
 ) -> impl Iterator<Item = Option<Carried>> + 'a {
     program
         .params(id)
         .iter()
-        .zip(facts.parameter_bounds(id))
         .zip(takes)
-        .map(|((&ty, &bounds), &used)| {
+        .zip(bounds)
+        .map(|((&ty, &used), bounds)| {
             if used {
                 carries[ty.index()].representation(bounds)
             } else {
@@ -708,17 +708,7 @@ fn parameter_layouts<'a>(
 
 impl Storage {
     fn carried(self) -> bool {
-        match self {
-            Self::Scalar
-            | Self::Exact
-            | Self::Cell(_)
-            | Self::Flat(_)
-            | Self::Seq(_)
-            | Self::Tagged(_)
-            | Self::Signed(_) => true,
-            Self::Erased => false,
-            Self::Undemanded => panic!("a lowered type must have been demanded"),
-        }
+        self.representation(barb::Bounds::ANY).is_some()
     }
 
     fn representation(self, bounds: barb::Bounds) -> Option<Carried> {
@@ -1327,10 +1317,10 @@ impl Lowering<'_> {
     fn parameter_layouts(&self, id: barb::FnId) -> impl Iterator<Item = Option<Carried>> {
         parameter_layouts(
             self.barb,
-            self.facts,
             &self.carries,
             &self.takes[id.index()],
             id,
+            self.facts.parameter_bounds(id).iter().copied(),
         )
     }
 
