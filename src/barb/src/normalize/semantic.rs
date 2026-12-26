@@ -82,7 +82,11 @@ impl Rewrite<'_> {
 
     /// Unfold a recursive call only if its whole input fits. List walks
     /// have one repeating step, so length suffices even for a packed list.
-    pub(super) fn partial(&mut self, called: FnId, args: &[Atom]) -> Option<Body> {
+    pub(super) fn partial(&mut self, called: FnId, args: &[Atom], limit: usize) -> Option<Body> {
+        if limit == 0 {
+            return None;
+        }
+        let limit = limit.min(MAX_CALLS);
         let p = &*self.program;
         let body = p.function(called).body()?;
         let input = walk::top_match(p, body)?;
@@ -93,7 +97,7 @@ impl Rewrite<'_> {
             if matches!(type_shape(p, ty), TypeShape::Natural { .. }) {
                 return None;
             }
-            self.walk_known(called, input, root)?;
+            self.walk_known(called, input, root, limit)?;
             return Some(body);
         };
         let [done, step] = walk::split_arms(p, input.arms, seq.empty, seq.push)?;
@@ -104,27 +108,17 @@ impl Rewrite<'_> {
         if !returns_arg && !p.expressions(done.body).all(|id| walk::builds_value(p, id)) {
             return None;
         }
-        let length = self.short_list(root, seq, !returns_arg)?;
-        let plan = partial::step(p, called, subject, step, Input::Fold(seq.recursive))?;
-        let copies = std::iter::repeat_n(&plan.helpers, length.saturating_sub(1));
-        self.fits_walk(called, length + 1, copies.flatten().copied())?;
-        match plan.children.len() {
+        let length = self.short_list(root, seq, !returns_arg, limit)?;
+        let mut charge = self.inlining.as_ref()?.helpers(&self.recognised);
+        let fold = Input::Fold(seq.recursive);
+        let children = partial::step(p, called, subject, step, fold, |f| {
+            charge(f, length.saturating_sub(1))
+        })?;
+        match children.len() {
             1 => Some(body),
             2 => join_calls(self.program, called, body, args.len(), Some(seq.push)),
             _ => None,
         }
-    }
-
-    fn fits_walk(
-        &self,
-        called: FnId,
-        calls: usize,
-        copies: impl Iterator<Item = FnId>,
-    ) -> Option<()> {
-        let inlining = self.inlining.as_ref()?;
-        (inlining.can_unfold(called, self.inline_depth, calls)
-            && inlining.fits_helpers(&self.recognised, copies))
-        .then_some(())
     }
 
     /// A packed list already has a length. For a constructed prefix,
@@ -138,7 +132,7 @@ impl Rewrite<'_> {
             }
             Expr::Con(ctor, _) => {
                 let seq = sequence::sequence(self.program, self.program.ctor(ctor).owner)?;
-                u64::try_from(self.short_list(list, seq, false)?).ok()
+                u64::try_from(self.short_list(list, seq, false, MAX_CALLS)?).ok()
             }
             _ => None,
         }
@@ -146,8 +140,14 @@ impl Rewrite<'_> {
 
     /// Count the constructed prefix without collecting its elements. A
     /// constant tail must be small enough for `known_fields` to open it.
-    fn short_list(&self, mut list: Atom, seq: Sequence, require_known: bool) -> Option<usize> {
-        for length in 0..MAX_CALLS {
+    fn short_list(
+        &self,
+        mut list: Atom,
+        seq: Sequence,
+        require_known: bool,
+        limit: usize,
+    ) -> Option<usize> {
+        for length in 0..limit {
             match self.written_as(list)? {
                 Expr::Con(ctor, _) if ctor == seq.empty => return Some(length),
                 Expr::Con(ctor, fields) if ctor == seq.push => {
@@ -165,7 +165,7 @@ impl Rewrite<'_> {
                     }
                     let tail = usize::try_from(packed_length(constant)?).ok()?;
                     let length = length.checked_add(tail)?;
-                    return (length < MAX_CALLS).then_some(length);
+                    return (length < limit).then_some(length);
                 }
                 _ => return None,
             }
@@ -175,7 +175,13 @@ impl Rewrite<'_> {
 
     /// Count each use of a shared subtree. Every recursive call must
     /// descend into a field of the matched constructor.
-    fn walk_known(&mut self, called: FnId, input: walk::TopMatch, root: Atom) -> Option<()> {
+    fn walk_known(
+        &mut self,
+        called: FnId,
+        input: walk::TopMatch,
+        root: Atom,
+        limit: usize,
+    ) -> Option<()> {
         enum Node<'a> {
             Built(CtorId, &'a [Atom]),
             Known(Constant<'a>),
@@ -190,8 +196,10 @@ impl Rewrite<'_> {
             _ => None,
         };
         let mut pending = vec![node(self.written_as(root)?)?];
-        let mut calls = 0;
-        let mut helpers = vec![];
+        let mut charge = self.inlining.as_ref()?.helpers(&self.recognised);
+        // Reserve the root. Every subsequent visit copies its helpers.
+        let mut left = limit - 1;
+        let mut copies = 0;
         while let Some(value) = pending.pop() {
             let ctor = match value {
                 Node::Built(tag, _) => tag,
@@ -204,22 +212,19 @@ impl Rewrite<'_> {
                 Node::Built(_, fields) => self.tag(self.wrote(fields[at])?),
                 Node::Known(_) => None,
             };
-            let step = partial::step(p, called, input.subject, arm, Input::Tree(&tag))?;
-            calls += 1;
-            if calls + pending.len() + step.children.len() > MAX_CALLS {
-                return None;
-            }
-            if calls > 1 {
-                helpers.extend(step.helpers);
-            }
-            for child in step.children {
+            let tree = Input::Tree(&tag);
+            let children =
+                partial::step(p, called, input.subject, arm, tree, |f| charge(f, copies))?;
+            left = left.checked_sub(children.len())?;
+            copies = 1;
+            for child in children {
                 pending.push(match value {
                     Node::Built(_, fields) => node(self.written_as(*fields.get(child)?)?)?,
                     Node::Known(c) => Node::Known(known_child(c, child, &mut self.budget)?),
                 });
             }
         }
-        self.fits_walk(called, calls, helpers.into_iter())
+        Some(())
     }
 
     fn float_bits(&self, atom: Atom) -> Option<u64> {

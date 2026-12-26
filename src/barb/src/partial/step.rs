@@ -10,24 +10,25 @@ pub(crate) enum Input<'a> {
     Tree(&'a dyn Fn(usize) -> Option<CtorId>),
 }
 
-pub(crate) struct Step<'a> {
+struct Step<'a> {
     walk: FnId,
     subject: usize,
     input: Input<'a>,
     reads: usize,
-    pub(crate) children: Vec<usize>,
-    pub(crate) helpers: Vec<FnId>,
+    children: Vec<usize>,
+    helper: &'a mut dyn FnMut(FnId) -> Option<()>,
 }
 
 /// A tree can descend into any direct child. A fold must use its tail
 /// exclusively as the subject of recursive calls.
-pub(crate) fn step<'a>(
+pub(crate) fn step(
     program: &Program,
     walk: FnId,
     subject: usize,
     arm: Arm,
-    input: Input<'a>,
-) -> Option<Step<'a>> {
+    input: Input<'_>,
+    mut helper: impl FnMut(FnId) -> Option<()>,
+) -> Option<Vec<usize>> {
     let params = program.params(walk).len();
     let fields = program.fields(arm.ctor).len();
     let remaining = 1024usize.checked_sub(params + fields)?;
@@ -39,7 +40,7 @@ pub(crate) fn step<'a>(
         input,
         reads: 0,
         children: vec![],
-        helpers: vec![],
+        helper: &mut helper,
     };
     super::run(program, &mut step, arm.body, args, remaining, 0)?;
     if matches!(step.input, Input::Fold(_))
@@ -47,7 +48,7 @@ pub(crate) fn step<'a>(
     {
         return None;
     }
-    Some(step)
+    Some(step.children)
 }
 
 impl Domain for Step<'_> {
@@ -77,7 +78,7 @@ impl Domain for Step<'_> {
             }
             self.children.push(field);
         } else {
-            self.helpers.push(called);
+            (self.helper)(called)?;
         }
         Some(Call::Return(None))
     }

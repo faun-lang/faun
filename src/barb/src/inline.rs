@@ -185,36 +185,32 @@ impl Inlining {
         self.breakers[called.index()]
     }
 
-    /// Check room for every direct recursive call before copying the
-    /// first one. Each copy still pays the usual charge when inlined.
-    pub(super) fn can_unfold(&self, called: FnId, depth: usize, calls: usize) -> bool {
-        let at = called.index();
-        !self.mutual[at]
-            && calls <= self.limits.max_depth.saturating_sub(depth)
-            && self.costs[at] <= self.limits.max_callee
-            && self.costs[at].saturating_mul(calls) <= self.function_left.min(self.total_left)
+    /// How many copies of a recursive definition will fit? Each copy still
+    /// pays the usual charge when inlined. Bodyless functions cost zero.
+    pub(super) fn unfold_limit(&self, called: FnId, depth: usize) -> usize {
+        let cost = self.costs[called.index()];
+        if self.mutual[called.index()] || cost == 0 || cost > self.limits.max_callee {
+            return 0;
+        }
+        let copies = self.function_left.min(self.total_left) / cost;
+        copies.min(self.limits.max_depth.saturating_sub(depth))
     }
 
     /// Expanding a walk can copy a helper once per step. Allow all extra
     /// copies together the budget of one inlined function.
-    pub(super) fn fits_helpers(
-        &self,
-        recognised: &Recognised,
-        copies: impl Iterator<Item = FnId>,
-    ) -> bool {
+    pub(super) fn helpers(&self, recognised: &Recognised) -> impl FnMut(FnId, usize) -> Option<()> {
         let mut left = self.limits.max_callee;
-        for f in copies {
-            if !self.breaks_cycle(f)
+        move |f, copies| {
+            let cost = self.costs[f.index()];
+            if copies != 0
+                && cost <= self.limits.max_callee
+                && !self.breaks_cycle(f)
                 && !recognised.is_recognised(f)
-                && self.costs[f.index()] <= self.limits.max_callee
             {
-                let Some(rest) = left.checked_sub(self.costs[f.index()]) else {
-                    return false;
-                };
-                left = rest;
+                left = left.checked_sub(cost.checked_mul(copies)?)?;
             }
+            Some(())
         }
-        true
     }
 
     /// Returns the body of `called` if it may be inlined, and charges its cost

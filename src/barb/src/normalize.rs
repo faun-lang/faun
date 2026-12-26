@@ -1657,10 +1657,8 @@ impl Rewrite<'_> {
         }
         let inlining = self.inlining.as_ref()?;
         let planned = if inlining.breaks_cycle(called) {
-            inlining
-                .can_unfold(called, self.inline_depth, 1)
-                .then_some(())?;
-            Some(self.partial(called, args)?)
+            let limit = inlining.unfold_limit(called, self.inline_depth);
+            Some(self.partial(called, args, limit)?)
         } else {
             None
         };
