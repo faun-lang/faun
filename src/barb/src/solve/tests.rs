@@ -1557,7 +1557,9 @@ fn narrowing_propagates_calls_without_scheduling_another_walk() {
     stored.phase = Phase::Narrowing;
     let before = stored.grown.clone();
     let last = walk_narrowing(&program, &plan, &stored, 0).unwrap();
-    assert!(stored.learn(&plan, &last.result.found).is_empty());
+    stored.learn(&plan, &last.result.found, |_| {
+        panic!("narrowing queued a walk")
+    });
     assert_eq!(stored.entries[1].values[1], Some(Bounds::at(5)));
     assert!(stored.grown == before);
 }
