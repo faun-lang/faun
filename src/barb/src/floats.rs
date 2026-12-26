@@ -120,17 +120,16 @@ pub(super) fn evaluate(
     budget: &mut Budget,
 ) -> Option<Evaluation> {
     let mut patterns = Vec::with_capacity(fields.len());
+    let mut inner = Vec::new();
     for field in fields {
         let mut value = field.clone();
         let natural = loop {
             match value.as_constant(program.type_info()).view() {
                 ConstantView::Natural(natural) => break natural.try_u64().ok()?,
                 ConstantView::Constructor(_) => {
-                    let parts = value.parts(program.type_info(), budget);
-                    let mut inner = match parts {
-                        Ok(parts) => parts.fields,
-                        Err(limit) => return Some(Err(limit.into())),
-                    };
+                    if let Err(limit) = value.unpack(program.type_info(), budget, &mut inner) {
+                        return Some(Err(limit.into()));
+                    }
                     value = inner.pop()?;
                 }
                 ConstantView::Spine(_) => return None,

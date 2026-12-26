@@ -1332,13 +1332,14 @@ impl Rewrite<'_> {
         });
         match evaluation {
             Ok(value)
-                if outgrows(
-                    value.encoded_len(),
-                    given_bytes,
-                    called
-                        .and_then(|called| self.program.function(called).body())
-                        .map_or(0, |body| self.program.code_size(body)),
-                ) =>
+                if outgrows(value.encoded_len(), given_bytes, 0)
+                    && outgrows(
+                        value.encoded_len(),
+                        given_bytes,
+                        called
+                            .and_then(|called| self.program.function(called).body())
+                            .map_or(0, |body| self.program.code_size(body)),
+                    ) =>
             {
                 // One the program holds already costs it nothing more.
                 self.program

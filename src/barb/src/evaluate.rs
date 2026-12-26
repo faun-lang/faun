@@ -35,7 +35,17 @@ impl Evaluator<'_> {
         env: &mut Vec<Evaluation>,
         budget: &mut Budget,
     ) -> Evaluation {
-        budget.descend(|budget| self.expr_inner(id, env, budget))
+        self.expr_with(id, env, budget, &mut Vec::new())
+    }
+
+    fn expr_with(
+        &self,
+        id: ExprId,
+        env: &mut Vec<Evaluation>,
+        budget: &mut Budget,
+        fields: &mut Vec<OwnedConstant>,
+    ) -> Evaluation {
+        budget.descend(|budget| self.expr_inner(id, env, budget, fields))
     }
 
     fn args(
@@ -43,7 +53,8 @@ impl Evaluator<'_> {
         range: super::Range,
         env: &[Evaluation],
         budget: &mut Budget,
-    ) -> Result<Vec<OwnedConstant>, CannotFold> {
+        fields: &mut Vec<OwnedConstant>,
+    ) -> Result<(), CannotFold> {
         let atoms = self.program.atoms(range);
         budget.spend(u64::try_from(atoms.len()).map_err(|_| LimitExceeded::Work)?)?;
         // Charge before allocating the argument list. The values themselves are
@@ -51,10 +62,22 @@ impl Evaluator<'_> {
         for a in atoms {
             budget.share(env[a.0.index()].as_ref().map_err(|e| *e)?.encoded_len())?;
         }
-        atoms.iter().map(|a| env[a.0.index()].clone()).collect()
+        fields.clear();
+        fields.extend(
+            atoms
+                .iter()
+                .map(|a| env[a.0.index()].as_ref().expect("charged value").clone()),
+        );
+        Ok(())
     }
 
-    fn expr_inner(&self, id: ExprId, env: &mut Vec<Evaluation>, budget: &mut Budget) -> Evaluation {
+    fn expr_inner(
+        &self,
+        id: ExprId,
+        env: &mut Vec<Evaluation>,
+        budget: &mut Budget,
+        fields: &mut Vec<OwnedConstant>,
+    ) -> Evaluation {
         match self.program.expr(id) {
             Expr::Atom(a) => {
                 let value = env[a.0.index()].as_ref().map_err(|e| *e)?;
@@ -62,16 +85,17 @@ impl Evaluator<'_> {
                 Ok(value.clone())
             }
             Expr::Static(value) => Ok(self.program.constant(value).to_owned(budget)?),
-            Expr::Con(ctor, fields) => {
-                self.construct(ctor, &self.args(fields, env, budget)?, budget)
+            Expr::Con(ctor, args) => {
+                self.args(args, env, budget, fields)?;
+                self.construct(ctor, fields, budget)
             }
-            Expr::Call(called, fields) => {
-                let fields = self.args(fields, env, budget)?;
-                self.call(called, fields, budget)
+            Expr::Call(called, args) => {
+                self.args(args, env, budget, fields)?;
+                self.call_with(called, fields, budget)
             }
             Expr::Match(value, arms) => {
                 let level = env.len();
-                let arm = self.arm(value, arms, env, budget)?;
+                let arm = self.arm(value, arms, env, budget, fields)?;
                 let result = self.run(arm, env, level, budget);
                 env.truncate(level);
                 result
@@ -84,10 +108,19 @@ impl Evaluator<'_> {
     pub(super) fn call(
         &self,
         called: super::FnId,
-        fields: Vec<OwnedConstant>,
+        mut fields: Vec<OwnedConstant>,
         budget: &mut Budget,
     ) -> Evaluation {
-        if let Some(result) = self.evaluate_recognised(called, &fields, budget) {
+        self.call_with(called, &mut fields, budget)
+    }
+
+    fn call_with(
+        &self,
+        called: super::FnId,
+        fields: &mut Vec<OwnedConstant>,
+        budget: &mut Budget,
+    ) -> Evaluation {
+        if let Some(result) = self.evaluate_recognised(called, fields, budget) {
             return result;
         }
         let body = self
@@ -95,7 +128,7 @@ impl Evaluator<'_> {
             .function(called)
             .body()
             .ok_or(CannotFold::ExternalCall)?;
-        self.body(body, fields.into_iter().map(Ok).collect(), budget)
+        self.body(body, fields.drain(..).map(Ok).collect(), budget)
     }
 
     /// Computes a call of a recognized operation. Returns `None` for any other
@@ -146,18 +179,16 @@ impl Evaluator<'_> {
         arms: super::Range,
         env: &mut Vec<Evaluation>,
         budget: &mut Budget,
+        fields: &mut Vec<OwnedConstant>,
     ) -> Result<Body, CannotFold> {
         budget.spend(1)?;
         let scrutinee = env[value.0.index()].as_ref().map_err(|e| *e)?;
-        let super::constant::DecodedConstructor { ctor, fields } =
-            scrutinee.parts(self.program.type_info(), budget)?;
-        let arm = self
-            .program
-            .arms(arms)
-            .iter()
-            .find(|a| a.ctor == ctor)
-            .expect("an exhaustive match");
-        env.extend(fields.into_iter().map(Ok));
+        let ctor = scrutinee.unpack(self.program.type_info(), budget, fields)?;
+        // Validation checks that the arms are exhaustive and in tag order.
+        let tag = usize::try_from(self.program.tag(ctor)).expect("an arm index");
+        let arm = &self.program.arms(arms)[tag];
+        debug_assert_eq!(arm.ctor, ctor);
+        env.extend(fields.drain(..).map(Ok));
         Ok(arm.body)
     }
 
@@ -229,17 +260,22 @@ impl Evaluator<'_> {
         parent_local_count: usize,
         budget: &mut Budget,
     ) -> Evaluation {
+        // Each expression consumes its arguments before the next one
+        // starts. Reuse the scratch space across bindings and tail calls.
+        let mut fields = Vec::new();
         loop {
             for &binding in self.program.bindings(body.bindings) {
                 // An unused binding must still be evaluated, because it may
                 // have effects or never return.
-                let value = self.expr(binding, env, budget)?;
+                let value = self.expr_with(binding, env, budget, &mut fields)?;
                 env.push(Ok(value));
             }
             match self.program.expr(body.tail) {
-                Expr::Match(value, arms) => body = self.arm(value, arms, env, budget)?,
+                Expr::Match(value, arms) => {
+                    body = self.arm(value, arms, env, budget, &mut fields)?
+                }
                 Expr::Call(called, args) => {
-                    let fields = self.args(args, env, budget)?;
+                    self.args(args, env, budget, &mut fields)?;
                     if let Some(result) = self.evaluate_recognised(called, &fields, budget) {
                         return result;
                     }
@@ -249,15 +285,14 @@ impl Evaluator<'_> {
                         .function(called)
                         .body()
                         .ok_or(CannotFold::ExternalCall)?;
-                    let fields = fields.into_iter().map(Ok);
                     if parent_local_count > 0 {
-                        return self.body(body, fields.collect(), budget);
+                        return self.body(body, fields.into_iter().map(Ok).collect(), budget);
                     }
                     env.clear();
-                    env.extend(fields);
+                    env.extend(fields.drain(..).map(Ok));
                 }
                 Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) => {
-                    return self.expr(body.tail, env, budget);
+                    return self.expr_with(body.tail, env, budget, &mut fields);
                 }
             }
         }
