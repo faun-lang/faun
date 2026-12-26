@@ -5618,102 +5618,61 @@ impl Lowering<'_> {
     /// load of the next touches it, so a shift up starts at the low byte and a
     /// shift down at the high one.
     fn shifted(&mut self, direction: Direction, value: Operand, dest: u8, by: u16, width: Width) {
+        // Seven places cost only twenty cycles as a byte move followed
+        // by a shift back through carry, against seventy for seven shifts.
+        let back = width != Width::Byte && by == 7;
+        let first = u8::from(direction == Direction::Down);
+        let second = 1 - first;
+        let up = (direction == Direction::Up) != back;
+        let shift = |asm: &mut Assembler| if up { asm.asl() } else { asm.lsr() };
+        let rotate = |asm: &mut Assembler| if up { asm.rol() } else { asm.ror() };
+
         if width == Width::Byte {
-            return self.shifted_byte(direction, value, dest, by);
-        }
-        let (first, second) = match direction {
-            Direction::Up => (0, 1),
-            Direction::Down => (1, 0),
-        };
-        if self.shifted_by_bytes(direction, value, dest, by) {
-            return;
-        }
-        self.load(value.byte(first));
-        match direction {
-            Direction::Up => self.asm.asl(),
-            Direction::Down => self.asm.lsr(),
-        }
-        self.asm.sta_zp(dest + first);
-        self.load(value.byte(second));
-        match direction {
-            Direction::Up => self.asm.rol(),
-            Direction::Down => self.asm.ror(),
-        }
-        self.asm.sta_zp(dest + second);
-        for _ in 1..by {
-            match direction {
-                Direction::Up => {
-                    self.asm.asl_zp(dest);
-                    self.asm.rol_zp(dest + 1);
-                }
-                Direction::Down => {
-                    self.asm.lsr_zp(dest + 1);
-                    self.asm.ror_zp(dest);
-                }
+            self.load(value.byte(0));
+            for _ in 0..by {
+                shift(&mut self.asm);
+            }
+            self.asm.sta_zp(dest);
+        } else if back {
+            self.load(value.byte(second));
+            shift(&mut self.asm);
+            self.load(value.byte(first));
+            rotate(&mut self.asm);
+            self.asm.sta_zp(dest + second);
+            self.asm.lda_imm(0);
+            rotate(&mut self.asm);
+            self.asm.sta_zp(dest + first);
+        } else if (8..=15).contains(&by) {
+            self.load(value.byte(first));
+            for _ in 8..by {
+                shift(&mut self.asm);
+            }
+            self.asm.sta_zp(dest + second);
+            self.asm.copy_byte(ByteOperand::Imm(0), dest + first);
+        } else {
+            self.load(value.byte(first));
+            shift(&mut self.asm);
+            self.asm.sta_zp(dest + first);
+            self.load(value.byte(second));
+            rotate(&mut self.asm);
+            self.asm.sta_zp(dest + second);
+            for _ in 1..by {
+                self.shift_pair(direction, dest);
             }
         }
     }
 
-    fn shifted_byte(&mut self, direction: Direction, value: Operand, dest: u8, by: u16) {
-        self.load(value.byte(0));
-        for _ in 0..by {
-            match direction {
-                Direction::Up => self.asm.asl(),
-                Direction::Down => self.asm.lsr(),
+    fn shift_pair(&mut self, direction: Direction, dest: u8) {
+        match direction {
+            Direction::Up => {
+                self.asm.asl_zp(dest);
+                self.asm.rol_zp(dest + 1);
+            }
+            Direction::Down => {
+                self.asm.lsr_zp(dest + 1);
+                self.asm.ror_zp(dest);
             }
         }
-        self.asm.sta_zp(dest);
-    }
-
-    /// A shift by seven is a byte move and one shift back through the carry,
-    /// which takes twenty cycles where one place at a time takes seventy.
-    fn shifted_by_bytes(
-        &mut self,
-        direction: Direction,
-        value: Operand,
-        dest: u8,
-        by: u16,
-    ) -> bool {
-        // Each half is read before the other is written, so the pair may be
-        // shifted in place.
-        let (crosses, left) = match direction {
-            Direction::Up => (0, 1),
-            Direction::Down => (1, 0),
-        };
-        match by {
-            8..=15 => {
-                self.load(value.byte(crosses));
-                for _ in 8..by {
-                    match direction {
-                        Direction::Up => self.asm.asl(),
-                        Direction::Down => self.asm.lsr(),
-                    }
-                }
-                self.asm.sta_zp(dest + left);
-                self.asm.copy_byte(ByteOperand::Imm(0), dest + crosses);
-            }
-            7 => {
-                self.load(value.byte(left));
-                match direction {
-                    Direction::Up => self.asm.lsr(),
-                    Direction::Down => self.asm.asl(),
-                }
-                self.load(value.byte(crosses));
-                match direction {
-                    Direction::Up => self.asm.ror(),
-                    Direction::Down => self.asm.rol(),
-                }
-                self.asm.sta_zp(dest + left);
-                self.asm.lda_imm(0);
-                match direction {
-                    Direction::Up => self.asm.ror(),
-                    Direction::Down => self.asm.rol(),
-                }
-                self.asm.sta_zp(dest + crosses);
-            }
-            _ => return false,
-        }
-        true
     }
 
     /// The original remains in its home until the final store, so the result
@@ -5911,8 +5870,7 @@ impl Lowering<'_> {
         let head = self.asm.label();
         let skip = self.asm.label();
         self.asm.bind_reentered(head);
-        self.asm.lsr_zp(T1 + 1);
-        self.asm.ror_zp(T1);
+        self.shift_pair(Direction::Down, T1);
         self.asm.branch(Cc::NoCarry, skip);
         self.arithmetic(
             Binary::Add,
@@ -5923,8 +5881,7 @@ impl Lowering<'_> {
             None,
         );
         self.asm.bind(skip);
-        self.asm.asl_zp(T0);
-        self.asm.rol_zp(T0 + 1);
+        self.shift_pair(Direction::Up, T0);
         self.asm.dex();
         self.asm.branch(Cc::NotEqual, head);
     }
@@ -5943,8 +5900,7 @@ impl Lowering<'_> {
         self.asm.branch(Cc::Equal, zero);
         self.asm.ldx_imm(16);
         self.asm.bind_reentered(head);
-        self.asm.asl_zp(T0);
-        self.asm.rol_zp(T0 + 1);
+        self.shift_pair(Direction::Up, T0);
         self.asm.rol_zp(PTR);
         self.asm.rol_zp(PTR + 1);
         // The carry out of the remainder is its seventeenth bit, not something
