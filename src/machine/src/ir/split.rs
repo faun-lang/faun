@@ -38,8 +38,6 @@ use std::collections::BTreeMap;
 use super::{BufferInsertion, BufferMove, BufferPosition, BufferReplacement, BufferSlice};
 use num_bigint::BigUint;
 
-use barb::index::append_range;
-
 use super::digits::{CarriedDigit, WideProduct, add_carry, mul_halves, sub_borrow};
 use super::rewrite::{self, Declarations, Rebuild};
 use super::{
@@ -277,32 +275,21 @@ fn carried(b: &mut Builder, op: Binary, x: &[ValueId], y: &[ValueId]) -> Vec<Val
 /// Every declaration, with every function's wide parameters and results
 /// as their words. The pools are written afresh.
 fn declarations(source: &Program, widths: Widths) -> Declarations {
-    let mut declared = Declarations::of(source);
-    declared.signature.clear();
-    declared.parameters.clear();
-    for id in source.functions.ids() {
-        let function = &mut declared.functions[id];
-        let params = source.signature(function.params);
-        let names = &source.parameters[function.parameters.range()];
-        let (classes, names): (Vec<_>, Vec<_>) = params
-            .iter()
-            .zip(names)
-            .flat_map(|(&class, &name)| {
-                let n = widths.words(class);
-                let class = if n == 1 { class } else { W };
-                std::iter::repeat_n((class, name), n)
-            })
-            .unzip();
-        function.params = append_range(&mut declared.signature, &classes);
-        function.parameters = append_range(&mut declared.parameters, &names);
-        if let super::Returns::Values(returns) = function.returns {
-            let returns = source.signature(returns);
-            let returns = widths.expanded(returns);
-            function.returns =
-                super::Returns::Values(append_range(&mut declared.signature, &returns));
-        }
-    }
-    declared
+    Declarations::map_signatures(
+        source,
+        |_, _, _, params, names| {
+            params
+                .iter()
+                .zip(names)
+                .flat_map(|(&class, &name)| {
+                    let n = widths.words(class);
+                    let class = if n == 1 { class } else { W };
+                    std::iter::repeat_n((class, name), n)
+                })
+                .unzip()
+        },
+        |_, _, returns| widths.expanded(returns),
+    )
 }
 
 struct Split {
