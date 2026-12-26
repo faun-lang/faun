@@ -738,12 +738,21 @@ impl<'de> Deserialize<'de> for Infer {
 }
 
 pub(super) fn free_variables(ty: impl Into<Ty>) -> Vec<u32> {
-    let mut output = Vec::new();
-    ty.into().for_each_variable(|variable| {
-        if !variable.rigid && !output.contains(&variable.index) {
-            output.push(variable.index);
+    fn collect(ty: Ty, output: &mut Vec<u32>) {
+        // A shared subtree of rigid types may have exponentially many paths.
+        if !ty.flexible() {
+            return;
         }
-    });
+        if let View::Var(index) = ty.view() {
+            if !output.contains(&index) {
+                output.push(index);
+            }
+        } else {
+            ty.for_each_part(|part| collect(part, output));
+        }
+    }
+    let mut output = Vec::new();
+    collect(ty.into(), &mut output);
     output
 }
 
@@ -825,6 +834,16 @@ impl TyEmbedding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_variables_skip_shared_rigid_types_and_preserve_first_use() {
+        let mut rigid = Ty::rigid(0);
+        for _ in 0..26 {
+            rigid = Ty::tuple(vec![rigid, rigid]);
+        }
+        let mixed = Ty::tuple(vec![Ty::var(7), rigid, Ty::var(2), Ty::var(7)]);
+        assert_eq!(free_variables(mixed), [7, 2]);
+    }
 
     fn produced_id(infer: &mut Infer) -> u32 {
         match infer.fresh_produced().view() {
