@@ -100,7 +100,7 @@ impl Rewrite<'_> {
                     return None;
                 }
                 let rest = args.len() + recursive;
-                match self.fold_calls(called, step.body, input.subject, rest)? {
+                match walk::fold_calls(self.program, called, step.body, input.subject, rest)? {
                     1 => {}
                     2 => body.tail = self.join_step(called, input, push, args.len() + 2)?,
                     _ => return None,
@@ -174,28 +174,6 @@ impl Rewrite<'_> {
                 .program
                 .expressions(body)
                 .all(|id| walk::builds_value(self.program, id))
-    }
-
-    /// Every recursive call must consume the tail. If another operation
-    /// reads it too, expanding the fold may also expand a walk over each
-    /// remaining suffix.
-    fn fold_calls(&self, called: FnId, step: Body, subject: usize, rest: usize) -> Option<usize> {
-        let mut calls = 0;
-        let mut reads = 0;
-        for id in walk::within(self.program, step) {
-            reads += walk::operands(self.program, id)
-                .filter(|a| a.0.index() == rest)
-                .count();
-            if let Expr::Call(f, operands) = self.program.expr(id)
-                && f == called
-            {
-                if self.program.atoms(operands)[subject].0.index() != rest {
-                    return None;
-                }
-                calls += 1;
-            }
-        }
-        (reads == calls).then_some(calls)
     }
 
     /// Count each use of a shared subtree. Every recursive call must
