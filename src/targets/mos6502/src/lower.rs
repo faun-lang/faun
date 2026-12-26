@@ -5674,38 +5674,12 @@ impl Lowering<'_> {
         }
     }
 
-    /// The original remains in its home until the final store, so the result
-    /// may share that home without losing the addend.
-    fn multiply_by_three(&mut self, value: ValueId, result: ValueId) -> bool {
-        if self.needed(result) > 8 {
-            return false;
-        }
-        let from = self.operand(value, T0);
-        let dest = self.dest(result);
-        self.load(from.byte(0));
-        self.asm.asl();
-        if self.upper_bound(value).is_some_and(|high| high < 128) {
-            self.asm.record_carry(false);
-        }
-        self.asm.clc();
-        self.accumulate(Binary::Add, from.byte(0));
-        if self
-            .upper_bound(value)
-            .and_then(|high| high.checked_mul(3))
-            .is_some_and(|high| high < 256)
-        {
-            self.asm.record_carry(false);
-        }
-        self.asm.sta_zp(dest);
-        self.commit(result, dest);
-        true
-    }
-
     /// Multiplying by seven this way takes 17 cycles, where the loop that
     /// finds the bits as it runs takes some sixty.
     fn multiply_by(&mut self, value: ValueId, by: u16, result: ValueId) -> bool {
         // Only the low byte of the product is kept, so only the low byte of
         // the multiplier counts.
+        let triple = by == 3;
         let by = by.to_le_bytes()[0];
         if self.needed(result) > 8 || by < 2 {
             return false;
@@ -5715,11 +5689,20 @@ impl Lowering<'_> {
         // The original remains in its home until the final store, so the
         // result may share that home without losing the addend.
         self.load(from.byte(0));
+        // Tripling has one shift and one addition. Either can be known
+        // to leave carry clear from the bound on the original byte.
+        let bound = triple.then(|| self.upper_bound(value)).flatten();
         for bit in (0..by.ilog2()).rev() {
             self.asm.asl();
             if by >> bit & 1 == 1 {
+                if bound.is_some_and(|high| high < 128) {
+                    self.asm.record_carry(false);
+                }
                 self.asm.clc();
                 self.accumulate(Binary::Add, from.byte(0));
+                if bound.is_some_and(|high| high <= 255 / 3) {
+                    self.asm.record_carry(false);
+                }
             }
         }
         self.asm.sta_zp(dest);
@@ -6148,15 +6131,9 @@ impl Lowering<'_> {
                     return;
                 }
                 if *op == Binary::Mul {
-                    let scaled = match (self.constant(*left), self.constant(*right)) {
-                        (Some(3), _) => Some(*right),
-                        (_, Some(3)) => Some(*left),
-                        _ => None,
-                    };
-                    if scaled.is_some_and(|value| self.multiply_by_three(value, results[0])) {
-                        return;
-                    }
                     let known = match (self.constant(*left), self.constant(*right)) {
+                        (Some(3), _) => Some((*right, 3)),
+                        (_, Some(3)) => Some((*left, 3)),
                         (Some(by), _) => Some((*right, by)),
                         (_, Some(by)) => Some((*left, by)),
                         _ => None,
