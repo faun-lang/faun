@@ -526,19 +526,21 @@ impl Replacements {
         if self.0.is_empty() {
             return;
         }
-        let names = self.names(program);
+        let names = self.names(program, Vec::new());
         rename(program, &names);
     }
 
-    pub(super) fn apply(self, program: &mut Program) {
+    /// Reuse the expression keys for the new names. Equal keys needn't
+    /// denote interchangeable values, so reset the table before renaming.
+    pub(super) fn apply(self, program: &mut Program, scratch: Vec<ValueId>) {
         if self.0.is_empty() {
             return;
         }
-        let names = self.names(program);
-        let renamed =
-            |run: &Range| matches!(program.values(*run), &[value] if names[value.index()] != value);
-        let dropped: Vec<_> = program.results.iter().map(renamed).collect();
-        compact(program, &dropped);
+        let names = self.names(program, scratch);
+        compact(
+            program,
+            |p, at| matches!(p.values(p.results[at]), &[value] if names[value.index()] != value),
+        );
         rename(program, &names);
     }
 
@@ -549,18 +551,19 @@ impl Replacements {
     /// [`drop_unwritten`] runs.
     pub(super) fn apply_without(self, program: &mut Program, dropped: &[bool]) {
         if dropped.contains(&true) {
-            compact(program, dropped);
+            compact(program, |_, at| dropped[at]);
         }
         if !self.0.is_empty() {
-            let names = self.names(program);
+            let names = self.names(program, Vec::new());
             rename(program, &names);
         }
     }
 
     /// Returns the new name of each value. If the value to use was itself
     /// replaced by an earlier pair, its replacement is used.
-    fn names(self, program: &Program) -> Vec<ValueId> {
-        let mut names: Vec<_> = (0..program.values_count()).map(ValueId::at).collect();
+    fn names(self, program: &Program, mut names: Vec<ValueId>) -> Vec<ValueId> {
+        names.clear();
+        names.extend((0..program.values_count()).map(ValueId::at));
         for (old, kept) in self.0 {
             debug_assert_eq!(
                 program.class(old).whole_width(),
@@ -685,16 +688,18 @@ fn store_operands_as(program: &mut Program, name: impl Fn(ValueId) -> ValueId) {
 /// Regions needn't be stored in the order of their IDs. Each region's run is
 /// therefore updated on its own, from the number of remaining instructions
 /// before each old position.
-fn compact(program: &mut Program, dropped: &[bool]) {
+fn compact(program: &mut Program, dropped: impl Fn(&Program, usize) -> bool) {
     // Chunks refer to the original operands and instruction order.
     program.chunks.clear();
     let mut starts = Vec::with_capacity(program.ops.len() + 1);
     let mut write = 0;
-    for (read, &dropped) in dropped.iter().enumerate() {
+    for read in 0..program.ops.len() {
         starts.push(write);
-        if !dropped {
-            program.ops[write] = program.ops[read];
-            program.results[write] = program.results[read];
+        if !dropped(program, read) {
+            if read != write {
+                program.ops[write] = program.ops[read];
+                program.results[write] = program.results[read];
+            }
             write += 1;
         }
     }

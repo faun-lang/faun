@@ -15,6 +15,7 @@ enum Reads {
 struct Plan {
     parents: Vec<Option<(RegionId, usize)>>,
     reads: Vec<Reads>,
+    /// Instructions delayed into each arm, in reverse execution order.
     prefix: Vec<Vec<usize>>,
     moved: Vec<bool>,
     moves: usize,
@@ -27,27 +28,38 @@ struct Plan {
 const ROUNDS: usize = 4;
 
 pub(crate) fn sink(p: &mut Program) {
-    let mut bodies: Vec<_> = p.bodies().collect();
-    for _ in 0..ROUNDS {
-        let mut plan = Plan {
-            parents: vec![None; p.regions.len()],
-            reads: vec![Reads::None; p.values_count()],
-            prefix: vec![vec![]; p.regions.len()],
-            moved: vec![false; p.ops.len()],
-            moves: 0,
-            loops: vec![false; p.regions.len()],
-        };
-        // Only what one round moved can the next move further.
-        bodies.retain(|&body| {
+    let mut candidates = p.bodies().filter(|&body| branches(p, body)).peekable();
+    if candidates.peek().is_none() {
+        return;
+    }
+    let mut plan = Plan {
+        parents: vec![None; p.regions.len()],
+        reads: vec![Reads::None; p.values_count()],
+        prefix: vec![vec![]; p.regions.len()],
+        moved: vec![false; p.ops.len()],
+        moves: 0,
+        loops: vec![false; p.regions.len()],
+    };
+    for body in candidates {
+        for _ in 0..ROUNDS {
             let before = plan.moves;
             plan.visit(p, body);
-            plan.moves > before
-        });
-        if bodies.is_empty() {
-            return;
+            if plan.moves == before {
+                break;
+            }
         }
+    }
+    if plan.moves > 0 {
         plan.apply(p);
     }
+}
+
+fn branches(p: &Program, body: RegionId) -> bool {
+    p.ops(body).iter().any(|op| match *op {
+        Op::If { .. } => true,
+        Op::Loop { body, .. } => branches(p, body),
+        _ => false,
+    })
 }
 
 const fn delays(op: &Op) -> bool {
@@ -92,7 +104,7 @@ impl Plan {
     }
 
     fn destination(
-        &self,
+        &mut self,
         p: &Program,
         id: RegionId,
         at: usize,
@@ -104,7 +116,7 @@ impl Plan {
         let [result] = p.values(p.results[at]) else {
             return None;
         };
-        let Reads::One(reader) = self.reads[result.index()] else {
+        let Reads::One(reader) = std::mem::take(&mut self.reads[result.index()]) else {
             return None;
         };
         let arm = self.arm_within(id, reader)?;
@@ -126,38 +138,52 @@ impl Plan {
         }
         let mut barrier = region.ops.range().end;
         for at in region.ops.range().rev() {
-            let op = &p.ops[at];
-            let (mut here, mut preserves) = (id, super::common::keeps_memory(*op));
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    preserves = self.visit_child(p, (id, at), then_region);
-                    preserves &= self.visit_child(p, (id, at), else_region);
-                }
-                Op::Loop { body, .. } => {
-                    self.loops[body.index()] = true;
-                    self.visit_child(p, (id, at), body);
-                }
-                _ => {
-                    if let Some(arm) = self.destination(p, id, at, barrier) {
-                        self.moved[at] = true;
-                        self.moves += 1;
-                        self.prefix[arm.index()].push(at);
-                        here = arm;
-                    }
-                }
-            }
-            if !preserves {
+            if !self.moved[at] && !self.instruction(p, id, at, barrier) {
                 barrier = at;
             }
-            for value in p.operands(op) {
-                self.read(value, here);
+        }
+        // The parent adds new instructions only after both arms finish.
+        // A previous round's prefix can move deeper in this round. Every
+        // instruction eligible for delay preserves memory.
+        let mut prefix = std::mem::take(&mut self.prefix[id.index()]);
+        prefix.retain(|&at| {
+            let before = self.moves;
+            self.instruction(p, id, at, barrier);
+            self.moves == before
+        });
+        self.prefix[id.index()] = prefix;
+        barrier == region.ops.range().end
+    }
+
+    fn instruction(&mut self, p: &Program, id: RegionId, at: usize, barrier: usize) -> bool {
+        let op = &p.ops[at];
+        let (mut here, mut preserves) = (id, super::common::keeps_memory(*op));
+        match *op {
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => {
+                preserves = self.visit_child(p, (id, at), then_region);
+                preserves &= self.visit_child(p, (id, at), else_region);
+            }
+            Op::Loop { body, .. } => {
+                self.loops[body.index()] = true;
+                self.visit_child(p, (id, at), body);
+            }
+            _ => {
+                if let Some(arm) = self.destination(p, id, at, barrier) {
+                    self.moved[at] = true;
+                    self.moves += 1;
+                    self.prefix[arm.index()].push(at);
+                    here = arm;
+                }
             }
         }
-        barrier == region.ops.range().end
+        for value in p.operands(op) {
+            self.read(value, here);
+        }
+        preserves
     }
 
     fn visit_child(&mut self, p: &Program, parent: (RegionId, usize), child: RegionId) -> bool {
@@ -405,6 +431,44 @@ mod tests {
             [body, then_region, innermost, else_region].map(count),
             [0, 0, 1, 1]
         );
+    }
+
+    #[test]
+    fn delays_an_operand_before_the_instruction_already_in_the_arm() {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let x = b.constant(Class::Word, 1);
+            let first = b.binary(Binary::Add, x, x);
+            let result = b.if_one(
+                x,
+                Class::Word,
+                |b| {
+                    let second = b.binary(Binary::Sub, first, x);
+                    b.if_one(x, Class::Word, |_| second, |_| x)
+                },
+                |_| x,
+            );
+            b.ret(&[result]);
+        });
+        let expected = returned(&p, main);
+        sink(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(returned(&p, main), expected);
+        let (outer, _) = arms(&p, p.function(main).body().unwrap());
+        let (inner, _) = arms(&p, outer);
+        assert!(matches!(
+            p.ops(inner),
+            [
+                Op::Binary {
+                    op: Binary::Add,
+                    ..
+                },
+                Op::Binary {
+                    op: Binary::Sub,
+                    ..
+                }
+            ]
+        ));
     }
 
     #[test]

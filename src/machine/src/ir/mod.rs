@@ -101,6 +101,7 @@ mod late_steps;
 mod layout;
 mod legalize;
 mod liveness;
+mod local_values;
 mod lower;
 mod merge_ifs;
 mod model;

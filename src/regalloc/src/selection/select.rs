@@ -9,11 +9,11 @@ use faun_machine::ir::natural::Run;
 use faun_machine::ir::{
     Binary, Class, Direction, Exit, FrameLayout, FunctionId, Line, Offset, Op as SourceOp,
     Primitive, Program, RegionId, Relation, Slot, Terminator as SourceTerminator, ValueFacts,
-    ValueId, Width, float_reads, word_rotates as rotates,
+    ValueId, Width, word_rotates as rotates,
 };
 
 use super::addresses::linear_step;
-use super::arguments::{Passed, parameters};
+use super::arguments::Arguments;
 use super::in_turn::Asked;
 use super::{BlockDraft, Callee, Draft, Function, Immediate, Inst, Lends, Opcode, append, rounds};
 use crate::FunctionId as Owner;
@@ -149,8 +149,8 @@ pub struct Selector<'a, M: Machine> {
     passed_to_blocks: Vec<bool>,
     /// The locals of the function being selected.
     locals: FrameLayout,
-    /// Whether each value is read as a float.
-    float_reads: Vec<bool>,
+    /// Argument order and register counts for each function.
+    arguments: Vec<Arguments>,
     /// The words of stack arguments each function's caller reserves.
     room: Vec<usize>,
 }
@@ -773,7 +773,7 @@ pub fn select<M: Machine>(source: &Program, machine: M) -> Result<Selection<M>, 
         selector.draft.functions.push(Function {
             source: owner_of(source_id),
             entry: first,
-            stack_params: selector.passed(source_id, params).stacked.len(),
+            stack_params: selector.arguments[source_id.index()].stacked,
             stack_results: (function.returns.classes().len())
                 .saturating_sub(result_registers.len()),
             locals: selector.locals.bytes(),
@@ -816,15 +816,10 @@ impl<'a, M: Machine> Selector<'a, M> {
                 read.passed,
             )
         };
-        let float_reads = float_reads(source);
-        let stacked = |function| {
-            let params = parameters(source, function);
-            let passed = Passed::new::<M>(source, &float_reads, function, params);
-            passed.stacked.len()
-        };
+        let arguments = Arguments::of::<M>(source);
         Ok(Self {
-            room: super::stack_argument_room(source, stacked),
-            float_reads,
+            room: super::stack_argument_room(source, |id| arguments[id.index()].stacked),
+            arguments,
             source,
             machine,
             draft: Draft::new(widths),
@@ -842,23 +837,18 @@ impl<'a, M: Machine> Selector<'a, M> {
 }
 
 impl<M: Machine> Selector<'_, M> {
-    /// How `args` are passed to `function`.
-    fn passed(&self, function: FunctionId, args: &[ValueId]) -> Passed {
-        Passed::new::<M>(self.source, &self.float_reads, function, args)
-    }
-
     fn function_entry(
         &mut self,
         function: FunctionId,
         params: &[ValueId],
     ) -> Result<BlockId, String> {
-        let passed = self.passed(function, params);
-        let block = self.block(owner_of(function), &passed.registers);
+        let passed = self.arguments[function.index()].arrange(params);
+        let block = self.block(owner_of(function), passed.registers());
         let specs = &mut self.draft.blocks[block].param_specs;
         for (spec, &reg) in specs.iter_mut().zip(M::argument_registers(passed.floats)) {
             spec.constraint = Constraint::Fixed(reg);
         }
-        for (slot, &value) in passed.stacked.iter().enumerate() {
+        for (slot, &value) in passed.stacked().iter().enumerate() {
             self.emit(
                 block,
                 Opcode::LoadIncoming,
@@ -1111,8 +1101,8 @@ impl<M: Machine> Selector<'_, M> {
         function: FunctionId,
         args: &[ValueId],
     ) -> Result<(), String> {
-        let passed = self.passed(function, args);
-        for (slot, &value) in passed.stacked.iter().enumerate() {
+        let passed = self.arguments[function.index()].arrange(args);
+        for (slot, &value) in passed.stacked().iter().enumerate() {
             self.emit(
                 block,
                 Opcode::StoreIncoming,
@@ -1121,7 +1111,7 @@ impl<M: Machine> Selector<'_, M> {
                 stack_slot::<M>(slot)?,
             );
         }
-        let values = self.return_values(block, &passed.registers);
+        let values = self.return_values(block, passed.registers());
         self.terminate(
             block,
             Terminator::Return {
@@ -1462,8 +1452,8 @@ impl<M: Machine> Selector<'_, M> {
                         continue;
                     }
                     {
-                        let passed = self.passed(function, args);
-                        for (slot, &value) in passed.stacked.iter().enumerate() {
+                        let passed = self.arguments[function.index()].arrange(args);
+                        for (slot, &value) in passed.stacked().iter().enumerate() {
                             self.emit(
                                 block,
                                 Opcode::StoreOutgoing,
@@ -1489,7 +1479,7 @@ impl<M: Machine> Selector<'_, M> {
                             block,
                             Opcode::Call,
                             results.first().copied(),
-                            &passed.registers,
+                            passed.registers(),
                             Immediate::Function(Callee {
                                 function,
                                 lends,

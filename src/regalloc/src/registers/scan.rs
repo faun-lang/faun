@@ -1,6 +1,6 @@
 //! Chooses a register or memory for each live value at every point.
 //!
-//! The scan allocates one block at a time, in [`allocation_order`]. [`entry`]
+//! The scan allocates one block at a time, in [`Ordering`]. [`entry`]
 //! starts a block with its values where a predecessor left them, and
 //! [`loops`] adjusts this for a block that starts a loop. [`instruction`]
 //! then goes through the block. It puts each instruction's operands in
@@ -21,7 +21,7 @@ use barb::index::Range;
 
 use super::called::{Called, Clobbers};
 use super::distance::Distances;
-use super::order::allocation_order;
+use super::order::Ordering;
 use super::preferences::{Banks, Preferences, find_hazards, preferred_banks};
 use super::states::{Spot, States};
 use super::{BlockId, BlockPoints, Code, Constraint, Input, InstId, Point, Terminator, VReg};
@@ -89,10 +89,10 @@ pub(super) fn scan<R: Register>(input: Input<'_, R>) -> Result<Scanned<R>, Strin
     let mut walk = Walk::new(input);
     let mut reading = Reading::default();
     let mut entry = Entry::new();
-    let order = allocation_order(input.code, input.flow, &walk.wishes.heavy);
+    let mut order = Ordering::new(input.flow);
     for &function in input.flow.groups.iter().flatten() {
         let written = walk.enter_function(function);
-        for &block in &order[function.index()] {
+        for &block in order.blocks(function, &walk.wishes.heavy) {
             walk.allocate_block(
                 &input.liveness.blocks[block.index()],
                 &mut entry,

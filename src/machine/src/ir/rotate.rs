@@ -31,6 +31,7 @@
 //! headers were written twice, every program grew a little and only searches of
 //! a known length ran faster.
 
+use super::local_values::LocalValues;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
 
@@ -43,8 +44,11 @@ const HEADER: usize = 8;
 #[must_use]
 pub fn rotate(source: &Program) -> Program {
     let mut pass = Rotate {
-        known: known(source),
-        ..Rotate::default()
+        known: LocalValues::new(source),
+        pending: None,
+        rotating: Vec::new(),
+        depth: 0,
+        branches: 0,
     };
     rewrite::rebuild(source, &mut pass)
 }
@@ -77,37 +81,37 @@ impl ValueBounds {
 /// both, and a conversion keeps the bounds of its operand if its class can hold
 /// them. A counter starts as a constant zero but is converted to the class it
 /// counts in, and that class only says how far it can get.
-fn known(source: &Program) -> Vec<Option<ValueBounds>> {
-    let mut known = vec![None; source.values_count()];
-    for body in source.bodies() {
-        for (op, results) in source.walk_within(body) {
-            let &[result] = results else {
-                continue;
-            };
-            let own = source.class(result).facts().and_then(|facts| {
-                Some(ValueBounds {
-                    low: facts.low,
-                    high: facts.high?,
-                })
-            });
-            known[result.index()] = match *op {
-                Op::Constant { value } => Some(ValueBounds {
-                    low: value,
-                    high: value,
-                }),
-                Op::Convert { value } => match (known[value.index()], own) {
-                    (Some(inner), Some(outer))
-                        if outer.low <= inner.low && inner.high <= outer.high =>
-                    {
-                        Some(inner)
-                    }
-                    _ => own,
-                },
+fn known(source: &Program, body: RegionId, known: &mut LocalValues<ValueBounds>) {
+    known.clear();
+    for (op, results) in source.walk_within(body) {
+        let &[result] = results else {
+            continue;
+        };
+        let own = source.class(result).facts().and_then(|facts| {
+            Some(ValueBounds {
+                low: facts.low,
+                high: facts.high?,
+            })
+        });
+        let fact = match *op {
+            Op::Constant { value } => Some(ValueBounds {
+                low: value,
+                high: value,
+            }),
+            Op::Convert { value } => match (known.get(value).copied(), own) {
+                (Some(inner), Some(outer))
+                    if outer.low <= inner.low && inner.high <= outer.high =>
+                {
+                    Some(inner)
+                }
                 _ => own,
-            };
+            },
+            _ => own,
+        };
+        if let Some(fact) = fact {
+            known.insert(result, fact);
         }
     }
-    known
 }
 
 /// A loop body split into its header, test, answer and step.
@@ -154,16 +158,27 @@ struct ActiveLoop {
 }
 
 /// The loops being rewritten, and how many loops and branches the walk is in.
-#[derive(Default)]
 struct Rotate {
     rotating: Vec<ActiveLoop>,
     depth: usize,
     branches: usize,
-    /// The bounds that [`known`] found for the source program.
-    known: Vec<Option<ValueBounds>>,
+    /// Compute bounds on the first candidate loop in a function.
+    pending: Option<RegionId>,
+    known: LocalValues<ValueBounds>,
 }
 
 impl Pass for Rotate {
+    fn enter(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        _: &mut Builder,
+        id: super::FunctionId,
+        _: &[ValueId],
+    ) -> Option<Vec<ValueId>> {
+        self.pending = rebuild.source().function(id).body();
+        None
+    }
+
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         if matches!(op, Op::If { .. }) {
             self.branches += 1;
@@ -176,6 +191,9 @@ impl Pass for Rotate {
         };
         self.depth += 1;
         let found = shape(rebuild.source(), body).map(|shape| {
+            if let Some(function) = self.pending.take() {
+                known(rebuild.source(), function, &mut self.known);
+            }
             let step_when = matches!(shape.arms.exit_arm, ExitArm::Else);
             let test = if self.test_initial_condition(rebuild.source(), &shape, initial)
                 == Some(step_when)
@@ -261,7 +279,7 @@ impl Rotate {
                     high: *value,
                 }),
                 Some(_) => None,
-                None => self.known[value.index()].or_else(|| {
+                None => self.known.get(value).copied().or_else(|| {
                     let facts = source.class(value).facts()?;
                     Some(ValueBounds {
                         low: facts.low,
@@ -294,7 +312,7 @@ impl Rotate {
         let exit = source.region(shape.arms.exit);
         let done = |b: &mut Builder| {
             for (op, results) in source.walk(shape.arms.exit) {
-                rebuild.copy(b, *op, results, &mut Self::default());
+                rebuild.plain(b, *op, results);
             }
             let values = exit
                 .terminator

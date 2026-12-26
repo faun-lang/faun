@@ -56,7 +56,7 @@ pub(crate) fn common(mut program: Program) -> Program {
     for body in program.bodies() {
         pass.region(&program, body);
     }
-    pass.replacements.apply(&mut program);
+    pass.replacements.apply(&mut program, pass.canonical);
     program
 }
 

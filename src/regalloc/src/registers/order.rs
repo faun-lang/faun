@@ -13,86 +13,87 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
 
-use super::{BlockId, Code, Flow};
-use crate::Register;
+use super::{BlockId, Flow};
+use crate::FunctionId;
 
-/// The allocation order of each function's blocks. A block is `heavy` if
-/// it rarely runs or contains a call that overwrites most registers.
-pub(super) fn allocation_order<R: Register>(
-    code: &Code<R>,
-    flow: &Flow,
-    heavy: &[bool],
-) -> Vec<Vec<BlockId>> {
-    let mut functions: Vec<_> = flow
-        .functions
-        .iter()
-        .map(|blocks| Vec::with_capacity(blocks.len()))
-        .collect();
-    Ordering::new(flow, heavy).run(|block| {
-        functions[code.blocks[block].owner.index()].push(block);
-    });
-    functions
-}
-
-struct Ordering<'a> {
+/// Scratch for one function at a time. Blocks belong to just one function,
+/// so the block-indexed tables only need initialization once per scan.
+pub(super) struct Ordering<'a> {
     flow: &'a Flow,
-    heavy: &'a [bool],
-    /// Indexed by block, as are `waiting` and `released`.
     done: Vec<bool>,
-    /// The blocks to try again after each block is done.
-    waiting: Vec<Vec<BlockId>>,
-    /// Blocks that have an allocated predecessor and still wait for one that
-    /// is not heavy.
+    /// Each block heads a list of blocks to retry when it is done.
+    heads: Vec<usize>,
+    waiting: Vec<(BlockId, usize)>,
+    /// Blocks with an allocated predecessor that still wait for a light one.
     held: BTreeSet<BlockId>,
-    /// Blocks that no longer wait, because nothing else could be allocated
-    /// next.
-    released: Vec<bool>,
     ready: BinaryHeap<Reverse<BlockId>>,
+    order: Vec<BlockId>,
 }
 
 impl<'a> Ordering<'a> {
-    fn new(flow: &'a Flow, heavy: &'a [bool]) -> Self {
-        let count = heavy.len();
+    pub(super) fn new(flow: &'a Flow) -> Self {
+        let count = flow.incoming.len();
         Self {
             flow,
-            heavy,
             done: vec![false; count],
-            waiting: vec![Vec::new(); count],
+            heads: vec![usize::MAX; count],
+            waiting: Vec::new(),
             held: BTreeSet::new(),
-            released: vec![false; count],
             ready: BinaryHeap::new(),
+            order: Vec::new(),
         }
     }
 
-    fn run(mut self, mut emit: impl FnMut(BlockId)) {
-        let blocks = (0..self.done.len()).map(BlockId::at);
-        for block in blocks.clone() {
-            self.take(block, &mut emit);
+    /// A heavy block rarely runs or contains a call that overwrites most registers.
+    pub(super) fn blocks(&mut self, function: FunctionId, heavy: &[bool]) -> &[BlockId] {
+        let blocks = &self.flow.functions[function.index()];
+        // In forward-only code every predecessor has already been visited.
+        if blocks.len() <= 1
+            || blocks.iter().all(|&id| {
+                self.flow.incoming[id.index()]
+                    .iter()
+                    .all(|edge| edge.from < id)
+            })
+        {
+            return blocks;
+        }
+        self.waiting.clear();
+        self.order.clear();
+        for &block in blocks {
+            self.take(block, heavy, false);
         }
         while let Some(block) = self.held.pop_first() {
-            self.released[block.index()] = true;
-            self.take(block, &mut emit);
+            self.take(block, heavy, true);
         }
-        // The remaining blocks are unreachable.
-        blocks.filter(|block| !self.is_done(*block)).for_each(emit);
+        if self.order.len() < blocks.len() {
+            // The remaining blocks are unreachable.
+            self.order
+                .extend(blocks.iter().copied().filter(|id| !self.done[id.index()]));
+        }
+        &self.order
     }
 
-    /// Adds `start` to the order if it has nothing to wait for, and then the
-    /// blocks that were waiting for it.
-    fn take(&mut self, start: BlockId, emit: &mut impl FnMut(BlockId)) {
-        self.ready.push(Reverse(start));
+    /// Adds `start` if it has nothing to wait for, then retries its waiters.
+    fn take(&mut self, start: BlockId, heavy: &[bool], released: bool) {
+        if self.is_done(start) || (!released && self.wait(start, heavy)) {
+            return;
+        }
+        self.emit(start);
         while let Some(Reverse(block)) = self.ready.pop() {
-            if self.is_done(block) {
-                continue;
+            if !self.is_done(block) && !self.wait(block, heavy) {
+                self.emit(block);
             }
-            if self.wait(block) {
-                continue;
-            }
-            self.done[block.index()] = true;
-            self.held.remove(&block);
-            emit(block);
-            let waited = std::mem::take(&mut self.waiting[block.index()]);
-            self.ready.extend(waited.into_iter().map(Reverse));
+        }
+    }
+
+    fn emit(&mut self, block: BlockId) {
+        self.done[block.index()] = true;
+        self.held.remove(&block);
+        self.order.push(block);
+        let mut head = self.heads[block.index()];
+        while let Some(&(waiter, next)) = self.waiting.get(head) {
+            self.ready.push(Reverse(waiter));
+            head = next;
         }
     }
 
@@ -101,24 +102,24 @@ impl<'a> Ordering<'a> {
     }
 
     /// Wait for any predecessor, then a light one unless it closes a loop.
-    /// A released block needs only the first predecessor.
-    fn wait(&mut self, block: BlockId) -> bool {
+    fn wait(&mut self, block: BlockId, heavy: &[bool]) -> bool {
         let incoming = &self.flow.incoming[block.index()];
         let started = incoming.iter().any(|edge| self.is_done(edge.from));
         if started
-            && (self.released[block.index()]
-                || incoming
-                    .iter()
-                    .any(|edge| !self.heavy[edge.from.index()] && self.is_done(edge.from)))
+            && incoming
+                .iter()
+                .any(|edge| !heavy[edge.from.index()] && self.is_done(edge.from))
         {
             return false;
         }
         let mut waiting = false;
         for edge in incoming {
-            if started && (self.heavy[edge.from.index()] || edge.closes_loop) {
+            if started && (heavy[edge.from.index()] || edge.closes_loop) {
                 continue;
             }
-            self.waiting[edge.from.index()].push(block);
+            let head = &mut self.heads[edge.from.index()];
+            self.waiting.push((block, *head));
+            *head = self.waiting.len() - 1;
             waiting = true;
         }
         if started && waiting {
