@@ -2,7 +2,7 @@ use super::{
     BTreeMap, BufferSlice, Callee, Carried, Class, Fact, Formed, Known, Locals, LoweredValue,
     Lowering, Rc, ReturnValue, Storage, ValueId, byte_shaped, known_object, tagged, width,
 };
-use crate::ir::{Builder, KnownId, KnownLeaf, KnownLeaves, ListForm};
+use crate::ir::{Builder, KnownId, KnownLeaf, KnownLeaves, ListForm, ShapeId};
 
 pub(super) struct BindingValue {
     pub(super) fact: Option<Fact>,
@@ -12,12 +12,6 @@ pub(super) struct BindingValue {
 pub(super) enum BuildAt {
     Binding,
     FirstRead,
-}
-
-#[derive(Clone, Copy)]
-struct SequenceShape {
-    push: barb::CtorId,
-    recursive: usize,
 }
 
 /// A sequence has one nonrecursive field per step. Decode the spine once,
@@ -41,6 +35,24 @@ impl Sequence<'_> {
             Elements::Fields(fields) => fields.len(),
         }
     }
+}
+
+fn image_cell(b: &mut Builder, tag: u32, shape: ShapeId, leaves: Vec<KnownLeaf>) -> KnownId {
+    b.known_object(crate::ir::Known {
+        tag: Some(tag),
+        shape,
+        count: 1,
+        leaves: KnownLeaves::new(leaves),
+    })
+}
+
+fn image_buffer(b: &mut Builder, shape: ShapeId, count: u32, leaves: Vec<KnownLeaf>) -> KnownId {
+    b.known_object(crate::ir::Known {
+        tag: None,
+        shape,
+        count,
+        leaves: KnownLeaves::new(leaves),
+    })
 }
 
 fn known_list(form: ListForm, buffer: KnownId, count: u32) -> Rc<[KnownLeaf]> {
@@ -240,12 +252,7 @@ impl Lowering<'_> {
             Carried::Flat(_) => leaves(fields),
             Carried::One(Class::Cell(_)) => {
                 let shape = self.cell_shape(b, ctor);
-                let id = b.known_object(crate::ir::Known {
-                    tag: Some(self.barb.tag(ctor)),
-                    shape,
-                    count: 1,
-                    leaves: KnownLeaves::new(fields),
-                });
+                let id = image_cell(b, self.barb.tag(ctor), shape, fields);
                 leaves(vec![KnownLeaf::Object(id)])
             }
             Carried::One(_) if tagged(self.barb, owner) => {
@@ -276,12 +283,7 @@ impl Lowering<'_> {
         let element = usize::from(recursive == 0);
         if ctor == empty {
             let shape = self.element_shape(b, push, element);
-            let none = b.known_object(crate::ir::Known {
-                tag: None,
-                shape,
-                count: 0,
-                leaves: KnownLeaves::new(Vec::new()),
-            });
+            let none = image_buffer(b, shape, 0, Vec::new());
             let form = b.buffer_form(self.buffer(owner));
             let empty = known_list(form, none, 0);
             return Some(Rc::new(Formed::Leaves(empty)));
@@ -364,12 +366,7 @@ impl Lowering<'_> {
         let mut leaves: Vec<KnownLeaf> = elements.concat();
         leaves.extend(base.leaves.iter());
         let count = u32::try_from(elements.len()).ok()? + base.count;
-        let id = b.known_object(crate::ir::Known {
-            tag: None,
-            shape: base.shape,
-            count,
-            leaves: KnownLeaves::new(leaves),
-        });
+        let id = image_buffer(b, base.shape, count, leaves);
         Some(known_list(form, id, count).to_vec())
     }
 
@@ -658,7 +655,8 @@ impl Lowering<'_> {
         owner: barb::TypeId,
         spine: barb::SpineView<'_>,
     ) -> ValueId {
-        if let Some(id) = self.known_spine(b, owner, spine) {
+        let elements = spine.elements();
+        if let Some(id) = self.known_spine(b, owner, &elements) {
             return known_object(b, id, Class::Cell(self.cells(owner)));
         }
         let ty = self.cells(owner);
@@ -673,7 +671,7 @@ impl Lowering<'_> {
         let shape = self.cell_shape(b, empty);
         let mut rest = b.cell(ty, self.barb.tag(empty), shape, &[]);
         let shape = self.cell_shape(b, push);
-        for fields in spine.elements().iter().rev() {
+        for fields in elements.iter().rev() {
             let mut values = Vec::new();
             for at in 0..=fields.len() {
                 if at == recursive {
@@ -694,7 +692,7 @@ impl Lowering<'_> {
         &self,
         b: &mut Builder,
         owner: barb::TypeId,
-        spine: barb::SpineView<'_>,
+        elements: &[Vec<barb::Constant<'_>>],
     ) -> Option<KnownId> {
         let barb::TypeShape::Spine {
             empty,
@@ -704,49 +702,25 @@ impl Lowering<'_> {
         else {
             unreachable!("a spine constant held as one value has a wide step");
         };
-        if self.stores_text(push) && !spine.elements().is_empty() {
+        if self.stores_text(push) && !elements.is_empty() {
             return None;
         }
         let shape = self.cell_shape(b, empty);
-        let mut rest = b.known_object(crate::ir::Known {
-            tag: Some(self.barb.tag(empty)),
-            shape,
-            count: 1,
-            leaves: KnownLeaves::new(Vec::new()),
-        });
+        let mut rest = image_cell(b, self.barb.tag(empty), shape, Vec::new());
         let shape = self.cell_shape(b, push);
-        for fields in spine.elements().iter().rev() {
-            let leaves =
-                self.known_spine_fields(b, SequenceShape { push, recursive }, fields, rest)?;
-            rest = b.known_object(crate::ir::Known {
-                tag: Some(self.barb.tag(push)),
-                shape,
-                count: 1,
-                leaves: KnownLeaves::new(leaves),
-            });
+        for fields in elements.iter().rev() {
+            let mut leaves = Vec::new();
+            for at in 0..=fields.len() {
+                if at == recursive {
+                    leaves.push(KnownLeaf::Object(rest));
+                } else if let Some(carried) = self.field_carried(push, at) {
+                    let field = fields[at - usize::from(at > recursive)];
+                    self.known_field(b, carried, field, &mut leaves)?;
+                }
+            }
+            rest = image_cell(b, self.barb.tag(push), shape, leaves);
         }
         Some(rest)
-    }
-
-    fn known_spine_fields(
-        &self,
-        b: &mut Builder,
-        SequenceShape { push, recursive }: SequenceShape,
-        fields: &[barb::Constant<'_>],
-        rest: KnownId,
-    ) -> Option<Vec<KnownLeaf>> {
-        let mut leaves = Vec::new();
-        for at in 0..=fields.len() {
-            if at == recursive {
-                leaves.push(KnownLeaf::Object(rest));
-                continue;
-            }
-            let field = fields[at - usize::from(at > recursive)];
-            if let Some(carried) = self.field_carried(push, at) {
-                self.known_field(b, carried, field, &mut leaves)?;
-            }
-        }
-        Some(leaves)
     }
 
     fn static_fields(
@@ -811,12 +785,12 @@ impl Lowering<'_> {
         let mut leaves = Vec::new();
         self.known_fields(b, ctor, &mut leaves)?;
         let shape = self.cell_shape(b, ctor.constructor());
-        Some(b.known_object(crate::ir::Known {
-            tag: Some(self.barb.tag(ctor.constructor())),
+        Some(image_cell(
+            b,
+            self.barb.tag(ctor.constructor()),
             shape,
-            count: 1,
-            leaves: KnownLeaves::new(leaves),
-        }))
+            leaves,
+        ))
     }
 
     fn known_value(
@@ -838,7 +812,7 @@ impl Lowering<'_> {
                 Err(barb::TooWide) => KnownLeaf::Natural(number.to_biguint().to_bytes_le().into()),
             },
             barb::ConstantView::Spine(spine) => {
-                KnownLeaf::Object(self.known_spine(b, value.owner(), spine)?)
+                KnownLeaf::Object(self.known_spine(b, value.owner(), &spine.elements())?)
             }
         })
     }
@@ -925,12 +899,11 @@ impl Lowering<'_> {
                     Some(leaf) => leaf,
                     None if class.is_object() => {
                         let empty = b.shape(&[]);
-                        KnownLeaf::Object(b.known_object(crate::ir::Known {
-                            tag: class.is_cell().then_some(0),
-                            shape: empty,
-                            count: u32::from(class.is_cell()),
-                            leaves: KnownLeaves::new(Vec::new()),
-                        }))
+                        KnownLeaf::Object(if class.is_cell() {
+                            image_cell(b, 0, empty, Vec::new())
+                        } else {
+                            image_buffer(b, empty, 0, Vec::new())
+                        })
                     }
                     // As for a value built at run time: packing reads it.
                     None => KnownLeaf::Number(class.facts().map_or(0, |bounds| bounds.low)),
@@ -988,12 +961,7 @@ impl Lowering<'_> {
             }
         }
         let count = u32::try_from(sequence.len()).ok()?;
-        let buffer = b.known_object(crate::ir::Known {
-            tag: None,
-            shape,
-            count,
-            leaves: KnownLeaves::new(leaves),
-        });
+        let buffer = image_buffer(b, shape, count, leaves);
         Some((buffer, count))
     }
 
