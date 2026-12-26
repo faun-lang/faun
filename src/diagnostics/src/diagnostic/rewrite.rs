@@ -11,6 +11,7 @@ const SHORT: usize = 40;
 
 /// A help that ends in `code`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
 pub struct Rewrite {
     pub(crate) help: String,
     pub(crate) code: Vec<Piece>,

@@ -12,13 +12,11 @@ pub struct MissingImport {
     pub literal: Option<&'static str>,
 }
 
-#[must_use]
 pub fn unknown(owner: &str, tag: &str) -> Message {
     Message::new(format!("type `{owner}` has no constructor `{tag}`")).with_one_fix()
 }
 
 /// `tag` is written where a `Result` is needed.
-#[must_use]
 pub fn wrap_in_error(error: Message, tag: &str) -> Message {
     error.help(format!("return it in an `Error`: `Error({tag})`"))
 }
@@ -27,7 +25,6 @@ pub fn wrap_in_error(error: Message, tag: &str) -> Message {
 const FEW: usize = 6;
 
 /// Adds a note that lists the type's constructors, unless there are many.
-#[must_use]
 pub fn name_constructors(error: Message, constructors: &[&str]) -> Message {
     match constructors {
         [] => error,
@@ -86,7 +83,6 @@ impl Sealed<'_> {
     }
 }
 
-#[must_use]
 pub fn private(constructor: &str, sealed: Sealed<'_>) -> Message {
     sealed.advise(Message::new(format!(
         "constructor `{constructor}` is private to {}",
@@ -96,19 +92,16 @@ pub fn private(constructor: &str, sealed: Sealed<'_>) -> Message {
 
 /// The type has no such constructor, and its module does not export the ones
 /// that it has.
-#[must_use]
 pub fn name_no_constructor(error: Message, sealed: Sealed<'_>) -> Message {
     sealed.explain(error)
 }
 
-#[must_use]
 pub fn not_imported(constructor: &str, missing: &MissingImport) -> Message {
     import_constructor(Message::new(not_imported_text(constructor)), missing)
 }
 
 /// Adds to `error` that the constructor is not imported, which is probably the
 /// cause.
-#[must_use]
 pub fn because_not_imported(
     error: PassError,
     constructor: &str,
@@ -163,7 +156,6 @@ pub struct OwnedWord<'a> {
     pub found: &'a str,
 }
 
-#[must_use]
 pub fn owned_word(
     OwnedWord {
         word,

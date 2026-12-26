@@ -5,7 +5,6 @@ use super::fixes::Fix;
 use crate::diagnostic::{Advised, Message};
 
 /// A block in braces. `line` is its code if that is a single value.
-#[must_use]
 pub fn block_in_braces(line: Option<&str>) -> Message {
     let error = Message::new("this block needs parentheses, not braces");
     match line {
@@ -14,7 +13,6 @@ pub fn block_in_braces(line: Option<&str>) -> Message {
     }
 }
 
-#[must_use]
 pub fn discarded_value(fix: Fix) -> Message {
     let error = Message::new("this expression's result is discarded").label("unused");
     fix.of(error)
@@ -22,7 +20,6 @@ pub fn discarded_value(fix: Fix) -> Message {
 
 /// `name.method(…)` on a line of its own. The author may expect it to change
 /// `name`.
-#[must_use]
 pub fn discarded_method(name: &str, call: &str) -> Message {
     let error = Message::new("this expression's result is discarded")
         .label("unused")
@@ -35,14 +32,12 @@ pub fn discarded_method(name: &str, call: &str) -> Message {
     error.help(format!("bind the result: `{name} = {call}`"))
 }
 
-#[must_use]
 pub fn binding_outside_block() -> Message {
     Message::new("this body needs parentheses to contain a binding")
         .help("write a body of several lines in parentheses: `-> ( … )`")
 }
 
 /// `expect a = b`. `written` is the comparison with `==`.
-#[must_use]
 pub fn expect_with_equals(written: Option<&str>) -> Message {
     let written = written.unwrap_or("a == b");
     Message::new("this `expect` needs `==`, not `=`")
@@ -50,7 +45,6 @@ pub fn expect_with_equals(written: Option<&str>) -> Message {
 }
 
 /// `name : Type = value`.
-#[must_use]
 pub fn binding_with_type(name: &str, value: Option<&str>) -> Message {
     let value = value.unwrap_or("…");
     Message::new("this binding cannot have a type")
@@ -58,14 +52,12 @@ pub fn binding_with_type(name: &str, value: Option<&str>) -> Message {
 }
 
 /// `name = value else …`.
-#[must_use]
 pub fn binding_with_else() -> Message {
     Message::new("this binding cannot have an `else`")
         .help("bind the value on this line, and test it on the next")
 }
 
 /// `pattern = value else early_return`.
-#[must_use]
 pub fn pattern_with_else(pattern: &str, value: &str, early_return: Option<&str>) -> Message {
     let early_return = early_return.unwrap_or("return …");
     Message::new("this binding cannot have an `else`").help(format!(
@@ -74,7 +66,6 @@ pub fn pattern_with_else(pattern: &str, value: &str, early_return: Option<&str>)
 }
 
 /// `record.path = value`.
-#[must_use]
 pub fn field_bound_again(record: &str, path: &str, value: Option<&str>) -> Message {
     let value = value.unwrap_or("…");
     Message::new(format!("this binding cannot change `{record}.{path}`")).help(format!(
@@ -82,7 +73,6 @@ pub fn field_bound_again(record: &str, path: &str, value: Option<&str>) -> Messa
     ))
 }
 
-#[must_use]
 pub fn definition_in_block() -> Message {
     Message::new("this block cannot contain a definition")
         .help("define the function outside the block")
@@ -90,7 +80,6 @@ pub fn definition_in_block() -> Message {
 
 /// `f = |a, b| …` in a block. `read` lists the names from outside the lambda
 /// that its body reads.
-#[must_use]
 pub fn lambda_with_name(function: NamedFunction<'_>, read: &[&str], calls_effect: bool) -> Message {
     let NamedFunction {
         name,
@@ -112,19 +101,16 @@ pub fn lambda_with_name(function: NamedFunction<'_>, read: &[&str], calls_effect
         ))
 }
 
-#[must_use]
 pub fn type_in_block() -> Message {
     Message::new("this block cannot contain a type's definition")
         .help("define the type outside the block")
 }
 
-#[must_use]
 pub fn signature_in_block() -> Message {
     Message::new("this block cannot contain a signature")
         .help("remove it: the types of a block's names are inferred")
 }
 
-#[must_use]
 pub fn expect_in_block(condition: Option<&str>) -> Message {
     let condition = condition.unwrap_or("condition");
     Message::new("this `expect` cannot be inside a body")
@@ -135,7 +121,6 @@ pub fn expect_in_block(condition: Option<&str>) -> Message {
 }
 
 /// `import name` or `export {…}` as a block's line.
-#[must_use]
 pub fn module_line_in_block(keyword: &str) -> Message {
     Message::new(format!("this `{keyword}` cannot be inside a body"))
         .help("move it to the top of the file")
@@ -157,14 +142,12 @@ impl BlockLine {
     }
 }
 
-#[must_use]
 pub fn line_in_tuple(line: BlockLine) -> Message {
     let line = line.noun();
     Message::new(format!("this tuple cannot contain {line}"))
         .help("write it on its own line, above the tuple")
 }
 
-#[must_use]
 pub fn line_in_pattern(line: BlockLine) -> Message {
     let line = line.noun();
     Message::new(format!("this arm's pattern cannot contain {line}"))

@@ -14,7 +14,6 @@ pub enum Called<'a> {
     Constructor(&'a str),
 }
 
-#[must_use]
 pub fn miscounted(called: Called<'_>, expected: usize, written: usize) -> Message {
     let written = given(written);
     let arguments = || counted(expected, "argument");
@@ -36,12 +35,10 @@ pub struct ExtraArgument {
     pub ty: String,
 }
 
-#[must_use]
 pub fn extra_arguments(error: PassError, extra: &[ExtraArgument]) -> PassError {
     remove_extra_arguments(mark_extra_arguments(error, extra), extra.len())
 }
 
-#[must_use]
 pub fn mark_extra_arguments(error: PassError, extra: &[ExtraArgument]) -> PassError {
     extra.iter().fold(error, |error, ExtraArgument { at, ty }| {
         let label = if ty == "_" {
@@ -53,7 +50,6 @@ pub fn mark_extra_arguments(error: PassError, extra: &[ExtraArgument]) -> PassEr
     })
 }
 
-#[must_use]
 pub fn remove_extra_arguments(error: PassError, count: usize) -> PassError {
     error.help(if count == 1 {
         "remove the extra argument"
@@ -64,7 +60,6 @@ pub fn remove_extra_arguments(error: PassError, count: usize) -> PassError {
 
 /// Suggests `m.get(k).ok_or(0)` for `m.get(k, 0)`. `call` is the code
 /// `m.get(k`, and `fallback` is `0`.
-#[must_use]
 pub fn fallback_after(call: Span, fallback: Span) -> Rewrite {
     Rewrite {
         help: "give the value for an `Error` to `ok_or`".to_owned(),
@@ -78,7 +73,6 @@ pub fn fallback_after(call: Span, fallback: Span) -> Rewrite {
 }
 
 /// The lambda at `lambda` is before `value` in a call of the method `name`.
-#[must_use]
 pub fn lambda_last(lambda: ModuleSite, name: &str, value: Span) -> PassError {
     Message::new(format!("`{name}` takes its function last"))
         .at(lambda.module, lambda.span)
@@ -96,7 +90,6 @@ pub fn lambda_last(lambda: ModuleSite, name: &str, value: Span) -> PassError {
 
 /// `dbg` takes one argument. The call has none if `extra` is empty. Otherwise
 /// `extra` has the places of the arguments after the first.
-#[must_use]
 pub fn miscounted_dbg(callee: ModuleSite, extra: &[ModuleSite]) -> PassError {
     let given = if extra.is_empty() { 0 } else { extra.len() + 1 };
     let error = miscounted(Called::Named("dbg"), 1, given).at(callee.module, callee.span);
@@ -113,7 +106,6 @@ pub fn miscounted_dbg(callee: ModuleSite, extra: &[ModuleSite]) -> PassError {
     extra_arguments(error, &extra)
 }
 
-#[must_use]
 pub fn dbg_as_callback() -> Message {
     Message::new("`dbg` cannot be passed as a function")
         .note("`dbg` writes the code of its argument, so each needs a call of its own")
@@ -136,7 +128,6 @@ pub struct MissingArguments<'a> {
     pub at: &'a [usize],
 }
 
-#[must_use]
 pub fn missing_arguments(
     error: PassError,
     MissingArguments {
@@ -181,7 +172,6 @@ pub fn missing_arguments(
 }
 
 /// The constructor `name`, which takes one record, is given its fields.
-#[must_use]
 pub fn one_record(error: PassError, name: &str, fields: &[(&str, String)]) -> PassError {
     let fields: Vec<String> = fields
         .iter()
@@ -193,7 +183,6 @@ pub fn one_record(error: PassError, name: &str, fields: &[(&str, String)]) -> Pa
     ))
 }
 
-#[must_use]
 pub fn suggest_builder(error: PassError, function: &str) -> PassError {
     error.help(format!(
         "to build the record a field at a time, write `{function}.{{…}}`"
@@ -202,7 +191,6 @@ pub fn suggest_builder(error: PassError, function: &str) -> PassError {
 
 /// Suggests `|x| f(a, x)` for `f(a)`. `callee` and `given` are the code of the
 /// call. The parameter's name is one that `given` does not contain.
-#[must_use]
 pub fn pass_rest_later(
     error: PassError,
     callee: &str,
@@ -230,7 +218,6 @@ pub(crate) fn parameter_names(name: &str, count: usize) -> String {
 }
 
 /// `arguments` runs from the first argument to the last.
-#[must_use]
 pub fn one_tuple(callee: Span, arguments: Span) -> Rewrite {
     Rewrite {
         help: "pass one tuple".to_owned(),
@@ -243,7 +230,6 @@ pub fn one_tuple(callee: Span, arguments: Span) -> Rewrite {
     }
 }
 
-#[must_use]
 pub fn tuple_parts(callee: Span, tuple: Span) -> Rewrite {
     Rewrite {
         help: "pass the tuple's parts".to_owned(),
@@ -251,7 +237,6 @@ pub fn tuple_parts(callee: Span, tuple: Span) -> Rewrite {
     }
 }
 
-#[must_use]
 pub fn destructured_tuple(tuple: Span, parts: usize) -> Rewrite {
     Rewrite {
         help: "destructure the tuple, then pass its parts".to_owned(),
@@ -262,7 +247,6 @@ pub fn destructured_tuple(tuple: Span, parts: usize) -> Rewrite {
     }
 }
 
-#[must_use]
 pub fn not_a_function(ty: &str) -> Message {
     Message::new(format!(
         "this value is {}, not a function",
@@ -281,7 +265,6 @@ fn callback_takes(parameters: usize, arguments: usize) -> Message {
     ))
 }
 
-#[must_use]
 pub fn miscounted_callback(parameters: usize, arguments: usize) -> Message {
     let error = callback_takes(parameters, arguments);
     match NAMES.get(..arguments) {
@@ -295,7 +278,6 @@ pub fn miscounted_callback(parameters: usize, arguments: usize) -> Message {
 }
 
 /// The callback takes several values, and is passed one tuple of them.
-#[must_use]
 pub fn callback_takes_members(callback: ModuleSite, parameters: usize) -> PassError {
     let error = callback_takes(parameters, 1).at(callback.module, callback.span);
     let Some(names) = NAMES.get(..parameters) else {
@@ -357,7 +339,6 @@ impl Callee<'_> {
 }
 
 /// `position` counts from one, and is `None` for the only argument.
-#[must_use]
 pub fn because_of_callee(
     error: PassError,
     callee: Callee<'_>,
@@ -386,7 +367,6 @@ impl WrongArgument {
     }
 }
 
-#[must_use]
 pub fn wrong_arguments(callee: Callee<'_>, wrong: &[WrongArgument]) -> PassError {
     let [before @ .., last] = wrong else {
         unreachable!("an argument is wrong")
@@ -425,7 +405,6 @@ pub struct FieldReader<'a> {
     pub passed: &'a str,
 }
 
-#[must_use]
 pub fn reads_fields(
     error: PassError,
     FieldReader {
@@ -459,7 +438,6 @@ pub struct BuiltField<'a> {
     pub function: Option<&'a str>,
 }
 
-#[must_use]
 pub fn built_field(
     BuiltField {
         field,
@@ -481,7 +459,6 @@ pub fn built_field(
     ))
 }
 
-#[must_use]
 pub fn miscounted_builder(function: Option<&str>, parameters: usize) -> Message {
     let parameters = counted(parameters, "argument");
     Message::new(function.map_or_else(
@@ -493,7 +470,6 @@ pub fn miscounted_builder(function: Option<&str>, parameters: usize) -> Message 
 }
 
 /// A member with no parameters is called.
-#[must_use]
 pub fn value_called(name: &str) -> Message {
     Message::new(format!("`{name}` is a value, not a function"))
         .help(format!("remove the parentheses: `{name}`"))
@@ -501,7 +477,6 @@ pub fn value_called(name: &str) -> Message {
 
 /// `name(x)`, where the module defines `name = …` and the call passes `count`
 /// arguments.
-#[must_use]
 pub fn value_called_with(name: &str, count: usize) -> Message {
     let parameters = NAMES
         .get(..count)
@@ -512,7 +487,6 @@ pub fn value_called_with(name: &str, count: usize) -> Message {
 }
 
 /// A member with parameters is used without a call.
-#[must_use]
 pub fn function_uncalled(name: &str) -> Message {
     Message::new(format!("`{name}` is a function, not a value"))
         .help(format!("call it: `{name}(…)`"))

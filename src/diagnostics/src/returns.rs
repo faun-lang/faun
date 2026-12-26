@@ -3,14 +3,12 @@
 use crate::Span;
 use crate::diagnostic::{Advised, Message, ModuleSite, PassError, Piece, Rewrite, with_article};
 
-#[must_use]
 pub fn expectation_tries() -> Message {
     Message::new("`?` cannot return early from an `expect`")
         .help("compare the whole `Result`: `result.map(f) == Ok(value)`")
 }
 
 /// A body with a `?` returns `returned`, which is not a `Result`.
-#[must_use]
 pub fn body_without_result(returned: &str) -> Message {
     if returned == "[]" {
         return Message::new("`?` can return an `Error` early, but this body never returns")
@@ -23,7 +21,6 @@ pub fn body_without_result(returned: &str) -> Message {
 }
 
 /// A `?` follows a value of the type `ty`.
-#[must_use]
 pub fn not_a_result(ty: &str) -> Message {
     Message::new(format!(
         "this value is {}, not a `Result`",
@@ -33,7 +30,6 @@ pub fn not_a_result(ty: &str) -> Message {
 }
 
 /// A `?` returns an `Error` of another type than the body does.
-#[must_use]
 pub fn returns_other_error(found: &str, expected: &str) -> Message {
     Message::new(format!(
         "this `?` returns {} error, not {} error",
@@ -42,7 +38,6 @@ pub fn returns_other_error(found: &str, expected: &str) -> Message {
     ))
 }
 
-#[must_use]
 pub fn convert_error(result: Span) -> Rewrite {
     Rewrite {
         help: "convert the error first".to_owned(),
@@ -50,12 +45,10 @@ pub fn convert_error(result: Span) -> Rewrite {
     }
 }
 
-#[must_use]
 pub fn returns_error_early(error: PassError) -> PassError {
     error.note("`?` returns an `Error` early from this body")
 }
 
-#[must_use]
 pub fn because_of_question_mark(
     error: PassError,
     ModuleSite { module, span }: ModuleSite,
@@ -63,7 +56,6 @@ pub fn because_of_question_mark(
     error.also(module, span, "this `?` can return an `Error`")
 }
 
-#[must_use]
 pub fn return_result_itself(error: PassError) -> PassError {
     error
         .unrewritten()
@@ -72,7 +64,6 @@ pub fn return_result_itself(error: PassError) -> PassError {
 }
 
 /// The error of `result` has a tag that the signature does not name.
-#[must_use]
 pub fn name_or_convert_error(error: PassError, result: Span) -> PassError {
     error.rewritten(Rewrite {
         help: "name the tag in the signature, or replace the error".to_owned(),
@@ -81,13 +72,11 @@ pub fn name_or_convert_error(error: PassError, result: Span) -> PassError {
 }
 
 /// A line that is only `value?` drops the value.
-#[must_use]
 pub fn bind_value(error: PassError) -> PassError {
     error.help("bind the value, to `_` where nothing reads it: `_ = …`")
 }
 
 /// A body returns a value, but its type is `[]`, so it should never return.
-#[must_use]
 pub fn end_without_returning(error: PassError) -> PassError {
     error.help("end the body with a call that never returns, such as `host.exit!(0)`")
 }

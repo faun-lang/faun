@@ -25,7 +25,6 @@ pub enum LiteralElaborationError {
 }
 
 impl LiteralElaborationError {
-    #[must_use]
     pub fn at(&self, module: ModuleId, span: Span) -> PassError {
         Message::from(self).at(module, span)
     }
@@ -103,7 +102,6 @@ pub struct OutOfRange<'a> {
 }
 
 impl OutOfRange<'_> {
-    #[must_use]
     pub fn at(self, at: ModuleSite) -> PassError {
         let Self { exact, name, most } = self;
         // A longer number would only show that it is far too large.
@@ -127,7 +125,6 @@ impl OutOfRange<'_> {
 }
 
 /// The code at `used` gave `value`, the name of a number, the type `ty`.
-#[must_use]
 pub fn decided_by(error: PassError, value: &str, ty: &str, used: ModuleSite) -> PassError {
     let label = format!("this use makes `{value}` a `{ty}`");
     error
@@ -144,7 +141,6 @@ pub enum NumeralForm {
 
 /// A numeral is used at a type that is not a number. `name` is the type's name,
 /// if it has one.
-#[must_use]
 pub fn not_numeric(name: Option<&str>, form: NumeralForm) -> Message {
     let error = name.map_or_else(
         || Message::new("this number cannot have the type it is used at"),
@@ -160,7 +156,6 @@ const EVALUATED_CONVERSION: &str = "the compiler evaluates it to read the number
 
 /// `conversion` here and below is a function that the type itself defines, such
 /// as `Percent.from_nat`.
-#[must_use]
 pub fn conversion_needs_run_time(conversion: &str, written: &str) -> Message {
     Message::new(format!(
         "`{conversion}({written})` needs a value from run time"
@@ -168,7 +163,6 @@ pub fn conversion_needs_run_time(conversion: &str, written: &str) -> Message {
     .note(EVALUATED_CONVERSION)
 }
 
-#[must_use]
 pub fn conversion_takes_too_long(conversion: &str, written: &str) -> Message {
     Message::new(format!(
         "`{conversion}({written})` takes too long to evaluate"
@@ -176,14 +170,12 @@ pub fn conversion_takes_too_long(conversion: &str, written: &str) -> Message {
     .note(EVALUATED_CONVERSION)
 }
 
-#[must_use]
 pub fn unreadable_conversion(conversion: &str, written: &str) -> Message {
     Message::new(format!(
         "`{conversion}({written})` returns a value the compiler cannot write as a number"
     ))
 }
 
-#[must_use]
 pub fn conversion_of_own_numeral(conversion: &str) -> Message {
     Message::new(format!(
         "`{conversion}` cannot use a number of its own type"
@@ -191,7 +183,6 @@ pub fn conversion_of_own_numeral(conversion: &str) -> Message {
     .note(format!("the compiler runs `{conversion}` to read one"))
 }
 
-#[must_use]
 pub fn oversized_list(count: usize, target: &str, longest: u64) -> Message {
     Message::new(format!(
         "this list has {count} elements, but one on {target} has at most {longest}"

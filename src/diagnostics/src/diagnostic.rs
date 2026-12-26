@@ -226,6 +226,7 @@ pub struct SiteLabel {
 /// The text and the advice of an error that has no location yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+#[must_use]
 pub struct Message {
     pub text: String,
     pub advice: Box<Advice>,
@@ -239,7 +240,6 @@ impl Message {
         }
     }
 
-    #[must_use]
     pub fn at(self, module: crate::ModuleId, span: Span) -> PassError {
         PassError {
             message: self.text,
@@ -250,14 +250,12 @@ impl Message {
         }
     }
 
-    #[must_use]
     pub fn at_source(self, source: &Source, span: Span) -> Diagnostic {
         Diagnostic::new(self.text)
             .at(source, span)
             .advised(*self.advice)
     }
 
-    #[must_use]
     pub fn without_place(self) -> Diagnostic {
         Diagnostic::new(self.text).advised(*self.advice)
     }
@@ -273,6 +271,7 @@ impl HasAdvice for Message {
 /// source text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+#[must_use]
 pub struct PassError {
     pub message: String,
     pub at: ModuleSite,
@@ -284,7 +283,6 @@ pub struct PassError {
 }
 
 impl PassError {
-    #[must_use]
     pub(crate) fn also(
         mut self,
         module: crate::ModuleId,
@@ -300,32 +298,27 @@ impl PassError {
 
     /// Adds a help that shows the marked code with `suffix` after it. For the
     /// code `xs.size` and the suffix `()`, it shows `xs.size()`.
-    #[must_use]
     pub(crate) fn complete(self, help: impl Into<String>, suffix: impl Into<String>) -> Self {
         let code = vec![Piece::Source(self.at.span), Piece::Text(suffix.into())];
         self.rewrite(help, code)
     }
 
     /// Adds a help that ends with `code`, in place of any earlier rewrite.
-    #[must_use]
     pub(crate) fn rewrite(self, help: impl Into<String>, code: Vec<Piece>) -> Self {
         let help = help.into();
         self.rewritten(Rewrite { help, code })
     }
 
-    #[must_use]
     pub fn rewritten(mut self, rewrite: Rewrite) -> Self {
         self.rewrite = Some(Box::new(rewrite));
         self
     }
 
-    #[must_use]
     pub(crate) fn unrewritten(mut self) -> Self {
         self.rewrite = None;
         self
     }
 
-    #[must_use]
     pub(crate) fn retitled(mut self, message: impl Into<String>) -> Self {
         self.message = checked(message, MESSAGE);
         self
@@ -373,7 +366,6 @@ pub fn defect(rule: impl Into<String>) -> Defect {
 }
 
 impl Defect {
-    #[must_use]
     pub fn at(self, ModuleSite { module, span }: ModuleSite) -> PassError {
         let mut error = Message::new("this code triggers a compiler bug").at(module, span);
         error.advice.notes.push(self.rule);
@@ -475,6 +467,7 @@ pub enum Severity {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+#[must_use]
 pub struct Diagnostic {
     pub severity: Severity,
     pub message: String,
@@ -496,7 +489,6 @@ impl Diagnostic {
     ///
     /// # Panics
     /// Panics in a debug build if the message breaks a rule that is checked.
-    #[must_use]
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             severity: Severity::Error,
@@ -508,27 +500,23 @@ impl Diagnostic {
         }
     }
 
-    #[must_use]
     pub const fn into_warning(mut self) -> Self {
         self.severity = Severity::Warning;
         self
     }
 
     /// Reports a broken rule of a stage that has no source locations.
-    #[must_use]
     pub fn compiler_bug(rule: impl Into<String>) -> Self {
         let mut diagnostic = Self::new("this program triggers a compiler bug");
         diagnostic.notes.push(rule.into());
         diagnostic.help(REPORT_BUG)
     }
 
-    #[must_use]
     pub fn at(self, source: &Source, span: Span) -> Self {
         let location = Location::of(source, span);
         self.at_location(location)
     }
 
-    #[must_use]
     pub fn at_location(mut self, location: Location) -> Self {
         let primary = Label {
             location,
@@ -544,12 +532,10 @@ impl Diagnostic {
     }
 
     /// Adds a location, unless the diagnostic already has one.
-    #[must_use]
     pub fn or_at(self, source: &Source, span: Span) -> Self {
         self.or_at_location(Location::of(source, span))
     }
 
-    #[must_use]
     pub fn or_at_location(self, location: Location) -> Self {
         if self.labels.is_empty() {
             self.at_location(location)
@@ -559,7 +545,6 @@ impl Diagnostic {
     }
 
     /// Sets the text of the primary label. Does nothing without a location.
-    #[must_use]
     pub(crate) fn label(mut self, text: impl Into<String>) -> Self {
         if let Some(primary) = self.labels.first_mut() {
             primary.text = checked(text, DETAIL);
@@ -567,7 +552,6 @@ impl Diagnostic {
         self
     }
 
-    #[must_use]
     pub(crate) fn advised(self, advice: Advice) -> Self {
         let mut diagnostic = self.label(advice.label);
         if let (Some(types), Some(primary)) = (advice.types, diagnostic.labels.first_mut()) {
@@ -585,14 +569,12 @@ impl Diagnostic {
     ///
     /// # Panics
     /// Panics as [`Self::new`] does.
-    #[must_use]
     pub fn secondary(self, source: &Source, span: Span, text: impl Into<String>) -> Self {
         let location = Location::of(source, span);
         self.secondary_at(location, text)
     }
 
     /// Does nothing if the error has no location yet.
-    #[must_use]
     pub(crate) fn secondary_at(mut self, location: Location, text: impl Into<String>) -> Self {
         if !self.labels.is_empty() {
             let text = checked(text, DETAIL);
@@ -611,7 +593,6 @@ impl Diagnostic {
     }
 
     /// Paths beneath `base` become relative.
-    #[must_use]
     pub fn relative_to(mut self, base: &Path) -> Self {
         for label in &mut self.labels {
             label.location.make_relative_to(base);
@@ -629,7 +610,6 @@ impl Diagnostic {
     ///
     /// # Panics
     /// Panics as [`Self::new`] does.
-    #[must_use]
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(checked(note, DETAIL));
         self
@@ -639,7 +619,6 @@ impl Diagnostic {
     ///
     /// # Panics
     /// Panics as [`Self::new`] does.
-    #[must_use]
     pub fn help(mut self, help: impl Into<String>) -> Self {
         self.help.push(checked(help, DETAIL));
         self

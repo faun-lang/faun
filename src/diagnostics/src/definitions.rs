@@ -5,7 +5,6 @@ use crate::diagnostic::{Advised, Message, ModuleSite, PassError};
 
 /// `reads` lists the values that lead from `name` back to itself, and ends with
 /// `name`.
-#[must_use]
 pub fn circular_value(name: &str, reads: &[&str]) -> Message {
     let error = Message::new(format!("value `{name}` needs itself"));
     if reads.len() == 1 {
@@ -17,7 +16,6 @@ pub fn circular_value(name: &str, reads: &[&str]) -> Message {
 }
 
 /// `expected` is a type `member` could be derived with.
-#[must_use]
 pub fn underivable(member: &str, expected: &str) -> Message {
     Message::new(format!(
         "the compiler cannot derive `{member}` with this type"
@@ -28,7 +26,6 @@ pub fn underivable(member: &str, expected: &str) -> Message {
     ))
 }
 
-#[must_use]
 pub fn equals_and_compare(type_name: &str) -> Message {
     Message::new(format!(
         "`{type_name}` declares both `equals` and `compare`"
@@ -37,7 +34,6 @@ pub fn equals_and_compare(type_name: &str) -> Message {
     .help("remove `equals`")
 }
 
-#[must_use]
 pub fn compare_returns_order(type_name: &str) -> Message {
     Message::new(format!(
         "`compare` of `{type_name}` needs to return an `Order`"
@@ -46,7 +42,6 @@ pub fn compare_returns_order(type_name: &str) -> Message {
     .help("return `Lt`, `Eq` or `Gt`, or give the method another name")
 }
 
-#[must_use]
 pub fn growing_recursion(name: &str) -> Message {
     Message::new(format!(
         "this recursive call uses `{name}` at a larger type"
@@ -55,7 +50,6 @@ pub fn growing_recursion(name: &str) -> Message {
     .help(format!("pass `{name}` arguments of the same types"))
 }
 
-#[must_use]
 pub fn undetermined_bound(name: &str, member: &str) -> Message {
     Message::new(format!(
         "`{name}` bounds `{member}` with a type that no call determines"
@@ -63,7 +57,6 @@ pub fn undetermined_bound(name: &str, member: &str) -> Message {
     .help("name each of the bound's types in a parameter or the result")
 }
 
-#[must_use]
 pub fn needs_signature(name: &str) -> Message {
     Message::new(format!("`{name}` needs a signature"))
         .label("the compiler cannot infer a type here")
@@ -72,7 +65,6 @@ pub fn needs_signature(name: &str) -> Message {
 
 /// `error` is in a dependency. This also marks the definition in the reader's
 /// own package that needs that code.
-#[must_use]
 pub fn needed_by(definition: ModuleSite, error: PassError) -> PassError {
     error.also(
         definition.module,

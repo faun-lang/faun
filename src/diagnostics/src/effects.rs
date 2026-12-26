@@ -8,7 +8,6 @@ pub(crate) const CALLBACK_HELP: &str =
 
 /// The arrow in the type of `name` does not fit the name. A name that ends with
 /// `!` needs `=>`, and any other name needs `->`.
-#[must_use]
 pub fn wrong_arrow(name: &str) -> Message {
     if name.ends_with('!') {
         Message::new(format!("the type of `{name}` needs `=>`, not `->`"))
@@ -29,7 +28,6 @@ pub(crate) fn pure_by_name(name: &str) -> String {
     format!("`{name}` is pure, since its name does not end in `!`")
 }
 
-#[must_use]
 pub fn named_as_effect(error: PassError, ModuleSite { module, span }: ModuleSite) -> PassError {
     error.also(module, span, "named as an effect here")
 }
@@ -42,7 +40,6 @@ pub enum CallbackMark<'a> {
     Name(&'a str),
 }
 
-#[must_use]
 pub fn unmarked_callback(at: ModuleSite, mark: CallbackMark<'_>, marked: ModuleSite) -> PassError {
     let (help, label) = match mark {
         CallbackMark::Type => (
@@ -60,7 +57,6 @@ pub fn unmarked_callback(at: ModuleSite, mark: CallbackMark<'_>, marked: ModuleS
         .also(marked.module, marked.span, label)
 }
 
-#[must_use]
 pub fn effect_as_value(effect: &str) -> Message {
     Message::new(format!("`{effect}` is an effect, not a value"))
         .help(format!("call it: `{effect}(…)`"))
@@ -91,7 +87,6 @@ pub enum PureCode<'a> {
     Lambda(Option<&'a str>),
 }
 
-#[must_use]
 pub fn in_pure_code(effect: &str, by: EffectUse, code: PureCode<'_>) -> Message {
     let verb = by.verb();
     match code {

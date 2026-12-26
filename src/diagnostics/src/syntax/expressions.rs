@@ -9,7 +9,6 @@ pub type Operands<'a> = Option<[&'a str; 3]>;
 const LETTERS: [&str; 3] = ["a", "b", "c"];
 
 /// `a < b < c`. A `Bool` has no order, so neither grouping could be meant.
-#[must_use]
 pub fn comparison_of_comparison(first: &str, second: &str, operands: Operands<'_>) -> Message {
     let [a, b, c] = operands.unwrap_or(LETTERS);
     Message::new(format!("`{second}` cannot compare the result of `{first}`"))
@@ -17,7 +16,6 @@ pub fn comparison_of_comparison(first: &str, second: &str, operands: Operands<'_
 }
 
 /// `a == b == c`. A `Bool` can be compared, so either reading could be meant.
-#[must_use]
 pub fn equality_of_equality(first: &str, second: &str, operands: Operands<'_>) -> Message {
     let [a, b, c] = operands.unwrap_or(LETTERS);
     Message::new(format!("`{second}` cannot compare the result of `{first}`")).help(format!(
@@ -34,7 +32,6 @@ pub enum Ordering {
 }
 
 /// `a < b == c`. A `Bool` has no order, so only the ordering can be grouped.
-#[must_use]
 pub fn ordering_beside_equality(
     first: &str,
     second: &str,
@@ -48,7 +45,6 @@ pub fn ordering_beside_equality(
     })
 }
 
-#[must_use]
 pub fn operators_need_parentheses(first: &str, second: &str, operands: Operands<'_>) -> Message {
     let [a, b, c] = operands.unwrap_or(LETTERS);
     Message::new(format!("`{first}` beside `{second}` needs parentheses")).help(format!(
@@ -58,7 +54,6 @@ pub fn operators_need_parentheses(first: &str, second: &str, operands: Operands<
 
 /// `a << b << c`. The right operand of a shift is a count, so the help groups
 /// the shifts from the left.
-#[must_use]
 pub fn repeated_shift(shift: &str, operands: Operands<'_>) -> Message {
     let [a, b, c] = operands.unwrap_or(LETTERS);
     Message::new(format!("`{shift}` beside `{shift}` needs parentheses"))
@@ -66,18 +61,15 @@ pub fn repeated_shift(shift: &str, operands: Operands<'_>) -> Message {
 }
 
 /// `()` as a value.
-#[must_use]
 pub fn empty_parentheses() -> Message {
     Message::new("`()` is not a value").help("write the empty record: `{}`")
 }
 
-#[must_use]
 pub fn lambda_needs_parameter() -> Message {
     Message::new("this lambda needs a parameter")
         .help("write `_` for a parameter it does not use: `|_| …`")
 }
 
-#[must_use]
 pub fn lambda_outside_call() -> Message {
     Message::new("this lambda is not an argument of a call")
         .help("define a function, and call it here: `name(x) -> …`")
@@ -90,7 +82,6 @@ pub enum Member<'a> {
     Method(&'a str),
 }
 
-#[must_use]
 pub fn section_outside_call(member: Member<'_>) -> Message {
     let (name, member) = match member {
         Member::Field(name) => (name, name.to_owned()),
@@ -104,7 +95,6 @@ pub fn section_outside_call(member: Member<'_>) -> Message {
 }
 
 /// `.0`.
-#[must_use]
 pub fn section_by_position(position: &str) -> Message {
     let (pattern, name) = position_pattern(position);
     Message::new(format!("`.{position}` does not read a member of a tuple"))
@@ -120,7 +110,6 @@ pub struct SectionLambda<'a> {
     pub section: &'a str,
 }
 
-#[must_use]
 pub fn section_with_operator(operator: &str, lambda: Option<SectionLambda<'_>>) -> Message {
     let error = Message::new(format!("this short lambda cannot contain `{operator}`"));
     match lambda {
@@ -132,7 +121,6 @@ pub fn section_with_operator(operator: &str, lambda: Option<SectionLambda<'_>>) 
 }
 
 /// `(a,)`, as a value or a type, where `alone` is `(a)`.
-#[must_use]
 pub fn tuple_of_one(alone: Option<&str>) -> Message {
     let error = Message::new("this tuple has only one member");
     match alone {
@@ -155,7 +143,6 @@ pub enum RangeEnd<'a> {
 
 /// `is_listed` is true where the range was probably meant as a list of numbers,
 /// such as `[0..n]`.
-#[must_use]
 pub fn range_of_values(end: RangeEnd<'_>, is_listed: bool) -> Message {
     let error = match end {
         RangeEnd::First { first, .. } => {
@@ -187,7 +174,6 @@ pub fn range_of_values(end: RangeEnd<'_>, is_listed: bool) -> Message {
     })
 }
 
-#[must_use]
 pub fn field_needs_value(path: &str) -> Message {
     Message::new(format!("field `{path}` needs a value"))
         .help(format!("write its value after `:`: `{path}: …`"))

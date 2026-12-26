@@ -16,7 +16,6 @@ pub enum Literal {
     Character,
 }
 
-#[must_use]
 pub fn cannot_be(literal: Literal, ty: &str) -> Message {
     let ty = with_article(ty);
     Message::new(match literal {
@@ -25,7 +24,6 @@ pub fn cannot_be(literal: Literal, ty: &str) -> Message {
     })
 }
 
-#[must_use]
 pub fn mismatch(literal: Literal, expected: &str) -> Message {
     cannot_be(literal, expected).label(match literal {
         Literal::Numeral => format!("expected `{expected}`, found a number"),
@@ -35,23 +33,19 @@ pub fn mismatch(literal: Literal, expected: &str) -> Message {
 
 /// The marked code has the type of a numeral that it gets through a name or a
 /// generic function, and `expected` is not a number's type.
-#[must_use]
 pub fn carried_mismatch(expected: &str) -> Message {
     Message::new(MISMATCHED).label(format!("expected `{expected}`, found a number"))
 }
 
-#[must_use]
 pub fn integer_cannot_be(ty: &str) -> Message {
     cannot_be(Literal::Numeral, ty).note(NUMERAL_NOTE)
 }
 
-#[must_use]
 pub fn decimal_cannot_be(ty: &str) -> Message {
     cannot_be(Literal::Numeral, ty).note(DECIMAL_NOTE)
 }
 
 /// `definition` is used at the type `ty`.
-#[must_use]
 pub fn needs_numeral_type(definition: &str, ty: &str) -> Message {
     Message::new(format!(
         "`{definition}` needs a number, not {}",
@@ -60,7 +54,6 @@ pub fn needs_numeral_type(definition: &str, ty: &str) -> Message {
     .note(NUMERAL_NOTE)
 }
 
-#[must_use]
 pub fn needs_point(numeral: &str, float: &str) -> Message {
     Message::new(format!(
         "this number needs a decimal point or an exponent to be an `{float}`"
@@ -68,14 +61,12 @@ pub fn needs_point(numeral: &str, float: &str) -> Message {
     .help(format!("write a decimal point: `{numeral}.0`"))
 }
 
-#[must_use]
 pub fn would_be(error: PassError, ModuleSite { module, span }: ModuleSite, ty: &str) -> PassError {
     let label = format!("this number would be {}", with_article(ty));
     error.also(module, span, label)
 }
 
 /// `definition` is called at the marked place, where its numeral is a `ty`.
-#[must_use]
 pub fn because_of_call(
     error: PassError,
     ModuleSite { module, span }: ModuleSite,
@@ -86,7 +77,6 @@ pub fn because_of_call(
     error.also(module, span, label)
 }
 
-#[must_use]
 pub fn defaults_to(
     error: PassError,
     ModuleSite { module, span }: ModuleSite,
@@ -95,22 +85,18 @@ pub fn defaults_to(
     error.also(module, span, format!("this number defaults to `{ty}`"))
 }
 
-#[must_use]
 pub fn because_of_numeral_types(error: PassError) -> PassError {
     error.note(NUMERAL_NOTE)
 }
 
-#[must_use]
 pub fn no_value_has_type(error: PassError) -> PassError {
     error.note("no value has type `[]`")
 }
 
-#[must_use]
 pub fn build_from_nat(error: PassError, ty: &str, numeral: &str) -> PassError {
     error.help(format!("build one from a `Nat`: `{ty}.of_nat({numeral})`"))
 }
 
-#[must_use]
 pub fn quoted_numeral(numeral: Span) -> Rewrite {
     let quote = || Piece::text("\"");
     Rewrite {
@@ -119,7 +105,6 @@ pub fn quoted_numeral(numeral: Span) -> Rewrite {
     }
 }
 
-#[must_use]
 pub fn quoted_character(character: char) -> Rewrite {
     Rewrite {
         help: "write a string".to_owned(),
@@ -130,7 +115,6 @@ pub fn quoted_character(character: char) -> Rewrite {
 /// A numeral is used where the type is a type variable, which may have no name.
 /// The caller chooses that type, so the value has to be a parameter or a member
 /// that a bound names.
-#[must_use]
 pub fn integer_on_variable(variable: Option<&str>, value: Option<usize>) -> Message {
     const WORDS: [&str; 11] = [
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
@@ -140,7 +124,6 @@ pub fn integer_on_variable(variable: Option<&str>, value: Option<usize>) -> Mess
     take_as_parameter(error, variable, example.unwrap_or("value"))
 }
 
-#[must_use]
 pub fn decimal_on_variable(variable: Option<&str>) -> Message {
     let error = beyond_variable("number", variable).note(DECIMAL_NOTE);
     take_as_parameter(error, variable, "half")
@@ -162,7 +145,6 @@ fn take_as_parameter(error: Message, variable: Option<&str>, example: &str) -> M
     ))
 }
 
-#[must_use]
 pub fn negative_on_variable(variable: Option<&str>) -> Message {
     let error = beyond_variable("negative number", variable);
     let variable = variable.unwrap_or("a");
