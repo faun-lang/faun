@@ -201,6 +201,20 @@ impl<R: Register> Code<R> {
         &self.block_param_specs[self.blocks[block].params.range()]
     }
 
+    /// Defer blocks containing a direct call to a function in the program.
+    pub fn defer_calls(&mut self, is_call: impl Fn(InstId) -> bool) {
+        self.deferred = self
+            .blocks
+            .iter()
+            .map(|block| {
+                self.order[block.instructions.range()]
+                    .iter()
+                    .copied()
+                    .any(&is_call)
+            })
+            .collect();
+    }
+
     /// The values that an edge passes, one for each parameter of its target.
     /// Keeps the results of each call in their registers until they are named.
     ///

@@ -227,28 +227,18 @@ impl<X: Copy + Eq, R> Selected<X, R> {
             functions,
             registers,
             copy_scratch,
-            deferred: self.call_blocks(),
+            deferred: Vec::new(),
             rounds: self.rounds.clone(),
         };
+        code.defer_calls(|id| {
+            let inst = self.instructions[id];
+            matches!(
+                (inst.opcode, inst.immediate),
+                (Opcode::Call, Immediate::Function(_))
+            )
+        });
         code.reserve_call_results(|id| self.instructions[id].opcode == Opcode::CallResult);
         code
-    }
-
-    /// Blocks containing a direct call to a function in the program.
-    #[must_use]
-    fn call_blocks(&self) -> Vec<bool> {
-        self.blocks
-            .iter()
-            .map(|block| {
-                self.order[block.instructions.range()].iter().any(|&id| {
-                    let inst = self.instructions[id];
-                    matches!(
-                        (inst.opcode, inst.immediate),
-                        (Opcode::Call, Immediate::Function(_))
-                    )
-                })
-            })
-            .collect()
     }
 }
 
@@ -1670,15 +1660,22 @@ impl<M: Machine> Selector<'_, M> {
     }
 }
 
-struct Flattened<R: 'static> {
-    order: Vec<InstId>,
-    block_params: Vec<VReg>,
-    block_param_specs: Vec<OperandSpec<R>>,
-    blocks: Pool<BlockId, Block<R>>,
+#[derive(Debug)]
+pub struct Flattened<R: 'static> {
+    pub order: Vec<InstId>,
+    pub block_params: Vec<VReg>,
+    pub block_param_specs: Vec<OperandSpec<R>>,
+    pub blocks: Pool<BlockId, Block<R>>,
 }
 
 /// Lays each block's parameters, specs and instructions end to end.
-fn flatten<R: Copy>(
+///
+/// # Errors
+/// Returns an error for a block without a terminator.
+///
+/// # Panics
+/// Panics if block parameters and their specs differ in length.
+pub fn flatten<R: Copy>(
     drafts: Pool<BlockId, BlockDraft<R>>,
     target: &str,
 ) -> Result<Flattened<R>, String> {

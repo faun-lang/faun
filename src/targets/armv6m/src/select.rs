@@ -14,12 +14,11 @@ use faun_machine::ir::{
     Relation, Terminator as SourceTerminator, ValueFacts, ValueId, Width,
 };
 use faun_regalloc::registers::{self, BlockId, Constraint, InstId, VReg};
-use faun_regalloc::selection::stack_argument_room;
+use faun_regalloc::selection::{BlockDraft, append, flatten, owner_of, stack_argument_room, vreg};
 use faun_regalloc::{FunctionId as Owner, RegSet};
 
 type OperandSpec = registers::OperandSpec<Reg>;
 pub(crate) type Terminator = registers::Terminator<Reg>;
-pub(crate) type Block = registers::Block<Reg>;
 
 pub(crate) const WORD_BITS: u16 = 32;
 const WORD_BYTES: i32 = 4;
@@ -147,15 +146,6 @@ pub(crate) struct Selected {
     pub(crate) reads: Vec<u32>,
 }
 
-#[derive(Debug)]
-struct BlockDraft {
-    owner: Owner,
-    params: Vec<VReg>,
-    constraints: Vec<Constraint<Reg>>,
-    instructions: Vec<InstId>,
-    terminator: Option<Terminator>,
-}
-
 #[derive(Clone, Copy, Default)]
 struct Flow {
     join: Option<BlockId>,
@@ -181,31 +171,12 @@ struct Selector<'a> {
     values: usize,
     operands: Vec<VReg>,
     instructions: Pool<InstId, Inst>,
-    blocks: Pool<BlockId, BlockDraft>,
+    blocks: Pool<BlockId, BlockDraft<Reg>>,
     functions: Vec<registers::Function>,
     /// The locals of the function being selected.
     locals: FrameLayout,
     /// The words of stack arguments each function's caller reserves.
     room: Vec<usize>,
-}
-
-fn push_block(code: &mut registers::Code<Reg>, draft: &BlockDraft) {
-    let specs: Vec<OperandSpec> = draft
-        .constraints
-        .iter()
-        .map(|&constraint| spec(constraint))
-        .collect();
-    append(&mut code.block_param_specs, &specs);
-    code.blocks.push(Block {
-        owner: draft.owner,
-        params: append(&mut code.block_params, &draft.params),
-        instructions: append(&mut code.order, &draft.instructions),
-        terminator: draft.terminator.expect("every block is terminated"),
-    });
-}
-
-pub(crate) fn owner_of(function: FunctionId) -> Owner {
-    Owner::at(function.index())
 }
 
 /// For each function, the words of stack arguments its caller reserves.
@@ -313,9 +284,9 @@ impl Selector<'_> {
         let params = source.values(source.region(body).params);
         let in_registers = params.len().min(CALL_REGISTERS.len());
         let entry = self.block(owner, &params[..in_registers]);
-        self.blocks[entry].constraints = CALL_REGISTERS[..in_registers]
+        self.blocks[entry].param_specs = CALL_REGISTERS[..in_registers]
             .iter()
-            .map(|&reg| Constraint::Fixed(reg))
+            .map(|&reg| spec(Constraint::Fixed(reg)))
             .collect();
         for (slot, &param) in params[in_registers..].iter().enumerate() {
             self.emit(
@@ -335,8 +306,9 @@ impl Selector<'_> {
     fn block(&mut self, owner: Owner, params: &[ValueId]) -> BlockId {
         self.blocks.push(BlockDraft {
             owner,
-            params: params.iter().map(|param| VReg::at(param.index())).collect(),
-            constraints: vec![Constraint::Any; params.len()],
+            params: params.iter().copied().map(vreg).collect(),
+            param_specs: vec![spec(Constraint::Any); params.len()],
+            rounds: registers::Rounds::Few,
             instructions: Vec::new(),
             terminator: None,
         })
@@ -364,7 +336,7 @@ impl Selector<'_> {
 
     fn read(&mut self, block: BlockId, value: ValueId) -> VReg {
         let Some(literal) = self.constant(value) else {
-            return VReg::at(self.resolve(value).index());
+            return vreg(self.resolve(value));
         };
         let copy = self.fresh();
         self.push(block, Operation::Constant(literal), Some(copy), &[]);
@@ -386,7 +358,7 @@ impl Selector<'_> {
         operands: &[ValueId],
     ) {
         let operands = self.read_all(block, operands);
-        let result = result.map(|result| VReg::at(result.index()));
+        let result = result.map(vreg);
         self.push(block, operation, result, &operands);
     }
 
@@ -736,30 +708,23 @@ impl Selector<'_> {
             .iter()
             .map(|inst| allocator_inst(inst, &mut specs))
             .collect();
+        let layout = flatten(self.blocks, "ARMv6-M").expect("every block is terminated");
         let mut code = registers::Code {
             values: self.values,
             operands: self.operands,
             instructions,
             specs,
-            order: Vec::new(),
-            block_params: Vec::new(),
-            block_param_specs: Vec::new(),
-            blocks: Pool::default(),
+            order: layout.order,
+            block_params: layout.block_params,
+            block_param_specs: layout.block_param_specs,
+            blocks: layout.blocks,
             functions: self.functions,
             registers: ALLOCATABLE.to_vec(),
             copy_scratch: crate::assembler::SCRATCH,
-            deferred: Vec::with_capacity(self.blocks.len()),
+            deferred: Vec::new(),
             rounds: Vec::new(),
         };
-        for draft in self.blocks {
-            code.deferred.push(
-                draft
-                    .instructions
-                    .iter()
-                    .any(|&id| matches!(self.instructions[id].operation, Operation::Call(_))),
-            );
-            push_block(&mut code, &draft);
-        }
+        code.defer_calls(|id| matches!(self.instructions[id].operation, Operation::Call(_)));
         code.reserve_call_results(|id| {
             matches!(self.instructions[id].operation, Operation::CallResult(_))
         });
@@ -780,12 +745,6 @@ const fn bytes(offset: Offset) -> i32 {
 
 fn slot_number(slot: usize) -> u32 {
     u32::try_from(slot).expect("a call passes fewer than four billion words")
-}
-
-fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
-    let range = Range::of(pool.len(), values.len());
-    pool.extend_from_slice(values);
-    range
 }
 
 fn spec(constraint: Constraint<Reg>) -> OperandSpec {
