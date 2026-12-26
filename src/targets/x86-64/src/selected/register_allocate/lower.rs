@@ -21,7 +21,7 @@ use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
 use faun_machine::ir::{Direction, Line, Offset, Program, ValueFacts, ValueId, Width};
 use faun_regalloc::FunctionId;
 use faun_regalloc::lowering::{Assigned, Frame, Labels, Side, Uses};
-use faun_regalloc::parallel_copy::{self, MovePlan};
+use faun_regalloc::parallel_copy;
 use faun_regalloc::selection::{Lends, Machine as _};
 
 type Place = parallel_copy::Place<Reg>;
@@ -229,7 +229,8 @@ impl<'a> Lowering<'a> {
                     self.open_frame(function);
                 }
             }
-            self.emit_stores(layout.entry);
+            let owner = block.owner;
+            self.emit_stores(layout.entry, owner);
             for points in &layout.instructions {
                 // An instruction a later step wrote, such as a constant
                 // loaded again, is at the line of the one before it.
@@ -237,13 +238,13 @@ impl<'a> Lowering<'a> {
                 if line.is_some() {
                     self.asm.write_at(line);
                 }
-                self.emit_plan(&self.code.setup_moves(points)?, points.early);
-                self.emit_plan(&self.code.late_moves(points, Side::Before)?, points.late);
-                self.emit_instruction(points)?;
-                self.emit_plan(&self.code.late_moves(points, Side::After)?, points.late);
-                self.emit_stores(points.late);
+                self.emit_moves(self.code.setup_moves(points)?.moves(), owner);
+                self.emit_moves(self.code.late_moves(points, Side::Before)?.moves(), owner);
+                self.emit_instruction(points, owner)?;
+                self.emit_moves(self.code.late_moves(points, Side::After)?.moves(), owner);
+                self.emit_stores(points.late, owner);
             }
-            self.emit_plan(&self.code.moves_at(layout.terminator)?, layout.terminator);
+            self.emit_moves(self.code.moves_at(layout.terminator)?.moves(), owner);
             self.emit_terminator(layout, block.terminator, next, entry)?;
         }
         if let Some(epilogue) = self.exit_epilogue {
@@ -549,26 +550,15 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn emit_stores(&mut self, point: Point) {
-        let stores: Vec<_> = self.allocation.stores_at(point).collect();
-        if stores.is_empty() {
-            return;
-        }
-        let owner = self.code.owner_at(point);
-        for (reg, slot) in stores {
+    fn emit_stores(&mut self, point: Point, owner: FunctionId) {
+        for (reg, slot) in self.allocation.stores_at(point) {
             self.asm.store_slot(reg, self.local_slot(owner, slot));
-        }
-    }
-
-    fn emit_plan(&mut self, plan: &MovePlan<Reg>, at: Point) {
-        if !plan.moves().is_empty() {
-            self.emit_moves_keeping(plan.moves(), self.code.owner_at(at));
         }
     }
 
     /// The allocation keeps only the moves into memory that write something a
     /// slot does not already hold.
-    fn emit_moves_keeping(&mut self, moves: &[Move], owner: FunctionId) {
+    fn emit_moves(&mut self, moves: &[Move], owner: FunctionId) {
         let mut at = 0;
         while at < moves.len() {
             if let Some(swapped) = exchanged_cycle(&moves[at..]) {
@@ -609,7 +599,7 @@ impl<'a> Lowering<'a> {
         clippy::cognitive_complexity,
         reason = "predates the complexity limit and is still to split"
     )]
-    fn emit_instruction(&mut self, points: &InstPoints) -> Result<(), String> {
+    fn emit_instruction(&mut self, points: &InstPoints, owner: FunctionId) -> Result<(), String> {
         let inst = self.selected.instructions[points.instruction];
         let uses = &self.allocation.operands[inst.operands.range()];
         let reg = |at: usize| match uses[at] {
@@ -700,7 +690,6 @@ impl<'a> Lowering<'a> {
                 }
             }
             (Opcode::FrameAddress, Immediate::Integer(offset)) => {
-                let owner = self.code.owner_at(points.late);
                 let frame = self.frames[owner.index()];
                 let plus = u64::from(frame.outgoing + frame.order.words()) * 8 + offset;
                 let plus = i32::try_from(plus).map_err(|_| "x86 local is out of reach")?;
@@ -960,7 +949,6 @@ impl<'a> Lowering<'a> {
                 | Opcode::StoreOutgoing,
                 Immediate::Slot(slot),
             ) => {
-                let owner = self.code.owner_at(points.late);
                 let incoming = matches!(inst.opcode, Opcode::LoadIncoming | Opcode::StoreIncoming);
                 let slot = FrameSlot::at(
                     slot + if incoming {
@@ -1436,7 +1424,7 @@ impl<'a> Lowering<'a> {
         }
         let moves = self.code.edge_moves(from, target)?;
         let owner = self.selected.blocks[from].owner;
-        self.emit_moves_keeping(moves, owner);
+        self.emit_moves(moves, owner);
         if self.opened[from.index()] && !self.opened[target.index()] {
             self.close_frame(owner);
         }

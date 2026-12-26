@@ -25,7 +25,7 @@ use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::FrameSlot;
 use faun_regalloc::FunctionId;
 use faun_regalloc::lowering::{Assigned, Frame, Labels, Side, Uses};
-use faun_regalloc::parallel_copy::{Move, MovePlan, Place};
+use faun_regalloc::parallel_copy::{Move, Place};
 use faun_regalloc::selection::{Lends, Machine as _};
 
 type PlannedMove = Move<Reg>;
@@ -192,15 +192,16 @@ impl<'a> Lowering<'a> {
                     self.open_frame(function);
                 }
             }
-            self.emit_stores(layout.entry);
+            let owner = block.owner;
+            self.emit_stores(layout.entry, owner);
             for points in &layout.instructions {
-                self.emit_plan(&self.code.setup_moves(points)?, points.early);
-                self.emit_plan(&self.code.late_moves(points, Side::Before)?, points.late);
-                self.emit_instruction(points)?;
-                self.emit_plan(&self.code.late_moves(points, Side::After)?, points.late);
-                self.emit_stores(points.late);
+                self.emit_moves(self.code.setup_moves(points)?.moves(), owner);
+                self.emit_moves(self.code.late_moves(points, Side::Before)?.moves(), owner);
+                self.emit_instruction(points, owner)?;
+                self.emit_moves(self.code.late_moves(points, Side::After)?.moves(), owner);
+                self.emit_stores(points.late, owner);
             }
-            self.emit_plan(&self.code.moves_at(layout.terminator)?, layout.terminator);
+            self.emit_moves(self.code.moves_at(layout.terminator)?.moves(), owner);
             self.emit_terminator(layout, block.terminator, next, entry)?;
         }
         self.asm.finish()
@@ -629,13 +630,8 @@ impl<'a> Lowering<'a> {
         calls > usize::from(self.tail_calls[layout.block.index()])
     }
 
-    fn emit_stores(&mut self, point: Point) {
-        let stores: Vec<_> = self.allocation.stores_at(point).collect();
-        if stores.is_empty() {
-            return;
-        }
-        let owner = self.code.owner_at(point);
-        for (reg, slot) in stores {
+    fn emit_stores(&mut self, point: Point, owner: FunctionId) {
+        for (reg, slot) in self.allocation.stores_at(point) {
             let offset = self.frame_offset(owner, slot);
             self.asm.store(MemWidth::B64, reg, Reg::SP, offset);
         }
@@ -643,12 +639,6 @@ impl<'a> Lowering<'a> {
 
     fn frame_offset(&self, owner: FunctionId, slot: FrameSlot) -> i64 {
         self.word_offset(owner, self.frames[owner.index()].order.slot(slot))
-    }
-
-    fn emit_plan(&mut self, plan: &MovePlan<Reg>, at: Point) {
-        if !plan.moves().is_empty() {
-            self.emit_moves(plan.moves(), self.code.owner_at(at));
-        }
     }
 
     fn emit_moves(&mut self, moves: &[PlannedMove], owner: FunctionId) {
@@ -696,7 +686,7 @@ impl<'a> Lowering<'a> {
         clippy::cognitive_complexity,
         reason = "predates the complexity limit and is still to split"
     )]
-    fn emit_instruction(&mut self, points: &InstPoints) -> Result<(), String> {
+    fn emit_instruction(&mut self, points: &InstPoints, owner: FunctionId) -> Result<(), String> {
         let inst = self.selected.instructions[points.instruction];
         let operands = &self.selected.operands[inst.operands.range()];
         let uses = &self.allocation.operands[inst.operands.range()];
@@ -767,7 +757,6 @@ impl<'a> Lowering<'a> {
                 });
             }
             (Opcode::FrameAddress, Immediate::Integer(offset)) => {
-                let owner = self.code.owner_at(points.late);
                 let outgoing = u64::from(self.frames[owner.index()].outgoing) * 8;
                 let offset = i64::try_from(outgoing + offset)
                     .map_err(|_| "aarch64 local is out of reach")?;
@@ -1048,7 +1037,6 @@ impl<'a> Lowering<'a> {
                 | Opcode::StoreOutgoing,
                 Immediate::Slot(slot),
             ) => {
-                let owner = self.code.owner_at(points.late);
                 let incoming = matches!(inst.opcode, Opcode::LoadIncoming | Opcode::StoreIncoming);
                 let offset = i64::from(slot) * 8
                     + if incoming {

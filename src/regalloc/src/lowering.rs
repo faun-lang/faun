@@ -104,11 +104,6 @@ pub struct Frame {
 }
 
 impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
-    #[must_use]
-    pub fn owner_at(&self, point: Point) -> FunctionId {
-        self.selected.blocks[self.liveness.block_at(point)].owner
-    }
-
     /// Whether the program can have any number of calls in progress at once. If
     /// not, the size of its stack is known at compile time.
     #[must_use]
