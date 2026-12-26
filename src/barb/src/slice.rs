@@ -26,8 +26,7 @@ use super::recognised::Recognised;
 use super::scoped::{self, Callers, Origin, is_empty};
 use super::sequence::{self, SequenceConstructors};
 use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId,
-    TypeShape,
+    Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId, TypeShape,
 };
 
 /// Rewrites every walk that copies runs of a list to an accumulator so that it
@@ -537,15 +536,11 @@ impl Counted {
         locals: &mut Vec<Atom>,
         scope: &mut Scope,
     ) -> Atom {
-        let mut copied = Vec::new();
-        for arm in program.arms(matched.arms).to_vec() {
+        let mut copied = program.arms(matched.arms).to_vec();
+        for arm in &mut copied {
             let fields = program.fields(arm.ctor).len();
-            let body = copy::within_arm(locals, scope.level, fields, |locals| {
+            arm.body = copy::within_arm(locals, scope.level, fields, |locals| {
                 self.body(program, walk, arm.body, locals, scope.level + fields)
-            });
-            copied.push(Arm {
-                ctor: arm.ctor,
-                body,
             });
         }
         let arms = program.terms.store_arms(&copied);

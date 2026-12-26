@@ -24,7 +24,7 @@
 use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
-use super::{Arm, Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
+use super::{Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
 
 /// Rewrites calls that build a list from an empty seed to start from the list
 /// or element that the result is put after.
@@ -272,8 +272,8 @@ impl Seeding<'_> {
         let Expr::Match(on, arms) = self.program.expr(expr) else {
             return copy::expr(self.program, expr, locals, scope, None);
         };
-        let mut rebuilt = Vec::new();
-        for arm in self.program.arms(arms).to_vec() {
+        let mut rebuilt = self.program.arms(arms).to_vec();
+        for arm in &mut rebuilt {
             let fields = self.program.fields(arm.ctor).len();
             let outer = self.written.len();
             self.written.resize(outer + fields, None);
@@ -281,14 +281,10 @@ impl Seeding<'_> {
                 Some((callee, prefix)) => self.join_arm(arm.body, callee, prefix),
                 None => arm.body,
             };
-            let body = copy::within_arm(locals, scope.level, fields, |locals| {
+            arm.body = copy::within_arm(locals, scope.level, fields, |locals| {
                 self.body(body, locals, scope.level + fields)
             });
             self.written.truncate(outer);
-            rebuilt.push(Arm {
-                ctor: arm.ctor,
-                body,
-            });
         }
         let arms = self.program.terms.store_arms(&rebuilt);
         copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))

@@ -313,19 +313,15 @@ impl Filling<'_> {
         let Expr::Match(on, arms) = self.program.expr(expr) else {
             return copy::expr(self.program, expr, locals, scope, None);
         };
-        let mut rebuilt = Vec::new();
-        for arm in self.program.arms(arms).to_vec() {
+        let mut rebuilt = self.program.arms(arms).to_vec();
+        for arm in &mut rebuilt {
             let fields = self.program.fields(arm.ctor).len();
             let outer = self.written.len();
             self.written.resize(outer + fields, None);
-            let body = copy::within_arm(locals, scope.level, fields, |locals| {
+            arm.body = copy::within_arm(locals, scope.level, fields, |locals| {
                 self.body(arm.body, locals, scope.level + fields)
             });
             self.written.truncate(outer);
-            rebuilt.push(Arm {
-                ctor: arm.ctor,
-                body,
-            });
         }
         let arms = self.program.terms.store_arms(&rebuilt);
         copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))

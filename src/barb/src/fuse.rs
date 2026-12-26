@@ -617,17 +617,13 @@ impl Fusion<'_> {
                 .expect("a list or a number");
         let [_, p_step] = walk::split_arms(self.program, p_arms, empty, push).expect("two arms");
         self.add_continuations(producer, pair, step.item, step.recursive);
-        let mut arms = Vec::new();
-        for arm in self.program.arms(p_arms).to_vec() {
-            let body = if arm.ctor == empty {
+        let mut arms = self.program.arms(p_arms).to_vec();
+        for arm in &mut arms {
+            arm.body = if arm.ctor == empty {
                 self.finish(pair, arm.body, step)
             } else {
                 self.step(pair, p_step, step)
             };
-            arms.push(Arm {
-                ctor: arm.ctor,
-                body,
-            });
         }
         let arms = self.program.terms.store_arms(&arms);
         let tail = self
@@ -765,17 +761,13 @@ impl Fusion<'_> {
                 self.skipping(pair, &again, &locals, &mut scope)
             }
             Expr::Match(on, arms) => {
-                let mut rebuilt = Vec::new();
-                for arm in self.program.arms(arms).to_vec() {
+                let mut rebuilt = self.program.arms(arms).to_vec();
+                for arm in &mut rebuilt {
                     let fields = self.program.fields(arm.ctor).len();
                     let mut inner = locals.clone();
                     inner.extend((0..fields).map(|at| Atom::at(scope.level + at)));
-                    let body =
+                    arm.body =
                         self.step_body(pair, arm.body, inner, scope.level + fields, consumer);
-                    rebuilt.push(Arm {
-                        ctor: arm.ctor,
-                        body,
-                    });
                 }
                 let arms = self.program.terms.store_arms(&rebuilt);
                 copy::push(
@@ -1148,9 +1140,9 @@ impl Fusion<'_> {
                     self.program.terms.resume(outer);
                     continue;
                 }
-                let mut rebuilt = Vec::new();
+                let mut rebuilt = self.program.arms(arms).to_vec();
                 let mut result_type = None;
-                for arm in self.program.arms(arms).to_vec() {
+                for arm in &mut rebuilt {
                     let fields = self.program.fields(arm.ctor);
                     let mut inner = locals.clone();
                     inner
@@ -1160,10 +1152,7 @@ impl Fusion<'_> {
                     let mut arm_scope = Scope::at(scope.level + fields.len());
                     let result = self.rewrite_into(arm.body, inner, &mut arm_scope);
                     result_type = Some(result.ty);
-                    rebuilt.push(Arm {
-                        ctor: arm.ctor,
-                        body: self.close(arm_scope, result.atom),
-                    });
+                    arm.body = self.close(arm_scope, result.atom);
                 }
                 let arms = self.program.terms.store_arms(&rebuilt);
                 let value = copy::push(
@@ -1256,8 +1245,8 @@ impl Fusion<'_> {
         let Expr::Match(on, arms) = self.program.expr(id) else {
             unreachable!("a match")
         };
-        let mut rebuilt = Vec::new();
-        for arm in self.program.arms(arms).to_vec() {
+        let mut rebuilt = self.program.arms(arms).to_vec();
+        for arm in &mut rebuilt {
             let fields = self.program.fields(arm.ctor).len();
             let mut inner = locals.to_vec();
             inner.extend((0..fields).map(|i| Atom::at(scope.level + i)));
@@ -1284,10 +1273,7 @@ impl Fusion<'_> {
                     copy::push(self.program, &mut nest, Expr::Call(reader.callee, args))
                 }
             };
-            rebuilt.push(Arm {
-                ctor: arm.ctor,
-                body: copy::close(self.program, nest, result),
-            });
+            arm.body = copy::close(self.program, nest, result);
         }
         let arms = self.program.terms.store_arms(&rebuilt);
         copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))

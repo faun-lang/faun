@@ -5,7 +5,7 @@
 //! to the program and shares nothing with the original, which a pass may
 //! replace afterwards.
 
-use super::{Arm, Atom, Body, Expr, ExprId, Local, Program};
+use super::{Atom, Body, Expr, ExprId, Local, Program};
 
 /// The bindings of a body under construction, and the level of the next one.
 pub(super) struct Scope {
@@ -115,18 +115,15 @@ fn nested(
         return flat(program, id, locals, scope, edit);
     };
     let outer = program.terms.write_at(program.terms.place(id));
-    let mut rebuilt = Vec::new();
-    for arm in program.arms(arms).to_vec() {
+    let mut rebuilt = program.arms(arms).to_vec();
+    for arm in &mut rebuilt {
         let fields = program.fields(arm.ctor).len();
         let mut inner = Scope::at(scope.level + fields);
         let result = within_arm(locals, scope.level, fields, |locals| {
             let edit = edit.as_deref_mut();
             onto(program, arm.body, locals, &mut inner, edit)
         });
-        rebuilt.push(Arm {
-            ctor: arm.ctor,
-            body: close(program, inner, result),
-        });
+        arm.body = close(program, inner, result);
     }
     let arms = program.terms.store_arms(&rebuilt);
     let copied = Expr::Match(locals[on.0.index()], arms);

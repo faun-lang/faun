@@ -41,8 +41,8 @@ use super::scoped::{self, Origin};
 use super::sequence::sequence;
 use super::walk::{nested, operands, reads};
 use super::{
-    Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation,
-    TypeId, TypeShape, type_shape,
+    Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId,
+    TypeShape, type_shape,
 };
 
 pub(crate) fn vacate(program: &mut Program) {
@@ -512,13 +512,12 @@ impl Taking<'_> {
     }
 
     fn arms(&mut self, arms: Range, locals: &mut Vec<Atom>, level: usize) -> Range {
-        let mut copied = Vec::new();
-        for arm in self.program.arms(arms).to_vec() {
+        let mut copied = self.program.arms(arms).to_vec();
+        for arm in &mut copied {
             let fields = self.program.fields(arm.ctor).len();
-            let body = copy::within_arm(locals, level, fields, |locals| {
+            arm.body = copy::within_arm(locals, level, fields, |locals| {
                 self.body(arm.body, locals, level + fields)
             });
-            copied.push(Arm { body, ..arm });
         }
         self.program.terms.store_arms(&copied)
     }

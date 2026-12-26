@@ -496,17 +496,14 @@ impl Returns {
             return result;
         }
         let place = p.terms.write_at(p.terms.place(id));
-        let mut rebuilt = Vec::new();
-        for arm in arms {
+        let mut rebuilt = arms;
+        for arm in &mut rebuilt {
             let fields = p.fields(arm.ctor).len();
             let mut inner = Scope::at(scope.level + fields);
             let result = copy::within_arm(locals, scope.level, fields, |locals| {
                 self.rewrite(p, arm.body, locals, &mut inner)
             });
-            rebuilt.push(Arm {
-                ctor: arm.ctor,
-                body: copy::close(p, inner, result),
-            });
+            arm.body = copy::close(p, inner, result);
         }
         let arms = p.terms.store_arms(&rebuilt);
         let result = copy::push(p, scope, Expr::Match(locals[on.0.index()], arms));

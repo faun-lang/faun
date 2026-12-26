@@ -402,17 +402,14 @@ impl Writer<'_> {
         let Expr::Match(on, arms) = self.program.expr(expr) else {
             unreachable!("a branch is a match");
         };
-        let mut rebuilt = Vec::new();
-        for arm in self.program.arms(arms).to_vec() {
+        let mut rebuilt = self.program.arms(arms).to_vec();
+        for arm in &mut rebuilt {
             let fields = self.program.fields(arm.ctor).len();
             let mut arm_scope = Scope::at(scope.level + fields);
             let result = copy::within_arm(locals, scope.level, fields, |locals| {
                 self.write(rewriting, arm.body, locals, &mut arm_scope, level + fields)
             });
-            rebuilt.push(Arm {
-                ctor: arm.ctor,
-                body: copy::close(self.program, arm_scope, result),
-            });
+            arm.body = copy::close(self.program, arm_scope, result);
         }
         let arms = self.program.terms.store_arms(&rebuilt);
         copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))

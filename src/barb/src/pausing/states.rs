@@ -333,17 +333,16 @@ impl States<'_> {
             }
             Expr::Match(on, arms) => {
                 let on = locals[on.0.index()];
-                let mut rebuilt = Vec::new();
-                for arm in program.arms(arms).to_vec() {
+                let mut rebuilt = program.arms(arms).to_vec();
+                for arm in &mut rebuilt {
                     let level = scope.level;
                     let ctor = arm.ctor;
-                    let body = if on == given() && source.absent == Some(ctor) {
+                    arm.body = if on == given() && source.absent == Some(ctor) {
                         let answer = stored(program, &[on]);
                         only(program, Expr::Call(self.never, answer))
                     } else {
-                        self.arm(program, source, arm, locals.to_vec(), level, next)
+                        self.arm(program, source, *arm, locals.to_vec(), level, next)
                     };
-                    rebuilt.push(Arm { ctor, body });
                 }
                 let arms = program.terms.store_arms(&rebuilt);
                 copy::push(program, scope, Expr::Match(on, arms))

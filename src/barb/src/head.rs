@@ -493,17 +493,14 @@ impl Head<'_> {
         locals: &mut Vec<Atom>,
         level: usize,
     ) -> Range {
-        let mut rebuilt = Vec::new();
-        for arm in program.arms(arms).to_vec() {
+        let mut rebuilt = program.arms(arms).to_vec();
+        for arm in &mut rebuilt {
             let fields = program.fields(arm.ctor).len();
             let mut scope = Scope::at(level + fields);
             let result = copy::within_arm(locals, level, fields, |locals| {
                 self.body(program, arm.body, locals, &mut scope)
             });
-            rebuilt.push(Arm {
-                ctor: arm.ctor,
-                body: copy::close(program, scope, result),
-            });
+            arm.body = copy::close(program, scope, result);
         }
         program.terms.store_arms(&rebuilt)
     }
