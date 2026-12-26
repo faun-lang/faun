@@ -234,7 +234,7 @@ impl Evaluator<'_> {
         if let Some(n) = op.calculate(&a, &b) {
             return Ok(OwnedConstant::number(self.program.type_info(), result, &n));
         }
-        let Some(ctor) = op.compare(&a, &b) else {
+        let Some(ctor) = op.compare(a.cmp(&b)) else {
             return Err(LimitExceeded::ValueSize.into());
         };
         self.construct(ctor, &[], budget)

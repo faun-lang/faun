@@ -419,7 +419,7 @@ fn simplify_known(op: Operation, args: Vec<Term>) -> Term {
             if let Some(n) = op.calculate(&x, &y) {
                 return Term::Number(n);
             }
-            if let Some(ctor) = op.compare(&x, &y) {
+            if let Some(ctor) = op.compare(x.cmp(&y)) {
                 return tag(ctor);
             }
         }
