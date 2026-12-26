@@ -24,7 +24,7 @@ use barb::float::Format;
 use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::FrameSlot;
 use faun_regalloc::FunctionId;
-use faun_regalloc::lowering::{Assigned, Frame, Side, Uses};
+use faun_regalloc::lowering::{Assigned, Frame, Labels, Side, Uses};
 use faun_regalloc::parallel_copy::{Move, MovePlan, Place};
 use faun_regalloc::selection::{Lends, Machine as _};
 
@@ -99,8 +99,7 @@ struct Lowering<'a> {
     order: &'a [BlockId],
     code: Assigned<'a, Extra, Reg>,
     asm: Builder,
-    block_labels: Vec<Label>,
-    function_labels: Vec<Option<Label>>,
+    labels: Labels<Label>,
     /// Marks the constants, by value, that are never written to a register
     /// because their only reader takes them as an immediate.
     folded: Vec<bool>,
@@ -127,17 +126,7 @@ impl<'a> Lowering<'a> {
         order: &'a [BlockId],
     ) -> Self {
         let mut asm = Builder::default();
-        let block_labels: Vec<_> = (0..selected.blocks.len()).map(|_| asm.label()).collect();
-        let function_slots = selected
-            .functions
-            .iter()
-            .map(|function| function.source.index())
-            .max()
-            .map_or(0, |last| last + 1);
-        let mut function_labels = vec![None; function_slots];
-        for function in &selected.functions {
-            function_labels[function.source.index()] = Some(block_labels[function.entry.index()]);
-        }
+        let labels = Labels::new(selected, || asm.label());
         Self {
             selected,
             liveness,
@@ -153,8 +142,7 @@ impl<'a> Lowering<'a> {
                 callee_saved: &CALLEE_SAVED,
             },
             asm,
-            block_labels,
-            function_labels,
+            labels,
             folded: Vec::new(),
             pending_comparison: None,
             extracted_bit: None,
@@ -190,18 +178,14 @@ impl<'a> Lowering<'a> {
         }
         self.report_stack_overflow();
         self.ignore_broken_pipes();
-        let mut starts = vec![None; self.selected.blocks.len()];
-        for function in self.selected.functions.iter().rev() {
-            starts[function.entry.index()] = Some(function.source);
-        }
         for (at, &id) in self.order.iter().enumerate() {
             let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
             let next = self.order.get(at + 1).copied();
-            self.asm.bind(self.block_labels[layout.block.index()]);
+            let label = self.labels.blocks[layout.block.index()];
+            self.asm.bind(label);
             self.pending_comparison = None;
-            if let Some(function) = starts[layout.block.index()] {
-                let label = self.block_labels[layout.block.index()];
+            if let Some(function) = self.labels.starts[layout.block.index()] {
                 self.asm
                     .starts(faun_machine::ir::FunctionId::at(function.index()), label);
                 if self.opened[layout.block.index()] {
@@ -448,8 +432,8 @@ impl<'a> Lowering<'a> {
     /// the function doesn't have to save the link register for it.
     #[expect(clippy::too_many_lines, reason = "each condition a tail call keeps")]
     fn tail_blocks(&self) -> Vec<bool> {
-        let mut incoming = vec![false; self.function_labels.len()];
-        let mut results = vec![false; self.function_labels.len()];
+        let mut incoming = vec![false; self.labels.functions.len()];
+        let mut results = vec![false; self.labels.functions.len()];
         for block in &self.selected.blocks {
             for &id in &self.selected.order[block.instructions.range()] {
                 match self.selected.instructions[id].opcode {
@@ -503,7 +487,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn calling_functions(&self) -> Vec<bool> {
-        let mut calls = vec![false; self.function_labels.len()];
+        let mut calls = vec![false; self.labels.functions.len()];
         for (id, block) in self.selected.blocks.iter_enumerated() {
             let order = &self.selected.order[block.instructions.range()];
             let mut count = order
@@ -565,13 +549,6 @@ impl<'a> Lowering<'a> {
 
     fn frame_bytes(&self, owner: FunctionId) -> u32 {
         self.frames[owner.index()].words.next_multiple_of(2) * 8
-    }
-
-    fn can_tail_call(&self, label: Label) -> bool {
-        self.function_labels
-            .iter()
-            .position(|&start| start == Some(label))
-            .is_some_and(|function| self.frames[function].incoming == 0)
     }
 
     /// Returns the offset in the frame of a word in the area above the locals,
@@ -1179,7 +1156,8 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::Call, Immediate::Function(callee)) => {
                 let target = self
-                    .function_labels
+                    .labels
+                    .functions
                     .get(callee.function.index())
                     .and_then(|label| *label)
                     .ok_or_else(|| format!("aarch64 call has no body for {callee:?}"))?;
@@ -1494,7 +1472,7 @@ impl<'a> Lowering<'a> {
             Terminator::Jump { target, .. } => {
                 self.emit_edge(layout.block, target)?;
                 if Some(target) != next {
-                    self.asm.jump(self.block_labels[target.index()]);
+                    self.asm.jump(self.labels.blocks[target.index()]);
                 }
             }
             Terminator::Branch {
@@ -1600,8 +1578,8 @@ impl<'a> Lowering<'a> {
                 };
                 let edges_are_empty = self.edge_is_empty(layout.block, then_target)?
                     && self.edge_is_empty(layout.block, else_target)?;
-                let then_label = self.block_labels[then_target.index()];
-                let else_label = self.block_labels[else_target.index()];
+                let then_label = self.labels.blocks[then_target.index()];
+                let else_label = self.labels.blocks[else_target.index()];
                 if Some(then_target) == next && edges_are_empty {
                     self.asm.push(jump(Way::False, else_label));
                 } else if Some(else_target) == next && edges_are_empty {
@@ -1630,7 +1608,7 @@ impl<'a> Lowering<'a> {
             } => {
                 let owner = self.selected.blocks[layout.block].owner;
                 if let Some(function) = becomes {
-                    let target = self.function_labels[function.index()]
+                    let target = self.labels.functions[function.index()]
                         .ok_or_else(|| format!("aarch64 tail call has no body for {function:?}"))?;
                     if self.opened[layout.block.index()] {
                         self.close_frame(owner);
@@ -1644,7 +1622,9 @@ impl<'a> Lowering<'a> {
                 } else {
                     let tail = if self.tail_calls[layout.block.index()] {
                         match self.asm.last() {
-                            Some(Inst::Call { target }) if self.can_tail_call(target) => {
+                            Some(Inst::Call { target })
+                                if self.labels.accepts_tail_call(target, &self.frames) =>
+                            {
                                 let at = self.asm.code.insts().len() - 1;
                                 self.asm.code.remove(at);
                                 Some(target)

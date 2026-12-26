@@ -29,6 +29,50 @@ pub struct Assigned<'a, X, R: 'static> {
     pub callee_saved: &'static [R],
 }
 
+/// The label of each block and function, and the function starting at each block.
+#[derive(Debug)]
+pub struct Labels<L> {
+    pub blocks: Vec<L>,
+    pub functions: Vec<Option<L>>,
+    pub starts: Vec<Option<FunctionId>>,
+}
+
+impl<L: Copy> Labels<L> {
+    pub fn new<X, R>(selected: &Selected<X, R>, mut label: impl FnMut() -> L) -> Self {
+        let blocks: Vec<_> = (0..selected.blocks.len()).map(|_| label()).collect();
+        let slots = selected
+            .functions
+            .iter()
+            .map(|f| f.source.index())
+            .max()
+            .map_or(0, |last| last + 1);
+        let mut functions = vec![None; slots];
+        let mut starts = vec![None; blocks.len()];
+        for function in &selected.functions {
+            let entry = function.entry.index();
+            functions[function.source.index()] = Some(blocks[entry]);
+            starts[entry].get_or_insert(function.source);
+        }
+        Self {
+            blocks,
+            functions,
+            starts,
+        }
+    }
+    /// A tail jump leaves the caller's caller's frame where the target
+    /// expects its caller's, so the target must read no arguments from it.
+    #[must_use]
+    pub fn accepts_tail_call(&self, label: L, frames: &[Frame]) -> bool
+    where
+        L: Eq,
+    {
+        self.functions
+            .iter()
+            .position(|&start| start == Some(label))
+            .is_some_and(|function| frames[function].incoming == 0)
+    }
+}
+
 /// Whether moves at an instruction's late point go before or after the
 /// instruction. A move from a register goes before, because the instruction
 /// may overwrite that register. A load goes after.

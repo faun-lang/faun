@@ -20,7 +20,7 @@ use crate::system::{FMA, Raw, System};
 use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
 use faun_machine::ir::{Direction, Line, Offset, Program, ValueFacts, ValueId, Width};
 use faun_regalloc::FunctionId;
-use faun_regalloc::lowering::{Assigned, Frame, Side, Uses};
+use faun_regalloc::lowering::{Assigned, Frame, Labels, Side, Uses};
 use faun_regalloc::parallel_copy::{self, MovePlan};
 use faun_regalloc::selection::{Lends, Machine as _};
 
@@ -129,8 +129,7 @@ struct Lowering<'a> {
     code: Assigned<'a, Extra, Reg>,
     asm: Assembler,
     system: &'a mut dyn System,
-    block_labels: Vec<Label>,
-    function_labels: Vec<Option<Label>>,
+    labels: Labels<Label>,
     /// Frame pointers let a profiler walk the stack. The entry pushes none:
     /// the system starts a program with `rbp` zero, which ends the chain, and
     /// the entry never holds anything else there.
@@ -156,8 +155,7 @@ impl<'a> Lowering<'a> {
     fn new(assignment: Assignment<'a>, entry: FunctionId, system: &'a mut dyn System) -> Self {
         let selected = assignment.selected;
         let mut asm = Assembler::default();
-        let block_labels: Vec<_> = (0..selected.blocks.len()).map(|_| asm.label()).collect();
-        let function_labels = function_labels(selected, &block_labels);
+        let labels = Labels::new(selected, || asm.label());
         Self {
             selected,
             chunks: assignment.chunks,
@@ -178,8 +176,7 @@ impl<'a> Lowering<'a> {
             },
             asm,
             system,
-            block_labels,
-            function_labels,
+            labels,
             frame_pointers: FramePointers::Omitted,
             level: crate::features::Level::DEFAULT,
             pending_condition: None,
@@ -212,10 +209,6 @@ impl<'a> Lowering<'a> {
             crate::features::detect_fma(&mut self.asm, self.system.kept(FMA));
         }
         self.system.start(uses, &mut self.asm);
-        let mut starts = vec![None; self.selected.blocks.len()];
-        for function in self.selected.functions.iter().rev() {
-            starts[function.entry.index()] = Some(*function);
-        }
         for (at, &id) in self.order.iter().enumerate() {
             let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
@@ -225,17 +218,15 @@ impl<'a> Lowering<'a> {
                 .write_for(if once { Runs::Once } else { Runs::Repeatedly });
             let next = self.order.get(at + 1).copied();
             self.asm.write_at(Line::default());
-            self.asm.bind(self.block_labels[layout.block.index()]);
+            let label = self.labels.blocks[layout.block.index()];
+            self.asm.bind(label);
             self.pending_condition = None;
-            if let Some(function) = starts[layout.block.index()] {
-                let label = self.block_labels[layout.block.index()];
-                self.asm.starts(
-                    faun_machine::ir::FunctionId::at(function.source.index()),
-                    label,
-                );
-                self.enter_function(function.source, entry);
+            if let Some(function) = self.labels.starts[layout.block.index()] {
+                self.asm
+                    .starts(faun_machine::ir::FunctionId::at(function.index()), label);
+                self.enter_function(function, entry);
                 if self.opened[layout.block.index()] {
-                    self.open_frame(function.source);
+                    self.open_frame(function);
                 }
             }
             self.emit_stores(layout.entry);
@@ -521,18 +512,6 @@ impl<'a> Lowering<'a> {
 
     fn frame(&self, owner: FunctionId) -> u32 {
         self.frames[owner.index()].words
-    }
-
-    /// A jump leaves the caller's caller's frame where the target expects its
-    /// caller's, so the target must read no arguments from it.
-    fn can_tail_call(&self, label: Label) -> bool {
-        if self.lends_frame {
-            return false;
-        }
-        self.function_labels
-            .iter()
-            .position(|&start| start == Some(label))
-            .is_some_and(|function| self.frames[function].incoming == 0)
     }
 
     fn local_slot(&self, owner: FunctionId, slot: FrameSlot) -> FrameSlot {
@@ -1030,7 +1009,8 @@ impl<'a> Lowering<'a> {
             ),
             (Opcode::Call, Immediate::Function(callee)) => {
                 let target = self
-                    .function_labels
+                    .labels
+                    .functions
                     .get(callee.function.index())
                     .and_then(|label| *label)
                     .ok_or_else(|| format!("x86 call has no body for {callee:?}"))?;
@@ -1130,7 +1110,7 @@ impl<'a> Lowering<'a> {
 
     /// Where a thread starts the program's entry.
     fn entry_label(&self) -> Result<Label, String> {
-        self.function_labels[self.entry.index()].ok_or_else(|| "the entry has no body".to_owned())
+        self.labels.functions[self.entry.index()].ok_or_else(|| "the entry has no body".to_owned())
     }
 
     /// Calls the system's function at `slot` in the table of imports under
@@ -1319,7 +1299,7 @@ impl<'a> Lowering<'a> {
             Terminator::Jump { target, .. } => {
                 self.emit_edge(layout.block, target)?;
                 if Some(target) != next {
-                    self.asm.jump(self.block_labels[target.index()]);
+                    self.asm.jump(self.labels.blocks[target.index()]);
                 }
             }
             Terminator::Branch {
@@ -1358,32 +1338,32 @@ impl<'a> Lowering<'a> {
                     && self.edge_is_empty(layout.block, else_target)?;
                 if Some(then_target) == next && edges_are_empty {
                     self.asm
-                        .jump_if(when_false, self.block_labels[else_target.index()]);
+                        .jump_if(when_false, self.labels.blocks[else_target.index()]);
                 } else if Some(else_target) == next && edges_are_empty {
                     self.asm
-                        .jump_if(when_true, self.block_labels[then_target.index()]);
+                        .jump_if(when_true, self.labels.blocks[then_target.index()]);
                 } else if Some(then_target) == next {
                     let then_path = self.asm.label();
                     self.asm.jump_if(when_true, then_path);
                     self.emit_edge(layout.block, else_target)?;
-                    self.asm.jump(self.block_labels[else_target.index()]);
+                    self.asm.jump(self.labels.blocks[else_target.index()]);
                     self.asm.bind(then_path);
                     self.emit_edge(layout.block, then_target)?;
                 } else if Some(else_target) == next {
                     let else_path = self.asm.label();
                     self.asm.jump_if(when_false, else_path);
                     self.emit_edge(layout.block, then_target)?;
-                    self.asm.jump(self.block_labels[then_target.index()]);
+                    self.asm.jump(self.labels.blocks[then_target.index()]);
                     self.asm.bind(else_path);
                     self.emit_edge(layout.block, else_target)?;
                 } else {
                     let otherwise = self.asm.label();
                     self.asm.jump_if(when_false, otherwise);
                     self.emit_edge(layout.block, then_target)?;
-                    self.asm.jump(self.block_labels[then_target.index()]);
+                    self.asm.jump(self.labels.blocks[then_target.index()]);
                     self.asm.bind(otherwise);
                     self.emit_edge(layout.block, else_target)?;
-                    self.asm.jump(self.block_labels[else_target.index()]);
+                    self.asm.jump(self.labels.blocks[else_target.index()]);
                 }
             }
             Terminator::Return {
@@ -1391,7 +1371,7 @@ impl<'a> Lowering<'a> {
             } => {
                 let owner = self.selected.blocks[layout.block].owner;
                 if let Some(function) = becomes {
-                    let target = self.function_labels[function.index()]
+                    let target = self.labels.functions[function.index()]
                         .ok_or_else(|| format!("x86 tail call has no body for {function:?}"))?;
                     self.leave_frame(layout.block, owner);
                     self.asm.jump(target);
@@ -1412,10 +1392,9 @@ impl<'a> Lowering<'a> {
                     // A last call whose result is the return value can be a
                     // jump once the frame is closed, because the callee then
                     // returns to this function's caller.
-                    let tail = self
-                        .asm
-                        .last_call()
-                        .filter(|&callee| self.can_tail_call(callee));
+                    let tail = self.asm.last_call().filter(|&callee| {
+                        !self.lends_frame && self.labels.accepts_tail_call(callee, &self.frames)
+                    });
                     if tail.is_some() {
                         self.asm.remove_last_call();
                     }
@@ -1463,21 +1442,6 @@ impl<'a> Lowering<'a> {
         }
         Ok(())
     }
-}
-
-/// Each function's label, by its number.
-fn function_labels(selected: &Selected, block_labels: &[Label]) -> Vec<Option<Label>> {
-    let slots = selected
-        .functions
-        .iter()
-        .map(|function| function.source.index())
-        .max()
-        .map_or(0, |last| last + 1);
-    let mut labels = vec![None; slots];
-    for function in &selected.functions {
-        labels[function.source.index()] = Some(block_labels[function.entry.index()]);
-    }
-    labels
 }
 
 const fn memory_width(width: Width) -> MemoryWidth {
