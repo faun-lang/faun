@@ -2783,6 +2783,27 @@ fn consecutive_pushes_onto_an_empty_list_ask_for_one_buffer() {
     }
 }
 
+/// Testing occupied slots should only read counts at fixed offsets from
+/// the base. Only the successful arm needs the address of its slot.
+fn check_workspace_probes(program: &Program) {
+    let workspace = program
+        .functions()
+        .iter()
+        .find(|f| program.name(f.name) == "seq.small")
+        .unwrap()
+        .body()
+        .unwrap();
+    let probes: Vec<_> = program
+        .every(workspace)
+        .filter_map(|op| match op {
+            Op::Load { address, .. } => Some(*address),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(probes.len(), 3);
+    assert!(probes.iter().all(|&address| address == probes[0]));
+}
+
 /// A singleton in a workspace slot can grow in both directions.
 /// Once all three are in use, it leaves one more slot on the heap.
 #[test]
@@ -2809,6 +2830,7 @@ fn a_single_push_leaves_room_on_both_sides_in_the_workspace() {
     source.bind_layout(GROWING_HEAP.layout()).unwrap();
     let program = legalize(&source, GROWING_HEAP).unwrap();
     validate(&program).unwrap();
+    check_workspace_probes(&program);
     let evaluation = run(&program, main, &[], 64);
     // The first start is 16, the fourth is 1, and the four values sum to 10.
     assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(27u8)]);

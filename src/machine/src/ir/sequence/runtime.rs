@@ -705,11 +705,14 @@ pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId 
             let base = b.address_of(data);
             let zero = number(b, 0);
             for slot in 0..SCALAR_BUFFERS {
-                let offset = number(b, slot * slot_bytes);
-                let at = byte_offset(b, base, offset);
-                let refs = b.load(Width::Word, at, Offset::Words(1));
+                // Probe from the base. Only a free slot needs its own address.
+                let offset = slot * slot_bytes;
+                let count = i32::try_from(offset / 8 + 1).expect("small buffer storage");
+                let refs = b.load(Width::Word, base, Offset::Words(count));
                 let free = b.compare(Relation::Equal, refs, zero);
                 b.exit_if(free, |b| {
+                    let offset = number(b, offset);
+                    let at = byte_offset(b, base, offset);
                     let one = number(b, 1);
                     b.store(Width::Word, at, Offset::Words(1), one);
                     b.ret(&[at, maximum]);
