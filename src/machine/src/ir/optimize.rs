@@ -163,7 +163,9 @@ const REDUCTION: &[Pass<Lowered>] = &[
     ("join-ifs", |mut program, _| {
         super::sink::sink(&mut program);
         let word = program.word().bits();
-        prune(super::merge_ifs(&program, usize::MAX, word))
+        prune(rewritten(program, |p| {
+            super::merge_if_needed(p, usize::MAX, word)
+        }))
     }),
     // Resolving one branch can put another right after the branch that decides
     // it, so this pass repeats a few times.

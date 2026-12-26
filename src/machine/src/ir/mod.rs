@@ -180,6 +180,7 @@ pub use lower::lower;
 pub(crate) use lower::lower_reporting;
 #[cfg(test)]
 pub(crate) use lower::{built, lower_built};
+pub(crate) use merge_ifs::merge_if_needed;
 pub use merge_ifs::merge_ifs;
 pub use model::{
     At, Binary, BufferInsertion, BufferMove, BufferPosition, BufferReplacement, BufferSlice, Class,

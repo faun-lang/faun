@@ -42,6 +42,14 @@ use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 /// of `word_bits` or more needs memory.
 #[must_use]
 pub fn merge_ifs(source: &Program, transfers: usize, word_bits: u16) -> Program {
+    merge_if_needed(source, transfers, word_bits).unwrap_or_else(|| source.clone())
+}
+
+pub(crate) fn merge_if_needed(
+    source: &Program,
+    transfers: usize,
+    word_bits: u16,
+) -> Option<Program> {
     let limits = Limits {
         word_bits,
         transfers,
@@ -51,9 +59,9 @@ pub fn merge_ifs(source: &Program, transfers: usize, word_bits: u16) -> Program 
     };
     let runs = runs(source, limits);
     if runs.is_empty() {
-        return source.clone();
+        return None;
     }
-    rewrite::rebuild(
+    Some(rewrite::rebuild(
         source,
         &mut Merge {
             runs,
@@ -61,7 +69,7 @@ pub fn merge_ifs(source: &Program, transfers: usize, word_bits: u16) -> Program 
             carried: HashSet::default(),
             reads: reads(source),
         },
-    )
+    ))
 }
 
 #[derive(Clone, Copy)]

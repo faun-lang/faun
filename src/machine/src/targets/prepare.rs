@@ -128,7 +128,9 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
     // Legalization can test the same natural's tag to compute a sum and
     // again to release its operands. Merge before pruning the dead tests.
     ("final-merge-ifs", |program, machine| {
-        ir::merge_ifs(&program, machine.budget.transfers(), machine.word)
+        rewritten(program, |p| {
+            ir::merge_if_needed(p, machine.budget.transfers(), machine.word)
+        })
     }),
     // A byte that only other arms still read is then sunk into them.
     ("joined-loads", |program, machine| {
