@@ -603,7 +603,7 @@ impl Read {
                     || self.acts(source, body)
                     || may_hang(source, body)
                     || returns(source, body)
-                    || source.exits(body, Exit::Break).is_empty()
+                    || !source.has_exit(body, Exit::Break)
             }
             _ => returned(),
         }
@@ -640,8 +640,7 @@ impl Read {
 /// Returns whether the loop may run forever. A loop without a `Continue` exit
 /// ends, even if that wasn't known before.
 fn may_hang(source: &Program, body: RegionId) -> bool {
-    source.region(body).termination != Termination::Ends
-        && !source.exits(body, Exit::Continue).is_empty()
+    source.region(body).termination != Termination::Ends && source.has_exit(body, Exit::Continue)
 }
 
 fn leaves(source: &Program, region: RegionId) -> bool {

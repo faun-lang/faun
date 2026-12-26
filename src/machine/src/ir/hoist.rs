@@ -214,7 +214,7 @@ impl Plan {
             tests,
             hoisted,
             carried,
-            comes_back: !source.exits(body, Exit::Break).is_empty(),
+            comes_back: source.has_exit(body, Exit::Break),
         })
     }
 }
@@ -488,7 +488,7 @@ fn test(source: &Program, region: RegionId, outermost: bool) -> Option<Test> {
         _ => false,
     };
     let leaves = |arm| leaves_at_once(source, arm, handed_on);
-    let goes_round = |arm| !source.exits(arm, Exit::Continue).is_empty();
+    let goes_round = |arm| source.has_exit(arm, Exit::Continue);
     let (leaving, staying) = if leaves(then_region) && goes_round(else_region) {
         (then_region, else_region)
     } else if leaves(else_region) && goes_round(then_region) {

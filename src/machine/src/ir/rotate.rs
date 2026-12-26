@@ -418,7 +418,7 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     let leaves = source.yielded(arms.step).is_some();
     // If the step neither continues nor yields, it ends the program. The
     // rewritten loop would then have no exit.
-    if !leaves && source.exits(arms.step, Exit::Continue).is_empty() {
+    if !leaves && !source.has_exit(arms.step, Exit::Continue) {
         return None;
     }
     Some(Shape {

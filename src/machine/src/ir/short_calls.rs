@@ -243,7 +243,7 @@ fn ends(source: &Program, region: RegionId) -> bool {
             Op::Loop { body, .. } => {
                 // One that never returns ends its caller too, which goes on
                 // past the call.
-                !source.exits(body, Exit::Return).is_empty()
+                source.has_exit(body, Exit::Return)
                     && source.walk(body).all(|(&op, _)| !leaves(source, op, true))
             }
             _ => false,

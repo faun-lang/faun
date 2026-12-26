@@ -146,7 +146,7 @@ impl<'a> Walked<'a> {
         initial: Range,
         body: RegionId,
     ) -> Option<Self> {
-        let comes_back = !source.exits(body, Exit::Break).is_empty();
+        let comes_back = source.has_exit(body, Exit::Break);
         let small = source.every(body).take(MOST_COPIED + 1).count() <= MOST_COPIED;
         let innermost = !source.every(body).any(|op| matches!(op, Op::Loop { .. }));
         let rounds = source.exits(body, Exit::Continue);
@@ -199,8 +199,8 @@ impl<'a> Walked<'a> {
         }
         let end = source.region(work).terminator;
         end.is_some_and(|end| end.exit == Exit::Continue)
-            && source.exits(work, Exit::Break).is_empty()
-            && source.exits(work, Exit::Return).is_empty()
+            && !source.has_exit(work, Exit::Break)
+            && !source.has_exit(work, Exit::Return)
     }
 
     /// Returns the number of rounds, an upper bound on it, and the region that

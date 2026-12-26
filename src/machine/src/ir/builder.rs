@@ -1039,7 +1039,7 @@ impl Builder<'_> {
         let Some(&Op::Loop { body, .. }) = self.ops.last() else {
             unreachable!("asked of the loop just written");
         };
-        !self.program.exits(body, Exit::Break).is_empty()
+        self.program.has_exit(body, Exit::Break)
     }
 
     pub fn ret(&mut self, values: &[ValueId]) {

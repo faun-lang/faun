@@ -409,6 +409,17 @@ impl Program {
         found
     }
 
+    /// Is there a matching exit outside any nested loops?
+    pub(super) fn has_exit(&self, body: RegionId, exit: Exit) -> bool {
+        self.region(body)
+            .terminator
+            .is_some_and(|end| end.exit == exit)
+            || self.ops(body).iter().any(|op| {
+                op.branch()
+                    .is_some_and(|(_, arms)| arms.into_iter().any(|arm| self.has_exit(arm, exit)))
+            })
+    }
+
     /// Returns the values passed by each `exit` of the loop with `body`. This
     /// includes exits in the arms of branches, but not those of nested loops.
     pub(super) fn exits(&self, body: RegionId, exit: Exit) -> Vec<Vec<ValueId>> {
