@@ -10,7 +10,7 @@ use super::{
     Signature, Specializer, StepError, Type, TypeKind, TypeVariable, defect, h, match_parameters,
     match_type, substitute_type, t,
 };
-use crate::check::{Ty, View};
+use crate::check::Ty;
 
 impl Specializer<'_> {
     /// Specializes the value of a `return` at the type that the function
@@ -356,11 +356,6 @@ impl Specializer<'_> {
 }
 
 fn mentions(ty: Ty, variable: TypeVariable) -> bool {
-    if !ty.has_variables() {
-        return false;
-    }
-    match ty.view() {
-        View::Var(_) | View::Rigid(_) => ty.as_variable() == Some(variable),
-        _ => ty.parts().into_iter().any(|part| mentions(part, variable)),
-    }
+    ty.has_variables()
+        && (ty.as_variable() == Some(variable) || ty.any_part(|part| mentions(part, variable)))
 }

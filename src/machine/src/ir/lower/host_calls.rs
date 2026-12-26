@@ -67,7 +67,7 @@ impl Lowering<'_> {
             onto: None,
         };
         let carried = self.call_parameter_atoms(call);
-        for (&RoutineArgument { atom, ty }, takes) in carried.iter().zip(&routine.parameters) {
+        for (RoutineArgument { atom, ty }, takes) in carried.zip(&routine.parameters) {
             let run = match takes {
                 Parameter::Scalar(class) => {
                     passed
@@ -96,14 +96,13 @@ impl Lowering<'_> {
             function,
             arguments,
         }: CallSite,
-    ) -> Vec<RoutineArgument> {
+    ) -> impl Iterator<Item = RoutineArgument> {
         self.barb
             .atoms(arguments)
             .iter()
             .zip(self.barb.params(function))
             .filter(|(_, ty)| self.carries[ty.index()] != Storage::Erased)
             .map(|(&atom, &ty)| RoutineArgument { atom, ty })
-            .collect()
     }
 
     pub(super) fn byte_element(&self, ty: barb::TypeId) -> Class {
@@ -213,11 +212,11 @@ impl Lowering<'_> {
         let word_bytes = u32::try_from(self.word_bytes).expect("a word of a few bytes");
         let align = Alignment::new(word_bytes).expect("a word is a power of two bytes");
         let pairs = b.frame(PIECES * 2 * word_bytes, align);
-        let len = word(b, len);
+        let len = b.convert(Class::Word, len);
         let most = b.constant(Class::Word, u64::from(PIECES));
         let fewer = b.compare(Relation::Less, len, most);
         let count = b.if_one(fewer, Class::Word, |_| len, |_| most);
-        let first = word(b, first);
+        let first = b.convert(Class::Word, first);
         let zero = b.constant(Class::Word, 0);
         b.loop_(&[zero, pairs], &[], |b, state| {
             let [at, pair] = [state[0], state[1]];
@@ -249,7 +248,7 @@ impl Lowering<'_> {
         // A short string may be stored inside the list's buffer. The caller
         // keeps that buffer live until the routine returns.
         let ByteView { address, len } = Self::byte_view(b, &held);
-        let bytes = word(b, len);
+        let bytes = b.convert(Class::Word, len);
         b.store(Width::Word, pair, Offset::Words(0), address);
         b.store(Width::Word, pair, Offset::Words(1), bytes);
     }
@@ -257,13 +256,8 @@ impl Lowering<'_> {
     /// Returns how a list of byte strings stores each string.
     fn piece(&self, b: &mut Builder, ty: barb::TypeId) -> Piece {
         let list = super::peeled(self.barb, ty).expect("a list is not cyclic");
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, list)
-        else {
-            unreachable!("byte strings are passed as a list of them");
-        };
-        let at = usize::from(recursive == 0);
+        let (push, at) = super::element_field(self.barb, list)
+            .expect("byte strings are passed as a list of them");
         Piece {
             push,
             at,
@@ -300,7 +294,8 @@ impl Lowering<'_> {
     fn filled_onto(b: &mut Builder, call: &Fill<'_>, sequence: BufferSlice) -> Vec<ValueId> {
         let count = met(b, call.count, Class::Word);
         let bytes = b.shape(&[call.bytes.element]);
-        let [start, len] = [sequence.start, sequence.len].map(|value| word(b, value));
+        let [start, len] =
+            [sequence.start, sequence.len].map(|value| b.convert(Class::Word, value));
         let held = BufferSlice::new(sequence.buffer, start, len);
         let [room, start] = b.buffer_reserve(held, count, bytes);
         let end = b.binary(Binary::Add, start, len);
@@ -335,14 +330,18 @@ impl Lowering<'_> {
         [result, got]
     }
 
-    /// Returns how many elements a constant list of numbers has. The numbers
-    /// may have any width.
-    pub(super) fn constant_length(&self, literal: barb::ConstId) -> u64 {
+    fn constant_list(&self, literal: barb::ConstId) -> barb::SpineView<'_> {
         let value = barb::single_field_constant(self.barb, self.barb.constant(literal));
         let barb::ConstantView::Spine(list) = value.view() else {
             unreachable!("a list of numbers is spine encoded");
         };
-        u64::try_from(list.length()).expect("a length fits 64 bits")
+        list
+    }
+
+    /// Returns how many elements a constant list of numbers has. The numbers
+    /// may have any width.
+    pub(super) fn constant_length(&self, literal: barb::ConstId) -> u64 {
+        u64::try_from(self.constant_list(literal).length()).expect("a length fits 64 bits")
     }
 
     /// Returns the bytes of a constant byte string.
@@ -350,11 +349,7 @@ impl Lowering<'_> {
     /// # Panics
     /// If the constant isn't a byte string.
     pub(super) fn bytes(&self, literal: barb::ConstId) -> Vec<u8> {
-        let value = barb::single_field_constant(self.barb, self.barb.constant(literal));
-        let barb::ConstantView::Spine(string) = value.view() else {
-            unreachable!("a byte string is spine encoded");
-        };
-        string
+        self.constant_list(literal)
             .to_bytes()
             .expect("a byte string's elements are byte-wide naturals")
     }
@@ -367,14 +362,6 @@ fn number(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
         b.convert(class, value)
     } else {
         value
-    }
-}
-
-fn word(b: &mut Builder, value: ValueId) -> ValueId {
-    if b.class(value) == Class::Word {
-        value
-    } else {
-        b.convert(Class::Word, value)
     }
 }
 

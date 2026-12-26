@@ -29,7 +29,6 @@
 //! subtraction is a definition that was recognized as natural monus on the same
 //! type. If the program has none, one is written here.
 
-use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::walk::{calls, split_arms, top_match};
 use super::{Atom, Body, CtorId, FnId, Operation, Program, TypeId, TypeShape};
@@ -37,20 +36,11 @@ use super::{Scope, copy};
 
 pub(crate) fn descend(program: &mut Program) {
     let recognised = program.recognised();
-    let count = program.functions().len();
-    let mut bodies = Vec::new();
-    for at in 0..count {
-        let id = FnId::at(at);
-        if recognised.is_recognised(id) {
-            continue;
-        }
-        let Some(found) = descent(program, id) else {
-            continue;
-        };
+    program.rewrite_bodies(recognised.remaining(program), |program, id, body| {
+        let found = descent(program, id, body)?;
         let monus = monus(program, &recognised, found.number);
-        bodies.push(FunctionBody::new(id, rewritten(program, id, &found, monus)));
-    }
-    program.replace_bodies(bodies);
+        Some(rewritten(program, id, &found, monus))
+    });
 }
 
 /// A function of the shape described above.
@@ -71,8 +61,7 @@ struct Descent {
     clippy::too_many_lines,
     reason = "each condition of the descent shape is one early return, read in order"
 )]
-fn descent(program: &Program, id: FnId) -> Option<Descent> {
-    let body = program.function(id).body()?;
+fn descent(program: &Program, id: FnId, body: Body) -> Option<Descent> {
     let params = program.params(id);
     let arity = params.len();
     let crate::walk::TopMatch {

@@ -456,11 +456,7 @@ impl Pass for Join {
             return false;
         };
         let class = rebuild.source().class(result);
-        let word = if b.class(word) == class {
-            word
-        } else {
-            b.convert(class, word)
-        };
+        let word = b.convert(class, word);
         rebuild.stands_for(result, word);
         true
     }

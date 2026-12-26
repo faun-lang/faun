@@ -19,17 +19,11 @@ enum DroppedStart {
 impl Lowering<'_> {
     // A float instruction returns a full word. This records any tighter range
     // proved for the bit pattern, without masking the result.
-    fn float_result(
-        &self,
-        b: &mut Builder,
-        expr: barb::ExprId,
-        result: ValueId,
-    ) -> ReturnValue<LoweredValue> {
-        let value = match self.width(expr) {
+    fn float_result(&self, b: &mut Builder, expr: barb::ExprId, result: ValueId) -> ValueId {
+        match self.width(expr) {
             class @ Class::Bounded(_) => b.fit_word(class, result),
             _ => result,
-        };
-        ReturnValue::Value(LoweredValue::One(value))
+        }
     }
 
     /// Lowers `binding`, the value of the next local. `later` is every
@@ -43,18 +37,22 @@ impl Lowering<'_> {
         locals: &mut Vec<Option<LoweredValue>>,
         statics: &mut Vec<Option<Fact>>,
     ) -> ReturnValue<LoweredValue> {
-        if let Some(result) = self.byte_order_as_equality(b, binding, &mut later, locals) {
-            return ReturnValue::Value(result);
-        }
-        if let barb::Expr::Call(function, arguments) = self.barb.expr(binding)
-            && matches!(
+        if let barb::Expr::Call(function, arguments) = self.barb.expr(binding) {
+            let call = CallSite {
+                function,
+                arguments,
+            };
+            if let Some(result) = self.byte_equality(b, binding, call, locals, Some(&mut later)) {
+                return ReturnValue::Value(result);
+            }
+            if matches!(
                 self.callees[function.index()],
                 Callee::Sequence(barb::SequenceOperation::Drop)
-            )
-            && later.all(|expr| self.leaves_empty_unread(expr, locals.len()))
-        {
-            let dropped = self.dropped(b, binding, arguments, locals, DroppedStart::Unread);
-            return ReturnValue::Value(dropped);
+            ) && later.all(|expr| self.leaves_empty_unread(expr, locals.len()))
+            {
+                let dropped = self.dropped(b, binding, arguments, locals, DroppedStart::Unread);
+                return ReturnValue::Value(dropped);
+            }
         }
         self.body_expr(b, binding, modular, locals, statics)
     }
@@ -81,12 +79,11 @@ impl Lowering<'_> {
                         barb::type_shape(self.barb, owner),
                         barb::TypeShape::Sequence { empty, .. } if empty != arm.ctor
                     );
-                let bindings = self.barb.bindings(arm.body.bindings);
                 holds_some
-                    || bindings
-                        .iter()
-                        .chain([&arm.body.tail])
-                        .all(|&inner| self.leaves_empty_unread(inner, local))
+                    || self
+                        .barb
+                        .expressions(arm.body)
+                        .all(|inner| self.leaves_empty_unread(inner, local))
             }),
         }
     }
@@ -130,25 +127,34 @@ impl Lowering<'_> {
         {
             return ReturnValue::Value(result);
         }
-        if let Some(result) = self.direct_byte_equality(b, expr, function, arguments, locals) {
-            return ReturnValue::Value(result);
-        }
         let call = CallSite {
             function,
             arguments,
         };
+        if let Some(result) = self.byte_equality(b, expr, call, locals, None) {
+            return ReturnValue::Value(result);
+        }
         if let Some(filled) = self.repetition(b, expr, call, locals) {
             return ReturnValue::Value(filled);
         }
         let owned = self.arguments_with_owners(b, function, arguments, locals);
         let locals = owned.as_ref().map_or(locals, |owned| &owned.locals);
-        let (results, result_class) = match &self.callees[function.index()] {
+        let args = || self.call_arguments(call, locals, None);
+        let finish = |b: &mut Builder, results: &[ValueId]| {
+            if let Some(owned) = &owned {
+                for &anchor in &owned.anchors {
+                    b.keep(anchor);
+                }
+            }
+            self.lower_call_result(b, expr, function, results, None)
+        };
+        let scalar = match &self.callees[function.index()] {
             Callee::Instruction(operation) => {
                 // Read an operand at the width that the enclosing branch
                 // proves. As a natural, it would be read at the operation's
                 // width. On a narrow word that is several words, and a division
                 // to separate them.
-                let mut args = self.call_arguments(function, arguments, locals);
+                let mut args = args();
                 for (value, &bound) in args.iter_mut().zip(self.facts.argument_bounds(expr)) {
                     if b.class(*value) == Class::Natural && width(bound) != Class::Natural {
                         *value = narrowed(b, *value, bound);
@@ -162,71 +168,45 @@ impl Lowering<'_> {
                         atoms,
                         values: &args,
                     });
-                    return ReturnValue::Value(LoweredValue::One(
-                        self.affine(b, expr, affine, locals, passed),
-                    ));
+                    self.affine(b, expr, affine, locals, passed)
+                } else {
+                    self.instruction(b, expr, *operation, &args)
                 }
-                return ReturnValue::Value(LoweredValue::One(
-                    self.instruction(b, expr, *operation, &args),
-                ));
             }
             Callee::Rotation(rotation) => {
-                let args = self.call_arguments(function, arguments, locals);
-                let bits = b.constant(Class::fixed(7), u64::from(rotation.bits));
-                let count = self.operation(
-                    b,
-                    barb::Operation::Mod,
-                    Class::fixed(u16::try_from(rotation.bits.ilog2()).expect("rotation width")),
-                    &[args[1], bits],
-                );
+                use barb::Operation::{Add, Div, Mod, Mul, Pow};
+                let args = args();
+                let bits = rotation.bits;
+                let class = Class::fixed(bits);
+                let width = b.constant(Class::fixed(7), u64::from(bits));
+                let shift = Class::fixed(u16::try_from(bits.ilog2()).expect("rotation width"));
+                let count = self.operation(b, Mod, shift, &[args[1], width]);
                 let two = b.constant(Class::fixed(2), 2);
-                let factor = self.operation(
-                    b,
-                    barb::Operation::Pow,
-                    Class::fixed(rotation.bits),
-                    &[two, count],
-                );
-                let wide = if rotation.bits <= 32 {
-                    Class::fixed(rotation.bits * 2)
+                let factor = self.operation(b, Pow, class, &[two, count]);
+                let wide = if bits <= 32 {
+                    Class::fixed(bits * 2)
                 } else {
                     Class::Natural
                 };
-                let moved = self.operation(b, barb::Operation::Mul, wide, &[args[0], factor]);
-                let modulus = if rotation.bits < 64 {
-                    b.constant(Class::fixed(rotation.bits + 1), 1u64 << rotation.bits)
+                let moved = self.operation(b, Mul, wide, &[args[0], factor]);
+                let modulus = if bits < 64 {
+                    b.constant(Class::fixed(bits + 1), 1u64 << bits)
                 } else {
-                    b.natural(&(num_bigint::BigUint::from(1u8) << usize::from(rotation.bits)))
+                    b.natural(&(num_bigint::BigUint::from(1u8) << usize::from(bits)))
                 };
-                let low = self.operation(
-                    b,
-                    barb::Operation::Mod,
-                    Class::fixed(rotation.bits),
-                    &[moved, modulus],
-                );
-                let high = self.operation(
-                    b,
-                    barb::Operation::Div,
-                    Class::fixed(rotation.bits),
-                    &[moved, modulus],
-                );
-                let rotated = self.operation(
-                    b,
-                    barb::Operation::Add,
-                    Class::fixed(rotation.bits),
-                    &[low, high],
-                );
-                return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), rotated)));
+                let low = self.operation(b, Mod, class, &[moved, modulus]);
+                let high = self.operation(b, Div, class, &[moved, modulus]);
+                let rotated = self.operation(b, Add, class, &[low, high]);
+                b.convert(self.width(expr), rotated)
             }
             Callee::Float(float) => {
-                let args = self.call_arguments(function, arguments, locals);
-                let args = patterns(b, float.format, &args);
+                let args = patterns(b, float.format, args());
                 let result = b.float(*float, &args);
-                return self.float_result(b, expr, result);
+                self.float_result(b, expr, result)
             }
             &Callee::Detected { float, fallback } => {
                 let pattern = Class::fixed(float.format.bits());
-                let args = self.call_arguments(function, arguments, locals);
-                let args = patterns(b, float.format, &args);
+                let args = patterns(b, float.format, args());
                 let split =
                     self.splits
                         .exact_split(expr)
@@ -240,127 +220,76 @@ impl Lowering<'_> {
                                 }),
                             }
                         });
-                let result = super::fused::fused(b, float, &args, fallback, split);
-                return ReturnValue::Value(LoweredValue::One(result));
+                super::fused::fused(b, float, &args, fallback, split)
             }
             &Callee::Truncation { format, fallback } => {
-                let args = self.call_arguments(function, arguments, locals);
-                let result = truncation(b, format, args[0], fallback, self.width(expr));
-                return ReturnValue::Value(LoweredValue::One(result));
+                truncation(b, format, args()[0], fallback, self.width(expr))
             }
             &Callee::WideFloat(routine) => {
-                let mut args = self.call_arguments(function, arguments, locals);
-                for (at, arg) in args.iter_mut().enumerate() {
-                    let required = b.parameter_classes(routine)[at];
-                    *arg = met(b, *arg, required);
-                }
+                let mut args = args();
+                fit_parameters(b, routine, &mut args);
                 let result = b.call(routine, &args)[0];
-                return self.float_result(b, expr, result);
+                self.float_result(b, expr, result)
             }
             &Callee::Count(count, plan) => {
-                let args = self.call_arguments(function, arguments, locals);
+                let args = args();
                 // The value was proved to fit the count's width before the
                 // count was recognized, so this conversion drops no bits.
-                let value = if b.class(args[0]).fits(Class::fixed(count.bits), b.word()) {
-                    args[0]
-                } else {
-                    b.convert(Class::fixed(count.bits), args[0])
-                };
+                let value = met(b, args[0], Class::fixed(count.bits));
                 let counted = bits_counted(b, count, value, plan);
-                return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), counted)));
+                b.convert(self.width(expr), counted)
             }
             &Callee::Tags(conversion) => {
-                let args = self.call_arguments(function, arguments, locals);
+                let args = args();
+                let class = self.width(expr);
                 if let barb::TagConversion::Same { yes, no } = conversion {
-                    let equals = barb::Operation::Equals { yes, no };
-                    let same = self.operation(b, equals, self.width(expr), &args);
-                    return ReturnValue::Value(LoweredValue::One(same));
-                }
-                let converted =
-                    converted_tag(self.arithmetic(), b, conversion, args[0], self.width(expr));
-                return ReturnValue::Value(LoweredValue::One(converted));
-            }
-            Callee::Sequence(barb::SequenceOperation::Length) => {
-                return ReturnValue::Value(LoweredValue::One(
-                    self.length(b, expr, arguments, locals, statics),
-                ));
-            }
-            Callee::Sequence(barb::SequenceOperation::Drop) => {
-                return ReturnValue::Value(self.dropped(
-                    b,
-                    expr,
-                    arguments,
-                    locals,
-                    DroppedStart::Held,
-                ));
-            }
-            Callee::Sequence(barb::SequenceOperation::Take) => {
-                return ReturnValue::Value(self.taken(b, arguments, locals));
-            }
-            Callee::Sequence(barb::SequenceOperation::Replace) => {
-                let call = CallSite {
-                    function,
-                    arguments,
-                };
-                let kept = self.without_emptied(b, expr, call, locals);
-                let locals = kept.as_deref().unwrap_or(locals);
-                return ReturnValue::Value(self.replaced(b, expr, call, locals));
-            }
-            Callee::Sequence(barb::SequenceOperation::Append) => {
-                let call = CallSite {
-                    function,
-                    arguments,
-                };
-                let kept = self.without_emptied(b, expr, call, locals);
-                let locals = kept.as_deref().unwrap_or(locals);
-                return ReturnValue::Value(self.appended(b, call, locals));
-            }
-            Callee::Sequence(
-                operation @ (barb::SequenceOperation::ReverseOnto
-                | barb::SequenceOperation::Prepend),
-            ) => {
-                let order = if *operation == barb::SequenceOperation::ReverseOnto {
-                    PrependOrder::Reverse
+                    self.operation(b, barb::Operation::Equals { yes, no }, class, &args)
                 } else {
-                    PrependOrder::Forward
-                };
-                return ReturnValue::Value(self.prepended(
-                    b,
-                    CallSite {
-                        function,
-                        arguments,
-                    },
-                    locals,
-                    order,
-                ));
+                    converted_tag(self.arithmetic(), b, conversion, args[0], class)
+                }
+            }
+            &Callee::Sequence(operation) => {
+                use barb::SequenceOperation as Seq;
+                return ReturnValue::Value(match operation {
+                    Seq::Length => {
+                        LoweredValue::One(self.length(b, expr, arguments, locals, statics))
+                    }
+                    Seq::Drop => self.dropped(b, expr, arguments, locals, DroppedStart::Held),
+                    Seq::Take => self.taken(b, arguments, locals),
+                    Seq::Replace | Seq::Append => {
+                        let kept = self.without_emptied(b, expr, call, locals);
+                        let locals = kept.as_deref().unwrap_or(locals);
+                        if operation == Seq::Replace {
+                            self.replaced(b, expr, call, locals)
+                        } else {
+                            self.appended(b, call, locals)
+                        }
+                    }
+                    Seq::ReverseOnto => self.prepended(b, call, locals, PrependOrder::Reverse),
+                    Seq::Prepend => self.prepended(b, call, locals, PrependOrder::Forward),
+                });
             }
             Callee::External { id, routine } => {
-                let call = CallSite {
-                    function,
-                    arguments,
-                };
                 let results = self.outside(b, call, locals, statics, (*id, routine));
                 if !routine.can_return() {
                     return ReturnValue::Never;
                 }
-                (results, routine.result_class())
+                return self.lower_call_result(b, expr, function, &results, routine.result_class());
             }
             Callee::Inline { params, returns } => {
-                let mut args = self.call_arguments(function, arguments, locals);
+                let mut args = args();
                 // This nested loop calls the loop around it. Break out with the
                 // arguments of that loop's next round.
-                if self.onward.borrow().contains(&expr) {
+                let onward = self.onward.borrow().contains(&expr);
+                if onward || self.is_loop_back_edge(expr) {
                     for (arg, &required) in args.iter_mut().zip(params) {
                         *arg = met(b, *arg, required);
                     }
-                    b.break_(&args);
-                    return ReturnValue::Never;
-                }
-                if self.is_loop_back_edge(expr) {
-                    for (arg, &required) in args.iter_mut().zip(params) {
-                        *arg = met(b, *arg, required);
+                    if onward {
+                        b.break_(&args);
+                    } else {
+                        b.continue_(&args);
                     }
-                    b.continue_(&args);
                     return ReturnValue::Never;
                 }
                 // The loop's parameters keep their classes in every round. The
@@ -381,30 +310,12 @@ impl Lowering<'_> {
                 ) else {
                     return ReturnValue::Never;
                 };
-                if let Some(owned) = owned {
-                    for anchor in owned.anchors {
-                        b.keep(anchor);
-                    }
-                }
-                (left, None)
+                return finish(b, &left);
             }
-            Callee::Function(callee) => {
-                let callee = *callee;
-                let reserve = self.reserve_builder(
-                    b,
-                    expr,
-                    CallSite {
-                        function,
-                        arguments,
-                    },
-                    locals,
-                );
-                let mut args =
-                    self.arguments_with_buffer(function, arguments, locals, reserve.as_ref());
-                for (at, arg) in args.iter_mut().enumerate() {
-                    let required = b.parameter_classes(callee)[at];
-                    *arg = met(b, *arg, required);
-                }
+            &Callee::Function(callee) => {
+                let reserve = self.reserve_builder(b, expr, call, locals);
+                let mut args = self.call_arguments(call, locals, reserve.as_ref());
+                fit_parameters(b, callee, &mut args);
                 if self.is_loop_back_edge(expr) {
                     b.continue_(&args);
                     return ReturnValue::Never;
@@ -416,16 +327,10 @@ impl Lowering<'_> {
                     return ReturnValue::Never;
                 }
                 let results = b.call(callee, &args);
-                if let Some(owned) = owned {
-                    for anchor in owned.anchors {
-                        b.keep(anchor);
-                    }
-                }
-                (results, None)
+                return finish(b, &results);
             }
             &Callee::AsLength(checked) => {
-                let args = self.call_arguments(function, arguments, locals);
-                let number = args[0];
+                let number = args()[0];
                 let held = b.class(number);
                 let within = |most| {
                     held.facts()
@@ -441,20 +346,11 @@ impl Lowering<'_> {
                     };
                     let lowered = b.constant(Class::Word, most);
                     let most = b.convert(class, lowered);
-                    let number = if held == class {
-                        number
-                    } else {
-                        b.convert(class, number)
-                    };
+                    let number = b.convert(class, number);
                     let past = b.compare(Relation::Less, most, number);
                     b.fail_if(past, fail);
                 }
-                let class = self.width(expr);
-                return ReturnValue::Value(LoweredValue::One(if b.class(number) == class {
-                    number
-                } else {
-                    b.convert(class, number)
-                }));
+                b.convert(self.width(expr), number)
             }
             &(Callee::TooLong(fail) | Callee::NeverCalled(fail)) => {
                 b.call(fail, &[]);
@@ -462,7 +358,18 @@ impl Lowering<'_> {
             }
             Callee::Unreachable => unreachable!("a lowered call must have been demanded"),
         };
-        self.lower_call_result(b, expr, function, &results, result_class)
+        ReturnValue::Value(LoweredValue::One(scalar))
+    }
+
+    fn list_argument(
+        b: &mut Builder,
+        locals: &Locals,
+        atom: barb::Atom,
+    ) -> (barb::Range, BufferSlice) {
+        let value = locals[atom.0.index()]
+            .as_ref()
+            .expect("a sequence argument is carried");
+        (value.leaves(), b.list_slice(value.values()))
     }
 
     /// Puts one sequence's elements before another's, in order or reversed.
@@ -481,28 +388,15 @@ impl Lowering<'_> {
         };
         let sequence = self.barb.params(function)[0];
         let shape = self.sequence_shape(b, sequence);
-        let leaves = locals[onto.0.index()]
-            .as_ref()
-            .expect("a prepended sequence is carried")
-            .leaves();
-        let lowered = |atom: barb::Atom| {
-            locals[atom.0.index()]
-                .as_ref()
-                .expect("a prepended sequence is carried")
-                .values()
-        };
-        let (from, onto) = (b.list_slice(lowered(from)), b.list_slice(lowered(onto)));
+        let (_, from) = Self::list_argument(b, locals, from);
+        let (leaves, onto) = Self::list_argument(b, locals, onto);
         let [buffer, first] = if order == PrependOrder::Reverse {
             b.buffer_prepend(onto, from, shape)
         } else {
             b.buffer_extend(from, onto, shape)
         };
         let len = b.binary_at(Class::Word, Binary::Add, onto.len, from.len);
-        LoweredValue::list(
-            leaves,
-            b.list_form(buffer),
-            BufferSlice::new(buffer, first, len),
-        )
+        LoweredValue::from_slice(b, leaves, BufferSlice::new(buffer, first, len))
     }
 
     /// Lowers `List.drop`. The result shares the buffer and starts further
@@ -518,38 +412,23 @@ impl Lowering<'_> {
         let &[sequence, count] = self.barb.atoms(arguments) else {
             unreachable!("a drop is of a sequence and a count");
         };
-        let sequence = locals[sequence.0.index()]
-            .as_ref()
-            .expect("a dropped sequence is carried");
-        let leaves = sequence.leaves();
-        let BufferSlice {
-            buffer,
-            start: first,
-            len,
-        } = b.list_slice(sequence.values());
+        let (leaves, slice) = Self::list_argument(b, locals, sequence);
+        let len = slice.len;
         let count = self.drop_count(b, expr, Self::scalar(locals, count));
-        if b.class(count).fits(Class::Word, b.word()) {
+        let (start, len) = if b.class(count).fits(Class::Word, b.word()) {
             let rest = b.binary_at(Class::Word, Binary::Monus, len, count);
             let skipped = match start {
                 DroppedStart::Held => b.binary_at(Class::Word, Binary::Sub, len, rest),
                 DroppedStart::Unread => count,
             };
-            let later = b.binary(Binary::Add, first, skipped);
-            return LoweredValue::list(
-                leaves,
-                b.list_form(buffer),
-                BufferSlice::new(buffer, later, rest),
-            );
-        }
-        let bounded = self.bounded_length(b, expr, len);
-        let skipped = Self::skipped(b, count, bounded, None);
-        let later = b.binary(Binary::Add, first, skipped);
-        let rest = b.binary_at(Class::Word, Binary::Sub, len, skipped);
-        LoweredValue::list(
-            leaves,
-            b.list_form(buffer),
-            BufferSlice::new(buffer, later, rest),
-        )
+            (b.binary(Binary::Add, slice.start, skipped), rest)
+        } else {
+            let bounded = self.bounded_length(b, expr, len);
+            let skipped = Self::skipped(b, count, bounded, None);
+            let start = b.binary(Binary::Add, slice.start, skipped);
+            (start, b.binary_at(Class::Word, Binary::Sub, len, skipped))
+        };
+        LoweredValue::from_slice(b, leaves, BufferSlice::new(slice.buffer, start, len))
     }
 
     /// Lowers `List.keep`. The result shares the buffer and the start, and is
@@ -563,21 +442,22 @@ impl Lowering<'_> {
         let &[sequence, count] = self.barb.atoms(arguments) else {
             unreachable!("a take is of a sequence and a count");
         };
-        let sequence = locals[sequence.0.index()]
-            .as_ref()
-            .expect("a taken sequence is carried");
-        let leaves = sequence.leaves();
-        let BufferSlice {
-            buffer,
-            start: first,
-            len,
-        } = b.list_slice(sequence.values());
-        let kept = Self::take_count(b, Self::scalar(locals, count), len);
-        LoweredValue::list(
-            leaves,
-            b.list_form(buffer),
-            BufferSlice::new(buffer, first, kept),
-        )
+        let (leaves, slice) = Self::list_argument(b, locals, sequence);
+        let len = Self::take_count(b, Self::scalar(locals, count), slice.len);
+        LoweredValue::from_slice(b, leaves, BufferSlice { len, ..slice })
+    }
+
+    fn written_element(
+        &self,
+        b: &mut Builder,
+        function: barb::FnId,
+        value: barb::Atom,
+        locals: &Locals,
+    ) -> (super::ShapeId, Vec<ValueId>) {
+        let (push, element) = super::element_field(self.barb, self.barb.params(function)[0])
+            .expect("writing an element requires a sequence");
+        let fields = self.element_leaves(b, push, element, value, locals);
+        (self.element_shape(b, push, element), fields)
     }
 
     /// Appends an element. It is written in place if nothing else holds the
@@ -594,33 +474,12 @@ impl Lowering<'_> {
         let &[sequence, value] = self.barb.atoms(arguments) else {
             unreachable!("an append is of a sequence and an element");
         };
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, self.barb.params(function)[0])
-        else {
-            unreachable!("an append is to a sequence");
-        };
-        let sequence = locals[sequence.0.index()]
-            .as_ref()
-            .expect("an appended sequence is carried");
-        let leaves = sequence.leaves();
-        let BufferSlice {
-            buffer,
-            start: first,
-            len,
-        } = b.list_slice(sequence.values());
-        let element = usize::from(recursive == 0);
-        let fields = self.element_leaves(b, push, element, value, locals);
-        let shape = self.element_shape(b, push, element);
-        let [written, start] =
-            b.buffer_append(BufferSlice::new(buffer, first, len), shape, &fields);
+        let (leaves, slice) = Self::list_argument(b, locals, sequence);
+        let (shape, fields) = self.written_element(b, function, value, locals);
+        let [buffer, start] = b.buffer_append(slice, shape, &fields);
         let one = b.constant(Class::Word, 1);
-        let longer = b.binary_at(Class::Word, Binary::Add, len, one);
-        LoweredValue::list(
-            leaves,
-            b.list_form(written),
-            BufferSlice::new(written, start, longer),
-        )
+        let len = b.binary_at(Class::Word, Binary::Add, slice.len, one);
+        LoweredValue::from_slice(b, leaves, BufferSlice::new(buffer, start, len))
     }
 
     /// Replaces the element at an index. The buffer is written in place if
@@ -636,37 +495,17 @@ impl Lowering<'_> {
         let &[sequence, count, value] = self.barb.atoms(call.arguments) else {
             unreachable!("a replacement is of a sequence, a count and a value");
         };
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, self.barb.params(call.function)[0])
-        else {
-            unreachable!("a replacement is of a sequence");
-        };
-        let sequence = locals[sequence.0.index()]
-            .as_ref()
-            .expect("a replaced sequence is carried");
-        let leaves = sequence.leaves();
-        let BufferSlice {
-            buffer,
-            start: first,
-            len,
-        } = b.list_slice(sequence.values());
-        let element = usize::from(recursive == 0);
-        let fields = self.element_leaves(b, push, element, value, locals);
-        let shape = self.element_shape(b, push, element);
+        let (leaves, sequence) = Self::list_argument(b, locals, sequence);
+        let (shape, fields) = self.written_element(b, call.function, value, locals);
         let count = Self::scalar(locals, count);
-        let sequence = BufferSlice::new(buffer, first, len);
+        let len = sequence.len;
         let written = if self.facts.replacement_in_bounds(expr) || below(b, count, len) {
             let index = met(b, count, Class::Word);
             b.buffer_replace(sequence, index, shape, &fields).to_vec()
         } else {
             Self::checked_replace(b, sequence, count, shape, &fields)
         };
-        LoweredValue::list(
-            leaves,
-            b.list_form(written[0]),
-            BufferSlice::new(written[0], written[1], len),
-        )
+        LoweredValue::from_slice(b, leaves, BufferSlice::new(written[0], written[1], len))
     }
 
     fn checked_replace(
@@ -711,16 +550,13 @@ impl Lowering<'_> {
             && !b.class(count).fits(Class::Word, word)
         {
             let more = word.compare(b, Relation::Less, len, count);
-            return b.if_(
+            // In the second arm count is at most len, so it fits a word.
+            return b.if_one(
                 more,
-                &[Class::Word],
-                |b| b.yield_(&[len]),
-                // `count` is at most `len` here, so it fits a word.
-                |b| {
-                    let count = b.convert(Class::Word, count);
-                    b.yield_(&[count]);
-                },
-            )[0];
+                Class::Word,
+                |_| len,
+                |b| b.convert(Class::Word, count),
+            );
         }
         if b.class(count) == Class::Natural {
             return Self::natural_skipped(b, count, len);
@@ -875,46 +711,36 @@ impl Lowering<'_> {
         })
     }
 
+    fn passed_arguments(&self, id: barb::FnId) -> impl Iterator<Item = (usize, Carried)> {
+        super::parameter_layouts(
+            self.barb,
+            &self.carries,
+            &self.takes[id.index()],
+            id,
+            std::iter::repeat(barb::Bounds::ANY),
+        )
+        .enumerate()
+        .filter_map(|(at, layout)| Some((at, layout?)))
+    }
+
     /// Returns the machine values to pass, with the leaves of each carried
     /// argument side by side.
     fn call_arguments(
         &self,
-        function: barb::FnId,
-        args: barb::Range,
-        locals: &Locals,
-    ) -> Vec<ValueId> {
-        self.arguments_with_buffer(function, args, locals, None)
-    }
-
-    fn arguments_with_buffer(
-        &self,
-        function: barb::FnId,
-        args: barb::Range,
+        call: CallSite,
         locals: &Locals,
         reserve: Option<&(usize, LoweredValue)>,
     ) -> Vec<ValueId> {
         let mut values = Vec::new();
-        for (at, ((atom, ty), &used)) in self
-            .barb
-            .atoms(args)
-            .iter()
-            .zip(self.barb.params(function))
-            .zip(&self.takes[function.index()])
-            .enumerate()
-        {
-            if !used || !self.carries[ty.index()].carried() {
-                continue;
-            }
-            if let Some((index, slice)) = reserve
-                && *index == at
-            {
-                values.extend_from_slice(slice.values());
-            } else {
-                let lowered = locals[atom.0.index()]
+        let atoms = self.barb.atoms(call.arguments);
+        for (at, _) in self.passed_arguments(call.function) {
+            let argument = match reserve {
+                Some((index, slice)) if *index == at => slice,
+                _ => locals[atoms[at].0.index()]
                     .as_ref()
-                    .expect("a demanded call argument to carry a value");
-                values.extend_from_slice(lowered.values());
-            }
+                    .expect("a demanded call argument to carry a value"),
+            };
+            values.extend_from_slice(argument.values());
         }
         values
     }
@@ -951,10 +777,7 @@ impl Lowering<'_> {
             return None;
         };
         let slice = self.initial_buffer(b, list, *len, None);
-        Some((
-            output,
-            LoweredValue::list(leaves, b.list_form(slice.buffer), slice),
-        ))
+        Some((output, LoweredValue::from_slice(b, leaves, slice)))
     }
 
     /// Lowers a value repeated onto an empty list to a new buffer filled with
@@ -986,7 +809,7 @@ impl Lowering<'_> {
         let element = locals[element.0.index()].as_ref();
         let field = self.repeated_byte(b, call.function, repeated, element)?;
         let slice = self.initial_buffer(b, list, count, Some(field));
-        Some(LoweredValue::list(leaves, b.list_form(slice.buffer), slice))
+        Some(LoweredValue::from_slice(b, leaves, slice))
     }
 
     /// Allocates a buffer for `count` elements. With `field`, every element is
@@ -1031,17 +854,7 @@ impl Lowering<'_> {
         }
         let bounds = self.facts.argument_bounds(expr);
         let mut next = 0;
-        for (at, (&ty, &used)) in self
-            .barb
-            .params(function)
-            .iter()
-            .zip(&self.takes[function.index()])
-            .enumerate()
-        {
-            if !used || !self.carries[ty.index()].carried() {
-                continue;
-            }
-            let carried = self.carried(ty, barb::Bounds::ANY);
+        for (at, carried) in self.passed_arguments(function) {
             for _ in self.classes(&carried) {
                 let arg = args[next];
                 let class = required[next];
@@ -1376,9 +1189,19 @@ fn converted_tag(
 
 /// Converts `args` to the class of a `format` pattern. In code that range
 /// analysis proves unreachable, a pattern has no bounds and is still a natural.
-fn patterns(b: &mut Builder, format: barb::float::Format, args: &[ValueId]) -> Vec<ValueId> {
+fn patterns(b: &mut Builder, format: barb::float::Format, mut args: Vec<ValueId>) -> Vec<ValueId> {
     let class = Class::fixed(format.bits());
-    args.iter().map(|&arg| met(b, arg, class)).collect()
+    for arg in &mut args {
+        *arg = met(b, *arg, class);
+    }
+    args
+}
+
+fn fit_parameters(b: &mut Builder, function: FunctionId, args: &mut [ValueId]) {
+    for (at, arg) in args.iter_mut().enumerate() {
+        let required = b.parameter_classes(function)[at];
+        *arg = met(b, *arg, required);
+    }
 }
 
 /// Returns the magnitude of the integer part of `pattern`. Below 2^63 the

@@ -443,9 +443,7 @@ impl Simplify<'_> {
             holds = source.class(tested);
             remainder = value;
         }
-        let Some((Binary::Mod, [left, right])) = self.wrote.op(remainder)?.binary() else {
-            return None;
-        };
+        let [left, right] = self.wrote.op(remainder)?.binary_inputs(Binary::Mod)?;
         let divisor = self.number(right)?;
         let scalar = matches!(source.class(remainder), Class::Word | Class::Bounded(_));
         let kept = upto(divisor.checked_sub(1)?).fits(holds, self.word);

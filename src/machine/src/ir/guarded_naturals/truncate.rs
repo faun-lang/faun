@@ -31,9 +31,7 @@ struct Field {
 
 impl Field {
     fn read(p: &Program, defs: &Definitions<'_>, condition: ValueId) -> Option<(ValueId, Self)> {
-        let Some((Relation::Equal, [mut left, right])) = defs.op(condition)?.comparison() else {
-            return None;
-        };
+        let [mut left, right] = defs.op(condition)?.compared(Relation::Equal)?;
         let test = p.constant_value(right)?;
         let mut mask = u64::MAX;
         for _ in 0..3 {

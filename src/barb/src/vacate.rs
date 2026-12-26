@@ -34,7 +34,6 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::constant::Value;
-use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::scoped::{self, Origin};
 use super::sequence::sequence;
@@ -47,15 +46,8 @@ use super::{Scope, copy};
 
 pub(crate) fn vacate(program: &mut Program) {
     let recognised = program.recognised();
-    let mut bodies = Vec::new();
     let mut fillers = Fillers::default();
-    for id in (0..program.functions().len()).map(FnId::at) {
-        if recognised.is_recognised(id) {
-            continue;
-        }
-        let Some(body) = program.function(id).body() else {
-            continue;
-        };
+    program.rewrite_bodies(recognised.remaining(program), |program, id, body| {
         let arity = program.params(id).len();
         let mut takes: HashMap<ExprId, Vec<_>> = HashMap::default();
         for (before, take) in Finder::found(program, &recognised, arity, body) {
@@ -67,7 +59,7 @@ pub(crate) fn vacate(program: &mut Program) {
                 takes.entry(before).or_default().push(take);
             }
         }
-        if !takes.is_empty() {
+        (!takes.is_empty()).then(|| {
             let mut taking = Taking {
                 program,
                 fillers: &mut fillers,
@@ -75,10 +67,9 @@ pub(crate) fn vacate(program: &mut Program) {
                 kept: HashMap::default(),
             };
             let mut locals = (0..arity).map(Atom::at).collect();
-            bodies.push(FunctionBody::new(id, taking.body(body, &mut locals, arity)));
-        }
-    }
-    program.replace_bodies(bodies);
+            taking.body(body, &mut locals, arity)
+        })
+    });
 }
 
 /// An element to take out of its list.

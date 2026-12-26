@@ -545,9 +545,7 @@ fn question(
     if asked.ops.iter().any(|(op, _)| nests(op)) {
         return None;
     }
-    let Some((Relation::Equal, [left, right])) = asked.wrote(condition)?.comparison() else {
-        return None;
-    };
+    let [left, right] = asked.wrote(condition)?.compared(Relation::Equal)?;
     let count = params.iter().position(|&param| {
         (param == left && asked.is_number(right, 0)) || (param == right && asked.is_number(left, 0))
     })?;

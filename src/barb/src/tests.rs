@@ -317,3 +317,30 @@ fn call_graph_keeps_repeated_calls_and_resumes_after_match_arms() {
     p.set_entry(main);
     assert_eq!(p.graph().calls[main.index()], [lib.add, lib.sub, lib.add]);
 }
+
+#[test]
+fn body_rewrites_see_original_definitions_and_skip_new_helpers() {
+    let (mut program, nat, _, _) = types();
+    let first = program.declare("first", &[nat, nat], nat);
+    let second = program.declare("second", &[nat, nat], nat);
+    let _external = program.declare("external", &[nat], nat);
+    program.define(first, |_, args| args[0]);
+    program.define(second, |_, args| args[1]);
+    let original = program.function(first).body();
+    let other = program.function(second).body();
+
+    assert!(program.rewrite_bodies(program.function_ids(), |p, id, _| {
+        if id == first {
+            let helper = p.declare("helper", &[nat], nat);
+            p.define(helper, |_, args| args[0]);
+            p.function(second).body()
+        } else {
+            assert_eq!(id, second);
+            p.function(first).body()
+        }
+    }));
+
+    assert_eq!(program.function(first).body(), other);
+    assert_eq!(program.function(second).body(), original);
+    assert!(!program.rewrite_bodies(program.function_ids(), |_, _, _| None));
+}

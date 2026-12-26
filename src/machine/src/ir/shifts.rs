@@ -134,7 +134,7 @@ impl Expand {
             op,
             class: class.down_to_zero(),
         };
-        let value = at_class(b, value, shift.class);
+        let value = b.convert(shift.class, value);
         let result = if most.is_some_and(|most| most < u64::from(bits)) {
             self.moved(b, direction(op), shift, value, count)
         } else {
@@ -271,14 +271,6 @@ fn direction(op: Binary) -> Direction {
         Direction::Up
     } else {
         Direction::Down
-    }
-}
-
-fn at_class(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
-    if b.class(value) == class {
-        value
-    } else {
-        b.convert(class, value)
     }
 }
 

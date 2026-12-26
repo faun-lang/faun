@@ -523,6 +523,20 @@ impl<F: Phase> Expr<F> {
         self.for_each_child(|child| child.for_each_within(visit));
     }
 
+    /// Visit parents before children, stopping at the first error.
+    pub(crate) fn try_for_each_within<'a, E>(
+        &'a self,
+        visit: &mut impl FnMut(&'a Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        visit(self)?;
+        self.try_for_each_child(|child| child.try_for_each_within(visit))
+    }
+
+    pub(crate) fn any(&self, test: impl Fn(&Self) -> bool) -> bool {
+        self.try_for_each_within(&mut |expr| if test(expr) { Err(()) } else { Ok(()) })
+            .is_err()
+    }
+
     /// Bindings belonging to child expressions are excluded.
     pub(crate) fn for_each_bound(&self, mut visit: impl FnMut(h::LocalId)) {
         let visit = &mut visit;
@@ -1097,63 +1111,13 @@ fn surface_type(
 /// Homeomorphic embedding detects recursive type growth because every infinite
 /// type sequence contains an embedding pair.
 fn embeds_signature(small: &Signature, large: &Signature) -> bool {
-    Embedding::default().signature(small, large)
-}
-
-/// Memoization limits comparisons to the product of the two type sizes. No
-/// type embeds in a smaller one.
-#[derive(Default)]
-struct Embedding {
-    known: HashMap<(Type, Type), bool>,
-}
-
-impl Embedding {
-    fn signature(&mut self, small: &Signature, large: &Signature) -> bool {
-        self.all(&small.parameters, &large.parameters) && self.embeds(small.result, large.result)
-    }
-
-    fn all(&mut self, small: &[Type], large: &[Type]) -> bool {
-        small.len() == large.len() && small.iter().zip(large).all(|(a, b)| self.embeds(*a, *b))
-    }
-
-    fn embeds(&mut self, small: Type, large: Type) -> bool {
-        if small.size() > large.size() {
-            return false;
-        }
-        let pair = (small, large);
-        if let Some(&found) = self.known.get(&pair) {
-            return found;
-        }
-        let found = self.couples(small, large)
-            || large
-                .kind()
-                .parts()
-                .into_iter()
-                .any(|part| self.embeds(small, part));
-        self.known.insert(pair, found);
-        found
-    }
-
-    fn couples(&mut self, small: Type, large: Type) -> bool {
-        match (small.kind(), large.kind()) {
-            (TypeKind::Named(a, xs), TypeKind::Named(b, ys)) => a == b && self.all(xs, ys),
-            (TypeKind::Function(a), TypeKind::Function(b)) => self.signature(a, b),
-            (TypeKind::Variants(xs), TypeKind::Variants(ys)) => {
-                xs.len() == ys.len()
-                    && xs
-                        .iter()
-                        .zip(ys)
-                        .all(|((a, xs), (b, ys))| a == b && self.all(xs, ys))
-            }
-            (TypeKind::Record(xs), TypeKind::Record(ys)) => {
-                xs.len() == ys.len()
-                    && xs
-                        .iter()
-                        .zip(ys)
-                        .all(|((a, x), (b, y))| a == b && self.embeds(*x, *y))
-            }
-            (TypeKind::Tuple(xs), TypeKind::Tuple(ys)) => self.all(xs, ys),
-            _ => false,
-        }
-    }
+    let mut embedding = crate::check::TyEmbedding::default();
+    let mut embeds = |a: Type, b: Type| embedding.embeds(a.to_checked(), b.to_checked());
+    small.parameters.len() == large.parameters.len()
+        && small
+            .parameters
+            .iter()
+            .zip(&large.parameters)
+            .all(|(a, b)| embeds(*a, *b))
+        && embeds(small.result, large.result)
 }

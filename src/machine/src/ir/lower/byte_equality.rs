@@ -1,108 +1,32 @@
-use barb::{Atom, CtorId, Expr, ExprId, FnId, Range, SequenceEquality};
+use barb::{Atom, Expr, ExprId, SequenceEquality};
 
-use super::{BufferPosition, Class, Locals, LoweredValue, Lowering, Relation};
+use super::{BufferPosition, CallSite, Class, Locals, LoweredValue, Lowering, Relation};
 use crate::ir::block::{Block, BlockKind};
 use crate::ir::{BufferSlice, Builder, FunctionId, ShapeId, TypeId};
 
 impl Lowering<'_> {
-    pub(super) fn direct_byte_equality(
+    /// Direct equality calls have a single mismatch tag. For ordering calls
+    /// we need the remaining expressions to prove they treat all mismatches
+    /// alike. Check the representation before consuming any of them.
+    pub(super) fn byte_equality(
         &self,
         b: &mut Builder,
         expr: ExprId,
-        function: FnId,
-        arguments: Range,
+        call: CallSite,
         locals: &Locals,
+        later: Option<&mut dyn Iterator<Item = ExprId>>,
     ) -> Option<LoweredValue> {
         if b.word().bits() < 32 {
             return None;
         }
-        let tags = self.facts.sequence_equality(function)?;
-        let no = tags.different[0];
-        if tags.different.iter().any(|&tag| tag != no) {
+        let tags = self.facts.sequence_equality(call.function)?;
+        let ordered = tags.different.iter().any(|&tag| tag != tags.different[0]);
+        if ordered != later.is_some() {
             return None;
         }
-        self.compare_bytes(
-            b,
-            Site {
-                expr,
-                function,
-                arguments,
-            },
-            [tags.equal, no],
-            locals,
-        )
-    }
-
-    pub(super) fn byte_order_as_equality(
-        &self,
-        b: &mut Builder,
-        expr: ExprId,
-        later: &mut impl Iterator<Item = ExprId>,
-        locals: &Locals,
-    ) -> Option<LoweredValue> {
-        if b.word().bits() < 32 {
-            return None;
-        }
-        let Expr::Call(function, arguments) = self.barb.expr(expr) else {
-            return None;
-        };
-        let tags = self.facts.sequence_equality(function)?;
-        let no = tags.different[0];
-        if tags.different.iter().all(|&tag| tag == no) {
-            return None;
-        }
-        let result = self.compare_bytes_site(
-            Site {
-                expr,
-                function,
-                arguments,
-            },
-            [tags.equal, no],
-            locals,
-        )?;
-        if !later.all(|expr| self.only_tests_equality(expr, locals.len(), tags)) {
-            return None;
-        }
-        Some(result.emit(self, b))
-    }
-
-    fn compare_bytes(
-        &self,
-        b: &mut Builder,
-        site: Site,
-        tags: [CtorId; 2],
-        locals: &Locals,
-    ) -> Option<LoweredValue> {
-        self.compare_bytes_site(site, tags, locals)
-            .map(|result| result.emit(self, b))
-    }
-
-    fn compare_bytes_site<'a>(
-        &self,
-        Site {
-            expr,
-            function,
-            arguments,
-        }: Site,
-        tags: [CtorId; 2],
-        locals: &'a Locals,
-    ) -> Option<Comparison<'a>> {
-        let &[ty, _] = self.barb.params(function) else {
-            return None;
-        };
-        if !self.is_byte_sequence(ty) {
-            return None;
-        }
-        let tags = tags.map(|tag| u64::from(self.barb.tag(tag)));
         let class = self.width(expr);
-        if let Some(bounds) = class.facts()
-            && !tags
-                .iter()
-                .all(|&tag| tag >= bounds.low && bounds.high.is_none_or(|high| tag <= high))
-        {
-            return None;
-        }
-        let &[left, right] = self.barb.atoms(arguments) else {
+        let (ty, [yes, no]) = self.equality_tags(call, class, tags)?;
+        let &[left, right] = self.barb.atoms(call.arguments) else {
             return None;
         };
         let runs = [left, right].map(|Atom(local)| {
@@ -111,12 +35,44 @@ impl Lowering<'_> {
                 .expect("a byte sequence")
                 .values()
         });
-        Some(Comparison {
-            ty,
-            runs,
+        if let Some(later) = later {
+            for expr in later {
+                if !self.only_tests_equality(expr, locals.len(), tags) {
+                    return None;
+                }
+            }
+        }
+        let runs = runs.map(|run| b.list_slice(run));
+        let equal = self.byte_comparison(b, ty, runs);
+        Some(LoweredValue::One(b.if_one(
+            equal,
             class,
-            tags,
-        })
+            |b| b.constant(class, yes),
+            |b| b.constant(class, no),
+        )))
+    }
+
+    fn equality_tags(
+        &self,
+        call: CallSite,
+        class: Class,
+        tags: SequenceEquality,
+    ) -> Option<(barb::TypeId, [u64; 2])> {
+        let &[ty, _] = self.barb.params(call.function) else {
+            return None;
+        };
+        if !self.is_byte_sequence(ty) {
+            return None;
+        }
+        let answers = [tags.equal, tags.different[0]].map(|tag| u64::from(self.barb.tag(tag)));
+        if let Some(bounds) = class.facts()
+            && !answers
+                .iter()
+                .all(|&tag| tag >= bounds.low && bounds.high.is_none_or(|high| tag <= high))
+        {
+            return None;
+        }
+        Some((ty, answers))
     }
 
     fn only_tests_equality(&self, expr: ExprId, local: usize, tags: SequenceEquality) -> bool {
@@ -132,10 +88,7 @@ impl Lowering<'_> {
                 (!reads(subject) || self.same_mismatch_arms(arms, tags))
                     && arms.iter().all(|arm| {
                         self.barb
-                            .bindings(arm.body.bindings)
-                            .iter()
-                            .copied()
-                            .chain([arm.body.tail])
+                            .expressions(arm.body)
                             .all(|inner| self.only_tests_equality(inner, local, tags))
                     })
             }
@@ -160,38 +113,7 @@ impl Lowering<'_> {
         }
         true
     }
-}
 
-#[derive(Clone, Copy)]
-struct Site {
-    expr: ExprId,
-    function: FnId,
-    arguments: Range,
-}
-
-struct Comparison<'a> {
-    ty: barb::TypeId,
-    runs: [&'a [crate::ir::ValueId]; 2],
-    class: Class,
-    tags: [u64; 2],
-}
-
-impl Comparison<'_> {
-    fn emit(self, lower: &Lowering<'_>, b: &mut Builder) -> LoweredValue {
-        let runs = self.runs.map(|run| b.list_slice(run));
-        let equal = lower.byte_comparison(b, self.ty, runs);
-        let [yes, no] = self.tags;
-        let result = b.if_one(
-            equal,
-            self.class,
-            |b| b.constant(self.class, yes),
-            |b| b.constant(self.class, no),
-        );
-        LoweredValue::One(result)
-    }
-}
-
-impl Lowering<'_> {
     fn byte_comparison(
         &self,
         b: &mut Builder,
@@ -221,11 +143,10 @@ impl Lowering<'_> {
         }
         // In a loop, reject different lengths before passing two
         // three-word slices to a shared routine.
-        if self.word_bytes == 8 && lengths == [None, None] && !self.looping.borrow().is_empty() {
+        let in_loop =
+            self.word_bytes == 8 && lengths == [None, None] && !self.looping.borrow().is_empty();
+        if in_loop || runs.iter().any(|run| b.class(run.buffer) == Class::Address) {
             return compare(b, runs, shape);
-        }
-        if runs.iter().any(|run| b.class(run.buffer) == Class::Address) {
-            return compare_views(b, runs, shape);
         }
         let routine = self.byte_equal_routine(b, self.buffer(ty), shape);
         b.call_one(
@@ -263,26 +184,6 @@ impl Lowering<'_> {
                 )
             })
     }
-}
-
-fn compare_views(
-    b: &mut Builder,
-    [left, right]: [BufferSlice; 2],
-    shape: ShapeId,
-) -> crate::ir::ValueId {
-    let matching = b.compare(Relation::Equal, left.len, right.len);
-    b.both(matching, |b| {
-        let left_at = b.buffer_at(BufferPosition::new(left.buffer, left.start), shape);
-        let right_at = b.buffer_at(BufferPosition::new(right.buffer, right.start), shape);
-        b.block(
-            Block {
-                kind: BlockKind::Equal,
-                unit: crate::ir::Width::Byte,
-            },
-            &[left_at, right_at, left.len],
-        )
-        .expect("a byte comparison yields a flag")
-    })
 }
 
 fn compare_one(

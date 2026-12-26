@@ -33,7 +33,6 @@
 //! may leave out even where it would not have come back.
 
 use super::inert::Inert;
-use super::program::FunctionBody;
 use super::{Atom, Body, Expr, ExprId, FnId, Program};
 use super::{
     Scope,
@@ -44,14 +43,9 @@ use super::{
 /// evaluated for it.
 pub(crate) fn unread(program: &mut Program) {
     let read = read(program);
-    let mut bodies = Vec::new();
-    for at in 0..program.functions().len() {
-        let id = FnId::at(at);
-        let Some(body) = program.function(id).body() else {
-            continue;
-        };
+    program.rewrite_bodies(program.function_ids(), |program, id, body| {
         if !super::walk::within(program, body).any(|expr| replaces(program, &read, id, expr)) {
-            continue;
+            return None;
         }
         let params = program.params(id).len();
         let locals = (0..params).map(Atom::at).collect();
@@ -63,10 +57,8 @@ pub(crate) fn unread(program: &mut Program) {
             other => other,
         };
         let body = copy::body(program, body, locals, params, Some(&mut edit));
-        let body = without_unread_values(program, id, body);
-        bodies.push(FunctionBody::new(id, body));
-    }
-    program.replace_bodies(bodies);
+        Some(without_unread_values(program, id, body))
+    });
 }
 
 /// Returns `body` without the values at its start that nothing reads. Later

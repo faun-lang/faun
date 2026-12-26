@@ -126,7 +126,9 @@ impl Lowering<'_> {
                 }
                 (LoweredValue::Flat { values, .. }, _) => values[0],
             };
-            return self.cell_tags(b, scrutinee, tag, &planned, scope);
+            return self.tags(b, tag, &planned, &|b, arm| {
+                self.only_arm(b, Some(scrutinee), arm, scope)
+            });
         }
         // A type with several constructors carries a value to test. Only a
         // product is stored flat, and it has one arm.
@@ -151,8 +153,9 @@ impl Lowering<'_> {
                 self.body_result(arm.body, &mut carried)
             })
         };
-        let class = b.class(scrutinee);
-        self.tags(b, scrutinee, class, &arms, scope)
+        self.tags(b, scrutinee, &arms, &|b, arm| {
+            scope.enter(|locals, statics| self.body(b, arm.body, locals, statics))
+        })
     }
 
     fn known_tag(
@@ -204,23 +207,12 @@ impl Lowering<'_> {
         } else {
             [arms[1], arms[0]]
         };
-        let join = self.join(result);
         let len = b.list_length(scrutinee.values());
         let zero = b.constant(Class::Word, 0);
         let is_empty = b.compare(Relation::Equal, len, zero);
-        let results = b.if_(
-            is_empty,
-            &join,
-            |b| {
-                let result = self.only_arm(b, Some(scrutinee), &nil, scope);
-                yielded(b, result, &join);
-            },
-            |b| {
-                let result = self.only_arm(b, Some(scrutinee), &step, scope);
-                yielded(b, result, &join);
-            },
-        );
-        result.map(|carried| LoweredValue::of(carried, &results))
+        self.choose_arm(b, is_empty, result, |b, empty| {
+            self.only_arm(b, Some(scrutinee), if empty { &nil } else { &step }, scope)
+        })
     }
 
     fn natural_branch(
@@ -241,28 +233,18 @@ impl Lowering<'_> {
             carried.push(Some(Carried::One(class)));
             self.widest(result, self.body_result(counted.body, &mut carried))
         };
-        let join = self.join(result);
         let zero = b.constant(class.down_to_zero(), 0);
         let is_zero = b.compare(Relation::Equal, scrutinee, zero);
-        let results = b.if_(
-            is_zero,
-            &join,
-            |b| {
-                let result =
-                    scope.enter(|locals, statics| self.body(b, empty.body, locals, statics));
-                yielded(b, result, &join);
-            },
-            |b| {
-                let predecessor = predecessor(b, scrutinee);
-                let result = scope.enter(|locals, statics| {
-                    locals.push(Some(LoweredValue::One(predecessor)));
-                    statics.push(None);
-                    self.body(b, counted.body, locals, statics)
-                });
-                yielded(b, result, &join);
-            },
-        );
-        result.map(|carried| LoweredValue::of(carried, &results))
+        self.choose_arm(b, is_zero, result, |b, zero| {
+            scope.enter(|locals, statics| {
+                if zero {
+                    return self.body(b, empty.body, locals, statics);
+                }
+                locals.push(Some(LoweredValue::One(predecessor(b, scrutinee))));
+                statics.push(None);
+                self.body(b, counted.body, locals, statics)
+            })
+        })
     }
 
     fn only_arm(
@@ -283,36 +265,35 @@ impl Lowering<'_> {
                 // wrapper's one.
                 if barb::single_field(self.barb, owner).is_some() {
                     locals.push(Some(scrutinee.clone()));
-                    statics.push(None);
                 } else if self.is_sequence(owner) {
-                    self.bind_sequence_fields(b, scrutinee, arm.ctor, locals, statics);
+                    self.bind_sequence_fields(b, scrutinee, arm.ctor, locals);
                 } else if let Storage::Flat(_) = self.carries[owner.index()] {
-                    self.bind_flat_fields(scrutinee.values(), arm.ctor, locals, statics);
+                    self.bind_flat_fields(scrutinee.values(), arm.ctor, locals);
                 } else if let Storage::Tagged(run) | Storage::Signed(run) =
                     self.carries[owner.index()]
                 {
                     let values = scrutinee.values();
-                    self.bind_tagged_fields(b, values, arm.ctor, run, locals, statics);
+                    self.bind_tagged_fields(b, values, arm.ctor, run, locals);
                 } else if let Storage::Cell(_) = self.carries[owner.index()] {
-                    self.bind_cell_fields(b, scrutinee.one(), arm.ctor, locals, statics);
+                    self.bind_cell_fields(b, scrutinee.one(), arm.ctor, locals);
                 } else if let barb::TypeShape::Sequence { push, .. }
                 | barb::TypeShape::Natural { push, .. }
                 | barb::TypeShape::Spine { push, .. } = barb::type_shape(self.barb, owner)
                     && arm.ctor == push
                 {
                     locals.push(Some(LoweredValue::One(predecessor(b, scrutinee.one()))));
-                    statics.push(None);
                 }
             } else {
                 // The arm still binds its constructor's fields. None of them is
                 // carried if the type isn't.
                 for carried in self.fields_carried(arm.ctor) {
                     locals.push(None);
-                    statics.push(None);
                     let message = "a carried field belongs to a carried type";
                     debug_assert!(carried.is_none(), "{message}");
                 }
             }
+            // No field introduced by a pattern has a known constant.
+            statics.resize(locals.len(), None);
             self.body(b, arm.body, locals, statics)
         })
     }
@@ -326,7 +307,6 @@ impl Lowering<'_> {
         scrutinee: &LoweredValue,
         ctor: barb::CtorId,
         locals: &mut Vec<Option<LoweredValue>>,
-        statics: &mut Vec<Option<Fact>>,
     ) {
         let owner = self.barb.ctor(ctor).owner;
         let barb::TypeShape::Sequence { recursive, .. } = barb::type_shape(self.barb, owner) else {
@@ -355,7 +335,6 @@ impl Lowering<'_> {
                 .expect("a carried element has leaves")
             });
             locals.push(field);
-            statics.push(None);
         }
     }
 
@@ -366,7 +345,6 @@ impl Lowering<'_> {
         values: &[ValueId],
         ctor: barb::CtorId,
         locals: &mut Vec<Option<LoweredValue>>,
-        statics: &mut Vec<Option<Fact>>,
     ) {
         let mut rest = values;
         for carried in self.fields_carried(ctor) {
@@ -376,7 +354,6 @@ impl Lowering<'_> {
                 LoweredValue::of(carried, field)
             });
             locals.push(field);
-            statics.push(None);
         }
         debug_assert!(rest.is_empty(), "every leaf belongs to a field");
     }
@@ -391,7 +368,6 @@ impl Lowering<'_> {
         ctor: barb::CtorId,
         run: barb::Range,
         locals: &mut Vec<Option<LoweredValue>>,
-        statics: &mut Vec<Option<Fact>>,
     ) {
         if self.is_signed(ctor) {
             let field = self.field_carried(ctor, 0).map(|carried| {
@@ -400,7 +376,6 @@ impl Lowering<'_> {
                 LoweredValue::of(carried, &[number])
             });
             locals.push(field);
-            statics.push(None);
             return;
         }
         let slots = self.slots(ctor, run);
@@ -418,7 +393,6 @@ impl Lowering<'_> {
                 LoweredValue::of(carried, &leaves)
             });
             locals.push(field);
-            statics.push(None);
         }
     }
 
@@ -428,7 +402,6 @@ impl Lowering<'_> {
         scrutinee: ValueId,
         ctor: barb::CtorId,
         locals: &mut Vec<Option<LoweredValue>>,
-        statics: &mut Vec<Option<Fact>>,
     ) {
         let mut index = 0;
         let shape = self.cell_shape(b, ctor);
@@ -446,7 +419,6 @@ impl Lowering<'_> {
                 field.expect("a carried field has leaves")
             });
             locals.push(field);
-            statics.push(None);
         }
     }
 
@@ -456,42 +428,25 @@ impl Lowering<'_> {
         &self,
         b: &mut Builder,
         scrutinee: ValueId,
-        class: Class,
         arms: &[TagArm],
-        scope: &Scope<'_>,
+        lower: &impl Fn(&mut Builder, &barb::Arm) -> ReturnValue<LoweredValue>,
     ) -> ReturnValue<LoweredValue> {
-        let (
-            TagArm {
-                arm,
-                suffix: result,
-                ..
-            },
-            rest,
-        ) = arms.split_first().expect("an arm to match");
+        let (first, rest) = arms.split_first().expect("an arm to match");
         if rest.is_empty() {
-            return scope.enter(|locals, statics| self.body(b, arm.body, locals, statics));
+            return lower(b, &first.arm);
         }
         if self.has_arm_per_tag(arms) {
-            return self.searched(b, scrutinee, arms, &|b, arm| {
-                scope.enter(|locals, statics| self.body(b, arm.body, locals, statics))
-            });
+            return self.searched(b, scrutinee, arms, lower);
         }
-        let join = self.join(*result);
-        let tag = b.constant(class, u64::from(self.barb.tag(arm.ctor)));
+        let tag = b.constant(b.class(scrutinee), u64::from(self.barb.tag(first.arm.ctor)));
         let is_this_one = b.compare(Relation::Equal, scrutinee, tag);
-        let results = b.if_(
-            is_this_one,
-            &join,
-            |b| {
-                let result = scope.enter(|locals, statics| self.body(b, arm.body, locals, statics));
-                yielded(b, result, &join);
-            },
-            |b| {
-                let result = self.tags(b, scrutinee, class, rest, scope);
-                yielded(b, result, &join);
-            },
-        );
-        result.map(|carried| LoweredValue::of(carried, &results))
+        self.choose_arm(b, is_this_one, first.suffix, |b, selected| {
+            if selected {
+                lower(b, &first.arm)
+            } else {
+                self.tags(b, scrutinee, rest, lower)
+            }
+        })
     }
 
     /// Returns whether to find the arm by binary search. Every constructor must
@@ -542,22 +497,22 @@ impl Lowering<'_> {
         let first_of_rest = u64::from(self.barb.tag(rest[0].arm.ctor));
         let pivot = b.constant(b.class(tag), first_of_rest);
         let is_below = b.compare(Relation::Less, tag, pivot);
-        self.search_halves(b, is_below, result, |b, below_pivot| {
+        self.choose_arm(b, is_below, result, |b, below_pivot| {
             let arms = if below_pivot { below } else { rest };
             self.searched(b, tag, arms, lower)
         })
     }
 
-    fn search_halves(
+    fn choose_arm(
         &self,
         b: &mut Builder,
-        is_below: ValueId,
+        condition: ValueId,
         result: ReturnValue<Carried>,
         lower: impl Fn(&mut Builder, bool) -> ReturnValue<LoweredValue>,
     ) -> ReturnValue<LoweredValue> {
         let join = self.join(result);
         let results = b.if_(
-            is_below,
+            condition,
             &join,
             |b| {
                 let returned = lower(b, true);
@@ -622,55 +577,10 @@ impl Lowering<'_> {
         let result = arms.iter().fold(ReturnValue::Never, |joint, arm| {
             self.widest(joint, arm.result)
         });
-        self.search_halves(b, is_below, result, |b, below_pivot| {
+        self.choose_arm(b, is_below, result, |b, below_pivot| {
             let arms = if below_pivot { below } else { rest };
             self.search_ranges(b, subject, arms, None, lower)
         })
-    }
-
-    /// Lowers a match on a cell or a tagged union to a test of its tag for each
-    /// arm. The chosen arm binds the constructor's fields.
-    fn cell_tags(
-        &self,
-        b: &mut Builder,
-        lowered: &LoweredValue,
-        discriminator: ValueId,
-        arms: &[TagArm],
-        scope: &Scope<'_>,
-    ) -> ReturnValue<LoweredValue> {
-        let (
-            TagArm {
-                arm,
-                suffix: result,
-                ..
-            },
-            rest,
-        ) = arms.split_first().expect("an arm to match");
-        if rest.is_empty() {
-            return self.only_arm(b, Some(lowered), arm, scope);
-        }
-        if self.has_arm_per_tag(arms) {
-            return self.searched(b, discriminator, arms, &|b, arm| {
-                self.only_arm(b, Some(lowered), arm, scope)
-            });
-        }
-        let join = self.join(*result);
-        let class = b.class(discriminator);
-        let tag = b.constant(class, u64::from(self.barb.tag(arm.ctor)));
-        let is_this_one = b.compare(Relation::Equal, discriminator, tag);
-        let results = b.if_(
-            is_this_one,
-            &join,
-            |b| {
-                let result = self.only_arm(b, Some(lowered), arm, scope);
-                yielded(b, result, &join);
-            },
-            |b| {
-                let result = self.cell_tags(b, lowered, discriminator, rest, scope);
-                yielded(b, result, &join);
-            },
-        );
-        result.map(|carried| LoweredValue::of(carried, &results))
     }
 
     /// Finds what a body returns without lowering it. An `if` needs the classes

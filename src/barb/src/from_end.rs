@@ -18,7 +18,6 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::scoped::{self, Origin, is_empty};
 use super::sequence;
@@ -33,16 +32,8 @@ use super::{Scope, copy};
 /// else reads the reversed list.
 pub(crate) fn from_end(program: &mut Program) {
     let recognised = program.recognised();
-    let count = program.functions().len();
     let mut walks: HashMap<(FnId, usize), Option<FromEnd>> = HashMap::default();
-    let mut bodies = Vec::new();
-    for id in (0..count).map(FnId::at) {
-        if recognised.is_recognised(id) {
-            continue;
-        }
-        let Some(body) = program.function(id).body() else {
-            continue;
-        };
+    program.rewrite_bodies(recognised.remaining(program), |program, id, body| {
         let mut rewrites = Rewrites::default();
         for site in reversed_walks(program, &recognised, id, body) {
             let written = *walks
@@ -53,12 +44,8 @@ pub(crate) fn from_end(program: &mut Program) {
                 rewrites.reversals.insert(site.reversal, length);
             }
         }
-        if !rewrites.calls.is_empty() {
-            let rewritten = rewrites.apply(program, id, body);
-            bodies.push(FunctionBody::new(id, rewritten));
-        }
-    }
-    program.replace_bodies(bodies);
+        (!rewrites.calls.is_empty()).then(|| rewrites.apply(program, id, body))
+    });
 }
 
 /// A walk that reads its list from the end, and the definition that returns the

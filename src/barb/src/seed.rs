@@ -21,7 +21,6 @@
 //! A parameter is a seed if every read of it appends to it, joins it before
 //! another list, passes it to another seed, or returns it.
 
-use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::{Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
 use super::{Scope, copy};
@@ -34,16 +33,12 @@ pub(crate) fn seed(program: &mut Program) {
     if !builders.any() {
         return;
     }
-    let mut bodies = Vec::new();
-    for id in program.function_ids() {
-        let Some(body) = program.function(id).body() else {
-            continue;
-        };
+    program.rewrite_bodies(program.function_ids(), |program, id, body| {
         let calls_builder = super::walk::within(program, body).any(|expr| {
             matches!(program.expr(expr), Expr::Call(callee, _) if builders.seed(callee).is_some())
         });
         if !calls_builder {
-            continue;
+            return None;
         }
         let arity = program.params(id).len();
         let mut seeding = Seeding {
@@ -55,11 +50,8 @@ pub(crate) fn seed(program: &mut Program) {
         };
         let mut locals = (0..arity).map(Atom::at).collect();
         let rewritten = seeding.body(body, &mut locals, arity);
-        if seeding.changed {
-            bodies.push(FunctionBody::new(id, rewritten));
-        }
-    }
-    program.replace_bodies(bodies);
+        seeding.changed.then_some(rewritten)
+    });
 }
 
 /// The seed parameter of each definition, if it has one.

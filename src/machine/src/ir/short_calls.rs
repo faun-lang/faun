@@ -291,33 +291,12 @@ impl Pass for WriteOut {
         let callee = source.function(function);
         let body = callee.body().expect("a function written out");
         let params = source.params(body);
-        let args = converted(rebuild, b, &rebuild.args(args), params);
+        let args = rebuild.args_as(b, args, params);
         let returns = source.signature(callee.returns.classes());
         let answered = ended(rebuild, b, (body, &args), returns);
         rebuild.stand(results, &answered);
         true
     }
-}
-
-/// Converts `values` to the classes of `params`.
-fn converted(
-    rebuild: &Rebuild<'_>,
-    b: &mut Builder,
-    values: &[ValueId],
-    params: &[ValueId],
-) -> Vec<ValueId> {
-    let classes = params.iter().map(|&param| rebuild.source().class(param));
-    values
-        .iter()
-        .zip(classes)
-        .map(|(&value, class)| {
-            if b.class(value) == class {
-                value
-            } else {
-                b.convert(class, value)
-            }
-        })
-        .collect()
 }
 
 /// Copies `region`, the last of a function, and returns the values it returns.

@@ -332,7 +332,7 @@ fn is_same(a: Ty, b: Ty) -> bool {
 }
 
 fn contains(ty: Ty, part: Ty) -> bool {
-    is_same(ty, part) || ty.parts().into_iter().any(|inner| contains(inner, part))
+    is_same(ty, part) || ty.any_part(|inner| contains(inner, part))
 }
 
 /// A place where two types differ, with a tag row on one side and a declared

@@ -746,6 +746,16 @@ pub(super) enum Reads<'a> {
 
 impl Op {
     /// The operands in evaluation order, even for commutative operations.
+    pub(super) fn binary_inputs(self, expected: Binary) -> Option<[ValueId; 2]> {
+        let (op, inputs) = self.binary()?;
+        (op == expected).then_some(inputs)
+    }
+
+    pub(super) fn compared(self, expected: Relation) -> Option<[ValueId; 2]> {
+        let (relation, inputs) = self.comparison()?;
+        (relation == expected).then_some(inputs)
+    }
+
     pub(super) const fn binary(self) -> Option<(Binary, [ValueId; 2])> {
         match self {
             Self::Binary { op, left, right } => Some((op, [left, right])),

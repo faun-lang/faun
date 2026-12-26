@@ -884,9 +884,7 @@ impl<'a> Wrote<'a> {
     }
 
     fn equals_constant(&self, condition: ValueId) -> Option<(ValueId, u64)> {
-        let Some((Relation::Equal, [left, right])) = self.op(condition)?.comparison() else {
-            return None;
-        };
+        let [left, right] = self.op(condition)?.compared(Relation::Equal)?;
         Some((left, self.number(right)?))
     }
 
@@ -964,9 +962,7 @@ impl<'a> Wrote<'a> {
             return None;
         };
         let Choice { test, yes, no } = self.scalar_choice(source, smaller)?;
-        let Some((Relation::Less, [index, bound])) = self.op(test)?.comparison() else {
-            return None;
-        };
+        let [index, bound] = self.op(test)?.compared(Relation::Less)?;
         // Taking low bits never makes a number larger. So the chosen value is
         // at most the index, and the bound is at most the length.
         let answers_smaller = self.is_part(source, yes, index)

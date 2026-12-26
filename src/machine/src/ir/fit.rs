@@ -12,8 +12,6 @@
 //! its parameters from startup, and it answers one word. An external
 //! declaration keeps its own too, since a provider reads what it reads.
 
-use barb::index::append_range;
-
 use super::program::Types;
 use super::rewrite::{self, Declarations, Rebuild};
 use super::{Builder, Class, Exit, FunctionId, Op, Program, Terminator, ValueId};
@@ -176,42 +174,33 @@ fn kept<T: Copy>(values: &[T], omit: &[usize]) -> Vec<T> {
 /// to the budget. The pools are written afresh so no stale run survives.
 fn declarations(source: &Program, budget: Budget, omitted: &[Vec<usize>]) -> Declarations {
     let entry = source.entry();
-    let mut declared = Declarations::of(source);
-    declared.signature.clear();
-    declared.parameters.clear();
-    for id in source.functions.ids() {
-        let function = &mut declared.functions[id];
-        let params = source.signature(function.params);
-        let names = &source.parameters[function.parameters.range()];
-        let packs = function.external().is_none() && id != entry;
-        let (params, names) = if !omitted[id.index()].is_empty() {
-            (
-                kept(params, &omitted[id.index()]),
-                kept(names, &omitted[id.index()]),
-            )
-        } else if packs && params.len() > budget.params {
-            let kept = budget.params - 1;
-            (
-                classes(&mut declared.types, params, budget.params),
-                names[..=kept].to_vec(),
-            )
-        } else {
-            (params.to_vec(), names.to_vec())
-        };
-        function.params = append_range(&mut declared.signature, &params);
-        function.parameters = append_range(&mut declared.parameters, &names);
-        if let super::Returns::Values(returns) = function.returns {
-            let returns = source.signature(returns);
-            let returns = if packs {
-                classes(&mut declared.types, returns, budget.results)
+    let packs = |id| source.function(id).external().is_none() && id != entry;
+    Declarations::map_signatures(
+        source,
+        |id, _, types, params, names| {
+            if !omitted[id.index()].is_empty() {
+                (
+                    kept(params, &omitted[id.index()]),
+                    kept(names, &omitted[id.index()]),
+                )
+            } else if packs(id) && params.len() > budget.params {
+                let kept = budget.params - 1;
+                (
+                    classes(types, params, budget.params),
+                    names[..=kept].to_vec(),
+                )
+            } else {
+                (params.to_vec(), names.to_vec())
+            }
+        },
+        |id, types, returns| {
+            if packs(id) {
+                classes(types, returns, budget.results)
             } else {
                 returns.to_vec()
-            };
-            function.returns =
-                super::Returns::Values(append_range(&mut declared.signature, &returns));
-        }
-    }
-    declared
+            }
+        },
+    )
 }
 
 struct Fit {

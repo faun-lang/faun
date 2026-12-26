@@ -176,7 +176,7 @@ impl Lowering<'_> {
         let Storage::Seq(leaves) = self.carries[owner.index()] else {
             unreachable!("a sequence is held as one");
         };
-        LoweredValue::list(leaves, b.list_form(values.buffer), values)
+        LoweredValue::from_slice(b, leaves, values)
     }
 
     /// Pushes the element of `ctor` in front of the rest, which is the field

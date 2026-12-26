@@ -36,8 +36,6 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use barb::index::append_range;
-
 use super::contract::{Effects, Passing};
 use super::model::Parameter;
 use super::program::Within;
@@ -626,14 +624,9 @@ fn caller_frames(source: &Program, plans: &[Option<Plan>]) -> Vec<u32> {
 }
 
 fn declarations(source: &Program, plans: &[Option<Plan>]) -> Declarations {
-    let mut declared = Declarations::of(source);
-    declared.signature.clear();
-    declared.parameters.clear();
-    for id in source.functions.ids() {
-        let function = &mut declared.functions[id];
-        let params = source.signature(function.params);
-        let names = &source.parameters[function.parameters.range()];
-        let (params, names) = match &plans[id.index()] {
+    Declarations::map_signatures(
+        source,
+        |id, function, _, params, names| match &plans[id.index()] {
             Some(plan) => {
                 let mut classes: Vec<_> = plan.kept_params.iter().map(|&p| params[p]).collect();
                 classes.push(Class::Frame(Slot::Borrowed));
@@ -651,19 +644,14 @@ fn declarations(source: &Program, plans: &[Option<Plan>]) -> Declarations {
                 (classes, kept)
             }
             None => (params.to_vec(), names.to_vec()),
-        };
-        function.params = append_range(&mut declared.signature, &params);
-        function.parameters = append_range(&mut declared.parameters, &names);
-        if let Returns::Values(returns) = function.returns {
-            let returns = source.signature(returns);
-            let returns: Vec<_> = plans[id.index()].as_ref().map_or_else(
+        },
+        |id, _, returns| {
+            plans[id.index()].as_ref().map_or_else(
                 || returns.to_vec(),
                 |plan| plan.kept_results.iter().map(|&r| returns[r]).collect(),
-            );
-            function.returns = Returns::Values(append_range(&mut declared.signature, &returns));
-        }
-    }
-    declared
+            )
+        },
+    )
 }
 
 /// The known contents of blocks. The key is a block's address and a word in it.
@@ -1157,19 +1145,7 @@ impl FrameCalls {
         let params = source.params(body);
         // A loop's values keep the classes that the loop was written with, even
         // if the new initial values have narrower ones.
-        let initial: Vec<_> = rebuild
-            .args(initial)
-            .into_iter()
-            .zip(params)
-            .map(|(value, &param)| {
-                let class = source.class(param);
-                if b.class(value) == class {
-                    value
-                } else {
-                    b.convert(class, value)
-                }
-            })
-            .collect();
+        let initial = rebuild.started(b, initial, body);
         let homes = self.homes(source, &initial, body);
         for (m, home) in homes.state.iter().enumerate() {
             if let &Some((block, word)) = home {

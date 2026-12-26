@@ -261,16 +261,7 @@ impl Lowering<'_> {
     /// about the call are made before that.
     pub(super) fn leaves(&self, id: barb::FnId) -> bool {
         let body = self.barb.function(id).body().expect("a loop has a body");
-        let mut carried: Vec<_> = self
-            .barb
-            .params(id)
-            .iter()
-            .zip(self.facts.parameter_bounds(id))
-            .zip(&self.takes[id.index()])
-            .map(|((ty, bounds), used)| {
-                (*used && self.carries[ty.index()].carried()).then(|| self.carried(*ty, *bounds))
-            })
-            .collect();
+        let mut carried: Vec<_> = self.parameter_layouts(id).collect();
         let outer = self.looping.replace(self.tail_calls(id, body));
         let result = self.body_result(body, &mut carried);
         *self.looping.borrow_mut() = outer;

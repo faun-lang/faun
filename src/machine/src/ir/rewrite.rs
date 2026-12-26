@@ -19,7 +19,7 @@
 use super::BufferPosition;
 use std::cell::Cell;
 
-use barb::index::Pool;
+use barb::index::{Pool, append_range};
 
 use super::model::{Parameter, Reads};
 use super::{
@@ -73,6 +73,38 @@ pub(super) struct Declarations {
 }
 
 impl Declarations {
+    /// Rewrites parameter classes and names together, then the result classes
+    /// of returning functions. Both pools keep only the new signatures.
+    pub(super) fn map_signatures(
+        source: &Program,
+        params: impl Fn(
+            FunctionId,
+            &mut Function,
+            &mut super::program::Types,
+            &[Class],
+            &[Parameter],
+        ) -> (Vec<Class>, Vec<Parameter>),
+        returns: impl Fn(FunctionId, &mut super::program::Types, &[Class]) -> Vec<Class>,
+    ) -> Self {
+        let mut declared = Self::of(source);
+        declared.signature.clear();
+        declared.parameters.clear();
+        for id in source.functions.ids() {
+            let function = &mut declared.functions[id];
+            let classes = source.signature(function.params);
+            let names = &source.parameters[function.parameters.range()];
+            let (classes, names) = params(id, function, &mut declared.types, classes, names);
+            function.params = append_range(&mut declared.signature, &classes);
+            function.parameters = append_range(&mut declared.parameters, &names);
+            if let super::Returns::Values(range) = function.returns {
+                let results = returns(id, &mut declared.types, source.signature(range));
+                function.returns =
+                    super::Returns::Values(append_range(&mut declared.signature, &results));
+            }
+        }
+        declared
+    }
+
     /// Returns a copy of the declarations of `source`.
     pub(super) fn of(source: &Program) -> Self {
         Self {
@@ -286,10 +318,15 @@ impl<'a> Rebuild<'a> {
     /// The initial values viewed as the loop parameters. A pass that reads a
     /// parameter before the loop must use its class even if it starts narrower.
     pub(super) fn started(&self, b: &mut Builder, initial: Range, body: RegionId) -> Vec<ValueId> {
+        self.args_as(b, initial, self.source.params(body))
+    }
+
+    /// Passes arguments at the classes of the original values they replace.
+    pub(super) fn args_as(&self, b: &mut Builder, args: Range, values: &[ValueId]) -> Vec<ValueId> {
         self.source
-            .values(initial)
+            .values(args)
             .iter()
-            .zip(self.source.params(body))
+            .zip(values)
             .map(|(&arg, &param)| b.convert(self.source.class(param), self.value(arg)))
             .collect()
     }

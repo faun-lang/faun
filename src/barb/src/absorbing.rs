@@ -13,7 +13,6 @@
 //!   constant it never changes. The step becomes a match on the state, whose
 //!   arm for the constant returns it and skips the pure work of the test.
 
-use super::program::FunctionBody;
 use super::pure::Pure;
 use super::walk;
 use super::walk::top_match;
@@ -22,16 +21,12 @@ use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range};
 pub(super) fn stop(program: &mut Program) {
     let recognised = program.recognised();
     let pure = Pure::of(program);
-    let bodies = program
-        .function_ids()
-        .filter(|&id| !recognised.is_recognised(id))
-        .filter_map(|id| shorten(program, &pure, id).map(|body| FunctionBody::new(id, body)))
-        .collect();
-    program.replace_bodies(bodies);
+    program.rewrite_bodies(recognised.remaining(program), |program, id, body| {
+        shorten(program, &pure, id, body)
+    });
 }
 
-fn shorten(program: &mut Program, pure: &Pure, id: FnId) -> Option<Body> {
-    let body = program.function(id).body()?;
+fn shorten(program: &mut Program, pure: &Pure, id: FnId, body: Body) -> Option<Body> {
     let input = top_match(program, body)?;
     let mut arms = program.arms(input.arms).to_vec();
     let [first, second] = &mut arms[..] else {

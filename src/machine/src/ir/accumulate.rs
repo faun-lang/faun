@@ -345,14 +345,14 @@ impl<'a> Writer<'a> {
     /// The total with `value` combined with it.
     fn add(&self, b: &mut Builder, total: ValueId, value: ValueId) -> ValueId {
         let class = self.plan.total;
-        let value = held(b, value, class);
+        let value = b.convert(class, value);
         let room = match (class.width(), self.plan.operation) {
             (Some(bits), Binary::Add) => Class::fixed((bits + 1).min(64)),
             (Some(bits), Binary::Mul) => Class::fixed((bits * 2).min(64)),
             _ => class,
         };
         let combined = b.binary_at(room, self.plan.operation, total, value);
-        held(b, combined, class)
+        b.convert(class, combined)
     }
 
     const fn total(&self) -> ValueId {
@@ -448,13 +448,7 @@ impl<'a> Writer<'a> {
         };
         let round = self.plan.looped.unwrap_or(self.plan.body);
         let params = source.params(round);
-        let mut next: Vec<_> = self
-            .rebuild
-            .args(args)
-            .into_iter()
-            .zip(params)
-            .map(|(value, &param)| held(b, value, source.class(param)))
-            .collect();
+        let mut next = self.rebuild.args_as(b, args, params);
         next.push(total);
         b.continue_(&next);
     }
@@ -466,15 +460,6 @@ impl<'a> Writer<'a> {
                 self.rebuild.copy(b, *op, results, self);
             }
         }
-    }
-}
-
-/// `value` at `class`, keeping its low bits where it is wider.
-fn held(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
-    if b.class(value) == class {
-        value
-    } else {
-        b.convert(class, value)
     }
 }
 
@@ -497,7 +482,7 @@ impl Pass for Writer<'_> {
                 if self.numbers[answer.index()] != Some(self.plan.nothing()) {
                     total = self.add(b, total, rebuild.value(answer));
                 }
-                let total = held(b, total, self.plan.result);
+                let total = b.convert(self.plan.result, total);
                 b.ret(&[total]);
                 true
             }
