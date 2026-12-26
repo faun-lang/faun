@@ -209,35 +209,7 @@ impl Readers<'_> {
 /// Returns whether two bodies are the same term. Constants are compared by
 /// value, because equal constants can have different IDs.
 pub(super) fn same_body(program: &Program, a: Body, b: Body) -> bool {
-    let (left, right) = (program.bindings(a.bindings), program.bindings(b.bindings));
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(right)
-            .all(|(&x, &y)| same_expr(program, x, y))
-        && same_expr(program, a.tail, b.tail)
-}
-
-pub(super) fn same_expr(program: &Program, a: ExprId, b: ExprId) -> bool {
-    match (program.expr(a), program.expr(b)) {
-        (Expr::Atom(x), Expr::Atom(y)) => x == y,
-        (Expr::Static(x), Expr::Static(y)) => {
-            let (x, y) = (program.constant(x), program.constant(y));
-            x.owner() == y.owner() && x.encoded() == y.encoded()
-        }
-        (Expr::Con(x, xs), Expr::Con(y, ys)) => x == y && program.atoms(xs) == program.atoms(ys),
-        (Expr::Call(x, xs), Expr::Call(y, ys)) => x == y && program.atoms(xs) == program.atoms(ys),
-        (Expr::Match(x, xs), Expr::Match(y, ys)) => {
-            let (xs, ys) = (program.arms(xs), program.arms(ys));
-            x == y
-                && xs.len() == ys.len()
-                && xs
-                    .iter()
-                    .zip(ys)
-                    .all(|(l, r)| l.ctor == r.ctor && same_body(program, l.body, r.body))
-        }
-        _ => false,
-    }
+    same_body_by(program, a, b, |x, y| x == y)
 }
 
 /// Returns whether `deeper` is the same term as `body`, but written with one
@@ -246,39 +218,51 @@ pub(super) fn same_expr(program: &Program, a: ExprId, b: ExprId) -> bool {
 /// Locals from `level` on must be one level higher in `deeper`, and `deeper`
 /// must not read the extra local.
 pub(super) fn same_body_deeper(program: &Program, body: Body, deeper: Body, level: usize) -> bool {
-    let (left, right) = (
-        program.bindings(body.bindings),
-        program.bindings(deeper.bindings),
-    );
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(right)
-            .all(|(&x, &y)| same_expr_deeper(program, x, y, level))
-        && same_expr_deeper(program, body.tail, deeper.tail, level)
-}
-
-fn same_expr_deeper(program: &Program, a: ExprId, b: ExprId, level: usize) -> bool {
-    let atom = |x: Atom, y: Atom| {
+    same_body_by(program, body, deeper, |x, y| {
         let (x, y) = (x.0.index(), y.0.index());
         if x < level { x == y } else { y == x + 1 }
-    };
+    })
+}
+
+fn same_body_by(
+    program: &Program,
+    a: Body,
+    b: Body,
+    atom: impl Fn(Atom, Atom) -> bool + Copy,
+) -> bool {
+    a.bindings.len() == b.bindings.len()
+        && program
+            .expressions(a)
+            .zip(program.expressions(b))
+            .all(|(x, y)| same_expr_by(program, x, y, atom))
+}
+
+fn same_expr_by(
+    program: &Program,
+    a: ExprId,
+    b: ExprId,
+    atom: impl Fn(Atom, Atom) -> bool + Copy,
+) -> bool {
     let atoms = |xs: Range, ys: Range| {
         let (xs, ys) = (program.atoms(xs), program.atoms(ys));
         xs.len() == ys.len() && xs.iter().zip(ys).all(|(&x, &y)| atom(x, y))
     };
     match (program.expr(a), program.expr(b)) {
         (Expr::Atom(x), Expr::Atom(y)) => atom(x, y),
-        (Expr::Static(_), Expr::Static(_)) => same_expr(program, a, b),
+        (Expr::Static(x), Expr::Static(y)) => {
+            let (x, y) = (program.constant(x), program.constant(y));
+            x.owner() == y.owner() && x.encoded() == y.encoded()
+        }
         (Expr::Con(x, xs), Expr::Con(y, ys)) => x == y && atoms(xs, ys),
         (Expr::Call(x, xs), Expr::Call(y, ys)) => x == y && atoms(xs, ys),
         (Expr::Match(x, xs), Expr::Match(y, ys)) => {
             let (xs, ys) = (program.arms(xs), program.arms(ys));
             atom(x, y)
                 && xs.len() == ys.len()
-                && xs.iter().zip(ys).all(|(l, r)| {
-                    l.ctor == r.ctor && same_body_deeper(program, l.body, r.body, level)
-                })
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|(l, r)| l.ctor == r.ctor && same_body_by(program, l.body, r.body, atom))
         }
         _ => false,
     }
