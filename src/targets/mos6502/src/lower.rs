@@ -19,8 +19,8 @@ use super::{
 };
 use crate::WORD_BITS;
 use faun_machine::ir::{
-    Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op, Origin, Program, RegionId,
-    Relation, Terminator, ValueId, Width,
+    Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op, Origin, Primitive, Program,
+    RegionId, Relation, Terminator, ValueId, Width,
 };
 use faun_machine::targets::Target as _;
 
@@ -6359,40 +6359,25 @@ impl Lowering<'_> {
         {
             return;
         }
-        match op {
-            Op::NaturalConstant(_) => unreachable!("target acceptance rejects arbitrary precision"),
-            Op::Float { .. } => unreachable!("this target says it computes no floats"),
-            Op::Count { .. } => unreachable!("this target says it counts no bits itself"),
-            Op::SwapBytes { .. } => unreachable!("this target says it swaps no bytes itself"),
-            Op::Truncate { .. } => unreachable!("this target says it truncates no float itself"),
-            Op::Frame { .. } => unreachable!("this target says it has no frame slots"),
-            Op::Block { .. } => unreachable!("preparation writes out block operations here"),
-            Op::Select { .. } => unreachable!("target preparation writes a select as a branch"),
-            Op::Cell { .. }
-            | Op::CellTag { .. }
-            | Op::CellField { .. }
-            | Op::BufferEmpty { .. }
-            | Op::Known(_)
-            | Op::BufferPush { .. }
-            | Op::BufferAppend { .. }
-            | Op::BufferReplace { .. }
-            | Op::BufferMove { .. }
-            | Op::BufferPrepend { .. }
-            | Op::BufferExtend { .. }
-            | Op::BufferReserve { .. }
-            | Op::BufferConcat { .. }
-            | Op::BufferRoom { .. }
-            | Op::BufferAt { .. }
-            | Op::BufferDifference { .. }
-            | Op::BufferRepeat { .. }
-            | Op::Keep { .. }
-            | Op::Claim { .. }
-            | Op::Release { .. }
-            | Op::BufferField { .. } => {
-                unreachable!("target preparation legalizes abstract cells")
+        match &program
+            .primitive(*op)
+            .expect("target acceptance requires primitive operations")
+        {
+            Primitive::Float { .. } => unreachable!("this target says it computes no floats"),
+            Primitive::Count { .. } => unreachable!("this target says it counts no bits itself"),
+            Primitive::SwapBytes { .. } => {
+                unreachable!("this target says it swaps no bytes itself")
             }
-            Op::Constant { .. } | Op::AddressOf(_) => {}
-            Op::Binary {
+            Primitive::Truncate { .. } => {
+                unreachable!("this target says it truncates no float itself")
+            }
+            Primitive::Frame { .. } => unreachable!("this target says it has no frame slots"),
+            Primitive::Block { .. } => unreachable!("preparation writes out block operations here"),
+            Primitive::Select { .. } => {
+                unreachable!("target preparation writes a select as a branch")
+            }
+            Primitive::Constant { .. } | Primitive::AddressOf(_) => {}
+            Primitive::Binary {
                 op: Binary::Monus,
                 left,
                 right,
@@ -6406,7 +6391,7 @@ impl Lowering<'_> {
                 }
                 self.monus(*left, *right, results[0]);
             }
-            Op::Binary { op, left, right } => {
+            Primitive::Binary { op, left, right } => {
                 if matches!(
                     self.deferred[results[0].index()],
                     Some(Deferred::Halved(..) | Deferred::Chained(..))
@@ -6499,7 +6484,7 @@ impl Lowering<'_> {
                 self.arithmetic(*op, left, right, dest, width, carry_after);
                 self.commit(results[0], dest);
             }
-            Op::Shift {
+            Primitive::Shift {
                 direction,
                 value,
                 by,
@@ -6543,7 +6528,7 @@ impl Lowering<'_> {
                 }
                 self.commit(results[0], dest);
             }
-            Op::Compare {
+            Primitive::Compare {
                 relation,
                 left,
                 right,
@@ -6566,21 +6551,21 @@ impl Lowering<'_> {
                 self.comparison(comparison, dest);
                 self.commit(results[0], dest);
             }
-            Op::Load {
+            Primitive::Load {
                 width,
                 address,
                 offset,
             } => self.load_at(machine_width(*width), *address, *offset, results[0]),
-            Op::Store {
+            Primitive::Store {
                 width,
                 address,
                 offset,
                 value,
             } => self.store_at(machine_width(*width), *address, *offset, *value),
-            Op::Convert { value } => {
+            Primitive::Convert { value } => {
                 self.convert(program.class(results[0]), *value, results[0]);
             }
-            Op::Call { function, args, .. } => {
+            Primitive::Call { function, args, .. } => {
                 if let Some(symbol) = program.function(*function).external() {
                     let routine = faun_machine::targets::find_routine(
                         self.machine.table(),
@@ -6589,20 +6574,20 @@ impl Lowering<'_> {
                     .expect("acceptance rejects any other routine");
                     (routine.body)(&mut Site {
                         lowering: self,
-                        operands: program.values(*args),
+                        operands: args,
                         results,
                     });
                 } else {
-                    self.call(*function, program.values(*args), results);
+                    self.call(*function, args, results);
                 }
             }
-            Op::If {
+            Primitive::If {
                 condition,
                 then_region,
                 else_region,
             } => self.conditional(*condition, *then_region, *else_region, results),
-            Op::Loop { initial, body } => {
-                self.repeat(program.values(*initial), *body, results);
+            Primitive::Loop { initial, body } => {
+                self.repeat(initial, *body, results);
             }
         }
     }

@@ -282,3 +282,27 @@ fn calls_alike_but_for_their_lines_are_alike() {
     };
     assert_eq!(call(at), call(At::default()));
 }
+
+#[test]
+fn primitive_calls_borrow_the_arguments_in_call_order() {
+    let (mut program, main) =
+        Program::new_with_params("main", &[("a", Class::Word), ("b", Class::Word)]);
+    let pick = program.declare("pick", &[Class::Word; 2], &[Class::Word]);
+    program.define(pick, |b, args| b.ret(&args[..1]));
+    program.define(main, |b, args| {
+        let result = b.call_one(pick, &[args[1], args[0]]);
+        b.ret(&[result]);
+    });
+    validate(&program).unwrap();
+    let body = program.function(main).body().unwrap();
+    let params = program.values(program.region(body).params);
+    let [op] = program.ops(body) else {
+        panic!("expected one call")
+    };
+    let Some(super::Primitive::Call { function, args, .. }) = program.primitive(*op) else {
+        panic!("expected a primitive call")
+    };
+    assert_eq!(function, pick);
+    assert_eq!(args, [params[1], params[0]]);
+    assert_eq!(program.primitive(Op::Claim { value: params[0] }), None);
+}

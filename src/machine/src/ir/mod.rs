@@ -109,6 +109,7 @@ mod optimize;
 mod ownership;
 mod packing;
 mod pretty;
+mod primitive;
 mod program;
 mod prune;
 mod recurrence;
@@ -192,6 +193,7 @@ pub(crate) use optimize::{
     settle_constants, swept,
 };
 pub use pretty::{Detail, Rendering};
+pub use primitive::Primitive;
 pub use program::Program;
 pub(crate) use prune::{prune, undefine_uncalled};
 pub use residue::Residue;

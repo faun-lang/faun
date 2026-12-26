@@ -17,8 +17,8 @@ use barb::float::{Float, Format, Operation};
 use faun_machine::ir::block::{Block, BlockKind};
 use faun_machine::ir::word_rotates::{self as rotates, Rotate};
 use faun_machine::ir::{
-    Binary, Class, DataId, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program,
-    Range, RegionId, Relation, Returns, Terminator, ValueFacts, ValueId, Width,
+    Binary, Class, DataId, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Primitive,
+    Program, Range, RegionId, Relation, Returns, Terminator, ValueFacts, ValueId, Width,
 };
 use faun_machine::platform::WideFloat;
 use faun_machine::targets::bytes::{Bytes, len32};
@@ -1025,11 +1025,13 @@ impl Lowering<'_> {
                 return self.rotate(rotate, result);
             }
         }
-        match op {
-            Op::NaturalConstant(_) => unreachable!("target acceptance rejects arbitrary precision"),
-            Op::Float { float, operands } => {
+        match &program
+            .primitive(*op)
+            .expect("target acceptance requires primitive operations")
+        {
+            Primitive::Float { float, operands } => {
                 assert_eq!(float.format, Format::Binary32, "a wider float is a routine");
-                for &operand in program.values(*operands) {
+                for &operand in *operands {
                     self.push(operand);
                     self.body.byte(F32_REINTERPRET_I32);
                 }
@@ -1037,31 +1039,8 @@ impl Lowering<'_> {
                 self.body.byte(I32_REINTERPRET_F32);
                 self.set(results[0]);
             }
-            Op::Cell { .. }
-            | Op::CellTag { .. }
-            | Op::CellField { .. }
-            | Op::BufferEmpty { .. }
-            | Op::Known(_)
-            | Op::BufferPush { .. }
-            | Op::BufferAppend { .. }
-            | Op::BufferReplace { .. }
-            | Op::BufferMove { .. }
-            | Op::BufferPrepend { .. }
-            | Op::BufferExtend { .. }
-            | Op::BufferReserve { .. }
-            | Op::BufferConcat { .. }
-            | Op::BufferRoom { .. }
-            | Op::BufferAt { .. }
-            | Op::BufferDifference { .. }
-            | Op::BufferRepeat { .. }
-            | Op::Keep { .. }
-            | Op::Claim { .. }
-            | Op::Release { .. }
-            | Op::BufferField { .. } => {
-                unreachable!("target preparation legalizes abstract cells")
-            }
-            Op::Constant { .. } | Op::AddressOf(_) => {}
-            Op::Select {
+            Primitive::Constant { .. } | Primitive::AddressOf(_) => {}
+            Primitive::Select {
                 condition,
                 then,
                 otherwise,
@@ -1073,7 +1052,7 @@ impl Lowering<'_> {
                 self.body.byte(SELECT);
                 self.set_from(at, results[0]);
             }
-            Op::Frame { .. } => {
+            Primitive::Frame { .. } => {
                 let offset = self.plan.layouts[self.function.index()].offset(results[0]);
                 self.frame_base();
                 if offset > 0 {
@@ -1082,7 +1061,7 @@ impl Lowering<'_> {
                 }
                 self.set(results[0]);
             }
-            Op::Binary { op, left, right } => {
+            Primitive::Binary { op, left, right } => {
                 let at = if matches!(op, Binary::ShiftUp | Binary::ShiftDown) {
                     self.widest_class(&[*left, results[0]])
                 } else {
@@ -1115,7 +1094,7 @@ impl Lowering<'_> {
                 self.body.byte(at.opcode(opcode));
                 self.set_from(at, results[0]);
             }
-            Op::Shift {
+            Primitive::Shift {
                 direction,
                 value,
                 by,
@@ -1129,11 +1108,15 @@ impl Lowering<'_> {
                 }));
                 self.set_from(at, results[0]);
             }
-            Op::Count { count, value } => self.bit_count(*count, *value, results[0]),
-            Op::SwapBytes { .. } => unreachable!("this target says it swaps no bytes itself"),
-            Op::Truncate { .. } => unreachable!("this target says it truncates no float itself"),
-            Op::Block { block, operands } => self.block(*block, program.values(*operands)),
-            Op::Compare {
+            Primitive::Count { count, value } => self.bit_count(*count, *value, results[0]),
+            Primitive::SwapBytes { .. } => {
+                unreachable!("this target says it swaps no bytes itself")
+            }
+            Primitive::Truncate { .. } => {
+                unreachable!("this target says it truncates no float itself")
+            }
+            Primitive::Block { block, operands } => self.block(*block, operands),
+            Primitive::Compare {
                 relation,
                 left,
                 right,
@@ -1159,12 +1142,12 @@ impl Lowering<'_> {
                 self.body.byte(at.opcode(opcode));
                 self.set(results[0]);
             }
-            Op::Load {
+            Primitive::Load {
                 width,
                 address,
                 offset,
             } => self.load_at(*width, *address, *offset, results[0]),
-            Op::Store {
+            Primitive::Store {
                 width,
                 address,
                 offset,
@@ -1172,7 +1155,7 @@ impl Lowering<'_> {
             } => self.store_at(*width, *address, *offset, *value),
             // If the result is in an `f64` for float routines, the conversion
             // is done on an `i64` with the same bits.
-            Op::Convert { value } => {
+            Primitive::Convert { value } => {
                 let at = self.widest(&results[..1]);
                 self.push_as(*value, at);
                 let kept = bits(self.program.class(results[0]));
@@ -1184,31 +1167,26 @@ impl Lowering<'_> {
                 }
                 self.set_from(at, results[0]);
             }
-            Op::Call { function, args, .. } => {
+            Primitive::Call { function, args, .. } => {
                 if let Some(symbol) = program.function(*function).external() {
-                    self.platform_named(
-                        program.name(symbol),
-                        program.values(*args),
-                        results,
-                        position,
-                    );
+                    self.platform_named(program.name(symbol), args, results, position);
                     return;
                 }
                 let callee = program.function(*function);
-                self.push_args(*function, program.values(*args));
+                self.push_args(*function, args);
                 self.call(self.function_index(*function));
                 let returned = program.signature(callee.returns.classes());
                 for (&result, &class) in results.iter().zip(returned).rev() {
                     self.set_from(ValueType::of(class), result);
                 }
             }
-            Op::If {
+            Primitive::If {
                 condition,
                 then_region,
                 else_region,
             } => self.conditional(*condition, *then_region, *else_region, results),
-            Op::Loop { initial, body } => {
-                self.repeat(program.values(*initial), *body, results);
+            Primitive::Loop { initial, body } => {
+                self.repeat(initial, *body, results);
             }
         }
     }
