@@ -554,17 +554,13 @@ impl Program {
 
     /// Returns the terminators of `region` and of every region within it.
     pub(super) fn exits_within(&self, region: RegionId) -> impl Iterator<Item = Terminator> + '_ {
-        let held = self.every(region).flat_map(|op| match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => vec![then_region, else_region],
-            Op::Loop { body, .. } => vec![body],
-            _ => Vec::new(),
-        });
-        let every = std::iter::once(region).chain(held);
-        every.filter_map(|region| self.regions[region].terminator)
+        self.regions_within(region)
+            .filter_map(|id| self.regions[id].terminator)
+    }
+
+    /// Visit the body first and nested regions as their enclosing operations are read.
+    pub(super) fn regions_within(&self, region: RegionId) -> impl Iterator<Item = RegionId> + '_ {
+        std::iter::once(region).chain(self.every(region).flat_map(Op::regions))
     }
 
     /// Returns the name of the external routine that each call uses. A routine

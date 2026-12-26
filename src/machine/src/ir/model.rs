@@ -745,6 +745,20 @@ pub(super) enum Reads<'a> {
 }
 
 impl Op {
+    /// The regions held directly by this operation, then arm before else arm.
+    pub(super) fn regions(&self) -> impl Iterator<Item = RegionId> + use<> {
+        let held = match *self {
+            Self::If {
+                then_region,
+                else_region,
+                ..
+            } => [Some(then_region), Some(else_region)],
+            Self::Loop { body, .. } => [Some(body), None],
+            _ => [None, None],
+        };
+        held.into_iter().flatten()
+    }
+
     /// The operands of an instruction whose first result is a buffer of the
     /// type its first operand is of.
     pub(super) const fn extends(&self) -> Option<Range> {

@@ -413,7 +413,7 @@ impl<'a> Wanted<'a> {
                 continue;
             }
             last.extend(source.operands(op).filter(is_cell).map(|cell| (cell, at)));
-            for within in regions(op) {
+            for within in op.regions() {
                 self.last_uses(within);
                 last.extend(self.last[within.index()].keys().map(|&cell| (cell, at)));
             }
@@ -491,7 +491,7 @@ impl<'a> Wanted<'a> {
             }
         }
         for op in source.ops(region) {
-            for within in regions(op) {
+            for within in op.regions() {
                 self.rebuilt_in(within);
             }
         }
@@ -517,7 +517,7 @@ impl<'a> Wanted<'a> {
         match self.last[region.index()].get(&cell) {
             None => built(0),
             Some(&at) => match ops.get(at) {
-                Some(op @ Op::If { .. }) => regions(op).any(|arm| self.rebuilt(arm, cell, shape)),
+                Some(op @ Op::If { .. }) => op.regions().any(|arm| self.rebuilt(arm, cell, shape)),
                 Some(Op::Loop { .. }) | None => false,
                 Some(_) => built(at + 1),
             },
@@ -537,17 +537,4 @@ impl<'a> Wanted<'a> {
         }
         self.found
     }
-}
-
-pub(super) fn regions(op: &Op) -> impl Iterator<Item = RegionId> + use<> {
-    let held = match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => [Some(then_region), Some(else_region)],
-        Op::Loop { body, .. } => [Some(body), None],
-        _ => [None, None],
-    };
-    held.into_iter().flatten()
 }
