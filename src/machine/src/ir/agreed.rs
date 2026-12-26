@@ -19,11 +19,10 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::rewrite::{self, Pass, Rebuild};
+use super::program::Convertible;
 use super::unread_params::reshapable;
 use super::{
-    Builder, Exit, FunctionId, KnownLeaf, Op, Program, RegionId, ShapeId, Terminator, TypeId,
-    ValueId,
+    Exit, FunctionId, KnownLeaf, Op, Program, Range, RegionId, ShapeId, Terminator, TypeId, ValueId,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,15 +44,59 @@ impl Known {
     }
 }
 
-/// Returns `source` with each such parameter and result read as its constant,
-/// or `None` if there are none.
+/// Insert constants after the parameters and results they replace. Only
+/// instruction ranges move. A constant keeps the ID of the value it replaces,
+/// so no instruction that reads it needs rewriting.
 #[must_use]
-pub(crate) fn agreed(source: &Program) -> Option<Program> {
-    let constants = Facts::of(source).constants();
-    constants
-        .iter()
-        .any(Option::is_some)
-        .then(|| rewrite::rebuild(source, &mut Agreed { constants }))
+pub(crate) fn agreed(program: &mut Program) -> bool {
+    let constants = Facts::of(program).constants();
+    let added = constants.iter().flatten().count();
+    if added == 0 {
+        return false;
+    }
+    let ops = std::mem::take(&mut program.ops);
+    let results = std::mem::take(&mut program.results);
+    program.ops.reserve_exact(ops.len() + added);
+    program.results.reserve_exact(results.len() + added);
+    program.chunks.clear();
+    for id in program.regions.ids() {
+        let region = program.region(id);
+        let start = program.ops.len();
+        insert(program, region.params, &constants);
+        for at in region.ops.range() {
+            let op = ops[at];
+            program.ops.push(op);
+            program.results.push(results[at]);
+            if matches!(op, Op::If { .. } | Op::Loop { .. } | Op::Call { .. }) {
+                insert(program, results[at], &constants);
+            }
+        }
+        program.regions[id].ops = Range::of(start, program.ops.len() - start);
+    }
+    true
+}
+
+/// Give the old definition a fresh, unread ID. Pruning can remove it if
+/// the function signature or loop allows that.
+fn insert(program: &mut Program, run: Range, constants: &[Option<u64>]) {
+    for at in run.range() {
+        let old = program.operands[at];
+        let Some(number) = constants[old.index()] else {
+            continue;
+        };
+        let class = program.class(old);
+        if class.is_object() {
+            continue;
+        }
+        let value = super::model::wrap(class, number);
+        let outer = program.write_at(program.place_of(old));
+        let fresh = program.mint_one(class);
+        program.resume(outer);
+        program.operands.swap(at, fresh.range.range().start);
+        program.convertible[old] = Some(Convertible::Constant(value));
+        program.ops.push(Op::Constant { value });
+        program.results.push(fresh.range);
+    }
 }
 
 /// Returns the constant that each read of a list element's field gives, indexed
@@ -388,72 +431,5 @@ impl<'a> Facts<'a> {
                 }
             }
         }
-    }
-}
-
-/// Rewrites each read of such a parameter or result to a constant. Pruning then
-/// removes the values that nothing reads.
-struct Agreed {
-    constants: Vec<Option<u64>>,
-}
-
-impl Agreed {
-    /// Returns what the program now reads for each of `old`: its constant, or
-    /// the rebuilt value in `new`.
-    fn read(
-        &self,
-        source: &Program,
-        b: &mut Builder,
-        old: &[ValueId],
-        new: &[ValueId],
-    ) -> Vec<ValueId> {
-        old.iter()
-            .zip(new)
-            .map(|(&was, &now)| {
-                self.constants[was.index()]
-                    .filter(|_| !source.class(was).is_object())
-                    .map_or(now, |number| b.constant(source.class(was), number))
-            })
-            .collect()
-    }
-}
-
-impl Pass for Agreed {
-    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        let source = rebuild.source();
-        match op {
-            Op::Loop { initial, body } => {
-                let start = rebuild.args(initial);
-                let params = source.params(body);
-                let fresh = b.loop_at(
-                    &rebuild.held(body),
-                    &start,
-                    &rebuild.classes(results),
-                    |b, now| {
-                        let own = self.read(source, b, params, now);
-                        rebuild.region(b, body, &own, self);
-                    },
-                );
-                rebuild.stand(results, &fresh);
-            }
-            Op::If { .. } | Op::Call { .. } => rebuild.copy(b, op, results, &mut *self),
-            _ => return false,
-        }
-        let fresh = rebuild.values(results);
-        let own = self.read(source, b, results, &fresh);
-        rebuild.stand(results, &own);
-        true
-    }
-
-    fn enter(
-        &mut self,
-        rebuild: &Rebuild<'_>,
-        b: &mut Builder,
-        function: FunctionId,
-        params: &[ValueId],
-    ) -> Vec<ValueId> {
-        let source = rebuild.source();
-        let body = source.functions[function].body().expect("an entered body");
-        self.read(source, b, source.params(body), params)
     }
 }

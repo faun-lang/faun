@@ -317,11 +317,12 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
 
 /// Replaces each parameter and result that is always the same constant in a
 /// legalized program, and removes parameters that nothing reads any more.
-pub(crate) fn settle_constants(program: Program) -> Program {
-    let Some(agreed) = super::agreed(&program) else {
-        return program;
-    };
-    rewritten(prune(agreed), super::unread_params::unread_params)
+pub(crate) fn settle_constants(mut program: Program) -> Program {
+    if super::agreed(&mut program) {
+        rewritten(prune(program), super::unread_params::unread_params)
+    } else {
+        program
+    }
 }
 
 /// Prints a message to standard error if pruning left values that nothing
