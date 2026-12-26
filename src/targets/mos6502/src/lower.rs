@@ -4957,18 +4957,25 @@ impl Lowering<'_> {
             return;
         }
         let base = self.reaching(address, offset);
-        // The result goes to its home unless that is the pair being read
-        // through, whose low byte the read of the high byte still needs.
+        self.load_indirect(base, width, result);
+    }
+
+    /// Read from the address in `base` plus Y. Keep the base intact
+    /// until both bytes have been read, even if the result shares it.
+    fn load_indirect(&mut self, base: u8, width: Width, result: ValueId) {
         let dest = match self.dest(result) {
             dest if dest == base => T0,
             dest => dest,
         };
         self.asm.lda_ind_y(base);
         self.asm.sta_zp(dest);
-        if width == Width::Byte && !self.is_wide(result) && dest != T0 {
-            self.commit(result, dest);
-            return;
+        if width != Width::Byte || self.is_wide(result) || dest == T0 {
+            self.load_high(base, width, dest);
         }
+        self.commit(result, dest);
+    }
+
+    fn load_high(&mut self, base: u8, width: Width, dest: u8) {
         if width == Width::Byte {
             self.asm.lda_imm(0);
         } else {
@@ -4976,7 +4983,6 @@ impl Lowering<'_> {
             self.asm.lda_ind_y(base);
         }
         self.asm.sta_zp(dest + 1);
-        self.commit(result, dest);
     }
 
     /// The byte at `place` in the argument at `argument`, through the
@@ -5009,16 +5015,7 @@ impl Lowering<'_> {
             ByteOperand::Imm(value) => self.asm.ldy_imm(value),
             ByteOperand::Zero(at) => self.asm.ldy_zp(at),
         }
-        self.asm.lda_ind_y(T0);
-        let dest = self.dest(result);
-        self.asm.sta_zp(dest);
-        if !self.is_wide(result) && dest != T0 {
-            self.commit(result, dest);
-            return;
-        }
-        self.asm.lda_imm(0);
-        self.asm.sta_zp(dest + 1);
-        self.commit(result, dest);
+        self.load_indirect(T0, Width::Byte, result);
     }
 
     fn store_at(&mut self, width: Width, address: ValueId, offset: Offset, value: ValueId) {
@@ -5400,13 +5397,7 @@ impl Lowering<'_> {
         self.asm.lda_ind_y(base);
         self.asm.sta_zp(T0);
         if self.is_wide(result) {
-            if width == Width::Byte {
-                self.asm.lda_imm(0);
-            } else {
-                self.asm.iny();
-                self.asm.lda_ind_y(base);
-            }
-            self.asm.sta_zp(T0 + 1);
+            self.load_high(base, width, T0);
         }
         self.fetch_with(op, Operand::pair(T0), right_read, result);
     }
