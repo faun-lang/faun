@@ -25,21 +25,21 @@ pub(crate) fn prune(mut program: Program) -> Program {
     let mut cut = Cut {
         dropped: vec![false; program.ops.len()],
         forwarded: Replacements::default(),
-        read,
+        read: &read,
     };
     for id in program.functions.ids() {
         if let Some(body) = program.functions[id].body() {
             let kept = Kept {
-                returned: cut.read.usage.returned[id.index()].clone(),
+                returned: &read.usage.returned[program.function(id).returns.classes().range()],
                 ..Kept::default()
             };
-            cut.region(&mut program, body, &kept);
+            cut.region(&mut program, body, kept);
         }
     }
     let Cut {
-        read,
         mut dropped,
         forwarded,
+        ..
     } = cut;
     for (region, &reached) in program.regions.iter_mut().zip(&read.regions) {
         if !reached {
@@ -190,45 +190,48 @@ fn range(span: &Span) -> (usize, usize) {
 }
 
 /// Rebuilds the signature pool without the classes of deleted results.
-fn sign_again(program: &mut Program, returned: &[Vec<bool>]) {
+fn sign_again(program: &mut Program, returned: &[bool]) {
     let source = std::mem::take(&mut program.signature);
     let signature = &mut program.signature;
-    for (function, kept) in program.functions.iter_mut().zip(returned) {
+    signature.reserve(source.len());
+    for function in program.functions.iter_mut() {
         function.params = append_range(signature, &source[function.params.range()]);
         let Returns::Values(returns) = function.returns else {
             continue;
         };
         let start = signature.len();
-        let classes = source[returns.range()].iter().zip(kept);
+        let classes = source[returns.range()]
+            .iter()
+            .zip(&returned[returns.range()]);
         signature.extend(classes.filter(|&(_, &kept)| kept).map(|(&class, _)| class));
         function.returns = Returns::Values(Range::of(start, signature.len() - start));
     }
 }
 
 /// Which of the values that leave a region by each exit are kept.
-#[derive(Clone, Default)]
-struct Kept {
-    returned: Vec<bool>,
-    yielded: Vec<bool>,
-    broken: Vec<bool>,
+#[derive(Clone, Copy, Default)]
+struct Kept<'a> {
+    returned: &'a [bool],
+    yielded: &'a [bool],
+    broken: &'a [bool],
 }
 
-struct Cut {
-    read: Read,
+struct Cut<'a> {
+    read: &'a Read,
     dropped: Vec<bool>,
     forwarded: Replacements,
 }
 
-impl Cut {
-    fn region(&mut self, program: &mut Program, region: RegionId, kept: &Kept) {
+impl Cut<'_> {
+    fn region(&mut self, program: &mut Program, region: RegionId, kept: Kept<'_>) {
         for at in program.regions[region].ops.range() {
             self.op(program, at, kept);
         }
         if let Some(Terminator { exit, values, at }) = program.regions[region].terminator {
             let kept = match exit {
-                Exit::Return => &kept.returned,
-                Exit::Yield => &kept.yielded,
-                Exit::Break => &kept.broken,
+                Exit::Return => kept.returned,
+                Exit::Yield => kept.yielded,
+                Exit::Break => kept.broken,
                 Exit::Continue | Exit::TailCall(_) => return,
             };
             let values = keep(program, values, kept);
@@ -236,7 +239,7 @@ impl Cut {
         }
     }
 
-    fn op(&mut self, program: &mut Program, at: usize, kept: &Kept) {
+    fn op(&mut self, program: &mut Program, at: usize, kept: Kept<'_>) {
         let (op, run) = (program.ops[at], program.results[at]);
         if !self.read.is_needed(program, &op, program.values(run)) {
             self.dropped[at] = true;
@@ -251,27 +254,28 @@ impl Cut {
                 let mut mask = self.read.read_of(program.values(run));
                 self.forward_shared(program, [then_region, else_region], run, &mut mask);
                 let kept = Kept {
-                    yielded: mask,
-                    ..kept.clone()
+                    yielded: &mask,
+                    ..kept
                 };
-                self.region(program, then_region, &kept);
-                self.region(program, else_region, &kept);
-                program.results[at] = keep(program, run, &kept.yielded);
+                self.region(program, then_region, kept);
+                self.region(program, else_region, kept);
+                program.results[at] = keep(program, run, kept.yielded);
             }
             Op::Loop { body, .. } => {
                 let kept = Kept {
-                    returned: kept.returned.clone(),
-                    yielded: Vec::new(),
-                    broken: self.read.read_of(program.values(run)),
+                    returned: kept.returned,
+                    yielded: &[],
+                    broken: &self.read.read_of(program.values(run)),
                 };
-                self.region(program, body, &kept);
-                program.results[at] = keep(program, run, &kept.broken);
+                self.region(program, body, kept);
+                program.results[at] = keep(program, run, kept.broken);
             }
             Op::Call { function, args, .. } => {
                 if self.forward(program, function, args, run).is_some() {
                     self.dropped[at] = true;
                 } else {
-                    let kept = &self.read.usage.returned[function.index()];
+                    let kept = &self.read.usage.returned
+                        [program.function(function).returns.classes().range()];
                     program.results[at] = keep(program, run, kept);
                 }
             }
@@ -343,7 +347,7 @@ impl Cut {
         // A function that was already cut only returns the results that are
         // read.
         let is_cut = returned.len() < results.len();
-        let kept = &self.read.usage.returned[function.index()];
+        let kept = &self.read.usage.returned[f.returns.classes().range()];
         let results = (results.iter().zip(kept)).filter(|&(_, &kept)| kept || !is_cut);
         for ((&result, _), returned) in results.zip(returned) {
             if !self.read.values[result.index()] {
@@ -392,14 +396,16 @@ pub(super) struct Read {
 #[derive(Clone, PartialEq, Eq)]
 struct Usage {
     globals: Vec<bool>,
-    returned: Vec<Vec<bool>>,
+    /// Each return signature occupies a distinct run of the signature pool.
+    returned: Vec<bool>,
 }
 
 impl Usage {
     fn reset(&mut self, source: &Program) {
         self.globals.fill(false);
         for (id, function) in source.functions.iter_enumerated() {
-            self.returned[id.index()].fill(id == source.entry() || function.body().is_none());
+            self.returned[function.returns.classes().range()]
+                .fill(id == source.entry() || function.body().is_none());
         }
     }
 }
@@ -417,11 +423,7 @@ impl Read {
                 globals[data.index()] = true;
             }
         }
-        let returned = source
-            .functions()
-            .iter()
-            .map(|function| vec![true; source.signature(function.returns.classes()).len()])
-            .collect();
+        let returned = vec![true; source.signature.len()];
         let mut read = Self {
             values: vec![false; source.values_count()],
             regions: vec![false; source.regions.len()],
@@ -520,7 +522,10 @@ impl Read {
 
     fn instruction(&mut self, source: &Program, op: &Op, results: &[ValueId], next: &mut Usage) {
         if let Op::Call { function, .. } = *op {
-            for (kept, result) in next.returned[function.index()].iter_mut().zip(results) {
+            for (kept, result) in next.returned[source.function(function).returns.classes().range()]
+                .iter_mut()
+                .zip(results)
+            {
                 *kept |= self.values[result.index()];
             }
         }
@@ -538,15 +543,17 @@ impl Read {
         next: &mut Usage,
     ) {
         // A function and the one it tail-calls must return the same results.
+        let results = source.function(function).returns.classes();
         if let Exit::TailCall(callee) = terminator.exit {
-            for at in 0..next.returned[callee.index()].len() {
-                next.returned[callee.index()][at] |= self.usage.returned[function.index()][at];
-                next.returned[function.index()][at] |= self.usage.returned[callee.index()][at];
+            let shared = source.function(callee).returns.classes();
+            for (called, caller) in shared.range().zip(results.range()) {
+                next.returned[called] |= self.usage.returned[caller];
+                next.returned[caller] |= self.usage.returned[called];
             }
         }
         for (at, &value) in source.values(terminator.values).iter().enumerate() {
             let kept = match terminator.exit {
-                Exit::Return => self.usage.returned[function.index()][at],
+                Exit::Return => self.usage.returned[results.range()][at],
                 Exit::Yield => self.values[region_results.yields[at].index()],
                 Exit::Break => self.values[region_results.breaks[at].index()],
                 Exit::Continue | Exit::TailCall(_) => true,
