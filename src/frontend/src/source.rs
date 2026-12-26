@@ -4,6 +4,7 @@
 //! is only a range of bytes.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -31,9 +32,13 @@ impl Sources {
     }
 
     pub(crate) fn insert(&mut self, name: PathBuf, text: String) -> Arc<Source> {
+        self.store(name, Cow::Owned(text))
+    }
+
+    fn store(&mut self, name: PathBuf, text: Cow<'static, str>) -> Arc<Source> {
         let raw = u32::try_from(self.files.len()).expect("fewer than 2^32 source files");
         assert_ne!(raw, u32::MAX, "the detached source ID stays reserved");
-        let file = Arc::new(Source::new(SourceId::new(raw), name, text));
+        let file = Arc::new(Source::with_text(SourceId::new(raw), name, text));
         self.files.push(Arc::clone(&file));
         file
     }
@@ -68,7 +73,7 @@ impl<'de> Deserialize<'de> for Sources {
             let text = crate::standard::built_in_shown(&name).ok_or_else(|| {
                 serde::de::Error::custom(format!("`{}` is not built in", name.display()))
             })?;
-            sources.add(name, text);
+            sources.store(name, Cow::Borrowed(text));
         }
         Ok(sources)
     }
