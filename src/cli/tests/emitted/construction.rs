@@ -81,15 +81,19 @@ fn prepends_spend_reserved_slots_only_on_a_private_suffix() {
         r#"host.println!(Str.from_ascii(['z', *digits]).ok_or(""))
           host.exit!"#,
     );
-    let reserve = Pattern::CallPrefix("seq.reserve.");
     for (text, expected) in [
         (source, "ab12345\n"),
         (shared.as_str(), "ab12345\nz12345\n"),
     ] {
         let emitted = Emitted::of(Stage::Target, text);
+        let main = emitted.function("main!");
+        assert_eq!(main.count(Pattern::CallPrefix("seq.reserve.")), 0);
+        // Pushing 'z' onto the five shared digits needs six slots.
+        // The private builder already has room for its two pushes.
+        let grow = Pattern::CallPrefix("seq.grow.");
         assert_eq!(
-            emitted.function("main!").count(reserve) == 0,
-            text == source
+            main.count_within(grow, Pattern::LastArgument(6)),
+            usize::from(text != source)
         );
         let package = support::Package::new("prepend", text);
         let run = support::run_file(&package.entry(), &[]);

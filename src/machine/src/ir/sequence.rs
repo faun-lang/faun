@@ -385,9 +385,10 @@ impl Library {
                 b.yield_(&[buffer, front]);
             },
             |b| {
-                let room = b.call_one(reserve, &[buffer, start, len]);
-                let capacity = element.header().capacity(b, room, self.word_bits);
+                // The inline test already ruled out reusing the prefix.
                 let longer = b.binary(Binary::Add, len, one);
+                let room = b.call_one(reserve, &[buffer, start, len, longer]);
+                let capacity = element.header().capacity(b, room, self.word_bits);
                 let front = b.binary(Binary::Sub, capacity, longer);
                 b.yield_(&[room, front]);
             },
@@ -2049,6 +2050,9 @@ fn define_growth(
     Numbered { n, grow }: Numbered,
 ) -> FunctionId {
     match (layout.element.form, growth) {
+        // Scalar pushes check for a free slot at the call site. Only
+        // managed pushes need a routine to release the slot's old claims.
+        (ListForm::Slice, Growth::Push) if layout.walkers.is_none() => grow,
         (ListForm::Slice, Growth::Push) => {
             let id = program.declare(&format!("seq.reserve.{n}"), &[A, W, W], &[A]);
             define_reserve(program, id, layout, runtime.word_bits(), grow);

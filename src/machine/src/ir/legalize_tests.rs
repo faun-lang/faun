@@ -2811,6 +2811,50 @@ fn a_single_push_leaves_a_slot_at_the_front() {
     }
 }
 
+/// Pushing onto a shared buffer makes a copy. Only a managed element
+/// needs the reserve routine to account for claims in reused slots.
+#[test]
+fn scalar_pushes_grow_directly_after_a_failed_reuse_test() {
+    for managed in [false, true] {
+        let (mut source, main) = test_support::program("main");
+        source.define(main, |b, _| {
+            let word = Class::Word;
+            let item = b.shape(&[word]);
+            let zero = b.constant(word, 0);
+            let one = b.constant(word, 1);
+            let two = b.constant(word, 2);
+            let child = b.buffer_empty(BUFFERS, item);
+            let shape = if managed {
+                b.shape(&[word, Class::Buffer(BUFFERS)])
+            } else {
+                item
+            };
+            let width = if managed { 2 } else { 1 };
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [list, at] = b.buffer_push(
+                BufferSlice::new(empty, zero, zero),
+                shape,
+                &[one, child][..width],
+            );
+            let [new, from] = b.buffer_push(
+                BufferSlice::new(list, at, one),
+                shape,
+                &[two, child][..width],
+            );
+            let old = b.buffer_field(word, shape, [list, at].into(), 0);
+            let first = b.buffer_field(word, shape, [new, from].into(), 0);
+            let answer = b.binary(Binary::Add, first, old);
+            b.ret(&[answer]);
+        });
+        let config = fixed_heap(64, 4096);
+        let program = legalize(&source, config).unwrap();
+        let evaluation = run(&program, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
+        assert_eq!(calls_to(&program, &evaluation, "seq.reserve") > 0, managed);
+        no_live_objects(&program, &evaluation, config);
+    }
+}
+
 /// Declares a function that appends seven to its list and reads it back.
 fn appending(p: &mut Program, shape: ShapeId) -> FunctionId {
     let word = Class::Word;
