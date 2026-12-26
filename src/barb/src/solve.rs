@@ -201,18 +201,18 @@ fn narrow(
     start: &Propagation,
     passes: usize,
 ) -> (Propagation, bool) {
-    let mut previous = start;
-    let mut current;
+    let mut current = None;
+    let mut spare = None;
     let mut pass = 0;
     loop {
         pass += 1;
-        let next = narrowed(numeric, plan, previous);
+        let previous = current.as_ref().unwrap_or(start);
+        let next = narrowed(numeric, plan, previous, spare);
         let settled = next == *previous;
         if settled || pass >= passes {
             return (next, settled);
         }
-        current = next;
-        previous = &current;
+        spare = current.replace(next);
     }
 }
 
@@ -227,11 +227,13 @@ fn specialized(numeric: &Numeric, plan: &Plan, general: &Propagation) -> Option<
     if settled {
         return Some(stored);
     }
+    let mut spare = None;
     for _ in 0..JOINED_PASSES {
-        let next = narrowed(numeric, plan, &stored);
+        let next = narrowed(numeric, plan, &stored, spare);
         if !stored.join(&next) {
             return Some(stored);
         }
+        spare = Some(next);
     }
     None
 }
@@ -1673,6 +1675,29 @@ impl Propagation {
         }
     }
 
+    /// Narrowing alternates two buffers. Only entry points and reductions
+    /// start with input facts. The rest keep their parameter tables.
+    fn reset(&mut self, numeric: &Numeric, plan: &Plan) {
+        for (at, entry) in self.entries.iter_mut().enumerate() {
+            if numeric.functions[at].entry_inputs.is_some() || !entry.sums.is_empty() {
+                *entry = Self::entry(numeric, plan, at);
+            } else {
+                entry.values.fill(None);
+                entry.records.fill(Shape::Unseen);
+                entry.relations.fill(UNSAID);
+                entry.induction.clear();
+            }
+        }
+        self.results.fill(None);
+        self.result_shape.fill(Shape::Unseen);
+        self.terms.fill(Bounds::NOTHING);
+        self.matched.fill(Bounds::NOTHING);
+        self.fields.fill(None);
+        for &SlotBounds { slot, bounds } in &numeric.outside {
+            self.fields[slot] = Some(bounds);
+        }
+    }
+
     /// Widen to hold everything `other` holds. Answers whether anything
     /// grew.
     fn join(&mut self, other: &Self) -> bool {
@@ -1851,8 +1876,18 @@ fn apply_walk(plan: &Plan, stored: &mut Propagation, at: usize, walked: &WalkRes
 
 /// Every definition once more, reading only what `stored` knows and building
 /// what that says afresh.
-fn narrowed(numeric: &Numeric, plan: &Plan, stored: &Propagation) -> Propagation {
-    let mut next = Propagation::with_growth(numeric, plan, numeric.terms, stored.grown.clone());
+fn narrowed(
+    numeric: &Numeric,
+    plan: &Plan,
+    stored: &Propagation,
+    spare: Option<Propagation>,
+) -> Propagation {
+    let mut next = if let Some(mut spare) = spare {
+        spare.reset(numeric, plan);
+        spare
+    } else {
+        Propagation::with_growth(numeric, plan, numeric.terms, stored.grown.clone())
+    };
     next.phase = stored.phase;
     for at in 0..numeric.functions.len() {
         let Some(last) = walk_narrowing(numeric, plan, stored, at) else {
