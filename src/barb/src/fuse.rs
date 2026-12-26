@@ -299,9 +299,7 @@ impl Fusion<'_> {
         let (mut acc, ended) = match self.program.expr(nil_arm.body.tail) {
             Expr::Atom(Atom(acc)) => (acc.index(), None),
             Expr::Call(reverse, args) => {
-                let &[Atom(acc), Atom(onto)] = self.program.atoms(args) else {
-                    return None;
-                };
+                let [Atom(acc), Atom(onto)] = self.program.operands(args)?;
                 (acc.index(), Some((reverse, onto)))
             }
             _ => return None,
@@ -433,9 +431,7 @@ impl Fusion<'_> {
                 (ctor == push && fields[recursive].0.index() == acc).then(|| fields[1 - recursive])
             }
             Expr::Call(callee, args) => {
-                let &[onto, element] = self.program.atoms(args) else {
-                    return None;
-                };
+                let [onto, element] = self.program.operands(args)?;
                 let appends = self.recognised.sequence(callee) == Some(SequenceOperation::Append);
                 (appends && onto.0.index() == acc).then_some(element)
             }

@@ -146,15 +146,11 @@ impl Decimal<'_> {
             Expr::Atom(atom) => Some(read(atom)),
             Expr::Static(_) => Some(Value::Constant(self.constant(expr)?)),
             Expr::Call(callee, args) => {
-                let &[left, right] = self.program.atoms(args) else {
-                    return None;
-                };
+                let [left, right] = self.program.operands(args)?;
                 arithmetic(self.facts.operation(callee)?, read(left), read(right), step)
             }
             Expr::Con(ctor, args) if ctor == self.byte => {
-                let &[value] = self.program.atoms(args) else {
-                    return None;
-                };
+                let [value] = self.program.operands(args)?;
                 (read(value) == Value::Character).then_some(Value::Byte)
             }
             Expr::Con(ctor, args) if ctor == self.push => {

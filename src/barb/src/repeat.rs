@@ -76,9 +76,7 @@ fn step_repeats(
     recursive: usize,
 ) -> Option<Repeated> {
     let (again, args) = program.expr(step.tail).call()?;
-    let &[value, less, pushed] = program.atoms(args) else {
-        return None;
-    };
+    let [value, less, pushed] = program.operands(args)?;
     let (ctor, fields) = program
         .expr(bound(program, step, 4, pushed.0.index())?)
         .construction()?;

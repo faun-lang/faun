@@ -213,7 +213,7 @@ fn period(p: &Program, id: FnId, known: &Recognised) -> Option<usize> {
         let mut depends = false;
         if walk::operands(p, e).any(|x| open[x.0.index()]) {
             let (f, args) = p.expr(e).call()?;
-            let &[x, k] = p.atoms(args) else { return None };
+            let [x, k] = p.operands(args)?;
             if !open[x.0.index()] {
                 return None;
             }

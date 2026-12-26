@@ -289,9 +289,7 @@ impl Reader<'_> {
             Expr::Call(callee, args) => {
                 let reverses = self.order == Order::Reverse
                     && self.recognised.sequence(callee) == Some(SequenceOperation::ReverseOnto);
-                let &[from, onto] = self.program.atoms(args) else {
-                    return None;
-                };
+                let [from, onto] = self.program.operands(args)?;
                 (reverses && is_accumulator(from) && is_empty(self.program, origins, onto))
                     .then_some(Change::Run)
             }

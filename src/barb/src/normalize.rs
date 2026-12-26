@@ -1012,9 +1012,7 @@ impl Rewrite<'_> {
             return None;
         };
         let (first, inputs) = self.written_as(list)?.call()?;
-        let &[original, place, _] = self.program.atoms(inputs) else {
-            return None;
-        };
+        let [original, place, _] = self.program.operands(inputs)?;
         if called != first || at != place || self.shadowed.iter().any(|&(i, _)| i > list.0.index())
         {
             return None;
@@ -1521,9 +1519,7 @@ impl Rewrite<'_> {
 
     fn operation(&self, expr: Expr) -> Option<BinaryCall> {
         let (called, args) = expr.call()?;
-        let &[a, b] = self.program.atoms(args) else {
-            return None;
-        };
+        let [a, b] = self.program.operands(args)?;
         Some(BinaryCall {
             callee: called,
             operation: self.op(called)?,

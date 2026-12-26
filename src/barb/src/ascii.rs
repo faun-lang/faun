@@ -307,9 +307,7 @@ impl Round<'_> {
                 .or_else(|| self.bare(expr)),
             Expr::Con(_, fields) if fields.is_empty() => self.bare(expr),
             Expr::Con(ctor, fields) => {
-                let &[field] = p.atoms(fields) else {
-                    return None;
-                };
+                let [field] = p.operands(fields)?;
                 let Passed::Param(at) = known[field.0.index()] else {
                     return None;
                 };

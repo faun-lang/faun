@@ -51,9 +51,7 @@ impl Reader<'_> {
             Expr::Static(value) => self.constant(value),
             Expr::Call(callee, args) => {
                 let operation = self.recognised.operation(callee)?;
-                let &[a, b] = self.program.atoms(args) else {
-                    return None;
-                };
+                let [a, b] = self.program.operands(args)?;
                 Some(Rc::new(Term::Call(operation, atom(a), atom(b))))
             }
             Expr::Con(ctor, fields)

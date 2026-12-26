@@ -165,9 +165,7 @@ impl Fusion<'_> {
         if !self.reversal(reverse) {
             return None;
         }
-        let &[Atom(acc), onto] = p.atoms(args) else {
-            return None;
-        };
+        let [Atom(acc), onto] = p.operands(args)?;
         let acc = acc.index();
         let &[nil] = p.bindings(end.bindings) else {
             return None;

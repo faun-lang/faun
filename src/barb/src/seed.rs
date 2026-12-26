@@ -418,17 +418,13 @@ impl Seeding<'_> {
             Expr::Call(callee, args)
                 if self.recognised.sequence(callee) == Some(SequenceOperation::Prepend) =>
             {
-                let &[first, second] = self.program.atoms(args) else {
-                    return None;
-                };
+                let [first, second] = self.program.operands(args)?;
                 Some((Before::List(first), second))
             }
             Expr::Con(ctor, fields) => {
                 let owner = self.program.ctor(ctor).owner;
                 let shape = super::sequence::sequence(self.program, owner)?;
-                let &[a, b] = self.program.atoms(fields) else {
-                    return None;
-                };
+                let [a, b] = self.program.operands(fields)?;
                 let (element, rest) = if shape.recursive == 0 { (b, a) } else { (a, b) };
                 (ctor == shape.push).then_some((Before::Element(element), rest))
             }

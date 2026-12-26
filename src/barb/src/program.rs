@@ -393,6 +393,11 @@ impl Program {
         self.terms.atoms(range)
     }
 
+    /// Match a call or constructor only when it has the expected arity.
+    pub(super) fn operands<const N: usize>(&self, range: Range) -> Option<[Atom; N]> {
+        self.atoms(range).try_into().ok()
+    }
+
     #[must_use]
     pub fn arms(&self, range: Range) -> &[Arm] {
         self.terms.arms(range)

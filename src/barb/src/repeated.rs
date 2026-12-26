@@ -132,9 +132,7 @@ fn advance(
             return None;
         }
     }
-    let &[Atom(x), Atom(y)] = p.atoms(operands) else {
-        return None;
-    };
+    let [Atom(x), Atom(y)] = p.operands(operands)?;
     if x.index() == state {
         Some((add, y.index()))
     } else if y.index() == state {

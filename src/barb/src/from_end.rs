@@ -167,9 +167,7 @@ fn reversal_onto_nothing(
         return None;
     };
     let (reverse, args) = program.expr(wrote).call()?;
-    let &[_, onto] = program.atoms(args) else {
-        return None;
-    };
+    let [_, onto] = program.operands(args)?;
     (recognised.sequence(reverse) == Some(SequenceOperation::ReverseOnto)
         && is_empty(program, origins, onto))
     .then_some(wrote)
