@@ -573,11 +573,7 @@ impl<'a> Scan<'a> {
         }
         self.note_call(op, results, short);
         if self.decimal_words
-            && let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = op
+            && let Some((_, [then_region, else_region])) = op.branch()
             && let &[buffer, start, len] = results
             && let Some(signed) = Signed::read(self.source, self.uses, then_region, else_region)
         {

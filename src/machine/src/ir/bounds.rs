@@ -135,12 +135,7 @@ impl Walk<'_> {
     /// those of inner loops.
     fn continues(&self, region: RegionId, path: &mut Vec<Found>, edges: &mut Vec<Edge>) {
         for (op, _) in self.program.walk(region) {
-            if let Op::If {
-                condition,
-                then_region,
-                else_region,
-            } = *op
-            {
+            if let Some((condition, [then_region, else_region])) = op.branch() {
                 for (arm, held) in [(then_region, true), (else_region, false)] {
                     let depth = path.len();
                     path.extend(self.found(condition, held));

@@ -198,11 +198,7 @@ impl Wrote<'_> {
     ) -> Option<Format> {
         let Choice { test, yes, no } = self.scalar_choice(source, value)?;
         let (mut test, mut holds) = (test, true);
-        while let Some(Op::Compare {
-            relation: Relation::Equal,
-            left,
-            right,
-        }) = self.op(test)
+        while let Some((Relation::Equal, [left, right])) = self.op(test).and_then(Op::comparison)
             && self.number(right) == Some(0)
         {
             (test, holds) = (left, !holds);

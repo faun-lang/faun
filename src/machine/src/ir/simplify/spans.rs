@@ -150,11 +150,8 @@ impl Simplify<'_> {
             return true;
         }
         if let Some(depth) = depth.checked_sub(1)
-            && let Some(Op::Binary {
-                op: op @ (Binary::Add | Binary::Sub),
-                left,
-                right,
-            }) = self.wrote.op(value)
+            && let Some((op @ (Binary::Add | Binary::Sub), [left, right])) =
+                self.wrote.op(value).and_then(Op::binary)
         {
             let right_times = match op {
                 Binary::Sub => times.wrapping_neg(),
@@ -249,11 +246,7 @@ impl Simplify<'_> {
             test = refuted;
             held = !held;
         }
-        let Some(Op::Compare {
-            relation: Relation::Less,
-            left,
-            right,
-        }) = self.wrote.op(test)
+        let Some((Relation::Less, [left, right])) = self.wrote.op(test).and_then(Op::comparison)
         else {
             return span.known();
         };

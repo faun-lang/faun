@@ -202,11 +202,7 @@ impl rewrite::Pass for Simplify<'_> {
             return true;
         }
         if self.word.bits() >= 32
-            && let Op::Compare {
-                relation,
-                left,
-                right,
-            } = op
+            && let Some((relation, [left, right])) = op.comparison()
             && let Some(replacement) = self.wrote.float_order(rebuild, b, relation, [left, right])
         {
             self.ordered = true;
@@ -214,11 +210,7 @@ impl rewrite::Pass for Simplify<'_> {
             return true;
         }
         if self.legalized
-            && let Op::Compare {
-                relation: Relation::Less,
-                left,
-                right,
-            } = op
+            && let Some((Relation::Less, [left, right])) = op.comparison()
             && let Some(format) = self.wrote.clamped(rebuild.source(), left, right)
         {
             let [value, limit] = [left, right].map(|value| rebuild.value(value));
@@ -227,11 +219,7 @@ impl rewrite::Pass for Simplify<'_> {
             rebuild.stands_for(results[0], b.compare(Relation::Equal, reached, zero));
             return true;
         }
-        if let Op::Compare {
-            relation,
-            left,
-            right,
-        } = op
+        if let Some((relation, [left, right])) = op.comparison()
             && let Some(result) = self.decided(rebuild.source(), relation, left, right)
         {
             self.folded[results[0].index()] = Some(result);

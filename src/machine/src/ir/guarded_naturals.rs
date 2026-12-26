@@ -242,12 +242,7 @@ impl Narrow {
         if !self.guards.contains_key(&first) {
             return false;
         }
-        let Op::If {
-            condition,
-            else_region,
-            ..
-        } = op
-        else {
+        let Some((condition, [_, else_region])) = op.branch() else {
             unreachable!()
         };
         let fresh = self.branch(r, b, condition, [first, else_region], results);

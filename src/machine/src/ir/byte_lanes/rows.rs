@@ -255,11 +255,7 @@ fn before_last(
     left: ValueId,
     right: ValueId,
 ) -> Option<(ValueId, ValueId)> {
-    if let Some(Op::Binary {
-        op: Binary::Monus | Binary::Sub,
-        left: width,
-        right: one,
-    }) = defs.op(right)
+    if let Some((Binary::Monus | Binary::Sub, [width, one])) = defs.op(right).and_then(Op::binary)
         && p.constant_value(one) == Some(1)
     {
         return Some((left, width));

@@ -374,11 +374,7 @@ impl Simplify<'_> {
             return false;
         }
         let mut taken = 0u64;
-        while let Some(Op::Binary {
-            op: Binary::Sub,
-            left: from,
-            right: by,
-        }) = self.wrote.op(value)
+        while let Some((Binary::Sub, [from, by])) = self.wrote.op(value).and_then(Op::binary)
             && let Some(sum) = self.number(by).and_then(|by| taken.checked_add(by))
         {
             taken = sum;
@@ -412,11 +408,7 @@ impl Simplify<'_> {
         };
         let mut value = left;
         while self.uses[value.index()] == 1
-            && let Some(Op::Binary {
-                op: Binary::Sub,
-                left: from,
-                right: by,
-            }) = self.wrote.op(value)
+            && let Some((Binary::Sub, [from, by])) = self.wrote.op(value).and_then(Op::binary)
             && [right, by, value, from].map(|v| rebuild.source().class(v)) == [class; 4]
             && let Some(sum) = self.number(by).and_then(|by| total.checked_add(by))
             && Self::holds(class, sum, self.word.bits())
