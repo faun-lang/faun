@@ -541,14 +541,6 @@ const fn is_zero(byte: ByteOperand) -> bool {
     matches!(byte, ByteOperand::Imm(0))
 }
 
-fn region_reads(program: &Program, region: RegionId, value: ValueId) -> bool {
-    program.outgoing(region).contains(&value)
-        || program
-            .ops(region)
-            .iter()
-            .any(|op| op_reads(program, op, value))
-}
-
 fn is_written_in(program: &Program, region: RegionId, value: ValueId) -> bool {
     program
         .walk(region)
@@ -556,10 +548,18 @@ fn is_written_in(program: &Program, region: RegionId, value: ValueId) -> bool {
 }
 
 fn op_reads(program: &Program, op: &Op, value: ValueId) -> bool {
-    program.operands(op).any(|read| read == value)
-        || op
-            .regions()
-            .any(|child| region_reads(program, child, value))
+    reads_matching(program, op, |read| read == value)
+}
+
+fn reads_matching(program: &Program, op: &Op, matches: impl Fn(ValueId) -> bool + Copy) -> bool {
+    program.operands(op).any(matches)
+        || op.regions().any(|region| {
+            program.outgoing(region).iter().copied().any(matches)
+                || program
+                    .ops(region)
+                    .iter()
+                    .any(|child| reads_matching(program, child, matches))
+        })
 }
 
 /// The innermost step's index is past the last instruction, since the
@@ -2393,23 +2393,7 @@ impl Lowering<'_> {
     }
 
     fn reads_place(&self, op: &Op, param: ValueId) -> bool {
-        let program = self.program;
-        program.operands(op).any(|read| self.origin(read) == param)
-            || op
-                .regions()
-                .any(|child| self.region_reads_place(child, param))
-    }
-
-    fn region_reads_place(&self, region: RegionId, param: ValueId) -> bool {
-        let program = self.program;
-        program
-            .outgoing(region)
-            .iter()
-            .any(|&value| self.origin(value) == param)
-            || program
-                .ops(region)
-                .iter()
-                .any(|op| self.reads_place(op, param))
+        reads_matching(self.program, op, |read| self.origin(read) == param)
     }
 
     /// A value that only the `continue` reads can be computed last.
