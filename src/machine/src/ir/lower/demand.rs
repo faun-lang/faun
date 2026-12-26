@@ -17,11 +17,6 @@ use super::{
 /// operation on such a word.
 const NARROWEST_SIGNED: u16 = 32;
 
-pub(super) struct Signature {
-    pub(super) params: Vec<Class>,
-    pub(super) returns: Vec<Class>,
-}
-
 /// Finds the functions, types and parameters that a program needs. Lowering
 /// must follow the same reachable paths as this does.
 pub(in crate::ir) struct Demand<'a> {
@@ -205,32 +200,35 @@ impl<'a> Demand<'a> {
         }
     }
 
-    /// Returns the machine parameters of a function with their names. A product
-    /// has one for each of its leaves, and unused parameters are left out.
+    /// Unused and erased parameters retain a position in Barb but have no
+    /// machine values. Products occupy one parameter per leaf.
+    pub(super) fn parameters(&self, id: barb::FnId) -> impl Iterator<Item = Option<Carried>> {
+        super::parameter_layouts(
+            self.program,
+            self.facts,
+            &self.carries,
+            &self.takes[id.index()],
+            id,
+        )
+    }
+
     pub(super) fn named_params(&self, id: barb::FnId) -> Vec<NamedParameter> {
         let mut named = Vec::new();
-        for (source, (((name, ty), bounds), _)) in self
+        for ((name, &ty), layout) in self
             .program
             .parameter_names(id)
             .zip(self.program.params(id))
-            .zip(self.facts.parameter_bounds(id))
-            .zip(&self.takes[id.index()])
-            .enumerate()
-            .filter(|(_, (((_, ty), _), used))| **used && self.carries[ty.index()].carried())
+            .zip(self.parameters(id))
         {
-            let carried = self.carries[ty.index()]
-                .representation(*bounds)
-                .expect("a carried parameter has a class");
-            let leaves = leaf_names(self, *ty, carried, name);
+            let Some(carried) = layout else {
+                continue;
+            };
+            let leaves = leaf_names(self, ty, carried, name);
             named.extend(
                 leaves
                     .into_iter()
-                    .zip(classes(&self.leaves, &carried).iter().copied())
-                    .map(|(name, class)| NamedParameter {
-                        name,
-                        class,
-                        source,
-                    }),
+                    .zip(classes(&self.leaves, &carried))
+                    .map(|(name, &class)| NamedParameter { name, class }),
             );
         }
         named
@@ -350,28 +348,11 @@ impl<'a> Demand<'a> {
             .collect()
     }
 
-    /// Returns the classes of a function's parameters and results. Erased and
-    /// unused parameters are left out.
-    pub(super) fn signature(&self, id: barb::FnId) -> Signature {
-        let mut params = Vec::new();
-        for ((ty, bounds), _) in self
-            .program
-            .params(id)
-            .iter()
-            .zip(self.facts.parameter_bounds(id))
-            .zip(&self.takes[id.index()])
-            .filter(|((ty, _), used)| **used && self.carries[ty.index()].carried())
-        {
-            let carried = self.carries[ty.index()]
-                .representation(*bounds)
-                .expect("a carried parameter has a class");
-            params.extend_from_slice(classes(&self.leaves, &carried));
-        }
+    pub(super) fn results(&self, id: barb::FnId) -> Vec<Class> {
         let result = self.program.function(id).result;
-        let returns = self.carries[result.index()]
+        self.carries[result.index()]
             .representation(self.facts.result_bounds(id))
-            .map_or_else(Vec::new, |carried| classes(&self.leaves, &carried).to_vec());
-        Signature { params, returns }
+            .map_or_else(Vec::new, |carried| classes(&self.leaves, &carried).to_vec())
     }
 
     pub(super) fn type_(&mut self, ty: barb::TypeId) -> Result<(), String> {
