@@ -3189,24 +3189,22 @@ impl Lowering<'_> {
     )]
     fn mark(&mut self, region: RegionId, uses: &[u32]) {
         let program = self.program;
-        let ops: Vec<&Op> = program.ops(region).iter().collect();
-        let results: Vec<&[ValueId]> = program.walk(region).map(|(_, results)| results).collect();
-        for (index, (op, values)) in program.walk(region).enumerate() {
+        // Constants and addresses emit nothing, so one between the pair
+        // cannot disturb the accumulator or the flags.
+        let mut steps = program
+            .walk(region)
+            .filter(|(op, _)| !matches!(op, Op::Constant { .. } | Op::AddressOf(_)))
+            .peekable();
+        while let Some((op, values)) = steps.next() {
             let [result] = values else { continue };
             if uses[result.index()] != 1 {
                 continue;
             }
-            // Constants and addresses emit nothing, so one between the pair
-            // cannot disturb the accumulator or the flags.
-            let next = ops[index + 1..]
-                .iter()
-                .enumerate()
-                .find(|(_, op)| !matches!(op, Op::Constant { .. } | Op::AddressOf(_)))
-                .map(|(after, op)| (index + 1 + after, *op));
+            let Some(&(next, next_results)) = steps.peek() else {
+                break;
+            };
             match (op, next) {
-                (Op::Compare { .. }, Some((_, Op::If { condition, .. })))
-                    if condition == result =>
-                {
+                (Op::Compare { .. }, Op::If { condition, .. }) if condition == result => {
                     self.fused.insert(result.index());
                 }
                 (
@@ -3215,19 +3213,16 @@ impl Lowering<'_> {
                         left,
                         right,
                     },
-                    Some((
-                        next,
-                        Op::Shift {
-                            direction: Direction::Down,
-                            value,
-                            by: 1,
-                        },
-                    )),
+                    Op::Shift {
+                        direction: Direction::Down,
+                        value,
+                        by: 1,
+                    },
                 ) if value == result
                     && bits(program.class(*left)) <= 8
                     && bits(program.class(*right)) <= 8
                     && bits(program.class(*result)) <= 9
-                    && results[next]
+                    && next_results
                         .first()
                         .is_some_and(|shifted| self.needed(*shifted) <= 8) =>
                 {
@@ -3240,14 +3235,11 @@ impl Lowering<'_> {
                         value,
                         by: 8,
                     },
-                    Some((
-                        _,
-                        Op::Binary {
-                            op: Binary::Or | Binary::Add,
-                            left,
-                            right,
-                        },
-                    )),
+                    Op::Binary {
+                        op: Binary::Or | Binary::Add,
+                        left,
+                        right,
+                    },
                 ) if bits(program.class(*value)) <= 8
                     && [(left, right), (right, left)]
                         .into_iter()
@@ -3264,19 +3256,16 @@ impl Lowering<'_> {
                         left,
                         right,
                     },
-                    Some((
-                        next,
-                        Op::Binary {
-                            op: second,
-                            left: next_left,
-                            right: next_right,
-                        },
-                    )),
+                    Op::Binary {
+                        op: second,
+                        left: next_left,
+                        right: next_right,
+                    },
                 ) if matches!(first, Binary::And | Binary::Or | Binary::Xor)
                     && first == second
                     && (*next_left == *result) != (*next_right == *result)
                     && self.needed(*result) <= 8
-                    && results[next]
+                    && next_results
                         .first()
                         .is_some_and(|chained| self.needed(*chained) <= 8) =>
                 {
@@ -3286,7 +3275,7 @@ impl Lowering<'_> {
                 _ => {}
             }
         }
-        for child in ops.into_iter().flat_map(Op::regions) {
+        for child in program.ops(region).iter().flat_map(Op::regions) {
             self.mark(child, uses);
         }
     }
