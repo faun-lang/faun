@@ -1361,6 +1361,87 @@ fn redirects_each_constant_to_its_own_simplified_copy() {
 }
 
 #[test]
+fn specializes_the_flag_but_keeps_the_changing_counter() {
+    let library = super::fixture::Library::new();
+    let (nat, zero, succ) = (library.nat, library.zero, library.succ);
+    let mut p = library.program;
+    let walk = p.declare("walk", &[nat, nat], nat);
+    p.define(walk, |b, args| {
+        b.match_(args[1], nat, |b, ctor, fields| {
+            if ctor == zero {
+                b.match_(args[0], nat, |b, flag, _| {
+                    if flag == zero {
+                        args[1]
+                    } else {
+                        b.con(succ, &[args[1]])
+                    }
+                })
+            } else {
+                let rest = b.call(walk, &[args[0], fields[0]]);
+                b.con(succ, &[rest])
+            }
+        })
+    });
+    let count = p.intern_number(nat, 3).unwrap();
+    let callers = ["first", "second"].map(|name| p.declare(name, &[], nat));
+    for (number, caller) in [0, 1].into_iter().zip(callers) {
+        let flag = p.intern_number(nat, number).unwrap();
+        p.define(caller, |b, _| {
+            let args = [b.known(flag), b.known(count)];
+            b.call(walk, &args)
+        });
+    }
+    super::fixture::enter(&mut p, &callers);
+    super::specialize::specialize(&mut p);
+    validate(&p).unwrap();
+    for (caller, expected) in callers.into_iter().zip([3, 4]) {
+        let copy = callees(&p, caller)[0];
+        assert_ne!(copy, walk);
+        assert_eq!(callees(&p, copy), [copy]);
+        let result = run(&p, caller, vec![], &mut vec![]);
+        assert_eq!(result, super::tests::nat(&p, nat, expected));
+    }
+}
+
+#[test]
+fn keeps_constructions_with_two_live_readers() {
+    let library = super::fixture::Library::new();
+    let (nat, succ, add) = (library.nat, library.succ, library.add);
+    let mut p = library.program;
+    let read = p.declare("read", &[nat], nat);
+    p.define(read, |b, args| {
+        b.match_(args[0], nat, |b, ctor, fields| {
+            if ctor == succ {
+                b.con(succ, &[fields[0]])
+            } else {
+                args[0]
+            }
+        })
+    });
+    let observe = p.declare("observe", &[nat], nat);
+    let caller = p.declare("caller", &[nat], nat);
+    p.define(caller, |b, args| {
+        let built = b.con(succ, args);
+        let first = b.call(read, &[built]);
+        let second = b.call(read, &[built]);
+        let sum = b.call(add, &[first, second]);
+        let field = b.call(observe, &[sum]);
+        let single = b.con(succ, &[field]);
+        b.call(read, &[single])
+    });
+    super::fixture::enter(&mut p, &[caller, caller]);
+    super::unbuilt::constructions(&mut p);
+    validate(&p).unwrap();
+    // Only the last call can take the field directly.
+    assert_eq!(calls_to(&p, caller, read), 2);
+    let mut trace = vec![];
+    let input = super::tests::nat(&p, nat, 3);
+    let result = run(&p, caller, vec![input], &mut trace);
+    assert_eq!(trace, [observe]);
+    assert_eq!(result, super::tests::nat(&p, nat, 1));
+}
+
+#[test]
 fn specializes_both_constructor_shapes_in_one_round() {
     let library = super::fixture::Library::new();
     let (nat, succ) = (library.nat, library.succ);
