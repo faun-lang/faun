@@ -168,9 +168,7 @@ impl Decimal<'_> {
     }
 
     fn constant(&self, expr: ExprId) -> Option<u64> {
-        let Expr::Static(id) = self.program.expr(expr) else {
-            return None;
-        };
+        let id = self.program.expr(expr).constant()?;
         let crate::ConstantView::Natural(number) = self.program.constant(id).view() else {
             return None;
         };

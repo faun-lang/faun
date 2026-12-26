@@ -70,9 +70,7 @@ pub(super) fn branch(
     step: Body,
     fields: usize,
 ) -> Option<Body> {
-    let Expr::Atom(state) = program.expr(empty.tail) else {
-        return None;
-    };
+    let state = program.expr(empty.tail).atom()?;
     // The empty constructor has no fields. So if its arm has no bindings
     // either, the state it returns is a parameter.
     if !empty.bindings.is_empty() {
@@ -81,9 +79,7 @@ pub(super) fn branch(
     let params = program.params(id).len();
     let level = params + fields;
     let step = prepared(program, pure, id, step, state, level);
-    let Expr::Call(callee, args) = program.expr(step.tail) else {
-        return None;
-    };
+    let (callee, args) = program.expr(step.tail).call()?;
     let args = program.atoms(args);
     if callee != id
         || !(params..level).contains(&args[input].0.index())
@@ -139,9 +135,7 @@ fn updates(program: &Program, step: Body, state: Atom) -> Option<Vec<Arm>> {
     let &[update] = program.bindings(step.bindings) else {
         return None;
     };
-    let Expr::Match(on, choices) = program.expr(update) else {
-        return None;
-    };
+    let (on, choices) = program.expr(update).matched()?;
     (on == state).then(|| program.arms(choices).to_vec())
 }
 
@@ -227,9 +221,7 @@ fn recalled(
     tail: ExprId,
     arg: impl Fn(usize, Atom) -> Option<Atom>,
 ) -> Option<ExprId> {
-    let Expr::Call(callee, args) = program.expr(tail) else {
-        return None;
-    };
+    let (callee, args) = program.expr(tail).call()?;
     let args = program
         .atoms(args)
         .iter()
@@ -294,9 +286,7 @@ fn absorbed(
     state: Atom,
     level: usize,
 ) -> Option<(CtorId, Vec<CtorId>)> {
-    let Expr::Match(test, arms) = program.expr(update) else {
-        return None;
-    };
+    let (test, arms) = program.expr(update).matched()?;
     let settled = program
         .arms(arms)
         .iter()

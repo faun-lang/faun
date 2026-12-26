@@ -203,17 +203,13 @@ impl Fusion<'_> {
         let p = &*self.program;
         let bindings = p.bindings(body.bindings);
         let take = bindings[at];
-        let Expr::Call(takes, args) = p.expr(take) else {
-            return None;
-        };
+        let (takes, args) = p.expr(take).call()?;
         if !self.takes(takes) {
             return None;
         }
         let list = p.atoms(args)[0].0.index();
         let level = base + at;
-        let Expr::Call(source, args) = p.expr(walk::bound(p, body, base, list)?) else {
-            return None;
-        };
+        let (source, args) = p.expr(walk::bound(p, body, base, list)?).call()?;
         let args = p.atoms(args).to_vec();
         if self.reads_after(body, base, list) != 1 || self.reads_after(body, base, level) != 1 {
             return None;
@@ -414,16 +410,12 @@ struct Single {
 fn single_fields(p: &Program, within: FnId, body: Body, base: usize) -> Vec<Single> {
     let exprs = p.expressions(body);
     let found = exprs.enumerate().filter_map(|(at, opened)| {
-        let Expr::Match(on, arms) = p.expr(opened) else {
-            return None;
-        };
+        let (on, arms) = p.expr(opened).matched()?;
         let &[arm] = p.arms(arms) else {
             return None;
         };
         let call = walk::bound(p, body, base, on.0.index())?;
-        let Expr::Call(callee, _) = p.expr(call) else {
-            return None;
-        };
+        let (callee, _) = p.expr(call).call()?;
         let reads = |level| walk::reads(p, walk::within(p, body), level);
         if callee == within || reads(on.0.index()) != 1 {
             return None;

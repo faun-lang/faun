@@ -327,17 +327,13 @@ impl Guard {
     fn of(p: &Program, recognised: &Recognised, id: FnId) -> Option<Self> {
         let body = p.function(id).body()?;
         let (comparison, prefix) = p.bindings(body.bindings).split_last()?;
-        let Expr::Call(cmp, args) = p.expr(*comparison) else {
-            return None;
-        };
+        let (cmp, args) = p.expr(*comparison).call()?;
         let test @ (Operation::LessThan { .. } | Operation::Equals { .. }) =
             recognised.operation(cmp)?
         else {
             return None;
         };
-        let Expr::Match(on, arms) = p.expr(body.tail) else {
-            return None;
-        };
+        let (on, arms) = p.expr(body.tail).matched()?;
         if on.0.index() != p.params(id).len() + prefix.len() {
             return None;
         }
@@ -381,9 +377,7 @@ impl Guard {
 }
 
 fn constant_bound(p: &Program, id: ExprId) -> Option<Bounds> {
-    let Expr::Static(value) = p.expr(id) else {
-        return None;
-    };
+    let value = p.expr(id).constant()?;
     let ConstantView::Natural(n) = p.constant(value).view() else {
         return None;
     };
@@ -396,9 +390,7 @@ fn expansion(
     guards: &HashMap<FnId, Guard>,
     site: ExprId,
 ) -> Option<(Arm, usize)> {
-    let Expr::Call(f, _) = p.expr(site) else {
-        return None;
-    };
+    let (f, _) = p.expr(site).call()?;
     let guard = guards.get(&f)?;
     let args = ranges.get(site.index())?;
     if args.len() != p.params(f).len() {

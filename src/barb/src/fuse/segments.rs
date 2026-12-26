@@ -110,12 +110,8 @@ impl Fusion<'_> {
         let body = step.body;
         let base = p.params(id).len() + p.fields(step.ctor).len();
         let (&last, prefix) = p.bindings(body.bindings).split_last()?;
-        let Expr::Call(inner, args) = p.expr(last) else {
-            return None;
-        };
-        let Expr::Call(f, next) = p.expr(body.tail) else {
-            return None;
-        };
+        let (inner, args) = p.expr(last).call()?;
+        let (f, next) = p.expr(body.tail).call()?;
         let result = base + prefix.len();
         if f != id
             || inner == id
@@ -148,9 +144,7 @@ impl Fusion<'_> {
         let input = walked(p, p.params(inner)[producer.list])?;
         let arms = walk::top_match(p, p.function(inner).body()?)?.arms;
         let [_, item] = walk::split_arms(p, arms, input.empty, input.push)?;
-        let Expr::Call(again, tail) = p.expr(item.body.tail) else {
-            return None;
-        };
+        let (again, tail) = p.expr(item.body.tail).call()?;
         let at = p.atoms(tail).get(producer.acc)?.0.index();
         let push = walk::bound(
             p,
@@ -167,9 +161,7 @@ impl Fusion<'_> {
         if let Expr::Atom(Atom(acc)) = p.expr(end.tail) {
             return (end.bindings.is_empty() && acc.index() < arity).then_some((None, acc.index()));
         }
-        let Expr::Call(reverse, args) = p.expr(end.tail) else {
-            return None;
-        };
+        let (reverse, args) = p.expr(end.tail).call()?;
         if !self.reversal(reverse) {
             return None;
         }
@@ -195,9 +187,7 @@ impl Fusion<'_> {
         let [prefix @ .., inner_call, joining] = p.bindings(body.bindings) else {
             return None;
         };
-        let Expr::Call(f, again) = p.expr(body.tail) else {
-            return None;
-        };
+        let (f, again) = p.expr(body.tail).call()?;
         let segment = base + prefix.len();
         if f != id
             || !self.joins(*joining, join, acc, segment)
@@ -208,9 +198,7 @@ impl Fusion<'_> {
         {
             return None;
         }
-        let Expr::Call(inner, args) = p.expr(*inner_call) else {
-            return None;
-        };
+        let (inner, args) = p.expr(*inner_call).call()?;
         // The segment may itself be joined from segments. Each level must start
         // with an empty list, because fusion drops what it starts with.
         let producer = self
@@ -237,12 +225,8 @@ impl Fusion<'_> {
         let base = p.params(id).len() + p.fields(step.ctor).len();
         let body = step.body;
         let (&joining, prefix) = p.bindings(body.bindings).split_last()?;
-        let Expr::Call(_, operands) = p.expr(joining) else {
-            return None;
-        };
-        let Expr::Call(again, next) = p.expr(body.tail) else {
-            return None;
-        };
+        let (_, operands) = p.expr(joining).call()?;
+        let (again, next) = p.expr(body.tail).call()?;
         let segment = p.atoms(operands).get(match join {
             Join::Reversed(_) => 0,
             Join::Concatenated => 1,
@@ -301,9 +285,7 @@ impl Fusion<'_> {
     pub(super) fn fold_state(&mut self, id: FnId) -> Option<usize> {
         let step = self.fold(id)?.step;
         let p = &*self.program;
-        let Expr::Atom(Atom(state)) = p.expr(step.empty.tail) else {
-            return None;
-        };
+        let Atom(state) = p.expr(step.empty.tail).atom()?;
         let state = state.index();
         if state == 0
             || state >= p.params(id).len()

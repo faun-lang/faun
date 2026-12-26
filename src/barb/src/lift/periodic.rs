@@ -88,9 +88,7 @@ impl Plan {
     }
 
     fn at(p: &Program, back: ExprId, scope: &[Origin], known: &Recognised) -> Option<Self> {
-        let Expr::Call(_, args) = p.expr(back) else {
-            return None;
-        };
+        let (_, args) = p.expr(back).call()?;
         for &origin in scope {
             let Origin::Binding(call) = origin else {
                 continue;
@@ -214,9 +212,7 @@ fn period(p: &Program, id: FnId, known: &Recognised) -> Option<usize> {
     for &e in p.bindings(body.bindings) {
         let mut depends = false;
         if walk::operands(p, e).any(|x| open[x.0.index()]) {
-            let Expr::Call(f, args) = p.expr(e) else {
-                return None;
-            };
+            let (f, args) = p.expr(e).call()?;
             let &[x, k] = p.atoms(args) else { return None };
             if !open[x.0.index()] {
                 return None;

@@ -235,9 +235,7 @@ fn conditional(
     if level + 1 != scope.level {
         return None;
     }
-    let Expr::Match(test, arms) = p.expr(*scope.bindings.last()?) else {
-        return None;
-    };
+    let (test, arms) = p.expr(*scope.bindings.last()?).matched()?;
     let arms = p.arms(arms);
     if arms.len() != 2 {
         return None;
@@ -274,29 +272,19 @@ fn conditional(
 // inlining. It is recognized by the constructors. The arms may contain only
 // constants, since any other work must stay where it is.
 fn lookup(p: &Program, spine: &[Option<ExprId>], level: usize, e: ExprId) -> Option<ExprId> {
-    let Expr::Match(result, arms) = p.expr(e) else {
-        return None;
-    };
+    let (result, arms) = p.expr(e).matched()?;
     let at = result.0.index();
-    let Expr::Match(suffix, branches) = p.expr(spine[at]?) else {
-        return None;
-    };
+    let (suffix, branches) = p.expr(spine[at]?).matched()?;
     let get = spine[suffix.0.index()]?;
-    let Expr::Call(drop, _) = p.expr(get) else {
-        return None;
-    };
+    let (drop, _) = p.expr(get).call()?;
     let crate::sequence::SequenceConstructors {
         empty,
         push,
         recursive,
     } = crate::sequence::sequence(p, p.function(drop).result)?;
     let [nil, cons] = walk::split_arms(p, branches, empty, push)?;
-    let Expr::Static(miss) = p.expr(nil.body.tail) else {
-        return None;
-    };
-    let Expr::Con(hit, args) = p.expr(cons.body.tail) else {
-        return None;
-    };
+    let miss = p.expr(nil.body.tail).constant()?;
+    let (hit, args) = p.expr(cons.body.tail).construction()?;
     if p.atoms(args) != [Atom::at(at + 1 - recursive)] || !cons.body.bindings.is_empty() {
         return None;
     }

@@ -97,9 +97,7 @@ fn descent(program: &Program, id: FnId) -> Option<Descent> {
     if !both_step.bindings.is_empty() {
         return None;
     }
-    let Expr::Call(again, args) = program.expr(both_step.tail) else {
-        return None;
-    };
+    let (again, args) = program.expr(both_step.tail).call()?;
     let args = program.atoms(args);
     let taken_down = |at: usize| match at {
         at if at == first => arity,

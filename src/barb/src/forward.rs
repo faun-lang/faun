@@ -237,12 +237,8 @@ fn rebuilt(program: &Program, arm: Arm, first: usize) -> Option<(Atom, usize)> {
     let &[pushing] = program.bindings(arm.body.bindings) else {
         return None;
     };
-    let Expr::Con(push, pushed_fields) = program.expr(pushing) else {
-        return None;
-    };
-    let Expr::Con(again, fields) = program.expr(arm.body.tail) else {
-        return None;
-    };
+    let (push, pushed_fields) = program.expr(pushing).construction()?;
+    let (again, fields) = program.expr(arm.body.tail).construction()?;
     let fields = program.atoms(fields);
     if again != arm.ctor || fields.len() != taken {
         return None;

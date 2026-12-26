@@ -30,9 +30,7 @@ impl<'a> Lists<'a> {
 
     /// The argument that `which` selects, if `id` calls a list operation.
     fn passed(self, id: ExprId, which: fn(SequenceOperation) -> Option<usize>) -> Option<Local> {
-        let Expr::Call(called, args) = self.program.expr(id) else {
-            return None;
-        };
+        let (called, args) = self.program.expr(id).call()?;
         let at = which(self.recognised.sequence(called)?)?;
         Some(self.program.atoms(args)[at].0)
     }

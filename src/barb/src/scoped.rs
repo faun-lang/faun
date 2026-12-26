@@ -70,9 +70,7 @@ pub(super) fn enter(program: &Program, origins: &mut Vec<Origin>, matched: ExprI
 
 /// Returns the number that `expr` is a literal for, if it fits in 64 bits.
 pub(super) fn literal(program: &Program, expr: ExprId) -> Option<u64> {
-    let Expr::Static(value) = program.expr(expr) else {
-        return None;
-    };
+    let value = program.expr(expr).constant()?;
     let ConstantView::Natural(number) = program.constant(value).view() else {
         return None;
     };

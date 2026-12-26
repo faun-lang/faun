@@ -65,6 +65,43 @@ pub enum Expr {
     Match(Atom, Range),
 }
 
+impl Expr {
+    pub(crate) const fn call(self) -> Option<(FnId, Range)> {
+        match self {
+            Self::Call(callee, args) => Some((callee, args)),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn matched(self) -> Option<(Atom, Range)> {
+        match self {
+            Self::Match(on, arms) => Some((on, arms)),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn construction(self) -> Option<(CtorId, Range)> {
+        match self {
+            Self::Con(ctor, fields) => Some((ctor, fields)),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn constant(self) -> Option<ConstId> {
+        match self {
+            Self::Static(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn atom(self) -> Option<Atom> {
+        match self {
+            Self::Atom(atom) => Some(atom),
+            _ => None,
+        }
+    }
+}
+
 /// A run of bindings and the expression they are for. Each binding takes the
 /// next local, in order, and the tail answers the body's value.
 ///

@@ -165,9 +165,7 @@ fn tail_path(program: &Program, back: ExprId, arms: &[Arm]) -> Option<(usize, Ve
             let step = arms.iter().position(|a| a.ctor == path[0].ctor)?;
             return Some((step, path));
         }
-        let Expr::Match(_, nested) = program.expr(arm.body.tail) else {
-            return None;
-        };
+        let (_, nested) = program.expr(arm.body.tail).matched()?;
         choices = program.arms(nested);
     }
 }

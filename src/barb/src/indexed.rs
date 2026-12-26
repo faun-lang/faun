@@ -279,9 +279,7 @@ impl Indexed<'_> {
         reason = "each condition of the site is one early return, read in order"
     )]
     fn site(&mut self, body: Body, base: usize, level: usize, expr: ExprId) -> Option<Site> {
-        let Expr::Call(producer, producer_inputs) = self.program.expr(expr) else {
-            return None;
-        };
+        let (producer, producer_inputs) = self.program.expr(expr).call()?;
         let shape = self.producer(producer)?;
         let producer_inputs = self.program.atoms(producer_inputs).to_vec();
         if !self.empty(producer, shape.acc, body, base, producer_inputs[shape.acc]) {
@@ -365,9 +363,7 @@ impl Indexed<'_> {
             return None;
         };
         let [zero, step] = walk::split_arms(program, arms, empty, push)?;
-        let Expr::Atom(Atom(acc)) = program.expr(zero.body.tail) else {
-            return None;
-        };
+        let Atom(acc) = program.expr(zero.body.tail).atom()?;
         let acc = acc.index();
         if acc >= arity || acc == count {
             return None;
@@ -383,17 +379,13 @@ impl Indexed<'_> {
         let program = &*self.program;
         let arity = program.params(id).len();
         let base = arity + 1;
-        let Expr::Call(again, args) = program.expr(body.tail) else {
-            return None;
-        };
+        let (again, args) = program.expr(body.tail).call()?;
         let args = program.atoms(args);
         if again != id || args[count] != Atom::at(arity) {
             return None;
         }
         let appended = walk::bound(program, body, base, args[acc].0.index())?;
-        let Expr::Call(append, onto) = program.expr(appended) else {
-            return None;
-        };
+        let (append, onto) = program.expr(appended).call()?;
         if self.recognised.sequence(append) != Some(SequenceOperation::Append)
             || program.atoms(onto)[0] != Atom::at(acc)
         {
@@ -428,9 +420,7 @@ impl Indexed<'_> {
         }
         let p = &*self.program;
         let bound = |a: Atom| walk::bound(p, body, base, a.0.index());
-        let Expr::Call(add, operands) = p.expr(bound(arg)?) else {
-            return None;
-        };
+        let (add, operands) = p.expr(bound(arg)?).call()?;
         if self.recognised.operation(add) != Some(Operation::Add) {
             return None;
         }
@@ -439,9 +429,7 @@ impl Indexed<'_> {
             [a, b] if b == start => a,
             _ => return None,
         };
-        let Expr::Static(value) = p.expr(bound(delta)?) else {
-            return None;
-        };
+        let value = p.expr(bound(delta)?).constant()?;
         let ConstantView::Natural(n) = p.constant(value).view() else {
             return None;
         };
@@ -776,9 +764,7 @@ fn countdown(p: &Program, reader: FnId, body: Body) -> Option<Countdown> {
         let [only] = p.arms(arms) else { return None };
         tail = only.body.tail;
     }
-    let Expr::Call(f, actual) = p.expr(tail) else {
-        return None;
-    };
+    let (f, actual) = p.expr(tail).call()?;
     let args = p.atoms(actual);
     if f != reader
         || args[count].0.index() != arity

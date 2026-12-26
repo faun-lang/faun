@@ -252,9 +252,7 @@ fn visit(
 }
 
 fn read(p: &Program, end: ExprId, scope: &[Binding], value: Atom) -> Option<Use> {
-    let Expr::Call(id, args) = p.expr(end) else {
-        return None;
-    };
+    let (id, args) = p.expr(end).call()?;
     let (first, rest) = p.atoms(args).split_first()?;
     if *first != value {
         return None;

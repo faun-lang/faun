@@ -75,23 +75,21 @@ fn step_repeats(
     push: CtorId,
     recursive: usize,
 ) -> Option<Repeated> {
-    let Expr::Call(again, args) = program.expr(step.tail) else {
-        return None;
-    };
+    let (again, args) = program.expr(step.tail).call()?;
     let &[value, less, pushed] = program.atoms(args) else {
         return None;
     };
-    let Expr::Con(ctor, fields) = program.expr(bound(program, step, 4, pushed.0.index())?) else {
-        return None;
-    };
+    let (ctor, fields) = program
+        .expr(bound(program, step, 4, pushed.0.index())?)
+        .construction()?;
     let fields = program.atoms(fields);
     let (first, rest) = (fields[1 - recursive], fields[recursive]);
     let repeated = if is_local(first, 0) {
         Repeated::Parameter
     } else {
-        let Expr::Static(constant) = program.expr(bound(program, step, 4, first.0.index())?) else {
-            return None;
-        };
+        let constant = program
+            .expr(bound(program, step, 4, first.0.index())?)
+            .constant()?;
         Repeated::Constant(constant)
     };
     (only_builds_values(program, step)

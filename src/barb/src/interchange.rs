@@ -42,9 +42,7 @@ pub(super) fn interchange(program: &mut Program) {
 }
 
 pub(super) fn call(p: &Program, expr: ExprId, expected: &[Atom]) -> Option<FnId> {
-    let Expr::Call(f, args) = p.expr(expr) else {
-        return None;
-    };
+    let (f, args) = p.expr(expr).call()?;
     (p.atoms(args) == expected).then_some(f)
 }
 
@@ -139,9 +137,7 @@ pub(super) fn map_step(
     if call(p, rest, &args)? != map {
         return None;
     }
-    let Expr::Con(c, fields) = p.expr(cons.body.tail) else {
-        return None;
-    };
+    let (c, fields) = p.expr(cons.body.tail).construction()?;
     let fields = p.atoms(fields);
     (c == output.push
         && fields[output.recursive] == Atom::at(n + 3)

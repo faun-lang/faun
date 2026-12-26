@@ -67,9 +67,7 @@ fn repeated(p: &Program, known: &Recognised, id: FnId) -> Option<Sum> {
     let ty = p.params(id)[count];
     let (zero, succ) = arithmetic::natural(p, ty)?;
     let [done, step] = walk::split_arms(p, input.arms, zero, succ)?;
-    let Expr::Atom(Atom(state)) = p.expr(done.body.tail) else {
-        return None;
-    };
+    let Atom(state) = p.expr(done.body.tail).atom()?;
     let state = state.index();
     if !done.body.bindings.is_empty() || state == count || p.function(id).result != ty {
         return None;
@@ -116,12 +114,8 @@ fn advance(
     count: usize,
     state: usize,
 ) -> Option<(FnId, usize)> {
-    let Expr::Call(add, operands) = p.expr(one) else {
-        return None;
-    };
-    let Expr::Call(again, args) = p.expr(body.tail) else {
-        return None;
-    };
+    let (add, operands) = p.expr(one).call()?;
+    let (again, args) = p.expr(body.tail).call()?;
     if again != id {
         return None;
     }

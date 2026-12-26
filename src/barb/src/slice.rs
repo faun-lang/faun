@@ -255,9 +255,7 @@ impl Reader<'_> {
         else {
             return None;
         };
-        let Expr::Match(on, _) = self.program.expr(matched) else {
-            return None;
-        };
+        let (on, _) = self.program.expr(matched).matched()?;
         let pushes_head = taken == self.shape.push
             && at == 1 - recursive
             && on.0.index() == self.source
@@ -321,9 +319,7 @@ fn split_prefix(
     origins: &[Origin],
 ) -> Option<ExprId> {
     let operation = |expr, wanted| {
-        let Expr::Call(id, args) = program.expr(expr) else {
-            return None;
-        };
+        let (id, args) = program.expr(expr).call()?;
         (recognised.sequence(id) == Some(wanted)).then(|| program.atoms(args))
     };
     let &[source, count] = operation(expr, SequenceOperation::Drop)? else {
@@ -352,9 +348,7 @@ fn split_prefix(
     let Origin::Binding(call) = origins[prefix.0.index()] else {
         return None;
     };
-    let Expr::Call(id, args) = program.expr(call) else {
-        return None;
-    };
+    let (id, args) = program.expr(call).call()?;
     (id == walk.id && program.atoms(args)[walk.source] == source).then_some(call)
 }
 

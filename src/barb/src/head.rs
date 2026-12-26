@@ -212,9 +212,7 @@ impl Finder<'_> {
             return None;
         }
         let (call, walk, args, list) = (at + 1..exprs.len()).find_map(|call| {
-            let Expr::Call(walk, args) = program.expr(exprs[call]) else {
-                return None;
-            };
+            let (walk, args) = program.expr(exprs[call]).call()?;
             let args = program.atoms(args);
             let list = args.iter().position(|arg| arg.0.index() == level)?;
             Some((call, walk, args, list))
@@ -271,9 +269,7 @@ impl Finder<'_> {
         let program = self.program;
         let function = program.function(walk);
         let body = function.body()?;
-        let Expr::Match(on, arms) = program.expr(body.tail) else {
-            return None;
-        };
+        let (on, arms) = program.expr(body.tail).matched()?;
         if !program.bindings(body.bindings).is_empty() || on.0.index() != list {
             return None;
         }
@@ -375,9 +371,7 @@ impl Steps<'_> {
 
 /// Returns the two halves if `id` is a join of two lists.
 fn joined(program: &Program, recognised: &Recognised, id: ExprId) -> Option<[Atom; 2]> {
-    let Expr::Call(callee, args) = program.expr(id) else {
-        return None;
-    };
+    let (callee, args) = program.expr(id).call()?;
     (recognised.sequence(callee) == Some(SequenceOperation::Prepend))
         .then(|| program.atoms(args).try_into().ok())?
 }

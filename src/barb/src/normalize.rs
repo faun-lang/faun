@@ -628,9 +628,7 @@ impl Rewrite<'_> {
     /// The arms of `binding` where what follows it goes into them: its one
     /// arm, or each where that is `repeated`.
     fn floats(&self, binding: ExprId, locals: &Locals, repeated: bool) -> Option<Range> {
-        let Expr::Match(value, arms) = self.program.expr(binding) else {
-            return None;
-        };
+        let (value, arms) = self.program.expr(binding).matched()?;
         let one = self.program.arms(arms).len() == 1;
         ((one || repeated) && !self.decided(locals.read(value))).then_some(arms)
     }
@@ -843,9 +841,7 @@ impl Rewrite<'_> {
         else {
             return None;
         };
-        let Expr::Static(value) = self.written_as(sequence)? else {
-            return None;
-        };
+        let value = self.written_as(sequence)?.constant()?;
         let value = super::single_field_constant(self.program, self.program.constant(value));
         let super::ConstantView::Spine(spine) = value.view() else {
             return None;
@@ -1015,9 +1011,7 @@ impl Rewrite<'_> {
         let &[list, at, value] = args else {
             return None;
         };
-        let Expr::Call(first, inputs) = self.written_as(list)? else {
-            return None;
-        };
+        let (first, inputs) = self.written_as(list)?.call()?;
         let &[original, place, _] = self.program.atoms(inputs) else {
             return None;
         };
@@ -1449,16 +1443,15 @@ impl Rewrite<'_> {
     }
 
     fn known(&self, atom: Atom) -> Option<super::ConstId> {
-        let Expr::Static(value) = self.written_as(atom)? else {
-            return None;
-        };
+        let value = self.written_as(atom)?.constant()?;
         Some(value)
     }
 
     fn constant(&self, scope: &Scope, atom: Atom) -> Option<super::ConstId> {
-        let Expr::Static(value) = self.program.expr(self.wrote_within(scope, atom)?) else {
-            return None;
-        };
+        let value = self
+            .program
+            .expr(self.wrote_within(scope, atom)?)
+            .constant()?;
         Some(value)
     }
 
@@ -1527,9 +1520,7 @@ impl Rewrite<'_> {
     }
 
     fn operation(&self, expr: Expr) -> Option<BinaryCall> {
-        let Expr::Call(called, args) = expr else {
-            return None;
-        };
+        let (called, args) = expr.call()?;
         let &[a, b] = self.program.atoms(args) else {
             return None;
         };

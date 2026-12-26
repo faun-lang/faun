@@ -136,9 +136,7 @@ impl Rewrite<'_> {
             if elements.len() == limit {
                 return None;
             }
-            let Expr::Con(ctor, fields) = self.written_as(rest)? else {
-                return None;
-            };
+            let (ctor, fields) = self.written_as(rest)?.construction()?;
             if ctor != push {
                 return None;
             }
@@ -199,9 +197,7 @@ impl Rewrite<'_> {
 /// Inlining a call in both arms would double the remaining work at each level.
 /// Only the temporary body for inlining is changed.
 fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> Option<Body> {
-    let Expr::Match(on, arms) = program.expr(body.tail) else {
-        return None;
-    };
+    let (on, arms) = program.expr(body.tail).matched()?;
     let level = base + body.bindings.len();
     let mut branches = program.arms(arms).to_vec();
     if let [only] = &mut branches[..] {

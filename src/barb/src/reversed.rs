@@ -217,9 +217,7 @@ impl Reader<'_> {
     /// If `expr` pushes an element onto the accumulator, returns the index of
     /// the field that has the element.
     fn pushed_element(&self, expr: ExprId) -> Option<usize> {
-        let Expr::Con(ctor, fields) = self.program.expr(expr) else {
-            return None;
-        };
+        let (ctor, fields) = self.program.expr(expr).construction()?;
         let recursive = self.shape.recursive;
         let fields = self.program.atoms(fields);
         (ctor == self.shape.push

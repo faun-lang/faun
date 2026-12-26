@@ -139,9 +139,7 @@ impl Walk {
             return None;
         };
         let [done, _] = split_arms(program, arms, empty, push)?.map(|arm| arm.body);
-        let Expr::Atom(Atom(answer)) = program.expr(done.tail) else {
-            return None;
-        };
+        let Atom(answer) = program.expr(done.tail).atom()?;
         let answer = answer.index();
         if answer >= params.len() {
             return None;

@@ -33,17 +33,13 @@ pub(super) struct Countdown {
 
 impl Countdown {
     pub(super) fn read(p: &Program, e: ExprId, scope: &[Binding]) -> Option<Self> {
-        let Expr::Call(id, args) = p.expr(e) else {
-            return None;
-        };
+        let (id, args) = p.expr(e).call()?;
         let args = p.atoms(args);
         let input = walk::top_match(p, p.function(id).body()?)?;
         let count = input.subject;
         let (zero, succ) = arithmetic::natural(p, p.params(id)[count])?;
         let [done, step] = walk::split_arms(p, input.arms, zero, succ)?;
-        let Expr::Call(f, next) = p.expr(step.body.tail) else {
-            return None;
-        };
+        let (f, next) = p.expr(step.body.tail).call()?;
         if f != id || p.atoms(next)[count].0.index() != args.len() {
             return None;
         }

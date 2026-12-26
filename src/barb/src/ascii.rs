@@ -579,9 +579,7 @@ impl Ascii<'_> {
             (cons, head, fields)
         };
         let (key, body, test) = self.key(body, wrapper, params.len())?;
-        let Expr::Call(compare, args) = p.expr(test) else {
-            return None;
-        };
+        let (compare, args) = p.expr(test).call()?;
         let operation = self.recognised.operation(compare)?;
         let ordered = [item, Atom::at(base)];
         let flipped = [Atom::at(base), item];
@@ -617,9 +615,7 @@ impl Ascii<'_> {
                 test,
             )),
             (&[], Some(ctor)) => {
-                let Expr::Match(on, _) = p.expr(body.tail) else {
-                    return None;
-                };
+                let (on, _) = p.expr(body.tail).matched()?;
                 let at = on.0.index();
                 if at == 0 || at >= arity {
                     return None;
@@ -682,9 +678,7 @@ impl Ascii<'_> {
         subject: Atom,
         ctors: [CtorId; N],
     ) -> Option<[Body; N]> {
-        let Expr::Match(on, arms) = self.program.expr(body.tail) else {
-            return None;
-        };
+        let (on, arms) = self.program.expr(body.tail).matched()?;
         let arms = self.program.arms(arms);
         if !body.bindings.is_empty() || on != subject || arms.len() != N {
             return None;

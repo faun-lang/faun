@@ -1263,9 +1263,7 @@ fn keeps_operand_bounds_on_their_branch() {
     let calls: Vec<_> = (0..p.exprs_count())
         .filter_map(|at| {
             let id = ExprId::at(at);
-            let Expr::Call(callee, _) = p.expr(id) else {
-                return None;
-            };
+            let (callee, _) = p.expr(id).call()?;
             let args = facts.argument_bounds(id);
             (!args.is_empty()).then(|| (callee, args[0]))
         })

@@ -166,9 +166,7 @@ fn reversal_onto_nothing(
     let Origin::Binding(wrote) = origins[atom.0.index()] else {
         return None;
     };
-    let Expr::Call(reverse, args) = program.expr(wrote) else {
-        return None;
-    };
+    let (reverse, args) = program.expr(wrote).call()?;
     let &[_, onto] = program.atoms(args) else {
         return None;
     };

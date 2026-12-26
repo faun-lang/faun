@@ -210,9 +210,7 @@ impl Argument {
 /// If `tail` destructures the record at level `result`, returns its arm. The
 /// arm must not also read the whole record.
 fn destructured(program: &Program, tail: ExprId, result: usize) -> Option<Arm> {
-    let Expr::Match(on, arms) = program.expr(tail) else {
-        return None;
-    };
+    let (on, arms) = program.expr(tail).matched()?;
     let &[arm] = program.arms(arms) else {
         return None;
     };
@@ -229,9 +227,7 @@ fn joins<'a>(
     chunk: usize,
 ) -> impl Iterator<Item = Atom> + 'a {
     super::walk::within(program, body).filter_map(move |expr| {
-        let Expr::Call(callee, args) = program.expr(expr) else {
-            return None;
-        };
+        let (callee, args) = program.expr(expr).call()?;
         if recognised.sequence(callee) != Some(SequenceOperation::Prepend) {
             return None;
         }
@@ -339,9 +335,7 @@ impl Filling<'_> {
     /// `tail` puts its bytes after a list that existed before it.
     fn read(&self, last: ExprId, tail: ExprId) -> Option<Read> {
         let result = self.written.len();
-        let Expr::Call(routine, args) = self.program.expr(last) else {
-            return None;
-        };
+        let (routine, args) = self.program.expr(last).call()?;
         let filled = filled_parameter(self.program, routine)?;
         if !Argument::of(self.program, routine, args, filled).is_empty(self.program, &self.written)
         {

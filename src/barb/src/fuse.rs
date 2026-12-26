@@ -316,9 +316,7 @@ impl Fusion<'_> {
             }
             let built = sequence::sequence(self.program, self.program.function(id).result)?;
             let binding = walk::bound(self.program, nil_arm.body, arity, acc)?;
-            let Expr::Con(ctor, fields) = self.program.expr(binding) else {
-                return None;
-            };
+            let (ctor, fields) = self.program.expr(binding).construction()?;
             if ctor != built.push {
                 return None;
             }
@@ -1015,9 +1013,7 @@ impl Fusion<'_> {
     /// The length query then doesn't count as a second reader of the list,
     /// which would prevent fusion.
     fn known_length(&mut self, body: Body, base: usize, id: ExprId) -> Option<Atom> {
-        let Expr::Call(length, args) = self.program.expr(id) else {
-            return None;
-        };
+        let (length, args) = self.program.expr(id).call()?;
         if self.recognised.sequence(length) != Some(SequenceOperation::Length) {
             return None;
         }
@@ -1031,9 +1027,7 @@ impl Fusion<'_> {
         }
         loop {
             let binding = walk::bound(self.program, body, base, value.0.index())?;
-            let Expr::Call(f, args) = self.program.expr(binding) else {
-                return None;
-            };
+            let (f, args) = self.program.expr(binding).call()?;
             let producer = self.seeded(f, body, base, |p, i| p.atoms(args)[i])?;
             if !producer.exact {
                 return None;
@@ -1227,9 +1221,7 @@ impl Fusion<'_> {
             .enumerate()
             .skip(at + 1)
             .find(|(_, id)| matches!(self.program.expr(*id), Expr::Call(..) | Expr::Match(..)))?;
-        let Expr::Call(callee, args) = self.program.expr(id) else {
-            return None;
-        };
+        let (callee, args) = self.program.expr(id).call()?;
         let Consumer { list, .. } = self.consumer(callee)?;
         let level = base + at;
         (self.program.atoms(args)[list].0.index() == level

@@ -158,9 +158,7 @@ impl Carrying<'_> {
 
     /// Rewrites the first site in the arms of a match.
     fn arms(&mut self, expr: ExprId, locals: &Locals, scope: &mut Scope) -> Option<Atom> {
-        let Expr::Match(on, arms) = self.fusion.program.expr(expr) else {
-            return None;
-        };
+        let (on, arms) = self.fusion.program.expr(expr).matched()?;
         let mut arms = self.fusion.program.arms(arms).to_vec();
         let (found, body) = arms.iter().enumerate().find_map(|(at, arm)| {
             let (inner, level) = locals.within(self.fusion.program, arm, scope.level);
@@ -183,9 +181,7 @@ impl Carrying<'_> {
     /// others are the expressions that follow in the same body.
     fn site(&mut self, exprs: &[ExprId], locals: &Locals) -> Option<Site> {
         let (&call, after) = exprs.split_first()?;
-        let Expr::Call(build, args) = self.fusion.program.expr(call) else {
-            return None;
-        };
+        let (build, args) = self.fusion.program.expr(call).call()?;
         let Loop { list, returned, .. } = self.build(build)?;
         let program = &*self.fusion.program;
         let start = locals.written[program.atoms(args)[list].0.index()]?;
@@ -203,9 +199,7 @@ impl Carrying<'_> {
         written.resize(written.len() + program.fields(arm.ctor).len(), None);
         let (folded, sizes) =
             self.only_reader(&exprs_of(program, arm.body), list, &mut read, &mut written)?;
-        let Expr::Call(fold, args) = program.expr(folded) else {
-            return None;
-        };
+        let (fold, args) = program.expr(folded).call()?;
         let (&first, states) = program.atoms(args).split_first()?;
         if first != Atom::at(list) || !states.iter().all(|&at| known(program, at, level, &written))
         {
@@ -268,9 +262,7 @@ impl Carrying<'_> {
                 if nested != reads {
                     return None;
                 }
-                let Expr::Match(on, arms) = program.expr(expr) else {
-                    return None;
-                };
+                let (on, arms) = program.expr(expr).matched()?;
                 let &[arm] = program.arms(arms) else {
                     return None;
                 };
@@ -626,9 +618,7 @@ fn callee(program: &Program, expr: ExprId) -> Option<FnId> {
 }
 
 fn arm_of(program: &Program, expr: ExprId, ctor: CtorId) -> Option<Arm> {
-    let Expr::Match(_, arms) = program.expr(expr) else {
-        return None;
-    };
+    let (_, arms) = program.expr(expr).matched()?;
     program
         .arms(arms)
         .iter()

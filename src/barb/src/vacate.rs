@@ -256,9 +256,7 @@ impl<'a> Finder<'a> {
             Origin::Binding(matched) => return self.returned(matched, part),
             Origin::Field { matched, ctor, at } => (matched, ctor, at),
         };
-        let Expr::Match(on, _) = program.expr(matched) else {
-            return None;
-        };
+        let (on, _) = program.expr(matched).matched()?;
         let Some(list) =
             sequence(program, program.ctor(ctor).owner).filter(|list| at != list.recursive)
         else {
@@ -278,9 +276,7 @@ impl<'a> Finder<'a> {
     /// `list.get(index)` with a default for when the list is too short.
     fn returned(&self, matched: ExprId, element: Atom) -> Option<Reading> {
         let program = self.program;
-        let Expr::Match(from, arms) = program.expr(matched) else {
-            return None;
-        };
+        let (from, arms) = program.expr(matched).matched()?;
         let arm = program.arms(arms).iter().find(|arm| {
             sequence(program, program.ctor(arm.ctor).owner)
                 .is_some_and(|list| list.push == arm.ctor)
@@ -289,9 +285,7 @@ impl<'a> Finder<'a> {
         // The binding and the arm's first field have the same number, because
         // the binding is not in scope inside the arm.
         let fields = element.0.index()..element.0.index() + program.fields(arm.ctor).len();
-        let Expr::Atom(Atom(result)) = program.expr(arm.body.tail) else {
-            return None;
-        };
+        let Atom(result) = program.expr(arm.body.tail).atom()?;
         (arm.body.bindings.is_empty()
             && fields.contains(&result.index())
             && result.index() != fields.start + list.recursive)
@@ -318,9 +312,7 @@ impl<'a> Finder<'a> {
         let Origin::Binding(drop) = self.origins[rest.0.index()] else {
             return None;
         };
-        let Expr::Call(callee, args) = self.program.expr(drop) else {
-            return None;
-        };
+        let (callee, args) = self.program.expr(drop).call()?;
         (self.recognised.sequence(callee) == Some(SequenceOperation::Drop))
             .then(|| self.program.atoms(args).try_into().ok())?
     }
@@ -329,9 +321,7 @@ impl<'a> Finder<'a> {
     /// contains the change. `None` if [`Self::writes`] finds that it can't be.
     fn take(&mut self, reading: &Reading, exprs: &[ExprId]) -> Option<Take> {
         let writes = self.writes(reading, exprs)?;
-        let Expr::Call(replace, _) = self.program.expr(*writes.first()?) else {
-            return None;
-        };
+        let (replace, _) = self.program.expr(*writes.first()?).call()?;
         // The first of `exprs` can be a match that contains the change. Fields
         // bound inside that match are not in scope before it.
         let in_scope = |opened: &&Opened| opened.level < self.origins.len();

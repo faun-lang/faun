@@ -227,9 +227,7 @@ fn zipped(program: &Program, walk: &WalkStep, body: Body, base: usize) -> Option
     {
         return None;
     }
-    let Expr::Call(f, args) = program.expr(step.body.tail) else {
-        return None;
-    };
+    let (f, args) = program.expr(step.body.tail).call()?;
     (f == walk.id && program.atoms(args)[input.subject].0.index() == base + other.recursive)
         .then_some((input.subject, step.body))
 }
@@ -490,9 +488,7 @@ impl Steps<'_> {
         expr: ExprId,
         scope: &[Option<TrackedValue>],
     ) -> Option<Going> {
-        let Expr::Call(_, args) = program.expr(expr) else {
-            return None;
-        };
+        let (_, args) = program.expr(expr).call()?;
         let walked = program.atoms(args)[self.walked];
         if walked.0.index() == self.rest {
             return Some(Going::Rest);

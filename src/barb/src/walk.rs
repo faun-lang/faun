@@ -72,9 +72,7 @@ pub(super) fn top_match(program: &Program, body: Body) -> Option<TopMatch> {
     if !body.bindings.is_empty() {
         return None;
     }
-    let Expr::Match(Atom(on), arms) = program.expr(body.tail) else {
-        return None;
-    };
+    let (Atom(on), arms) = program.expr(body.tail).matched()?;
     Some(TopMatch {
         subject: on.index(),
         arms,

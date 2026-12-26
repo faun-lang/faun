@@ -213,9 +213,7 @@ impl Short {
         if before.len() > MOST_BEFORE || !before.iter().all(evaluates_little) {
             return None;
         }
-        let Expr::Match(on, arms) = program.expr(body.tail) else {
-            return None;
-        };
+        let (on, arms) = program.expr(body.tail).matched()?;
         let is_short = |arm: &Arm| {
             super::inline::cost(program, arm.body) <= MOST_ARM
                 && !super::walk::within(program, arm.body).any(|expr| {
