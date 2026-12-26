@@ -633,7 +633,8 @@ fn store_folds_index_into_address() {
     assert!(
         code.iter().any(|inst| matches!(
             inst,
-            Inst::StoreIndexed {
+            Inst::Store {
+                address: crate::machine::Address { index: Some(_), .. },
                 width: MemoryWidth::Word,
                 displacement: 8,
                 ..
@@ -646,7 +647,7 @@ fn store_folds_index_into_address() {
             inst,
             Inst::StoreImmediate {
                 width: MemoryWidth::Byte,
-                index: Some(_),
+                address: crate::machine::Address { index: Some(_), .. },
                 immediate: 7,
                 ..
             }
@@ -943,8 +944,12 @@ fn shifted_index_uses_address_scale() {
     assert!(
         body.iter().any(|inst| matches!(
             inst,
-            Inst::LoadIndexed {
-                scale: 3,
+            Inst::Load {
+                address: crate::machine::Address {
+                    index: Some(_),
+                    scale: 3,
+                    ..
+                },
                 displacement: 8,
                 ..
             }
@@ -954,8 +959,12 @@ fn shifted_index_uses_address_scale() {
     assert!(
         body.iter().any(|inst| matches!(
             inst,
-            Inst::StoreIndexed {
-                scale: 3,
+            Inst::Store {
+                address: crate::machine::Address {
+                    index: Some(_),
+                    scale: 3,
+                    ..
+                },
                 displacement: 8,
                 ..
             }

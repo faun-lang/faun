@@ -61,67 +61,24 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 asm.mov_sext_imm32(dst, value);
             }
             Inst::MoveImmediate64 { dst, value } => asm.mov_imm64(dst, value),
-            Inst::LoadIndexed {
-                width,
-                dst,
-                base,
-                index,
-                scale,
-                displacement,
-            } => asm.load_indexed(
-                width,
-                dst,
-                IndexedAddress { base, index, scale },
-                displacement,
-            ),
-            Inst::StoreIndexed {
-                width,
-                src,
-                base,
-                index,
-                scale,
-                displacement,
-            } => asm.store_indexed(
-                width,
-                src,
-                IndexedAddress { base, index, scale },
-                displacement,
-            ),
-            Inst::StoreImmediate {
-                width,
-                base,
-                index,
-                scale,
-                displacement,
-                immediate,
-            } => asm.store_immediate(
-                width,
-                Address { base, index, scale },
-                displacement,
-                immediate,
-            ),
             Inst::Load {
                 width,
                 dst,
-                base,
+                address,
                 displacement,
-            } => match width {
-                MemoryWidth::Byte => asm.load_byte(dst, base, displacement),
-                MemoryWidth::Bits16 => asm.load_bits16(dst, base, displacement),
-                MemoryWidth::Bits32 => asm.load_bits32(dst, base, displacement),
-                MemoryWidth::Word => asm.load_word(dst, base, displacement),
-            },
+            } => asm.load(width, dst, address, displacement),
             Inst::Store {
                 width,
                 src,
-                base,
+                address,
                 displacement,
-            } => match width {
-                MemoryWidth::Byte => asm.store_byte(src, base, displacement),
-                MemoryWidth::Bits16 => asm.store_bits16(src, base, displacement),
-                MemoryWidth::Bits32 => asm.store_bits32(src, base, displacement),
-                MemoryWidth::Word => asm.store_word(src, base, displacement),
-            },
+            } => asm.store(width, src, address, displacement),
+            Inst::StoreImmediate {
+                width,
+                address,
+                displacement,
+                immediate,
+            } => asm.store_immediate(width, address, displacement, immediate),
             Inst::Narrow { dst, bits } => asm.narrow(dst, bits),
             Inst::TestLowBits { src, bits } => {
                 asm.step();
@@ -264,7 +221,13 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 if bits == 64 {
                     asm.emit(&[0x66]);
                 }
-                asm.emit_at(&[0x0F, 0x2E], left, address, displacement);
+                asm.emit_at(
+                    &[0x0F, 0x2E],
+                    RegisterWidth::Low32,
+                    left,
+                    address,
+                    displacement,
+                );
             }
             Inst::Divide { divisor, width } => asm.divide(divisor, width),
             Inst::MultiplyWide => asm.multiply_wide(),
@@ -282,7 +245,7 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
             }
             Inst::Syscall => asm.fixed(&[0x0F, 0x05]),
             Inst::LoadThread { dst, displacement } => asm.load_thread(dst, displacement),
-            Inst::LoadShared { dst, base } => asm.load_word(dst, base, 0),
+            Inst::LoadShared { dst, base } => asm.load(MemoryWidth::Word, dst, base.into(), 0),
             Inst::ExchangeMemory { base, with } => asm.exchange_memory(base, with),
             Inst::Cpuid => asm.fixed(&[0x0F, 0xA2]),
             Inst::Xgetbv => asm.fixed(&[0x0F, 0x01, 0xD0]),
@@ -727,85 +690,47 @@ impl RawEncoder {
         self.emit(&value.to_le_bytes());
     }
 
-    fn load_word(&mut self, dst: Reg, base: Reg, disp: i32) {
+    /// A 32-bit move zero-extends what it writes.
+    fn load(&mut self, width: MemoryWidth, dst: Reg, address: Address, disp: i32) {
         self.step();
-        if dst.is_xmm() {
-            self.emit(&[0xF3]);
-            self.emit_memory_narrow(&[0x0F, 0x7E], dst, base, disp);
-        } else {
-            self.emit_memory(&[0x8B], dst, base, disp);
-        }
-    }
-
-    fn store_word(&mut self, src: Reg, base: Reg, disp: i32) {
-        self.step();
-        if src.is_xmm() {
-            self.emit(&[0x66]);
-            self.emit_memory_narrow(&[0x0F, 0xD6], src, base, disp);
-        } else {
-            self.emit_memory(&[0x89], src, base, disp);
-        }
-    }
-
-    fn load_indexed(&mut self, width: MemoryWidth, dst: Reg, address: IndexedAddress, disp: i32) {
-        self.step();
-        match width {
-            MemoryWidth::Byte => {
-                self.emit_indexed(&[0x0F, 0xB6], RegisterWidth::Word, dst, address, disp);
-            }
-            MemoryWidth::Bits16 => {
-                self.emit_indexed(&[0x0F, 0xB7], RegisterWidth::Word, dst, address, disp);
-            }
+        let (opcode, size): (&[u8], _) = match width {
+            MemoryWidth::Byte => (&[0x0F, 0xB6], RegisterWidth::Word),
+            MemoryWidth::Bits16 => (&[0x0F, 0xB7], RegisterWidth::Word),
             MemoryWidth::Bits32 if dst.is_xmm() => {
                 self.emit(&[0x66]);
-                self.emit_indexed(&[0x0F, 0x6E], RegisterWidth::Low32, dst, address, disp);
+                (&[0x0F, 0x6E], RegisterWidth::Low32)
             }
-            MemoryWidth::Bits32 => {
-                self.emit_indexed(&[0x8B], RegisterWidth::Low32, dst, address, disp);
-            }
+            MemoryWidth::Bits32 => (&[0x8B], RegisterWidth::Low32),
             MemoryWidth::Word if dst.is_xmm() => {
                 self.emit(&[0xF3]);
-                self.emit_indexed(&[0x0F, 0x7E], RegisterWidth::Low32, dst, address, disp);
+                (&[0x0F, 0x7E], RegisterWidth::Low32)
             }
-            MemoryWidth::Word => {
-                self.emit_indexed(&[0x8B], RegisterWidth::Word, dst, address, disp);
-            }
-        }
+            MemoryWidth::Word => (&[0x8B], RegisterWidth::Word),
+        };
+        self.emit_at(opcode, size, dst, address, disp);
     }
 
     /// A byte store always takes a `REX` prefix.
     ///
     /// Without one, `sil` and `dil` would be read as `dh` and `bh`.
-    fn store_indexed(&mut self, width: MemoryWidth, src: Reg, address: IndexedAddress, disp: i32) {
+    fn store(&mut self, width: MemoryWidth, src: Reg, address: Address, disp: i32) {
         self.step();
-        match width {
-            MemoryWidth::Byte => {
-                self.emit_indexed(&[0x88], RegisterWidth::Word, src, address, disp);
-            }
-            MemoryWidth::Bits16 => {
-                self.emit(&[0x66]);
-                self.emit_indexed(&[0x89], RegisterWidth::Low32, src, address, disp);
-            }
-            MemoryWidth::Bits32 if src.is_xmm() => {
-                self.emit(&[0x66]);
-                self.emit_indexed(&[0x0F, 0x7E], RegisterWidth::Low32, src, address, disp);
-            }
-            MemoryWidth::Bits32 => {
-                self.emit_indexed(&[0x89], RegisterWidth::Low32, src, address, disp);
-            }
-            MemoryWidth::Word if src.is_xmm() => {
-                self.emit(&[0x66]);
-                self.emit_indexed(&[0x0F, 0xD6], RegisterWidth::Low32, src, address, disp);
-            }
-            MemoryWidth::Word => {
-                self.emit_indexed(&[0x89], RegisterWidth::Word, src, address, disp);
-            }
+        // The operand-size prefix selects the low two bytes.
+        if width == MemoryWidth::Bits16 || src.is_xmm() {
+            self.emit(&[0x66]);
         }
+        let (opcode, size): (&[u8], _) = match width {
+            MemoryWidth::Byte => (&[0x88], RegisterWidth::Word),
+            MemoryWidth::Bits32 if src.is_xmm() => (&[0x0F, 0x7E], RegisterWidth::Low32),
+            MemoryWidth::Bits16 | MemoryWidth::Bits32 => (&[0x89], RegisterWidth::Low32),
+            MemoryWidth::Word if src.is_xmm() => (&[0x0F, 0xD6], RegisterWidth::Low32),
+            MemoryWidth::Word => (&[0x89], RegisterWidth::Word),
+        };
+        self.emit_at(opcode, size, src, address, disp);
     }
 
     /// The immediate takes as many bytes as are stored, but at most four.
     fn store_immediate(&mut self, width: MemoryWidth, address: Address, disp: i32, immediate: i32) {
-        let Address { base, index, scale } = address;
         self.step();
         if width == MemoryWidth::Bits16 {
             self.emit(&[0x66]);
@@ -816,18 +741,7 @@ impl RawEncoder {
             bytes,
         } = ImmediateStore::for_width(width);
         // The register field holds the opcode extension /0, not a register.
-        if let Some(index) = index {
-            self.emit_indexed(
-                &[opcode],
-                register_width,
-                Reg::Rax,
-                IndexedAddress { base, index, scale },
-                disp,
-            );
-        } else {
-            self.rex(register_width, None, base);
-            self.emit_address(&[opcode], Reg::Rax, base, disp);
-        }
+        self.emit_at(&[opcode], register_width, Reg::Rax, address, disp);
         self.emit(&immediate.to_le_bytes()[..bytes]);
     }
 
@@ -870,59 +784,6 @@ impl RawEncoder {
         self.emit(displacement);
     }
 
-    fn load_byte(&mut self, dst: Reg, base: Reg, disp: i32) {
-        self.step();
-        self.emit_memory(&[0x0F, 0xB6], dst, base, disp);
-    }
-
-    fn store_byte(&mut self, src: Reg, base: Reg, disp: i32) {
-        self.step();
-        self.emit_memory(&[0x88], src, base, disp);
-    }
-
-    fn load_bits16(&mut self, dst: Reg, base: Reg, disp: i32) {
-        self.step();
-        self.emit_memory(&[0x0F, 0xB7], dst, base, disp);
-    }
-
-    /// The operand-size prefix selects the low two bytes.
-    fn store_bits16(&mut self, src: Reg, base: Reg, disp: i32) {
-        self.step();
-        self.emit(&[0x66]);
-        self.emit_memory_narrow(&[0x89], src, base, disp);
-    }
-
-    /// A 32-bit move zero-extends what it writes.
-    fn load_bits32(&mut self, dst: Reg, base: Reg, disp: i32) {
-        self.step();
-        if dst.is_xmm() {
-            self.emit(&[0x66]);
-            self.emit_memory_narrow(&[0x0F, 0x6E], dst, base, disp);
-        } else {
-            self.emit_memory_narrow(&[0x8B], dst, base, disp);
-        }
-    }
-
-    fn store_bits32(&mut self, src: Reg, base: Reg, disp: i32) {
-        self.step();
-        if src.is_xmm() {
-            self.emit(&[0x66]);
-            self.emit_memory_narrow(&[0x0F, 0x7E], src, base, disp);
-        } else {
-            self.emit_memory_narrow(&[0x89], src, base, disp);
-        }
-    }
-
-    fn emit_memory(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
-        self.rex(RegisterWidth::Word, Some(reg), base);
-        self.emit_address(opcode, reg, base, disp);
-    }
-
-    fn emit_memory_narrow(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
-        self.rex(RegisterWidth::Low32, Some(reg), base);
-        self.emit_address(opcode, reg, base, disp);
-    }
-
     fn compare_memory(&mut self, width: MemoryWidth, memory: Memory, against: Against) {
         self.step();
         if width == MemoryWidth::Bits16 {
@@ -953,22 +814,14 @@ impl RawEncoder {
     }
 
     fn memory_operand(&mut self, opcode: u8, width: RegisterWidth, reg: Reg, memory: Memory) {
-        let (base, index, scale, displacement) = match memory {
-            Memory::At(address, displacement) => {
-                (address.base, address.index, address.scale, displacement)
-            }
-            Memory::Frame(slot) => {
-                let offset = i32::try_from(slot.offset()).expect("a checked frame");
-                (Reg::Rsp, None, 0, offset)
-            }
+        let (address, displacement) = match memory {
+            Memory::At(address, displacement) => (address, displacement),
+            Memory::Frame(slot) => (
+                Reg::Rsp.into(),
+                i32::try_from(slot.offset()).expect("a checked frame"),
+            ),
         };
-        if let Some(index) = index {
-            let address = IndexedAddress { base, index, scale };
-            self.emit_indexed(&[opcode], width, reg, address, displacement);
-        } else {
-            self.rex(width, Some(reg), base);
-            self.emit_address(&[opcode], reg, base, displacement);
-        }
+        self.emit_at(&[opcode], width, reg, address, displacement);
     }
 
     fn emit_address(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
@@ -1269,16 +1122,23 @@ impl RawEncoder {
         self.displacement(start)
     }
 
-    /// A legacy instruction at 32-bit width whose last operand is at
+    /// A legacy instruction whose last operand is at
     /// `address`.
-    fn emit_at(&mut self, opcode: &[u8], reg: Reg, address: Address, disp: i32) {
+    fn emit_at(
+        &mut self,
+        opcode: &[u8],
+        width: RegisterWidth,
+        reg: Reg,
+        address: Address,
+        disp: i32,
+    ) {
         let Address { base, index, scale } = address;
-        match index {
-            Some(index) => {
-                let address = IndexedAddress { base, index, scale };
-                self.emit_indexed(opcode, RegisterWidth::Low32, reg, address, disp);
-            }
-            None => self.emit_memory_narrow(opcode, reg, base, disp),
+        if let Some(index) = index {
+            let address = IndexedAddress { base, index, scale };
+            self.emit_indexed(opcode, width, reg, address, disp);
+        } else {
+            self.rex(width, Some(reg), base);
+            self.emit_address(opcode, reg, base, disp);
         }
     }
 
@@ -1301,7 +1161,7 @@ impl RawEncoder {
                 self.clear(dst);
             }
             self.emit(&[if wide { 0xF2 } else { 0xF3 }]);
-            self.emit_at(&[0x0F, opcode], dst, address, disp);
+            self.emit_at(&[0x0F, opcode], RegisterWidth::Low32, dst, address, disp);
             return;
         }
         let Address { base, index, scale } = address;
@@ -2520,7 +2380,7 @@ mod tests {
                 index,
                 scale: 0,
             };
-            encoded(|a| a.load_indexed(width, dst, address, disp))
+            encoded(|a| a.load(width, dst, address, disp))
         };
         assert_eq!(
             load(MemoryWidth::Byte, Reg::Rax, Reg::Rax, Reg::R10, 0x38),
@@ -2550,7 +2410,7 @@ mod tests {
                 index,
                 scale: 0,
             };
-            encoded(|a| a.store_indexed(width, src, address, disp))
+            encoded(|a| a.store(width, src, address, disp))
         };
         assert_eq!(
             store(MemoryWidth::Word, Reg::Rdx, Reg::Rdi, Reg::R10, 0x38),
@@ -2574,7 +2434,7 @@ mod tests {
             scale: 3,
         };
         assert_eq!(
-            encoded(|a| a.load_indexed(MemoryWidth::Word, Reg::R13, by_eight, 0x38)),
+            encoded(|a| a.load(MemoryWidth::Word, Reg::R13, by_eight, 0x38)),
             [0x4F, 0x8B, 0x6C, 0xCD, 0x38]
         );
         let by_two = IndexedAddress {
@@ -2583,7 +2443,7 @@ mod tests {
             scale: 1,
         };
         assert_eq!(
-            encoded(|a| a.load_indexed(MemoryWidth::Byte, Reg::Rax, by_two, 0x38)),
+            encoded(|a| a.load(MemoryWidth::Byte, Reg::Rax, by_two, 0x38)),
             [0x48, 0x0F, 0xB6, 0x44, 0x56, 0x38]
         );
         let by_four = IndexedAddress {
@@ -2592,7 +2452,7 @@ mod tests {
             scale: 2,
         };
         assert_eq!(
-            encoded(|a| a.store_indexed(MemoryWidth::Word, Reg::Rdx, by_four, 0)),
+            encoded(|a| a.store(MemoryWidth::Word, Reg::Rdx, by_four, 0)),
             [0x4A, 0x89, 0x14, 0x97]
         );
         let number_by_four = Address {

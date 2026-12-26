@@ -755,15 +755,18 @@ mod tests {
             window,
             [
                 Inst::MultiplyImmediate { immediate: 24, .. },
-                Inst::StoreIndexed {
+                Inst::Store {
+                    address: crate::machine::Address { index: Some(_), .. },
                     displacement: 48,
                     ..
                 },
-                Inst::StoreIndexed {
+                Inst::Store {
+                    address: crate::machine::Address { index: Some(_), .. },
                     displacement: 56,
                     ..
                 },
-                Inst::StoreIndexed {
+                Inst::Store {
+                    address: crate::machine::Address { index: Some(_), .. },
                     displacement: 64,
                     ..
                 },
@@ -798,7 +801,11 @@ mod tests {
                 .instructions()
                 .iter()
                 .filter_map(|inst| match *inst {
-                    Inst::LoadIndexed { displacement, .. } => Some(displacement),
+                    Inst::Load {
+                        address: crate::machine::Address { index: Some(_), .. },
+                        displacement,
+                        ..
+                    } => Some(displacement),
                     _ => None,
                 })
                 .collect();
@@ -814,7 +821,11 @@ mod tests {
             .instructions()
             .iter()
             .filter_map(|inst| match *inst {
-                Inst::StoreIndexed { displacement, .. } => Some(displacement),
+                Inst::Store {
+                    address: crate::machine::Address { index: Some(_), .. },
+                    displacement,
+                    ..
+                } => Some(displacement),
                 _ => None,
             })
             .collect();
@@ -843,7 +854,7 @@ mod tests {
             .instructions()
             .iter()
             .zip(allocated.lines())
-            .filter(|(inst, _)| matches!(inst, Inst::Store { .. } | Inst::StoreIndexed { .. }))
+            .filter(|(inst, _)| matches!(inst, Inst::Store { .. }))
             .map(|(_, line)| line.map(|at| at.line))
             .collect();
         // The store before the sum follows nothing that has a line.

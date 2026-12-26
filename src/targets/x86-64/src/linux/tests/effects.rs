@@ -321,44 +321,28 @@ fn memory() -> Vec<Inst> {
         (MemoryWidth::Bits32, Reg::Xmm4),
         (MemoryWidth::Word, Reg::Xmm4),
     ] {
-        insts.extend([
-            Inst::Load {
-                width,
-                dst: reg,
-                base,
-                displacement,
-            },
-            Inst::LoadIndexed {
-                width,
-                dst: reg,
-                base,
-                index,
-                scale,
-                displacement,
-            },
-            Inst::Store {
-                width,
-                src: reg,
-                base,
-                displacement,
-            },
-            Inst::StoreIndexed {
-                width,
-                src: reg,
-                base,
-                index,
-                scale,
-                displacement,
-            },
-            Inst::StoreImmediate {
-                width,
-                base,
-                index: Some(index),
-                scale,
-                displacement,
-                immediate: 5,
-            },
-        ]);
+        for address in [base.into(), at] {
+            insts.extend([
+                Inst::Load {
+                    width,
+                    dst: reg,
+                    address,
+                    displacement,
+                },
+                Inst::Store {
+                    width,
+                    src: reg,
+                    address,
+                    displacement,
+                },
+            ]);
+        }
+        insts.push(Inst::StoreImmediate {
+            width,
+            address: at,
+            displacement,
+            immediate: 5,
+        });
     }
     insts
 }

@@ -51,10 +51,10 @@ fn point_past_ends(asm: &mut Assembler, count: Reg, bases: &[Reg]) {
 
 fn pair(asm: &mut Assembler, op: Alu, at: i32) {
     let disp = at * 8;
-    asm.load_indexed(WORD, Reg::R9, at_index(Reg::Rsi), disp);
-    asm.load_indexed(WORD, Reg::R10, at_index(Reg::Rdx), disp);
+    asm.load(WORD, Reg::R9, at_index(Reg::Rsi), disp);
+    asm.load(WORD, Reg::R10, at_index(Reg::Rdx), disp);
     asm.alu(op, Reg::R9, Reg::R10, 64);
-    asm.store_indexed(WORD, Reg::R9, at_index(Reg::Rdi), disp);
+    asm.store(WORD, Reg::R9, at_index(Reg::Rdi), disp);
 }
 
 /// Adds or subtracts the `rcx` digits at `rsi` and `rdx` into those at `rdi`,
@@ -120,25 +120,25 @@ fn products(asm: &mut Assembler, run: Run) {
 /// carry in `r10` and leaves the next one there.
 fn product(asm: &mut Assembler, run: Run, at: i32) {
     let disp = at * 8;
-    asm.load_indexed(WORD, Reg::Rax, at_index(Reg::Rsi), disp);
+    asm.load(WORD, Reg::Rax, at_index(Reg::Rsi), disp);
     asm.multiply_wide();
     asm.alu(Alu::Add, Reg::Rax, Reg::R10, 64);
     asm.alu_immediate(Alu::AddCarry, Reg::Rdx, 0, 64);
     let written = match run {
         Run::MulAdd => {
-            asm.load_indexed(WORD, Reg::R10, at_index(Reg::Rdi), disp);
+            asm.load(WORD, Reg::R10, at_index(Reg::Rdi), disp);
             asm.alu(Alu::Add, Reg::Rax, Reg::R10, 64);
             asm.alu_immediate(Alu::AddCarry, Reg::Rdx, 0, 64);
             Reg::Rax
         }
         Run::MulSub => {
-            asm.load_indexed(WORD, Reg::R10, at_index(Reg::Rdi), disp);
+            asm.load(WORD, Reg::R10, at_index(Reg::Rdi), disp);
             asm.alu(Alu::Subtract, Reg::R10, Reg::Rax, 64);
             asm.alu_immediate(Alu::AddCarry, Reg::Rdx, 0, 64);
             Reg::R10
         }
         _ => Reg::Rax,
     };
-    asm.store_indexed(WORD, written, at_index(Reg::Rdi), disp);
+    asm.store(WORD, written, at_index(Reg::Rdi), disp);
     asm.mov_reg(Reg::R10, Reg::Rdx, RegisterWidth::Word);
 }

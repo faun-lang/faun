@@ -236,7 +236,28 @@ pub(crate) struct IndexedAddress {
 pub(crate) struct Address {
     pub(crate) base: Reg,
     pub(crate) index: Option<Reg>,
+    /// The index is shifted left by this many bits, from zero to three.
     pub(crate) scale: u8,
+}
+
+impl From<Reg> for Address {
+    fn from(base: Reg) -> Self {
+        Self {
+            base,
+            index: None,
+            scale: 0,
+        }
+    }
+}
+
+impl From<IndexedAddress> for Address {
+    fn from(IndexedAddress { base, index, scale }: IndexedAddress) -> Self {
+        Self {
+            base,
+            index: Some(index),
+            scale,
+        }
+    }
 }
 
 impl Address {
@@ -577,7 +598,7 @@ pub(crate) enum Inst {
     Load {
         width: MemoryWidth,
         dst: Reg,
-        base: Reg,
+        address: Address,
         displacement: i32,
     },
     CompareMemory {
@@ -585,35 +606,16 @@ pub(crate) enum Inst {
         memory: Memory,
         against: Against,
     },
-    LoadIndexed {
-        width: MemoryWidth,
-        dst: Reg,
-        base: Reg,
-        index: Reg,
-        /// The index is shifted left by this many bits, from zero to three.
-        scale: u8,
-        displacement: i32,
-    },
     Store {
         width: MemoryWidth,
         src: Reg,
-        base: Reg,
-        displacement: i32,
-    },
-    StoreIndexed {
-        width: MemoryWidth,
-        src: Reg,
-        base: Reg,
-        index: Reg,
-        scale: u8,
+        address: Address,
         displacement: i32,
     },
     /// For a word, the processor extends the sign of the immediate to 64 bits.
     StoreImmediate {
         width: MemoryWidth,
-        base: Reg,
-        index: Option<Reg>,
-        scale: u8,
+        address: Address,
         displacement: i32,
         immediate: i32,
     },
@@ -1012,11 +1014,21 @@ impl Inst {
                     && (float.operation.arity() >= 2) == right.is_some()
             }
             Self::Load {
-                width, dst, base, ..
-            } => {
-                !base.is_xmm()
-                    && (!dst.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
+                width,
+                dst: reg,
+                address,
+                ..
             }
+            | Self::Store {
+                width,
+                src: reg,
+                address,
+                ..
+            } => {
+                address.has_valid_banks()
+                    && (!reg.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
+            }
+            Self::StoreImmediate { address, .. } => address.has_valid_banks(),
             Self::CompareMemory {
                 memory, against, ..
             } => {
@@ -1027,40 +1039,6 @@ impl Inst {
                     Against::Left(reg) | Against::Right(reg) => !reg.is_xmm(),
                     Against::Immediate(_) => true,
                 }
-            }
-            // `rsp` cannot be an index register.
-            Self::LoadIndexed {
-                width,
-                dst,
-                base,
-                index,
-                ..
-            } => {
-                !base.is_xmm()
-                    && !index.is_xmm()
-                    && index != Reg::Rsp
-                    && (!dst.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
-            }
-            Self::Store {
-                width, src, base, ..
-            } => {
-                !base.is_xmm()
-                    && (!src.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
-            }
-            Self::StoreIndexed {
-                width,
-                src,
-                base,
-                index,
-                ..
-            } => {
-                !base.is_xmm()
-                    && !index.is_xmm()
-                    && index != Reg::Rsp
-                    && (!src.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
-            }
-            Self::StoreImmediate { base, index, .. } => {
-                !base.is_xmm() && index.is_none_or(|index| !index.is_xmm() && index != Reg::Rsp)
             }
             Self::XorSelf { dst }
             | Self::Pop { dst }

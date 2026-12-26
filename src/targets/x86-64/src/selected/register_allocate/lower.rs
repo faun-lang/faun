@@ -973,60 +973,43 @@ impl<'a> Lowering<'a> {
                     self.asm.set_if(condition, result);
                 }
             }
-            // A second operand is an index, and the address is the sum.
             (
-                Opcode::Load,
-                Immediate::Memory {
-                    width,
-                    offset,
-                    scale,
-                },
-            ) if self.selected.operands[inst.operands.range()].len() == 2 => {
-                self.asm.load_indexed(
-                    memory_width(width),
-                    result()?,
-                    IndexedAddress {
-                        base: reg(0)?,
-                        index: reg(1)?,
-                        scale,
-                    },
-                    displacement(offset)?,
-                );
-            }
-            (Opcode::Load, Immediate::Memory { width, offset, .. }) => self.asm.load(
-                memory_width(width),
-                result()?,
-                reg(0)?,
-                displacement(offset)?,
-            ),
-            (
-                Opcode::Store,
+                Opcode::Load | Opcode::Store,
                 Immediate::Memory {
                     width,
                     offset,
                     scale,
                 },
             ) => {
-                // A third operand is an index, and the address is the sum.
+                // A load's second or a store's third operand is an index, and the address is the sum.
                 let operands = &self.selected.operands[inst.operands.range()];
-                let index = if operands.len() == 3 {
-                    Some(reg(2)?)
+                let load = inst.opcode == Opcode::Load;
+                let at = if load { 1 } else { 2 };
+                let index = if operands.len() > at {
+                    Some(reg(at)?)
                 } else {
                     None
                 };
-                self.emit_store(
-                    memory_width(width),
-                    Operand {
-                        value: operands[1],
-                        reg: reg(1)?,
-                    },
-                    Address {
-                        base: reg(0)?,
-                        index,
-                        scale,
-                    },
-                    displacement(offset)?,
-                );
+                let address = Address {
+                    base: reg(0)?,
+                    index,
+                    scale,
+                };
+                let width = memory_width(width);
+                let disp = displacement(offset)?;
+                if load {
+                    self.asm.load(width, result()?, address, disp);
+                } else {
+                    self.emit_store(
+                        width,
+                        Operand {
+                            value: operands[1],
+                            reg: reg(1)?,
+                        },
+                        address,
+                        disp,
+                    );
+                }
             }
             (
                 Opcode::LoadIncoming
@@ -1266,7 +1249,7 @@ impl<'a> Lowering<'a> {
             asm.packed(Packed::StoreWide(addr(args[1]), disp), out, out);
         } else {
             asm.packed(Packed::Pack, out, out);
-            asm.store_indexed(MemoryWidth::Word, out, addr(args[1]), disp);
+            asm.store(MemoryWidth::Word, out, addr(args[1]), disp);
         }
         Ok(())
     }
@@ -1318,16 +1301,7 @@ impl<'a> Lowering<'a> {
         {
             return;
         }
-        let Address { base, index, scale } = address;
-        match index {
-            Some(index) => self.asm.store_indexed(
-                width,
-                src,
-                IndexedAddress { base, index, scale },
-                displacement,
-            ),
-            None => self.asm.store(width, src, base, displacement),
-        }
+        self.asm.store(width, src, address, displacement);
     }
 
     /// Divides `rax` by `divisor`, leaving the quotient in `rax` or the
@@ -1575,7 +1549,7 @@ fn load_lanes(
     } else if chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen {
         asm.packed(Packed::LoadWide(addr, disp), r, r);
     } else {
-        asm.load_indexed(MemoryWidth::Word, r, addr, disp);
+        asm.load(MemoryWidth::Word, r, addr, disp);
         asm.packed(Packed::Extend, r, lanes::ZERO);
     }
 }

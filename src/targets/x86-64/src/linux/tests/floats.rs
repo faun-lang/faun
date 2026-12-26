@@ -236,7 +236,7 @@ fn float_spills_preserve_every_bit() {
         allocated
             .instructions()
             .iter()
-            .any(|inst| matches!(inst, Inst::Load { dst, .. } if dst.is_xmm()))
+            .any(|inst| matches!(inst, Inst::Load {address: crate::machine::Address {index:None, ..},  dst, .. } if dst.is_xmm()))
     );
     assert_eq!(status(&program), 0);
 }
@@ -662,7 +662,7 @@ fn binary32_store_writes_four_bytes() {
     });
     let allocated = crate::linux::tests::allocate(&program).unwrap();
     assert!(allocated.instructions().iter().any(
-        |inst| matches!(inst, Inst::Store { width: MemoryWidth::Bits32, src, .. } if src.is_xmm())
+        |inst| matches!(inst, Inst::Store {address: crate::machine::Address {index:None, ..},  width: MemoryWidth::Bits32, src, .. } if src.is_xmm())
     ));
     assert_eq!(status(&program), 0);
 }
@@ -1249,7 +1249,13 @@ fn operations_read_from_memory_a_number_loaded_for_them_alone() {
             );
             // A difference keeps the number it takes from in a register,
             // and a store may have changed what an earlier load read.
-            assert_eq!(count(|inst| matches!(inst, Inst::Load { .. })), 3 - untied);
+            assert_eq!(
+                count(|inst| matches!(
+                    inst,
+                    Inst::Load { address, .. } if address.index.is_none()
+                )),
+                3 - untied
+            );
         }
     }
 }

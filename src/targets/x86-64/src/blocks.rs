@@ -122,16 +122,16 @@ fn short(asm: &mut Assembler, source: Source, done: Label) {
     let byte = MemoryWidth::Byte;
     if source == Source::Copied {
         asm.load(byte, Reg::R8, Reg::Rsi, 0);
-        asm.load_indexed(byte, Reg::R9, at(Reg::Rsi, Reg::Rcx), -1);
-        asm.load_indexed(byte, Reg::R11, at(Reg::Rsi, Reg::R10), 0);
+        asm.load(byte, Reg::R9, at(Reg::Rsi, Reg::Rcx), -1);
+        asm.load(byte, Reg::R11, at(Reg::Rsi, Reg::R10), 0);
     }
     let [first, last, middle] = match source {
         Source::Copied => [Reg::R8, Reg::R9, Reg::R11],
         Source::Filled => [Reg::R8; 3],
     };
     asm.store(byte, first, Reg::Rdi, 0);
-    asm.store_indexed(byte, last, at(Reg::Rdi, Reg::Rcx), -1);
-    asm.store_indexed(byte, middle, at(Reg::Rdi, Reg::R10), 0);
+    asm.store(byte, last, at(Reg::Rdi, Reg::Rcx), -1);
+    asm.store(byte, middle, at(Reg::Rdi, Reg::R10), 0);
     asm.jump(done);
 }
 
@@ -141,13 +141,13 @@ fn ends(asm: &mut Assembler, source: Source, width: MemoryWidth, bytes: i32) {
     let (first, last) = match source {
         Source::Copied => {
             asm.load(width, Reg::R8, Reg::Rsi, 0);
-            asm.load_indexed(width, Reg::R9, at(Reg::Rsi, Reg::Rcx), -bytes);
+            asm.load(width, Reg::R9, at(Reg::Rsi, Reg::Rcx), -bytes);
             (Reg::R8, Reg::R9)
         }
         Source::Filled => (Reg::R8, Reg::R8),
     };
     asm.store(width, first, Reg::Rdi, 0);
-    asm.store_indexed(width, last, at(Reg::Rdi, Reg::Rcx), -bytes);
+    asm.store(width, last, at(Reg::Rdi, Reg::Rcx), -bytes);
 }
 
 /// The vector registers for a run of more than 16 bytes. The second holds the

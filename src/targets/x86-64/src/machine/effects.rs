@@ -109,20 +109,15 @@ impl Inst {
             | Self::LoadDataAddress { dst, .. }
             | Self::LoadThread { dst, .. }
             | Self::SetIf { dst, .. } => effects(&[], &[dst]),
-            Self::Load { dst, base, .. } | Self::LoadShared { dst, base } => {
-                effects(&[base], &[dst])
-            }
-            Self::LoadIndexed {
-                dst, base, index, ..
-            } => effects(&[base, index], &[dst]),
+            Self::LoadShared { dst, base } => effects(&[base], &[dst]),
+            Self::Load { dst, address, .. } => effects(&[], &[dst]).reading(address.registers()),
             Self::LoadFrame { dst, .. } => effects(&[Reg::Rsp], &[dst]),
-            Self::Store { src, base, .. } => effects(&[src, base], &[]).and_memory(),
-            Self::StoreIndexed {
-                src, base, index, ..
-            } => effects(&[src, base, index], &[]).and_memory(),
-            Self::StoreImmediate { base, index, .. } => effects(&[base], &[])
-                .reading(index.into_iter().collect())
+            Self::Store { src, address, .. } => effects(&[src], &[])
+                .reading(address.registers())
                 .and_memory(),
+            Self::StoreImmediate { address, .. } => {
+                effects(&[], &[]).reading(address.registers()).and_memory()
+            }
             Self::StoreFrame { src, .. } => effects(&[src, Reg::Rsp], &[]).and_memory(),
             Self::OpenFrame { .. } | Self::CloseFrame { .. } => {
                 effects(&[Reg::Rsp], &[Reg::Rsp]).and_flags()
