@@ -684,33 +684,7 @@ fn check_classes(source: &Program) -> Result<(), String> {
     Ok(())
 }
 
-struct ConstantFactor {
-    other: ValueId,
-    factor: u64,
-}
-
-/// The helper a natural operation calls: one dividing by a word where the
-/// divisor is known to be one.
-/// The factor of a product known before the program runs, and the other,
-/// where one of the two is a word-sized constant.
-fn constant_factor(
-    divisors: &BTreeMap<ValueId, Word>,
-    left: ValueId,
-    right: ValueId,
-) -> Option<ConstantFactor> {
-    match (divisors.get(&left), divisors.get(&right)) {
-        (_, Some(&Word::Constant(factor))) => Some(ConstantFactor {
-            other: left,
-            factor,
-        }),
-        (Some(&Word::Constant(factor)), _) => Some(ConstantFactor {
-            other: right,
-            factor,
-        }),
-        _ => None,
-    }
-}
-
+/// Division and remainder use a smaller helper for a word-sized divisor.
 fn helper_for(op: Binary, right: ValueId, divisors: &BTreeMap<ValueId, Word>) -> Helper {
     match op {
         Binary::Div if divisors.contains_key(&right) => Helper::DivWord,

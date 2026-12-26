@@ -1,8 +1,8 @@
 use super::{
     Binary, Builder, CellForm, CellLibrary, Chunks, Class, Exit, Helper, Inline, Known, Library,
     Offset, Op, Packed, Plan, Program, RegionId, SequenceLibrary, ShapeId, Shapes, Terminator,
-    Unit, ValueId, Width, Word, always_small, constant_factor, helper_for, managed, natural,
-    region, representation, sequence, word,
+    Unit, ValueId, Width, Word, always_small, helper_for, managed, natural, region, representation,
+    sequence, word,
 };
 use crate::ir::cell::{Built, CodeTag, Families, Family};
 use crate::ir::data_layout::{Chosen, StorageSite as Storage};
@@ -2268,6 +2268,85 @@ impl Pass<'_> {
         places.iter().map(head).collect()
     }
 
+    fn as_natural(&self, b: &mut Builder, old: ValueId) -> ValueId {
+        let value = self.value(old);
+        let class = self.source.class(old);
+        if class == Class::Natural {
+            return value;
+        }
+        let number = word(b, value);
+        if always_small(class, self.word_bits()) {
+            Library::small_word(b, number)
+        } else {
+            self.library
+                .promoted(b, self.library.require(Helper::FromWord), number)
+        }
+    }
+
+    fn natural_binary(
+        &self,
+        b: &mut Builder,
+        op: Binary,
+        left: ValueId,
+        right: ValueId,
+    ) -> ValueId {
+        let library = &self.library;
+        let a = self.value(left);
+        let function = || library.require(helper_for(op, right, &self.divisors));
+        match op {
+            Binary::Add => library.inline(b, Inline::Add, a, self.value(right)),
+            Binary::Sub | Binary::Monus => library.inline(b, Inline::Monus, a, self.value(right)),
+            Binary::Mul => {
+                let other = self.value(right);
+                for (factor, value) in [(right, a), (left, other)] {
+                    if let Some(&Word::Constant(n)) = self.divisors.get(&factor) {
+                        return library.scaled(b, a, other, value, n);
+                    }
+                }
+                library.product(b, a, other)
+            }
+            Binary::ShiftUp | Binary::ShiftDown => {
+                let by = self.as_natural(b, right);
+                let moved = b.call_one(function(), &[a, by]);
+                // Only the distance promoted for this call belongs to it.
+                let class = self.source.class(right);
+                if class != Class::Natural && !always_small(class, self.word_bits()) {
+                    library.release_value(b, by);
+                }
+                moved
+            }
+            Binary::Div | Binary::Mod if let Some(&known) = self.divisors.get(&right) => {
+                let divisor = match known {
+                    Word::Scalar(value) => word(b, self.value(value)),
+                    Word::Constant(value) => b.constant(Class::Word, value),
+                };
+                let small = self.remainder_class(op, known);
+                library.by_word(b, op, function(), a, divisor, small)
+            }
+            _ => b.call_one(function(), &[a, self.value(right)]),
+        }
+    }
+
+    /// A remainder below a nonzero divisor always fits an immediate if
+    /// the divisor is at most half a word.
+    fn remainder_class(&self, op: Binary, divisor: Word) -> Option<Class> {
+        if op != Binary::Mod {
+            return None;
+        }
+        let bound = match divisor {
+            Word::Constant(n) => n,
+            Word::Scalar(value) => {
+                let facts = self.source.class(value).facts()?;
+                if facts.low == 0 {
+                    return None;
+                }
+                facts.high?
+            }
+        };
+        let most = bound.checked_sub(1)?;
+        (most < self.library.half).then(|| Class::Bounded(barb::Bounds::new(0, Some(most))))
+    }
+
     /// What converting `value` to the class of `result` legalizes to.
     fn converted(&self, b: &mut Builder, value: ValueId, result: ValueId) -> ValueId {
         let class = self.source.class(result);
@@ -2285,19 +2364,8 @@ impl Pass<'_> {
                 b.fit_word(class, number)
             }
             _ if self.source.fitted.contains(&result) => b.fit_word(class, self.value(value)),
-            (Class::Natural, Class::Natural) | (Class::Cell(_), Class::Cell(_)) => {
-                self.value(value)
-            }
-            // A number narrower than half a word is an immediate.
-            (from, Class::Natural) if always_small(from, self.word_bits()) => {
-                let number = word(b, self.value(value));
-                Library::small_word(b, number)
-            }
-            (_, Class::Natural) => {
-                let number = word(b, self.value(value));
-                let from = self.library.require(Helper::FromWord);
-                self.library.promoted(b, from, number)
-            }
+            (Class::Cell(_), Class::Cell(_)) => self.value(value),
+            (_, Class::Natural) => self.as_natural(b, value),
             (Class::Natural, _) => {
                 let helper = self.library.require(Helper::ToWord);
                 let word = self.library.narrowed(b, helper, self.value(value));
@@ -2486,75 +2554,9 @@ impl Pass<'_> {
                 shape,
                 index,
             ),
-            Op::Binary { op, left, right } if self.source.class(left) == Class::Natural => match op
-            {
-                Binary::Add => self.library.inline(b, Inline::Add, v(left), v(right)),
-                Binary::Sub | Binary::Monus => {
-                    self.library.inline(b, Inline::Monus, v(left), v(right))
-                }
-                Binary::Mul if let Some(scaled) = constant_factor(&self.divisors, left, right) => {
-                    self.library
-                        .scaled(b, v(left), v(right), v(scaled.other), scaled.factor)
-                }
-                Binary::Mul => self.library.product(b, v(left), v(right)),
-                Binary::ShiftUp | Binary::ShiftDown => {
-                    let function = self.library.require(helper_for(op, right, &self.divisors));
-                    // A distance read as a natural here is this call's own,
-                    // and let go after it.
-                    let (by, own) = match self.source.class(right) {
-                        Class::Natural => (v(right), false),
-                        class if always_small(class, self.word_bits()) => {
-                            let number = word(b, v(right));
-                            (Library::small_word(b, number), false)
-                        }
-                        _ => {
-                            let from = self.library.require(Helper::FromWord);
-                            let number = word(b, v(right));
-                            (self.library.promoted(b, from, number), true)
-                        }
-                    };
-                    let moved = b.call_one(function, &[v(left), by]);
-                    if own {
-                        self.library.release_value(b, by);
-                    }
-                    moved
-                }
-                _ => {
-                    let function = self.library.require(helper_for(op, right, &self.divisors));
-                    let divisor = match self.divisors.get(&right) {
-                        Some(&Word::Scalar(value)) if matches!(op, Binary::Div | Binary::Mod) => {
-                            word(b, v(value))
-                        }
-                        Some(&Word::Constant(value)) if matches!(op, Binary::Div | Binary::Mod) => {
-                            b.constant(Class::Word, value)
-                        }
-                        _ => v(right),
-                    };
-                    if matches!(op, Binary::Div | Binary::Mod) && self.divisors.contains_key(&right)
-                    {
-                        // A remainder is below a divisor that is not
-                        // zero: where every divisor is no more than half
-                        // a word, it is an immediate.
-                        let most = match self.divisors[&right] {
-                            Word::Constant(value) => value.checked_sub(1),
-                            Word::Scalar(value) => self
-                                .source
-                                .class(value)
-                                .facts()
-                                .filter(|facts| facts.low > 0)
-                                .and_then(|facts| facts.high)
-                                .map(|high| high - 1),
-                        };
-                        let small = most
-                            .filter(|&most| op == Binary::Mod && most < self.library.half)
-                            .map(|most| Class::Bounded(barb::Bounds::new(0, Some(most))));
-                        self.library
-                            .by_word(b, op, function, v(left), divisor, small)
-                    } else {
-                        b.call_one(function, &[v(left), divisor])
-                    }
-                }
-            },
+            Op::Binary { op, left, right } if self.source.class(left) == Class::Natural => {
+                self.natural_binary(b, op, left, right)
+            }
             Op::Binary { op, left, right } => b.binary_at(result_class(), op, v(left), v(right)),
             Op::Float { float, operands } => {
                 let operands = self.values(self.source.values(operands));
