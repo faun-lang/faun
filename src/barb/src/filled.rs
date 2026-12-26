@@ -17,7 +17,6 @@
 //! returns a list and a number, and its second-to-last parameter is a list of
 //! the same type.
 
-use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::sequence;
 use super::{Arm, Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation, TypeId};
@@ -45,7 +44,7 @@ pub(crate) fn filled(program: &mut Program) {
                 break;
             }
             body = rewritten;
-            program.replace_bodies(vec![FunctionBody::new(id, body)]);
+            program.replace_body(id, body);
         }
     }
 }

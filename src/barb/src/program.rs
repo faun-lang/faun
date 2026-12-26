@@ -900,6 +900,24 @@ impl Program {
         self.functions[function].define(body);
     }
 
+    /// Visit the selected definitions in order. Each rewrite sees the original
+    /// bodies, even when it adds helper functions. Return whether any changed.
+    pub(super) fn rewrite_bodies(
+        &mut self,
+        functions: impl Iterator<Item = FnId>,
+        mut rewrite: impl FnMut(&mut Self, FnId, Body) -> Option<Body>,
+    ) -> bool {
+        let bodies: Vec<_> = functions
+            .filter_map(|id| {
+                let original = self.function(id).body()?;
+                Some(FunctionBody::new(id, rewrite(self, id, original)?))
+            })
+            .collect();
+        let changed = !bodies.is_empty();
+        self.replace_bodies(bodies);
+        changed
+    }
+
     /// Passes must read the original bodies before publishing replacements.
     pub(super) fn replace_bodies(&mut self, bodies: Vec<FunctionBody>) {
         for FunctionBody { function, body } in bodies {
