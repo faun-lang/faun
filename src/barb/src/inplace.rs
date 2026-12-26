@@ -374,7 +374,7 @@ impl Steps<'_> {
     ) {
         let depth = scope.len();
         let bindings = program.bindings(body.bindings);
-        for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
+        for (at, expr) in program.expressions(body).enumerate() {
             let level = depth + at;
             for atom in super::walk::operands(program, expr) {
                 if let Some(Some(tracked)) = scope.get(atom.0.index()) {
@@ -840,7 +840,7 @@ fn find_empty_calls(
     calls: &mut Vec<(ExprId, FnId)>,
 ) {
     let depth = written.len();
-    for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
+    for expr in program.expressions(body) {
         match program.expr(expr) {
             Expr::Call(callee, args) => {
                 if let Some(&(acc, entry)) = entries.get(&callee) {

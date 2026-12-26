@@ -380,6 +380,14 @@ impl Program {
         self.terms.bindings(range)
     }
 
+    /// The bindings in order and then the tail, without descending into match arms.
+    pub fn expressions(&self, body: Body) -> impl DoubleEndedIterator<Item = ExprId> {
+        self.bindings(body.bindings)
+            .iter()
+            .copied()
+            .chain([body.tail])
+    }
+
     #[must_use]
     pub fn atoms(&self, range: Range) -> &[Atom] {
         self.terms.atoms(range)

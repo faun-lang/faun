@@ -736,11 +736,7 @@ fn calls_to(program: &Program, id: FnId, called: FnId) -> usize {
     let mut bodies = vec![program.function(id).body().unwrap()];
     let mut count = 0;
     while let Some(body) = bodies.pop() {
-        for &expr in program
-            .bindings(body.bindings)
-            .iter()
-            .chain(std::iter::once(&body.tail))
-        {
+        for expr in program.expressions(body) {
             match program.expr(expr) {
                 Expr::Call(target, _) if target == called => count += 1,
                 Expr::Match(_, arms) => bodies.extend(program.arms(arms).iter().map(|a| a.body)),
@@ -1289,11 +1285,7 @@ fn expressions(program: &Program, id: FnId) -> Vec<Expr> {
     let mut pending = vec![program.function(id).body().unwrap()];
     let mut found = vec![];
     while let Some(body) = pending.pop() {
-        for &id in program
-            .bindings(body.bindings)
-            .iter()
-            .chain(std::iter::once(&body.tail))
-        {
+        for id in program.expressions(body) {
             let expr = program.expr(id);
             if let Expr::Match(_, arms) = expr {
                 pending.extend(program.arms(arms).iter().map(|a| a.body));

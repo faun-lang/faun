@@ -395,8 +395,8 @@ impl CountingFold {
 /// level of its first binding. `base` is that level for `body`.
 fn each_body(p: &Program, body: Body, base: usize, visit: &mut impl FnMut(&Program, Body, usize)) {
     visit(p, body, base);
-    let exprs = p.bindings(body.bindings).iter().chain([&body.tail]);
-    for (at, &e) in exprs.enumerate() {
+    let exprs = p.expressions(body);
+    for (at, e) in exprs.enumerate() {
         if let Expr::Match(_, arms) = p.expr(e) {
             for arm in p.arms(arms) {
                 each_body(p, arm.body, base + at + p.fields(arm.ctor).len(), visit);
@@ -414,8 +414,8 @@ struct Single {
 }
 
 fn single_fields(p: &Program, within: FnId, body: Body, base: usize) -> Vec<Single> {
-    let exprs = p.bindings(body.bindings).iter().chain([&body.tail]);
-    let found = exprs.enumerate().filter_map(|(at, &opened)| {
+    let exprs = p.expressions(body);
+    let found = exprs.enumerate().filter_map(|(at, opened)| {
         let Expr::Match(on, arms) = p.expr(opened) else {
             return None;
         };

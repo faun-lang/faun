@@ -43,8 +43,7 @@ pub(super) fn visit(
     visit_one: &mut impl FnMut(ExprId, &[Origin]),
 ) {
     let outer = origins.len();
-    let bindings = program.bindings(body.bindings);
-    for &expr in bindings.iter().chain([&body.tail]) {
+    for expr in program.expressions(body) {
         visit_one(expr, origins);
         if let Expr::Match(_, arms) = program.expr(expr) {
             let level = origins.len();

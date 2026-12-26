@@ -545,13 +545,9 @@ impl Fusion<'_> {
     }
 
     fn most_reads(&self, body: Body, level: usize) -> usize {
-        let exprs = self
-            .program
-            .bindings(body.bindings)
-            .iter()
-            .chain([&body.tail]);
-        exprs
-            .map(|&id| {
+        self.program
+            .expressions(body)
+            .map(|id| {
                 let arms = match self.program.expr(id) {
                     Expr::Match(_, arms) => self.program.arms(arms).iter(),
                     _ => [].iter(),
@@ -1225,13 +1221,12 @@ impl Fusion<'_> {
         arms: super::Range,
     ) -> Option<(usize, usize)> {
         self.runs?;
-        let bindings = self.program.bindings(body.bindings);
-        let (next, &id) = bindings
-            .iter()
-            .chain([&body.tail])
+        let (next, id) = self
+            .program
+            .expressions(body)
             .enumerate()
             .skip(at + 1)
-            .find(|(_, id)| matches!(self.program.expr(**id), Expr::Call(..) | Expr::Match(..)))?;
+            .find(|(_, id)| matches!(self.program.expr(*id), Expr::Call(..) | Expr::Match(..)))?;
         let Expr::Call(callee, args) = self.program.expr(id) else {
             return None;
         };

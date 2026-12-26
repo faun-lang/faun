@@ -182,9 +182,9 @@ fn branches(program: &Program, sites: &[Site], id: FnId) -> bool {
 /// The most expressions `counted` that one evaluation of `body` reaches: a
 /// match takes one of its arms.
 fn most_on_one_path(program: &Program, body: Body, counted: &impl Fn(ExprId) -> bool) -> usize {
-    let expressions = program.bindings(body.bindings).iter().chain([&body.tail]);
-    expressions
-        .map(|&expr| match program.expr(expr) {
+    program
+        .expressions(body)
+        .map(|expr| match program.expr(expr) {
             Expr::Match(_, arms) => {
                 let arms = program.arms(arms).iter();
                 arms.map(|arm| most_on_one_path(program, arm.body, counted))

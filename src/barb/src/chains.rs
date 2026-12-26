@@ -389,9 +389,7 @@ impl Scan<'_> {
     /// `body`, or after an enclosing match.
     fn body(&self, body: Body, depth: usize, outer: &mut Vec<After>, extended: &mut [bool]) {
         let program = self.program;
-        let exprs: Vec<ExprId> = (program.bindings(body.bindings).iter().copied())
-            .chain([body.tail])
-            .collect();
+        let exprs: Vec<ExprId> = program.expressions(body).collect();
         let last = Rc::new(LastReads::of(program, &exprs));
         for (at, &expr) in exprs.iter().enumerate() {
             self.extends.extended(program, expr, &mut |ty, Atom(on)| {

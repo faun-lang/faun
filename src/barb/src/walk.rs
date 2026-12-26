@@ -20,8 +20,7 @@ pub(super) fn nested(
         let id = waiting.pop()?;
         if let Expr::Match(_, arms) = program.expr(id) {
             for arm in program.arms(arms).iter().rev() {
-                waiting.push(arm.body.tail);
-                waiting.extend(program.bindings(arm.body.bindings).iter().rev());
+                waiting.extend(program.expressions(arm.body).rev());
             }
         }
         Some(id)
@@ -29,8 +28,7 @@ pub(super) fn nested(
 }
 
 pub(super) fn within(program: &Program, body: Body) -> impl Iterator<Item = ExprId> {
-    let roots = program.bindings(body.bindings).iter().copied();
-    nested(program, roots.chain([body.tail]))
+    nested(program, program.expressions(body))
 }
 
 pub(super) fn calls(program: &Program, body: Body, id: FnId) -> bool {
@@ -127,7 +125,7 @@ pub(super) fn builds_value(program: &Program, id: ExprId) -> bool {
 pub(super) fn live_reads(program: &Program, body: Body, base: usize) -> Vec<usize> {
     let bindings = program.bindings(body.bindings);
     let mut reads = vec![0; bindings.len()];
-    for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
+    for (at, expr) in program.expressions(body).enumerate() {
         for inner in nested(program, [expr]) {
             for atom in operands(program, inner) {
                 let level = atom.0.index();

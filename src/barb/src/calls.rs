@@ -5,7 +5,7 @@
 //! function that isn't part of such a group is a round alone.
 
 use super::index::Id;
-use super::model::{Body, Expr, FnId};
+use super::model::{Expr, FnId};
 use super::program::Program;
 use super::recognised::Recognised;
 
@@ -252,13 +252,6 @@ impl<I: Id> Rounds<'_, I> {
 fn calls(program: &Program) -> Vec<Vec<FnId>> {
     // The calls are in the same order as `walk::within` visits them. That
     // function allocates for each body, and this one doesn't.
-    let expressions = |body: Body| {
-        program
-            .bindings(body.bindings)
-            .iter()
-            .copied()
-            .chain([body.tail])
-    };
     let mut pending = Vec::new();
     program
         .functions()
@@ -266,7 +259,7 @@ fn calls(program: &Program) -> Vec<Vec<FnId>> {
         .map(|function| {
             let mut calls = Vec::new();
             if let Some(body) = function.body() {
-                pending.push(expressions(body));
+                pending.push(program.expressions(body));
             }
             while let Some(mut rest) = pending.pop() {
                 while let Some(id) = rest.next() {
@@ -275,7 +268,7 @@ fn calls(program: &Program) -> Vec<Vec<FnId>> {
                         Expr::Match(_, arms) => {
                             pending.push(rest);
                             for arm in program.arms(arms).iter().rev() {
-                                pending.push(expressions(arm.body));
+                                pending.push(program.expressions(arm.body));
                             }
                             break;
                         }

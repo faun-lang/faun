@@ -471,16 +471,17 @@ impl Ordered {
 }
 
 fn order(program: &Program, body: Body) -> String {
-    let exprs = program.bindings(body.bindings).iter().chain([&body.tail]);
-    let shown = exprs.filter_map(|&id| match program.expr(id) {
-        Expr::Call(called, _) => Some(program.name(program.function(called).name).to_owned()),
-        Expr::Match(_, arms) => {
-            let arms = program.arms(arms).iter();
-            let arms: Vec<_> = arms.map(|arm| order(program, arm.body)).collect();
-            Some(format!("[{}]", arms.join(" | ")))
-        }
-        Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => None,
-    });
+    let shown = program
+        .expressions(body)
+        .filter_map(|id| match program.expr(id) {
+            Expr::Call(called, _) => Some(program.name(program.function(called).name).to_owned()),
+            Expr::Match(_, arms) => {
+                let arms = program.arms(arms).iter();
+                let arms: Vec<_> = arms.map(|arm| order(program, arm.body)).collect();
+                Some(format!("[{}]", arms.join(" | ")))
+            }
+            Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => None,
+        });
     shown.collect::<Vec<_>>().join(" ")
 }
 
