@@ -503,7 +503,7 @@ impl Read {
                 return scope.call(p, self.id, locals);
             }
         };
-        let body = p.arms(arms).iter().find(|a| a.ctor == c).unwrap().body;
+        let body = p.arm(arms, c).expect("an exhaustive match").body;
         copy::into(
             p,
             body,

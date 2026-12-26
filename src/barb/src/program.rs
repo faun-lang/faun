@@ -404,6 +404,13 @@ impl Program {
         self.terms.arms(range)
     }
 
+    /// Validation puts arms in declaration order. Check the constructor
+    /// as well, since different types can share a tag.
+    pub(super) fn arm(&self, arms: Range, ctor: CtorId) -> Option<&Arm> {
+        let tag = usize::try_from(self.tag(ctor)).ok()?;
+        self.arms(arms).get(tag).filter(|arm| arm.ctor == ctor)
+    }
+
     /// The constant's own type determines how its bytes are interpreted.
     #[must_use]
     pub fn constant(&self, value: ConstId) -> Constant<'_> {

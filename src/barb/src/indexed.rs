@@ -146,10 +146,6 @@ impl Read {
     }
 
     /// Dropping past the last element selects the empty arm.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the arms rebuilt in one place, each constructor's in turn"
-    )]
     fn found(&self, program: &mut Program, on: Atom, arms: super::Range, position: Atom) -> Expr {
         let TypeShape::Sequence {
             empty,
@@ -161,14 +157,9 @@ impl Read {
             unreachable!("a reader reads a sequence");
         };
         let Comparison { yes, no, .. } = self.less;
-        let arms = program.arms(arms).to_vec();
-        let body = |ctor| {
-            arms.iter()
-                .find(|arm| arm.ctor == ctor)
-                .expect("an arm for each")
-                .body
-        };
-        let (nil, cons) = (body(empty), body(push));
+        let [nil, cons] = walk::split_arms(program, arms, empty, push)
+            .expect("an arm for each list constructor")
+            .map(|arm| arm.body);
         let mut at_position = self.kept.clone();
         at_position.push(position);
         let worked = program.terms.store_atoms(at_position);
