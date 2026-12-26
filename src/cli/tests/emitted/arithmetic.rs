@@ -1564,5 +1564,6 @@ fn carries_the_counts_of_shorter_paths_in_a_loop() {
     );
     let paths = emitted.function("paths");
     assert_eq!(paths.count(Pattern::Call("paths")), 0, "{paths:?}");
-    assert!(paths.count_in_loops(Pattern::Binary(Binary::Add)) > 0);
+    // One addition for the count and one for the index.
+    assert_eq!(paths.count_in_loops(Pattern::Binary(Binary::Add)), 2);
 }
