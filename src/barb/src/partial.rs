@@ -2,10 +2,17 @@
 //! it can represent and decides which calls and matches can be reduced.
 //! Failure anywhere, including an unused binding, abandons the proof.
 
+mod closed;
 mod step;
+
+pub(super) use closed::{Level, closed};
 pub(super) use step::{Input, step};
 
 use super::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range};
+
+/// Eight steps and a final case, as for a fold over eight elements.
+pub(super) const MAX_CALLS: usize = 9;
+const STEP_WORK: usize = 1024;
 
 pub(super) enum Call<V> {
     Return(V),
@@ -48,14 +55,7 @@ pub(super) fn run<D: Domain>(
     remaining: usize,
     depth: usize,
 ) -> Option<D::Value> {
-    Evaluation {
-        program,
-        domain,
-        remaining,
-        depth,
-        nesting: 64,
-    }
-    .body(body, &mut args)
+    Evaluation::new(program, domain, remaining, depth).body(body, &mut args)
 }
 
 struct Evaluation<'a, D> {
@@ -66,7 +66,17 @@ struct Evaluation<'a, D> {
     nesting: usize,
 }
 
-impl<D: Domain> Evaluation<'_, D> {
+impl<'a, D: Domain> Evaluation<'a, D> {
+    const fn new(program: &'a Program, domain: &'a mut D, remaining: usize, depth: usize) -> Self {
+        Self {
+            program,
+            domain,
+            remaining,
+            depth,
+            nesting: 64,
+        }
+    }
+
     fn body(&mut self, body: Body, scope: &mut Vec<D::Value>) -> Option<D::Value> {
         for &id in self.program.bindings(body.bindings) {
             let value = self.expr(id, scope)?;

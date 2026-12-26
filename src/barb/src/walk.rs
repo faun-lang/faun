@@ -31,6 +31,11 @@ pub(super) fn within(program: &Program, body: Body) -> impl Iterator<Item = Expr
     nested(program, program.expressions(body))
 }
 
+/// Rewriting by expression ID is safe only when the site occurs once.
+pub(super) fn unique(p: &Program, body: Body, site: ExprId) -> bool {
+    within(p, body).filter(|&e| e == site).count() == 1
+}
+
 pub(super) fn calls(program: &Program, body: Body, id: FnId) -> bool {
     within(program, body)
         .any(|expr| matches!(program.expr(expr), Expr::Call(callee, _) if callee == id))

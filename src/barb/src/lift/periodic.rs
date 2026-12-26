@@ -84,7 +84,7 @@ impl Plan {
             }
         });
         let plan = plan?;
-        plan.window.is_unique(p, body).then_some(plan)
+        walk::unique(p, body, plan.window.call).then_some(plan)
     }
 
     fn at(p: &Program, back: ExprId, scope: &[Origin], known: &Recognised) -> Option<Self> {
@@ -130,10 +130,6 @@ pub(super) struct Window {
 }
 
 impl Window {
-    pub(super) fn is_unique(&self, p: &Program, body: Body) -> bool {
-        walk::within(p, body).filter(|&e| e == self.call).count() == 1
-    }
-
     // Declares one copy of the loop for each result to save. Each copy adds a
     // parameter, and the last one passes the saved results round.
     pub(super) fn apply(&self, p: &mut Program, id: FnId, body: Body, result: TypeId) {

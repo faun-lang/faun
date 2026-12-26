@@ -31,7 +31,7 @@ pub(crate) fn step(
 ) -> Option<Vec<usize>> {
     let params = program.params(walk).len();
     let fields = program.fields(arm.ctor).len();
-    let remaining = 1024usize.checked_sub(params + fields)?;
+    let remaining = super::STEP_WORK.checked_sub(params + fields)?;
     let mut args = vec![None; params];
     args.extend((0..fields).map(Some));
     let mut step = Step {

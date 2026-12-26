@@ -1,13 +1,15 @@
-//! Compute a pure call once if a loop repeats it with the same arguments.
+//! Select directly from a fixed list, or save the result of a repeated pure call.
 //!
 //! The first iteration still makes the call where it was, and passes the result
 //! to the remaining iterations if it reaches the recursive call. A loop that
 //! ends at once therefore does no extra work. The order of effects is also the
 //! same, even if the pure call never returns.
 
+use super::lookup::Lookup;
 use super::periodic::Window;
-use super::{Analysis, Level};
+use crate::partial::{self, Level};
 use crate::pure::Pure;
+use crate::recognised::Recognised;
 use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Program, TypeId, inline, walk};
 
 pub(crate) fn lift(program: &mut Program) {
@@ -22,61 +24,85 @@ pub(crate) fn lift(program: &mut Program) {
     for id in program.function_ids() {
         if walks[id.index()]
             && let Some(body) = program.function(id).body()
-            && let Some(plan) = Plan::find(program, id, body, &pure, &walks)
             && inline::cost(program, body) <= limit
+            && let Some(plan) = Plan::find(program, id, body, &pure, &walks, &recognised)
         {
-            plan.window.apply(program, id, body, plan.result);
+            match plan {
+                Plan::Save(saved) => saved.window.apply(program, id, body, saved.result),
+                Plan::Lookup(lookup) => {
+                    let next = lookup.apply(program, body);
+                    program.replace_body(id, next);
+                }
+            }
         }
     }
 }
 
-struct Plan {
+enum Plan {
+    Save(Saved),
+    Lookup(Lookup),
+}
+
+struct Saved {
     binding: usize,
     result: TypeId,
     window: Window,
 }
 
 impl Plan {
-    fn find(program: &Program, id: FnId, body: Body, pure: &Pure, walks: &[bool]) -> Option<Self> {
+    fn find(
+        program: &Program,
+        id: FnId,
+        body: Body,
+        pure: &Pure,
+        walks: &[bool],
+        known: &Recognised,
+    ) -> Option<Self> {
         let input = walk::top_match(program, body)?;
         let arms = program.arms(input.arms);
         let [back] = *crate::flow::calls_of(program, body, id).as_slice() else {
             return None;
         };
-        let (step, path) = tail_path(program, back, arms)?;
-        let args = arguments(program, path.last()?.body);
-        let base = args.len() + program.fields(arms[step].ctor).len();
+        let path = tail_path(program, back, arms)?;
+        let (_, args) = program.expr(back).call()?;
+        let args = program.atoms(args);
+        let base = args.len() + program.fields(path.first()?.ctor).len();
         if !(args.len()..base).contains(&args[input.subject].0.index()) {
             return None;
         }
-        let mut analysis = Analysis::new(pure, args.len(), |at| args[at] == Atom::at(at));
-        let plan = Self::candidate(program, &mut analysis, &path, walks, back)?;
-        plan.window.is_unique(program, body).then_some(plan)
+        let mut levels = Level::parameters(args.len(), |i| args[i] == Atom::at(i));
+        let plan = Self::candidate(program, pure, &mut levels, &path, walks, back, known)?;
+        let site = match &plan {
+            Self::Save(saved) => saved.window.call,
+            Self::Lookup(lookup) => lookup.site,
+        };
+        walk::unique(program, body, site).then_some(plan)
     }
 
     fn candidate(
         program: &Program,
-        analysis: &mut Analysis<'_>,
+        pure: &Pure,
+        levels: &mut Vec<Level>,
         path: &[Arm],
         walks: &[bool],
         back: ExprId,
+        known: &Recognised,
     ) -> Option<Self> {
         let mut plan = None;
+        let mut lookup = None;
         // Only one result is saved. Later calls are preferred, because the last
         // of a chain can be a reduction whose intermediate list can then be
         // freed.
         for &arm in path {
-            analysis
-                .levels
-                .extend(program.fields(arm.ctor).iter().map(|_| Level::Open));
+            levels.extend(program.fields(arm.ctor).iter().map(|_| Level::Open));
+            let base = levels.len();
             for &expr in program.bindings(arm.body.bindings) {
-                let binding = analysis.levels.len();
-                let level = if matches!(program.expr(expr), Expr::Match(..)) {
-                    closed_match(program, analysis, expr)
-                } else {
-                    analysis.closed(program, expr)
-                };
-                analysis.levels.push(level);
+                if lookup.is_none() && plan.is_none() {
+                    lookup = Lookup::find(program, known, arm.body, base, levels, expr);
+                }
+                let binding = levels.len();
+                let level = partial::closed(program, pure, expr, levels);
+                levels.push(level);
                 let Level::Closed { given, .. } = level else {
                     continue;
                 };
@@ -89,7 +115,7 @@ impl Plan {
                 if !given && crate::sequence::sequence(program, result).is_some() {
                     continue;
                 }
-                plan = Some(Self {
+                plan = Some(Saved {
                     binding,
                     result,
                     window: Window {
@@ -100,19 +126,22 @@ impl Plan {
                 });
             }
             if let Some(saved) = &mut plan {
-                saved.project(program, analysis, arm);
+                saved.project(program, levels, arm);
             }
         }
-        plan
+        // Keep the savings from a nested loop even when it computes a list item.
+        plan.map(Self::Save).or_else(|| lookup.map(Self::Lookup))
     }
+}
 
-    fn project(&mut self, program: &Program, analysis: &Analysis<'_>, arm: Arm) {
+impl Saved {
+    fn project(&mut self, program: &Program, levels: &[Level], arm: Arm) {
         // If the result is only read to compute another value, as in
         // `last().ok_or(default)`, save that value instead.
         if let Expr::Match(on, arms) = program.expr(arm.body.tail)
             && let [only] = program.arms(arms)
             && on.0.index() > self.binding
-            && let Level::Closed { expr, .. } = analysis.levels[on.0.index()]
+            && let Level::Closed { expr, .. } = levels[on.0.index()]
             && matches!(program.expr(expr), Expr::Match(..))
             && walk::reads(program, walk::within(program, only.body), self.binding) == 0
         {
@@ -123,37 +152,8 @@ impl Plan {
     }
 }
 
-fn arguments(program: &Program, body: Body) -> &[Atom] {
-    let Expr::Call(_, args) = program.expr(body.tail) else {
-        unreachable!()
-    };
-    program.atoms(args)
-}
-
-fn closed_match(program: &Program, analysis: &Analysis<'_>, expr: ExprId) -> Level {
-    let mut given = false;
-    let mut work = false;
-    for id in walk::nested(program, [expr]) {
-        if let Expr::Call(f, _) = program.expr(id)
-            && !analysis.pure.contains(f)
-        {
-            return Level::Open;
-        }
-        for atom in walk::operands(program, id) {
-            if atom.0.index() < analysis.levels.len()
-                && !analysis.all_closed(&[atom], &mut work, &mut given)
-            {
-                return Level::Open;
-            }
-        }
-    }
-    Level::Closed { expr, work, given }
-}
-
-// Returns the arms that lead to the recursive call `back`, which must be in
-// tail position. Also returns the position of the outermost arm. The other arms
-// can still leave the loop in any iteration.
-fn tail_path(program: &Program, back: ExprId, arms: &[Arm]) -> Option<(usize, Vec<Arm>)> {
+// Only the bindings along this path dominate the recursive call.
+fn tail_path(program: &Program, back: ExprId, arms: &[Arm]) -> Option<Vec<Arm>> {
     let mut path = Vec::new();
     let mut choices = arms;
     loop {
@@ -162,8 +162,7 @@ fn tail_path(program: &Program, back: ExprId, arms: &[Arm]) -> Option<(usize, Ve
             .find(|arm| walk::within(program, arm.body).any(|e| e == back))?;
         path.push(*arm);
         if arm.body.tail == back {
-            let step = arms.iter().position(|a| a.ctor == path[0].ctor)?;
-            return Some((step, path));
+            return Some(path);
         }
         let (_, nested) = program.expr(arm.body.tail).matched()?;
         choices = program.arms(nested);

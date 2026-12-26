@@ -178,6 +178,21 @@ including repeated visits and extra copies of helpers. A short list needs
 one plan for its repeated step. The [rewriter](../src/barb/src/normalize/semantic.rs)
 preserves the order of effects.
 
+### What stays fixed in a loop?
+
+In `walk(left - 1, next, width)`, the third parameter keeps its value.
+Barb can prove that `[1, width, width + 1, width * 2]` stays fixed even
+when it has no value for `width`. The [partial evaluator](../src/barb/src/partial/closed.rs)
+checks that each input is fixed and each call is pure. The same check
+finds computations that can become shared constants in a helper.
+
+If the loop only reads the list with `steps.get(i)`, Barb can
+[match on the index](../src/barb/src/lift/lookup.rs) and return the
+corresponding element. The last arm handles an out-of-bounds index.
+The list then has no readers and cleanup removes it. This works for
+up to eight directly constructed elements, the same limit as unfolding
+a short fold. The loop body is never copied for this lookup.
+
 ### Why are floats recognized by a fingerprint?
 
 The compiler can't work out from the code that a routine rounds the way

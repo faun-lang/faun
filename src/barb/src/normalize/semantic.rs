@@ -2,16 +2,13 @@
 use super::{Again, Atom, Called, Expr, FnId, Rewrite, Scope, Step};
 use super::{Budget, FoldLimits};
 use crate::float::{Float, Format, Operation};
-use crate::partial::{self, Input};
+use crate::partial::{self, Input, MAX_CALLS};
 use crate::recognised::Meaning;
 use crate::sequence::{self, SequenceConstructors as Sequence};
 use crate::{
     Body, ConstId, Constant, ConstantView, CtorId, Program, SequenceOperation, TypeShape,
     type_shape, walk,
 };
-
-/// Eight steps and a final case, as for a fold over eight elements.
-const MAX_CALLS: usize = 9;
 
 fn packed_length(value: Constant<'_>) -> Option<u64> {
     let ConstantView::Spine(spine) = value.view() else {

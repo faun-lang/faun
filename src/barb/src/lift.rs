@@ -6,8 +6,10 @@
 //! time. The constants pass then decides how to evaluate the new definitions.
 
 pub(super) mod invariant;
+mod lookup;
 pub(super) mod periodic;
 
+use super::partial::{self, Level};
 use super::program::FunctionBody;
 use super::pure::Pure;
 use std::collections::HashMap;
@@ -283,19 +285,6 @@ struct Argument {
     given: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Level {
-    Open,
-    /// Treat this parameter as closed when testing whether a copy would expose
-    /// a lift.
-    Given,
-    Closed {
-        expr: ExprId,
-        work: bool,
-        given: bool,
-    },
-}
-
 struct Analysis<'a> {
     pure: &'a Pure,
     levels: Vec<Level>,
@@ -313,136 +302,55 @@ impl<'a> Analysis<'a> {
     fn new(pure: &'a Pure, count: usize, given: impl Fn(usize) -> bool) -> Self {
         Self {
             pure,
-            levels: (0..count)
-                .map(|at| if given(at) { Level::Given } else { Level::Open })
-                .collect(),
+            levels: Level::parameters(count, given),
             roots: Vec::new(),
             calls: Vec::new(),
         }
     }
 
-    fn expr_of(&self, level: usize) -> ExprId {
-        match self.levels[level] {
-            Level::Closed { expr, .. } => expr,
-            Level::Open | Level::Given => unreachable!("a chain is of closed bindings"),
+    fn chain(&self, program: &Program, level: usize) -> Vec<(usize, ExprId)> {
+        if matches!(self.levels[level], Level::Given) {
+            return Vec::new();
         }
-    }
-
-    fn all_closed(&self, atoms: &[Atom], work: &mut bool, given: &mut bool) -> bool {
-        atoms.iter().all(|atom| match self.levels[atom.0.index()] {
-            Level::Open => false,
-            Level::Given => {
-                *given = true;
-                true
-            }
-            Level::Closed {
-                work: inner,
-                given: reads,
-                ..
-            } => {
-                *work |= inner;
-                *given |= reads;
-                true
-            }
-        })
-    }
-
-    fn given(&self, level: usize) -> bool {
-        match self.levels[level] {
-            Level::Given => true,
-            Level::Closed { given, .. } => given,
-            Level::Open => false,
-        }
-    }
-
-    fn chain_of(&self, program: &Program, level: usize) -> Vec<(usize, ExprId)> {
-        self.root(program, level).chain
-    }
-
-    fn root(&self, program: &Program, level: usize) -> Root {
         let mut needed = vec![false; level + 1];
         needed[level] = true;
+        let mut chain = Vec::new();
         for at in (0..=level).rev() {
-            if needed[at] && !matches!(self.levels[at], Level::Given) {
-                for atom in super::walk::operands(program, self.expr_of(at)) {
+            if needed[at]
+                && let Level::Closed { expr, .. } = self.levels[at]
+            {
+                chain.push((at, expr));
+                for atom in super::walk::operands(program, expr) {
                     needed[atom.0.index()] = true;
                 }
             }
         }
-        let chain = (0..=level)
-            .filter(|&at| needed[at] && !matches!(self.levels[at], Level::Given))
-            .map(|at| (at, self.expr_of(at)))
-            .collect();
-        Root {
-            expr: self.expr_of(level),
-            chain,
-            given: self.given(level),
-        }
+        chain.reverse();
+        chain
     }
 
     fn body(&mut self, program: &Program, body: Body) {
-        for &binding in program.bindings(body.bindings) {
-            let level = self.binding(program, binding);
-            self.levels.push(level);
-        }
-        self.reads(program, body.tail);
-        if let Expr::Match(..) = program.expr(body.tail) {
-            self.arms(program, body.tail);
-        }
-    }
-
-    fn binding(&mut self, program: &Program, id: ExprId) -> Level {
-        let level = self.closed(program, id);
-        if !matches!(level, Level::Closed { .. }) {
+        let base = self.levels.len();
+        for (at, id) in program.expressions(body).enumerate() {
+            // Only straight-line bindings can be copied into a constant.
+            let expr = program.expr(id);
+            if at < body.bindings.len() && !matches!(expr, Expr::Atom(_) | Expr::Match(..)) {
+                let value = partial::closed(program, self.pure, id, &mut self.levels);
+                if matches!(value, Level::Closed { .. }) {
+                    self.levels.push(value);
+                    continue;
+                }
+            }
             self.reads(program, id);
-        }
-        if let Expr::Match(..) = program.expr(id) {
-            self.arms(program, id);
-        }
-        level
-    }
-
-    fn arms(&mut self, program: &Program, id: ExprId) {
-        let Expr::Match(_, arms) = program.expr(id) else {
-            return;
-        };
-        let depth = self.levels.len();
-        for arm in program.arms(arms).to_vec() {
-            let fields = program.fields(arm.ctor).len();
-            self.levels.extend((0..fields).map(|_| Level::Open));
-            self.body(program, arm.body);
-            self.levels.truncate(depth);
-        }
-    }
-
-    fn closed(&self, program: &Program, id: ExprId) -> Level {
-        let mut work = false;
-        let mut given = false;
-        let mut all = |atoms: &[Atom], work: &mut bool| self.all_closed(atoms, work, &mut given);
-        let closed = match program.expr(id) {
-            Expr::Static(_) => true,
-            Expr::Con(_, fields) => all(program.atoms(fields), &mut work),
-            Expr::Call(callee, args) => {
-                // A call without arguments is a constant already, so it adds no
-                // work.
-                work = !program.params(callee).is_empty();
-                self.pure.contains(callee)
-                    && !matches!(
-                        super::type_shape(program, program.function(callee).result),
-                        super::TypeShape::Uninhabited
-                    )
-                    && all(program.atoms(args), &mut work)
+            if let Expr::Match(_, arms) = expr {
+                for arm in program.arms(arms) {
+                    self.levels
+                        .resize(base + at + program.fields(arm.ctor).len(), Level::Open);
+                    self.body(program, arm.body);
+                    self.levels.truncate(base + at);
+                }
             }
-            Expr::Atom(_) | Expr::Match(..) => false,
-        };
-        if closed {
-            Level::Closed {
-                expr: id,
-                work,
-                given,
-            }
-        } else {
-            Level::Open
+            self.levels.push(Level::Open);
         }
     }
 
@@ -451,19 +359,18 @@ impl<'a> Analysis<'a> {
             .atoms(args)
             .iter()
             .enumerate()
-            .filter(|(_, atom)| !matches!(self.levels[atom.0.index()], Level::Open))
-            .map(|(at, atom)| {
+            .filter_map(|(place, atom)| {
                 let level = atom.0.index();
-                let chain = if matches!(self.levels[level], Level::Given) {
-                    Vec::new()
-                } else {
-                    self.chain_of(program, level)
+                let given = match self.levels[level] {
+                    Level::Open => return None,
+                    Level::Given => true,
+                    Level::Closed { given, .. } => given,
                 };
-                Argument {
-                    place: at,
-                    chain,
-                    given: self.given(level),
-                }
+                Some(Argument {
+                    place,
+                    chain: self.chain(program, level),
+                    given,
+                })
             })
             .collect();
         if !closed.is_empty() {
@@ -483,13 +390,18 @@ impl<'a> Analysis<'a> {
         for atom in super::walk::operands(program, id) {
             let level = atom.0.index();
             if let Level::Closed {
-                work: true, expr, ..
+                work: true,
+                expr,
+                given,
             } = self.levels[level]
                 && structured(program, result_type(program, expr))
                 && !self.roots.iter().any(|root| root.expr == expr)
             {
-                let root = self.root(program, level);
-                self.roots.push(root);
+                self.roots.push(Root {
+                    expr,
+                    chain: self.chain(program, level),
+                    given,
+                });
             }
         }
     }
