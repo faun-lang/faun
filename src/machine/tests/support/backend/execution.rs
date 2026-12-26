@@ -2,8 +2,9 @@ use super::{
     Binary, Class, Directory, Op, Program, TARGET, ValueId, execute, execute_among, execute_counts,
     execute_with_input, faun, programs, read, status,
 };
+use faun_machine::ir::{Report, StorageSite};
 use faun_machine::programs::CELLS;
-use faun_machine::targets::{Accepted, Target as _, prepare};
+use faun_machine::targets::{Accepted, Target as _, prepare, prepare_reported};
 
 /// Every way a file is opened, beneath where the program runs, as
 /// `files.fn` says, and nothing made where there is nothing to read.
@@ -389,9 +390,8 @@ fn counts_widened_words_at_wider_width() {
     }
 }
 
-/// A list built while the program runs is a buffer: counting builds one by
-/// pushing in place, reversing builds another, and the first element is
-/// read back from where the buffer holds it.
+/// The counting loop can reserve space for all its elements before it
+/// starts. Reversing the result may reuse the buffer.
 const LIST: &str = "import faun {Succ}
 
                     small : Nat -> Nat
@@ -422,11 +422,13 @@ const LIST: &str = "import faun {Succ}
 fn reserves_buffers_for_runtime_lists() {
     let program = read(LIST).expect("a program building a list");
     let prepared = prepare(&TARGET, &program).expect("every target must support this test program");
-    assert!(
-        prepared.render().contains("seq.reserve"),
-        "{}",
-        prepared.render()
-    );
+    // A counted builder can write directly into reserved slots without
+    // calling a runtime helper on each push.
+    let mut report = Report::default();
+    prepare_reported(&TARGET, &program, &mut report).unwrap();
+    let main = report.function("main!").unwrap();
+    assert_eq!(main.site_count(StorageSite::LoopReserve), 1);
+    assert_eq!(main.site_count(StorageSite::ReservedWrite), 1);
     assert_eq!(status(&prepared), 4);
 }
 
