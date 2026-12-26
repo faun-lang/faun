@@ -854,7 +854,7 @@ impl Rewrite<'_> {
             .collect()
     }
 
-    fn tag(&self, expr: ExprId) -> Option<CtorId> {
+    pub(super) fn tag(&self, expr: ExprId) -> Option<CtorId> {
         let ctor = match self.program.expr(expr) {
             Expr::Con(ctor, fields) if fields.is_empty() => ctor,
             Expr::Static(value) => self.program.constant(value).constructor(),

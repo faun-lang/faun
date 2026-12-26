@@ -8,13 +8,11 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::specialize::{self, Argument, Budget, Inputs};
 use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Program, TypeId};
 use super::{Scope, copy};
 
 const COPIES: usize = 8;
-/// The limit on the size of a copy times the number of constructions that it
-/// avoids.
-const LARGEST: usize = 256;
 
 pub(crate) fn constructions(program: &mut Program) {
     let count = program.functions().len();
@@ -75,40 +73,18 @@ impl Shape {
 
 type Key = Vec<Option<Shape>>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ConstructionSource {
-    Built,
-    Known,
-}
-
-#[derive(Clone, Copy)]
-enum BodyOrigin {
-    Original,
-    Specialized,
-}
-
-#[derive(Clone)]
-struct Construction {
-    ctor: CtorId,
-    fields: Vec<Atom>,
-    source: ConstructionSource,
-}
-
 struct Site {
     expr: ExprId,
     callee: FnId,
+    key: Key,
     args: Vec<Atom>,
-    shapes: Vec<Option<Shape>>,
-    built: Vec<bool>,
-    leaves: Vec<Vec<Atom>>,
 }
 
 struct Unbuilt<'a> {
     program: &'a mut Program,
     recognized_functions: Vec<bool>,
-    /// `None` means that no copy is used. The copy removed no match or was too
-    /// large, or the function already had [`COPIES`] copies.
-    copies: HashMap<(FnId, Key), Option<FnId>>,
+    /// Rejected copies count towards the per-definition limit too.
+    copies: HashMap<FnId, HashMap<Key, Option<FnId>>>,
     origins: HashMap<FnId, (FnId, Key)>,
     redirects: Vec<(ExprId, FnId, Vec<Atom>)>,
 }
@@ -123,38 +99,28 @@ impl Unbuilt<'_> {
             return;
         };
         let mut sites = Vec::new();
-        let mut known = vec![None; self.program.params(id).len()];
-        // In a copy, a known empty list may be the end of a sequence that the
-        // original built.
-        let origin = if self.origins.contains_key(&id) {
-            BodyOrigin::Specialized
-        } else {
-            BodyOrigin::Original
-        };
-        self.sites(body, origin, &mut known, &mut sites);
+        let mut known = vec![Argument::Unknown; self.program.params(id).len()];
+        let in_copy = self.origins.contains_key(&id);
+        specialize::visit_calls(
+            self.program,
+            body,
+            Inputs::Constructors,
+            &mut known,
+            &mut |expr, callee, args, known| {
+                if (in_copy || callee != id) && !self.is_recognised(callee) {
+                    sites.extend(self.site(expr, callee, args, known, in_copy));
+                }
+            },
+        );
         for site in sites {
-            if site.callee == id && !self.origins.contains_key(&id) {
-                continue;
-            }
-            let Some(key) = self.key(&site) else {
-                continue;
-            };
             // A recursive call with the same key can call this copy.
             let copy = match self.origins.get(&id) {
-                Some((origin, made_for)) if *origin == site.callee && *made_for == key => Some(id),
-                _ => self.copy(site.callee, &key),
+                Some((origin, key)) if *origin == site.callee && *key == site.key => Some(id),
+                _ => self.copy(site.callee, &site.key),
             };
-            let Some(copy) = copy else {
-                continue;
-            };
-            let mut args = Vec::new();
-            for (at, leaves) in site.leaves.iter().enumerate() {
-                match key[at] {
-                    Some(_) => args.extend(leaves.iter().copied()),
-                    None => args.push(site.args[at]),
-                }
+            if let Some(copy) = copy {
+                self.redirects.push((site.expr, copy, site.args));
             }
-            self.redirects.push((site.expr, copy, args));
         }
     }
 
@@ -166,13 +132,6 @@ impl Unbuilt<'_> {
         super::normalize::resimplify(self.program, &copies);
         for copy in copies {
             let (original, ref key) = self.origins[&copy];
-            let branches = |id| {
-                let body = self.program.function(id).body().expect("copied a body");
-                super::specialize::branches(self.program, body)
-            };
-            // Measure the simplified body. A known constructor can remove most
-            // of the original, including whole recursive paths.
-            let body = self.program.function(copy).body().expect("copied a body");
             // A constructor without fields costs nothing to build, so it
             // doesn't count.
             let nodes: usize = key
@@ -181,14 +140,9 @@ impl Unbuilt<'_> {
                 .filter(|shape| !shape.fields.is_empty())
                 .map(Shape::nodes)
                 .sum();
-            if branches(copy) >= branches(original)
-                || nodes
-                    .max(1)
-                    .saturating_mul(super::inline::cost(self.program, body))
-                    > LARGEST
-            {
-                let key = self.origins.remove(&copy).expect("a copy has an origin");
-                self.copies.insert(key, None);
+            if !specialize::useful(self.program, original, copy, Budget::Constructions(nodes)) {
+                let (id, key) = self.origins.remove(&copy).expect("a copy has an origin");
+                self.copies.entry(id).or_default().insert(key, None);
             }
         }
         for (expr, copy, args) in self.redirects.drain(..) {
@@ -199,81 +153,50 @@ impl Unbuilt<'_> {
         }
     }
 
-    fn sites(
+    fn site(
         &self,
-        body: Body,
-        origin: BodyOrigin,
-        known: &mut Vec<Option<Construction>>,
-        sites: &mut Vec<Site>,
-    ) {
-        let depth = known.len();
-        let bindings = self.program.bindings(body.bindings);
-        let reads = super::walk::live_reads(self.program, body, depth);
-        for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
-            let construction = match self.program.expr(expr) {
-                Expr::Con(ctor, fields) if reads.get(at) == Some(&1) => Some(Construction {
-                    ctor,
-                    fields: self.program.atoms(fields).to_vec(),
-                    source: ConstructionSource::Built,
-                }),
-                Expr::Static(value) => self.fieldless(value, origin),
-                Expr::Call(callee, args) => {
-                    let args = self.program.atoms(args).to_vec();
-                    sites.extend(site(known, expr, callee, args));
-                    None
-                }
-                Expr::Match(_, arms) => {
-                    for arm in self.program.arms(arms) {
-                        let fields = self.program.fields(arm.ctor).len();
-                        known.extend(std::iter::repeat_n(None, fields));
-                        self.sites(arm.body, origin, known, sites);
-                        known.truncate(known.len() - fields);
-                    }
-                    None
-                }
-                Expr::Con(..) | Expr::Atom(_) => None,
-            };
-            known.push(construction);
-        }
-        known.truncate(depth);
-    }
-
-    /// Returns a known constructor without fields, unless it is a natural.
-    fn fieldless(&self, value: super::ConstId, origin: BodyOrigin) -> Option<Construction> {
-        let ctor = self.program.constant(value).constructor();
-        let owner = self.program.ctor(ctor).owner;
-        let natural = matches!(
-            super::type_shape(self.program, owner),
-            super::TypeShape::Natural { .. }
-        );
-        (self.program.fields(ctor).is_empty() && !natural).then(|| Construction {
-            ctor,
-            fields: Vec::new(),
-            source: match origin {
-                BodyOrigin::Original => ConstructionSource::Known,
-                BodyOrigin::Specialized => ConstructionSource::Built,
-            },
-        })
-    }
-
-    fn key(&self, site: &Site) -> Option<Key> {
-        let callee = site.callee;
-        let body = self.program.function(callee).body()?;
-        if self.is_recognised(callee) {
+        expr: ExprId,
+        callee: FnId,
+        args: &[Atom],
+        known: &[Argument],
+        in_copy: bool,
+    ) -> Option<Site> {
+        // In a copy, a known empty list may end a sequence the original built.
+        let built = |atom: &Atom| match known[atom.0.index()] {
+            Argument::Built(_) => true,
+            Argument::Constant(_) => in_copy,
+            Argument::Unknown => false,
+        };
+        if !args.iter().any(built) {
             return None;
         }
-        let key: Key = site
-            .shapes
-            .iter()
-            .enumerate()
-            .map(|(param, shape)| shape.clone().filter(|_| self.destructures(body, param)))
-            .collect();
-        let built = key
-            .iter()
-            .zip(&site.built)
-            .any(|(shape, &built)| built && shape.is_some());
-        let cost = super::inline::cost(self.program, body);
-        (built && cost <= LARGEST).then_some(key)
+        let body = self.program.function(callee).body()?;
+        let mut leaves = Vec::new();
+        let mut key = Vec::new();
+        let mut uses_built = false;
+        for (param, &atom) in args.iter().enumerate() {
+            // A known flag may decide which path reads a constructed argument.
+            // Include it in the key, but don't make a copy for a flag alone.
+            let shape = if !matches!(known[atom.0.index()], Argument::Unknown)
+                && self.destructures(body, param)
+            {
+                let mut nodes = NODES;
+                taken(self.program, known, atom, &mut nodes, &mut leaves)
+            } else {
+                leaves.push(atom);
+                None
+            };
+            uses_built |= shape.is_some() && built(&atom);
+            key.push(shape);
+        }
+        (uses_built && super::inline::cost(self.program, body) <= specialize::SMALL).then_some(
+            Site {
+                expr,
+                callee,
+                key,
+                args: leaves,
+            },
+        )
     }
 
     fn destructures(&self, body: Body, param: usize) -> bool {
@@ -284,18 +207,15 @@ impl Unbuilt<'_> {
     }
 
     fn copy(&mut self, id: FnId, key: &Key) -> Option<FnId> {
-        if let Some(&known) = self.copies.get(&(id, key.clone())) {
+        let copies = self.copies.entry(id).or_default();
+        if let Some(&known) = copies.get(key) {
             return known;
         }
-        let copy_count = self
-            .copies
-            .keys()
-            .filter(|(origin, _)| *origin == id)
-            .count();
-        let copy = (copy_count < COPIES)
-            .then(|| self.copied(id, key))
-            .flatten();
-        self.copies.insert((id, key.clone()), copy);
+        if copies.len() >= COPIES {
+            return None;
+        }
+        let copy = self.copied(id, key);
+        self.copies.entry(id).or_default().insert(key.clone(), copy);
         if let Some(copy) = copy {
             self.origins.insert(copy, (id, key.clone()));
         }
@@ -338,45 +258,36 @@ impl Unbuilt<'_> {
     }
 }
 
-fn site(
-    known: &[Option<Construction>],
-    expr: ExprId,
-    callee: FnId,
-    args: Vec<Atom>,
-) -> Option<Site> {
-    let mut built = Vec::new();
-    let (mut shapes, mut leaves) = (Vec::new(), Vec::new());
-    for &atom in &args {
-        let mut nodes = NODES;
-        let mut fields = Vec::new();
-        // A known flag can decide which path reads a constructed argument, so
-        // it is part of the key. A flag alone isn't a reason to make a copy.
-        built.push(
-            known[atom.0.index()]
-                .as_ref()
-                .is_some_and(|c| c.source == ConstructionSource::Built),
-        );
-        shapes.push(taken(known, atom, &mut nodes, &mut fields));
-        leaves.push(fields);
+fn constructor(program: &Program, argument: Argument) -> Option<(CtorId, &[Atom])> {
+    match argument {
+        Argument::Built(id) => {
+            let Expr::Con(ctor, fields) = program.expr(id) else {
+                unreachable!("built argument is a constructor");
+            };
+            Some((ctor, program.atoms(fields)))
+        }
+        Argument::Constant(value) => {
+            let ctor = program.constant(value).constructor();
+            let owner = program.ctor(ctor).owner;
+            (program.fields(ctor).is_empty()
+                && !matches!(
+                    super::type_shape(program, owner),
+                    super::TypeShape::Natural { .. }
+                ))
+            .then_some((ctor, &[]))
+        }
+        Argument::Unknown => None,
     }
-    built.iter().any(|&value| value).then_some(Site {
-        expr,
-        callee,
-        args,
-        shapes,
-        built,
-        leaves,
-    })
 }
 
 fn taken(
-    known: &[Option<Construction>],
+    program: &Program,
+    known: &[Argument],
     atom: Atom,
     nodes: &mut usize,
     leaves: &mut Vec<Atom>,
 ) -> Option<Shape> {
-    let Some(Construction { ctor, fields, .. }) =
-        known[atom.0.index()].as_ref().filter(|_| *nodes > 0)
+    let Some((ctor, fields)) = constructor(program, known[atom.0.index()]).filter(|_| *nodes > 0)
     else {
         leaves.push(atom);
         return None;
@@ -384,12 +295,9 @@ fn taken(
     *nodes -= 1;
     let fields = fields
         .iter()
-        .map(|&field| taken(known, field, nodes, leaves))
+        .map(|&field| taken(program, known, field, nodes, leaves))
         .collect();
-    Some(Shape {
-        ctor: *ctor,
-        fields,
-    })
+    Some(Shape { ctor, fields })
 }
 
 fn leaf_types(program: &Program, shape: &Shape, types: &mut Vec<TypeId>) {
