@@ -9,6 +9,7 @@ mod float_bits;
 mod in_turn;
 mod room;
 mod rounds;
+mod routine;
 mod select;
 mod sums;
 mod thread;
@@ -16,6 +17,7 @@ mod thread;
 pub use barb::index::append_range as append;
 pub use float_bits::{Bitwise, FloatBits};
 pub use room::stack_argument_room;
+pub use routine::Routine;
 pub use select::{
     Flattened, Machine, Selected, Selection, Selector, flatten, owner_of, select, source_function,
     vreg,

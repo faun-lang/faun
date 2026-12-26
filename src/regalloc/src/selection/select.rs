@@ -9,7 +9,7 @@ use faun_machine::ir::natural::Run;
 use faun_machine::ir::{
     Binary, Class, Direction, Exit, FrameLayout, FunctionId, Line, Offset, Op as SourceOp,
     Primitive, Program, RegionId, Relation, Slot, Terminator as SourceTerminator, ValueFacts,
-    ValueId, float_reads, word_rotates as rotates,
+    ValueId, Width, float_reads, word_rotates as rotates,
 };
 
 use super::addresses::linear_step;
@@ -46,6 +46,12 @@ pub trait Machine: Sized {
     /// Whether a base-only memory operand can also hold a byte displacement.
     const BASE_DISPLACEMENT: bool = Self::INDEX_DISPLACEMENT;
     const SCALED_ADD: Option<Self::Extra> = None;
+
+    /// Width of the register a system routine loads a value into.
+    #[must_use]
+    fn routine_load_bits(width: Width) -> u16 {
+        width.bytes(Self::WORD_BITS) * 8
+    }
 
     /// Where the operands of a call travel, the first `floats` of them in
     /// vector registers.
