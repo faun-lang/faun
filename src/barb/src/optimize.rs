@@ -184,7 +184,7 @@ const RECOGNITION: &[Pass] = &[
 const SIMPLIFICATION: &[Pass] = &[
     ("once", super::once::once),
     ("inline", |program| {
-        super::normalize::inline_with_identities(program, InlineLimits::for_program(program));
+        super::normalize::inline_reached(program, InlineLimits::for_program(program));
     }),
     ("from-end", super::from_end::from_end),
     ("fuse", super::fuse::fuse),
