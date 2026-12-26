@@ -44,11 +44,11 @@ use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::target::Recursions;
 use super::{Arm, Atom, Body, Expr, ExprId, FnId, Program, Range, TypeId, TypeShape, type_shape};
+use super::{Scope, copy};
 
 /// The most a short arm may cost, as [`super::inline::cost`] counts.
 const MOST_ARM: usize = 24;

@@ -8,9 +8,9 @@ use rustc_hash::FxHashMap as HashMap;
 use super::sites::{At, Site, Sites};
 use super::{Routines, constructors, has_no_values, only, stored};
 use crate::constructor;
-use crate::copy::{self, Scope};
 use crate::walk;
 use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, TypeId};
+use crate::{Scope, copy};
 
 /// What may follow a value of one class.
 struct After {

@@ -106,6 +106,7 @@ pub use const_eval::{ConstEvalError, ConstEvaluator, EvaluatedConstant};
 
 pub use budget::LimitExceeded;
 pub use builder::Builder;
+use builder::Scope;
 pub use calls::rounds;
 pub use constant::{
     Constant, ConstantView, ConstructionError, ConstructorView, NaturalView, SpineView, TooWide,

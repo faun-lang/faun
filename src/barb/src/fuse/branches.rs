@@ -481,7 +481,7 @@ impl Read {
     fn step(
         &self,
         p: &mut Program,
-        scope: &mut copy::Scope,
+        scope: &mut crate::Scope,
         term: Expr,
         arms: Range,
         packed: Option<(CtorId, usize)>,

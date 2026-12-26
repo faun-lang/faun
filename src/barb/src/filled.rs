@@ -17,11 +17,11 @@
 //! returns a list and a number, and its second-to-last parameter is a list of
 //! the same type.
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::sequence;
 use super::{Arm, Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation, TypeId};
+use super::{Scope, copy};
 
 pub(crate) fn filled(program: &mut Program) {
     let recognised = program.recognised();

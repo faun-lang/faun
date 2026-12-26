@@ -12,8 +12,8 @@ use super::program::FunctionBody;
 use super::pure::Pure;
 use std::collections::HashMap;
 
-use super::copy::{self, Scope};
 use super::{Atom, Body, Expr, ExprId, FnId, Program, TypeId};
+use super::{Scope, copy};
 
 const TRIES: usize = 64;
 

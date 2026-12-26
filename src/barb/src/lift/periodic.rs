@@ -163,7 +163,7 @@ impl Window {
 
         let local = Atom::at;
         let mut value = None;
-        let mut edit = |p: &mut Program, scope: &mut copy::Scope, e, expr| {
+        let mut edit = |p: &mut Program, scope: &mut crate::Scope, e, expr| {
             if e == self.call {
                 value = Some(local(scope.level()));
                 if full {

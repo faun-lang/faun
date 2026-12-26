@@ -34,7 +34,6 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::constant::Value;
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::scoped::{self, Origin};
@@ -44,6 +43,7 @@ use super::{
     Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId,
     TypeShape, type_shape,
 };
+use super::{Scope, copy};
 
 pub(crate) fn vacate(program: &mut Program) {
     let recognised = program.recognised();

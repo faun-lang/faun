@@ -42,8 +42,8 @@
 use super::program::FunctionBody;
 use rustc_hash::FxHashSet as HashSet;
 
-use super::copy::{self, Scope};
 use super::{Atom, Body, ConstId, Expr, ExprId, FnId, Program};
+use super::{Scope, copy};
 
 const COPIES: usize = 4;
 /// The size of the largest definition that is copied, as `inline::cost`

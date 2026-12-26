@@ -6,10 +6,10 @@
 
 use num_bigint::BigUint;
 
-use super::copy::Scope;
-use super::model::{Arm, Atom, Body, ConstId, CtorId, Expr, FnId, TypeId};
+use super::model::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, TypeId};
 use super::places::{PlaceId, Places};
 use super::program::Program;
+use super::terms::TermArena;
 use super::{ConstructionError, Value};
 
 /// Builds the body of one function.
@@ -147,5 +147,101 @@ impl Builder<'_> {
         let outer = std::mem::replace(&mut self.pending, Scope::at(base));
         let result = build(self, &binders);
         std::mem::replace(&mut self.pending, outer).close(self.program, result)
+    }
+}
+
+/// Bindings under construction. The first binding gets local `base`.
+#[derive(Debug)]
+pub(super) struct Scope {
+    base: usize,
+    bindings: Vec<ExprId>,
+}
+
+impl Scope {
+    pub(super) const fn at(base: usize) -> Self {
+        Self {
+            base,
+            bindings: Vec::new(),
+        }
+    }
+
+    pub(super) const fn base(&self) -> usize {
+        self.base
+    }
+
+    pub(super) const fn level(&self) -> usize {
+        self.base + self.bindings.len()
+    }
+
+    pub(super) fn binding(&self, atom: Atom) -> Option<ExprId> {
+        self.bindings
+            .get(atom.0.index().checked_sub(self.base)?)
+            .copied()
+    }
+
+    pub(super) fn last_binding(&self, atom: Atom) -> Option<ExprId> {
+        let &last = self.bindings.last()?;
+        (atom.0.index() == self.level() - 1).then_some(last)
+    }
+
+    pub(super) fn bind(&mut self, id: ExprId) -> Atom {
+        let local = Atom::at(self.level());
+        self.bindings.push(id);
+        local
+    }
+
+    pub(super) fn pop(&mut self) -> Option<ExprId> {
+        self.bindings.pop()
+    }
+
+    pub(super) fn push(&mut self, program: &mut Program, expr: Expr) -> Atom {
+        self.bind(program.terms.push(expr))
+    }
+
+    pub(super) fn call(
+        &mut self,
+        program: &mut Program,
+        callee: FnId,
+        args: impl IntoIterator<Item = Atom>,
+    ) -> Atom {
+        let args = program.terms.store_atoms(args);
+        self.push(program, Expr::Call(callee, args))
+    }
+
+    pub(super) fn con(
+        &mut self,
+        program: &mut Program,
+        ctor: CtorId,
+        fields: impl IntoIterator<Item = Atom>,
+    ) -> Atom {
+        let fields = program.terms.store_atoms(fields);
+        self.push(program, Expr::Con(ctor, fields))
+    }
+
+    pub(super) fn match_(&mut self, program: &mut Program, on: Atom, arms: &[Arm]) -> Atom {
+        let arms = program.terms.store_arms(arms);
+        self.push(program, Expr::Match(on, arms))
+    }
+
+    pub(super) fn close(self, program: &mut Program, result: Atom) -> Body {
+        self.finish(&mut program.terms, Expr::Atom(result), None)
+    }
+
+    /// Turn `y = f(x); y` into `f(x)`, keeping the binding's source location.
+    pub(super) fn finish(
+        mut self,
+        terms: &mut TermArena,
+        tail: Expr,
+        place: Option<PlaceId>,
+    ) -> Body {
+        let tail = if let Expr::Atom(atom) = tail
+            && let Some(id) = self.last_binding(atom)
+        {
+            self.pop();
+            id
+        } else {
+            terms.push_at(tail, place)
+        };
+        terms.store_body(&self.bindings, tail)
     }
 }

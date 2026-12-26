@@ -21,10 +21,10 @@
 //! A parameter is a seed if every read of it appends to it, joins it before
 //! another list, passes it to another seed, or returns it.
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::{Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
+use super::{Scope, copy};
 
 /// Rewrites calls that build a list from an empty seed to start from the list
 /// or element that the result is put after.

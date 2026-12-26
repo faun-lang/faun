@@ -3,7 +3,7 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{constructors, has_no_values, only, provided, stored};
-use crate::copy::Scope;
+use crate::Scope;
 use crate::{Arm, Atom, Body, CtorId, Expr, FnId, Program, TypeId};
 use crate::{TypeShape, type_shape};
 

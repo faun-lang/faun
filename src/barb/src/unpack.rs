@@ -14,8 +14,8 @@
 //! Simplification then removes the tuples that the copy only builds to
 //! destructure.
 
-use super::copy::{self, Scope};
 use super::{Arm, Atom, CtorId, Expr, FnId, Program, TypeId, TypeShape, type_shape};
+use super::{Scope, copy};
 
 pub(crate) fn products(program: &mut Program) {
     let entry = program.entry();

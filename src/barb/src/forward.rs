@@ -33,10 +33,10 @@ use std::rc::Rc;
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::copy::{self, Scope};
 use super::recognised::Recognised;
 use super::sequence;
 use super::{Arm, Atom, Body, CtorId, Expr, FnId, Program, TypeId};
+use super::{Scope, copy};
 use super::{TypeShape, type_shape};
 
 /// Rewrites every walk that builds a list after its recursive call returns, so

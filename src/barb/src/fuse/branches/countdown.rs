@@ -64,7 +64,7 @@ impl Countdown {
             .saturating_add(inline::cost(p, self.done))
     }
 
-    fn expand(self, p: &mut Program, scope: &mut copy::Scope, mut args: Vec<Atom>) -> Expr {
+    fn expand(self, p: &mut Program, scope: &mut crate::Scope, mut args: Vec<Atom>) -> Expr {
         let Expr::Call(id, next) = p.expr(self.step.tail) else {
             unreachable!()
         };

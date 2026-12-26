@@ -20,7 +20,6 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::scoped::{self, Callers, Origin, is_empty};
@@ -28,6 +27,7 @@ use super::sequence::{self, SequenceConstructors};
 use super::{
     Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId, TypeShape,
 };
+use super::{Scope, copy};
 
 /// Rewrites every walk that copies runs of a list to an accumulator so that it
 /// counts each run.

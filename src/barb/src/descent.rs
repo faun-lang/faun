@@ -29,11 +29,11 @@
 //! subtraction is a definition that was recognized as natural monus on the same
 //! type. If the program has none, one is written here.
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::walk::{calls, split_arms, top_match};
 use super::{Atom, Body, CtorId, FnId, Operation, Program, TypeId, TypeShape};
+use super::{Scope, copy};
 
 pub(crate) fn descend(program: &mut Program) {
     let recognised = program.recognised();

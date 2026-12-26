@@ -255,7 +255,7 @@ impl Reader {
         let worker = workers[n];
         let body = p.function(builder.id).body().unwrap();
         let count = p.params(worker).len();
-        let mut edit = |p: &mut Program, _: &mut copy::Scope, e, x| {
+        let mut edit = |p: &mut Program, _: &mut crate::Scope, e, x| {
             if let (Some(Change::Append { element }), Expr::Con(_, xs)) =
                 (builder.changes.get(&e), x)
             {

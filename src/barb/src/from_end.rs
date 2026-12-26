@@ -18,7 +18,6 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::scoped::{self, Origin, is_empty};
@@ -28,6 +27,7 @@ use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation, TypeId, TypeShape, parameter,
     type_shape,
 };
+use super::{Scope, copy};
 
 /// Rewrites each call that passes a list reversed onto an empty one, if nothing
 /// else reads the reversed list.

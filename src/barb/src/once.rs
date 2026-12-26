@@ -42,9 +42,9 @@ use crate::parameter;
 use std::collections::BTreeSet;
 
 use super::budget::{Budget, FoldLimits};
-use super::copy::{self, Scope};
 use super::evaluate::Evaluator;
 use super::{Atom, Expr, ExprId, FnId, Program};
+use super::{Scope, copy};
 
 /// Lifts closed computations into constants. Then folds each constant the entry
 /// reaches, leaves it to be inlined, or evaluates it in the entry and passes it

@@ -5,7 +5,6 @@
 //! round, such as allocating large naturals. Only innermost loops are split,
 //! because the test runs once for each time the loop starts.
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::{Comparison, Recognised};
 use super::scoped::{self, Origin};
@@ -13,6 +12,7 @@ use super::{
     Arm, Atom, Body, ConstId, ConstantView, Expr, ExprId, FnId, Intrinsic, Operation, Program,
     Range, SequenceOperation, TypeShape, type_shape, walk,
 };
+use super::{Scope, copy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Counted {

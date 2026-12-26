@@ -16,13 +16,16 @@ use std::rc::Rc;
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::copy::{self, Scope, UNREAD};
 use super::recognised::Recognised;
 use super::sequence::{self, SequenceConstructors};
 use super::walk;
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Intrinsic, Local, Program, SequenceOperation, TypeId,
     TypeShape,
+};
+use super::{
+    Scope,
+    copy::{self, UNREAD},
 };
 
 /// Fuses every producer whose list has exactly one reader.

@@ -28,12 +28,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::sequence::{SequenceConstructors, sequence};
 use super::walk;
 use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation};
+use super::{Scope, copy};
 
 pub(crate) fn heads(program: &mut Program) {
     let recognised = program.recognised();

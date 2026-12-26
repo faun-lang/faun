@@ -2,10 +2,10 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::super::copy::Scope;
 use super::super::terms::TermArena;
 use super::super::{Arm, Atom, Body, Expr, ExprId, Local, Program, Range};
 use super::plan::{PlannedBody, PlannedExpr};
+use crate::Scope;
 
 pub(super) struct Writer<'a> {
     source: &'a Program,

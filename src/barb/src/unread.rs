@@ -32,10 +32,13 @@
 //! parameter nothing reads is handed is pure work nothing needs, which a pass
 //! may leave out even where it would not have come back.
 
-use super::copy::{self, Scope, UNREAD};
 use super::inert::Inert;
 use super::program::FunctionBody;
 use super::{Atom, Body, Expr, ExprId, FnId, Program};
+use super::{
+    Scope,
+    copy::{self, UNREAD},
+};
 
 /// Hand each parameter nothing reads its caller's own in place of the value
 /// evaluated for it.

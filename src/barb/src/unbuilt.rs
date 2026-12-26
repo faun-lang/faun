@@ -8,8 +8,8 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::copy::{self, Scope};
 use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Program, TypeId};
+use super::{Scope, copy};
 
 const COPIES: usize = 8;
 /// The limit on the size of a copy times the number of constructions that it

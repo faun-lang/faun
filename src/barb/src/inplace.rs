@@ -7,13 +7,13 @@
 use crate::parameter;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::copy::{self, Scope};
 use super::recognised::Recognised;
 use super::sequence::{self, SequenceConstructors};
 use super::{
     Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId,
     TypeShape,
 };
+use super::{Scope, copy};
 
 pub(crate) fn in_place(program: &mut Program) {
     let recognised = program.recognised();

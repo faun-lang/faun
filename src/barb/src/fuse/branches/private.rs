@@ -217,7 +217,7 @@ impl Rewrite {
     fn construct(
         &self,
         p: &mut Program,
-        scope: &mut copy::Scope,
+        scope: &mut crate::Scope,
         c: CtorId,
         args: crate::Range,
     ) -> Expr {

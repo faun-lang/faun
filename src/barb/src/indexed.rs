@@ -15,7 +15,6 @@ use std::rc::Rc;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::UNREAD;
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::{Comparison, Meaning, Recognised};
 use super::scoped;
@@ -25,6 +24,7 @@ use super::{
     Arm, Atom, Body, ConstantView, Expr, ExprId, FnId, Operation, Program, SequenceOperation,
     TypeShape, type_shape, walk,
 };
+use super::{Scope, copy};
 
 pub(crate) fn positions(program: &mut Program) {
     let recognised = program.recognised();
