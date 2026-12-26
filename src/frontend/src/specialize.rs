@@ -872,6 +872,13 @@ fn substituted(
             .map(|ty| substitute_type(ty, substitution, symbols))
             .collect()
     };
+    let row_tail = |tail: Option<Ty>, empty: fn() -> Type| -> Result<Type, Defect> {
+        let Some(tail) = tail else { return Ok(empty()) };
+        if let Some(variable) = tail.as_variable() {
+            return Ok(substitution.get(&variable).copied().unwrap_or_else(empty));
+        }
+        substitute_type(&tail, substitution, symbols)
+    };
     match ty.view() {
         View::Var(_) | View::Rigid(_) => ty
             .as_variable()
@@ -889,16 +896,7 @@ fn substituted(
                 .iter()
                 .map(|(label, fields)| Ok((*label, all(fields)?)))
                 .collect::<Result<Vec<_>, Defect>>()?;
-            let rest = match tail {
-                None => Type::empty(),
-                Some(tail) => match tail.as_variable() {
-                    Some(variable) => substitution
-                        .get(&variable)
-                        .copied()
-                        .unwrap_or_else(Type::empty),
-                    None => substitute_type(&tail, substitution, symbols)?,
-                },
-            };
+            let rest = row_tail(tail, Type::empty)?;
             let TypeKind::Variants(more) = rest.kind() else {
                 return Err(defect("the rest of a tag row is not a row"));
             };
@@ -910,14 +908,7 @@ fn substituted(
                 .iter()
                 .map(|(name, ty)| Ok((*name, substitute_type(ty, substitution, symbols)?)))
                 .collect::<Result<Vec<_>, Defect>>()?;
-            let empty = || Type::new(TypeKind::Record(Vec::new()));
-            let rest = match tail {
-                None => empty(),
-                Some(tail) => match tail.as_variable() {
-                    Some(variable) => substitution.get(&variable).copied().unwrap_or_else(empty),
-                    None => substitute_type(&tail, substitution, symbols)?,
-                },
-            };
+            let rest = row_tail(tail, || Type::new(TypeKind::Record(Vec::new())))?;
             let TypeKind::Record(more) = rest.kind() else {
                 return Err(defect("the rest of a record is not a record"));
             };
