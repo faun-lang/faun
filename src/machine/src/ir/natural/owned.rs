@@ -15,7 +15,7 @@ use super::heap::{
 };
 use super::{
     A, Binary, Builder, DataId, FunctionId, Heap, Offset, Program, ValueId, W, Width, add, address,
-    declare, eq, lt, number, size64, sub,
+    declare, eq, lt, number, routine, size64, sub,
 };
 
 /// The heap grows by its size in use divided by this.
@@ -196,8 +196,7 @@ fn enter(b: &mut Builder<'_>, arena: Arena, classes: Option<SizeClasses>, cap: V
 /// free, and gives all listed blocks back to the search. It returns whether
 /// there were any.
 fn flushing(p: &mut Program, classes: SizeClasses, sweep_cells: Option<FunctionId>) -> FunctionId {
-    let flush = declare(p, "nat.flush", &[], &[W]);
-    p.define(flush, |b, _| {
+    routine(p, "nat.flush", [], &[W], |b, []| {
         let swept = match sweep_cells {
             Some(sweep) => b.call_one(sweep, &[]),
             None => number(b, 0),
@@ -205,8 +204,7 @@ fn flushing(p: &mut Program, classes: SizeClasses, sweep_cells: Option<FunctionI
         let listed = classes.flush(b);
         let given = b.binary(Binary::Or, swept, listed);
         b.ret(&[given]);
-    });
-    flush
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -282,9 +280,7 @@ impl Search {
 /// more, or everything that is left. It returns whether the new block has room
 /// for `requested`.
 fn extending(p: &mut Program, region: Region, Arena { word, fail, .. }: Arena) -> FunctionId {
-    let extend = declare(p, "nat.extend", &[W], &[W]);
-    p.define(extend, |b, args| {
-        let requested = args[0];
+    routine(p, "nat.extend", [W], &[W], |b, [requested]| {
         let used = region.used(b);
         let bytes = region.bytes(b);
         let full = eq(b, used, bytes);
@@ -311,6 +307,5 @@ fn extending(p: &mut Program, region: Region, Arena { word, fail, .. }: Arena) -
         let short = lt(b, size, requested);
         let enough = eq(b, short, nil);
         b.ret(&[enough]);
-    });
-    extend
+    })
 }

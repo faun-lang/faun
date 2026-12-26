@@ -1040,6 +1040,21 @@ fn declare(p: &mut Program, name: &str, params: &[Class], result: &[Class]) -> F
     f
 }
 
+/// Defines a cold runtime routine whose parameters are bound by position.
+fn routine<const N: usize>(
+    p: &mut Program,
+    name: &str,
+    params: [Class; N],
+    results: &[Class],
+    build: impl FnOnce(&mut Builder<'_>, [ValueId; N]),
+) -> FunctionId {
+    let id = declare(p, name, &params, results);
+    p.define(id, |b, args| {
+        build(b, args.try_into().expect("declared arity"));
+    });
+    id
+}
+
 /// Appends the natural routines that `needs` names, and those that they call.
 ///
 /// Their signatures fit the calling convention of the narrowest target. The
@@ -1511,9 +1526,7 @@ fn both_small(
 /// Defines `nat.compare`, which returns 0 for less, 1 for equal and 2 for
 /// greater.
 fn comparing(p: &mut Program, objects: FunctionId) -> FunctionId {
-    let f = declare(p, "nat.compare", &[A, A], &[W]);
-    p.define(f, |b, args| {
-        let (a, c) = (args[0], args[1]);
+    routine(p, "nat.compare", [A, A], &[W], |b, [a, c]| {
         let small_a = is_small(b, a);
         let small_c = is_small(b, c);
         b.exit_if(small_a, |b| {
@@ -1545,14 +1558,11 @@ fn comparing(p: &mut Program, objects: FunctionId) -> FunctionId {
         let named = [a, c].map(|value| object(b, value));
         let order = b.call_one(objects, &named);
         b.ret(&[order]);
-    });
-    f
+    })
 }
 
 fn lowering(p: &mut Program, objects: FunctionId) -> FunctionId {
-    let f = declare(p, "nat.to_word", &[A], &[W]);
-    p.define(f, |b, args| {
-        let a = args[0];
+    routine(p, "nat.to_word", [A], &[W], |b, [a]| {
         let small_a = is_small(b, a);
         b.exit_if(small_a, |b| {
             let n = unwrapped(b, a);
@@ -1561,15 +1571,12 @@ fn lowering(p: &mut Program, objects: FunctionId) -> FunctionId {
         let a = object(b, a);
         let out = b.call_one(objects, &[a]);
         b.ret(&[out]);
-    });
-    f
+    })
 }
 
 fn promotion(p: &mut Program, storage: Storage) -> FunctionId {
     let Storage { half, boxed, .. } = storage;
-    let f = declare(p, "nat.from_word", &[W], &[A]);
-    p.define(f, |b, args| {
-        let value = args[0];
+    routine(p, "nat.from_word", [W], &[A], |b, [value]| {
         let top = number(b, half);
         let fits = lt(b, value, top);
         b.exit_if(fits, |b| {
@@ -1579,19 +1586,15 @@ fn promotion(p: &mut Program, storage: Storage) -> FunctionId {
         let out = b.call_one(boxed, &[value]);
         let out = handle(b, out);
         b.ret(&[out]);
-    });
-    f
+    })
 }
 
 fn narrowing(p: &mut Program, word: usize) -> FunctionId {
-    let f = declare(p, "nat.to_word_digits", &[A], &[W]);
-    p.define(f, |b, args| {
-        let a = args[0];
+    routine(p, "nat.to_word_digits", [A], &[W], |b, [a]| {
         let len = length(b, a);
         let zero = number(b, 0);
         let empty = eq(b, len, zero);
         let out = b.if_one(empty, W, |_| zero, |b| read_digit(b, a, zero, word));
         b.ret(&[out]);
-    });
-    f
+    })
 }

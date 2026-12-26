@@ -2,7 +2,7 @@ use super::large::Mapped;
 use super::requested::{Requested, bin_count};
 use super::{
     A, Binary, Builder, DataId, FunctionId, Heap, Offset, Program, ValueId, W, Width, add, address,
-    declare, eq, lt, number, set_length, size64, sub,
+    declare, eq, lt, number, routine, set_length, size64, sub,
 };
 
 #[derive(Clone, Copy)]
@@ -291,19 +291,17 @@ pub(in crate::ir) enum CellBlocks {
 
 /// Defines the allocator of cells for a heap without size lists.
 ///
-/// It allocates a block and adds `args[1]` to word 0, next to the size. A call
+/// It allocates a block and adds the mark to word 0, next to the size. A call
 /// takes less code than the load, mask and store at each place that builds a
 /// cell.
 pub(super) fn marked_cell_blocks(p: &mut Program, allocate: FunctionId) -> FunctionId {
-    let f = declare(p, "nat.cell", &[W, W], &[A]);
-    p.define(f, |b, args| {
-        let block = b.call_one(allocate, &[args[0]]);
+    routine(p, "nat.cell", [W, W], &[A], |b, [requested, mark]| {
+        let block = b.call_one(allocate, &[requested]);
         let size = b.load(Width::Word, block, Offset::Words(0));
-        let both = b.binary(Binary::Or, size, args[1]);
+        let both = b.binary(Binary::Or, size, mark);
         b.store(Width::Word, block, Offset::Words(0), both);
         b.ret(&[block]);
-    });
-    f
+    })
 }
 
 /// Defines the allocator of cells for a heap with size lists.
@@ -319,9 +317,7 @@ pub(super) fn cell_blocks(
     Arena { word, max, .. }: Arena,
     size: u64,
 ) -> FunctionId {
-    let f = declare(p, "nat.cell", &[W], &[A]);
-    p.define(f, |b, args| {
-        let shared = args[0];
+    routine(p, "nat.cell", [W], &[A], |b, [shared]| {
         let mask = number(b, size);
         let requested = b.binary(Binary::And, shared, mask);
         classes.take_cell(b, requested, shared);
@@ -340,8 +336,7 @@ pub(super) fn cell_blocks(
         let both = b.binary(Binary::Or, granted, rest);
         b.store(Width::Word, block, Offset::Words(0), both);
         b.ret(&[block]);
-    });
-    f
+    })
 }
 
 /// The number of block sizes, one word apart from the smallest, that have a
@@ -639,44 +634,41 @@ impl SizeClasses {
 }
 
 pub(super) fn coalescing(p: &mut Program) -> FunctionId {
-    let f = declare(p, "nat.coalesce", &[A, W, W], &[W]);
-    p.define(f, |b, args| {
-        let base = args[0];
-        let offset = args[1];
-        let pool = args[2];
-        let at = address(b, base, offset);
-        let size = b.load(Width::Word, at, Offset::Words(0));
-        let nil = number(b, 0);
-        let merged = b.loop_(&[size], &[W], |b, state| {
-            let size = state[0];
-            let next = add(b, offset, size);
-            let end = eq(b, next, pool);
-            b.exit_if(end, |b| b.break_(&[size]));
-            let after = address(b, base, next);
-            let refs = b.load(Width::Word, after, Offset::Words(1));
-            let free = eq(b, refs, nil);
-            b.if_(
-                free,
-                &[],
-                |b| {
-                    let more = b.load(Width::Word, after, Offset::Words(0));
-                    let total = add(b, size, more);
-                    b.continue_(&[total]);
-                },
-                |b| b.break_(&[size]),
-            );
-        })[0];
-        b.ret(&[merged]);
-    });
-    f
+    routine(
+        p,
+        "nat.coalesce",
+        [A, W, W],
+        &[W],
+        |b, [base, offset, pool]| {
+            let at = address(b, base, offset);
+            let size = b.load(Width::Word, at, Offset::Words(0));
+            let nil = number(b, 0);
+            let merged = b.loop_(&[size], &[W], |b, state| {
+                let size = state[0];
+                let next = add(b, offset, size);
+                let end = eq(b, next, pool);
+                b.exit_if(end, |b| b.break_(&[size]));
+                let after = address(b, base, next);
+                let refs = b.load(Width::Word, after, Offset::Words(1));
+                let free = eq(b, refs, nil);
+                b.if_(
+                    free,
+                    &[],
+                    |b| {
+                        let more = b.load(Width::Word, after, Offset::Words(0));
+                        let total = add(b, size, more);
+                        b.continue_(&[total]);
+                    },
+                    |b| b.break_(&[size]),
+                );
+            })[0];
+            b.ret(&[merged]);
+        },
+    )
 }
 
 pub(super) fn claiming(p: &mut Program, word: usize) -> FunctionId {
-    let f = declare(p, "nat.claim", &[A, W, W], &[]);
-    p.define(f, |b, args| {
-        let at = args[0];
-        let requested = args[1];
-        let cap = args[2];
+    routine(p, "nat.claim", [A, W, W], &[], |b, [at, requested, cap]| {
         let merged = b.load(Width::Word, at, Offset::Words(0));
         let rest = sub(b, merged, requested);
         let minimum = number(b, SMALLEST_BLOCK * size64(word));
@@ -693,8 +685,7 @@ pub(super) fn claiming(p: &mut Program, word: usize) -> FunctionId {
         b.store(Width::Word, at, Offset::Words(1), one);
         set_length(b, at, cap);
         b.ret(&[]);
-    });
-    f
+    })
 }
 
 /// The parts of a program's heap that a test needs to count the claimed blocks.
