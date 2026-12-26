@@ -314,7 +314,6 @@ pub(crate) fn lower(program: &Program) -> Code {
         sets: Vec::new(),
         returned: None,
         result_types: Vec::new(),
-        is_read: read_anywhere(program),
         rotates: rotates::Plan::of_widths(program, WORD_BITS, &[32, 64]),
         bits_read,
         stored_bits: stored_bits(program),
@@ -396,11 +395,11 @@ pub(crate) fn lower(program: &Program) -> Code {
 /// A number wider than a word gets an `f64` if only float routines read it. It
 /// gets an `i64` if any other code reads more than its low word, and otherwise
 /// an `i32`.
-fn local_types(program: &Program, bits_read: &[u16]) -> Vec<ValueType> {
+fn local_types(program: &Program, bits_read: &[Demand]) -> Vec<ValueType> {
     let floats_only = read_by_floats_only(program);
     (0..program.values_count())
         .map(|at| match ValueType::of(program.class(ValueId::at(at))) {
-            ValueType::I64 if bits_read[at] <= WORD_BITS => ValueType::I32,
+            ValueType::I64 if bits_read[at].bits <= WORD_BITS => ValueType::I32,
             ValueType::I64 if floats_only[at] => ValueType::F64,
             held => held,
         })
@@ -457,24 +456,34 @@ fn stored(class: Class) -> u16 {
     }
 }
 
+/// An operand can still be needed on the stack even when none of its bits
+/// reach a result.
+#[derive(Clone, Copy, Default)]
+struct Demand {
+    used: bool,
+    bits: u16,
+}
+
 /// Finds how many low bits of each value are read.
 ///
 /// A value that a transfer passes on counts as read in full, because a
 /// comparison may later see bits that a conversion would have cleared. Any
 /// other reader comes after the value's definition, so one backward pass finds
 /// all of them.
-fn low_bits_read(program: &Program, facts: &ValueFacts) -> Vec<u16> {
-    let mut low = vec![0u16; program.values_count()];
+fn low_bits_read(program: &Program, facts: &ValueFacts) -> Vec<Demand> {
+    let mut low = vec![Demand::default(); program.values_count()];
     let mut ops = Vec::new();
-    for function in program.functions() {
-        let Some(body) = function.body() else {
-            continue;
-        };
+    for body in program
+        .functions()
+        .iter()
+        .filter_map(faun_machine::ir::Function::body)
+    {
         for region in regions_within(program, body) {
-            if let Some(terminator) = program.region(region).terminator {
-                for &value in program.values(terminator.values) {
-                    low[value.index()] = ALL_BITS;
-                }
+            for &value in program.outgoing(region) {
+                low[value.index()] = Demand {
+                    used: true,
+                    bits: ALL_BITS,
+                };
             }
         }
         ops.extend(program.walk_within(body));
@@ -482,82 +491,45 @@ fn low_bits_read(program: &Program, facts: &ValueFacts) -> Vec<u16> {
     for (op, results) in ops.into_iter().rev() {
         let result_bits_read = results
             .first()
-            .map_or(ALL_BITS, |result| low[result.index()]);
-        for OperandRead { value, bits } in
-            low_bits_of_operands(program, facts, op, results, result_bits_read)
-        {
-            let read = &mut low[value.index()];
-            *read = (*read).max(bits);
+            .map_or(ALL_BITS, |result| low[result.index()].bits);
+        let needed = operand_bits(program, facts, op, results, result_bits_read);
+        for value in program.operands(op) {
+            let demand = &mut low[value.index()];
+            demand.used = true;
+            demand.bits = demand.bits.max(needed);
         }
     }
     low
 }
 
-fn low_bits_of_operands(
+fn operand_bits(
     program: &Program,
     facts: &ValueFacts,
     op: &Op,
     results: &[ValueId],
     result_bits_read: u16,
-) -> Vec<OperandRead> {
-    let read = |value, bits| OperandRead { value, bits };
+) -> u16 {
     match *op {
-        // If a conversion doesn't clear any bits, its result also has the
-        // higher bits of its operand. So it reads as many bits as are read of
-        // its result.
+        // A conversion that leaves high bits intact reads exactly as
+        // many bits of its operand as its result's readers need.
         Op::Convert { value } => {
             let kept = bits(program.class(results[0]));
-            let narrows = !facts.is_lossless(results[0]) && kept < stored(program.class(value));
-            let bits = if narrows {
+            if !facts.is_lossless(results[0]) && kept < stored(program.class(value)) {
                 result_bits_read.min(kept)
             } else {
                 result_bits_read
-            };
-            vec![read(value, bits)]
+            }
         }
         Op::Binary {
             op: Binary::Add | Binary::Sub | Binary::Mul | Binary::And | Binary::Or | Binary::Xor,
-            left,
-            right,
-        } => vec![read(left, result_bits_read), read(right, result_bits_read)],
-        Op::Shift {
-            direction: Direction::Up,
-            value,
             ..
-        } => vec![read(value, result_bits_read)],
-        _ => program
-            .operands(op)
-            .map(|value| read(value, ALL_BITS))
-            .collect(),
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct OperandRead {
-    value: ValueId,
-    bits: u16,
-}
-
-fn read_anywhere(program: &Program) -> Vec<bool> {
-    let mut read = vec![false; program.values_count()];
-    for function in program.functions() {
-        let Some(body) = function.body() else {
-            continue;
-        };
-        for region in regions_within(program, body) {
-            if let Some(terminator) = program.region(region).terminator {
-                for &value in program.values(terminator.values) {
-                    read[value.index()] = true;
-                }
-            }
-            for op in program.ops(region) {
-                for value in program.operands(op) {
-                    read[value.index()] = true;
-                }
-            }
         }
+        | Op::Shift {
+            direction: Direction::Up,
+            ..
+        } => result_bits_read,
+        _ => ALL_BITS,
     }
-    read
 }
 
 fn regions_within(program: &Program, region: RegionId) -> Vec<RegionId> {
@@ -628,7 +600,7 @@ struct Plan {
 
 impl Plan {
     /// Numbers the locals of each body from zero, starting with its parameters.
-    fn new(program: &Program, bits_read: &[u16]) -> Self {
+    fn new(program: &Program, bits_read: &[Demand]) -> Self {
         let mut plan = Self {
             source: vec![Source::Local(0); program.values_count()],
             layouts: Vec::new(),
@@ -853,9 +825,8 @@ struct Lowering<'a> {
     returned: Option<usize>,
     /// The result types of the body being written.
     result_types: Vec<ValueType>,
-    is_read: Vec<bool>,
     rotates: rotates::Plan,
-    bits_read: Vec<u16>,
+    bits_read: Vec<Demand>,
     /// How many low bits of each value can be set.
     stored_bits: Vec<u16>,
 }
@@ -1161,7 +1132,7 @@ impl Lowering<'_> {
                 let kept = bits(self.program.class(results[0]));
                 if kept < self.stored_bits[value.index()]
                     && !self.facts.is_lossless(results[0])
-                    && self.bits_read[results[0].index()] > kept
+                    && self.bits_read[results[0].index()].bits > kept
                 {
                     self.narrow(at, kept);
                 }
@@ -1421,7 +1392,7 @@ impl Lowering<'_> {
     fn string_count(&mut self, strings: Strings, result: ValueId) {
         self.measure_strings(strings);
         self.constant_i32(COUNT);
-        let width = match self.bits_read[result.index()] {
+        let width = match self.bits_read[result.index()].bits {
             0..=8 => Width::Byte,
             9..=16 => Width::Bits16,
             _ => Width::Word,
@@ -1598,7 +1569,7 @@ impl Lowering<'_> {
         self.constant_i32(NWRITTEN);
         let call = self.import(import).expect("a transfer imports its call");
         self.call(call);
-        if self.is_read[result.index()] {
+        if self.bits_read[result.index()].used {
             self.set_result_from_errno(result);
         } else {
             self.body.byte(DROP); // Nothing reads the errno.
