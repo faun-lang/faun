@@ -29,9 +29,10 @@ Regex : [
   derive(Any, _) -> Empty
   derive(Char(byte), ==byte) -> Empty
   derive(Char(_), _) -> Nothing
-  derive(Seq(a, b), byte)
-    if a.nullable() then alt(seq(a.derive(byte), b), b.derive(byte))
-    else seq(a.derive(byte), b)
+  derive(Seq(a, b), byte) -> (
+    first = seq(a.derive(byte), b)
+    if a.nullable() then alt(first, b.derive(byte)) else first
+  )
   derive(Alt(a, b), byte) -> alt(a.derive(byte), b.derive(byte))
   derive(Star(a), byte) -> seq(a.derive(byte), Star(a))
 
@@ -57,10 +58,10 @@ alt : (Regex, Regex) -> Regex
 alt(Nothing, regex) -> regex
 alt(regex, Nothing) -> regex
 alt(Alt(a, b), c) -> alt(a, alt(b, c))
-alt(a, Alt(b, c))
-  if a == b then Alt(b, c)
+alt(a, choices is Alt(b, c))
+  if a == b then choices
   if a > b then Alt(b, alt(a, c))
-  else Alt(a, Alt(b, c))
+  else Alt(a, choices)
 alt(a, b)
   if a == b then a
   if a > b then Alt(b, a)
