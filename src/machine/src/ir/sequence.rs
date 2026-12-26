@@ -30,9 +30,7 @@ use runtime::define_walkers;
 use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
-use runtime::{
-    CopyOrder, Destination, ElementLayout, Mover, Room, Runtime, Walkers, least_room, room_for,
-};
+use runtime::{CopyOrder, Destination, ElementLayout, Mover, Runtime, Walkers, room_for};
 
 use std::collections::BTreeMap;
 
@@ -347,10 +345,8 @@ impl Library {
     /// its buffer. Returns an unshared buffer and the index to write the
     /// element at, which is where the longer sequence starts.
     ///
-    /// If the elements hold no claims, the common case is inlined: an unshared
-    /// buffer with room in front is used as it is. A scalar that a longer
-    /// sequence left there needs no release. Every other case calls the
-    /// routine.
+    /// Inline pushes reuse a private prefix directly. A slot left by a
+    /// longer sequence may still own claims, which must be released first.
     ///
     /// # Panics
     /// If the layout was not declared when the library was appended.
@@ -361,10 +357,10 @@ impl Library {
         BufferSlice { buffer, start, len }: BufferSlice,
         is_unique: bool,
     ) -> [ValueId; 2] {
-        let reserve = self.routines[&(Growth::Push, key(element))];
+        let routine = self.routines[&(Growth::Push, key(element))];
         let one = number(b, 1);
-        if element.claims().next().is_some() {
-            let room = b.call_one(reserve, &[buffer, start, len]);
+        if !self.runtime.inline_push(element) {
+            let room = b.call_one(routine, &[buffer, start, len]);
             let front = self.started(b, element, BufferSlice::new(buffer, start, len), room, one);
             return [room, front];
         }
@@ -384,12 +380,16 @@ impl Library {
             &[A, W],
             |b| {
                 let front = b.binary(Binary::Sub, start, one);
+                if let Some(walkers) = self.walkers.get(&key(element)) {
+                    walkers.claim_front(b, buffer, front, start);
+                }
                 b.yield_(&[buffer, front]);
             },
             |b| {
-                let room = b.call_one(reserve, &[buffer, start, len]);
-                let capacity = element.header().capacity(b, room, self.word_bits);
+                // The inline test already ruled out reusing the prefix.
                 let longer = b.binary(Binary::Add, len, one);
+                let room = b.call_one(routine, &[buffer, start, len, longer]);
+                let capacity = element.header().capacity(b, room, self.word_bits);
                 let front = b.binary(Binary::Sub, capacity, longer);
                 b.yield_(&[room, front]);
             },
@@ -402,8 +402,8 @@ impl Library {
     /// element held.
     ///
     /// Returns an unshared buffer, where the sequence starts in it, and the
-    /// address of the element. If the elements hold no claims, the case of an
-    /// unshared buffer is inlined, as in [`Library::room`].
+    /// address of the element. For elements with few claims the unshared
+    /// case can release them inline.
     ///
     /// # Panics
     /// If the layout was not said to be written over.
@@ -414,32 +414,27 @@ impl Library {
         BufferSlice { buffer, start, len }: BufferSlice,
         index: ValueId,
     ) -> [ValueId; 3] {
-        let own = self.routines[&(Growth::Replace, key(element))];
-        let owned = if self.giving == SmallPaths::Call || element.claims().count() > INLINE_GIVING {
-            b.call_one(own, &[buffer, start, len, index])
-        } else if element.claims().next().is_some() {
-            self.replace_existing(b, element, BufferSlice::new(buffer, start, len), index)
-        } else {
-            let refs = b.load(Width::Word, buffer, Offset::Words(1));
-            let one = number(b, 1);
-            let alone = b.compare(Relation::Equal, refs, one);
-            b.if_(
-                alone,
-                &[A],
-                |b| b.yield_(&[buffer]),
-                |b| {
-                    let fresh = b.call_one(own, &[buffer, start, len, index]);
-                    b.yield_(&[fresh]);
-                },
-            )[0]
-        };
-        self.replaced_at(
-            b,
-            element,
-            BufferSlice::new(buffer, start, len),
-            owned,
-            index,
-        )
+        let slice = BufferSlice::new(buffer, start, len);
+        let claims = element.held.leaves.len();
+        if self.giving == SmallPaths::Call || claims > INLINE_GIVING {
+            let own = self.routines[&(Growth::Replace, key(element))];
+            let owned = b.call_one(own, &[buffer, start, len, index]);
+            return self.replaced_at(b, element, slice, owned, index);
+        }
+        if claims > 0 {
+            return self.replace_keeping(b, element, slice, index, &[], |_, _| {});
+        }
+        // A short copy may need room for an append. On wider records the
+        // pending stores compete with the copy's arguments for registers.
+        let short = b
+            .constant_value(len)
+            .is_some_and(|n| n <= minimum_capacity(element.packed.size));
+        if !short && element.packed.units.len() <= 2 {
+            let [owned, first] = self.own(b, element, slice);
+            return self.replace_unique(b, element, BufferSlice::new(owned, first, len), index);
+        }
+        let owned = self.replace_scalar(b, element, slice, index);
+        self.replaced_at(b, element, slice, owned, index)
     }
 
     /// Returns `owned`, where the sequence starts in it, and the address of
@@ -519,39 +514,32 @@ impl Library {
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
         let one = number(b, 1);
         let alone = b.compare(Relation::Equal, refs, one);
+        // The shared path always copies to the front of a fresh buffer.
+        // Return the start here to avoid comparing the buffers afterwards.
         let owned = b.if_(
             alone,
-            &[A],
+            &[A, W],
             |b| {
                 let at = b.binary(Binary::Add, start, index);
                 let place = element.address(b, buffer, at, self.word_bits);
                 self.release_except(b, element, place, kept);
-                b.yield_(&[buffer]);
+                b.yield_(&[buffer, start]);
             },
             |b| {
                 let fresh = b.call_one(own, &[buffer, start, len, index]);
                 for &leaf in kept {
                     reclaim(b, leaf);
                 }
-                b.yield_(&[fresh]);
+                let zero = number(b, 0);
+                b.yield_(&[fresh, zero]);
             },
-        )[0];
-        self.replaced_at(
-            b,
-            element,
-            BufferSlice::new(buffer, start, len),
-            owned,
-            index,
-        )
+        );
+        self.replace_unique(b, element, BufferSlice::new(owned[0], owned[1], len), index)
     }
 
-    /// Returns the buffer to write element `index` in, for elements that hold
-    /// claims.
-    ///
-    /// In an unshared buffer, the old element's claims are released here, one
-    /// leaf at a time, which avoids calling the routine. A shared buffer is
-    /// copied by the routine, which releases the copy's claims.
-    fn replace_existing(
+    /// Returns the buffer for a wide scalar record or a short scalar list
+    /// that may grow. Only a shared buffer needs the call.
+    fn replace_scalar(
         &self,
         b: &mut Builder<'_>,
         element: Element<'_>,
@@ -565,17 +553,7 @@ impl Library {
         b.if_(
             alone,
             &[A],
-            |b| {
-                let at = b.binary(Binary::Add, start, index);
-                let place = element.address(b, buffer, at, self.word_bits);
-                for ((offset, kind), last) in element.claims() {
-                    let bytes = number(b, offset);
-                    let leaf = byte_offset(b, place, bytes);
-                    let known = b.load(Width::Word, leaf, Offset::Words(0));
-                    self.claims.release_replaced(b, kind, known, last);
-                }
-                b.yield_(&[buffer]);
-            },
+            |b| b.yield_(&[buffer]),
             |b| {
                 let fresh = b.call_one(own, &[buffer, start, len, index]);
                 b.yield_(&[fresh]);
@@ -1250,11 +1228,11 @@ impl Library {
         element: Element<'_>,
         sequence: BufferSlice,
     ) -> [ValueId; 3] {
-        let after = self.routines[&(Growth::Extend, key(element))];
+        let after = || self.routines[&(Growth::Extend, key(element))];
         let one = number(b, 1);
         let managed = element.claims().next().is_some();
         let [room, front] = if managed && self.giving != SmallPaths::Inline {
-            extended_start(b, after, sequence, one)
+            extended_start(b, after(), sequence, one)
         } else {
             let refs = b.load(Width::Word, sequence.buffer, Offset::Words(1));
             let alone = b.compare(Relation::Equal, refs, one);
@@ -1280,18 +1258,44 @@ impl Library {
                         b.yield_(&[sequence.buffer, sequence.start]);
                     },
                     |b| {
-                        let grown = extended_start(b, after, sequence, one);
+                        let grown = extended_start(b, after(), sequence, one);
                         b.yield_(&grown);
                     },
                 );
                 [result[0], result[1]]
             } else {
-                in_place_or_after(b, Growing { after, one }, sequence, room)
+                self.after_scalar(b, element, sequence, room)
             }
         };
         let end = b.binary(Binary::Add, front, sequence.len);
         let into = element.address(b, room, end, self.word_bits);
         [room, front, into]
+    }
+
+    /// A scalar list that fails the inline check must grow. It has no
+    /// claims to release and never slides, so skip the same tests in
+    /// `seq.after`. The sequence starts at zero even if it grows in place.
+    fn after_scalar(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        BufferSlice { buffer, start, len }: BufferSlice,
+        fits: ValueId,
+    ) -> [ValueId; 2] {
+        let grow = self.grows[&(Placed::AtStart, key(element))];
+        let result = b.if_(
+            fits,
+            &[A, W],
+            |b| b.yield_(&[buffer, start]),
+            |b| {
+                let one = number(b, 1);
+                let total = b.binary(Binary::Add, len, one);
+                let room = b.call_one(grow, &[buffer, start, len, total]);
+                let zero = number(b, 0);
+                b.yield_(&[room, zero]);
+            },
+        );
+        [result[0], result[1]]
     }
 
     /// Does what [`Self::after`] does for scalar elements in a buffer known to
@@ -1302,10 +1306,8 @@ impl Library {
         element: Element<'_>,
         sequence: BufferSlice,
     ) -> [ValueId; 3] {
-        let after = self.routines[&(Growth::Extend, key(element))];
-        let one = number(b, 1);
         let room = has_room_after(b, sequence, element.header(), self.word_bits);
-        let [room, front] = in_place_or_after(b, Growing { after, one }, sequence, room);
+        let [room, front] = self.after_scalar(b, element, sequence, room);
         let end = b.binary(Binary::Add, front, sequence.len);
         let into = element.address(b, room, end, self.word_bits);
         [room, front, into]
@@ -1372,12 +1374,22 @@ impl Library {
             element,
             walkers: self.walkers.get(&key(element)).copied(),
         };
-        let room = Room {
-            total: count,
-            capacity: least_room(b, count, element.packed),
-        };
-        let none = number(b, 0);
-        self.runtime.placed(b, room, none, layout, end.placed())
+        // Request only two slots for a singleton on the heap. A workspace
+        // slot can hold more. Leave room to grow at either end.
+        if end == super::reserved::End::Front
+            && b.constant_value(count) == Some(1)
+            && self.runtime.small.is_some()
+            && element.header() == Header::Scalar
+            && matches!(element.packed.size, 2 | 4 | 8)
+        {
+            let two = number(b, 2);
+            let destination = self.runtime.destination(b, two, layout);
+            let bit = b.constant(Class::fixed(1), 1);
+            let middle = b.binary(Binary::ShiftDown, destination.capacity, bit);
+            let end = b.binary(Binary::Add, middle, count);
+            return [destination.fresh, end];
+        }
+        self.runtime.begin(b, count, layout, end.placed())
     }
 
     /// Allocates a buffer for a short byte builder that starts empty. The first
@@ -1714,33 +1726,6 @@ fn has_room_after(
     b.compare(Relation::Less, end, capacity)
 }
 
-#[derive(Clone, Copy)]
-struct Growing {
-    after: FunctionId,
-    one: ValueId,
-}
-
-/// Returns the buffer and its start if `fits`. Otherwise calls `after` for a
-/// buffer with room for one more element, with the sequence at its start.
-fn in_place_or_after(
-    b: &mut Builder<'_>,
-    Growing { after, one }: Growing,
-    BufferSlice { buffer, start, len }: BufferSlice,
-    fits: ValueId,
-) -> [ValueId; 2] {
-    let result = b.if_(
-        fits,
-        &[A, W],
-        |b| b.yield_(&[buffer, start]),
-        |b| {
-            let room = b.call_one(after, &[buffer, start, len, one]);
-            let zero = number(b, 0);
-            b.yield_(&[room, zero]);
-        },
-    );
-    [result[0], result[1]]
-}
-
 // The routine can move managed elements to the front of their own buffer, so it
 // returns where they start. Scalars keep their start unless they are copied.
 fn extended_start(
@@ -2068,9 +2053,11 @@ fn define_growth(
     Numbered { n, grow }: Numbered,
 ) -> FunctionId {
     match (layout.element.form, growth) {
+        // The caller has already ruled out reusing a slot.
+        (ListForm::Slice, Growth::Push) if runtime.inline_push(layout.element) => grow,
         (ListForm::Slice, Growth::Push) => {
             let id = program.declare(&format!("seq.reserve.{n}"), &[A, W, W], &[A]);
-            define_reserve(program, id, layout, runtime.word_bits(), grow);
+            define_reserve(program, id, layout, runtime, grow);
             id
         }
         (ListForm::Slice, Growth::Prepend) => {
@@ -2090,7 +2077,7 @@ fn define_growth(
         }
         (ListForm::Slice, Growth::Replace) => {
             let id = program.declare(&format!("seq.own.{n}"), &[A, W, W, W], &[A]);
-            define_own(program, id, layout, grow);
+            define_own(program, id, layout, runtime, grow);
             id
         }
         (ListForm::Slice, Growth::Join) => {

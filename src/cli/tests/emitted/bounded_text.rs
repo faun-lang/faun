@@ -192,7 +192,11 @@ fn passes_a_view_to_a_borrowed_byte_reader() {
 #[test]
 fn compares_bounded_fields_without_owning_them() {
     let source = include_str!("../probes/strsort.fn");
-    assert!(layout(source).contains("2 borrowed calls, 0 owned copies"));
+    let report = layout(source);
+    assert!(
+        report.contains("8 borrowed calls, 0 owned copies"),
+        "{report}"
+    );
     assert_eq!(Emitted::of(Stage::Target, source).calls("bounded.own"), 0);
 }
 

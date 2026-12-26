@@ -147,8 +147,7 @@ pub(super) fn requested(
     // because `nat.allocate` does, so `cap` is already in the right register.
     p.define(allocate, |b, args| {
         let cap = args[0];
-        let requested = block_size(b, cap, arena.word);
-        classes.take(b, requested, cap, |b| {
+        let requested = classes.take_first(b, cap, |b, requested| {
             arena.answer_unusual(b, cap);
             b.tail_call(large, &[cap, requested]);
         });

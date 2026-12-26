@@ -53,9 +53,9 @@ pub(super) struct ElementLayout<'a> {
 
 /// How many elements a grown buffer holds, and how many it has room for.
 #[derive(Clone, Copy)]
-pub(super) struct Room {
-    pub(super) total: ValueId,
-    pub(super) capacity: ValueId,
+struct Room {
+    total: ValueId,
+    capacity: ValueId,
 }
 
 pub(super) struct Destination {
@@ -111,7 +111,30 @@ impl Span {
     }
 }
 
+impl Walkers {
+    pub(super) fn claim_front(
+        self,
+        b: &mut Builder<'_>,
+        object: ValueId,
+        slot: ValueId,
+        start: ValueId,
+    ) {
+        Runtime::claim_slots(b, self, object, Span::new(slot, start), End::First);
+    }
+}
+
 impl Runtime {
+    /// Keep the specialized natural slot check out of line. For managed
+    /// elements wider than a slice, too many fields would have to stay
+    /// live across the branches and the possible release of a stale slot.
+    pub(super) fn inline_push(self, element: Element<'_>) -> bool {
+        // Layouts with the same stride and claims share a routine, even
+        // when the scalar fields are packed into different units.
+        let slice_bytes = 3 * u64::from(self.word_bits() / 8);
+        element.claims().next().is_none()
+            || (self.inline_small && element.packed.size <= slice_bytes && !naturals_only(element))
+    }
+
     // Returns whether `seq.after` can move a sequence to the front of its own
     // buffer. The routine then has to return the new start as well. Compact
     // targets, and elements without claims, leave the move out and return only
@@ -247,7 +270,7 @@ impl Runtime {
     /// Allocates a buffer for `total` elements and returns it with the
     /// position where the caller must write its `len` elements, which `placed`
     /// decides.
-    pub(super) fn placed(
+    fn placed(
         self,
         b: &mut Builder<'_>,
         Room { total, capacity }: Room,
@@ -271,6 +294,61 @@ impl Runtime {
             b.store(Width::Word, fresh, Offset::Words(HIGH), high);
         }
         [fresh, at]
+    }
+
+    fn immortal(self, b: &mut Builder<'_>, refs: ValueId) -> ValueId {
+        let immortal = number(b, u64::MAX >> (64 - self.word_bits()));
+        b.compare(Relation::Equal, refs, immortal)
+    }
+
+    /// Allocates the first batch of slots, counting any claims in them.
+    pub(super) fn begin(
+        self,
+        b: &mut Builder<'_>,
+        total: ValueId,
+        layout: ElementLayout<'_>,
+        placed: Placed,
+    ) -> [ValueId; 2] {
+        let room = Room {
+            total,
+            capacity: least_room(b, total, layout.element.packed),
+        };
+        let zero = number(b, 0);
+        self.placed(b, room, zero, layout, placed)
+    }
+
+    /// A push of a wide record onto an empty slice often starts a short
+    /// queue. Leave one spare slot if that saves at least half the payload.
+    /// Keep the usual room when copying each record would have to take
+    /// several claims. A natural usually fits in its slot without a claim.
+    fn start_short_queue(
+        self,
+        b: &mut Builder<'_>,
+        layout: ElementLayout<'_>,
+        object: ValueId,
+        len: ValueId,
+        one: ValueId,
+    ) {
+        let element = layout.element;
+        if !self.inline_small || minimum_capacity(element.packed.size) < 4 {
+            return;
+        }
+        let claims = element
+            .claims()
+            .filter(|((_, kind), _)| *kind != super::super::packing::NATURAL);
+        if claims.count() != 1 {
+            return;
+        }
+        b.exit_unless(len, |b| {
+            let room = Room {
+                total: one,
+                capacity: number(b, 2),
+            };
+            let [fresh, _] = self.placed(b, room, len, layout, Placed::AtEnd);
+            self.claims
+                .release_replaced(b, BUFFER, object, element.held.last());
+            b.ret(&[fresh]);
+        });
     }
 
     /// Copies the `len` elements from `start` of `object` to a new buffer,
@@ -549,7 +627,7 @@ pub(super) fn room_for(
 
 /// Returns `capacity`, or the smallest capacity a buffer may have if that is
 /// larger.
-pub(super) fn least_room(b: &mut Builder<'_>, capacity: ValueId, element: &Packed) -> ValueId {
+fn least_room(b: &mut Builder<'_>, capacity: ValueId, element: &Packed) -> ValueId {
     let least = number(b, minimum_capacity(element.size));
     greater(b, capacity, least)
 }
@@ -627,11 +705,14 @@ pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId 
             let base = b.address_of(data);
             let zero = number(b, 0);
             for slot in 0..SCALAR_BUFFERS {
-                let offset = number(b, slot * slot_bytes);
-                let at = byte_offset(b, base, offset);
-                let refs = b.load(Width::Word, at, Offset::Words(1));
+                // Probe from the base. Only a free slot needs its own address.
+                let offset = slot * slot_bytes;
+                let count = i32::try_from(offset / 8 + 1).expect("small buffer storage");
+                let refs = b.load(Width::Word, base, Offset::Words(count));
                 let free = b.compare(Relation::Equal, refs, zero);
                 b.exit_if(free, |b| {
+                    let offset = number(b, offset);
+                    let at = byte_offset(b, base, offset);
                     let one = number(b, 1);
                     b.store(Width::Word, at, Offset::Words(1), one);
                     b.ret(&[at, maximum]);
@@ -878,7 +959,7 @@ pub(super) fn define_reserve(
     program: &mut Program,
     id: FunctionId,
     layout: ElementLayout<'_>,
-    word_bits: u16,
+    runtime: Runtime,
     grow: FunctionId,
 ) {
     program.define(id, |b, args| {
@@ -899,17 +980,16 @@ pub(super) fn define_reserve(
                 if let Some(walkers) = layout.walkers {
                     let slot = b.binary(Binary::Sub, start, one);
                     if naturals_only(layout.element) {
-                        claim_small_slot(b, walkers, layout.element, object, slot, word_bits);
+                        let bits = runtime.word_bits();
+                        claim_small_slot(b, walkers, layout.element, object, slot, bits);
                     } else {
-                        let span = Span::new(slot, start);
-                        Runtime::claim_slots(b, walkers, object, span, End::First);
+                        walkers.claim_front(b, object, slot, start);
                     }
                 }
                 b.yield_(&[object]);
             },
             |b| {
-                // Copy when the buffer is shared or lacks space at the front.
-
+                runtime.start_short_queue(b, layout, object, len, one);
                 let total = b.binary(Binary::Add, len, one);
                 let fresh = b.call_one(grow, &[object, start, len, total]);
                 b.yield_(&[fresh]);
@@ -1101,6 +1181,27 @@ fn reuse_front(
     }
 }
 
+/// An empty slice of an immortal buffer has nothing to copy or release.
+/// Start it here, skipping both growth helpers. An empty slice of a heap
+/// buffer still needs its claim released.
+fn begin_if_immortal(
+    b: &mut Builder<'_>,
+    runtime: Runtime,
+    layout: ElementLayout<'_>,
+    refs: ValueId,
+    len: ValueId,
+    count: ValueId,
+) {
+    let fixed = runtime.immortal(b, refs);
+    let zero = number(b, 0);
+    let empty = b.compare(Relation::Equal, len, zero);
+    let first = b.binary(Binary::And, fixed, empty);
+    b.exit_if(first, |b| {
+        let fresh = runtime.begin(b, count, layout, Placed::AtStart);
+        b.ret(&fresh);
+    });
+}
+
 /// Defines `seq.after.n(object, start, len, count)`, which returns an unshared
 /// buffer with `count` slots after the sequence. It consumes the claim to
 /// `object`.
@@ -1146,6 +1247,9 @@ pub(super) fn define_after(
             b.yield_(&[]);
         });
 
+        if runtime.slides(layout) {
+            begin_if_immortal(b, runtime, layout, refs, len, count);
+        }
         let total = b.binary(Binary::Add, len, count);
         let fresh = b.call_one(grow, &[object, start, len, total]);
         if runtime.slides(layout) {
@@ -1164,6 +1268,7 @@ pub(super) fn define_own(
     program: &mut Program,
     id: FunctionId,
     layout: ElementLayout<'_>,
+    runtime: Runtime,
     grow: FunctionId,
 ) {
     program.define(id, |b, args| {
@@ -1177,7 +1282,25 @@ pub(super) fn define_own(
                 &[A, W],
                 |b| b.yield_(&[object, start]),
                 |b| {
-                    let fresh = b.call_one(grow, &[object, start, len, len]);
+                    // A replacement needs no extra slots. For elements with
+                    // claims, keep the full length in the header so each
+                    // copied claim is released. Small targets share the
+                    // append routine to save code.
+                    let fresh = if layout.walkers.is_some() && runtime.inline_small {
+                        let room = Room {
+                            total: len,
+                            capacity: least_room(b, len, layout.element.packed),
+                        };
+                        runtime.grown(
+                            b,
+                            BufferSlice::new(object, start, len),
+                            room,
+                            layout,
+                            Placed::AtStart,
+                        )
+                    } else {
+                        b.call_one(grow, &[object, start, len, len])
+                    };
                     let first = number(b, 0);
                     b.yield_(&[fresh, first]);
                 },
@@ -1354,33 +1477,76 @@ fn exchange(
     });
 }
 
-/// Takes or releases every claim in the elements `from..to`. `place` returns
-/// the address of an element.
+/// On 64-bit targets keep just two addresses across calls, saving a
+/// register and a multiplication per element. The shorter index loop
+/// saves code on small targets and fuel on WebAssembly for short runs.
 fn each_claim(
     b: &mut Builder<'_>,
-    claims: Claims,
+    runtime: Runtime,
     action: ClaimAction,
     layout: Element<'_>,
+    base: ValueId,
     Span { from, to }: Span,
-    place: &dyn Fn(&mut Builder<'_>, ValueId) -> ValueId,
 ) {
-    b.loop_(&[from], &[], |b, state| {
+    let stride = number(b, layout.form.step(layout.packed));
+    let address = |b: &mut Builder<'_>, index| {
+        let bytes = b.binary(Binary::Mul, index, stride);
+        byte_offset(b, base, bytes)
+    };
+    let walk = runtime.word_bits() == 64;
+    let (first, past) = if walk {
+        (address(b, from), address(b, to))
+    } else {
+        (from, to)
+    };
+    b.loop_(&[first], &[], |b, state| {
         let at = state[0];
-        let more = b.compare(Relation::Less, at, to);
-        b.exit_unless(more, |b| b.break_(&[]));
-        let element = place(b, at);
-        for ((offset, kind), last) in layout.claims() {
-            let at = Offset::Bytes(i32::try_from(offset).expect("checked object layout"));
-            let value = b.load(Width::Word, element, at);
-            match action {
-                ClaimAction::Release => claims.release(b, kind, value, last),
-                ClaimAction::Retain => claims.retain(b, kind, value, last.code),
-            }
+        if walk && matches!(action, ClaimAction::Retain) {
+            // The copy starts at zero. Its end can be one past the last byte.
+            let done = b.compare(Relation::Equal, at, past);
+            b.exit_if(done, |b| b.break_(&[]));
+        } else {
+            // A range of stale slots can have its ends reversed. Leave
+            // the header out of both addresses so neither can wrap.
+            let more = b.compare(Relation::Less, at, past);
+            b.exit_unless(more, |b| b.break_(&[]));
         }
-        let one = number(b, 1);
-        let next = b.binary(Binary::Add, at, one);
+        let slot = if walk { at } else { address(b, at) };
+        claim_element(b, runtime, action, layout, slot);
+        let next = if walk {
+            byte_offset(b, at, stride)
+        } else {
+            let one = number(b, 1);
+            b.binary(Binary::Add, at, one)
+        };
         b.continue_(&[next]);
     });
+}
+
+/// A copy starts at its first element. A release starts at the buffer.
+fn claim_element(
+    b: &mut Builder<'_>,
+    runtime: Runtime,
+    action: ClaimAction,
+    layout: Element<'_>,
+    slot: ValueId,
+) {
+    let element = match action {
+        ClaimAction::Release => {
+            let bytes = layout.header().words() * u64::from(runtime.word_bits() / 8);
+            let header = number(b, bytes);
+            byte_offset(b, slot, header)
+        }
+        ClaimAction::Retain => slot,
+    };
+    for ((offset, kind), last) in layout.claims() {
+        let at = Offset::Bytes(i32::try_from(offset).expect("checked object layout"));
+        let value = b.load(Width::Word, element, at);
+        match action {
+            ClaimAction::Release => runtime.claims.release(b, kind, value, last),
+            ClaimAction::Retain => runtime.claims.retain(b, kind, value, last.code),
+        }
+    }
 }
 
 /// The routines that take claims for the elements of one layout. They don't
@@ -1409,14 +1575,8 @@ pub(super) fn define_takers(
     };
     program.define(takers.claim, |b, args| {
         let (dest, count) = (args[0], args[1]);
-        let stride = number(b, element.form.step(element.packed));
         let span = Span::new(number(b, 0), count);
-        let place = |b: &mut Builder<'_>, at| {
-            let distance = b.binary(Binary::Mul, at, stride);
-            byte_offset(b, dest, distance)
-        };
-        let action = ClaimAction::Retain;
-        each_claim(b, runtime.claims, action, element, span, &place);
+        each_claim(b, runtime, ClaimAction::Retain, element, dest, span);
         b.ret(&[]);
     });
     define_carry(program, takers);
@@ -1438,22 +1598,9 @@ pub(super) fn define_walkers(
         carry,
         stale: program.declare(&format!("seq.stale.{n}"), &[A, W, W], &[]),
     };
-    let word_bits = runtime.word_bits();
     program.define(walkers.give, |b, args| {
-        let (object, span) = (args[0], Span::new(args[1], args[2]));
-        let stride = number(b, element.form.step(element.packed));
-        let place = |b: &mut Builder<'_>, at| {
-            element_at(
-                b,
-                object,
-                element.form.header(element.packed),
-                stride,
-                at,
-                word_bits,
-            )
-        };
-        let action = ClaimAction::Release;
-        each_claim(b, runtime.claims, action, element, span, &place);
+        let span = Span::new(args[1], args[2]);
+        each_claim(b, runtime, ClaimAction::Release, element, args[0], span);
         b.ret(&[]);
     });
     define_stale(program, walkers);
@@ -1532,14 +1679,21 @@ fn define_begin(
     let id = program.declare(name, &[A, W], &[A]);
     program.define(id, |b, args| {
         let (object, total) = (args[0], args[1]);
-        let room = Room {
-            total,
-            capacity: least_room(b, total, layout.element.packed),
-        };
-        let none = number(b, 0);
-        let [fresh, _] = runtime.placed(b, room, none, layout, placed);
-        let last = layout.element.held.last();
-        runtime.claims.release_replaced(b, BUFFER, object, last);
+        let [fresh, _] = runtime.begin(b, total, layout, placed);
+        if layout.walkers.is_some() {
+            // Managed queues often start from a shared slice. Keep the
+            // inline decrement for claims that are not the last one.
+            let last = layout.element.held.last();
+            runtime.claims.release_replaced(b, BUFFER, object, last);
+        } else {
+            // A scalar builder usually starts with the empty constant.
+            // An empty slice of a heap buffer must still give up its claim.
+            let refs = b.load(Width::Word, object, Offset::Words(1));
+            let fixed = runtime.immortal(b, refs);
+            b.unless(fixed, |b| {
+                b.call(layout.element.held.buffer, &[object]);
+            });
+        }
         b.ret(&[fresh]);
     });
     id

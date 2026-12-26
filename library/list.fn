@@ -835,12 +835,36 @@ with_index_from([head, *tail], at) -> [(at, head), *with_index_from(tail, at + 1
 # It ran 9% to 13% fewer instructions on numbers but copied a list of short
 # strings at every move.
 #
-# The first pass reads and writes the same list, so it makes a copy. It runs
-# before the loop, because inside it the list would still count as shared in the
-# second pass and be copied again.
+# A single run needs no merge. Only a strictly descending run can be
+# reversed, since reversing equal keys would change their order.
 merge_sort : (List(a), a -> k) -> List(a) where Ordered(k)
-merge_sort(values, key) ->
-  merge_runs(merge_pass(values, values, key, 1, 0), values, key, 2)
+merge_sort(values, key) -> (
+  values is [first, second, *] else return values
+  descending = key(first) > key(second)
+  if ordered(values.drop(1), key, descending) return (
+    if descending then values.reverse() else values
+  )
+  merge_runs(merge_pairs(values, values, key, 0), values, key, 2)
+)
+
+# Compare neighbours in the list. Carrying the previous key into the next
+# call would copy a short string out of the list at every step.
+ordered : (List(a), a -> k, Bool) -> Bool where Ordered(k)
+ordered(values, key, descending) -> (
+  values is [first, second, *] else return True
+  (key(first) > key(second)) == descending & ordered(values.drop(1), key, descending)
+)
+
+# Both lists start out equal, so only pairs in the wrong order need a
+# write. The first write makes a copy for the following passes to reuse.
+merge_pairs : (List(a), List(a), a -> k, Nat) -> List(a) where Ordered(k)
+merge_pairs(from, into, key, start) -> (
+  from.get(start) is Ok(left) & from.get(start + 1) is Ok(right) else return into
+  into =
+    if key(left) > key(right) then into.set(start, right).set(start + 1, left)
+    else into
+  merge_pairs(from, into, key, start + 2)
+)
 
 merge_runs : (List(a), List(a), a -> k, Nat) -> List(a) where Ordered(k)
 merge_runs(values, _, _, width) if width >= values.size() then values
@@ -863,9 +887,9 @@ merge_pass(from, into, key, width, start) -> (
 # sort stable.
 merge_pair : (List(a), List(a), a -> k, Nat, Nat, Nat, Nat) -> List(a) where Ordered(k)
 merge_pair(from, into, key, left, middle, right, end) -> (
-  from.get(left) is Ok(lower) & left < middle
+  left < middle & from.get(left) is Ok(lower)
     else return copy_run(from, into, right, end, 0)
-  from.get(right) is Ok(upper) & right < end
+  right < end & from.get(right) is Ok(upper)
     else return copy_run(from, into, left, middle, end - middle)
   if key(lower) <= key(upper) then merge_pair(
     from, into.set(left + right - middle, lower), key, left + 1, middle, right, end
@@ -879,7 +903,7 @@ merge_pair(from, into, key, left, middle, right, end) -> (
 # later.
 copy_run : (List(a), List(a), Nat, Nat, Nat) -> List(a)
 copy_run(from, into, next, end, ahead) -> (
-  from.get(next) is Ok(value) & next < end else return into
+  next < end & from.get(next) is Ok(value) else return into
   copy_run(from, into.set(next + ahead, value), next + 1, end, ahead)
 )
 
@@ -891,6 +915,10 @@ expect ["a"].join(", ") == "a"
   & ["", ""].join("-") == "-"
   & ["x"].drop(1).join("-") == ""
   & [[1], [], [2]].join([0]) == [1, 0, 0, 2]
+expect [4, 3, 2, 1].sort() == [1, 2, 3, 4]
+expect [1, 3, 2, 4, 0].sort() == [0, 1, 2, 3, 4]
+expect ["zzz", "bb", "cc", "d"].sort_on(.size()) == ["d", "bb", "cc", "zzz"]
+expect ["a", "b", "cc"].sort_on(.size()) == ["a", "b", "cc"]
 expect [0].drop(1).sort().is_empty()
 expect [5, 3, 9, 1, 5, 6, 2, 8, 7, 4, 0].sort() == [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9]
 expect [1, 20, 3].inspect() == "[1, 20, 3]"

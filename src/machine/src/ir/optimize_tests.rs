@@ -3762,6 +3762,52 @@ fn a_length_less_a_number_is_below_the_length() {
     }
 }
 
+/// Each arm makes its own constant. A different number must still be
+/// tested, even though it has the same class.
+fn repeated_test(value: u64, again: u64, reverse: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let x = unknown(b, Class::Word, value);
+        let limit = b.constant(Class::Word, 5);
+        let small = b.compare(Relation::Less, x, limit);
+        let result = b.if_(
+            small,
+            &[Class::Word],
+            |b| {
+                let other = b.constant(Class::Word, again);
+                let answer = b.compare(Relation::Less, x, other);
+                b.yield_(&[answer]);
+            },
+            |b| {
+                let other = b.constant(Class::Word, again);
+                let answer = if reverse {
+                    b.compare(Relation::Less, other, x)
+                } else {
+                    b.compare(Relation::Less, x, other)
+                };
+                b.yield_(&[answer]);
+            },
+        );
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn guards_recognize_another_copy_of_a_constant() {
+    for value in [3, 4, 5, 6] {
+        for (again, reverse, expected) in [(5, false, 1), (5, true, 2), (4, false, 3)] {
+            let source = repeated_test(value, again, reverse);
+            let held = super::prune::prune(simplified(&source));
+            assert_eq!(returns(&held), returns(&source));
+            assert_eq!(
+                count(&held, |op| matches!(op, Op::Compare { .. })),
+                expected
+            );
+        }
+    }
+}
+
 /// Under `at + by < 10`, whether a sum worked out there is below ten too:
 /// `at + by` again where `repeated`, and `at + 6` where not, held at `again`.
 fn sum_worked_out_again(at: u64, by: u64, repeated: bool, again: Class) -> Program {

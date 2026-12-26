@@ -1544,3 +1544,25 @@ fn naturals_compare_with_large_constants_without_building_them() {
         assert_eq!(lines.join(" "), expected, "{target}: {}", ran.stderr);
     }
 }
+
+/// A path of length `n` has steps of one or three. Unfolding reaches
+/// the same shorter path by taking those steps in either order.
+#[test]
+fn carries_the_counts_of_shorter_paths_in_a_loop() {
+    let emitted = Emitted::of(
+        Stage::Target,
+        r#"
+        paths : U64 -> U64
+        paths(n) if n < 3 then 1
+        paths(n) -> paths(n - 1) + paths(n - 3)
+
+        main!(host) -> host.run!(|{args}| (
+          n = args.get(1).try_map(Nat.from_utf8).ok_or(20)
+          "${paths(U64.wrap(n))}"
+        ))
+        "#,
+    );
+    let paths = emitted.function("paths");
+    assert_eq!(paths.count(Pattern::Call("paths")), 0, "{paths:?}");
+    assert!(paths.count_in_loops(Pattern::Binary(Binary::Add)) > 0);
+}

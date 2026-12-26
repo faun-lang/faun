@@ -2783,6 +2783,252 @@ fn consecutive_pushes_onto_an_empty_list_ask_for_one_buffer() {
     }
 }
 
+/// Testing occupied slots should only read counts at fixed offsets from
+/// the base. Only the successful arm needs the address of its slot.
+fn check_workspace_probes(program: &Program) {
+    let workspace = program
+        .functions()
+        .iter()
+        .find(|f| program.name(f.name) == "seq.small")
+        .unwrap()
+        .body()
+        .unwrap();
+    let probes: Vec<_> = program
+        .every(workspace)
+        .filter_map(|op| match op {
+            Op::Load { address, .. } => Some(*address),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(probes.len(), 3);
+    assert!(probes.iter().all(|&address| address == probes[0]));
+}
+
+/// A singleton in a workspace slot can grow in both directions.
+/// Once all three are in use, it leaves one more slot on the heap.
+#[test]
+fn a_single_push_leaves_room_on_both_sides_in_the_workspace() {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| {
+        let word = Class::Word;
+        let shape = b.shape(&[word]);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let zero = b.constant(word, 0);
+        let lists = [1, 2, 3, 4].map(|i| {
+            let value = b.constant(word, i);
+            b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[value])
+        });
+        let mut sum = zero;
+        for [buffer, start] in lists {
+            let first = b.buffer_field(word, shape, BufferPosition::new(buffer, start), 0);
+            sum = b.binary(Binary::Add, sum, first);
+        }
+        let prefix = b.binary(Binary::Add, lists[0][1], lists[3][1]);
+        let answer = b.binary(Binary::Add, prefix, sum);
+        b.ret(&[answer]);
+    });
+    source.bind_layout(GROWING_HEAP.layout()).unwrap();
+    let program = legalize(&source, GROWING_HEAP).unwrap();
+    validate(&program).unwrap();
+    check_workspace_probes(&program);
+    let evaluation = run(&program, main, &[], 64);
+    // The first start is 16, the fourth is 1, and the four values sum to 10.
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(27u8)]);
+    assert_eq!(calls_to(&program, &evaluation, "seq.small"), 4);
+    assert_eq!(calls_to(&program, &evaluation, "nat.allocate"), 1);
+}
+
+/// Inline pushes grow shared buffers directly. Compact targets and
+/// pushes of wide managed records leave the reuse check in a routine.
+#[test]
+fn pushing_onto_a_shared_buffer_preserves_the_old_slice() {
+    for width in [1, 2, 4] {
+        let (mut source, main) = test_support::program("main");
+        source.define(main, |b, _| {
+            let word = Class::Word;
+            let item = b.shape(&[word]);
+            let zero = b.constant(word, 0);
+            let one = b.constant(word, 1);
+            let two = b.constant(word, 2);
+            let child = b.buffer_empty(BUFFERS, item);
+            let shape = b.shape(&[word, Class::Buffer(BUFFERS), word, word][..width]);
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [list, at] = b.buffer_push(
+                BufferSlice::new(empty, zero, zero),
+                shape,
+                &[one, child, one, one][..width],
+            );
+            let [new, from] = b.buffer_push(
+                BufferSlice::new(list, at, one),
+                shape,
+                &[two, child, one, one][..width],
+            );
+            let old = b.buffer_field(word, shape, [list, at].into(), 0);
+            let first = b.buffer_field(word, shape, [new, from].into(), 0);
+            let answer = b.binary(Binary::Add, first, old);
+            b.ret(&[answer]);
+        });
+        for inline_small in [true, false] {
+            let config = Config {
+                inline_small,
+                ..fixed_heap(64, 4096)
+            };
+            let program = legalize(&source, config).unwrap();
+            let evaluation = run(&program, main, &[], 64);
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
+            let reserved = width == 4 || (width == 2 && !inline_small);
+            assert_eq!(calls_to(&program, &evaluation, "seq.reserve") > 0, reserved);
+            no_live_objects(&program, &evaluation, config);
+        }
+    }
+}
+
+/// The two byte fields occupy separate units but still fit in the third
+/// word. Both shapes must use the same calling convention for a push.
+#[test]
+fn pushes_with_the_same_stride_agree_on_the_growth_routine() {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| {
+        let word = Class::Word;
+        let byte = Class::fixed(8);
+        let buffer = Class::Buffer(BUFFERS);
+        let inner = b.shape(&[word]);
+        let child = b.buffer_empty(BUFFERS, inner);
+        let zero = b.constant(word, 0);
+        let one = b.constant(word, 1);
+        let small = b.constant(byte, 1);
+        let mut sum = zero;
+        for bytes in [false, true] {
+            let shape = if bytes {
+                b.shape(&[buffer, word, byte, byte])
+            } else {
+                b.shape(&[buffer, word, word])
+            };
+            let row = if bytes {
+                &[child, one, small, small][..]
+            } else {
+                &[child, one, one][..]
+            };
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [list, at] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, row);
+            let [new, from] = b.buffer_push(BufferSlice::new(list, at, one), shape, row);
+            let head = b.buffer_field(word, shape, [new, from].into(), 1);
+            sum = b.binary(Binary::Add, sum, head);
+        }
+        b.ret(&[sum]);
+    });
+    let config = fixed_heap(64, 4096);
+    let program = legalize(&source, config).unwrap();
+    validate(&program).unwrap();
+    let evaluation = run(&program, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(2u8)]);
+    assert_eq!(calls_to(&program, &evaluation, "seq.reserve"), 0);
+    no_live_objects(&program, &evaluation, config);
+}
+
+fn restarted_list(width: usize, pair: bool) -> (Program, FunctionId) {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| {
+        let word = Class::Word;
+        let mut fields = [word; 8];
+        fields[0] = Class::Buffer(BUFFERS);
+        if pair {
+            fields[1] = Class::Buffer(BUFFERS);
+        }
+        let outer = b.shape(&fields[..width]);
+        let inner = b.shape(&[word]);
+        let zero = b.constant(word, 0);
+        let one = b.constant(word, 1);
+        let empty = b.buffer_empty(BUFFERS, inner);
+        let [child, _] = b.buffer_push(BufferSlice::new(empty, zero, zero), inner, &[one]);
+        let mut row = [one; 8];
+        row[0] = child;
+        if pair {
+            row[1] = empty;
+        }
+        let base = b.buffer_empty(BUFFERS, outer);
+        let [rows, start] = b.buffer_push(BufferSlice::new(base, zero, zero), outer, &row[..width]);
+        let [new, at] = b.buffer_push(BufferSlice::new(rows, start, zero), outer, &row[..width]);
+        let [more, from] = b.buffer_push(BufferSlice::new(new, at, one), outer, &row[..width]);
+        let kept = b.buffer_field(word, outer, [rows, start].into(), 2);
+        let last = b.buffer_field(word, outer, [more, from].into(), 2);
+        let sum = b.binary(Binary::Add, kept, last);
+        let answer = b.binary(Binary::Add, sum, from);
+        b.ret(&[answer]);
+    });
+    (source, main)
+}
+
+/// Restarting a shared empty slice releases its claim, leaving room
+/// for one more push. Three-slot buffers and pairs keep their usual room.
+#[test]
+fn restarting_a_wide_list_keeps_a_spare_slot() {
+    for (width, pair) in [(4, false), (8, false), (4, true)] {
+        let (source, main) = restarted_list(width, pair);
+        for inline_small in [true, false] {
+            let config = Config {
+                inline_small,
+                ..fixed_heap(64, 4096)
+            };
+            let program = legalize(&source, config).unwrap();
+            validate(&program).unwrap();
+            let evaluation = run(&program, main, &[], 64);
+            let compact = width == 4 && !pair && inline_small;
+            let capacity = if compact { 2 } else { 24 / width };
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(capacity)]);
+            assert_eq!(
+                calls_to(&program, &evaluation, "seq.grow"),
+                u64::from(!compact)
+            );
+            no_live_objects(&program, &evaluation, config);
+        }
+    }
+}
+
+/// A dropped head still owns its child until the next push overwrites it.
+#[test]
+fn pushing_into_a_private_prefix_releases_only_a_stale_slot() {
+    for shortened in [false, true] {
+        let (mut source, main) = test_support::program("main");
+        source.define(main, |b, _| {
+            let word = Class::Word;
+            let inner = b.shape(&[word]);
+            let outer = b.shape(&[Class::Buffer(BUFFERS), word]);
+            let [zero, one, two] = [0, 1, 2].map(|n| b.constant(word, n));
+            let empty = b.buffer_empty(BUFFERS, inner);
+            let [child, _] = b.buffer_push(BufferSlice::new(empty, zero, zero), inner, &[one]);
+            let base = b.buffer_empty(BUFFERS, outer);
+            let [rows, start] =
+                b.buffer_push(BufferSlice::new(base, zero, zero), outer, &[child, one]);
+            let slice = if shortened {
+                BufferSlice::new(rows, b.binary(Binary::Add, start, one), zero)
+            } else {
+                BufferSlice::new(rows, start, one)
+            };
+            let [new, at] = b.buffer_push(slice, outer, &[empty, two]);
+            let head = b.buffer_field(word, outer, [new, at].into(), 1);
+            b.ret(&[head]);
+        });
+        for inline_small in [true, false] {
+            let config = Config {
+                inline_small,
+                ..fixed_heap(64, 4096)
+            };
+            let program = legalize(&source, config).unwrap();
+            validate(&program).unwrap();
+            let evaluation = run(&program, main, &[], 64);
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(2u8)]);
+            let reserves = calls_to(&program, &evaluation, "seq.reserve");
+            assert_eq!(reserves, u64::from(!inline_small));
+            assert_eq!(
+                calls_to(&program, &evaluation, "seq.stale"),
+                u64::from(shortened)
+            );
+            no_live_objects(&program, &evaluation, config);
+        }
+    }
+}
+
 /// Declares a function that appends seven to its list and reads it back.
 fn appending(p: &mut Program, shape: ShapeId) -> FunctionId {
     let word = Class::Word;
@@ -2798,13 +3044,11 @@ fn appending(p: &mut Program, shape: ShapeId) -> FunctionId {
     grown
 }
 
-/// Appending to a list with elements copies it to a larger buffer. An empty
-/// list only needs a new buffer, so a routine that copies nothing is called.
-///
-/// A target with little room for code uses the same routine for both.
+/// When code space permits, growth from an empty constant skips both
+/// the copy and the release. A shared slice needs a release even if empty.
 #[test]
 fn growing_an_unknown_empty_list_copies_nothing() {
-    for filled in [false, true] {
+    for (shared, filled) in [(false, false), (true, false), (true, true)] {
         let (mut p, main) = test_support::program("main");
         let word = Class::Word;
         let shape = p.shape(&[word]);
@@ -2814,8 +3058,8 @@ fn growing_an_unknown_empty_list_copies_nothing() {
             let one = b.constant(word, 1);
             let empty = b.buffer_empty(BUFFERS, shape);
             let [list, from] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[one]);
-            let passed = if filled {
-                [list, from, one]
+            let passed = if shared {
+                [list, from, if filled { one } else { zero }]
             } else {
                 [empty, zero, zero]
             };
@@ -2833,9 +3077,15 @@ fn growing_an_unknown_empty_list_copies_nothing() {
             let evaluation = run(&legalized, main, &[], 64);
             assert_eq!(evaluation.returned(), Some(&[BigUint::from(8u8)][..]));
             no_live_objects(&legalized, &evaluation, config);
-            let begun = u64::from(inline_small && !filled);
-            assert_eq!(calls_to(&legalized, &evaluation, "seq.begin"), begun);
-            assert_eq!(calls_to(&legalized, &evaluation, "seq.move"), 1 - begun);
+            assert_eq!(calls_to(&legalized, &evaluation, "seq.after"), 0);
+            let copy = u64::from(!inline_small || filled);
+            assert_eq!(calls_to(&legalized, &evaluation, "seq.begin"), 1 - copy);
+            assert_eq!(calls_to(&legalized, &evaluation, "seq.move"), copy);
+            let release = u64::from(!inline_small || shared);
+            assert_eq!(
+                calls_to(&legalized, &evaluation, "nat.release"),
+                2 + release
+            );
         }
     }
 }
@@ -2880,6 +3130,199 @@ fn replacing(shared: bool) -> (Program, FunctionId) {
         b.ret(&[digits]);
     });
     (p, main)
+}
+
+/// The heap fits the shared slice and its header, but not a second slice's
+/// worth of spare slots. Replacing an element leaves the length unchanged.
+#[test]
+fn replacing_in_a_shared_byte_slice_needs_no_spare_room() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let shape = b.shape(&[byte]);
+        let table = known_bytes(b, shape, &[7; 321]);
+        let [zero, one, len] = [0, 1, 320].map(|n| b.constant(Class::Word, n));
+        let nine = b.constant(byte, 9);
+        let slice = BufferSlice::new(table, one, len);
+        let written = b.buffer_replace(slice, zero, shape, &[nine]);
+        let first = b.buffer_field(byte, shape, written.into(), 0);
+        let answer = b.convert(Class::Word, first);
+        b.ret(&[answer]);
+    });
+    for bits in [16, 32, 64] {
+        let config = fixed_heap(bits, 512);
+        let legalized = legalize(&p, config).unwrap();
+        let evaluation = run(&legalized, main, &[], bits);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(9u8)]);
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
+/// Builds sixteen rows sharing a child buffer, then replaces the first row
+/// of a suffix. Read the old and new values and a child kept by the copy.
+fn replace_in_shared_suffix(b: &mut Builder) {
+    let word = Class::Word;
+    let item = b.shape(&[word]);
+    let rows = b.shape(&[Class::Buffer(BUFFERS), word]);
+    let [zero, one, len, nine] = [0, 1, 15, 9].map(|n| b.constant(word, n));
+    let empty = b.buffer_empty(BUFFERS, item);
+    let [value, _] = b.buffer_append(BufferSlice::new(empty, zero, zero), item, &[one]);
+    let mut buffer = b.buffer_empty(BUFFERS, rows);
+    let mut start = zero;
+    for i in 0..16 {
+        let at = b.constant(word, i);
+        [buffer, start] = b.buffer_append(BufferSlice::new(buffer, start, at), rows, &[value, at]);
+    }
+    let from = b.binary(Binary::Add, start, one);
+    let slice = BufferSlice::new(buffer, from, len);
+    let written = b.buffer_replace(slice, zero, rows, &[empty, nine]);
+    let new = b.buffer_field(word, rows, written.into(), 1);
+    let old = b.buffer_field(word, rows, BufferPosition::new(buffer, from), 1);
+    let sum = b.binary(Binary::Add, new, old);
+    let at = b.binary(Binary::Add, written[1], one);
+    let child = b.buffer_field(
+        Class::Buffer(BUFFERS),
+        rows,
+        BufferPosition::new(written[0], at),
+        0,
+    );
+    let kept = b.buffer_field(word, item, BufferPosition::new(child, zero), 0);
+    let result = b.binary(Binary::Add, sum, kept);
+    b.ret(&[result]);
+}
+
+/// Replacing in a shared suffix copies just the visible elements. The original
+/// keeps its claims, and the copy releases its claims when it goes away.
+#[test]
+fn replacing_in_a_shared_list_of_buffers() {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| replace_in_shared_suffix(b));
+    for inline_small in [true, false] {
+        let config = Config {
+            inline_small,
+            ..fixed_heap(64, if inline_small { 1024 } else { 2048 })
+        };
+        let program = legalize(&source, config).unwrap();
+        let evaluation = run(&program, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(11_u8)]);
+        // Compact targets also call the growth routine for the first
+        // managed append and the shared replacement.
+        assert_eq!(calls_to(&program, &evaluation, "seq.own"), 1);
+        assert_eq!(
+            calls_to(&program, &evaluation, "seq.grow"),
+            if inline_small { 2 } else { 4 }
+        );
+        no_live_objects(&program, &evaluation, config);
+    }
+}
+
+/// On a 64-bit target the loop carries an address. The shorter
+/// loop on a 32-bit target still multiplies the index by the stride.
+#[test]
+fn walks_claims_by_address_on_wide_targets() {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| replace_in_shared_suffix(b));
+    for bits in [32, 64] {
+        let program = legalize(&source, fixed_heap(bits, 2048)).unwrap();
+        validate(&program).unwrap();
+        for prefix in ["seq.claim.", "seq.give."] {
+            let (id, walker) = program
+                .functions
+                .iter_enumerated()
+                .find(|(_, f)| program.name(f.name).starts_with(prefix))
+                .unwrap();
+            let body = program
+                .every(walker.body().unwrap())
+                .find_map(|op| match *op {
+                    Op::Loop { body, .. } => Some(body),
+                    _ => None,
+                })
+                .unwrap();
+            let scales = program.every(body).any(|op| {
+                matches!(
+                    op,
+                    Op::Binary {
+                        op: Binary::Mul,
+                        ..
+                    }
+                )
+            });
+            assert_eq!(scales, bits == 32);
+            if prefix == "seq.give." {
+                // An empty intersection with stale slots can have its ends reversed.
+                for to in [1u8, 3] {
+                    let args = [0, 3, to].map(BigUint::from);
+                    let evaluation = run(&program, id, &args, bits);
+                    assert_eq!(evaluation.returned().unwrap(), &[]);
+                    assert_eq!(evaluation.counts.stores, 0);
+                }
+            }
+        }
+    }
+}
+
+/// A wide replacement goes through the shared routine. Two stores still
+/// use the start returned by the inline ownership check.
+#[test]
+fn replacing_a_record_uses_the_number_of_stores() {
+    for width in [2, 3] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let shape = b.shape(&vec![Class::Word; width]);
+            let table = b.known(
+                Known {
+                    tag: None,
+                    shape,
+                    count: 16,
+                    leaves: KnownLeaves::numbers(&vec![7; 16 * width]),
+                },
+                BUFFERS,
+            );
+            let [zero, len, nine] = [0, 16, 9].map(|n| b.constant(Class::Word, n));
+            let slice = BufferSlice::new(table, zero, len);
+            let written = b.buffer_replace(slice, zero, shape, &vec![nine; width]);
+            let sum = (0..u32::try_from(width).unwrap()).fold(zero, |sum, index| {
+                let field = b.buffer_field(Class::Word, shape, written.into(), index);
+                b.binary(Binary::Add, sum, field)
+            });
+            b.ret(&[sum]);
+        });
+        let config = fixed_heap(64, 2048);
+        let legalized = legalize(&p, config).unwrap();
+        let evaluation = run(&legalized, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(9 * width)]);
+        assert_eq!(
+            calls_to(&legalized, &evaluation, "seq.own"),
+            u64::from(width > 2)
+        );
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
+/// A short copy still leaves room for an append.
+#[test]
+fn appending_after_a_short_replacement_reuses_the_copy() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let shape = b.shape(&[byte]);
+        let table = known_bytes(b, shape, b"abcdefgh");
+        let zero = b.constant(Class::Word, 0);
+        let len = b.constant(Class::Word, 8);
+        let nine = b.constant(byte, 9);
+        let slice = BufferSlice::new(table, zero, len);
+        let [copy, from] = b.buffer_replace(slice, zero, shape, &[nine]);
+        let longer = b.buffer_append(BufferSlice::new(copy, from, len), shape, &[nine]);
+        let first = b.buffer_field(byte, shape, longer.into(), 0);
+        let answer = b.convert(Class::Word, first);
+        b.ret(&[answer]);
+    });
+    let config = fixed_heap(64, 512);
+    let legalized = legalize(&p, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(9u8)]);
+    assert_eq!(calls_to(&legalized, &evaluation, "nat.allocate"), 1);
+    no_live_objects(&legalized, &evaluation, config);
 }
 
 /// A list that is copied so that an element can be replaced starts at the
@@ -3597,7 +4040,7 @@ fn reuses_a_discarded_prefix_for_a_private_queue() {
                 no_live_objects(&program, &evaluation, config);
                 assert_eq!(
                     calls_to(&program, &evaluation, "seq.grow"),
-                    1 + u64::from(!inline_small || shared || remaining > 4)
+                    u64::from(!inline_small) + u64::from(!inline_small || shared || remaining > 4)
                 );
             }
         }
@@ -3638,7 +4081,7 @@ fn skips_empty_list_copies_when_code_space_permits() {
 
 #[test]
 fn extends_managed_lists_inline_only_at_a_private_claim_boundary() {
-    for (shortened, shared) in [(false, false), (true, false), (false, true)] {
+    for (shortened, shared) in [(false, false), (true, false), (false, true), (true, true)] {
         let (mut source, main) = test_support::program("main");
         source.define(main, |b, _| {
             let word = Class::Word;
@@ -3668,6 +4111,10 @@ fn extends_managed_lists_inline_only_at_a_private_claim_boundary() {
         let evaluation = run(&program, main, &[], 64);
         assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
         no_live_objects(&program, &evaluation, config);
+        assert_eq!(
+            calls_to(&program, &evaluation, "seq.grow"),
+            u64::from(shared)
+        );
         assert_eq!(
             calls_to(&program, &evaluation, "seq.after"),
             1 + u64::from(shortened || shared)

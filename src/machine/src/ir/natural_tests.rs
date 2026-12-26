@@ -2315,3 +2315,47 @@ fn block_below_a_mapping_lies_in_the_heap() {
     let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
     assert!(evaluation.mappings.is_empty());
 }
+
+/// The last byte of a request picks its size list. The next byte
+/// needs another word, even at the end of the last list.
+#[test]
+fn takes_whole_words_from_the_matching_size_list() {
+    for bits in [32, 64] {
+        let word = u64::from(bits / 8);
+        let conf = growing_heap(bits);
+        let (mut p, lib, allocate) = allocating(conf);
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let mut checks = Vec::new();
+            for words in [1, 2, 32] {
+                let first = b.constant(WORD, (words - 1) * word + 1);
+                let last = b.constant(WORD, words * word);
+                let next = b.constant(WORD, words * word + 1);
+                let block = b.call_one(allocate, &[first]);
+                b.call(lib.release, &[block]);
+                let other = b.call_one(allocate, &[next]);
+                let again = b.call_one(allocate, &[last]);
+                checks.push(b.compare(Relation::Equal, block, again));
+                b.call(lib.release, &[again]);
+                b.call(lib.release, &[other]);
+            }
+            let passed = all(b, &checks);
+            b.ret(&[passed]);
+        });
+        returns_one(&p, check, conf);
+    }
+}
+
+/// Neither zero nor a request whose block size would wrap has a size list.
+#[test]
+fn requests_outside_the_size_lists_still_check_the_capacity() {
+    for bits in [32, 64] {
+        let conf = growing_heap(bits);
+        let (p, _, allocate) = allocating(conf);
+        let zero = run(&p, allocate, &[BigUint::from(0u8)], bits);
+        assert!(zero.evaluation.returned().is_some());
+        let max = u64::MAX >> (64 - bits);
+        let huge = run(&p, allocate, &[BigUint::from(max)], bits);
+        assert_eq!(huge.evaluation.halted().unwrap(), [BigUint::from(2u8)]);
+    }
+}

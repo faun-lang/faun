@@ -224,9 +224,10 @@ type WriteOut = fn(&Program) -> Option<Program>;
 
 /// These run after reduction, so that each one measures the code that will
 /// really run.
-const ROUNDS: [(&str, WriteOut); 3] = [
+const ROUNDS: [(&str, WriteOut); 4] = [
     ("in-range", super::in_range::in_range),
     ("short-calls", super::short_calls::short_calls),
+    ("recurrence", super::recurrence::carry),
     ("unroll", super::unroll::unroll),
 ];
 
