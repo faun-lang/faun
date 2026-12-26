@@ -60,7 +60,12 @@ pub(crate) fn agreed(source: &Program) -> Option<Program> {
 /// by the value read, where every write to the field has the same constant.
 #[must_use]
 pub(super) fn agreed_fields(source: &Program) -> Vec<Option<u64>> {
-    if takes_objects(source) {
+    if takes_objects(source)
+        || !source
+            .ops
+            .iter()
+            .any(|op| matches!(op, Op::BufferField { .. }))
+    {
         return vec![None; source.values_count()];
     }
     Facts::of(source).constants()
@@ -87,12 +92,15 @@ struct Facts<'a> {
     /// Whether each value is a parameter, result or field read that other
     /// values reach. This leaves out values that are already constants.
     reached: Vec<bool>,
-    results: Vec<Vec<Known>>,
+    /// Slots after the ordinary values hold function results and element fields.
+    results: Vec<std::ops::Range<usize>>,
+    /// A copy from one slot to another. These are the only constraints
+    /// that can change their answer after the first walk.
+    copies: Vec<(usize, usize)>,
     /// The values written to each element field, by the type of the buffer.
-    fields: HashMap<(TypeId, usize), Known>,
+    fields: HashMap<(TypeId, usize), usize>,
     /// The same for the program's static lists, which have a shape but no type.
     statics: HashMap<(ShapeId, usize), Known>,
-    changed: bool,
 }
 
 fn static_fields(source: &Program) -> HashMap<(ShapeId, usize), Known> {
@@ -133,20 +141,23 @@ struct Leaving<'a> {
 
 impl<'a> Facts<'a> {
     fn of(source: &'a Program) -> Self {
+        let mut count = source.values_count();
         let results = source
             .functions
             .iter()
             .map(|function| {
-                let count = source.signature(function.returns.classes()).len();
-                let body = function.body();
-                vec![body.map_or(Known::Varies, |_| Known::Open); count]
+                let start = count;
+                count += function.returns.classes().len();
+                start..count
             })
-            .collect();
-        let mut values = vec![Known::Open; source.values_count()];
+            .collect::<Vec<_>>();
+        let mut values = vec![Known::Open; count];
         for (id, function) in source.functions.iter_enumerated() {
-            if let Some(body) = function.body()
-                && !reshapable(source, id)
-            {
+            let Some(body) = function.body() else {
+                values[results[id.index()].clone()].fill(Known::Varies);
+                continue;
+            };
+            if !reshapable(source, id) {
                 for &param in source.params(body) {
                     values[param.index()] = Known::Varies;
                 }
@@ -159,27 +170,13 @@ impl<'a> Facts<'a> {
             results,
             fields: HashMap::default(),
             statics: static_fields(source),
-            changed: false,
+            copies: Vec::new(),
         }
     }
 
     /// Returns the constant for each parameter, result and field read that
     /// always has the same one.
     fn constants(mut self) -> Vec<Option<u64>> {
-        while self.sweep() {}
-        self.values
-            .iter()
-            .zip(&self.reached)
-            .map(|(&known, &reached)| match known {
-                Known::Always(number) if reached => Some(number),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Follows every value once more. Returns whether anything new was found.
-    fn sweep(&mut self) -> bool {
-        self.changed = false;
         for (function, declared) in self.source.functions.iter_enumerated() {
             if let Some(body) = declared.body() {
                 let leaving = Leaving {
@@ -191,23 +188,50 @@ impl<'a> Facts<'a> {
                 self.region(body, leaving);
             }
         }
-        self.changed
+        // Each slot can change at most twice, from Open to Always and
+        // then to Varies. A slot that varies can never be constant again.
+        let values = &mut self.values;
+        loop {
+            let mut changed = false;
+            self.copies.retain(|&(from, to)| {
+                let was = values[to];
+                let now = was.meet(values[from]);
+                changed |= now != was;
+                values[to] = now;
+                now != Known::Varies
+            });
+            if !changed {
+                break;
+            }
+        }
+        values
+            .iter()
+            .zip(&self.reached)
+            .map(|(&known, &reached)| match known {
+                Known::Always(number) if reached => Some(number),
+                _ => None,
+            })
+            .collect()
     }
 
-    /// Records that `known` reaches `value`.
-    fn reach(&mut self, value: ValueId, known: Known) {
-        let was = self.values[value.index()];
-        let now = was.meet(known);
+    fn copy(&mut self, from: usize, to: usize) {
+        let known = self.values[to].meet(self.values[from]);
+        self.values[to] = known;
+        if known != Known::Varies && from != to {
+            self.copies.push((from, to));
+        }
+    }
+
+    fn reach(&mut self, value: ValueId, from: usize) {
         self.reached[value.index()] = true;
-        self.values[value.index()] = now;
-        self.changed |= now != was;
+        self.copy(from, value.index());
     }
 
     /// Records that each of `by` reaches the value at the same position in
     /// `values`.
     fn reach_all(&mut self, values: &[ValueId], by: &[ValueId]) {
         for (&value, &by) in values.iter().zip(by) {
-            self.reach(value, self.values[by.index()]);
+            self.reach(value, by.index());
         }
     }
 
@@ -215,15 +239,6 @@ impl<'a> Facts<'a> {
     fn enter(&mut self, function: FunctionId, args: &[ValueId]) {
         if let Some(body) = self.source.function(function).body() {
             self.reach_all(self.source.params(body), args);
-        }
-    }
-
-    /// Records that `function` can return `by`.
-    fn answer(&mut self, function: FunctionId, by: &[Known]) {
-        for (result, &known) in self.results[function.index()].iter_mut().zip(by) {
-            let now = result.meet(known);
-            self.changed |= now != *result;
-            *result = now;
         }
     }
 
@@ -258,8 +273,8 @@ impl<'a> Facts<'a> {
             }
             Op::Call { function, args, .. } => {
                 self.enter(function, self.source.values(args));
-                for (at, &result) in results.iter().enumerate() {
-                    self.reach(result, self.results[function.index()][at]);
+                for (&result, from) in results.iter().zip(self.results[function.index()].clone()) {
+                    self.reach(result, from);
                 }
             }
             _ if self.list(op, results) => {}
@@ -281,13 +296,16 @@ impl<'a> Facts<'a> {
                 shape,
                 ..
             } => {
-                self.reach(results[0], self.field(buffer, shape, index));
+                self.read_field(results[0], buffer, shape, index);
                 return true;
             }
             // A write through the address could store anything.
             Op::BufferAt { buffer, shape, .. } => {
                 for at in 0..self.source.shaped(shape).len() {
-                    self.write_field(buffer, at, Known::Varies);
+                    for &ty in self.source.types.members(&self.held_as(buffer)) {
+                        let target = self.field(ty, at);
+                        self.values[target] = Known::Varies;
+                    }
                 }
                 return false;
             }
@@ -300,7 +318,12 @@ impl<'a> Facts<'a> {
             _ => return false,
         };
         let operands = self.source.values(operands);
-        self.write(results[0], &operands[before_fields..]);
+        for &ty in self.source.types.members(&self.held_as(results[0])) {
+            for (at, field) in operands[before_fields..].iter().enumerate() {
+                let target = self.field(ty, at);
+                self.copy(field.index(), target);
+            }
+        }
         if keeps_start {
             self.keep_start(results[1], operands[1]);
         }
@@ -310,40 +333,37 @@ impl<'a> Facts<'a> {
     /// Records the start of a list after an update. An update in place keeps
     /// the start, and a copy starts at zero.
     fn keep_start(&mut self, result: ValueId, start: ValueId) {
-        self.reach(result, Known::Always(0));
-        self.reach(result, self.values[start.index()]);
+        self.values[result.index()] = Known::Always(0);
+        self.reach(result, start.index());
     }
 
-    /// Returns what is written to field `index` of the elements in `buffer`.
-    fn field(&self, buffer: ValueId, shape: ShapeId, index: u32) -> Known {
+    fn read_field(&mut self, to: ValueId, buffer: ValueId, shape: ShapeId, index: u32) {
         let index = usize::try_from(index).expect("a field of a shape");
-        let held = self.held_as(buffer);
-        let written = held.iter().map(|&ty| self.fields.get(&(ty, index)));
-        written
-            .chain([self.statics.get(&(shape, index))])
-            .flatten()
-            .fold(Known::Open, |all, &known| all.meet(known))
-    }
-
-    fn held_as(&self, buffer: ValueId) -> Vec<TypeId> {
-        let class = self.source.class(buffer);
-        let ty = class.object_type().expect("a buffer has a type");
-        self.source.types.members(&ty).to_vec()
-    }
-
-    fn write(&mut self, buffer: ValueId, fields: &[ValueId]) {
-        for (at, field) in fields.iter().enumerate() {
-            self.write_field(buffer, at, self.values[field.index()]);
+        self.values[to.index()] = self
+            .statics
+            .get(&(shape, index))
+            .copied()
+            .unwrap_or(Known::Open);
+        self.reached[to.index()] = true;
+        for &ty in self.source.types.members(&self.held_as(buffer)) {
+            let from = self.field(ty, index);
+            self.copy(from, to.index());
         }
     }
 
-    fn write_field(&mut self, buffer: ValueId, at: usize, known: Known) {
-        for ty in self.held_as(buffer) {
-            let field = self.fields.entry((ty, at)).or_insert(Known::Open);
-            let now = field.meet(known);
-            self.changed |= now != *field;
-            *field = now;
-        }
+    fn field(&mut self, ty: TypeId, at: usize) -> usize {
+        *self.fields.entry((ty, at)).or_insert_with(|| {
+            let slot = self.values.len();
+            self.values.push(Known::Open);
+            slot
+        })
+    }
+
+    fn held_as(&self, buffer: ValueId) -> TypeId {
+        self.source
+            .class(buffer)
+            .object_type()
+            .expect("a buffer has a type")
     }
 
     fn leave(&mut self, Terminator { exit, values, .. }: Terminator, leaving: Leaving<'a>) {
@@ -353,16 +373,19 @@ impl<'a> Facts<'a> {
             Exit::Continue => self.reach_all(leaving.continued, values),
             Exit::Break => self.reach_all(leaving.broken, values),
             Exit::Return => {
-                let known: Vec<_> = values
+                for (value, to) in values
                     .iter()
-                    .map(|value| self.values[value.index()])
-                    .collect();
-                self.answer(leaving.function, &known);
+                    .zip(self.results[leaving.function.index()].clone())
+                {
+                    self.copy(value.index(), to);
+                }
             }
             Exit::TailCall(called) => {
                 self.enter(called, values);
-                let known = self.results[called.index()].clone();
-                self.answer(leaving.function, &known);
+                let answers = self.results[leaving.function.index()].clone();
+                for (from, to) in self.results[called.index()].clone().zip(answers) {
+                    self.copy(from, to);
+                }
             }
         }
     }
