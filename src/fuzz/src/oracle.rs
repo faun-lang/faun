@@ -235,6 +235,20 @@ pub(crate) struct Sizes {
     pub(crate) large: u64,
 }
 
+impl Sizes {
+    pub(crate) const fn one(size: u64) -> Self {
+        Self {
+            small: size,
+            large: size,
+        }
+    }
+
+    fn each(self) -> impl Iterator<Item = u64> {
+        let larger = (self.large != self.small).then_some(self.large);
+        std::iter::once(self.small).chain(larger)
+    }
+}
+
 /// A program in its own directory, with the images built from it so far.
 pub(crate) struct Subject {
     directory: PathBuf,
@@ -281,7 +295,7 @@ impl Oracle {
     pub(crate) fn check(&self, directory: &Path, source: &str, sizes: Sizes) -> Report {
         let mut subject = Subject::new(directory, source);
         let mut report = Report::default();
-        for size in [sizes.small, sizes.large] {
+        for size in sizes.each() {
             let Some((reference, expected)) = self.expected(&mut subject, size, &mut report) else {
                 continue;
             };
@@ -312,6 +326,16 @@ impl Oracle {
                 .extend(self.live_difference(&subject, reference, size, &agreed));
         }
         report
+    }
+
+    /// What each pass that changes what the program at `source` does left it
+    /// doing, evaluated by this command run again.
+    pub(crate) fn blamed(&self, source: &Path, schedule: Schedule, size: u64) -> String {
+        let mut command = reference::evaluator("blame", source, schedule, size, self.limits);
+        finished(&mut command, 5 * self.patience).map_or_else(
+            || "timed out".to_owned(),
+            |done| String::from_utf8_lossy(&done.stdout).into_owned(),
+        )
     }
 
     /// Compares the numbers of heap blocks claimed at exit, for interpreters

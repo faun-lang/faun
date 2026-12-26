@@ -4,7 +4,9 @@
 
 use super::cells::{Scene, Shown};
 use super::{Generator, Scope};
-use crate::program::{Declared, Expr, Kind, Pattern, SIZE, Ty, constructor_name};
+use crate::program::{
+    Binding, Declared, Expr, Kind, Line, Pattern, SIZE, Ty, constructor_name, render,
+};
 
 /// UTF-8 text immediately below, at, and above the inline limits.
 pub(super) const NEAR_INLINE: [&str; 12] = [
@@ -63,6 +65,34 @@ impl Generator {
             self.named(&mut scene, longer, Shown::Yes);
         }
         scene
+    }
+
+    /// A string with a few values in it, each bound on a line above where
+    /// what computes it cannot stand in a string.
+    pub(super) fn template(&mut self, scope: &Scope, depth: usize) -> Expr {
+        const BETWEEN: [&str; 9] = ["", "", " ", ", ", ": ", "\u{e9}", "\\n", "a", "abcdefgh"];
+        let count = 1 + self.rng.below(3);
+        let texts = (0..=count).map(|_| *self.rng.pick(&BETWEEN)).collect();
+        let mut lines = Vec::new();
+        let values = (0..count)
+            .map(|_| {
+                let ty = self.types().any(1);
+                let value = self.expr(&ty, scope, depth - 1).typed(&self.types);
+                if !render(&value, 0).contains(['"', '{', '\n']) {
+                    return value;
+                }
+                let name = self.name("i");
+                let bound = Expr::var(&name, ty);
+                let pattern = Pattern::Bind(name);
+                lines.push(Line::Bind(Binding { pattern, value }));
+                bound
+            })
+            .collect();
+        let template = Expr::new(Ty::Str, Kind::Template(texts, values));
+        if lines.is_empty() {
+            return template;
+        }
+        Expr::new(Ty::Str, Kind::Block(lines, Box::new(template)))
     }
 
     fn crosses_inline_limit(&mut self) -> Scene {

@@ -2,7 +2,12 @@
 //! add one, write an entry with its source text and a function that returns its
 //! operands for a wanted type.
 
-use crate::program::{Ty, Word};
+mod containers;
+mod floats;
+mod lists;
+mod numbers;
+
+use crate::program::{Container, Declared, Float, Ty, Word};
 use crate::rng::Rng;
 
 /// An operand of an entry.
@@ -49,8 +54,18 @@ pub(crate) struct Entry {
 /// Chooses the types an entry leaves open, such as a mapped list's elements.
 pub(crate) struct Types<'a> {
     pub(crate) rng: &'a mut Rng,
-    /// The number of types the program declares.
-    pub(crate) declared: usize,
+    /// The types the program declares.
+    pub(crate) declared: &'a [Declared],
+    pub(crate) palette: Palette,
+}
+
+/// Which of the types that few programs need a program has.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Palette {
+    pub(crate) containers: bool,
+    pub(crate) floats: bool,
+    /// Whether what is generated is for any type, [`Ty::Open`].
+    pub(crate) open: bool,
 }
 
 impl Types<'_> {
@@ -68,7 +83,16 @@ impl Types<'_> {
 
     /// Any type, nested at most `depth` deep.
     pub(crate) fn any(&mut self, depth: usize) -> Ty {
-        let named = 12 * usize::from(self.declared > 0);
+        if self.palette.open && self.rng.chance(25) {
+            return Ty::Open;
+        }
+        if self.palette.floats && self.rng.chance(14) {
+            return Ty::Float(self.float());
+        }
+        if self.palette.containers && depth > 0 && self.rng.chance(12) {
+            return self.held(depth - 1);
+        }
+        let named = 12 * usize::from(!self.declared.is_empty());
         let nested = usize::from(depth > 0);
         let weights = [
             30,
@@ -86,12 +110,9 @@ impl Types<'_> {
             0 => Ty::Nat,
             1 => Ty::Word(self.word()),
             2 => Ty::Bool,
-            3 => Ty::Named(self.rng.below(self.declared)),
+            3 => Ty::Named(self.rng.below(self.declared.len())),
             4 => Ty::list(self.any(depth - 1)),
-            5 => {
-                let parts = 2 + self.rng.below(2);
-                Ty::Tuple((0..parts).map(|_| self.any(depth - 1)).collect())
-            }
+            5 => self.tuple(depth - 1),
             6 => Ty::result(self.any(depth - 1)),
             7 => Ty::Int,
             8 => Ty::Str,
@@ -102,8 +123,49 @@ impl Types<'_> {
         }
     }
 
+    fn tuple(&mut self, depth: usize) -> Ty {
+        let parts = 2 + self.rng.below(2);
+        Ty::Tuple((0..parts).map(|_| self.any(depth)).collect())
+    }
+
+    /// A map, whose values nest at most `depth` deep, or a set.
+    fn held(&mut self, depth: usize) -> Ty {
+        let container = self.container();
+        let key = self.key(container);
+        if self.rng.chance(55) {
+            Ty::map(container, key, self.any(depth))
+        } else {
+            Ty::set(container, key)
+        }
+    }
+
     pub(crate) fn element(&mut self) -> Ty {
         self.any(1)
+    }
+
+    pub(crate) fn float(&mut self) -> Float {
+        *self.rng.pick(&[Float::F32, Float::F64])
+    }
+
+    pub(crate) fn container(&mut self) -> Container {
+        *self.rng.pick(&[Container::Inserted, Container::Sorted])
+    }
+
+    /// A type that can be a key of `container`.
+    pub(crate) fn key(&mut self, container: Container) -> Ty {
+        for _ in 0..4 {
+            let key = match self.rng.below(12) {
+                0..=2 => self.number(),
+                3..=5 => Ty::Str,
+                6 => Ty::Int,
+                7 => Ty::Tuple(vec![self.number(), Ty::Str]),
+                _ => self.any(1),
+            };
+            if key.is_key(container, self.declared) {
+                return key;
+            }
+        }
+        Ty::Nat
     }
 }
 
@@ -195,9 +257,10 @@ fn fitted(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
 }
 
 fn compared(wanted: &Ty, types: &mut Types<'_>) -> Option<Vec<Slot>> {
-    let number = match types.rng.below(5) {
+    let number = match types.rng.below(6) {
         0 => Ty::Int,
         1 => Ty::Str,
+        2 => types.key(Container::Sorted),
         _ => types.number(),
     };
     (*wanted == Ty::Bool).then(|| vec![value(&number), value(&number)])
@@ -229,12 +292,13 @@ fn tested(wanted: &Ty, types: &mut Types<'_>, result: &Ty) -> Option<Vec<Slot>> 
 }
 
 fn summed(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
-    wanted.is_number().then(|| vec![list_of(wanted)])
+    let is_added = wanted.is_number() || matches!(wanted, Ty::Int | Ty::Float(_));
+    is_added.then(|| vec![list_of(wanted)])
 }
 
-fn smallest(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
+fn smallest(wanted: &Ty, types: &mut Types<'_>) -> Option<Vec<Slot>> {
     wanted
-        .is_number()
+        .is_key(Container::Sorted, types.declared)
         .then(|| vec![list_of(wanted), value(wanted)])
 }
 
@@ -325,8 +389,9 @@ fn same_list(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
     Some(vec![value(wanted)])
 }
 
-fn sorted(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
-    element_of(wanted)?.is_number().then(|| vec![value(wanted)])
+fn sorted(wanted: &Ty, types: &mut Types<'_>) -> Option<Vec<Slot>> {
+    let is_ordered = element_of(wanted)?.is_key(Container::Sorted, types.declared);
+    is_ordered.then(|| vec![value(wanted)])
 }
 
 fn cut(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
@@ -496,7 +561,27 @@ fn stringified(wanted: &Ty, types: &mut Types<'_>) -> Option<Vec<Slot>> {
     (*wanted == Ty::Str).then(|| vec![value(&shown)])
 }
 
-pub(crate) const ENTRIES: &[Entry] = &[
+/// One of the library's entries.
+pub(crate) fn any_entry(rng: &mut Rng) -> &'static Entry {
+    let mut at = rng.below(TABLES.iter().map(|table| table.len()).sum());
+    for table in TABLES {
+        match table.get(at) {
+            Some(entry) => return entry,
+            None => at -= table.len(),
+        }
+    }
+    unreachable!("the number is below the number of entries")
+}
+
+pub(crate) const TABLES: [&[Entry]; 5] = [
+    ENTRIES,
+    containers::ENTRIES,
+    floats::ENTRIES,
+    lists::ENTRIES,
+    numbers::ENTRIES,
+];
+
+const ENTRIES: &[Entry] = &[
     entry("({0} + {1})", arithmetic),
     entry("({0} - {1})", arithmetic),
     entry("({0} * {1})", arithmetic),
