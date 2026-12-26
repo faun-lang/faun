@@ -329,16 +329,6 @@ impl<'a> Lowering<'a> {
         (result == Some(Place::Register(right)) && left != right).then_some(left)
     }
 
-    /// The number `value` is, where a constant writes it. A call's later
-    /// results carry an integer immediate too: their place, not their value.
-    fn constant(&self, value: VReg) -> Option<u64> {
-        let definition = self.selected.instructions[self.code.uses.definition(value)?];
-        match (definition.opcode, definition.immediate) {
-            (Opcode::Constant, Immediate::Integer(number)) => Some(number),
-            _ => None,
-        }
-    }
-
     /// The number `value` is, where a float constant loaded it into `reg`
     /// for this reader alone, which then reads it from memory.
     fn fold_float_constant(&mut self, value: VReg, reg: Reg) -> Option<u64> {
@@ -412,13 +402,13 @@ impl<'a> Lowering<'a> {
     }
 
     fn is_only_zero(&self, value: VReg) -> bool {
-        self.constant(value) == Some(0) && self.code.uses.operand_reads(value) == 1
+        self.code.constant(value) == Some(0) && self.code.uses.operand_reads(value) == 1
     }
 
     /// A constant read once can be folded into its reader: the register is
     /// written for that reader alone.
     fn is_unique_constant(&self, value: VReg) -> bool {
-        self.constant(value).is_some() && self.code.uses.operand_reads(value) == 1
+        self.code.constant(value).is_some() && self.code.uses.operand_reads(value) == 1
     }
 
     /// Writes `dst = dst op right`, with `right` as an immediate if it is a
@@ -1252,7 +1242,7 @@ impl<'a> Lowering<'a> {
             .significant_bits(dividend)
             .max(self.significant_bits(divisor));
         let width = RegisterWidth::of(bits);
-        let may_be_zero = !nonzero && self.constant(divisor).is_none_or(|number| number == 0);
+        let may_be_zero = !nonzero && self.code.constant(divisor).is_none_or(|number| number == 0);
         let divide = |asm: &mut Assembler| {
             asm.xor_self(Reg::Rdx);
             asm.divide(by, width);

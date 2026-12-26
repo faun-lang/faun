@@ -104,6 +104,17 @@ pub struct Frame {
 }
 
 impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
+    /// The number `value` is, where a constant writes it. A call's later
+    /// results carry an integer immediate too: their place, not their value.
+    #[must_use]
+    pub fn constant(&self, value: VReg) -> Option<u64> {
+        let definition = self.selected.instructions[self.uses.definition(value)?];
+        match (definition.opcode, definition.immediate) {
+            (Opcode::Constant, Immediate::Integer(number)) => Some(number),
+            _ => None,
+        }
+    }
+
     /// Whether the program can have any number of calls in progress at once. If
     /// not, the size of its stack is known at compile time.
     #[must_use]

@@ -369,7 +369,7 @@ impl<'a> Lowering<'a> {
                 let candidate = match (inst.opcode, inst.immediate) {
                     (Opcode::Monus, Immediate::Bits(bits)) => {
                         operands.get(1).copied().filter(|&value| {
-                            self.constant(value).is_some_and(|number| {
+                            self.code.constant(value).is_some_and(|number| {
                                 add_immediate(
                                     number & crate::machine::mask(RegisterWidth::for_bits(bits)),
                                 )
@@ -381,7 +381,7 @@ impl<'a> Lowering<'a> {
                         Opcode::Add | Opcode::Subtract | Opcode::Equal | Opcode::Below,
                         Immediate::Bits(bits),
                     ) => operands.get(1).copied().filter(|&value| {
-                        self.constant(value).is_some_and(|number| {
+                        self.code.constant(value).is_some_and(|number| {
                             let mask = crate::machine::mask(RegisterWidth::for_bits(bits));
                             let number = number & mask;
                             add_immediate(number).is_some()
@@ -391,7 +391,7 @@ impl<'a> Lowering<'a> {
                     }),
                     (Opcode::And | Opcode::Or | Opcode::Xor, Immediate::Bits(bits)) => {
                         operands.get(1).copied().filter(|&value| {
-                            self.constant(value).is_some_and(|number| {
+                            self.code.constant(value).is_some_and(|number| {
                                 logical_immediate(number, RegisterWidth::for_bits(bits)).is_some()
                             })
                         })
@@ -399,15 +399,16 @@ impl<'a> Lowering<'a> {
                     (Opcode::Multiply, _) => operands
                         .get(1)
                         .copied()
-                        .filter(|&value| self.constant(value).and_then(multiplier).is_some()),
-                    (Opcode::ShiftUp | Opcode::ShiftDown, _) => operands
-                        .get(1)
-                        .copied()
-                        .filter(|&value| self.constant(value).is_some_and(|number| number < 64)),
+                        .filter(|&value| self.code.constant(value).and_then(multiplier).is_some()),
+                    (Opcode::ShiftUp | Opcode::ShiftDown, _) => {
+                        operands.get(1).copied().filter(|&value| {
+                            self.code.constant(value).is_some_and(|number| number < 64)
+                        })
+                    }
                     (Opcode::Store, _) => operands
                         .get(1)
                         .copied()
-                        .filter(|&value| self.constant(value) == Some(0)),
+                        .filter(|&value| self.code.constant(value) == Some(0)),
                     _ => None,
                 };
                 if let Some(value) = candidate
@@ -418,15 +419,6 @@ impl<'a> Lowering<'a> {
             }
         }
         folded
-    }
-
-    fn constant(&self, value: VReg) -> Option<u64> {
-        let definition = self.code.uses.definition(value)?;
-        let inst = self.selected.instructions[definition];
-        match (inst.opcode, inst.immediate) {
-            (Opcode::Constant, Immediate::Integer(number)) => Some(number),
-            _ => None,
-        }
     }
 
     /// Finds the blocks that end in a tail call. Such a call becomes a jump, so
@@ -705,7 +697,7 @@ impl<'a> Lowering<'a> {
         let right = |at: usize| -> Result<Result<Reg, u64>, String> {
             let value = operands[at];
             if self.folded[value.index()] {
-                Ok(Err(self.constant(value).expect("a folded constant")))
+                Ok(Err(self.code.constant(value).expect("a folded constant")))
             } else {
                 reg(at).map(Ok)
             }
