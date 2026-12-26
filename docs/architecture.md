@@ -74,6 +74,10 @@ it's worth doing. Make the decision at the first tier that has them all.
 
 - A list with one reader may still share its buffer with other lists. Barb can
   remove the list, and machine IR keeps the buffer safe for the other lists.
+- If every reader of a group sums the same field, [Barb](../src/barb/src/grouped.rs)
+  can add that field to a running total as each member arrives. It follows the
+  group through pairs, even when the pairs are sorted. The total is an ordinary
+  natural number. Machine IR uses its bounds to choose how to store it.
 - If a later pass has to work out from loads and branches that a loop is a
   fold, move the decision to Barb, where you can still see the recursive
   definition.

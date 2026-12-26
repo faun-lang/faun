@@ -222,6 +222,7 @@ const CLEANUP: &[Pass] = &[
 
 const LAST: &[Pass] = &[
     ("reclean", super::cleanup::cleanup),
+    ("grouped", super::grouped::reduce),
     // Cleanup would move what this writes past the change it is for.
     ("vacate", super::vacate::vacate),
 ];
