@@ -309,7 +309,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
     }
 }
 
-fn passed_ranges<R: Register>(terminator: Option<Terminator<R>>) -> [Range; 2] {
+const fn passed_ranges<R: Register>(terminator: Option<Terminator<R>>) -> [Range; 2] {
     match terminator {
         Some(Terminator::Jump { args, .. }) => [args, Range::EMPTY],
         Some(Terminator::Branch {

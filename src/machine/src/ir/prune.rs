@@ -194,7 +194,7 @@ fn sign_again(program: &mut Program, returned: &[bool]) {
     let source = std::mem::take(&mut program.signature);
     let signature = &mut program.signature;
     signature.reserve(source.len());
-    for function in program.functions.iter_mut() {
+    for function in &mut program.functions {
         function.params = append_range(signature, &source[function.params.range()]);
         let Returns::Values(returns) = function.returns else {
             continue;
@@ -253,10 +253,8 @@ impl Cut<'_> {
             } => {
                 let mut mask = self.read.read_of(program.values(run));
                 self.forward_shared(program, [then_region, else_region], run, &mut mask);
-                let kept = Kept {
-                    yielded: &mask,
-                    ..kept
-                };
+                let yielded = &mask;
+                let kept = Kept { yielded, ..kept };
                 self.region(program, then_region, kept);
                 self.region(program, else_region, kept);
                 program.results[at] = keep(program, run, kept.yielded);
