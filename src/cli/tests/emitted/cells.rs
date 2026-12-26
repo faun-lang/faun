@@ -180,6 +180,7 @@ fn deep_chain_is_given_up_in_no_stack() {
 /// elements.
 ///
 /// Reading a descriptor would need a second loop inside that one.
+/// The two multiplications find the ends of the range before the loop.
 #[test]
 fn buffer_release_walks_no_descriptor() {
     let emitted = Emitted::of(
@@ -197,7 +198,7 @@ fn buffer_release_walks_no_descriptor() {
     );
     let give = emitted.function("seq.give.0");
     assert_eq!(give.count(Pattern::Loop), 1, "{give:?}");
-    assert_eq!(give.count(Pattern::Binary(Binary::Mul)), 1, "{give:?}");
+    assert_eq!(give.count(Pattern::Binary(Binary::Mul)), 2, "{give:?}");
 }
 
 /// Each arm of `counted` changes one field of a node. The program keeps a list

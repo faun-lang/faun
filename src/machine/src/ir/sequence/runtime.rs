@@ -1477,33 +1477,76 @@ fn exchange(
     });
 }
 
-/// Takes or releases every claim in the elements `from..to`. `place` returns
-/// the address of an element.
+/// On 64-bit targets keep just two addresses across calls, saving a
+/// register and a multiplication per element. The shorter index loop
+/// saves code on small targets and fuel on WebAssembly for short runs.
 fn each_claim(
     b: &mut Builder<'_>,
-    claims: Claims,
+    runtime: Runtime,
     action: ClaimAction,
     layout: Element<'_>,
+    base: ValueId,
     Span { from, to }: Span,
-    place: &dyn Fn(&mut Builder<'_>, ValueId) -> ValueId,
 ) {
-    b.loop_(&[from], &[], |b, state| {
+    let stride = number(b, layout.form.step(layout.packed));
+    let address = |b: &mut Builder<'_>, index| {
+        let bytes = b.binary(Binary::Mul, index, stride);
+        byte_offset(b, base, bytes)
+    };
+    let walk = runtime.word_bits() == 64;
+    let (first, past) = if walk {
+        (address(b, from), address(b, to))
+    } else {
+        (from, to)
+    };
+    b.loop_(&[first], &[], |b, state| {
         let at = state[0];
-        let more = b.compare(Relation::Less, at, to);
-        b.exit_unless(more, |b| b.break_(&[]));
-        let element = place(b, at);
-        for ((offset, kind), last) in layout.claims() {
-            let at = Offset::Bytes(i32::try_from(offset).expect("checked object layout"));
-            let value = b.load(Width::Word, element, at);
-            match action {
-                ClaimAction::Release => claims.release(b, kind, value, last),
-                ClaimAction::Retain => claims.retain(b, kind, value, last.code),
-            }
+        if walk && matches!(action, ClaimAction::Retain) {
+            // The copy starts at zero. Its end can be one past the last byte.
+            let done = b.compare(Relation::Equal, at, past);
+            b.exit_if(done, |b| b.break_(&[]));
+        } else {
+            // A range of stale slots can have its ends reversed. Leave
+            // the header out of both addresses so neither can wrap.
+            let more = b.compare(Relation::Less, at, past);
+            b.exit_unless(more, |b| b.break_(&[]));
         }
-        let one = number(b, 1);
-        let next = b.binary(Binary::Add, at, one);
+        let slot = if walk { at } else { address(b, at) };
+        claim_element(b, runtime, action, layout, slot);
+        let next = if walk {
+            byte_offset(b, at, stride)
+        } else {
+            let one = number(b, 1);
+            b.binary(Binary::Add, at, one)
+        };
         b.continue_(&[next]);
     });
+}
+
+/// A copy starts at its first element. A release starts at the buffer.
+fn claim_element(
+    b: &mut Builder<'_>,
+    runtime: Runtime,
+    action: ClaimAction,
+    layout: Element<'_>,
+    slot: ValueId,
+) {
+    let element = match action {
+        ClaimAction::Release => {
+            let bytes = layout.header().words() * u64::from(runtime.word_bits() / 8);
+            let header = number(b, bytes);
+            byte_offset(b, slot, header)
+        }
+        ClaimAction::Retain => slot,
+    };
+    for ((offset, kind), last) in layout.claims() {
+        let at = Offset::Bytes(i32::try_from(offset).expect("checked object layout"));
+        let value = b.load(Width::Word, element, at);
+        match action {
+            ClaimAction::Release => runtime.claims.release(b, kind, value, last),
+            ClaimAction::Retain => runtime.claims.retain(b, kind, value, last.code),
+        }
+    }
 }
 
 /// The routines that take claims for the elements of one layout. They don't
@@ -1532,14 +1575,8 @@ pub(super) fn define_takers(
     };
     program.define(takers.claim, |b, args| {
         let (dest, count) = (args[0], args[1]);
-        let stride = number(b, element.form.step(element.packed));
         let span = Span::new(number(b, 0), count);
-        let place = |b: &mut Builder<'_>, at| {
-            let distance = b.binary(Binary::Mul, at, stride);
-            byte_offset(b, dest, distance)
-        };
-        let action = ClaimAction::Retain;
-        each_claim(b, runtime.claims, action, element, span, &place);
+        each_claim(b, runtime, ClaimAction::Retain, element, dest, span);
         b.ret(&[]);
     });
     define_carry(program, takers);
@@ -1561,22 +1598,9 @@ pub(super) fn define_walkers(
         carry,
         stale: program.declare(&format!("seq.stale.{n}"), &[A, W, W], &[]),
     };
-    let word_bits = runtime.word_bits();
     program.define(walkers.give, |b, args| {
-        let (object, span) = (args[0], Span::new(args[1], args[2]));
-        let stride = number(b, element.form.step(element.packed));
-        let place = |b: &mut Builder<'_>, at| {
-            element_at(
-                b,
-                object,
-                element.form.header(element.packed),
-                stride,
-                at,
-                word_bits,
-            )
-        };
-        let action = ClaimAction::Release;
-        each_claim(b, runtime.claims, action, element, span, &place);
+        let span = Span::new(args[1], args[2]);
+        each_claim(b, runtime, ClaimAction::Release, element, args[0], span);
         b.ret(&[]);
     });
     define_stale(program, walkers);

@@ -3216,6 +3216,51 @@ fn replacing_in_a_shared_list_of_buffers() {
     }
 }
 
+/// On a 64-bit target the loop carries an address. The shorter
+/// loop on a 32-bit target still multiplies the index by the stride.
+#[test]
+fn walks_claims_by_address_on_wide_targets() {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| replace_in_shared_suffix(b));
+    for bits in [32, 64] {
+        let program = legalize(&source, fixed_heap(bits, 2048)).unwrap();
+        validate(&program).unwrap();
+        for prefix in ["seq.claim.", "seq.give."] {
+            let (id, walker) = program
+                .functions
+                .iter_enumerated()
+                .find(|(_, f)| program.name(f.name).starts_with(prefix))
+                .unwrap();
+            let body = program
+                .every(walker.body().unwrap())
+                .find_map(|op| match *op {
+                    Op::Loop { body, .. } => Some(body),
+                    _ => None,
+                })
+                .unwrap();
+            let scales = program.every(body).any(|op| {
+                matches!(
+                    op,
+                    Op::Binary {
+                        op: Binary::Mul,
+                        ..
+                    }
+                )
+            });
+            assert_eq!(scales, bits == 32);
+            if prefix == "seq.give." {
+                // An empty intersection with stale slots can have its ends reversed.
+                for to in [1u8, 3] {
+                    let args = [0, 3, to].map(BigUint::from);
+                    let evaluation = run(&program, id, &args, bits);
+                    assert_eq!(evaluation.returned().unwrap(), &[]);
+                    assert_eq!(evaluation.counts.stores, 0);
+                }
+            }
+        }
+    }
+}
+
 /// A wide replacement goes through the shared routine. Two stores still
 /// use the start returned by the inline ownership check.
 #[test]
