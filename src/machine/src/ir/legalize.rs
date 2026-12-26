@@ -114,7 +114,8 @@ fn legalize_objects(
     // Recognition names regions in this exact program. Share it within
     // legalization, after claim placement has rebuilt the regions.
     let maps = super::reuse::maps(source);
-    let cells = CellPlan::of(source, config, report.is_some(), &maps);
+    let agreed_fields = super::agreed::agreed_fields(source);
+    let cells = CellPlan::of(source, config, report.is_some(), &maps, &agreed_fields);
     if let Some(report) = report.as_deref_mut() {
         report.objects(source, &cells, config);
     }
@@ -132,7 +133,10 @@ fn legalize_objects(
         &mut output,
         library,
         planned,
-        maps,
+        Recognition {
+            maps,
+            agreed_fields,
+        },
         config,
         divisors,
     )?;
@@ -148,6 +152,11 @@ fn legalize_objects(
     validate_between_passes(&output)
         .map_err(|error| format!("after natural legalization: {error}"))?;
     Ok(output)
+}
+
+struct Recognition {
+    maps: Maps,
+    agreed_fields: Vec<Option<u64>>,
 }
 
 struct Planned {
@@ -168,7 +177,10 @@ fn prepare_pass<'a>(
         owned,
         families,
     }: Planned,
-    maps: Maps,
+    Recognition {
+        maps,
+        agreed_fields,
+    }: Recognition,
     config: Config,
     divisors: BTreeMap<ValueId, Word>,
 ) -> Result<Pass<'a>, String> {
@@ -185,7 +197,7 @@ fn prepare_pass<'a>(
         take_sum: None,
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan, maps),
-        agreed_fields: super::agreed::agreed_fields(source),
+        agreed_fields,
         reserved: super::reserved::reserved(source, |s| shapes.plain(s)),
         copies: rustc_hash::FxHashMap::default(),
         blocks: RefCell::default(),

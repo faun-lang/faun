@@ -512,16 +512,29 @@ impl<'a> Tracer<'a> {
     }
 }
 
-/// Marks the loop parameters that some iteration passes on unchanged, directly
-/// or through an arm of a branch.
+#[derive(Clone, Copy, Default)]
+struct Forwarding {
+    /// Some path passes this parameter on, possibly through a branch.
+    kept: bool,
+    /// Some back edge passes something other than the parameter itself.
+    changed: bool,
+}
+
+/// How the loop forwards its parameters, and whether it contains another loop.
 ///
-/// A parameter that every iteration replaces is better in a register, because
-/// in the block it would be written and read back each time. If an arm passes a
-/// parameter on unchanged, the block saves that arm a write.
-fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) -> Vec<bool> {
+/// Prefer a register for a parameter replaced on every round. A block
+/// would need both a write and a read. If some path passes it on unchanged,
+/// the block can save that path a write.
+fn forwarding(
+    source: &Program,
+    regions: &[RegionId],
+    params: &[ValueId],
+) -> (Vec<Forwarding>, bool) {
+    let mut has_inner_loop = false;
     let mut answers = HashMap::default();
     for &region in regions {
         for (op, results) in source.walk(region) {
+            has_inner_loop |= matches!(op, Op::Loop { .. });
             if let Some((_, arms)) = op.branch() {
                 for (k, &result) in results.iter().enumerate() {
                     answers.insert(result, (arms, k));
@@ -529,7 +542,7 @@ fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) ->
             }
         }
     }
-    let mut kept = vec![false; params.len()];
+    let mut passed = vec![Forwarding::default(); params.len()];
     for &region in regions {
         if let Some(Terminator {
             exit: Exit::Continue,
@@ -538,11 +551,12 @@ fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) ->
         }) = source.region(region).terminator
         {
             for (at, (&arg, &param)) in source.values(values).iter().zip(params).enumerate() {
-                kept[at] |= passes_on(source, &answers, arg, param, PASSING_DEPTH);
+                passed[at].changed |= arg != param;
+                passed[at].kept |= passes_on(source, &answers, arg, param, PASSING_DEPTH);
             }
         }
     }
-    kept
+    (passed, has_inner_loop)
 }
 
 /// The number of nested branches that [`passes_on`] looks through.
@@ -1047,10 +1061,16 @@ impl FrameCalls {
             };
         }
         let regions = source.regions(body, Within::Loop);
-        let kept = kept_somewhere(source, &regions, params);
+        let (passed, has_inner_loop) = forwarding(source, &regions, params);
+        // Leave an unchanged parameter for steady to remove. Keeping it
+        // in a block forces a load each round. Keep an existing slot across
+        // inner loops, where holding it live can spill other values.
         let mut used = rustc_hash::FxHashSet::default();
         for (m, &start) in initial.iter().enumerate() {
-            if !held(source.class(params[m])) || !kept[m] {
+            if !held(source.class(params[m]))
+                || !passed[m].kept
+                || (!passed[m].changed && !has_inner_loop)
+            {
                 continue;
             }
             if let Some((&home, _)) = self
@@ -1075,7 +1095,9 @@ impl FrameCalls {
                 for &(param, word) in &plan.block_params {
                     if let Some(m) = params.iter().position(|&p| p == args[param])
                         && state[m].is_none()
-                        && kept[m]
+                        // A fixed argument needs no new slot just to carry it around the loop.
+                        && passed[m].kept
+                        && passed[m].changed
                         && held(source.class(params[m]))
                         && used.insert((own.at, word))
                     {
@@ -1394,5 +1416,87 @@ impl rewrite::Pass for FrameCalls {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOOP_REGISTERS, pass_in_frames};
+    use crate::ir::{Binary, Class, FunctionId, Layout, Op, Program, Relation, steady, validate};
+
+    // The first word counts, the second changes only on the first round,
+    // and every other word goes straight back to the start.
+    fn wide_loop(nested: bool) -> (Program, FunctionId) {
+        let (mut p, main) = Program::new("main");
+        p.bind_layout(Layout { word_bits: 64 }).unwrap();
+        let words = [Class::Word; LOOP_REGISTERS + 1];
+        let step = p.declare("step", &words, &words);
+        p.define(step, |b, args| {
+            let result = b.loop_(args, &words, |b, state| {
+                let zero = b.constant(Class::Word, 0);
+                let one = b.constant(Class::Word, 1);
+                let limit = if nested {
+                    b.loop_(&[], &[Class::Word], |b, _| b.break_(&[state[2]]))[0]
+                } else {
+                    state[2]
+                };
+                let done = b.compare(Relation::Equal, state[0], limit);
+                b.exit_if(done, |b| b.break_(state));
+                let first = b.compare(Relation::Equal, state[0], zero);
+                let mut next = state.to_vec();
+                next[0] = b.binary(Binary::Add, state[0], one);
+                next[1] = b.if_(
+                    first,
+                    &[Class::Word],
+                    |b| b.yield_(&[one]),
+                    |b| b.yield_(&[state[1]]),
+                )[0];
+                b.continue_(&next);
+            });
+            b.ret(&result);
+        });
+        p.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            let one = b.constant(Class::Word, 1);
+            let result = b.loop_(&[zero], &[Class::Word], |b, state| {
+                let mut args = [one; LOOP_REGISTERS + 1];
+                args[0] = state[0];
+                let answers = b.call(step, &args);
+                b.break_(&answers[..1]);
+            });
+            b.ret(&result);
+        });
+        (p, step)
+    }
+
+    fn loads_per_round(nested: bool) -> usize {
+        let (p, step) = wide_loop(nested);
+        let framed = pass_in_frames(&p, 2, 1).unwrap();
+        let ready = steady(&framed);
+        validate(&ready).unwrap();
+        let entry = ready.function(step).body().unwrap();
+        let body = ready
+            .walk(entry)
+            .find_map(|(op, _)| match *op {
+                Op::Loop { body, .. } => Some(body),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(ready.region(body).params.len(), 1);
+        ready
+            .ops(body)
+            .iter()
+            .filter(|op| matches!(op, Op::Load { .. }))
+            .count()
+    }
+
+    #[test]
+    fn loads_only_the_partly_forwarded_word_each_round() {
+        assert_eq!(loads_per_round(false), 1);
+    }
+
+    #[test]
+    fn keeps_existing_slots_across_inner_loops() {
+        assert_eq!(loads_per_round(true), LOOP_REGISTERS);
     }
 }

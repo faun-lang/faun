@@ -71,6 +71,10 @@ Locations don't affect the code that is generated.
 
 - A list with one reader may still share its buffer with other lists. Barb can
   remove the list, and machine IR keeps the buffer safe for the other lists.
+- If every reader of a group sums the same field, [Barb](../src/barb/src/grouped.rs)
+  can add that field to a running total as each member arrives. It follows the
+  group through pairs, even when the pairs are sorted. The total is an ordinary
+  natural number. Machine IR uses its bounds to choose how to store it.
 - Splitting a task where it waits belongs to Barb, which can see effects,
   recursion and the locals that are read afterwards. The library implements the
   rest of [tasks](tasks.md).

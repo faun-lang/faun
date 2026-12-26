@@ -825,7 +825,8 @@ impl Program {
         id
     }
 
-    /// The replacement type must have the same constructor structure.
+    /// Existing constants must still decode, and every writer and reader
+    /// of the field must agree on its new type.
     pub(super) fn retype_field(&mut self, ctor: CtorId, at: usize, ty: TypeId) {
         self.redefined();
         let Ctor { owner, fields, .. } = self.ctors[ctor];

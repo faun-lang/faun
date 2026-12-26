@@ -205,18 +205,17 @@ const REDUCTION: &[Pass<Lowered>] = &[
     }),
 ];
 
-/// The passes of [`REDUCTION`] that run again after loops are unrolled. The
-/// others would find too little to be worth their time.
-const AFTER_WRITING_OUT: [&str; 8] = [
-    "simplify",
-    "steady-words",
-    "common",
-    "prune",
-    "unread-params",
-    "join-ifs",
-    "thread",
-    "guarded-naturals",
-];
+/// Which passes of [`REDUCTION`] find enough work after writing out
+/// calls and loops to run a second time.
+fn repeat_after_writing_out(name: &str, word_bits: u16) -> bool {
+    match name {
+        "simplify" | "steady-words" | "common" | "prune" | "unread-params" | "join-ifs" => true,
+        // On 32-bit targets, threading the newly adjacent branches
+        // again saves tests. On 64-bit targets it rarely changes code.
+        "thread" => word_bits == 32,
+        _ => false,
+    }
+}
 
 /// A pass that writes out some of a program's loops or calls, or returns `None`
 /// if none is worth it.
@@ -224,11 +223,10 @@ type WriteOut = fn(&Program) -> Option<Program>;
 
 /// These run after reduction, so that each one measures the code that will
 /// really run.
-const ROUNDS: [(&str, WriteOut); 4] = [
+const ROUNDS: [(&str, WriteOut); 3] = [
     ("in-range", super::in_range::in_range),
     ("short-calls", super::short_calls::short_calls),
     ("recurrence", super::recurrence::carry),
-    ("unroll", super::unroll::unroll),
 ];
 
 pub(crate) fn pass_names() -> impl Iterator<Item = &'static str> {
@@ -236,7 +234,13 @@ pub(crate) fn pass_names() -> impl Iterator<Item = &'static str> {
     named(SHAPES)
         .chain(named(REDUCTION))
         .chain(ROUNDS.map(|(name, _)| name))
-        .chain(["reduce", "accumulate", "signed-words"])
+        .chain([
+            "flat-rows",
+            "unroll",
+            "reduce",
+            "accumulate",
+            "signed-words",
+        ])
 }
 
 /// Optimizes a program that has been validated.
@@ -297,9 +301,24 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
         }
         watch(name, &program);
     }
+    if program.word().bits() == 64
+        && let Some(flat) = super::flat_rows::flatten(&program, machine.longest_list)
+    {
+        program = flat;
+        is_written_out = true;
+    }
+    watch("flat-rows", &program);
+    // A small inner dimension is still a counted builder until unrolling.
+    if ample_word(&program).is_some()
+        && let Some(written) = super::unroll::unroll(&program)
+    {
+        program = written;
+        is_written_out = true;
+    }
+    watch("unroll", &program);
     if is_written_out {
         for (name, pass) in REDUCTION {
-            if AFTER_WRITING_OUT.contains(name) {
+            if repeat_after_writing_out(name, program.word().bits()) {
                 program = pass(program, &machine);
             }
         }

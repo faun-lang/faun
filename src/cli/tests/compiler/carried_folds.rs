@@ -60,6 +60,44 @@ fn folds_lines_as_they_are_read() {
     assert_eq!((status, &*written), (0, "Error(Other(5))\n"));
 }
 
+/// The first bad number can hold a slice of an earlier read. Later lines must
+/// still be read and checked for UTF-8, even after the fold has stopped.
+#[test]
+fn keeps_the_first_parse_error_unless_reading_fails() {
+    let source = reading(
+        r#"parsed = read.map(|lines| lines.try_map(|line| Nat.from_str(line).map_error(|_| line)))
+  host.println!("${parsed}")"#,
+    );
+    assert!(!builds_the_lines("carried-parse", &source));
+    let program = Package::new("carried-parse", &source).compile();
+    for (input, expected) in [
+        (&b""[..], "Ok(Ok([]))\n"),
+        (b"10\n20", "Ok(Ok([10, 20]))\n"),
+        (b"1\nbad\nnext\n", "Ok(Error(\"bad\"))\n"),
+        (b"bad\n2\n\xff", "Error(NotUtf8)\n"),
+    ] {
+        let Exited { status, written } = program.run(input);
+        assert_eq!((status, &*written), (0, expected), "{input:?}");
+    }
+    let long = format!("bad\n{}last\n", "3\n".repeat(100_000));
+    assert_eq!(program.run(long.as_bytes()).written, "Ok(Error(\"bad\"))\n");
+    let Exited { status, written } = program.failing_reads(b"bad\n2\n", 5);
+    assert_eq!((status, &*written), (0, "Error(Other(5))\n"));
+}
+
+#[test]
+fn finishes_reading_after_a_match() {
+    let source = reading(
+        r#"found = read.map(|lines| lines.any(|line| line == "stop"))
+  host.println!("${found}")"#,
+    );
+    assert!(!builds_the_lines("carried-any", &source));
+    let program = Package::new("carried-any", &source).compile();
+    assert_eq!(program.run(b"another\n").written, "Ok(False)\n");
+    assert_eq!(program.run(b"stop\nmore").written, "Ok(True)\n");
+    assert_eq!(program.run(b"stop\n\xff").written, "Error(NotUtf8)\n");
+}
+
 /// The file may be closed between the read and the fold. Nothing else may come
 /// between them.
 #[test]
@@ -154,6 +192,11 @@ fn keeps_lines_with_another_use() {
             "carried-lines-twice",
             r#"sum = read.map(|lines| lines.fold(0, |sum, line| sum + line.size()) + lines.get(1).ok_or("").size())
   host.println!("${sum}")"#,
+        ),
+        (
+            "carried-count-after-parse",
+            r#"both = read.map(|lines| (lines.try_map(Nat.from_str), lines.size()))
+  host.println!("${both}")"#,
         ),
         (
             "carried-lines-sized-first",

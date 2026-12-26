@@ -44,6 +44,7 @@ pub mod flow;
 mod forward;
 mod from_end;
 mod fuse;
+mod grouped;
 mod head;
 pub mod index;
 mod indexed;

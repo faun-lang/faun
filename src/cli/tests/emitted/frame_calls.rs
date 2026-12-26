@@ -133,10 +133,10 @@ fn a_loop_keeps_in_registers_what_each_turn_replaces() {
 }
 
 #[test]
-fn a_loop_keeps_in_the_block_what_a_turn_passes_on() {
-    // `h` never changes, so it stays in its word of the block.
+fn a_loop_reads_an_unchanged_word_before_the_first_turn() {
+    // Every turn reads `h`, but none replaces it.
     let kept = ROUNDS.replace("h: g}", "h: h}");
-    assert_eq!(block_reads_in_the_fold(&kept), 1);
+    assert_eq!(block_reads_in_the_fold(&kept), 0);
 }
 
 /// Changes the fold in `source` so that it updates the words only if the key is
