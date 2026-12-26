@@ -504,8 +504,7 @@ impl Returns {
             });
             arm.body = inner.close(p, result);
         }
-        let arms = p.terms.store_arms(&rebuilt);
-        let result = scope.push(p, Expr::Match(locals[on.0.index()], arms));
+        let result = scope.match_(p, locals[on.0.index()], &rebuilt);
         p.terms.resume(place);
         result
     }

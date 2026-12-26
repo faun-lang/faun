@@ -760,8 +760,7 @@ impl Fusion<'_> {
                     arm.body =
                         self.step_body(pair, arm.body, inner, scope.level() + fields, consumer);
                 }
-                let arms = self.program.terms.store_arms(&rebuilt);
-                scope.push(self.program, Expr::Match(locals[on.0.index()], arms))
+                scope.match_(self.program, locals[on.0.index()], &rebuilt)
             }
             Expr::Atom(_) => {
                 let locals = pair.c_locals.clone();
@@ -1139,8 +1138,7 @@ impl Fusion<'_> {
                     result_type = Some(result.ty);
                     arm.body = self.close(arm_scope, result.atom);
                 }
-                let arms = self.program.terms.store_arms(&rebuilt);
-                let value = scope.push(self.program, Expr::Match(locals.atoms[on.0.index()], arms));
+                let value = scope.match_(self.program, locals.atoms[on.0.index()], &rebuilt);
                 TypedAtom {
                     atom: value,
                     ty: result_type.expect("a match has an arm"),
@@ -1255,8 +1253,7 @@ impl Fusion<'_> {
             };
             arm.body = nest.close(self.program, result);
         }
-        let arms = self.program.terms.store_arms(&rebuilt);
-        scope.push(self.program, Expr::Match(locals[on.0.index()], arms))
+        scope.match_(self.program, locals[on.0.index()], &rebuilt)
     }
 
     /// Moves the match `id` into a new function, so that it can be fused like

@@ -33,7 +33,7 @@ use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::walk::{calls, split_arms, top_match};
-use super::{Atom, Body, CtorId, Expr, FnId, Operation, Program, TypeId, TypeShape};
+use super::{Atom, Body, CtorId, FnId, Operation, Program, TypeId, TypeShape};
 
 pub(crate) fn descend(program: &mut Program) {
     let recognised = program.recognised();
@@ -169,7 +169,6 @@ fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> B
             super::Arm { ctor, body }
         })
         .collect();
-    let arms = program.terms.store_arms(&arms);
-    let result = scope.push(program, Expr::Match(less, arms));
+    let result = scope.match_(program, less, &arms);
     scope.close(program, result)
 }

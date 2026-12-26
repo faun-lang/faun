@@ -230,10 +230,7 @@ fn conditional(
     replace: FnId,
 ) -> Option<Expr> {
     let level = item.0.index();
-    if level + 1 != scope.level() {
-        return None;
-    }
-    let (test, arms) = p.expr(scope.binding(item)?).matched()?;
+    let (test, arms) = p.expr(scope.last_binding(item)?).matched()?;
     let arms = p.arms(arms);
     if arms.len() != 2 {
         return None;

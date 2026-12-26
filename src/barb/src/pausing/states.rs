@@ -344,8 +344,7 @@ impl States<'_> {
                         self.arm(program, source, *arm, locals.to_vec(), level, next)
                     };
                 }
-                let arms = program.terms.store_arms(&rebuilt);
-                scope.push(program, Expr::Match(on, arms))
+                scope.match_(program, on, &rebuilt)
             }
             _ => unreachable!("only a call or a match waits"),
         }

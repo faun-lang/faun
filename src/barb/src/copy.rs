@@ -7,9 +7,10 @@
 
 use super::places::PlaceId;
 use super::terms::TermArena;
-use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program};
+use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program};
 
 /// Bindings under construction. The first binding gets local `base`.
+#[derive(Debug)]
 pub(super) struct Scope {
     base: usize,
     bindings: Vec<ExprId>,
@@ -35,6 +36,11 @@ impl Scope {
         self.bindings
             .get(atom.0.index().checked_sub(self.base)?)
             .copied()
+    }
+
+    pub(super) fn last_binding(&self, atom: Atom) -> Option<ExprId> {
+        let &last = self.bindings.last()?;
+        (atom.0.index() == self.level() - 1).then_some(last)
     }
 
     pub(super) fn bind(&mut self, id: ExprId) -> Atom {
@@ -71,6 +77,11 @@ impl Scope {
         self.push(program, Expr::Con(ctor, fields))
     }
 
+    pub(super) fn match_(&mut self, program: &mut Program, on: Atom, arms: &[Arm]) -> Atom {
+        let arms = program.terms.store_arms(arms);
+        self.push(program, Expr::Match(on, arms))
+    }
+
     pub(super) fn close(self, program: &mut Program, result: Atom) -> Body {
         self.finish(&mut program.terms, Expr::Atom(result), None)
     }
@@ -82,11 +93,13 @@ impl Scope {
         tail: Expr,
         place: Option<PlaceId>,
     ) -> Body {
-        let tail = match tail {
-            Expr::Atom(atom) if atom.0.index() + 1 == self.level() && !self.bindings.is_empty() => {
-                self.pop().expect("the last binding")
-            }
-            _ => terms.push_at(tail, place),
+        let tail = if let Expr::Atom(atom) = tail
+            && let Some(id) = self.last_binding(atom)
+        {
+            self.pop();
+            id
+        } else {
+            terms.push_at(tail, place)
         };
         terms.store_body(&self.bindings, tail)
     }

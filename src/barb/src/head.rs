@@ -586,7 +586,6 @@ impl Head<'_> {
                 body: Scope::at(level).close(program, result),
             });
         }
-        let arms = program.terms.store_arms(&arms);
-        scope.push(program, Expr::Match(first, arms))
+        scope.match_(program, first, &arms)
     }
 }

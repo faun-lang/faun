@@ -286,8 +286,7 @@ impl Seeding<'_> {
             });
             self.written.truncate(outer);
         }
-        let arms = self.program.terms.store_arms(&rebuilt);
-        scope.push(self.program, Expr::Match(locals[on.0.index()], arms))
+        scope.match_(self.program, locals[on.0.index()], &rebuilt)
     }
 
     // Moves a join after a match into one of its arms. The arm is then planned

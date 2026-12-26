@@ -702,8 +702,7 @@ impl Rewriting<'_> {
                 body: taken,
             },
         ];
-        let arms = program.terms.store_arms(&arms);
-        let result = scope.push(program, Expr::Match(from, arms));
+        let result = scope.match_(program, from, &arms);
         scope.close(program, result)
     }
 }

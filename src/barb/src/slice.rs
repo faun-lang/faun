@@ -541,8 +541,7 @@ impl Counted {
                 self.body(program, walk, arm.body, locals, scope.level() + fields)
             });
         }
-        let arms = program.terms.store_arms(&copied);
-        scope.push(program, Expr::Match(matched.on, arms))
+        scope.match_(program, matched.on, &copied)
     }
 
     /// Returns a call of the new walk that starts a run at the source in

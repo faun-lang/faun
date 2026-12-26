@@ -410,8 +410,7 @@ impl Writer<'_> {
             });
             arm.body = arm_scope.close(self.program, result);
         }
-        let arms = self.program.terms.store_arms(&rebuilt);
-        scope.push(self.program, Expr::Match(locals[on.0.index()], arms))
+        scope.match_(self.program, locals[on.0.index()], &rebuilt)
     }
 
     /// Writes the recursive call `call` as a call of `walk'` that passes on
@@ -453,8 +452,7 @@ impl Writer<'_> {
                 rebuilt[field] = joined;
                 let again = inner.con(self.program, ctor, rebuilt);
                 let body = inner.close(self.program, again);
-                let arms = self.program.terms.store_arms(&[Arm { ctor, body }]);
-                scope.push(self.program, Expr::Match(result, arms))
+                scope.match_(self.program, result, &[Arm { ctor, body }])
             }
         }
     }

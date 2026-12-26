@@ -323,8 +323,7 @@ impl Filling<'_> {
             });
             self.written.truncate(outer);
         }
-        let arms = self.program.terms.store_arms(&rebuilt);
-        scope.push(self.program, Expr::Match(locals[on.0.index()], arms))
+        scope.match_(self.program, locals[on.0.index()], &rebuilt)
     }
 
     /// Returns the read in `last` if it starts with an empty list and a join in
@@ -375,8 +374,7 @@ impl Filling<'_> {
             locals,
             scope.level(),
         );
-        let arms = self.program.terms.store_arms(&[arm]);
-        scope.push(self.program, Expr::Match(result, arms))
+        scope.match_(self.program, result, &[arm])
     }
 
     /// Writes the arm of `read` for a result that now starts with the list
