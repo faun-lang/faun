@@ -562,37 +562,34 @@ fn reads_matching(program: &Program, op: &Op, matches: impl Fn(ValueId) -> bool 
         })
 }
 
-/// The innermost step's index is past the last instruction, since the
-/// `continue` is that region's terminator.
-fn path_to_continue(program: &Program, region: RegionId, path: &mut Vec<Step>) -> bool {
-    let ops = program.ops(region);
+/// The first branch on a path to a `continue`, if any, and the region
+/// that ends with it. Sinking needs only these two ends of the path.
+struct Continue {
+    branch: Option<usize>,
+    end: RegionId,
+}
+
+fn first_continue(program: &Program, region: RegionId) -> Option<Continue> {
     if program
         .region(region)
         .terminator
         .is_some_and(|t| t.exit == Exit::Continue)
     {
-        path.push(Step {
-            region,
-            descended: ops.len(),
+        return Some(Continue {
+            branch: None,
+            end: region,
         });
-        return true;
     }
-    for (index, op) in ops.iter().enumerate() {
-        let Some((_, arms)) = op.branch() else {
-            continue;
-        };
-        for child in arms {
-            path.push(Step {
-                region,
-                descended: index,
-            });
-            if path_to_continue(program, child, path) {
-                return true;
-            }
-            path.pop();
-        }
-    }
-    false
+    program.ops(region).iter().enumerate().find_map(|(at, op)| {
+        let (_, arms) = op.branch()?;
+        let found = arms
+            .into_iter()
+            .find_map(|arm| first_continue(program, arm))?;
+        Some(Continue {
+            branch: Some(at),
+            end: found.end,
+        })
+    })
 }
 
 /// Follow both arms of a branch, stopping at nested loops whose
@@ -2556,18 +2553,16 @@ impl Lowering<'_> {
         let program = self.program;
         // Only the loop's own body moves. Code inside a branch of it is
         // either on the path to the `continue` or not, and is deferred there.
-        let mut path = Vec::new();
-        if params.is_empty()
-            || program.params(region) != params
-            || !path_to_continue(program, region, &mut path)
-            || path.len() < 2
-        {
+        if params.is_empty() || program.params(region) != params {
             return Vec::new();
         }
-        let Step {
-            region: innermost, ..
-        } = *path.last().expect("a path to the continue");
-        let descended = path[0].descended;
+        let Some(Continue {
+            branch: Some(descended),
+            end: innermost,
+        }) = first_continue(program, region)
+        else {
+            return Vec::new();
+        };
         let ops = program.ops(region);
         let mut tested = None;
         let mut moved: Vec<Sunk> = program
@@ -4098,7 +4093,6 @@ impl Lowering<'_> {
         if !results.is_empty() {
             return None;
         }
-        let reaches_continue = |arm: RegionId| path_to_continue(program, arm, &mut Vec::new());
         let position = if at + 1 == order.len() {
             LoopPosition::Last
         } else {
@@ -4113,7 +4107,7 @@ impl Lowering<'_> {
         // and the exit arm must exit the loop.
         let body_follows = at + 1 < order.len() || !program.ops(continue_arm).is_empty();
         let short = self.short_body(body, &order[at + 1..], continue_arm);
-        (body_follows && short && !reaches_continue(exit_arm)).then_some(LoopTest {
+        (body_follows && short && first_continue(program, exit_arm).is_none()).then_some(LoopTest {
             at,
             condition,
             continue_arm,
@@ -4126,14 +4120,12 @@ impl Lowering<'_> {
     /// a branch over a jump as well as the jump in.
     fn short_body(&self, body: RegionId, after: &[usize], continue_arm: RegionId) -> bool {
         let program = self.program;
-        let following: Vec<&Op> = after
-            .iter()
-            .map(|&index| &program.ops(body)[index])
-            .chain(program.ops(continue_arm))
-            .collect();
-        following.len() <= SHORT_BODY
-            && following
+        let tail = program.ops(continue_arm);
+        after.len() + tail.len() <= SHORT_BODY
+            && after
                 .iter()
+                .map(|&index| &program.ops(body)[index])
+                .chain(tail)
                 .all(|op| !matches!(op, Op::If { .. } | Op::Loop { .. } | Op::Call { .. }))
     }
 
@@ -4144,7 +4136,7 @@ impl Lowering<'_> {
         then_region: RegionId,
         else_region: RegionId,
     ) -> Option<BranchArm> {
-        let reaches_continue = |arm: RegionId| path_to_continue(self.program, arm, &mut Vec::new());
+        let reaches_continue = |arm: RegionId| first_continue(self.program, arm).is_some();
         let (then_continues, else_continues) = match exit {
             // The body continues at its end, so the arm that yields continues.
             Some(Exit::Continue) => (self.yields(then_region), self.yields(else_region)),
