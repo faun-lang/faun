@@ -124,7 +124,7 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 width,
             } => {
                 asm.step();
-                asm.emit_indexed(&[0x8D], width, dst, address, plus);
+                asm.emit_at(&[0x8D], width, dst, address.into(), plus);
             }
             Inst::Add3 {
                 dst,
@@ -745,45 +745,6 @@ impl RawEncoder {
         self.emit(&immediate.to_le_bytes()[..bytes]);
     }
 
-    fn emit_indexed(
-        &mut self,
-        opcode: &[u8],
-        width: RegisterWidth,
-        reg: Reg,
-        address: IndexedAddress,
-        disp: i32,
-    ) {
-        let IndexedAddress { base, index, scale } = address;
-        debug_assert!(scale <= 3, "a scaled index multiplies by eight at most");
-        let rex = (u8::from(width == RegisterWidth::Word) << 3)
-            | (u8::from(reg.is_extended()) << 2)
-            | (u8::from(index.is_extended()) << 1)
-            | u8::from(base.is_extended());
-        if rex != 0 {
-            self.emit(&[0x40 | rex]);
-        }
-        self.emit(opcode);
-        self.indexed_operand(reg, address, disp);
-    }
-
-    fn indexed_operand(&mut self, reg: Reg, address: IndexedAddress, disp: i32) {
-        let IndexedAddress { base, index, scale } = address;
-        // A base of `rbp` or `r13` has no form without a displacement.
-        let bytes = disp.to_le_bytes();
-        let (mode, displacement) = if disp == 0 && base.low() != 5 {
-            (0b00, &bytes[..0])
-        } else if i8::try_from(disp).is_ok() {
-            (0b01, &bytes[..1])
-        } else {
-            (0b10, &bytes[..])
-        };
-        self.emit(&[
-            (mode << 6) | (reg.low() << 3) | 0b100,
-            (scale << 6) | (index.low() << 3) | base.low(),
-        ]);
-        self.emit(displacement);
-    }
-
     fn compare_memory(&mut self, width: MemoryWidth, memory: Memory, against: Against) {
         self.step();
         if width == MemoryWidth::Bits16 {
@@ -824,8 +785,8 @@ impl RawEncoder {
         self.emit_at(&[opcode], width, reg, address, displacement);
     }
 
-    fn emit_address(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
-        self.emit(opcode);
+    fn address_operand(&mut self, reg: Reg, address: Address, disp: i32) {
+        let Address { base, index, scale } = address;
         // mod=00 with low register 5 means RIP-relative. RBP and R13
         // therefore need an explicit displacement even when it is zero.
         let bytes = disp.to_le_bytes();
@@ -836,10 +797,15 @@ impl RawEncoder {
         } else {
             (0x80, &bytes[..])
         };
-        self.emit(&[mode | (reg.low() << 3) | base.low()]);
-        if base.low() == 4 {
+        let mod_reg = mode | (reg.low() << 3);
+        if let Some(index) = index {
+            debug_assert!(scale <= 3, "a scaled index multiplies by eight at most");
+            self.emit(&[mod_reg | 4, (scale << 6) | (index.low() << 3) | base.low()]);
+        } else if base.low() == 4 {
             // RSP and R12 require a SIB byte with no index.
-            self.emit(&[0x24]);
+            self.emit(&[mod_reg | 4, 0x24]);
+        } else {
+            self.emit(&[mod_reg | base.low()]);
         }
         self.emit(displacement);
     }
@@ -1132,14 +1098,9 @@ impl RawEncoder {
         address: Address,
         disp: i32,
     ) {
-        let Address { base, index, scale } = address;
-        if let Some(index) = index {
-            let address = IndexedAddress { base, index, scale };
-            self.emit_indexed(opcode, width, reg, address, disp);
-        } else {
-            self.rex(width, Some(reg), base);
-            self.emit_address(opcode, reg, base, disp);
-        }
+        self.rex_address(width, Some(reg), address);
+        self.emit(opcode);
+        self.address_operand(reg, address, disp);
     }
 
     /// The legacy form computes into its left operand, and any other result
@@ -1164,15 +1125,15 @@ impl RawEncoder {
             self.emit_at(&[0x0F, opcode], RegisterWidth::Low32, dst, address, disp);
             return;
         }
-        let Address { base, index, scale } = address;
-        self.vex_float(dst, left, index, Some(base), if wide { 3 } else { 2 });
-        match index {
-            Some(index) => {
-                self.emit(&[opcode]);
-                self.indexed_operand(dst, IndexedAddress { base, index, scale }, disp);
-            }
-            None => self.emit_address(&[opcode], dst, base, disp),
-        }
+        self.vex_float(
+            dst,
+            left,
+            address.index,
+            Some(address.base),
+            if wide { 3 } else { 2 },
+        );
+        self.emit(&[opcode]);
+        self.address_operand(dst, address, disp);
     }
 
     /// `pxor` of a register with itself. `sqrtss` and `roundss` do not
@@ -1439,7 +1400,7 @@ impl RawEncoder {
                 self.emit(&[0xc4, prefix, source, 0x67, modrm(dst, dst)]);
                 self.emit(&[0xc4, prefix | 2, 0xfd, 0x00, modrm(dst, dst), 0xd8]);
                 self.emit(&[0xc5, 0xf8, 0x77, 0xf3]);
-                self.emit_indexed(&[0x0f, 0x7f], RegisterWidth::Low32, dst, addr, disp);
+                self.emit_at(&[0x0f, 0x7f], RegisterWidth::Low32, dst, addr.into(), disp);
             }
             Packed::Words { op, wide } => self.words(op, wide, dst, src),
             Packed::BroadcastWords { wide } => self.broadcast_words(wide, dst, src),
@@ -1565,12 +1526,14 @@ impl RawEncoder {
                 // movdqa or movdqu.
                 self.emit(&[if aligned { 0x66 } else { 0xf3 }]);
                 self.rex(RegisterWidth::Low32, Some(dst), base);
-                self.emit_address(&[0x0f, 0x6f], dst, base, 0);
+                self.emit(&[0x0f, 0x6f]);
+                self.address_operand(dst, base.into(), 0);
             }
             ByteVector::Store { src, base } => {
                 self.emit(&[0xf3]);
                 self.rex(RegisterWidth::Low32, Some(src), base);
-                self.emit_address(&[0x0f, 0x7f], src, base, 0);
+                self.emit(&[0x0f, 0x7f]);
+                self.address_operand(src, base.into(), 0);
             }
             ByteVector::Copy { dst, src } => self.packed_binary(0x6f, dst, src),
             ByteVector::Equal { dst, right, .. } => self.packed_binary(0x74, dst, right),
@@ -1597,11 +1560,13 @@ impl RawEncoder {
             ByteVector::Load { dst, base, aligned } => {
                 let prefix = if aligned { OPERAND_SIZE } else { REPEAT };
                 self.vex_with(MAP_0F, prefix, true, dst, None, base);
-                self.emit_address(&[0x6f], dst, base, 0);
+                self.emit(&[0x6f]);
+                self.address_operand(dst, base.into(), 0);
             }
             ByteVector::Store { src, base } => {
                 self.vex_with(MAP_0F, REPEAT, true, src, None, base);
-                self.emit_address(&[0x7f], src, base, 0);
+                self.emit(&[0x7f]);
+                self.address_operand(src, base.into(), 0);
             }
             ByteVector::Copy { dst, src } => {
                 self.vex(MAP_0F, true, dst, None, src);
@@ -1655,14 +1620,14 @@ impl RawEncoder {
             Pairing::Centers => {
                 // Read exactly two centers and duplicate each one.
                 self.emit(&[0xc4, 0xe2 ^ rex, 0x7d, 0x1a]);
-                self.indexed_operand(dst, addr, disp);
+                self.address_operand(dst, addr.into(), disp);
                 let both = if dst.is_extended() { 0xa0 } else { 0 };
                 self.emit(&[0xc4, 0xe3 ^ both, 0xfd, 0, modrm(dst, dst), 0x50]);
             }
             Pairing::Neighbors => {
                 // Neighbors of [j,j,j+1,j+1] are [j-1,j+1,j,j+2].
                 self.emit(&[0xc4, 0xe3 ^ rex, 0xfd, 0]);
-                self.indexed_operand(dst, addr, disp);
+                self.address_operand(dst, addr.into(), disp);
                 self.emit(&[0xd8]);
             }
         }
@@ -1696,7 +1661,7 @@ impl RawEncoder {
                     4 | u8::from(double),
                 );
                 self.emit(&[0xc6]);
-                self.indexed_operand(dst, addr, disp);
+                self.address_operand(dst, addr.into(), disp);
                 self.emit(&[if double { 0x0a } else { 0xd8 }]);
                 let rex = if dst.is_extended() { 0xa0 } else { 0 };
                 self.emit(&[0xc4, 0xe3 ^ rex, 0xfd, 0, modrm(dst, dst), 0xd8]);
@@ -1706,7 +1671,7 @@ impl RawEncoder {
                 let pp = 4 | u8::from(float.format.bits() == 64);
                 self.vex_float(dst, src, Some(addr.index), Some(addr.base), pp);
                 self.emit(&[float_opcode(float.operation)]);
-                return self.indexed_operand(dst, addr, disp);
+                return self.address_operand(dst, addr.into(), disp);
             }
             Packed::LoadWide(..) => (0xe2, 0x7d, 0x30),
             Packed::LoadFloats(..) => (0xe1, 0x7c, 0x10),
@@ -1714,7 +1679,7 @@ impl RawEncoder {
             _ => unreachable!(),
         };
         self.emit(&[0xc4, map ^ rex, prefix, code]);
-        self.indexed_operand(dst, addr, disp);
+        self.address_operand(dst, addr.into(), disp);
     }
 
     fn packed_shift(
@@ -1821,10 +1786,14 @@ impl RawEncoder {
 
     /// `reg` is `None` for the forms with no `ModRM` byte.
     fn rex(&mut self, width: RegisterWidth, reg: Option<Reg>, rm: Reg) {
-        let reg = reg.is_some_and(Reg::is_extended);
+        self.rex_address(width, reg, rm.into());
+    }
+
+    fn rex_address(&mut self, width: RegisterWidth, reg: Option<Reg>, address: Address) {
         let bits = (u8::from(width == RegisterWidth::Word) << 3)
-            | (u8::from(reg) << 2)
-            | u8::from(rm.is_extended());
+            | (u8::from(reg.is_some_and(Reg::is_extended)) << 2)
+            | (u8::from(address.index.is_some_and(Reg::is_extended)) << 1)
+            | u8::from(address.base.is_extended());
         if bits != 0 {
             self.emit(&[0x40 | bits]);
         }
