@@ -443,23 +443,29 @@ impl<'a> Facts<'a> {
                 return true;
             }
             if seen.insert(next) {
-                waiting.extend(self.within(next));
+                self.enqueue_parts(next, &mut waiting);
             }
         }
         false
     }
 
-    /// The types directly within one.
-    fn within(&self, ty: Type) -> Vec<Type> {
+    fn enqueue_parts(&self, ty: Type, waiting: &mut Vec<Type>) {
         match ty.kind() {
-            TypeKind::Named(..) => self.fields_of_every(ty),
-            TypeKind::Function(..) => Vec::new(),
-            TypeKind::Variants(tags) => {
-                let fields = tags.iter().flat_map(|(_, fields)| fields.iter().copied());
-                fields.collect()
+            TypeKind::Named(name, _) => {
+                if let Some(data) = self.program.data.get(name) {
+                    for constructor in data.constructor_names() {
+                        if let Some(fields) = self.fields(constructor, ty) {
+                            waiting.extend(fields);
+                        }
+                    }
+                }
             }
-            TypeKind::Record(fields) => fields.iter().map(|(_, f)| *f).collect(),
-            TypeKind::Tuple(members) => members.clone(),
+            TypeKind::Variants(tags) => {
+                waiting.extend(tags.iter().flat_map(|(_, fields)| fields.iter().copied()));
+            }
+            TypeKind::Record(fields) => waiting.extend(fields.iter().map(|(_, ty)| *ty)),
+            TypeKind::Tuple(members) => waiting.extend_from_slice(members),
+            TypeKind::Function(..) => {}
         }
     }
 
@@ -492,7 +498,7 @@ impl<'a> Facts<'a> {
                     found = true;
                     break;
                 }
-                _ => waiting.extend(self.within(next)),
+                _ => self.enqueue_parts(next, &mut waiting),
             }
         }
         let mut known = self.carries.borrow_mut();
@@ -502,21 +508,6 @@ impl<'a> Facts<'a> {
             known.extend(seen.into_iter().map(|each| (each, false)));
         }
         found
-    }
-
-    fn fields_of_every(&self, ty: Type) -> Vec<Type> {
-        let TypeKind::Named(name, _) = ty.kind() else {
-            return Vec::new();
-        };
-        let Some(data) = self.program.data.get(name) else {
-            return Vec::new();
-        };
-        data.constructors
-            .iter()
-            .map(|each| each.name)
-            .chain(data.wrapper.as_ref().map(|wrapper| wrapper.constructor))
-            .flat_map(|constructor| self.fields(constructor, ty).unwrap_or_default())
-            .collect()
     }
 
     /// Returns each subpattern with the type of the field, element or rest of a
@@ -593,14 +584,7 @@ impl<'a> Facts<'a> {
         match ty.kind() {
             TypeKind::Variants(tags) => Some(tags.iter().map(|(tag, _)| *tag).collect()),
             TypeKind::Named(name, _) if !self.resources.contains(name) => {
-                let data = self.program.data.get(name)?;
-                Some(
-                    data.constructors
-                        .iter()
-                        .map(|each| each.name)
-                        .chain(data.wrapper.as_ref().map(|wrapper| wrapper.constructor))
-                        .collect(),
-                )
+                Some(self.program.data.get(name)?.constructor_names().collect())
             }
             _ => None,
         }
@@ -642,13 +626,7 @@ impl<'a> Facts<'a> {
                 {
                     return Some(*name);
                 }
-                TypeKind::Named(..) => waiting.extend(self.fields_of_every(ty)),
-                TypeKind::Variants(tags) => {
-                    waiting.extend(tags.iter().flat_map(|(_, f)| f.iter().copied()));
-                }
-                TypeKind::Record(fields) => waiting.extend(fields.iter().map(|(_, f)| *f)),
-                TypeKind::Tuple(members) => waiting.extend(members.iter().copied()),
-                TypeKind::Function(..) => {}
+                _ => self.enqueue_parts(ty, &mut waiting),
             }
         }
         None
