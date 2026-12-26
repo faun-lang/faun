@@ -371,10 +371,7 @@ impl Surveyed {
     /// Returns the name of `ty`, if it is a named type.
     #[must_use]
     pub fn named(ty: Ty) -> Option<Symbol> {
-        match ty.view() {
-            View::Named(name, _) => Some(name),
-            _ => None,
-        }
+        ty.name()
     }
 }
 

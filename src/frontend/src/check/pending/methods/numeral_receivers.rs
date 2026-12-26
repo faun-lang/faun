@@ -120,10 +120,7 @@ fn returned_types(checker: &Checker<'_>, call: &PendingMethod, owners: &[Symbol]
     let mut returned: Vec<Symbol> = implementations
         .filter(|implementation| owners.contains(&implementation.owner))
         .filter_map(|implementation| match implementation.scheme.ty.view() {
-            View::Function(_, result) => match result.view() {
-                View::Named(owner, _) => Some(owner),
-                _ => None,
-            },
+            View::Function(_, result) => result.name(),
             _ => None,
         })
         .collect();

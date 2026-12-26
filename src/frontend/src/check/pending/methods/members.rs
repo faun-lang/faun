@@ -30,9 +30,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn declared_field_of(&self, name: Symbol, receiver: Ty) -> Option<Scheme> {
-        let View::Named(owner, _) = self.env.infer.resolve(receiver).view() else {
-            return None;
-        };
+        let owner = self.env.infer.resolve(receiver).name()?;
         let fields = self.env.fields.get(&name)?;
         let field = fields.iter().find(|field| field.owner == owner)?;
         Some(field.scheme.clone())
@@ -75,9 +73,7 @@ impl Checker<'_> {
     /// Returns the name of the receiver's type if the member is a value in its
     /// block, such as `empty` in `Map.empty`.
     pub(super) fn type_value(&self, pending: &PendingMethod, receiver: Ty) -> Option<&str> {
-        let View::Named(owner, _) = self.env.infer.resolve(receiver).view() else {
-            return None;
-        };
+        let owner = self.env.infer.resolve(receiver).name()?;
         let is_value = self.env.methods.get(&pending.name)?.iter().any(|method| {
             method.owner == owner && matches!(method.scheme.ty.view(), View::Function([], _))
         });

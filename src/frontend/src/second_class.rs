@@ -20,7 +20,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
 
 use crate::ast::Arrow;
-use crate::check::{Ty, View};
+use crate::check::Ty;
 
 use crate::diagnostic::{Message, PassError};
 use crate::hir::LocalId;
@@ -91,9 +91,7 @@ struct Arrows {
 
 impl Arrows {
     fn of_type(ty: Ty) -> Option<Self> {
-        let View::Function(parameters, _) = ty.view() else {
-            return None;
-        };
+        let (parameters, _) = ty.as_function()?;
         Some(Self {
             arrow: ty.arrow(),
             parameters: parameters.iter().map(|ty| Self::of_type(*ty)).collect(),

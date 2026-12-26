@@ -15,9 +15,7 @@ impl Checker<'_> {
     /// Returns the receiver's type if `member` is `compare` and the type wraps a
     /// record. The compiler cannot derive an order for it.
     pub(super) fn record_to_order(&self, member: Symbol, receiver: &Ty) -> Option<&n::Data> {
-        let View::Named(owner, _) = receiver.view() else {
-            return None;
-        };
+        let owner = receiver.name()?;
         let data = self.declaration(owner)?;
         let is_wrapper = || self.wrapped_record(data).is_some();
         (self.prelude.compare == Some(member) && is_wrapper()).then_some(data)
@@ -80,9 +78,7 @@ impl Checker<'_> {
     fn wrapped_record(&self, data: &n::Data) -> Option<ConstructorRecord> {
         let constructor = data.wrapper.as_ref()?.constructor;
         let scheme = self.env.constructors.get(&constructor)?;
-        let View::Function(fields, _) = scheme.ty.view() else {
-            return None;
-        };
+        let (fields, _) = scheme.ty.as_function()?;
         fields.iter().find_map(|field| match field.view() {
             View::Record(fields, None) => Some(ConstructorRecord {
                 constructor,

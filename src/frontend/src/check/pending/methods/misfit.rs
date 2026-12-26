@@ -158,9 +158,7 @@ impl Checker<'_> {
             .get(&pending.name)?
             .iter()
             .find(|method| Some(method.target) == target)?;
-        let View::Function(parameters, _) = method.scheme.ty.view() else {
-            return None;
-        };
+        let (parameters, _) = method.scheme.ty.as_function()?;
         let kind = match parameters.first().map(|receiver| receiver.view()) {
             None => TypeMemberKind::Value,
             Some(View::Var(_) | View::Rigid(_)) => return None,
@@ -352,9 +350,7 @@ impl Checker<'_> {
         parameter_count: usize,
     ) -> Option<Meant> {
         let receiver = self.env.infer.resolve(pending.receiver);
-        let View::Named(owner, _) = receiver.view() else {
-            return None;
-        };
+        let owner = receiver.name()?;
         let name = self.symbols.text(pending.name);
         let extra = &pending.arguments[parameter_count..];
         let is_function =

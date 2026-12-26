@@ -142,9 +142,7 @@ impl Checker<'_> {
 
     /// Returns the name and the constructor of `ty` if it wraps a record.
     fn record_wrapper(&self, ty: Ty) -> Option<(Symbol, Symbol)> {
-        let View::Named(owner, _) = self.env.infer.resolve(ty).view() else {
-            return None;
-        };
+        let owner = self.env.infer.resolve(ty).name()?;
         let constructor = self.env.record_wrappers.get(&owner)?;
         Some((owner, *constructor))
     }

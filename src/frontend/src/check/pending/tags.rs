@@ -163,10 +163,7 @@ impl Checker<'_> {
             View::Function(_, result) => result,
             _ => scheme.ty,
         };
-        match result.view() {
-            View::Named(owner, _) => Some(owner),
-            _ => None,
-        }
+        result.name()
     }
 
     /// Returns how `module` got the constructor names of `owner`.

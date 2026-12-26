@@ -391,9 +391,7 @@ impl Checker<'_> {
             ".open!("
         } else {
             let files = self.symbols.find("files")?;
-            let View::Function(_, ty) = self.declared_field_of(files, receiver)?.ty.view() else {
-                return None;
-            };
+            let (_, ty) = self.declared_field_of(files, receiver)?.ty.as_function()?;
             if !opens(ty) {
                 return None;
             }
@@ -412,9 +410,7 @@ impl Checker<'_> {
         pending: &PendingMethod,
         receiver: Ty,
     ) -> Option<PassError> {
-        let View::Named(owner, _) = receiver.view() else {
-            return None;
-        };
+        let owner = receiver.name()?;
         let places = pending.places.as_ref()?;
         let member = places.member?;
         let name = self.symbols.text(pending.name);
@@ -426,9 +422,7 @@ impl Checker<'_> {
                 else {
                     return None;
                 };
-                let View::Named(held, _) = ty.view() else {
-                    return None;
-                };
+                let held = ty.name()?;
                 Some((self.symbols.text(field), held))
             })
             .collect();
@@ -523,9 +517,7 @@ impl Checker<'_> {
         pending: &PendingMethod,
         receiver: Ty,
     ) -> Option<PassError> {
-        let View::Named(owner, _) = receiver.view() else {
-            return None;
-        };
+        let owner = receiver.name()?;
         let name = self.symbols.text(pending.name);
         if !self.has_method(owner, name) {
             return None;
@@ -551,9 +543,7 @@ impl Checker<'_> {
     /// gives the numeral the type of the string.
     fn joined(&self, pending: &PendingMethod) -> Option<Rewrite> {
         let receiver = self.env.infer.resolve(pending.receiver);
-        let View::Named(owner, _) = receiver.view() else {
-            return None;
-        };
+        let owner = receiver.name()?;
         let places = pending.places.as_ref()?;
         let [argument] = places.arguments[..] else {
             return None;
@@ -653,9 +643,7 @@ impl Checker<'_> {
     /// Suggests taking the value out of a `Result` if the value has the method.
     fn taken_out(&self, pending: &PendingMethod) -> Option<Rewrite> {
         let value = self.success(self.env.infer.resolve(pending.receiver))?;
-        let View::Named(owner, _) = value.view() else {
-            return None;
-        };
+        let owner = value.name()?;
         if !self.has_method(owner, self.symbols.text(pending.name)) {
             return None;
         }
@@ -712,17 +700,13 @@ impl Checker<'_> {
     /// constructor with such a record inside. If the constructor had the name of
     /// the type and no other fields, `x.field` would work.
     fn held_record(&self, field: Symbol, receiver: &Ty) -> Option<HeldRecord<'_>> {
-        let View::Named(owner, _) = receiver.view() else {
-            return None;
-        };
+        let owner = receiver.name()?;
         let data = self.declaration(owner)?;
         let [only] = data.constructors.as_slice() else {
             return None;
         };
         let scheme = self.env.constructors.get(&only.name)?;
-        let View::Function(held, _) = scheme.ty.view() else {
-            return None;
-        };
+        let (held, _) = scheme.ty.as_function()?;
         let has_field = |ty: &Ty| {
             matches!(ty.view(), View::Record(fields, _)
                 if fields.iter().any(|(name, _)| *name == field))
@@ -737,9 +721,7 @@ impl Checker<'_> {
     /// Returns the member that the compiler can derive for the receiver's type, if
     /// the type is declared in this package.
     fn derivable(&self, member: Symbol, receiver: &Ty) -> Option<Derivable<'_>> {
-        let View::Named(owner, _) = receiver.view() else {
-            return None;
-        };
+        let owner = receiver.name()?;
         let data = self.declaration(owner)?;
         if !self.package.contains(&data.module) {
             return None;

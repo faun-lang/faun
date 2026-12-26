@@ -209,6 +209,20 @@ impl Ty {
         }
     }
 
+    pub(crate) fn name(self) -> Option<Symbol> {
+        match self.view() {
+            View::Named(name, _) => Some(name),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_function(self) -> Option<(&'static [Self], Self)> {
+        match self.view() {
+            View::Function(parameters, result) => Some((parameters, result)),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub const fn as_variable(self) -> Option<TypeVariable> {
         match self.0 {

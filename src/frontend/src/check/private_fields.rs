@@ -18,9 +18,7 @@ impl Checker<'_> {
     /// Returns the declaration of `ty` if it wraps a record whose fields
     /// `reader` can't see.
     pub(super) fn sealed_record(&self, ty: Ty, reader: ModuleId) -> Option<&n::Data> {
-        let View::Named(owner, _) = self.env.infer.resolve(ty).view() else {
-            return None;
-        };
+        let owner = self.env.infer.resolve(ty).name()?;
         let data = self.declaration(owner)?;
         let wrapper = data.wrapper.as_ref()?;
         (wrapper.fields == h::Fields::Private && data.module != reader).then_some(data)

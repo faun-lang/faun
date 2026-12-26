@@ -302,9 +302,7 @@ impl Checker<'_> {
     /// Returns the fields of the record that a wrapper type contains.
     fn wrapper_fields(&self, owner: Symbol) -> Option<Vec<Symbol>> {
         let constructor = self.declaration(owner)?.wrapper.as_ref()?.constructor;
-        let View::Function(fields, _) = self.env.constructors.get(&constructor)?.ty.view() else {
-            return None;
-        };
+        let (fields, _) = self.env.constructors.get(&constructor)?.ty.as_function()?;
         fields.iter().find_map(|field| match field.view() {
             View::Record(fields, None) => Some(fields.iter().map(|(name, _)| *name).collect()),
             _ => None,
@@ -932,9 +930,7 @@ impl Checker<'_> {
         let View::Variants([(tag, _)], _) = self.env.infer.resolve(actual).view() else {
             return None;
         };
-        let View::Named(owner, _) = self.env.infer.resolve(expected).view() else {
-            return None;
-        };
+        let owner = self.env.infer.resolve(expected).name()?;
         let tag = *tag;
         if let Some(unimported) = self.unimported_constructor(module, owner, tag) {
             return Some(MissingConstructor::Unimported(unimported));

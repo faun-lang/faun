@@ -413,9 +413,7 @@ impl<'a> Tests<'a, '_> {
     }
 
     fn range_of_type(&self, ty: Ty) -> Option<Range> {
-        let View::Named(name, _) = ty.view() else {
-            return None;
-        };
+        let name = ty.name()?;
         let prelude = self.written.prelude;
         let mut words = prelude.words.iter();
         let (least, greatest) = if name == prelude.int {
