@@ -1337,13 +1337,6 @@ impl<'a> Lowering<'a> {
                     self.asm.jump(self.labels.blocks[else_target.index()]);
                     self.asm.bind(then_path);
                     self.emit_edge(layout.block, then_target)?;
-                } else if Some(else_target) == next {
-                    let else_path = self.asm.label();
-                    self.asm.jump_if(when_false, else_path);
-                    self.emit_edge(layout.block, then_target)?;
-                    self.asm.jump(self.labels.blocks[then_target.index()]);
-                    self.asm.bind(else_path);
-                    self.emit_edge(layout.block, else_target)?;
                 } else {
                     let otherwise = self.asm.label();
                     self.asm.jump_if(when_false, otherwise);
@@ -1351,7 +1344,9 @@ impl<'a> Lowering<'a> {
                     self.asm.jump(self.labels.blocks[then_target.index()]);
                     self.asm.bind(otherwise);
                     self.emit_edge(layout.block, else_target)?;
-                    self.asm.jump(self.labels.blocks[else_target.index()]);
+                    if Some(else_target) != next {
+                        self.asm.jump(self.labels.blocks[else_target.index()]);
+                    }
                 }
             }
             Terminator::Return {
@@ -1414,16 +1409,12 @@ impl<'a> Lowering<'a> {
             && self.opened[from.index()] == self.opened[target.index()])
     }
 
-    fn is_frame_opening(&self, from: BlockId, target: BlockId) -> bool {
-        !self.opened[from.index()] && self.opened[target.index()]
-    }
-
     fn emit_edge(&mut self, from: BlockId, target: BlockId) -> Result<(), String> {
-        if self.is_frame_opening(from, target) {
-            self.open_frame(self.selected.blocks[from].owner);
+        let owner = self.selected.blocks[from].owner;
+        if !self.opened[from.index()] && self.opened[target.index()] {
+            self.open_frame(owner);
         }
         let moves = self.code.edge_moves(from, target)?;
-        let owner = self.selected.blocks[from].owner;
         self.emit_moves(moves, owner);
         if self.opened[from.index()] && !self.opened[target.index()] {
             self.close_frame(owner);
