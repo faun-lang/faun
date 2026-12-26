@@ -589,30 +589,49 @@ impl Read {
                 ..
             } => {
                 returned()
-                    || self.acts(source, then_region)
-                    || self.acts(source, else_region)
-                    || leaves(source, then_region)
-                    || leaves(source, else_region)
-                    || stops_here(source, then_region)
-                    || stops_here(source, else_region)
+                    || source.region(then_region).terminator.is_none()
+                    || source.region(else_region).terminator.is_none()
+                    || self.required(source, then_region, false)
+                    || self.required(source, else_region, false)
             }
             Op::Loop { body, .. } => {
                 returned()
-                    || self.acts(source, body)
+                    || self.required(source, body, true)
                     || may_hang(source, body)
-                    || returns(source, body)
                     || !source.has_exit(body, Exit::Break)
             }
             _ => returned(),
         }
     }
 
-    fn acts(&self, source: &Program, region: RegionId) -> bool {
-        source.every(region).any(|op| match *op {
+    /// Check for effects and escaping exits together. A break or continue
+    /// stays inside the first loop encountered on the way down. Check the
+    /// terminator first so a returning arm needs no instruction scan.
+    fn required(&self, source: &Program, region: RegionId, in_loop: bool) -> bool {
+        if source
+            .region(region)
+            .terminator
+            .is_some_and(|end| match end.exit {
+                Exit::Yield => false,
+                Exit::Return => true,
+                Exit::Break | Exit::Continue | Exit::TailCall(_) => !in_loop,
+            })
+        {
+            return true;
+        }
+        source.ops(region).iter().any(|op| match *op {
             Op::Store { address, .. } => !self.unread(address),
             Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
-            Op::Block { block, .. } if block.writes() => true,
-            Op::Loop { body, .. } => may_hang(source, body),
+            Op::Block { block, .. } => block.writes(),
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => {
+                self.required(source, then_region, in_loop)
+                    || self.required(source, else_region, in_loop)
+            }
+            Op::Loop { body, .. } => may_hang(source, body) || self.required(source, body, true),
             _ => false,
         })
     }
@@ -639,38 +658,4 @@ impl Read {
 /// ends, even if that wasn't known before.
 fn may_hang(source: &Program, body: RegionId) -> bool {
     source.region(body).termination != Termination::Ends && source.has_exit(body, Exit::Continue)
-}
-
-fn leaves(source: &Program, region: RegionId) -> bool {
-    let live = source.region(region);
-    if live
-        .terminator
-        .is_some_and(|terminator| terminator.exit != Exit::Yield)
-    {
-        return true;
-    }
-    source.walk(region).any(|(op, _)| match *op {
-        branch @ Op::If { .. } => branch.regions().any(|arm| leaves(source, arm)),
-        // A `break` or `continue` in a loop doesn't leave the region around
-        // the loop.
-        Op::Loop { body, .. } => returns(source, body),
-        _ => false,
-    })
-}
-
-fn stops_here(source: &Program, region: RegionId) -> bool {
-    source.region(region).terminator.is_none()
-}
-
-fn returns(source: &Program, region: RegionId) -> bool {
-    let live = source.region(region);
-    if live
-        .terminator
-        .is_some_and(|terminator| terminator.exit == Exit::Return)
-    {
-        return true;
-    }
-    source
-        .walk(region)
-        .any(|(op, _)| op.regions().any(|inner| returns(source, inner)))
 }
