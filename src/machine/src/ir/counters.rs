@@ -67,25 +67,16 @@ pub(crate) fn carry_addresses(source: Program) -> Program {
 }
 
 fn paired_counters(source: &Program) -> Option<Program> {
-    let definitions = source.definitions();
-    let uses = source.use_counts();
     let mut gone = HashMap::default();
-    for op in &source.ops {
-        let Op::Loop { initial, body } = *op else {
-            continue;
-        };
-        let reading = Reading {
-            source,
-            definitions: &definitions,
-            uses: &uses,
-            body,
-            initial: source.values(initial),
-            rounds: source.exits(body, Exit::Continue),
-        };
-        if let Some(plan) = reading.plan() {
-            gone.insert(body, plan);
-        }
-    }
+    Reading::visit(
+        source,
+        |_| true,
+        |reading| {
+            if let Some(plan) = reading.plan() {
+                gone.insert(reading.body, plan);
+            }
+        },
+    );
     reduce(source, gone).map(prune)
 }
 
@@ -113,6 +104,38 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
+    /// Inspect each candidate in instruction order. Only build the program
+    /// indexes if at least one loop qualifies, and share them across loops.
+    fn visit(
+        source: &Program,
+        eligible: impl Fn(RegionId) -> bool,
+        mut inspect: impl FnMut(&Reading<'_>),
+    ) {
+        let mut loops = source
+            .ops
+            .iter()
+            .filter_map(|op| match *op {
+                Op::Loop { initial, body } if eligible(body) => Some((initial, body)),
+                _ => None,
+            })
+            .peekable();
+        if loops.peek().is_none() {
+            return;
+        }
+        let definitions = source.definitions();
+        let uses = source.use_counts();
+        for (initial, body) in loops {
+            inspect(&Reading {
+                source,
+                definitions: &definitions,
+                uses: &uses,
+                body,
+                initial: source.values(initial),
+                rounds: source.exits(body, Exit::Continue),
+            });
+        }
+    }
+
     fn plan(&self) -> Option<Vec<Read>> {
         let params = self.params();
         let up: Vec<_> = (0..params.len())

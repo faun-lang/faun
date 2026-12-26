@@ -16,28 +16,18 @@ use super::{
 use rustc_hash::FxHashSet;
 
 pub(in crate::ir) fn remove(source: &Program) -> Option<Program> {
-    let definitions = source.definitions();
-    let uses = source.use_counts();
     let mut pass = Prefix::default();
-    for op in &source.ops {
-        let Op::Loop { initial, body } = *op else {
-            continue;
-        };
-        let reading = Reading {
-            source,
-            definitions: &definitions,
-            uses: &uses,
-            body,
-            initial: source.values(initial),
-            rounds: source.exits(body, Exit::Continue),
-        };
-        if let Some((test, remaining)) = reading.redundant_exit() {
-            pass.tests.insert(test);
-            for round in reading.rounds {
-                pass.steps.insert(round[remaining]);
+    Reading::visit(
+        source,
+        |_| true,
+        |reading| {
+            if let Some((test, remaining)) = reading.redundant_exit() {
+                pass.tests.insert(test);
+                pass.steps
+                    .extend(reading.rounds.iter().map(|round| round[remaining]));
             }
-        }
-    }
+        },
+    );
     (!pass.tests.is_empty()).then(|| rewrite::rebuild(source, &mut pass))
 }
 

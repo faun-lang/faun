@@ -22,34 +22,19 @@ use crate::ir::{
 /// scaled by up to eight to a base in one instruction, so those addresses
 /// aren't carried.
 pub(in crate::ir) fn carry(source: &Program, indexed: bool) -> Option<Program> {
-    let loops: Vec<_> = source
-        .ops
-        .iter()
-        .filter_map(|op| match *op {
-            Op::Loop { initial, body } if tests_first(source, body) => Some((initial, body)),
-            _ => None,
-        })
-        .collect();
-    if loops.is_empty() {
-        return None;
-    }
-    let definitions = source.definitions();
-    let uses = source.use_counts();
     let mut cursors = Map::default();
-    for (initial, body) in loops {
-        let reading = Reading {
-            source,
-            definitions: &definitions,
-            uses: &uses,
-            body,
-            initial: source.values(initial),
-            rounds: source.exits(body, Exit::Continue),
-        };
-        let found = Accesses::of(&reading).map_or_else(Vec::new, |found| found.cursors(indexed));
-        if !found.is_empty() {
-            cursors.insert(body, found);
-        }
-    }
+    Reading::visit(
+        source,
+        |body| tests_first(source, body),
+        |reading| {
+            if let Some(accesses) = Accesses::of(reading) {
+                let found = accesses.cursors(indexed);
+                if !found.is_empty() {
+                    cursors.insert(reading.body, found);
+                }
+            }
+        },
+    );
     (!cursors.is_empty()).then(|| {
         let open = Vec::new();
         rewrite::rebuild(source, &mut Carry { cursors, open })

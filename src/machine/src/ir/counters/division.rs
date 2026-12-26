@@ -37,26 +37,17 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
     if !source.ops.iter().any(divides) {
         return None;
     }
-    let definitions = source.definitions();
-    let uses = source.use_counts();
     let mut pass = Carry::default();
-    for op in &source.ops {
-        let Op::Loop { initial, body } = *op else {
-            continue;
-        };
-        let reading = Reading {
-            source,
-            definitions: &definitions,
-            uses: &uses,
-            body,
-            initial: source.values(initial),
-            rounds: source.exits(body, Exit::Continue),
-        };
-        if let Some((plan, parts)) = find(&reading) {
-            pass.plans.insert(body, plan);
-            pass.parts.extend(parts);
-        }
-    }
+    Reading::visit(
+        source,
+        |_| true,
+        |reading| {
+            if let Some((plan, parts)) = find(reading) {
+                pass.plans.insert(reading.body, plan);
+                pass.parts.extend(parts);
+            }
+        },
+    );
     if pass.plans.is_empty() {
         return None;
     }
