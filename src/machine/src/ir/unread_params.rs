@@ -88,7 +88,7 @@ impl Read {
             if reshapable(source, id) {
                 walk.list_parts(body);
             } else {
-                walk.read_all(source.values(source.region(body).params));
+                walk.read_all(source.params(body));
             }
             walk.region(body, None);
         }
@@ -103,8 +103,8 @@ impl Read {
                     Slot::Function(function, at) => source
                         .function(function)
                         .body()
-                        .map(|body| source.values(source.region(body).params)[at]),
-                    Slot::Loop(body, at) => Some(source.values(source.region(body).params)[at]),
+                        .map(|body| source.params(body)[at]),
+                    Slot::Loop(body, at) => Some(source.params(body)[at]),
                 };
                 if !read[value.index()] && param.is_none_or(|param| read[param.index()]) {
                     read[value.index()] = true;
@@ -121,7 +121,7 @@ impl Read {
     /// Returns which parameters of `region` are read.
     fn kept(&self, source: &Program, region: RegionId) -> Vec<bool> {
         source
-            .values(source.region(region).params)
+            .params(region)
             .iter()
             .map(|param| self.read[param.index()])
             .collect()
@@ -161,7 +161,7 @@ impl Walk<'_> {
     /// tier finds them by position, so if one were removed, the parameter after
     /// it would be read in its place.
     fn list_parts(&mut self, body: RegionId) {
-        let params = self.source.values(self.source.region(body).params);
+        let params = self.source.params(body);
         for (at, &param) in params.iter().enumerate() {
             if matches!(self.source.class(param), Class::Buffer(_)) {
                 self.read_all(params.get(at + 1..params.len().min(at + 3)).unwrap_or(&[]));

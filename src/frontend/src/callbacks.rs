@@ -24,8 +24,8 @@ use crate::diagnostic::{ModuleSite, PassError, defect};
 use crate::first_order as d;
 use crate::hir::{LocalId, SiteId};
 use crate::specialize::{
-    Body, Clause, Definition, Expr, ExprKind, Function, FunctionKey, Instance, ParameterRow,
-    Pattern, Program, Signature, Type, TypeKind,
+    Body, Clause, Definition, Expr, ExprKind, Function, FunctionKey, GuardedPattern, Instance,
+    ParameterRow, Pattern, Program, Signature, Type, TypeKind,
 };
 use faun_diagnostics::functions::endless_lambdas;
 
@@ -145,10 +145,8 @@ struct LocalCapture {
 impl Frame {
     fn written(owner: FunctionKey, function: &Function) -> Self {
         let mut highest = 0;
-        if let Definition::Body(clauses) = &function.definition {
-            for clause in clauses {
-                highest = highest.max(clause_highest(clause));
-            }
+        for clause in function.clauses() {
+            highest = highest.max(clause_highest(clause));
         }
         Self {
             owner,
@@ -279,25 +277,18 @@ struct Callbacks<'a> {
 fn collect_lambdas(functions: &[Function]) -> Lambdas<'_> {
     let mut lambdas = HashMap::default();
     for function in functions {
-        let Definition::Body(clauses) = &function.definition else {
-            continue;
-        };
-        for clause in clauses {
-            for expression in clause.exprs() {
-                expression.for_each_within(&mut |expression| {
-                    if let ExprKind::Lambda(site, rows, body, _) = &expression.kind {
-                        lambdas
-                            .entry((function.key.clone(), *site))
-                            .or_insert_with(|| LambdaSite {
-                                captures: captures(rows, body),
-                                rows,
-                                body,
-                                ty: &expression.ty,
-                            });
-                    }
-                });
+        function.for_each_expr(|expression| {
+            if let ExprKind::Lambda(site, rows, body, _) = &expression.kind {
+                lambdas
+                    .entry((function.key.clone(), *site))
+                    .or_insert_with(|| LambdaSite {
+                        captures: captures(rows, body),
+                        rows,
+                        body,
+                        ty: &expression.ty,
+                    });
             }
-        }
+        });
     }
     lambdas
 }
@@ -389,12 +380,7 @@ impl<'a> Callbacks<'a> {
             let arguments = captured
                 .into_iter()
                 .chain(signature.parameters.iter().copied());
-            let arguments = arguments.map(|ty| d::Expr {
-                module: site.module,
-                span: site.span,
-                ty,
-                kind: d::ExprKind::Local(LocalId(0)),
-            });
+            let arguments = arguments.map(|ty| d::Expr::local(site, ty, LocalId(0)));
             let lowered = CallArguments {
                 callbacks: lambda.callbacks.clone(),
                 arguments: arguments.collect(),
@@ -451,11 +437,7 @@ impl<'a> Callbacks<'a> {
                 // Callbacks are called directly now, so no parameter is an
                 // effect.
                 effects: Vec::new(),
-                guard: clause
-                    .guard
-                    .as_ref()
-                    .map(|guard| self.expr(&mut frame, guard))
-                    .transpose()?,
+                guard: self.guard(&mut frame, clause.guard.as_ref())?,
                 body: self.body(&mut frame, &clause.body)?,
             });
         }
@@ -505,14 +487,11 @@ impl<'a> Callbacks<'a> {
                     "a lambda's function parameter has no callback",
                 )?;
             }
-            let guard = row.guard.as_ref();
             clauses.push(d::Clause {
                 patterns: bound.patterns,
                 parameters_span: site.span,
                 effects: Vec::new(),
-                guard: guard
-                    .map(|guard| self.expr(&mut frame, guard))
-                    .transpose()?,
+                guard: self.guard(&mut frame, row.guard.as_ref())?,
                 body: d::Body {
                     bindings: Vec::new(),
                     result: self.expr(&mut frame, body)?,
@@ -546,6 +525,29 @@ impl<'a> Callbacks<'a> {
 
     fn exprs(&mut self, frame: &mut Frame, list: &[Expr]) -> Result<Vec<d::Expr>, PassError> {
         list.iter().map(|each| self.expr(frame, each)).collect()
+    }
+
+    fn guard(
+        &mut self,
+        frame: &mut Frame,
+        guard: Option<&Expr>,
+    ) -> Result<Option<d::Expr>, PassError> {
+        guard.map(|guard| self.expr(frame, guard)).transpose()
+    }
+
+    fn guarded(
+        &mut self,
+        frame: &mut Frame,
+        rows: &[GuardedPattern],
+    ) -> Result<Vec<d::GuardedPattern>, PassError> {
+        rows.iter()
+            .map(|row| {
+                Ok(d::GuardedPattern {
+                    pattern: row.pattern.clone(),
+                    guard: self.guard(frame, row.guard.as_ref())?,
+                })
+            })
+            .collect()
     }
 
     fn expr(&mut self, frame: &mut Frame, expression: &Expr) -> Result<d::Expr, PassError> {
@@ -591,18 +593,7 @@ impl<'a> Callbacks<'a> {
             ExprKind::Return(value) => d::ExprKind::Return(Box::new(self.expr(frame, value)?)),
             ExprKind::Is(value, rows) => d::ExprKind::Is(
                 Box::new(self.expr(frame, value)?),
-                rows.iter()
-                    .map(|crate::specialize::GuardedPattern { pattern, guard }| {
-                        let guard = guard
-                            .as_ref()
-                            .map(|guard| self.expr(frame, guard))
-                            .transpose()?;
-                        Ok(d::GuardedPattern {
-                            pattern: pattern.clone(),
-                            guard,
-                        })
-                    })
-                    .collect::<Result<_, PassError>>()?,
+                self.guarded(frame, rows)?,
             ),
             ExprKind::Connective(connective, left, right) => d::ExprKind::Connective(
                 *connective,
@@ -618,22 +609,8 @@ impl<'a> Callbacks<'a> {
                 Box::new(self.expr(frame, value)?),
                 arms.iter()
                     .map(|arm| {
-                        let rows = arm
-                            .rows
-                            .iter()
-                            .map(|crate::specialize::GuardedPattern { pattern, guard }| {
-                                let guard = guard
-                                    .as_ref()
-                                    .map(|guard| self.expr(frame, guard))
-                                    .transpose()?;
-                                Ok(d::GuardedPattern {
-                                    pattern: pattern.clone(),
-                                    guard,
-                                })
-                            })
-                            .collect::<Result<_, PassError>>()?;
                         Ok(d::Arm {
-                            rows,
+                            rows: self.guarded(frame, &arm.rows)?,
                             body: self.expr(frame, &arm.body)?,
                         })
                     })
@@ -645,12 +622,7 @@ impl<'a> Callbacks<'a> {
                 self.invoke(frame, callback, carried, arguments, expression.ty)?
             }
         };
-        Ok(d::Expr {
-            module: expression.module,
-            span: expression.span,
-            ty: expression.ty,
-            kind,
-        })
+        Ok(d::Expr::new(expression.site(), expression.ty, kind))
     }
 
     fn call(
@@ -724,12 +696,8 @@ fn callback(
     expression: &Expr,
     lambdas: &Lambdas,
 ) -> Result<CallbackValue<d::Expr>, PassError> {
-    let local = |LocalCapture { local, ty }: &LocalCapture| d::Expr {
-        module: expression.module,
-        span: expression.span,
-        ty: *ty,
-        kind: d::ExprKind::Local(*local),
-    };
+    let local =
+        |LocalCapture { local, ty }: &LocalCapture| d::Expr::local(expression.site(), *ty, *local);
     match &expression.kind {
         ExprKind::Function(key, _) => Ok(CallbackValue {
             callback: Callback::Function(key.clone()),

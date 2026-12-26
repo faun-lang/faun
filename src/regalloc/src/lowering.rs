@@ -29,6 +29,50 @@ pub struct Assigned<'a, X, R: 'static> {
     pub callee_saved: &'static [R],
 }
 
+/// The label of each block and function, and the function starting at each block.
+#[derive(Debug)]
+pub struct Labels<L> {
+    pub blocks: Vec<L>,
+    pub functions: Vec<Option<L>>,
+    pub starts: Vec<Option<FunctionId>>,
+}
+
+impl<L: Copy> Labels<L> {
+    pub fn new<X, R>(selected: &Selected<X, R>, mut label: impl FnMut() -> L) -> Self {
+        let blocks: Vec<_> = (0..selected.blocks.len()).map(|_| label()).collect();
+        let slots = selected
+            .functions
+            .iter()
+            .map(|f| f.source.index())
+            .max()
+            .map_or(0, |last| last + 1);
+        let mut functions = vec![None; slots];
+        let mut starts = vec![None; blocks.len()];
+        for function in &selected.functions {
+            let entry = function.entry.index();
+            functions[function.source.index()] = Some(blocks[entry]);
+            starts[entry].get_or_insert(function.source);
+        }
+        Self {
+            blocks,
+            functions,
+            starts,
+        }
+    }
+    /// A tail jump leaves the caller's caller's frame where the target
+    /// expects its caller's, so the target must read no arguments from it.
+    #[must_use]
+    pub fn accepts_tail_call(&self, label: L, frames: &[Frame]) -> bool
+    where
+        L: Eq,
+    {
+        self.functions
+            .iter()
+            .position(|&start| start == Some(label))
+            .is_some_and(|function| frames[function].incoming == 0)
+    }
+}
+
 /// Whether moves at an instruction's late point go before or after the
 /// instruction. A move from a register goes before, because the instruction
 /// may overwrite that register. A load goes after.
@@ -46,9 +90,13 @@ enum Entered {
     Closed,
 }
 
-/// The stack areas for arguments and results, in words.
+/// The parts of a function's frame in words, before target alignment.
+/// The target places the locals before or after the allocator's slots.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct CallAreas {
+pub struct Frame {
+    pub order: FrameOrder,
+    pub locals: u32,
+    pub words: u32,
     /// The area for calls that the function makes.
     pub outgoing: u32,
     /// The part of its caller's area that the function uses.
@@ -56,9 +104,15 @@ pub struct CallAreas {
 }
 
 impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
+    /// The number `value` is, where a constant writes it. A call's later
+    /// results carry an integer immediate too: their place, not their value.
     #[must_use]
-    pub fn owner_at(&self, point: Point) -> FunctionId {
-        self.selected.blocks[self.liveness.block_at(point)].owner
+    pub fn constant(&self, value: VReg) -> Option<u64> {
+        let definition = self.selected.instructions[self.uses.definition(value)?];
+        match (definition.opcode, definition.immediate) {
+            (Opcode::Constant, Immediate::Integer(number)) => Some(number),
+            _ => None,
+        }
     }
 
     /// Whether the program can have any number of calls in progress at once. If
@@ -118,39 +172,51 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
             .collect()
     }
 
-    /// The frame layout of each function, given the registers it saves. A
-    /// saved register is written once and read at each return.
-    #[must_use]
-    pub fn frame_orders(&self, saved: &[Vec<R>]) -> Vec<FrameOrder> {
-        let mut uses = vec![1; saved.len()];
-        for block in &self.selected.blocks {
-            if matches!(block.terminator, Terminator::Return { .. }) {
-                uses[block.owner.index()] += 1;
-            }
-        }
-        (saved.iter().zip(uses).enumerate())
-            .map(|(owner, (saved, uses))| {
-                let saved = u32::try_from(saved.len()).unwrap_or(u32::MAX);
-                self.allocation
-                    .frame_order(FunctionId::at(owner), saved, uses)
-            })
-            .collect()
-    }
-
-    /// The call areas of each function. A function uses the same outgoing
-    /// area for all of its calls.
+    /// Lay out 64-bit frames. The target checks the size, including any
+    /// alignment or space needed above the frame for incoming arguments.
     ///
     /// # Errors
     ///
-    /// Returns an error if an area has too many slots to count.
-    pub fn call_areas(&self) -> Result<Vec<CallAreas>, String> {
-        let mut areas = vec![CallAreas::default(); self.allocation.frames.len()];
+    /// Returns an error if the target cannot address a frame.
+    pub fn frames(
+        &self,
+        saved: &[Vec<R>],
+        fits: impl Fn(u64, u32) -> bool,
+    ) -> Result<Vec<Frame>, String> {
+        let mut frames = vec![Frame::default(); self.allocation.frames.len()];
+        for function in &self.selected.functions {
+            frames[function.source.index()].locals = function.locals.div_ceil(8);
+        }
+        // Each saved register is written once and read at each return.
+        let mut uses = vec![1; saved.len()];
+        self.count_calls(&mut frames, &mut uses)?;
+        for (owner, frame) in frames.iter_mut().enumerate() {
+            let saved = u32::try_from(saved[owner].len()).unwrap_or(u32::MAX);
+            frame.order = self
+                .allocation
+                .frame_order(FunctionId::at(owner), saved, uses[owner]);
+            let words = u64::from(frame.outgoing)
+                + u64::from(frame.locals)
+                + u64::from(frame.order.words());
+            let too_large = || format!("{} stack frame is too large", self.target);
+            if !fits(words, frame.incoming) {
+                return Err(too_large());
+            }
+            frame.words = u32::try_from(words).map_err(|_| too_large())?;
+        }
+        Ok(frames)
+    }
+
+    fn count_calls(&self, frames: &mut [Frame], uses: &mut [u32]) -> Result<(), String> {
         for block in &self.selected.blocks {
+            let frame = &mut frames[block.owner.index()];
+            if matches!(block.terminator, Terminator::Return { .. }) {
+                uses[block.owner.index()] += 1;
+            }
             for &id in &self.selected.order[block.instructions.range()] {
                 let inst = self.selected.instructions[id];
                 if let Immediate::Function(callee) = inst.immediate {
-                    let outgoing = &mut areas[block.owner.index()].outgoing;
-                    *outgoing = (*outgoing).max(callee.area);
+                    frame.outgoing = frame.outgoing.max(callee.area);
                 }
                 let Immediate::Slot(slot) = inst.immediate else {
                     continue;
@@ -158,25 +224,14 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
                 let count = slot
                     .checked_add(1)
                     .ok_or_else(|| format!("{} call area is too large", self.target))?;
-                let areas = &mut areas[block.owner.index()];
                 let area = match inst.opcode {
-                    Opcode::LoadOutgoing | Opcode::StoreOutgoing => &mut areas.outgoing,
-                    _ => &mut areas.incoming,
+                    Opcode::LoadOutgoing | Opcode::StoreOutgoing => &mut frame.outgoing,
+                    _ => &mut frame.incoming,
                 };
                 *area = (*area).max(count);
             }
         }
-        Ok(areas)
-    }
-
-    /// The size in bytes of each function's locals.
-    #[must_use]
-    pub fn locals(&self) -> Vec<u32> {
-        let mut locals = vec![0; self.allocation.frames.len()];
-        for function in &self.selected.functions {
-            locals[function.source.index()] = function.locals;
-        }
-        locals
+        Ok(())
     }
 
     /// Whether `result` is written by the last instruction of a block and
@@ -302,10 +357,11 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     pub fn open_blocks(
         &self,
         entry: FunctionId,
+        frames: &[Frame],
         needs_frame: impl Fn(&BlockPoints) -> bool,
     ) -> Vec<bool> {
         let blocks = &self.liveness.blocks;
-        let needs = self.needing_frame(entry, needs_frame);
+        let needs = self.needing_frame(entry, frames, needs_frame);
         let mut free: Vec<bool> = needs.iter().map(|&needed| !needed).collect();
         let mut changed = true;
         while changed {
@@ -373,17 +429,19 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     fn needing_frame(
         &self,
         entry: FunctionId,
+        frames: &[Frame],
         needs_frame: impl Fn(&BlockPoints) -> bool,
     ) -> Vec<bool> {
         let touching = self.points_touching_frame();
-        let locals = self.locals();
         let mut needs = vec![false; self.selected.blocks.len()];
         for layout in &self.liveness.blocks {
             let block = self.selected.blocks[layout.block];
             let (first, last) = (layout.entry.index(), layout.terminator.index());
+            let frame = frames[block.owner.index()];
             // The address of a local may be used anywhere in its function.
             needs[layout.block.index()] = block.owner == entry
-                || locals[block.owner.index()] > 0
+                || frame.locals > 0
+                || frame.words == 0
                 || needs_frame(layout)
                 || touching[last + 1] > touching[first]
                 || self.selected.order[block.instructions.range()]

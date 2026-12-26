@@ -9,12 +9,13 @@ use crate::assembler::{
     Access, Alu, Assembler, Cond, HIGH_SCRATCH, Inst, LINK, Literal, LowRegs, Reg, SCRATCH, STACK,
     Size, Sum,
 };
-use crate::select::{Operation, Selected, Terminator, owner_of};
+use crate::select::{Operation, Selected, Terminator};
 use faun_machine::ir::{Direction, FrameLayout, FunctionId, Program, Width};
 use faun_machine::targets::code::Label;
 use faun_regalloc::layout;
 use faun_regalloc::parallel_copy::{self, Move, Place};
 use faun_regalloc::registers::{self, BlockId, BlockPoints, InstPoints, Liveness, Point, VReg};
+use faun_regalloc::selection::owner_of;
 use faun_regalloc::{FrameOrder, FrameSlot, FunctionId as Owner, RegSet};
 
 type Allocation = registers::Allocation<Reg>;

@@ -214,7 +214,7 @@ impl Walk<'_, '_> {
                 .record_fields(base.ty)
                 .into_iter()
                 .flatten()
-                .any(|(name, ty)| is_replaced(&name) && self.facts.carries(ty))
+                .any(|(name, ty)| is_replaced(name) && self.facts.carries(*ty))
             {
                 self.track_unconsumed(&held);
             }

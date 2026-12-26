@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use super::recognised::Recognised;
-use crate::{Atom, Body, ByteSet, CtorId, Expr, ExprId, FnId, Local, Operation, Range, TypeShape};
+use crate::{Atom, Body, ByteSet, CtorId, Expr, ExprId, FnId, Operation, Range, TypeShape};
 
 use crate::{Facts, Program, scoped};
 
@@ -307,9 +307,7 @@ impl Round<'_> {
                 .or_else(|| self.bare(expr)),
             Expr::Con(_, fields) if fields.is_empty() => self.bare(expr),
             Expr::Con(ctor, fields) => {
-                let &[field] = p.atoms(fields) else {
-                    return None;
-                };
+                let [field] = p.operands(fields)?;
                 let Passed::Param(at) = known[field.0.index()] else {
                     return None;
                 };
@@ -414,7 +412,7 @@ impl Ascii<'_> {
         let params = p.params(function);
         let (list, wrapper) = self.number_list(*params.first()?)?;
         let top = p.function(function).body()?;
-        let [_, cons] = self.ascii_arms(top, local(0), [list.empty, list.push])?;
+        let [_, cons] = self.ascii_arms(top, Atom::at(0), [list.empty, list.push])?;
         let keys = [Cell::new(None), Cell::new(None)];
         let step = |(first, second)| {
             let (list, keys) = (&list, &keys);
@@ -469,7 +467,7 @@ impl Ascii<'_> {
         let params = p.params(function);
         let (list, wrapper) = self.number_list(*params.first()?)?;
         let top = p.function(function).body()?;
-        let [_, cons] = self.ascii_arms(top, local(0), [list.empty, list.push])?;
+        let [_, cons] = self.ascii_arms(top, Atom::at(0), [list.empty, list.push])?;
         let step = |byte: u8| {
             let mut known: Vec<_> = (0..params.len()).map(Passed::Param).collect();
             let head = if wrapper.is_some() {
@@ -545,7 +543,7 @@ impl Ascii<'_> {
         let mut known: Vec<_> = (0..=scan.base)
             .map(|at| match at {
                 _ if at < arity => Passed::Param(at),
-                _ if local(at) == scan.rest => Passed::Rest,
+                _ if Atom::at(at) == scan.rest => Passed::Rest,
                 _ => Passed::Other,
             })
             .collect();
@@ -565,26 +563,24 @@ impl Ascii<'_> {
         let params = p.params(function);
         let (list, wrapper) = self.number_list(*params.first()?)?;
         let top = p.function(function).body()?;
-        let [empty, cons] = self.ascii_arms(top, local(0), [list.empty, list.push])?;
-        let head = local(params.len() + 1 - list.recursive);
-        let rest = local(params.len() + list.recursive);
+        let [empty, cons] = self.ascii_arms(top, Atom::at(0), [list.empty, list.push])?;
+        let head = Atom::at(params.len() + 1 - list.recursive);
+        let rest = Atom::at(params.len() + list.recursive);
         let fields = params.len() + 2;
         let (body, item, base) = if let Some(ctor) = wrapper {
             (
                 self.ascii_arms(cons, head, [ctor])?[0],
-                local(fields),
+                Atom::at(fields),
                 fields + 1,
             )
         } else {
             (cons, head, fields)
         };
         let (key, body, test) = self.key(body, wrapper, params.len())?;
-        let Expr::Call(compare, args) = p.expr(test) else {
-            return None;
-        };
+        let (compare, args) = p.expr(test).call()?;
         let operation = self.recognised.operation(compare)?;
-        let ordered = [item, local(base)];
-        let flipped = [local(base), item];
+        let ordered = [item, Atom::at(base)];
+        let flipped = [Atom::at(base), item];
         let either = matches!(operation, Operation::Equals { .. });
         if p.atoms(args) != ordered && !(either && p.atoms(args) == flipped) {
             return None;
@@ -617,9 +613,7 @@ impl Ascii<'_> {
                 test,
             )),
             (&[], Some(ctor)) => {
-                let Expr::Match(on, _) = p.expr(body.tail) else {
-                    return None;
-                };
+                let (on, _) = p.expr(body.tail).matched()?;
                 let at = on.0.index();
                 if at == 0 || at >= arity {
                     return None;
@@ -659,7 +653,8 @@ impl Ascii<'_> {
         else {
             return None;
         };
-        let [keep, reject] = self.ascii_arms(scan.branch, local(scan.base + 1), [below, above])?;
+        let [keep, reject] =
+            self.ascii_arms(scan.branch, Atom::at(scan.base + 1), [below, above])?;
         (keep.bindings.is_empty()
             && matches!(self.program.expr(keep.tail),
                 Expr::Call(callee, args) if callee == function && self.program.atoms(args) == [scan.rest])
@@ -681,9 +676,7 @@ impl Ascii<'_> {
         subject: Atom,
         ctors: [CtorId; N],
     ) -> Option<[Body; N]> {
-        let Expr::Match(on, arms) = self.program.expr(body.tail) else {
-            return None;
-        };
+        let (on, arms) = self.program.expr(body.tail).matched()?;
         let arms = self.program.arms(arms);
         if !body.bindings.is_empty() || on != subject || arms.len() != N {
             return None;
@@ -838,10 +831,6 @@ impl<'a, 'b> Writer<'a, 'b> {
                         .is_some_and(|high| high < 128)
                 })
     }
-}
-
-fn local(index: usize) -> Atom {
-    Atom(<Local as crate::index::Id>::at(index))
 }
 
 /// `body` past its first `count` bindings.

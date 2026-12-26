@@ -223,9 +223,7 @@ impl<'a> Case<'a> {
                 _ => None,
             },
             Expr::Call(callee, args) => {
-                let &[left, right] = program.atoms(args) else {
-                    return None;
-                };
+                let [left, right] = program.operands(args)?;
                 let (Value::Number(left), Value::Number(right)) = (read(left), read(right)) else {
                     return None;
                 };

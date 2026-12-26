@@ -16,13 +16,16 @@ use std::rc::Rc;
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::copy::{self, Scope, UNREAD};
 use super::recognised::Recognised;
 use super::sequence::{self, SequenceConstructors};
 use super::walk;
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Intrinsic, Local, Program, SequenceOperation, TypeId,
     TypeShape,
+};
+use super::{
+    Scope,
+    copy::{self, UNREAD},
 };
 
 /// Fuses every producer whose list has exactly one reader.
@@ -138,8 +141,7 @@ impl OriginalCall {
     }
 
     fn emit(self, program: &mut Program, scope: &mut Scope) -> Atom {
-        let args = program.terms.store_atoms(self.args.into_iter());
-        copy::push(program, scope, Expr::Call(self.callee, args))
+        scope.call(program, self.callee, self.args)
     }
 }
 
@@ -235,7 +237,7 @@ impl Fusion<'_> {
             return None;
         }
         let types = self.program.params(id).to_vec();
-        let locals = (0..types.len()).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..types.len()).map(Atom::at).collect();
         self.within = id;
         Some(self.rewrite_body(body, locals, types))
     }
@@ -299,9 +301,7 @@ impl Fusion<'_> {
         let (mut acc, ended) = match self.program.expr(nil_arm.body.tail) {
             Expr::Atom(Atom(acc)) => (acc.index(), None),
             Expr::Call(reverse, args) => {
-                let &[Atom(acc), Atom(onto)] = self.program.atoms(args) else {
-                    return None;
-                };
+                let [Atom(acc), Atom(onto)] = self.program.operands(args)?;
                 (acc.index(), Some((reverse, onto)))
             }
             _ => return None,
@@ -316,9 +316,7 @@ impl Fusion<'_> {
             }
             let built = sequence::sequence(self.program, self.program.function(id).result)?;
             let binding = walk::bound(self.program, nil_arm.body, arity, acc)?;
-            let Expr::Con(ctor, fields) = self.program.expr(binding) else {
-                return None;
-            };
+            let (ctor, fields) = self.program.expr(binding).construction()?;
             if ctor != built.push {
                 return None;
             }
@@ -435,9 +433,7 @@ impl Fusion<'_> {
                 (ctor == push && fields[recursive].0.index() == acc).then(|| fields[1 - recursive])
             }
             Expr::Call(callee, args) => {
-                let &[onto, element] = self.program.atoms(args) else {
-                    return None;
-                };
+                let [onto, element] = self.program.operands(args)?;
                 let appends = self.recognised.sequence(callee) == Some(SequenceOperation::Append);
                 (appends && onto.0.index() == acc).then_some(element)
             }
@@ -619,17 +615,13 @@ impl Fusion<'_> {
                 .expect("a list or a number");
         let [_, p_step] = walk::split_arms(self.program, p_arms, empty, push).expect("two arms");
         self.add_continuations(producer, pair, step.item, step.recursive);
-        let mut arms = Vec::new();
-        for arm in self.program.arms(p_arms).to_vec() {
-            let body = if arm.ctor == empty {
+        let mut arms = self.program.arms(p_arms).to_vec();
+        for arm in &mut arms {
+            arm.body = if arm.ctor == empty {
                 self.finish(pair, arm.body, step)
             } else {
                 self.step(pair, p_step, step)
             };
-            arms.push(Arm {
-                ctor: arm.ctor,
-                body,
-            });
         }
         let arms = self.program.terms.store_arms(&arms);
         let tail = self
@@ -705,9 +697,9 @@ impl Fusion<'_> {
         let placed = |count: usize, skip: usize, from: usize| -> Vec<Atom> {
             (0..count)
                 .map(|at| match at.cmp(&skip) {
-                    std::cmp::Ordering::Less => Atom(Local::at(from + at)),
+                    std::cmp::Ordering::Less => Atom::at(from + at),
                     std::cmp::Ordering::Equal => UNREAD,
-                    std::cmp::Ordering::Greater => Atom(Local::at(from + at - 1)),
+                    std::cmp::Ordering::Greater => Atom::at(from + at - 1),
                 })
                 .collect()
         };
@@ -733,14 +725,10 @@ impl Fusion<'_> {
         let arity = pair.arity;
         let fields = self.program.fields(p_step.ctor).len();
         let mut locals = pair.p_locals.clone();
-        locals.extend((0..fields).map(|at| Atom(Local::at(arity + at))));
+        locals.extend((0..fields).map(|at| Atom::at(arity + at)));
         self.step_body(pair, p_step.body, locals, arity + fields, consumer)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "each way a producer's step ends is one arm of the match on its tail"
-    )]
     fn step_body(
         &mut self,
         pair: &Pair,
@@ -767,24 +755,15 @@ impl Fusion<'_> {
                 self.skipping(pair, &again, &locals, &mut scope)
             }
             Expr::Match(on, arms) => {
-                let mut rebuilt = Vec::new();
-                for arm in self.program.arms(arms).to_vec() {
+                let mut rebuilt = self.program.arms(arms).to_vec();
+                for arm in &mut rebuilt {
                     let fields = self.program.fields(arm.ctor).len();
                     let mut inner = locals.clone();
-                    inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
-                    let body =
-                        self.step_body(pair, arm.body, inner, scope.level + fields, consumer);
-                    rebuilt.push(Arm {
-                        ctor: arm.ctor,
-                        body,
-                    });
+                    inner.extend((0..fields).map(|at| Atom::at(scope.level() + at)));
+                    arm.body =
+                        self.step_body(pair, arm.body, inner, scope.level() + fields, consumer);
                 }
-                let arms = self.program.terms.store_arms(&rebuilt);
-                copy::push(
-                    self.program,
-                    &mut scope,
-                    Expr::Match(locals[on.0.index()], arms),
-                )
+                scope.match_(self.program, locals[on.0.index()], &rebuilt)
             }
             Expr::Atom(_) => {
                 let locals = pair.c_locals.clone();
@@ -794,7 +773,7 @@ impl Fusion<'_> {
                 "a producer step must end in matches leading to a recursive call or a result"
             ),
         };
-        copy::close(self.program, scope, result)
+        scope.close(self.program, result)
     }
 
     fn skipping(
@@ -807,8 +786,7 @@ impl Fusion<'_> {
         let mut going = Vec::with_capacity(pair.arity);
         going.extend(but(again, pair.acc).map(|atom| locals[atom.0.index()]));
         going.extend(but(&pair.c_locals, pair.taken));
-        let args = self.program.terms.store_atoms(going.into_iter());
-        copy::push(self.program, scope, Expr::Call(pair.id, args))
+        scope.call(self.program, pair.id, going)
     }
 
     #[expect(
@@ -871,10 +849,7 @@ impl Fusion<'_> {
                 return Expr::Atom(copy::into(program, continuation.empty, atoms, scope, None));
             };
             going.extend(but(&atoms, continuation.argument));
-            Expr::Call(
-                continuation.fused,
-                program.terms.store_atoms(going.into_iter()),
-            )
+            Expr::Call(continuation.fused, program.terms.store_atoms(going))
         };
         let result = copy::into(
             self.program,
@@ -883,7 +858,7 @@ impl Fusion<'_> {
             &mut scope,
             Some(&mut redirect),
         );
-        copy::close(self.program, scope, result)
+        scope.close(self.program, result)
     }
 
     fn prepended(
@@ -924,8 +899,7 @@ impl Fusion<'_> {
         }
         let at = if list < acc { list } else { list - 1 };
         let check = self.as_length(walks);
-        let args = self.program.terms.store_atoms(std::iter::once(mapped[at]));
-        mapped[at] = copy::push(self.program, scope, Expr::Call(check, args));
+        mapped[at] = scope.call(self.program, check, [mapped[at]]);
     }
 
     fn as_length(&mut self, ty: TypeId) -> FnId {
@@ -1015,9 +989,7 @@ impl Fusion<'_> {
     /// The length query then doesn't count as a second reader of the list,
     /// which would prevent fusion.
     fn known_length(&mut self, body: Body, base: usize, id: ExprId) -> Option<Atom> {
-        let Expr::Call(length, args) = self.program.expr(id) else {
-            return None;
-        };
+        let (length, args) = self.program.expr(id).call()?;
         if self.recognised.sequence(length) != Some(SequenceOperation::Length) {
             return None;
         }
@@ -1031,9 +1003,7 @@ impl Fusion<'_> {
         }
         loop {
             let binding = walk::bound(self.program, body, base, value.0.index())?;
-            let Expr::Call(f, args) = self.program.expr(binding) else {
-                return None;
-            };
+            let (f, args) = self.program.expr(binding).call()?;
             let producer = self.seeded(f, body, base, |p, i| p.atoms(args)[i])?;
             if !producer.exact {
                 return None;
@@ -1157,29 +1127,21 @@ impl Fusion<'_> {
                     self.program.terms.resume(outer);
                     continue;
                 }
-                let mut rebuilt = Vec::new();
+                let mut rebuilt = self.program.arms(arms).to_vec();
                 let mut result_type = None;
-                for arm in self.program.arms(arms).to_vec() {
+                for arm in &mut rebuilt {
                     let fields = self.program.fields(arm.ctor);
                     let mut inner = locals.clone();
                     inner
                         .atoms
-                        .extend((0..fields.len()).map(|at| Atom(Local::at(scope.level + at))));
+                        .extend((0..fields.len()).map(|at| Atom::at(scope.level() + at)));
                     inner.types.extend_from_slice(fields);
-                    let mut arm_scope = Scope::at(scope.level + fields.len());
+                    let mut arm_scope = Scope::at(scope.level() + fields.len());
                     let result = self.rewrite_into(arm.body, inner, &mut arm_scope);
                     result_type = Some(result.ty);
-                    rebuilt.push(Arm {
-                        ctor: arm.ctor,
-                        body: self.close(arm_scope, result.atom),
-                    });
+                    arm.body = self.close(arm_scope, result.atom);
                 }
-                let arms = self.program.terms.store_arms(&rebuilt);
-                let value = copy::push(
-                    self.program,
-                    scope,
-                    Expr::Match(locals.atoms[on.0.index()], arms),
-                );
+                let value = scope.match_(self.program, locals.atoms[on.0.index()], &rebuilt);
                 TypedAtom {
                     atom: value,
                     ty: result_type.expect("a match has an arm"),
@@ -1227,9 +1189,7 @@ impl Fusion<'_> {
             .enumerate()
             .skip(at + 1)
             .find(|(_, id)| matches!(self.program.expr(*id), Expr::Call(..) | Expr::Match(..)))?;
-        let Expr::Call(callee, args) = self.program.expr(id) else {
-            return None;
-        };
+        let (callee, args) = self.program.expr(id).call()?;
         let Consumer { list, .. } = self.consumer(callee)?;
         let level = base + at;
         (self.program.atoms(args)[list].0.index() == level
@@ -1267,13 +1227,13 @@ impl Fusion<'_> {
         let Expr::Match(on, arms) = self.program.expr(id) else {
             unreachable!("a match")
         };
-        let mut rebuilt = Vec::new();
-        for arm in self.program.arms(arms).to_vec() {
+        let mut rebuilt = self.program.arms(arms).to_vec();
+        for arm in &mut rebuilt {
             let fields = self.program.fields(arm.ctor).len();
             let mut inner = locals.to_vec();
-            inner.extend((0..fields).map(|i| Atom(Local::at(scope.level + i))));
+            inner.extend((0..fields).map(|i| Atom::at(scope.level() + i)));
             let base = inner.len();
-            let mut nest = Scope::at(scope.level + fields);
+            let mut nest = Scope::at(scope.level() + fields);
             for binding in self.program.bindings(arm.body.bindings).to_vec() {
                 inner.push(copy::expr(self.program, binding, &inner, &mut nest, None));
             }
@@ -1291,17 +1251,12 @@ impl Fusion<'_> {
                 _ => {
                     let mut args = reader.args.clone();
                     args[taken] = copy::expr(self.program, tail, &inner, &mut nest, None);
-                    let args = self.program.terms.store_atoms(args.into_iter());
-                    copy::push(self.program, &mut nest, Expr::Call(reader.callee, args))
+                    nest.call(self.program, reader.callee, args)
                 }
             };
-            rebuilt.push(Arm {
-                ctor: arm.ctor,
-                body: copy::close(self.program, nest, result),
-            });
+            arm.body = nest.close(self.program, result);
         }
-        let arms = self.program.terms.store_arms(&rebuilt);
-        copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
+        scope.match_(self.program, locals[on.0.index()], &rebuilt)
     }
 
     /// Moves the match `id` into a new function, so that it can be fused like
@@ -1321,7 +1276,7 @@ impl Fusion<'_> {
         read.dedup();
         let mut map = vec![UNREAD; types.len()];
         for (at, &level) in read.iter().enumerate() {
-            map[level] = Atom(Local::at(at));
+            map[level] = Atom::at(at);
         }
         let params: Vec<_> = read.iter().map(|&level| types[level]).collect();
         let name = format!(
@@ -1335,14 +1290,11 @@ impl Fusion<'_> {
         self.reading.push(self.within);
         let mut inner = Scope::at(params.len());
         let result = copy::expr(self.program, id, &map, &mut inner, None);
-        let body = copy::close(self.program, inner, result);
+        let body = inner.close(self.program, result);
         self.program.replace_body(reader, body);
         OriginalCall {
             callee: reader,
-            args: read
-                .into_iter()
-                .map(|level| Atom(Local::at(level)))
-                .collect(),
+            args: read.into_iter().map(Atom::at).collect(),
         }
     }
 

@@ -240,14 +240,14 @@ impl<'a> Writer<'a> {
         };
         let parameters = &key.signature.parameters;
         let nil = ExprKind::Construct(self.cx.prelude.list_nil, Vec::new());
-        let mut packed = expr(site, self.bytes, nil);
+        let mut packed = d::Expr::new(site, self.bytes, nil);
         for (at, &ty) in (0..).zip(&parameters[..parameters.len() - 1]) {
             if self.nothing(ty, site, &mut Vec::new())?.is_none() {
                 let field = self.key(Direction::Pack, ty, &leaves, site);
                 packed = call(site, &field, vec![local(site, ty, at), packed]);
             }
         }
-        let number = expr(site, self.nat, ExprKind::Natural(number.into()));
+        let number = d::Expr::new(site, self.nat, ExprKind::Natural(number.into()));
         let last = parameters.len() - 1;
         let parcel = local(
             site,
@@ -267,7 +267,7 @@ impl<'a> Writer<'a> {
             return false;
         };
         let functions: HashMap<_, _> = (self.program.functions.iter())
-            .map(|function| (&function.key, &function.definition))
+            .map(|function| (&function.key, function))
             .collect();
         let mut seen = HashSet::from_iter([entry]);
         let mut waiting = vec![entry];
@@ -275,11 +275,8 @@ impl<'a> Writer<'a> {
             if workers.iter().any(|worker| worker.start == *key) {
                 return true;
             }
-            let Some(d::Definition::Body(clauses)) = functions.get(key) else {
-                continue;
-            };
-            for expression in clauses.iter().flat_map(d::Clause::exprs) {
-                expression.for_each_within(&mut |inner| {
+            if let Some(function) = functions.get(key) {
+                function.for_each_expr(|inner| {
                     if let ExprKind::DirectCall(called, _) = &inner.kind
                         && seen.insert(called)
                     {
@@ -319,7 +316,7 @@ impl<'a> Writer<'a> {
         });
         let which = call(site, &worker, Vec::new());
         let result = entry.signature.result;
-        let result = expr(site, result, ExprKind::Match(Box::new(which), arms));
+        let result = d::Expr::new(site, result, ExprKind::Match(Box::new(which), arms));
         let key = FunctionKey {
             name: self.cx.symbols.intern("start worker or main!"),
             signature: entry.signature,
@@ -379,7 +376,7 @@ impl<'a> Writer<'a> {
         let result = call(site, run, arguments);
         let ty = result.ty;
         let block = d::Body { bindings, result };
-        Ok(expr(site, ty, ExprKind::Block(Box::new(block))))
+        Ok(d::Expr::new(site, ty, ExprKind::Block(Box::new(block))))
     }
 
     /// The one value of `ty`, if it has only one, as a capability does.
@@ -407,7 +404,7 @@ impl<'a> Writer<'a> {
             }
         }
         within.pop();
-        Ok(Some(expr(site, ty, case.build(fields))))
+        Ok(Some(d::Expr::new(site, ty, case.build(fields))))
     }
 
     fn cases(&self, ty: Type, site: ModuleSite) -> Result<Vec<Case>, PassError> {
@@ -605,7 +602,7 @@ impl<'a> Writer<'a> {
         ];
         let with_rest = |list| {
             let both = vec![list, local(site, bytes, rest)];
-            expr(site, pair, ExprKind::Tuple(both))
+            d::Expr::new(site, pair, ExprKind::Tuple(both))
         };
         let copied = d::Body {
             bindings: vec![bound(
@@ -620,15 +617,15 @@ impl<'a> Writer<'a> {
         let arms = vec![
             d::Arm {
                 rows: vec![row(number(0))],
-                body: with_rest(expr(site, part.ty, nil)),
+                body: with_rest(d::Expr::new(site, part.ty, nil)),
             },
             d::Arm {
                 rows: vec![row(Pattern::Wild)],
-                body: expr(site, pair, ExprKind::Block(Box::new(copied))),
+                body: d::Expr::new(site, pair, ExprKind::Block(Box::new(copied))),
             },
         ];
         let count = Box::new(local(site, nat, count));
-        let result = expr(site, pair, ExprKind::Match(count, arms));
+        let result = d::Expr::new(site, pair, ExprKind::Match(count, arms));
         body(site, binds(1), bindings, result)
     }
 
@@ -639,7 +636,7 @@ impl<'a> Writer<'a> {
         let clauses = cases.iter().enumerate().map(|(tag, case)| {
             let mut packed = local(site, self.bytes, out);
             if cases.len() > 1 {
-                let tag = expr(site, self.nat, ExprKind::Natural(tag.into()));
+                let tag = d::Expr::new(site, self.nat, ExprKind::Natural(tag.into()));
                 packed = call(site, &part.leaves.number, vec![tag, packed]);
             }
             for (at, &ty) in (1..).zip(&case.fields) {
@@ -692,7 +689,7 @@ impl<'a> Writer<'a> {
             value: call(site, &part.leaves.number, vec![read]),
         };
         let which = Box::new(local(site, self.nat, TAG));
-        let result = expr(site, pair, ExprKind::Match(which, arms));
+        let result = d::Expr::new(site, pair, ExprKind::Match(which, arms));
         body(site, binds(1), vec![tag], result)
     }
 
@@ -703,10 +700,10 @@ impl<'a> Writer<'a> {
         let nothing = Type::new(TypeKind::Record(Vec::new()));
         let never = Type::new(TypeKind::Variants(Vec::new()));
         let end = self.external("end_thread!", vec![nothing], never, site);
-        let nothing = expr(site, nothing, ExprKind::Record(Vec::new()));
+        let nothing = d::Expr::new(site, nothing, ExprKind::Record(Vec::new()));
         let ended = Box::new(call(site, &end, vec![nothing]));
         let pair = part.key.signature.result;
-        let result = expr(site, pair, ExprKind::Match(ended, Vec::new()));
+        let result = d::Expr::new(site, pair, ExprKind::Match(ended, Vec::new()));
         body(site, binds(1), Vec::new(), result)
     }
 
@@ -727,12 +724,12 @@ impl<'a> Writer<'a> {
             fields.push(self.fitted(part, local(site, ty, at)));
             rest = after;
         }
-        let value = expr(site, part.ty, case.build(fields));
+        let value = d::Expr::new(site, part.ty, case.build(fields));
         let both = ExprKind::Tuple(vec![value, local(site, self.bytes, rest)]);
         let pair = part.key.signature.result;
-        let result = expr(site, pair, both);
+        let result = d::Expr::new(site, pair, both);
         let block = d::Body { bindings, result };
-        expr(site, pair, ExprKind::Block(Box::new(block)))
+        d::Expr::new(site, pair, ExprKind::Block(Box::new(block)))
     }
 
     /// `field`, as a number that fits the type of `part` where that is a word.
@@ -742,7 +739,7 @@ impl<'a> Writer<'a> {
             && let Some(remainder) = &part.leaves.remainder
         {
             let values = BigUint::from(1u8) << bits;
-            let values = expr(part.site, self.nat, ExprKind::Natural(values));
+            let values = d::Expr::new(part.site, self.nat, ExprKind::Natural(values));
             return call(part.site, remainder, vec![field, values]);
         }
         field
@@ -753,22 +750,13 @@ const fn bound(pattern: Pattern, value: d::Expr) -> d::Binding {
     d::Binding { pattern, value }
 }
 
-const fn expr(site: ModuleSite, ty: Type, kind: ExprKind) -> d::Expr {
-    d::Expr {
-        module: site.module,
-        span: site.span,
-        ty,
-        kind,
-    }
-}
-
 const fn local(site: ModuleSite, ty: Type, at: u32) -> d::Expr {
-    expr(site, ty, ExprKind::Local(LocalId(at)))
+    d::Expr::local(site, ty, LocalId(at))
 }
 
 fn call(site: ModuleSite, key: &FunctionKey, arguments: Vec<d::Expr>) -> d::Expr {
     let kind = ExprKind::DirectCall(key.clone(), arguments);
-    expr(site, key.signature.result, kind)
+    d::Expr::new(site, key.signature.result, kind)
 }
 
 fn bind(at: impl TryInto<u32>) -> Pattern {

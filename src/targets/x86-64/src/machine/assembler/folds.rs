@@ -601,31 +601,9 @@ fn memory_loaded(inst: &Inst, loaded: Reg) -> Option<(MemoryWidth, Memory)> {
         Inst::Load {
             width,
             dst,
-            base,
+            address,
             displacement,
-        } => {
-            let address = Address {
-                base,
-                index: None,
-                scale: 0,
-            };
-            (dst, width, Memory::At(address, displacement))
-        }
-        Inst::LoadIndexed {
-            width,
-            dst,
-            base,
-            index,
-            scale,
-            displacement,
-        } => {
-            let address = Address {
-                base,
-                index: Some(index),
-                scale,
-            };
-            (dst, width, Memory::At(address, displacement))
-        }
+        } => (dst, width, Memory::At(address, displacement)),
         _ => return None,
     };
     (dst == loaded).then_some((width, memory))
@@ -1368,7 +1346,13 @@ mod tests {
         let program = builder.finish().unwrap();
         assert!(matches!(
             program.instructions(),
-            [Inst::Load { .. }, Inst::Add3 { .. }]
+            [
+                Inst::Load {
+                    address: Address { index: None, .. },
+                    ..
+                },
+                Inst::Add3 { .. }
+            ]
         ));
     }
 
@@ -1380,7 +1364,7 @@ mod tests {
             scale: 3,
         };
         let mut builder = Assembler::default();
-        builder.load_indexed(MemoryWidth::Word, Reg::Xmm1, cell, 24);
+        builder.load(MemoryWidth::Word, Reg::Xmm1, cell, 24);
         builder.add3(Reg::R10, Reg::Rcx, None, 1);
         builder.load(MemoryWidth::Bits32, Reg::Xmm2, Reg::Rax, 8);
         let field = Address {
@@ -1416,7 +1400,7 @@ mod tests {
             scale: 3,
         };
         let mut builder = Assembler::default();
-        builder.load_indexed(MemoryWidth::Word, Reg::Xmm1, cell, 0);
+        builder.load(MemoryWidth::Word, Reg::Xmm1, cell, 0);
         between(&mut builder);
         builder
     }
@@ -1438,7 +1422,11 @@ mod tests {
             assert_eq!(builder.fold_float_load(Reg::Xmm1, 64), None);
             assert!(matches!(
                 builder.code.insts()[0],
-                Inst::LoadIndexed { dst: Reg::Xmm1, .. }
+                Inst::Load {
+                    address: Address { index: Some(_), .. },
+                    dst: Reg::Xmm1,
+                    ..
+                }
             ));
         }
     }
@@ -1493,7 +1481,10 @@ mod tests {
         assert!(matches!(
             program.instructions(),
             [
-                Inst::Load { .. },
+                Inst::Load {
+                    address: Address { index: None, .. },
+                    ..
+                },
                 Inst::CompareMemory {
                     memory: Memory::At(_, 8),
                     against: Against::Immediate(1),

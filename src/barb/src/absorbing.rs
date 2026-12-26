@@ -17,7 +17,7 @@ use super::program::FunctionBody;
 use super::pure::Pure;
 use super::walk;
 use super::walk::top_match;
-use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range};
+use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range};
 
 pub(super) fn stop(program: &mut Program) {
     let recognised = program.recognised();
@@ -57,7 +57,7 @@ fn shorten(program: &mut Program, pure: &Pure, id: FnId) -> Option<Body> {
     let arms = program.terms.store_arms(&arms);
     let tail = program
         .terms
-        .push(Expr::Match(Atom(Local::at(input.subject)), arms));
+        .push(Expr::Match(Atom::at(input.subject), arms));
     Some(program.terms.store_body(&[], tail))
 }
 
@@ -70,9 +70,7 @@ pub(super) fn branch(
     step: Body,
     fields: usize,
 ) -> Option<Body> {
-    let Expr::Atom(state) = program.expr(empty.tail) else {
-        return None;
-    };
+    let state = program.expr(empty.tail).atom()?;
     // The empty constructor has no fields. So if its arm has no bindings
     // either, the state it returns is a parameter.
     if !empty.bindings.is_empty() {
@@ -81,9 +79,7 @@ pub(super) fn branch(
     let params = program.params(id).len();
     let level = params + fields;
     let step = prepared(program, pure, id, step, state, level);
-    let Expr::Call(callee, args) = program.expr(step.tail) else {
-        return None;
-    };
+    let (callee, args) = program.expr(step.tail).call()?;
     let args = program.atoms(args);
     if callee != id
         || !(params..level).contains(&args[input].0.index())
@@ -139,9 +135,7 @@ fn updates(program: &Program, step: Body, state: Atom) -> Option<Vec<Arm>> {
     let &[update] = program.bindings(step.bindings) else {
         return None;
     };
-    let Expr::Match(on, choices) = program.expr(update) else {
-        return None;
-    };
+    let (on, choices) = program.expr(update).matched()?;
     (on == state).then(|| program.arms(choices).to_vec())
 }
 
@@ -177,7 +171,7 @@ fn regrouped(program: &mut Program, step: Body, level: usize) -> Option<Body> {
     bindings.push(program.terms.push(Expr::Match(outer_on, arms)));
     let tail = recalled(program, step.tail, |_, a| match a.0.index() {
         read if read == at => None,
-        read if read == at + 1 => Some(Atom(Local::at(at))),
+        read if read == at + 1 => Some(Atom::at(at)),
         _ => Some(a),
     })?;
     Some(program.terms.store_body(&bindings, tail))
@@ -227,16 +221,14 @@ fn recalled(
     tail: ExprId,
     arg: impl Fn(usize, Atom) -> Option<Atom>,
 ) -> Option<ExprId> {
-    let Expr::Call(callee, args) = program.expr(tail) else {
-        return None;
-    };
+    let (callee, args) = program.expr(tail).call()?;
     let args = program
         .atoms(args)
         .iter()
         .enumerate()
         .map(|(i, &a)| arg(i, a))
         .collect::<Option<Vec<_>>>()?;
-    let args = program.terms.store_atoms(args.into_iter());
+    let args = program.terms.store_atoms(args);
     Some(program.terms.push(Expr::Call(callee, args)))
 }
 
@@ -259,14 +251,14 @@ fn settled(
     let (settled, ctors) = absorbed(program, pure, id, update, work, state, level)?;
     let next = level + work.len();
     let tail = recalled(program, step.tail, |i, a| match a.0.index() {
-        _ if i == state.0.index() => (a.0.index() == next).then(|| Atom(Local::at(level))),
+        _ if i == state.0.index() => (a.0.index() == next).then(|| Atom::at(level)),
         read if read >= level => None,
         _ => Some(a),
     })?;
     let mut choices = Vec::new();
     for ctor in ctors {
         let body = if ctor == settled {
-            let none = program.terms.store_atoms(std::iter::empty());
+            let none = program.terms.store_atoms([]);
             let tail = program.terms.push(Expr::Con(settled, none));
             program.terms.store_body(&[], tail)
         } else {
@@ -294,9 +286,7 @@ fn absorbed(
     state: Atom,
     level: usize,
 ) -> Option<(CtorId, Vec<CtorId>)> {
-    let Expr::Match(test, arms) = program.expr(update) else {
-        return None;
-    };
+    let (test, arms) = program.expr(update).matched()?;
     let settled = program
         .arms(arms)
         .iter()
@@ -360,26 +350,14 @@ fn shifted(program: &mut Program, expr: ExprId, level: usize, by: usize) -> Expr
         if a.0.index() < level {
             a
         } else {
-            Atom(Local::at(a.0.index() + by))
+            Atom::at(a.0.index() + by)
         }
     };
     let copied = match program.expr(expr) {
         Expr::Atom(a) => Expr::Atom(atom(a)),
         Expr::Static(value) => Expr::Static(value),
-        Expr::Con(ctor, fields) => {
-            let fields = program.atoms(fields).to_vec();
-            Expr::Con(
-                ctor,
-                program.terms.store_atoms(fields.into_iter().map(atom)),
-            )
-        }
-        Expr::Call(callee, args) => {
-            let args = program.atoms(args).to_vec();
-            Expr::Call(
-                callee,
-                program.terms.store_atoms(args.into_iter().map(atom)),
-            )
-        }
+        Expr::Con(ctor, fields) => Expr::Con(ctor, program.terms.map_atoms(fields, atom)),
+        Expr::Call(callee, args) => Expr::Call(callee, program.terms.map_atoms(args, atom)),
         Expr::Match(on, arms) => {
             let mut arms = program.arms(arms).to_vec();
             for arm in &mut arms {
@@ -449,7 +427,7 @@ impl Call {
     // specialization can remove the test at the start of the next iteration.
     fn decide(&self, program: &mut Program, state: Atom, body: Body, choices: &[Arm]) -> Body {
         let mut bindings = program.bindings(body.bindings).to_vec();
-        let next = Atom(Local::at(self.level + bindings.len()));
+        let next = Atom::at(self.level + bindings.len());
         bindings.push(body.tail);
         let again = self.recur(program, state);
         let result = program.terms.push(Expr::Atom(next));
@@ -501,9 +479,7 @@ impl Call {
             return;
         }
         let mut bindings = program.bindings(arm.body.bindings).to_vec();
-        let next = Atom(Local::at(
-            base + program.fields(arm.ctor).len() + bindings.len(),
-        ));
+        let next = Atom::at(base + program.fields(arm.ctor).len() + bindings.len());
         bindings.push(arm.body.tail);
         let tail = self.recur(program, next);
         arm.body = program.terms.store_body(&bindings, tail);

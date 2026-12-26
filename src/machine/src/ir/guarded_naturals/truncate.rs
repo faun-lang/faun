@@ -31,12 +31,7 @@ struct Field {
 
 impl Field {
     fn read(p: &Program, defs: &Definitions<'_>, condition: ValueId) -> Option<(ValueId, Self)> {
-        let Op::Compare {
-            relation: Relation::Equal,
-            mut left,
-            right,
-        } = defs.op(condition)?
-        else {
+        let Some((Relation::Equal, [mut left, right])) = defs.op(condition)?.comparison() else {
             return None;
         };
         let test = p.constant_value(right)?;

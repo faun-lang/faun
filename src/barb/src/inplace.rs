@@ -7,13 +7,13 @@
 use crate::parameter;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::copy::{self, Scope};
 use super::recognised::Recognised;
 use super::sequence::{self, SequenceConstructors};
 use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation, TypeId,
+    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId,
     TypeShape,
 };
+use super::{Scope, copy};
 
 pub(crate) fn in_place(program: &mut Program) {
     let recognised = program.recognised();
@@ -227,9 +227,7 @@ fn zipped(program: &Program, walk: &WalkStep, body: Body, base: usize) -> Option
     {
         return None;
     }
-    let Expr::Call(f, args) = program.expr(step.body.tail) else {
-        return None;
-    };
+    let (f, args) = program.expr(step.body.tail).call()?;
     (f == walk.id && program.atoms(args)[input.subject].0.index() == base + other.recursive)
         .then_some((input.subject, step.body))
 }
@@ -490,9 +488,7 @@ impl Steps<'_> {
         expr: ExprId,
         scope: &[Option<TrackedValue>],
     ) -> Option<Going> {
-        let Expr::Call(_, args) = program.expr(expr) else {
-            return None;
-        };
+        let (_, args) = program.expr(expr).call()?;
         let walked = program.atoms(args)[self.walked];
         if walked.0.index() == self.rest {
             return Some(Going::Rest);
@@ -576,7 +572,7 @@ fn placed(
     let placed = program.declare_variant(id, "place", |params| {
         params[walk.acc] = parameter("index".to_owned(), ops.count);
     });
-    let param = |at: usize| Atom(Local::at(at));
+    let param = |at: usize| Atom::at(at);
     let mut locals: Vec<_> = (0..arity).map(param).collect();
     locals[walk.acc] = param(walk.walked);
     let rewriting = Rewriting {
@@ -657,12 +653,11 @@ impl Rewriting<'_> {
     }
 
     fn step(&self, program: &mut Program, arity: usize) -> Body {
-        let param = |at: usize| Atom(Local::at(at));
+        let param = |at: usize| Atom::at(at);
         let whole = param(self.walk.walked);
         let index = param(self.walk.acc);
         let mut scope = Scope::at(arity);
-        let args = program.terms.store_atoms(std::iter::once(index));
-        let next = copy::push(program, &mut scope, Expr::Con(self.ops.succ, args));
+        let next = scope.con(program, self.ops.succ, [index]);
         self.replace(
             program,
             scope,
@@ -683,11 +678,10 @@ impl Rewriting<'_> {
         let RewrittenOperands {
             whole, replaced, ..
         } = operands;
-        let args = program.terms.store_atoms([whole, replaced].into_iter());
-        let from = copy::push(program, &mut scope, Expr::Call(self.ops.drop, args));
+        let from = scope.call(program, self.ops.drop, [whole, replaced]);
         let mut inner = self.locals.clone();
-        let level = scope.level;
-        inner.extend((0..2).map(|at| Atom(Local::at(level + at))));
+        let level = scope.level();
+        inner.extend((0..2).map(|at| Atom::at(level + at)));
         let mut edit = |program: &mut Program, scope: &mut Scope, source: ExprId, expr: Expr| {
             rewritten(program, scope, self, source, expr, operands)
         };
@@ -708,9 +702,8 @@ impl Rewriting<'_> {
                 body: taken,
             },
         ];
-        let arms = program.terms.store_arms(&arms);
-        let result = copy::push(program, &mut scope, Expr::Match(from, arms));
-        copy::close(program, scope, result)
+        let result = scope.match_(program, from, &arms);
+        scope.close(program, result)
     }
 }
 
@@ -739,10 +732,7 @@ fn rewritten(
     if let Some(call) = rewriting.inner.filter(|call| call.expr == source) {
         going[call.placement.walked] = whole;
         going[call.placement.acc] = next;
-        return Expr::Call(
-            call.placement.function,
-            program.terms.store_atoms(going.into_iter()),
-        );
+        return Expr::Call(call.placement.function, program.terms.store_atoms(going));
     }
     if !walk.rounds.contains(&source) {
         return expr;
@@ -752,16 +742,14 @@ fn rewritten(
     } else {
         whole
     };
-    let args = program
-        .terms
-        .store_atoms([onto, replaced, going[walk.acc]].into_iter());
-    let written = copy::push(program, scope, Expr::Call(rewriting.ops.replace, args));
+    let written = scope.call(
+        program,
+        rewriting.ops.replace,
+        [onto, replaced, going[walk.acc]],
+    );
     going[walk.walked] = written;
     going[walk.acc] = next;
-    Expr::Call(
-        rewriting.placed,
-        program.terms.store_atoms(going.into_iter()),
-    )
+    Expr::Call(rewriting.placed, program.terms.store_atoms(going))
 }
 
 impl Walk {

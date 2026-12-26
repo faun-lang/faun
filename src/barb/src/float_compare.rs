@@ -1,7 +1,7 @@
 //! Recognizes a comparison of floats that is written as a test of the sign of
 //! their difference, after a NaN is replaced by a canonical one.
 use super::recognised::Recognised;
-use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Operation, Program, TypeShape};
+use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Operation, Program, TypeShape};
 use crate::float::{Float, Format, Operation as FloatOp};
 
 /// A test of whether `left - right` has a clear sign bit. It is true for a NaN.
@@ -240,8 +240,8 @@ impl Analysis<'_> {
             }
             return Some(FloatComparison {
                 format,
-                left: Atom(Local::at(scope.iter().position(|&n| n == a)?)),
-                right: Atom(Local::at(scope.iter().position(|&n| n == b)?)),
+                left: Atom::at(scope.iter().position(|&n| n == a)?),
+                right: Atom::at(scope.iter().position(|&n| n == b)?),
                 yes,
                 no,
             });

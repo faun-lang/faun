@@ -175,12 +175,14 @@ impl Ty {
         if let Some(&node) = interned.get(&kind) {
             return Self(Repr::Interned(node));
         }
-        let parts = kind.parts();
-        let flexible = parts.iter().any(|part| part.flexible());
-        let variables = parts.iter().any(|part| part.has_variables());
-        let size = parts
-            .iter()
-            .fold(1, |size: u32, part| size.saturating_add(part.size()));
+        let mut flexible = false;
+        let mut variables = false;
+        let mut size = 1u32;
+        kind.for_each_part(|part| {
+            flexible |= part.flexible();
+            variables |= part.has_variables();
+            size = size.saturating_add(part.size());
+        });
         let number = u32::try_from(interned.len()).expect("fewer than 4G types");
         let node: &'static Node = Box::leak(Box::new(Node {
             number,
@@ -206,6 +208,20 @@ impl Ty {
                 Kind::Record(fields, tail) => View::Record(fields, *tail),
                 Kind::Tuple(members) => View::Tuple(members),
             },
+        }
+    }
+
+    pub(crate) fn name(self) -> Option<Symbol> {
+        match self.view() {
+            View::Named(name, _) => Some(name),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_function(self) -> Option<(&'static [Self], Self)> {
+        match self.view() {
+            View::Function(parameters, result) => Some((parameters, result)),
+            _ => None,
         }
     }
 
@@ -252,31 +268,75 @@ impl Ty {
     /// The types directly inside this one, in order.
     #[must_use]
     pub fn parts(self) -> Vec<Self> {
-        match self.0 {
-            Repr::Var(_) | Repr::Rigid(_) => Vec::new(),
-            Repr::Interned(node) => node.kind.parts(),
+        let mut parts = Vec::new();
+        self.for_each_part(|part| parts.push(part));
+        parts
+    }
+
+    pub(super) fn for_each_part(self, visit: impl FnMut(Self)) {
+        if let Repr::Interned(node) = self.0 {
+            node.kind.for_each_part(visit);
         }
+    }
+
+    /// Variables in source order, with duplicates. A tail may be a row in
+    /// its own right, so descend into it even when skipping tail variables.
+    fn visit_variables(self, tails: bool, visit: &mut impl FnMut(TypeVariable)) {
+        if !self.has_variables() {
+            return;
+        }
+        if let Some(variable) = self.as_variable() {
+            visit(variable);
+        } else if let Repr::Interned(node) = self.0 {
+            let tail = node
+                .kind
+                .for_each_field(|ty| ty.visit_variables(tails, visit));
+            if let Some(ty) = tail
+                && (tails || ty.as_variable().is_none())
+            {
+                ty.visit_variables(tails, visit);
+            }
+        }
+    }
+
+    pub(super) fn for_each_variable(self, mut visit: impl FnMut(TypeVariable)) {
+        self.visit_variables(true, &mut visit);
+    }
+
+    pub(crate) fn ordinary_variables(self) -> Vec<TypeVariable> {
+        let mut vars = Vec::new();
+        self.visit_variables(false, &mut |v| vars.push(v));
+        vars
     }
 }
 
 impl Kind {
-    fn parts(&self) -> Vec<Ty> {
-        match self {
-            Self::Named(_, parts) | Self::Tuple(parts) => parts.to_vec(),
-            Self::Function(parameters, _, result) => {
-                parameters.iter().copied().chain([*result]).collect()
-            }
-            Self::Variants(tags, tail) => tags
-                .iter()
-                .flat_map(|(_, fields)| fields.iter().copied())
-                .chain(*tail)
-                .collect(),
-            Self::Record(fields, tail) => fields
-                .iter()
-                .map(|(_, field)| *field)
-                .chain(*tail)
-                .collect(),
+    fn for_each_part(&self, mut visit: impl FnMut(Ty)) {
+        if let Some(tail) = self.for_each_field(&mut visit) {
+            visit(tail);
         }
+    }
+
+    /// Visits the ordinary parts of a type, returning its row tail separately.
+    fn for_each_field(&self, mut visit: impl FnMut(Ty)) -> Option<Ty> {
+        match self {
+            Self::Named(_, parts) | Self::Tuple(parts) => parts.iter().copied().for_each(visit),
+            Self::Function(parameters, _, result) => {
+                parameters.iter().copied().for_each(&mut visit);
+                visit(*result);
+            }
+            Self::Variants(tags, tail) => {
+                tags.iter()
+                    .flat_map(|(_, fields)| fields.iter().copied())
+                    .for_each(visit);
+                return *tail;
+            }
+            Self::Record(fields, tail) => {
+                fields.iter().for_each(|(_, field)| visit(*field));
+                return *tail;
+            }
+        }
+        None
     }
 }
 

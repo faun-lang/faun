@@ -14,8 +14,8 @@
 //! Simplification then removes the tuples that the copy only builds to
 //! destructure.
 
-use super::copy::{self, Scope};
-use super::{Arm, Atom, CtorId, Expr, FnId, Local, Program, TypeId, TypeShape, type_shape};
+use super::{Arm, Atom, CtorId, Expr, FnId, Program, TypeId, TypeShape, type_shape};
+use super::{Scope, copy};
 
 pub(crate) fn products(program: &mut Program) {
     let entry = program.entry();
@@ -69,7 +69,7 @@ fn redirect_callers(program: &mut Program, unpacked: &[Unpacked]) {
             .body()
             .expect("a caller has a body");
         let arity = program.params(caller).len();
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..arity).map(Atom::at).collect();
         let mut edit = redirect(unpacked);
         let body = copy::body(program, body, locals, arity, Some(&mut edit));
         program.replace_body(caller, body);
@@ -154,19 +154,16 @@ fn copied(program: &mut Program, unpacking: &Unpacked, every: &[Unpacked]) -> su
     let mut locals = Vec::new();
     for product in &unpacking.products {
         let width = product.map_or(1, |ctor| program.fields(ctor).len());
-        let taken: Vec<Atom> = (next..next + width).map(|at| Atom(Local::at(at))).collect();
+        let taken: Vec<Atom> = (next..next + width).map(Atom::at).collect();
         next += width;
         locals.push(match product {
-            Some(ctor) => {
-                let taken = program.terms.store_atoms(taken.into_iter());
-                copy::push(program, &mut scope, Expr::Con(*ctor, taken))
-            }
+            Some(ctor) => scope.con(program, *ctor, taken),
             None => taken[0],
         });
     }
     let mut edit = redirect(every);
     let tail = copy::into(program, body, locals, &mut scope, Some(&mut edit));
-    copy::close(program, scope, tail)
+    scope.close(program, tail)
 }
 
 /// Returns an edit that changes each call of an unpacked definition to call its
@@ -174,21 +171,21 @@ fn copied(program: &mut Program, unpacking: &Unpacked, every: &[Unpacked]) -> su
 fn redirect(
     every: &[Unpacked],
 ) -> impl FnMut(&mut Program, &mut Scope, super::ExprId, Expr) -> Expr {
-    move |program, scope, _, expr| match expr {
-        Expr::Call(callee, args) => match every.iter().find(|u| u.original == callee) {
-            Some(unpacking) => {
-                let args = program.atoms(args).to_vec();
-                forwarded(
-                    program,
-                    scope.level,
-                    unpacking.fields,
-                    &args,
-                    &unpacking.products,
-                )
-            }
-            None => Expr::Call(callee, args),
-        },
-        expr => expr,
+    move |program, scope, _, expr| {
+        let Expr::Call(callee, args) = expr else {
+            return expr;
+        };
+        let Some(unpacking) = every.iter().find(|u| u.original == callee) else {
+            return expr;
+        };
+        let args = program.atoms(args).to_vec();
+        forwarded(
+            program,
+            scope.level(),
+            unpacking.fields,
+            &args,
+            &unpacking.products,
+        )
     }
 }
 
@@ -226,7 +223,7 @@ fn forwarded(
     };
     let ctor = products[at].expect("a product");
     let width = program.fields(ctor).len();
-    let taken = (level..level + width).map(|at| Atom(Local::at(at)));
+    let taken = (level..level + width).map(Atom::at);
     let mut inner: Vec<Atom> = args[..at].to_vec();
     inner.extend(taken);
     inner.extend_from_slice(&args[at + 1..]);

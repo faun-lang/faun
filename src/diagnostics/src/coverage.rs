@@ -329,7 +329,6 @@ pub enum Marked {
     Name,
 }
 
-#[must_use]
 pub fn uncovered_function(name: &str, parameters: usize, marked: &Marked, gap: &Gap) -> Message {
     let missing = &gap.missing;
     let error = Message::new(format!("`{name}` does not handle {}", gap.whole));
@@ -348,7 +347,6 @@ pub fn uncovered_function(name: &str, parameters: usize, marked: &Marked, gap: &
     gap.advise(error, missing.help(Branch::Clause, &catch))
 }
 
-#[must_use]
 pub fn uncovered_is(gap: &Gap) -> Message {
     let missing = &gap.missing;
     let error = Message::new(format!("this `is` does not handle {}", gap.whole))
@@ -360,7 +358,6 @@ pub fn uncovered_is(gap: &Gap) -> Message {
     gap.advise(error, missing.help(Branch::Arm, "`_ then …`"))
 }
 
-#[must_use]
 pub fn uncovered_alone(
     alone: Alone,
     ModuleSite { module, span }: ModuleSite,
@@ -409,7 +406,6 @@ pub struct Earlier {
     pub meant: Option<&'static str>,
 }
 
-#[must_use]
 pub fn unreachable(
     branch: Branch,
     ModuleSite { module, span }: ModuleSite,

@@ -16,7 +16,7 @@
 
 use super::pure::Pure;
 use crate::{
-    Atom, Expr, ExprId, FnId, Local, Program, TypeShape, numeric,
+    Atom, Expr, ExprId, FnId, Program, TypeShape, numeric,
     scoped::{self, Origin},
     sequence, type_shape, walk,
 };
@@ -41,14 +41,8 @@ pub(super) fn interchange(program: &mut Program) {
     }
 }
 
-fn local(at: usize) -> Atom {
-    Atom(Local::at(at))
-}
-
 pub(super) fn call(p: &Program, expr: ExprId, expected: &[Atom]) -> Option<FnId> {
-    let Expr::Call(f, args) = p.expr(expr) else {
-        return None;
-    };
+    let (f, args) = p.expr(expr).call()?;
     (p.atoms(args) == expected).then_some(f)
 }
 
@@ -64,17 +58,17 @@ fn repeated_map(p: &Program, id: FnId) -> Option<FnId> {
     let [zero, succ] = walk::split_arms(p, input.arms, empty, push)?;
     if input.subject != 0
         || !zero.body.bindings.is_empty()
-        || !matches!(p.expr(zero.body.tail), Expr::Atom(a) if a == local(1))
+        || !matches!(p.expr(zero.body.tail), Expr::Atom(a) if a == Atom::at(1))
     {
         return None;
     }
     let &[apply] = p.bindings(succ.body.bindings) else {
         return None;
     };
-    if call(p, succ.body.tail, &[local(2), local(3)])? != id {
+    if call(p, succ.body.tail, &[Atom::at(2), Atom::at(3)])? != id {
         return None;
     }
-    let map = call(p, apply, &[local(1)])?;
+    let map = call(p, apply, &[Atom::at(1)])?;
     let step = mapped_item(p, map, seq)?;
     let item = p.fields(seq.push)[1 - seq.recursive];
     let natural = matches!(type_shape(p, item), TypeShape::Natural { .. });
@@ -110,11 +104,11 @@ fn mapped_item(p: &Program, mut map: FnId, seq: sequence::SequenceConstructors) 
     // `map` can be a wrapper that only passes its parameter to the real map.
     let body = p.function(map).body()?;
     if body.bindings.is_empty()
-        && let Some(f) = call(p, body.tail, &[local(0)])
+        && let Some(f) = call(p, body.tail, &[Atom::at(0)])
     {
         map = f;
     }
-    call(p, map_step(p, map, seq)?, &[local(2 - seq.recursive)])
+    call(p, map_step(p, map, seq)?, &[Atom::at(2 - seq.recursive)])
 }
 
 // Returns the expression that computes each element of a map. The map must
@@ -138,18 +132,16 @@ pub(super) fn map_step(
         return None;
     };
     let n = p.params(map).len();
-    let mut args: Vec<_> = (0..n).map(local).collect();
-    args[0] = local(n + seq.recursive);
+    let mut args: Vec<_> = (0..n).map(Atom::at).collect();
+    args[0] = Atom::at(n + seq.recursive);
     if call(p, rest, &args)? != map {
         return None;
     }
-    let Expr::Con(c, fields) = p.expr(cons.body.tail) else {
-        return None;
-    };
+    let (c, fields) = p.expr(cons.body.tail).construction()?;
     let fields = p.atoms(fields);
     (c == output.push
-        && fields[output.recursive] == local(n + 3)
-        && fields[1 - output.recursive] == local(n + 2))
+        && fields[output.recursive] == Atom::at(n + 3)
+        && fields[1 - output.recursive] == Atom::at(n + 2))
     .then_some(item)
 }
 

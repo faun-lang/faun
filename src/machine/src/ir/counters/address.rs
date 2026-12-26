@@ -13,7 +13,6 @@ use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 use super::Reading;
 use super::bases::{parts, word_bits};
 use crate::ir::rewrite::{self, Pass, Rebuild};
-use crate::ir::steady::started;
 use crate::ir::{
     Binary, Builder, Class, Direction, Exit, Op, Program, Range, RegionId, Relation, Terminator,
     ValueId,
@@ -61,7 +60,7 @@ pub(in crate::ir) fn carry(source: &Program, indexed: bool) -> Option<Program> {
 /// A loop that tests the next index at its end keeps the index, because the
 /// 6502 steps it in `Y`.
 fn tests_first(source: &Program, body: RegionId) -> bool {
-    let params = source.values(source.region(body).params);
+    let params = source.params(body);
     source.ops(body).iter().any(|op| {
         matches!(op, Op::Compare { relation: Relation::Equal, left, right }
             if params.contains(left) || params.contains(right))
@@ -139,7 +138,7 @@ impl<'a> Accesses<'a> {
     /// Returns `None` if the loop contains a call or another loop.
     fn of(reading: &'a Reading<'a>) -> Option<Self> {
         let source = reading.source;
-        let params = source.values(source.region(reading.body).params);
+        let params = source.params(reading.body);
         let steady = params.iter().enumerate().filter_map(|(at, &param)| {
             let mut rounds = reading.rounds.iter();
             rounds.all(|round| round[at] == param).then_some(param)
@@ -165,7 +164,7 @@ impl<'a> Accesses<'a> {
 
     fn cursors(&self, indexed: bool) -> Vec<Cursor> {
         let source = self.reading.source;
-        let params = source.values(source.region(self.reading.body).params);
+        let params = source.params(self.reading.body);
         (0..params.len())
             .filter_map(|at| self.cursor(at, params[at], indexed))
             .collect()
@@ -206,11 +205,7 @@ impl<'a> Accesses<'a> {
         let fits = |value| source.class(value).fits(Class::Word, source.word());
         let mut steps = self.reading.rounds.iter().map(|round| {
             let next = self.through_fit(round[at]);
-            let Op::Binary {
-                op: Binary::Add,
-                left,
-                right,
-            } = self.reading.definitions.op(next)?
+            let Some((Binary::Add, [left, right])) = self.reading.definitions.op(next)?.binary()
             else {
                 return None;
             };
@@ -328,13 +323,8 @@ impl<'a> Accesses<'a> {
                 if read {
                     break;
                 }
-                if let Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } = *op
-                {
-                    open.extend([then_region, else_region]);
+                if let Some((_, arms)) = op.branch() {
+                    open.extend(arms);
                 }
             }
             let goes_on = source
@@ -467,8 +457,8 @@ impl Carry {
         results: &[ValueId],
     ) {
         let source = rebuild.source();
-        let params = source.values(source.region(body).params);
-        let before = started(rebuild, b, initial, body);
+        let params = source.params(body);
+        let before = rebuild.started(b, initial, body);
         let entry = |value| {
             params
                 .iter()

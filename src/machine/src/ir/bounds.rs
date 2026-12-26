@@ -135,12 +135,7 @@ impl Walk<'_> {
     /// those of inner loops.
     fn continues(&self, region: RegionId, path: &mut Vec<Found>, edges: &mut Vec<Edge>) {
         for (op, _) in self.program.walk(region) {
-            if let Op::If {
-                condition,
-                then_region,
-                else_region,
-            } = *op
-            {
+            if let Some((condition, [then_region, else_region])) = op.branch() {
                 for (arm, held) in [(then_region, true), (else_region, false)] {
                     let depth = path.len();
                     path.extend(self.found(condition, held));
@@ -163,14 +158,7 @@ impl Walk<'_> {
     /// the condition is a comparison tested for equality with zero, the result
     /// is that comparison, negated.
     fn found(&self, condition: ValueId, held: bool) -> Option<Found> {
-        let Some(Op::Compare {
-            relation,
-            left,
-            right,
-        }) = self.definitions.op(condition)
-        else {
-            return None;
-        };
+        let (relation, [left, right]) = self.definitions.op(condition)?.comparison()?;
         if relation == Relation::Equal
             && self.definitions.number(right) == Some(0)
             && let Some(negated) = self.found(left, !held)
@@ -271,7 +259,7 @@ impl Walk<'_> {
     /// value that isn't zero on that path.
     fn nonzero_params(&self, initial: Range, body: RegionId, edges: &[Edge]) -> Vec<ValueId> {
         let program = self.program;
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         let starts = program.values(initial);
         params
             .iter()
@@ -308,7 +296,7 @@ impl Walk<'_> {
         if edges.is_empty() {
             return;
         }
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         let starts = program.values(initial);
         let mut down = Vec::new();
         for (at, (&param, &start)) in params.iter().zip(starts).enumerate() {
@@ -350,7 +338,7 @@ impl Walk<'_> {
         if program.word().bits() > PAIRED_WORD_BITS {
             return;
         }
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         let starts = program.values(initial);
         for (at, (&param, &start)) in params.iter().zip(starts).enumerate() {
             if self.facts.most(param).is_none()

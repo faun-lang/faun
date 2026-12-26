@@ -44,13 +44,11 @@ use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::target::Recursions;
-use super::{
-    Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, Range, TypeId, TypeShape, type_shape,
-};
+use super::{Arm, Atom, Body, Expr, ExprId, FnId, Program, Range, TypeId, TypeShape, type_shape};
+use super::{Scope, copy};
 
 /// The most a short arm may cost, as [`super::inline::cost`] counts.
 const MOST_ARM: usize = 24;
@@ -215,9 +213,7 @@ impl Short {
         if before.len() > MOST_BEFORE || !before.iter().all(evaluates_little) {
             return None;
         }
-        let Expr::Match(on, arms) = program.expr(body.tail) else {
-            return None;
-        };
+        let (on, arms) = program.expr(body.tail).matched()?;
         let is_short = |arm: &Arm| {
             super::inline::cost(program, arm.body) <= MOST_ARM
                 && !super::walk::within(program, arm.body).any(|expr| {
@@ -400,7 +396,7 @@ impl Unfolded {
     fn body(&self, program: &mut Program, within: FnId, levels: usize) -> Body {
         let body = program.function(within).body().expect("a body with calls");
         let params = program.params(within).len();
-        let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..params).map(Atom::at).collect();
         let mut edit = |program: &mut Program, scope: &mut Scope, id: ExprId, expr: Expr| {
             self.at_call(program, scope, id, expr, levels)
         };
@@ -444,15 +440,15 @@ impl Short {
             .iter()
             .map(|&(arm, short)| {
                 let fields = program.fields(arm.ctor).len();
-                let level = scope.level + fields;
+                let level = scope.level() + fields;
                 let body = if short {
                     let mut locals = locals.clone();
-                    locals.extend((scope.level..level).map(|at| Atom(Local::at(at))));
+                    locals.extend((scope.level()..level).map(Atom::at));
                     copy::body(program, arm.body, locals, level, None)
                 } else {
                     let mut scope = Scope::at(level);
-                    let result = copy::push(program, &mut scope, Expr::Call(called, args));
-                    copy::close(program, scope, result)
+                    let result = scope.push(program, Expr::Call(called, args));
+                    scope.close(program, result)
                 };
                 Arm { body, ..arm }
             })

@@ -186,7 +186,7 @@ impl<'a> Linear<'a> {
             }
         }
         let mut linear = Self { p, statics };
-        let params = p.values(p.region(body).params).iter().copied();
+        let params = p.params(body).iter().copied();
         let held = params.filter(|&param| linear.is_node(param)).collect();
         linear.region(body, held, Outside::Empty)?;
         Some(linear)
@@ -228,7 +228,7 @@ impl<'a> Linear<'a> {
                 } => held = self.branch([then_region, else_region], results, &held, outside)?,
                 Op::Loop { initial, body } => {
                     self.take(&mut held, p.values(initial))?;
-                    let params = p.values(p.region(body).params).iter().copied();
+                    let params = p.params(body).iter().copied();
                     let carried = params.filter(|&param| self.is_node(param)).collect();
                     let outside = if held.is_empty() {
                         outside

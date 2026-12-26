@@ -21,9 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::{
-    BufferInsertion, BufferReplacement, Class, FunctionId, Op, Program, ShapeId, TypeId, ValueId,
-};
+use super::super::{Class, FunctionId, Op, Program, ShapeId, TypeId, ValueId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::ir) struct Family(usize);
@@ -213,14 +211,6 @@ impl<'a> Types<'a> {
                 shape,
                 ..
             } => self.child(p.class(cell), (shape, index), p.class(results[0])),
-            Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
-                let write = BufferInsertion::read(p.values(operands));
-                self.write(write.slice.buffer, write.fields, shape);
-            }
-            Op::BufferReplace { operands, shape } => {
-                let write = BufferReplacement::read(p.values(operands));
-                self.write(write.slice.buffer, write.fields, shape);
-            }
             Op::BufferRoom { shape, .. } | Op::BufferRepeat { shape, .. } => {
                 self.store(p.class(results[0]), shape);
             }
@@ -237,7 +227,11 @@ impl<'a> Types<'a> {
                 self.store(p.class(operands[0]), shape);
                 self.store(p.class(operands[3]), shape);
             }
-            _ => {}
+            _ => {
+                if let Some(write) = p.buffer_write(op) {
+                    self.write(write.slice.buffer, write.fields, write.shape);
+                }
+            }
         }
     }
 

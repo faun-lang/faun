@@ -161,7 +161,6 @@ impl Conversion {
     }
 
     /// Suggests converting the value at `span`.
-    #[must_use]
     pub fn of(&self, span: Span) -> Rewrite {
         Rewrite {
             help: self.help(),
@@ -171,7 +170,6 @@ impl Conversion {
 
     /// Suggests converting both operands of `operator`. A numeral takes the
     /// type of the other operand, so it needs at most a `.0` to be a float.
-    #[must_use]
     pub fn of_operands(&self, [left, right]: [Operand; 2], operator: &str) -> Rewrite {
         let is_fraction = match self {
             Self::Method(method) | Self::Rounding { number: method, .. } => method
@@ -209,7 +207,6 @@ pub enum OperandKind {
 }
 
 /// Suggests `left.concat(right)` for `left + right`.
-#[must_use]
 pub fn concatenation(left: Span, right: Span) -> Rewrite {
     Rewrite {
         help: "join them with `concat`".to_owned(),
@@ -223,7 +220,6 @@ pub fn concatenation(left: Span, right: Span) -> Rewrite {
 }
 
 /// Suggests `"a${b}c"` for `"a" + b + "c"`.
-#[must_use]
 pub fn one_string(operands: &[Operand]) -> Rewrite {
     let mut code = vec![Piece::text("\"")];
     for operand in operands {
@@ -255,7 +251,6 @@ const fn within_quotes(string: Span) -> Span {
 }
 
 /// Suggests `42` for `"42"`.
-#[must_use]
 pub fn unquoted_numeral(digits: &str) -> Rewrite {
     Rewrite {
         help: "write a number".to_owned(),
@@ -264,7 +259,6 @@ pub fn unquoted_numeral(digits: &str) -> Rewrite {
 }
 
 /// Suggests `'a'` for `"a"`, where a byte is needed.
-#[must_use]
 pub fn unquoted_character(character: char) -> Rewrite {
     Rewrite {
         help: "write a character".to_owned(),

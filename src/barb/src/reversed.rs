@@ -92,7 +92,7 @@ impl Change {
             (Self::Append { element }, Expr::Con(_, fields)) => {
                 let fields = terms.atoms(fields);
                 let args = [fields[1 - element], fields[*element]];
-                Expr::Call(append, terms.store_atoms(args.into_iter()))
+                Expr::Call(append, terms.store_atoms(args))
             }
             (Self::Built, Expr::Call(_, args)) => Expr::Atom(terms.atoms(args)[0]),
             _ => unreachable!("changes were selected from this body"),
@@ -217,9 +217,7 @@ impl Reader<'_> {
     /// If `expr` pushes an element onto the accumulator, returns the index of
     /// the field that has the element.
     fn pushed_element(&self, expr: ExprId) -> Option<usize> {
-        let Expr::Con(ctor, fields) = self.program.expr(expr) else {
-            return None;
-        };
+        let (ctor, fields) = self.program.expr(expr).construction()?;
         let recursive = self.shape.recursive;
         let fields = self.program.atoms(fields);
         (ctor == self.shape.push

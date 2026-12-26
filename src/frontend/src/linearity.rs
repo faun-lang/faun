@@ -356,9 +356,7 @@ impl<'a> Facts<'a> {
     /// them.
     fn paths(&self, at: usize, known: &[Vec<Contract>]) -> (Vec<Path>, Vec<Found>) {
         let function = &self.program.functions[at];
-        let d::Definition::Body(clauses) = &function.definition else {
-            return (Vec::new(), Vec::new());
-        };
+        let clauses = function.clauses();
         let mut paths = Vec::new();
         let mut errors = Vec::new();
         for (index, clause) in clauses.iter().enumerate() {
@@ -445,23 +443,29 @@ impl<'a> Facts<'a> {
                 return true;
             }
             if seen.insert(next) {
-                waiting.extend(self.within(next));
+                self.enqueue_parts(next, &mut waiting);
             }
         }
         false
     }
 
-    /// The types directly within one.
-    fn within(&self, ty: Type) -> Vec<Type> {
+    fn enqueue_parts(&self, ty: Type, waiting: &mut Vec<Type>) {
         match ty.kind() {
-            TypeKind::Named(..) => self.fields_of_every(ty),
-            TypeKind::Function(..) => Vec::new(),
-            TypeKind::Variants(tags) => {
-                let fields = tags.iter().flat_map(|(_, fields)| fields.iter().copied());
-                fields.collect()
+            TypeKind::Named(name, _) => {
+                if let Some(data) = self.program.data.get(name) {
+                    for constructor in data.constructor_names() {
+                        if let Some(fields) = self.fields(constructor, ty) {
+                            waiting.extend(fields);
+                        }
+                    }
+                }
             }
-            TypeKind::Record(fields) => fields.iter().map(|(_, f)| *f).collect(),
-            TypeKind::Tuple(members) => members.clone(),
+            TypeKind::Variants(tags) => {
+                waiting.extend(tags.iter().flat_map(|(_, fields)| fields.iter().copied()));
+            }
+            TypeKind::Record(fields) => waiting.extend(fields.iter().map(|(_, ty)| *ty)),
+            TypeKind::Tuple(members) => waiting.extend_from_slice(members),
+            TypeKind::Function(..) => {}
         }
     }
 
@@ -494,7 +498,7 @@ impl<'a> Facts<'a> {
                     found = true;
                     break;
                 }
-                _ => waiting.extend(self.within(next)),
+                _ => self.enqueue_parts(next, &mut waiting),
             }
         }
         let mut known = self.carries.borrow_mut();
@@ -504,21 +508,6 @@ impl<'a> Facts<'a> {
             known.extend(seen.into_iter().map(|each| (each, false)));
         }
         found
-    }
-
-    fn fields_of_every(&self, ty: Type) -> Vec<Type> {
-        let TypeKind::Named(name, _) = ty.kind() else {
-            return Vec::new();
-        };
-        let Some(data) = self.program.data.get(name) else {
-            return Vec::new();
-        };
-        data.constructors
-            .iter()
-            .map(|each| each.name)
-            .chain(data.wrapper.as_ref().map(|wrapper| wrapper.constructor))
-            .flat_map(|constructor| self.fields(constructor, ty).unwrap_or_default())
-            .collect()
     }
 
     /// Returns each subpattern with the type of the field, element or rest of a
@@ -536,49 +525,30 @@ impl<'a> Facts<'a> {
                 .map(|(pattern, ty)| TypedPart { pattern, ty })
                 .collect(),
             (Pattern::List(elements, rest), TypeKind::Named(_, arguments)) => {
-                let element = arguments.first().copied();
-                elements
-                    .iter()
-                    .filter_map(|pattern| {
-                        Some(TypedPart {
-                            pattern,
-                            ty: element?,
-                        })
-                    })
+                TypedPart::elements(elements, arguments)
                     .chain(rest.as_deref().map(|pattern| TypedPart { pattern, ty }))
                     .collect()
             }
-            (Pattern::Split(split), TypeKind::Named(_, arguments)) => {
-                let element = arguments.first().copied();
-                std::iter::once(TypedPart {
-                    pattern: &split.front,
-                    ty,
-                })
-                .chain(split.last.iter().filter_map(|pattern| {
-                    Some(TypedPart {
-                        pattern,
-                        ty: element?,
-                    })
-                }))
-                .collect()
-            }
+            (Pattern::Split(split), TypeKind::Named(_, arguments)) => std::iter::once(TypedPart {
+                pattern: &split.front,
+                ty,
+            })
+            .chain(TypedPart::elements(&split.last, arguments))
+            .collect(),
             _ => Vec::new(),
         }
     }
 
-    fn record_fields(&self, ty: Type) -> Option<Vec<(Symbol, Type)>> {
-        match ty.kind() {
-            TypeKind::Record(fields) => Some(fields.clone()),
-            TypeKind::Named(name, _) if !self.resources.contains(name) => {
-                let wrapper = self.program.data.get(name)?.wrapper.as_ref()?;
-                match self.fields(wrapper.constructor, ty)?.as_slice() {
-                    [field] => match field.kind() {
-                        TypeKind::Record(fields) => Some(fields.clone()),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            }
+    fn record_fields(&self, ty: Type) -> Option<&'static [(Symbol, Type)]> {
+        if self.is_resource(ty) {
+            return None;
+        }
+        let record = match ty.kind() {
+            TypeKind::Named(..) => ty.wrapped(&self.program.data, self.symbols).ok()??,
+            _ => ty,
+        };
+        match record.kind() {
+            TypeKind::Record(fields) => Some(fields),
             _ => None,
         }
     }
@@ -595,14 +565,7 @@ impl<'a> Facts<'a> {
         match ty.kind() {
             TypeKind::Variants(tags) => Some(tags.iter().map(|(tag, _)| *tag).collect()),
             TypeKind::Named(name, _) if !self.resources.contains(name) => {
-                let data = self.program.data.get(name)?;
-                Some(
-                    data.constructors
-                        .iter()
-                        .map(|each| each.name)
-                        .chain(data.wrapper.as_ref().map(|wrapper| wrapper.constructor))
-                        .collect(),
-                )
+                Some(self.program.data.get(name)?.constructor_names().collect())
             }
             _ => None,
         }
@@ -644,13 +607,7 @@ impl<'a> Facts<'a> {
                 {
                     return Some(*name);
                 }
-                TypeKind::Named(..) => waiting.extend(self.fields_of_every(ty)),
-                TypeKind::Variants(tags) => {
-                    waiting.extend(tags.iter().flat_map(|(_, f)| f.iter().copied()));
-                }
-                TypeKind::Record(fields) => waiting.extend(fields.iter().map(|(_, f)| *f)),
-                TypeKind::Tuple(members) => waiting.extend(members.iter().copied()),
-                TypeKind::Function(..) => {}
+                _ => self.enqueue_parts(ty, &mut waiting),
             }
         }
         None
@@ -703,6 +660,18 @@ impl Outcome {
 struct TypedPart<'a> {
     pattern: &'a Pattern,
     ty: Type,
+}
+
+impl<'p> TypedPart<'p> {
+    fn elements(patterns: &'p [Pattern], arguments: &[Type]) -> impl Iterator<Item = Self> {
+        let element = arguments.first().copied();
+        patterns.iter().filter_map(move |pattern| {
+            Some(Self {
+                pattern,
+                ty: element?,
+            })
+        })
+    }
 }
 
 struct ScrutineeState {
@@ -880,19 +849,12 @@ mod branches;
 mod consumption;
 
 fn call_of(function: &d::Function, sought: &FunctionKey) -> Option<Place> {
-    let d::Definition::Body(clauses) = &function.definition else {
-        return None;
-    };
     let mut call = None;
-    for expression in clauses.iter().flat_map(d::Clause::exprs) {
-        expression.for_each_within(&mut |inner| {
-            if call.is_none()
-                && matches!(&inner.kind, ExprKind::DirectCall(key, _) if key == sought)
-            {
-                call = Some(place(inner));
-            }
-        });
-    }
+    function.for_each_expr(|inner| {
+        if call.is_none() && matches!(&inner.kind, ExprKind::DirectCall(key, _) if key == sought) {
+            call = Some(place(inner));
+        }
+    });
     call
 }
 

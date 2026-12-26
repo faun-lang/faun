@@ -311,10 +311,7 @@ impl Facts<'_> {
 
     /// Whether it is what `tasks` made of a call of `start_task!`.
     fn starts_task(&self, function: &d::Function) -> bool {
-        let d::Definition::Body(clauses) = &function.definition else {
-            return false;
-        };
-        let [clause] = clauses.as_slice() else {
+        let [clause] = function.clauses() else {
             return false;
         };
         let ExprKind::DirectCall(callee, _) = &clause.body.result.kind else {
@@ -329,18 +326,13 @@ impl Facts<'_> {
     fn callers(&self) -> Vec<Vec<usize>> {
         let mut callers = vec![Vec::new(); self.program.functions.len()];
         for (at, function) in self.program.functions.iter().enumerate() {
-            let d::Definition::Body(clauses) = &function.definition else {
-                continue;
-            };
-            for expression in clauses.iter().flat_map(d::Clause::exprs) {
-                expression.for_each_within(&mut |inner| {
-                    if let ExprKind::DirectCall(callee, _) = &inner.kind
-                        && let Some(&callee) = self.functions.get(callee)
-                    {
-                        callers[callee].push(at);
-                    }
-                });
-            }
+            function.for_each_expr(|inner| {
+                if let ExprKind::DirectCall(callee, _) = &inner.kind
+                    && let Some(&callee) = self.functions.get(callee)
+                {
+                    callers[callee].push(at);
+                }
+            });
         }
         callers
     }
@@ -419,10 +411,7 @@ impl<'l, 'a> Look<'l, 'a> {
     }
 
     fn function(&mut self, function: &d::Function) {
-        let d::Definition::Body(clauses) = &function.definition else {
-            return;
-        };
-        for clause in clauses {
+        for clause in function.clauses() {
             let parameters = function.key.signature.parameters.iter();
             for (at, (pattern, ty)) in clause.patterns.iter().zip(parameters).enumerate() {
                 if self.facts.carries(*ty) {

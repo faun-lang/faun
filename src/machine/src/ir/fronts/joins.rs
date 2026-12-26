@@ -573,11 +573,7 @@ impl<'a> Scan<'a> {
         }
         self.note_call(op, results, short);
         if self.decimal_words
-            && let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = op
+            && let Some((_, [then_region, else_region])) = op.branch()
             && let &[buffer, start, len] = results
             && let Some(signed) = Signed::read(self.source, self.uses, then_region, else_region)
         {
@@ -894,11 +890,7 @@ pub(in crate::ir) fn observable(source: &Program, op: Op) -> bool {
             .any(|(&op, _)| effect_here(source, op))
     };
     match op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => reads_effect(then_region) || reads_effect(else_region),
+        branch @ Op::If { .. } => branch.regions().any(reads_effect),
         Op::Loop { body, .. } => reads_effect(body),
         _ => effect_here(source, op),
     }

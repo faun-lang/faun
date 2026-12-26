@@ -8,7 +8,7 @@
 use crate::pure::Pure;
 use crate::recognised::{Meaning, Recognised};
 use crate::{
-    Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, TypeId, copy, flow, parameter,
+    Atom, Body, Expr, ExprId, FnId, Operation, Program, TypeId, copy, flow, parameter,
     scoped::{self, Origin},
     walk,
 };
@@ -88,9 +88,7 @@ impl Plan {
     }
 
     fn at(p: &Program, back: ExprId, scope: &[Origin], known: &Recognised) -> Option<Self> {
-        let Expr::Call(_, args) = p.expr(back) else {
-            return None;
-        };
+        let (_, args) = p.expr(back).call()?;
         for &origin in scope {
             let Origin::Binding(call) = origin else {
                 continue;
@@ -163,11 +161,11 @@ impl Window {
     fn copy(&self, p: &mut Program, body: Body, next: FnId, saved: usize, n: usize) -> Body {
         let full = saved == self.period;
 
-        let local = |i| Atom(Local::at(i));
+        let local = Atom::at;
         let mut value = None;
-        let mut edit = |p: &mut Program, scope: &mut copy::Scope, e, expr| {
+        let mut edit = |p: &mut Program, scope: &mut crate::Scope, e, expr| {
             if e == self.call {
-                value = Some(local(scope.level));
+                value = Some(local(scope.level()));
                 if full {
                     return Expr::Atom(local(n));
                 }
@@ -182,7 +180,7 @@ impl Window {
                 } else {
                     value.expect("call dominates back edge")
                 });
-                return Expr::Call(next, p.terms.store_atoms(args.into_iter()));
+                return Expr::Call(next, p.terms.store_atoms(args));
             }
             expr
         };
@@ -214,10 +212,8 @@ fn period(p: &Program, id: FnId, known: &Recognised) -> Option<usize> {
     for &e in p.bindings(body.bindings) {
         let mut depends = false;
         if walk::operands(p, e).any(|x| open[x.0.index()]) {
-            let Expr::Call(f, args) = p.expr(e) else {
-                return None;
-            };
-            let &[x, k] = p.atoms(args) else { return None };
+            let (f, args) = p.expr(e).call()?;
+            let [x, k] = p.operands(args)?;
             if !open[x.0.index()] {
                 return None;
             }

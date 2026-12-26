@@ -263,7 +263,6 @@ pub enum ModuleFileError {
 }
 
 impl LoadError {
-    #[must_use]
     pub fn at(self, file: &Source, span: Span) -> Diagnostic {
         let second = self.second_place();
         let error = Message::from(self).at_source(file, span);
@@ -301,7 +300,6 @@ impl LoadError {
 
     /// Returns the error without a location. The code that handles the import
     /// adds one.
-    #[must_use]
     pub fn unplaced(self) -> Diagnostic {
         Message::from(self).without_place()
     }
@@ -311,7 +309,6 @@ pub fn cannot_read(path: &Path, reason: impl Display) -> Diagnostic {
     Diagnostic::new(format!("cannot read `{}`: {reason}", path.display()))
 }
 
-#[must_use]
 pub fn not_a_file(path: &Path) -> Diagnostic {
     cannot_read(path, "not a file")
 }

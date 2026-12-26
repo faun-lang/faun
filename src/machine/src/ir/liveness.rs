@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::ownership::Addresses;
-use super::{Function, Op, Program, RegionId, ValueId};
+use super::{Function, Program, RegionId, ValueId};
 
 /// A value read at a place in the order of the program.
 #[derive(Clone, Copy)]
@@ -122,17 +122,8 @@ impl Walk<'_> {
             for value in source.operands(op) {
                 self.read(value, None);
             }
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.region(then_region);
-                    self.region(else_region);
-                }
-                Op::Loop { body, .. } => self.region(body),
-                _ => {}
+            for inner in op.regions() {
+                self.region(inner);
             }
             self.spans[at] = (start, self.values.len());
         }

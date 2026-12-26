@@ -9,13 +9,19 @@ mod float_bits;
 mod in_turn;
 mod room;
 mod rounds;
+mod routine;
 mod select;
 mod sums;
 mod thread;
 
+pub use barb::index::append_range as append;
 pub use float_bits::{Bitwise, FloatBits};
 pub use room::stack_argument_room;
-pub use select::{Machine, Selected, Selection, Selector, owner_of, select, source_function, vreg};
+pub use routine::Routine;
+pub use select::{
+    Flattened, Machine, Selected, Selection, Selector, flatten, owner_of, select, source_function,
+    vreg,
+};
 
 use barb::index::{Pool, Range};
 use faun_machine::ir::natural::Run;
@@ -275,10 +281,4 @@ impl<X, R> Draft<X, R> {
             writing: Line::default(),
         }
     }
-}
-
-pub fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
-    let range = Range::of(pool.len(), values.len());
-    pool.extend_from_slice(values);
-    range
 }

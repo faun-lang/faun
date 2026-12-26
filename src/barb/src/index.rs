@@ -37,34 +37,9 @@ macro_rules! __index {
             }
         }
     )+};
-    ($vis:vis $($name:ident),+ $(,)?) => {$(
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        $vis struct $name($vis u32);
-
-        impl $crate::index::Id for $name {
-            #[inline]
-            fn at(index: usize) -> Self { Self::at(index) }
-            #[inline]
-            fn index(self) -> usize { self.index() }
-        }
-
-        impl $name {
-            /// # Panics
-            ///
-            /// If `index` doesn't fit in `u32`.
-            #[inline]
-            #[must_use]
-            $vis fn at(index: usize) -> Self {
-                Self(u32::try_from(index).expect("a program within 4G of these"))
-            }
-
-            #[inline]
-            #[must_use]
-            $vis fn index(self) -> usize {
-                usize::try_from(self.0).expect("an index that fits a pointer")
-            }
-        }
-    )+};
+    ($vis:vis $($name:ident),+ $(,)?) => {
+        $crate::__index!($vis $($name),+ ; at $vis);
+    };
 }
 
 pub use crate::__index as index;

@@ -147,7 +147,7 @@ impl<'a> Facts<'a> {
             if let Some(body) = function.body()
                 && !reshapable(source, id)
             {
-                for &param in source.values(source.region(body).params) {
+                for &param in source.params(body) {
                     values[param.index()] = Known::Varies;
                 }
             }
@@ -214,7 +214,7 @@ impl<'a> Facts<'a> {
     /// Records a call of `function` with `args`.
     fn enter(&mut self, function: FunctionId, args: &[ValueId]) {
         if let Some(body) = self.source.function(function).body() {
-            self.reach_all(self.params(body), args);
+            self.reach_all(self.source.params(body), args);
         }
     }
 
@@ -225,10 +225,6 @@ impl<'a> Facts<'a> {
             self.changed |= now != *result;
             *result = now;
         }
-    }
-
-    fn params(&self, region: RegionId) -> &'a [ValueId] {
-        self.source.values(self.source.region(region).params)
     }
 
     fn region(&mut self, region: RegionId, leaving: Leaving<'a>) {
@@ -244,18 +240,14 @@ impl<'a> Facts<'a> {
     fn op(&mut self, op: &Op, results: &'a [ValueId], leaving: Leaving<'a>) {
         match *op {
             Op::Constant { value } => self.values[results[0].index()] = Known::Always(value),
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                for arm in [then_region, else_region] {
+            branch @ Op::If { .. } => {
+                for arm in branch.regions() {
                     let yielded = results;
                     self.region(arm, Leaving { yielded, ..leaving });
                 }
             }
             Op::Loop { initial, body } => {
-                let continued = self.params(body);
+                let continued = self.source.params(body);
                 self.reach_all(continued, self.source.values(initial));
                 let leaving = Leaving {
                     continued,
@@ -409,7 +401,7 @@ impl Pass for Agreed {
         match op {
             Op::Loop { initial, body } => {
                 let start = rebuild.args(initial);
-                let params = source.values(source.region(body).params);
+                let params = source.params(body);
                 let fresh = b.loop_at(
                     &rebuild.held(body),
                     &start,
@@ -424,10 +416,7 @@ impl Pass for Agreed {
             Op::If { .. } | Op::Call { .. } => rebuild.copy(b, op, results, &mut *self),
             _ => return false,
         }
-        let fresh: Vec<_> = results
-            .iter()
-            .map(|&result| rebuild.value(result))
-            .collect();
+        let fresh = rebuild.values(results);
         let own = self.read(source, b, results, &fresh);
         rebuild.stand(results, &own);
         true
@@ -442,6 +431,6 @@ impl Pass for Agreed {
     ) -> Vec<ValueId> {
         let source = rebuild.source();
         let body = source.functions[function].body().expect("an entered body");
-        self.read(source, b, source.values(source.region(body).params), params)
+        self.read(source, b, source.params(body), params)
     }
 }

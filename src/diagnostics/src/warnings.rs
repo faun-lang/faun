@@ -157,7 +157,6 @@ pub enum UnusedBinding {
 }
 
 impl Warning {
-    #[must_use]
     pub fn at(self, ModuleSite { module, span }: ModuleSite) -> PassError {
         let other = match self {
             Self::FailedTest { first } => Some((first, "first tested here")),
@@ -337,20 +336,17 @@ fn unused_binding(name: &str, kind: &UnusedBinding) -> Message {
 
 /// A comment directly above the header. A comment describes the module only if
 /// a blank line follows it.
-#[must_use]
 pub fn comment_above_header() -> Message {
     Message::new("the comment above this line is not in the documentation")
         .help("leave a blank line below the comment, which makes it the module's")
 }
 
-#[must_use]
 pub fn undocumented(name: &str) -> Message {
     Message::new(format!("`{name}` has no comment"))
         .help("write what it returns in a comment directly above it")
 }
 
 /// Adds a note with the total number of warnings to the last one shown.
-#[must_use]
 pub fn last_shown(warning: Diagnostic, count: usize) -> Diagnostic {
     warning.note(format!(
         "these are the first {ERRORS_SHOWN} of {count} warnings"

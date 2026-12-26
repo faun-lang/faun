@@ -135,14 +135,7 @@ fn found(source: &Program, word_bits: u16) -> HashMap<ValueId, Comparison> {
         .iter()
         .zip(results)
         .filter_map(|(op, results)| {
-            let Op::Compare {
-                relation,
-                left,
-                right,
-            } = *op
-            else {
-                return None;
-            };
+            let (relation, [left, right]) = op.comparison()?;
             let [first, second] = match relation {
                 Relation::Less => [Order::Below, Order::Above],
                 Relation::Equal => [Order::Equal; 2],

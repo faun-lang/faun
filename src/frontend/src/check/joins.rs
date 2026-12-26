@@ -328,7 +328,7 @@ impl Checker<'_> {
         let module = self.work.joins[join].module;
         let cause = self
             .outer_span(join)
-            .and_then(|span| self.work.causes.get(&ModuleSite { module, span }));
+            .and_then(|span| self.work.causes.get(&ModuleSite::new(module, span)));
         matches!(cause, Some(Cause::Language(Expectation::NoValue)))
     }
 
@@ -358,22 +358,24 @@ impl Checker<'_> {
             (JoinKind::Expect, ..) => types::because(error, Expectation::Expect),
             (JoinKind::Value(WrittenResult { name, span }), ..) => {
                 let signed = Signed::Value(self.symbols.spelling(name));
-                types::because_of_type(error, ModuleSite { module, span }, signed)
+                types::because_of_type(error, ModuleSite::new(module, span), signed)
             }
             (JoinKind::Returns(Some(WrittenResult { name, span })), ..) => {
                 let signed = Signed::Result(self.symbols.spelling(name));
-                types::because_of_type(error, ModuleSite { module, span }, signed)
+                types::because_of_type(error, ModuleSite::new(module, span), signed)
             }
-            (_, Some(span), _) => types::because_of_value(error, ModuleSite { module, span }, None),
+            (_, Some(span), _) => {
+                types::because_of_value(error, ModuleSite::new(module, span), None)
+            }
             (_, None, _) if let Some(span) = tried => {
                 if error.at.span == span {
                     returns::return_result_itself(error)
                 } else {
-                    returns::because_of_question_mark(error, ModuleSite { module, span })
+                    returns::because_of_question_mark(error, ModuleSite::new(module, span))
                 }
             }
             (_, None, Some(span)) => {
-                self.explain_recorded(error, ModuleSite { module, span }, None)
+                self.explain_recorded(error, ModuleSite::new(module, span), None)
             }
             (_, None, None) => error,
         }

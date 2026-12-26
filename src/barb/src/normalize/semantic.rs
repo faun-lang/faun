@@ -4,7 +4,7 @@ use super::{Budget, FoldLimits};
 use crate::float::{Float, Format, Operation};
 use crate::recognised::Meaning;
 use crate::sequence::{self, SequenceConstructors};
-use crate::{Body, ConstId, ConstantView, Local, Program, SequenceOperation};
+use crate::{Body, ConstId, ConstantView, Program, SequenceOperation};
 
 impl Rewrite<'_> {
     /// Reverses a list of at most four constructed elements by building the
@@ -113,7 +113,7 @@ impl Rewrite<'_> {
                 let tail = self
                     .program
                     .terms
-                    .push(Expr::Match(Atom(Local::at(input.subject)), arms));
+                    .push(Expr::Match(Atom::at(input.subject), arms));
                 Some(Body { tail, ..body })
             }
             _ => None,
@@ -136,9 +136,7 @@ impl Rewrite<'_> {
             if elements.len() == limit {
                 return None;
             }
-            let Expr::Con(ctor, fields) = self.written_as(rest)? else {
-                return None;
-            };
+            let (ctor, fields) = self.written_as(rest)?.construction()?;
             if ctor != push {
                 return None;
             }
@@ -199,9 +197,7 @@ impl Rewrite<'_> {
 /// Inlining a call in both arms would double the remaining work at each level.
 /// Only the temporary body for inlining is changed.
 fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> Option<Body> {
-    let Expr::Match(on, arms) = program.expr(body.tail) else {
-        return None;
-    };
+    let (on, arms) = program.expr(body.tail).matched()?;
     let level = base + body.bindings.len();
     let mut branches = program.arms(arms).to_vec();
     if let [only] = &mut branches[..] {
@@ -230,8 +226,8 @@ fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> O
     let arms = program.terms.store_arms(&branches);
     let mut bindings = program.bindings(body.bindings).to_vec();
     bindings.push(program.terms.push(Expr::Match(on, arms)));
-    a[at] = Atom(Local::at(level));
-    let args = program.terms.store_atoms(a.into_iter());
+    a[at] = Atom::at(level);
+    let args = program.terms.store_atoms(a);
     let tail = program.terms.push(Expr::Call(called, args));
     Some(program.terms.store_body(&bindings, tail))
 }

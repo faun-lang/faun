@@ -8,7 +8,7 @@
 use super::{
     Callable, Expr, ExprKind, FunctionKey, HashMap, Instance, ModuleId, ModuleSite, PassError,
     Signature, Specializer, StepError, Type, TypeKind, TypeVariable, defect, h, match_parameters,
-    match_type, ordinary_variables, substitute_type, t,
+    match_type, substitute_type, t,
 };
 use crate::check::{Ty, View};
 
@@ -56,7 +56,7 @@ impl Specializer<'_> {
         substitution: &HashMap<TypeVariable, Type>,
         target: Type,
     ) -> Result<Expr, StepError> {
-        let span = value.span;
+        let site = ModuleSite::new(module, value.span);
         let given = self.site_type(&value.ty, substitution)?;
         // An `if` can have the right type although its branches don't, so look
         // inside.
@@ -69,12 +69,7 @@ impl Specializer<'_> {
         if (given == target && !branches) || given == Type::empty() {
             return Ok(self.expr(module, value, substitution)?);
         }
-        let at = |kind| Expr {
-            module,
-            span,
-            ty: target,
-            kind,
-        };
+        let at = |kind| Expr::new(site, target, kind);
         match &value.kind {
             t::ExprKind::Construct(name, fields) => {
                 if let Some(types) = target.fields_of(*name, &self.data, self.symbols)?
@@ -111,17 +106,11 @@ impl Specializer<'_> {
                 )));
             }
             t::ExprKind::Match(value, arms) => {
-                let kind = self.matched(module, span, value, arms, substitution, Some(target))?;
+                let kind = self.matched(site, value, arms, substitution, Some(target))?;
                 return Ok(at(kind));
             }
             t::ExprKind::Block(body) => {
-                let body = self.lines(
-                    module,
-                    &body.bindings,
-                    &body.result,
-                    substitution,
-                    Some(target),
-                )?;
+                let body = self.body(module, body, substitution, Some(target))?;
                 return Ok(at(ExprKind::Block(Box::new(body))));
             }
             t::ExprKind::Lambda(patterns, body)
@@ -144,12 +133,7 @@ impl Specializer<'_> {
         if value.ty == target {
             return Ok(value);
         }
-        Ok(Expr {
-            module,
-            span,
-            ty: target,
-            kind: ExprKind::Widen(Box::new(value)),
-        })
+        Ok(Expr::new(site, target, ExprKind::Widen(Box::new(value))))
     }
 
     /// Specializes `value`. If it's a call and every clause of the definition
@@ -162,7 +146,7 @@ impl Specializer<'_> {
         substitution: &HashMap<TypeVariable, Type>,
         target: Type,
     ) -> Result<Expr, StepError> {
-        let span = value.span;
+        let site = ModuleSite::new(module, value.span);
         let given = self.site_type(&value.ty, substitution)?;
         let (name, arguments) = match &value.kind {
             t::ExprKind::Call(head, arguments) if let t::ExprKind::Function(name) = head.kind => {
@@ -197,24 +181,19 @@ impl Specializer<'_> {
                 }
             })
             .collect::<Result<Vec<_>, StepError>>()?;
-        Ok(Expr {
-            module,
-            span,
-            ty: target,
-            kind: if let t::ExprKind::Call(..) = value.kind {
-                self.direct_call(module, span, name, arguments, target)?
-            } else {
-                self.method_call(module, span, target, name, arguments)?
-            },
-        })
+        let kind = if let t::ExprKind::Call(..) = value.kind {
+            self.direct_call(site, name, arguments, target)?
+        } else {
+            self.method_call(site, target, name, arguments)?
+        };
+        Ok(Expr::new(site, target, kind))
     }
 
     /// Returns a call of the definition `name` that gives `result`, and
-    /// requests that copy of the definition for the call at `span`.
+    /// requests that copy of the definition for the call at `site`.
     pub(super) fn direct_call(
         &mut self,
-        module: ModuleId,
-        span: crate::ast::Span,
+        site: ModuleSite,
         name: crate::Symbol,
         arguments: Vec<Expr>,
         result: Type,
@@ -227,7 +206,7 @@ impl Specializer<'_> {
             },
             instance: Instance::Written,
         };
-        self.request_from(key.clone(), ModuleSite { module, span })?;
+        self.request_from(key.clone(), site)?;
         Ok(ExprKind::DirectCall(key, arguments))
     }
 
@@ -285,9 +264,8 @@ impl Specializer<'_> {
                 if !lambda(argument) {
                     return Some(*ty);
                 }
-                let mut variables = Vec::new();
-                ordinary_variables(parameter, &mut variables);
-                if !variables
+                if !parameter
+                    .ordinary_variables()
                     .iter()
                     .all(|variable| matched.contains_key(variable))
                 {
@@ -321,10 +299,7 @@ impl Specializer<'_> {
         let outer = self.answer.replace(signature.result);
         let specialized = self.widened(module, body, substitution, signature.result);
         self.answer = outer;
-        let written = ModuleSite {
-            module,
-            span: body.span,
-        };
+        let written = ModuleSite::new(module, body.span);
         let rows = self.rows(written, patterns, &signature.parameters, None)?;
         Ok(ExprKind::Lambda(
             site,

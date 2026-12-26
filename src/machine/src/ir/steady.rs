@@ -26,8 +26,8 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::rewrite::{self, Pass, Rebuild};
-use super::{Binary, Builder, Exit, Op, Program, Range, RegionId, Terminator, ValueId};
+use super::counters::{self, Read};
+use super::{Binary, Exit, Op, Program, RegionId, ValueId};
 
 /// Returns `source` with the unchanging loop parameters removed.
 #[must_use]
@@ -37,30 +37,12 @@ pub fn steady(source: &Program) -> Program {
 
 pub(crate) fn steady_if_needed(source: &Program) -> Option<Program> {
     let found = Found::of(source, source.bodies());
-    if found.dropped.is_empty() {
-        return None;
-    }
-    let mut pass = Steady {
-        dropped: found.dropped,
-        loops: Vec::new(),
-    };
-    Some(rewrite::rebuild(source, &mut pass))
+    counters::reduce(source, found.dropped)
 }
 
 struct LoopEntry {
     initial: Vec<ValueId>,
     body: RegionId,
-}
-
-/// The value that the body reads for a loop parameter.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Read {
-    /// The parameter itself, which is kept.
-    Itself,
-    /// The parameter's initial value.
-    Start,
-    /// The earlier parameter at this position, which is always equal.
-    Earlier(usize),
 }
 
 /// The loop parameters that can be removed.
@@ -180,7 +162,7 @@ impl Found {
         rounds: &[Vec<ValueId>],
         reads: &Reads,
     ) -> bool {
-        let params = source.values(source.region(entry.body).params);
+        let params = source.params(entry.body);
         let mut changed = false;
         for (at, (&param, &start)) in params.iter().zip(&entry.initial).enumerate() {
             if self.same[param.index()].is_some() {
@@ -197,7 +179,7 @@ impl Found {
                 .find(|&earlier| self.steps_with(source, entry, rounds, reads, [earlier, at]))
             {
                 self.same[param.index()] = Some(params[earlier]);
-                Read::Earlier(earlier)
+                Read::Same(earlier)
             } else {
                 continue;
             };
@@ -219,7 +201,7 @@ impl Found {
         reads: &Reads,
         pair: [usize; 2],
     ) -> bool {
-        let params = pair.map(|at| source.values(source.region(entry.body).params)[at]);
+        let params = pair.map(|at| source.params(entry.body)[at]);
         let equal = |[x, y]: [ValueId; 2]| {
             let constant = source.constant_value(x);
             source.class(x) == source.class(y)
@@ -318,106 +300,4 @@ fn steps(source: &Program, wanted: impl Fn(Binary) -> bool) -> Vec<Option<[Value
         }
     }
     steps
-}
-
-struct Steady {
-    dropped: HashMap<RegionId, Vec<Read>>,
-    /// The parameters that each enclosing loop removes, innermost last.
-    loops: Vec<Option<Vec<bool>>>,
-}
-
-impl Pass for Steady {
-    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        let Op::Loop { initial, body } = op else {
-            return false;
-        };
-        let Some(reads) = self.dropped.get(&body).cloned() else {
-            self.loops.push(None);
-            rebuild.copy(b, op, results, self);
-            self.loops.pop();
-            return true;
-        };
-        let before = started(rebuild, b, initial, body);
-        let dropped: Vec<bool> = reads.iter().map(|&read| read != Read::Itself).collect();
-        let start = kept(&before, &dropped);
-        let held = kept(&rebuild.held(body), &dropped);
-        self.loops.push(Some(dropped.clone()));
-        let fresh = b.loop_at(&held, &start, &rebuild.classes(results), |b, now| {
-            let mut own = within(&before, &dropped, now);
-            for (at, &read) in reads.iter().enumerate() {
-                if let Read::Earlier(earlier) = read {
-                    own[at] = own[earlier];
-                }
-            }
-            rebuild.region(b, body, &own, self);
-        });
-        self.loops.pop();
-        for (&was, now) in results.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
-        }
-        true
-    }
-
-    fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
-        if terminator.exit != Exit::Continue {
-            return false;
-        }
-        let Some(Some(dropped)) = self.loops.last() else {
-            return false;
-        };
-        b.continue_(&kept(&rebuild.args(terminator.values), dropped));
-        true
-    }
-}
-
-/// Returns the initial values of a loop, converted to the classes of its
-/// parameters. The body reads these for the removed parameters.
-pub(super) fn started(
-    rebuild: &Rebuild<'_>,
-    b: &mut Builder,
-    initial: Range,
-    body: RegionId,
-) -> Vec<ValueId> {
-    let source = rebuild.source();
-    let params = source.values(source.region(body).params);
-    rebuild
-        .args(initial)
-        .into_iter()
-        .zip(params)
-        .map(|(value, &param)| {
-            let class = source.class(param);
-            if b.class(value) == class {
-                value
-            } else {
-                b.convert(class, value)
-            }
-        })
-        .collect()
-}
-
-/// Returns the `values` of the parameters that are kept.
-pub(super) fn kept<T: Copy>(values: &[T], dropped: &[bool]) -> Vec<T> {
-    values
-        .iter()
-        .zip(dropped)
-        .filter(|&(_, &goes)| !goes)
-        .map(|(&value, _)| value)
-        .collect()
-}
-
-/// Returns the value that the body reads for each parameter: the one in
-/// `before` if the parameter is removed, and otherwise the next one in `now`.
-pub(super) fn within(before: &[ValueId], dropped: &[bool], now: &[ValueId]) -> Vec<ValueId> {
-    let mut now = now.iter();
-    before
-        .iter()
-        .zip(dropped)
-        .map(|(&outside, &goes)| {
-            if goes {
-                outside
-            } else {
-                *now.next().expect("a kept parameter")
-            }
-        })
-        .collect()
 }

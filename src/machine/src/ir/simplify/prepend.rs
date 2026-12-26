@@ -417,7 +417,7 @@ impl Simplify<'_> {
             if self.number(*len) != Some(tail) {
                 return None;
             }
-            elements.push(fields.iter().map(|&v| rebuild.value(v)).collect());
+            elements.push(rebuild.values(fields));
             (from, first) = (*buffer, *start);
         }
         Some(elements)

@@ -4,6 +4,7 @@
 //! within its clause. The identity of a site doesn't depend on its span, which
 //! is for errors.
 
+pub use crate::literal::Bound;
 use crate::literal::{Notation, Sign};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
@@ -143,15 +144,44 @@ pub enum Type {
 }
 
 impl Type {
+    fn append_children<'a>(&'a self, out: &mut Vec<&'a Self>) {
+        match self {
+            Self::Variable(_) | Self::Hole => {}
+            Self::Named(_, types) | Self::Tuple(types) => out.extend(types),
+            Self::Function(parameters, _, result) => {
+                out.extend(parameters.iter().chain([&**result]));
+            }
+            Self::Variants(tags, _) => out.extend(tags.iter().flat_map(|tag| &tag.fields)),
+            Self::Record(fields, _) => out.extend(fields.iter().map(|(_, field)| field)),
+        }
+    }
+
     #[must_use]
     pub fn children(&self) -> Vec<&Self> {
-        match self {
-            Self::Variable(_) | Self::Hole => Vec::new(),
-            Self::Named(_, types) | Self::Tuple(types) => types.iter().collect(),
-            Self::Function(parameters, _, result) => parameters.iter().chain([&**result]).collect(),
-            Self::Variants(tags, _) => tags.iter().flat_map(|tag| &tag.fields).collect(),
-            Self::Record(fields, _) => fields.iter().map(|(_, field)| field).collect(),
-        }
+        let mut children = Vec::new();
+        self.append_children(&mut children);
+        children
+    }
+
+    /// Visits the type itself, then each subtree in source order.
+    pub(crate) fn walk(&self) -> impl Iterator<Item = &Self> {
+        let mut pending = Vec::new();
+        let mut root = Some(self);
+        std::iter::from_fn(move || {
+            let ty = root.take().or_else(|| pending.pop())?;
+            let start = pending.len();
+            ty.append_children(&mut pending);
+            pending[start..].reverse();
+            Some(ty)
+        })
+    }
+
+    /// Includes repeated occurrences, which matter when expanding aliases.
+    pub(crate) fn variables(&self) -> impl Iterator<Item = Symbol> + '_ {
+        self.walk().filter_map(|ty| match ty {
+            Self::Variable(name) => Some(*name),
+            _ => None,
+        })
     }
 
     /// Rebuilds the type with each child replaced by the result of `child`, in
@@ -318,13 +348,6 @@ impl Sites {
             kind,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Bound {
-    pub magnitude: BigUint,
-    pub sign: Sign,
-    pub notation: Notation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -509,20 +532,100 @@ pub struct Expr {
     pub kind: ExprKind,
 }
 
+// Read-only passes and rewrites must see the same children in the same order.
+// The only variation is how the tree is borrowed.
+macro_rules! visit_children {
+    ($name:ident, $exprs:ident $(, $mutable:ident)?) => {
+        /// Visits children in evaluation order and stops at the first error.
+        #[expect(
+            clippy::too_many_lines,
+            reason = "one arm per expression form, so a new form must say what is inside it"
+        )]
+        pub(crate) fn $name<'a, E>(
+            &'a $($mutable)? self,
+            mut visit: impl FnMut(&'a $($mutable)? Self) -> Result<(), E>,
+        ) -> Result<(), E> {
+            match &$($mutable)? self.kind {
+                ExprKind::Local(_)
+                | ExprKind::Global(_)
+                | ExprKind::Constructor(_)
+                | ExprKind::Tag(_)
+                | ExprKind::Associated(..)
+                | ExprKind::Hole
+                | ExprKind::Number(_)
+                | ExprKind::Character(_)
+                | ExprKind::Decimal(..) => {}
+                ExprKind::String(parts) => {
+                    for part in parts {
+                        if let StringPart::Interpolation(inner) = part {
+                            visit(inner)?;
+                        }
+                    }
+                }
+                ExprKind::List(elements, rest) => {
+                    elements.into_iter().try_for_each(&mut visit)?;
+                    if let Some(tail) = rest {
+                        visit(tail)?;
+                    }
+                }
+                ExprKind::Record(fields) => {
+                    for (_, value) in fields {
+                        visit(value)?;
+                    }
+                }
+                ExprKind::Update(base, fields) => {
+                    visit(base)?;
+                    for (_, value) in fields {
+                        visit(value)?;
+                    }
+                }
+                ExprKind::Tuple(members) => members.into_iter().try_for_each(visit)?,
+                ExprKind::Lambda(_, inner)
+                | ExprKind::Member(inner, _)
+                | ExprKind::Unary(_, inner)
+                | ExprKind::Try(inner)
+                | ExprKind::Return(inner) => visit(inner)?,
+                ExprKind::Is(test) => visit(&$($mutable)? test.value)?,
+                ExprKind::Call(head, arguments) | ExprKind::Method(head, _, _, arguments) => {
+                    visit(head)?;
+                    arguments.into_iter().try_for_each(visit)?;
+                }
+                ExprKind::Binary(_, left, right) => {
+                    visit(left)?;
+                    visit(right)?;
+                }
+                ExprKind::If(condition, yes, no) => {
+                    visit(condition)?;
+                    visit(yes)?;
+                    visit(no)?;
+                }
+                ExprKind::Match(value, arms) => {
+                    visit(value)?;
+                    for arm in arms {
+                        if let Some(guard) = &$($mutable)? arm.guard {
+                            visit(guard)?;
+                        }
+                        visit(&$($mutable)? arm.body)?;
+                    }
+                }
+                ExprKind::Block(body) => body.$exprs().try_for_each(visit)?,
+            }
+            Ok(())
+        }
+    };
+}
+
 impl Expr {
-    /// Returns the first expression that passes `test`. An expression comes
-    /// before the ones inside it.
+    visit_children!(try_for_each_child, exprs);
+    visit_children!(try_for_each_child_mut, exprs_mut, mut);
+
+    /// Returns the first expression that passes `test`, visiting parents first.
     pub(crate) fn find<'a>(&'a self, test: &impl Fn(&Self) -> bool) -> Option<&'a Self> {
         if test(self) {
             return Some(self);
         }
-        let mut found = None;
-        self.for_each_child(|child| {
-            if found.is_none() {
-                found = child.find(test);
-            }
-        });
-        found
+        self.try_for_each_child(|child| child.find(test).map_or(Ok(()), Err))
+            .err()
     }
 
     /// Visits children in evaluation order.
@@ -534,138 +637,13 @@ impl Expr {
         let Ok(()) = visited;
     }
 
-    /// Visits children in evaluation order, and stops at the first error.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per expression form, so a new form must say what is inside it"
-    )]
-    pub(crate) fn try_for_each_child<'a, E>(
-        &'a self,
-        mut visit: impl FnMut(&'a Self) -> Result<(), E>,
-    ) -> Result<(), E> {
-        match &self.kind {
-            ExprKind::Local(_)
-            | ExprKind::Global(_)
-            | ExprKind::Constructor(_)
-            | ExprKind::Tag(_)
-            | ExprKind::Associated(..)
-            | ExprKind::Hole
-            | ExprKind::Number(_)
-            | ExprKind::Character(_)
-            | ExprKind::Decimal(..) => Ok(()),
-            ExprKind::String(parts) => parts.iter().try_for_each(|part| match part {
-                StringPart::Text(_) => Ok(()),
-                StringPart::Interpolation(inner) => visit(inner),
-            }),
-            ExprKind::List(elements, rest) => {
-                elements.iter().chain(rest.as_deref()).try_for_each(visit)
-            }
-            ExprKind::Record(fields) => fields.iter().try_for_each(|(_, value)| visit(value)),
-            ExprKind::Update(base, fields) => {
-                visit(base)?;
-                fields.iter().try_for_each(|(_, value)| visit(value))
-            }
-            ExprKind::Tuple(members) => members.iter().try_for_each(visit),
-            ExprKind::Lambda(_, inner)
-            | ExprKind::Member(inner, _)
-            | ExprKind::Unary(_, inner)
-            | ExprKind::Try(inner)
-            | ExprKind::Return(inner) => visit(inner),
-            ExprKind::Is(test) => visit(&test.value),
-            ExprKind::Call(head, arguments) | ExprKind::Method(head, _, _, arguments) => {
-                visit(head)?;
-                arguments.iter().try_for_each(visit)
-            }
-            ExprKind::Binary(_, left, right) => {
-                visit(left)?;
-                visit(right)
-            }
-            ExprKind::If(condition, yes, no) => {
-                visit(condition)?;
-                visit(yes)?;
-                visit(no)
-            }
-            ExprKind::Match(value, arms) => {
-                visit(value)?;
-                arms.iter().try_for_each(|arm| {
-                    arm.guard.iter().chain([&arm.body]).try_for_each(&mut visit)
-                })
-            }
-            ExprKind::Block(body) => body.exprs().try_for_each(visit),
-        }
-    }
-
     /// Visits children in evaluation order.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per expression form, so a new form must say what is inside it"
-    )]
     pub(crate) fn for_each_child_mut(&mut self, mut visit: impl FnMut(&mut Self)) {
-        match &mut self.kind {
-            ExprKind::Local(_)
-            | ExprKind::Global(_)
-            | ExprKind::Constructor(_)
-            | ExprKind::Tag(_)
-            | ExprKind::Associated(..)
-            | ExprKind::Hole
-            | ExprKind::Number(_)
-            | ExprKind::Character(_)
-            | ExprKind::Decimal(..) => {}
-            ExprKind::String(parts) => {
-                for part in parts {
-                    if let StringPart::Interpolation(inner) = part {
-                        visit(inner);
-                    }
-                }
-            }
-            ExprKind::List(elements, rest) => {
-                elements
-                    .iter_mut()
-                    .chain(rest.as_deref_mut())
-                    .for_each(visit);
-            }
-            ExprKind::Record(fields) => {
-                for (_, value) in fields.iter_mut() {
-                    visit(value);
-                }
-            }
-            ExprKind::Update(base, fields) => {
-                visit(base);
-                for (_, value) in fields.iter_mut() {
-                    visit(value);
-                }
-            }
-            ExprKind::Tuple(members) => members.iter_mut().for_each(visit),
-            ExprKind::Lambda(_, inner)
-            | ExprKind::Member(inner, _)
-            | ExprKind::Unary(_, inner)
-            | ExprKind::Try(inner)
-            | ExprKind::Return(inner) => visit(inner),
-            ExprKind::Is(test) => visit(&mut test.value),
-            ExprKind::Call(head, arguments) | ExprKind::Method(head, _, _, arguments) => {
-                visit(head);
-                arguments.iter_mut().for_each(visit);
-            }
-            ExprKind::Binary(_, left, right) => {
-                visit(left);
-                visit(right);
-            }
-            ExprKind::If(condition, yes, no) => {
-                visit(condition);
-                visit(yes);
-                visit(no);
-            }
-            ExprKind::Match(value, arms) => {
-                visit(value);
-                for arm in arms {
-                    arm.guard
-                        .iter_mut()
-                        .chain([&mut arm.body])
-                        .for_each(&mut visit);
-                }
-            }
-            ExprKind::Block(body) => body.exprs_mut().for_each(visit),
-        }
+        let visited: Result<(), Infallible> = self.try_for_each_child_mut(|child| {
+            visit(child);
+            Ok(())
+        });
+        let Ok(()) = visited;
     }
 }
 

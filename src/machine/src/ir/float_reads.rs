@@ -32,7 +32,7 @@ pub fn float_reads(program: &Program) -> Vec<bool> {
     while !settled {
         settled = true;
         for &(values, body) in passes.iter().rev() {
-            let params = program.values(program.region(body).params);
+            let params = program.params(body);
             for (value, param) in program.values(values).iter().zip(params) {
                 if floats[param.index()] && !floats[value.index()] {
                     floats[value.index()] = true;

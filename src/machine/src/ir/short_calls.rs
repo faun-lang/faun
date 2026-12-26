@@ -239,11 +239,7 @@ fn ends(source: &Program, region: RegionId) -> bool {
     };
     within(ops)
         && match last {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => ends(source, then_region) && ends(source, else_region),
+            branch @ Op::If { .. } => branch.regions().all(|arm| ends(source, arm)),
             Op::Loop { body, .. } => {
                 // One that never returns ends its caller too, which goes on
                 // past the call.
@@ -269,11 +265,7 @@ fn leaves(source: &Program, op: Op, may: bool) -> bool {
             || source.walk(region).any(|(&op, _)| leaves(source, op, may))
     };
     match op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => region(then_region, may) || region(else_region, may),
+        branch @ Op::If { .. } => branch.regions().any(|arm| region(arm, may)),
         Op::Loop { body, .. } => region(body, false),
         _ => false,
     }
@@ -298,7 +290,7 @@ impl Pass for WriteOut {
         let source = rebuild.source();
         let callee = source.function(function);
         let body = callee.body().expect("a function written out");
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let args = converted(rebuild, b, &rebuild.args(args), params);
         let returns = source.signature(callee.returns.classes());
         let answered = ended(rebuild, b, (body, &args), returns);
@@ -336,7 +328,7 @@ fn ended(
     returns: &[Class],
 ) -> Vec<ValueId> {
     let source = rebuild.source();
-    rebuild.stand(source.values(source.region(region).params), args);
+    rebuild.stand(source.params(region), args);
     let ops: Vec<_> = source.walk(region).collect();
     let copy = |b: &mut Builder, ops: &[(&Op, &[ValueId])]| {
         for &(&op, results) in ops {

@@ -1,16 +1,14 @@
 use super::{
     A, Binary, Builder, Class, Direction, DivisionResult, FunctionId, Program, Run, Runs, Storage,
-    ValueId, W, add, address, both_small, declare, digit_address, divide_by_zero_result, eq,
-    handle, is_object, is_small, length, lt, number, object, read_digit, set_length, size64, small,
-    small_word, sub, unwrapped, word_bits, write_digit,
+    ValueId, W, add, address, both_small, digit_address, divide_by_zero_result, eq, handle,
+    is_object, is_small, length, lt, number, object, read_digit, routine, set_length, size64,
+    small, small_word, sub, unwrapped, word_bits, write_digit,
 };
 
 impl Storage {
     pub(super) fn sum(self, p: &mut Program, objects: FunctionId) -> FunctionId {
         let half = self.half;
-        let f = declare(p, "nat.add", &[A, A], &[A]);
-        p.define(f, |b, args| {
-            let (a, c) = (args[0], args[1]);
+        routine(p, "nat.add", [A, A], &[A], |b, [a, c]| {
             both_small(b, a, c, |b, x, y| {
                 let sum = add(b, x, y);
                 let top = number(b, half);
@@ -23,8 +21,7 @@ impl Storage {
             });
             let out = self.through_scratch(b, objects, a, c);
             b.ret(&[out]);
-        });
-        f
+        })
     }
 
     /// Immediates are below half a word's range, and so is the result of a
@@ -37,9 +34,7 @@ impl Storage {
         op: Binary,
         name: &str,
     ) -> FunctionId {
-        let f = declare(p, &format!("nat.{name}"), &[A, A], &[A]);
-        p.define(f, |b, args| {
-            let (a, c) = (args[0], args[1]);
+        routine(p, &format!("nat.{name}"), [A, A], &[A], |b, [a, c]| {
             both_small(b, a, c, |b, x, y| {
                 let result = b.binary(op, x, y);
                 let encoded = small_word(b, result);
@@ -47,8 +42,7 @@ impl Storage {
             });
             let out = self.through_scratch(b, objects, a, c);
             b.ret(&[out]);
-        });
-        f
+        })
     }
 
     /// Shifts a natural by a distance that is also a natural, so the distance
@@ -63,9 +57,7 @@ impl Storage {
             Direction::Up => "nat.shift_up",
             Direction::Down => "nat.shift_down",
         };
-        let f = declare(p, name, &[A, A], &[A]);
-        p.define(f, |b, args| {
-            let (a, k) = (args[0], args[1]);
+        routine(p, name, [A, A], &[A], |b, [a, k]| {
             let far = is_object(b, k);
             b.exit_if(far, |b| self.shift_far(b, direction, a));
             let k = unwrapped(b, k);
@@ -76,8 +68,7 @@ impl Storage {
             });
             let out = self.shift_digits(b, objects, a, named, k);
             b.ret(&[out]);
-        });
-        f
+        })
     }
 
     /// Returns the result of shifting by a distance that is an object. That
@@ -164,9 +155,7 @@ impl Storage {
     }
 
     pub(super) fn difference(self, p: &mut Program, objects: FunctionId) -> FunctionId {
-        let f = declare(p, "nat.sub", &[A, A], &[A]);
-        p.define(f, |b, args| {
-            let (a, c) = (args[0], args[1]);
+        routine(p, "nat.sub", [A, A], &[A], |b, [a, c]| {
             let small_a = is_small(b, a);
             b.exit_if(small_a, |b| {
                 both_small(b, a, c, |b, x, y| {
@@ -179,16 +168,13 @@ impl Storage {
             });
             let out = self.through_scratch(b, objects, a, c);
             b.ret(&[out]);
-        });
-        f
+        })
     }
 
     pub(super) fn product(self, p: &mut Program, objects: FunctionId) -> FunctionId {
         let half = self.half;
         let root = 1u64 << (half.trailing_zeros() / 2);
-        let f = declare(p, "nat.mul", &[A, A], &[A]);
-        p.define(f, |b, args| {
-            let (a, c) = (args[0], args[1]);
+        routine(p, "nat.mul", [A, A], &[A], |b, [a, c]| {
             both_small(b, a, c, |b, x, y| {
                 let bound = number(b, root);
                 let low_x = lt(b, x, bound);
@@ -202,8 +188,7 @@ impl Storage {
             });
             let out = self.through_scratch(b, objects, c, a);
             b.ret(&[out]);
-        });
-        f
+        })
     }
 
     pub(super) fn quotient(
@@ -216,9 +201,7 @@ impl Storage {
             DivisionResult::Quotient => ("nat.div", 0),
             DivisionResult::Remainder => ("nat.mod", 1),
         };
-        let f = declare(p, name, &[A, A], &[A]);
-        p.define(f, |b, args| {
-            let (a, c) = (args[0], args[1]);
+        routine(p, name, [A, A], &[A], |b, [a, c]| {
             // The result when the dividend is less than the divisor or the
             // divisor is zero.
             let whole = |b: &mut Builder<'_>| {
@@ -247,8 +230,7 @@ impl Storage {
             let mode = number(b, mode);
             let out = self.through_digits(b, divmod, a, c, &[mode]);
             b.ret(&[out]);
-        });
-        f
+        })
     }
 
     /// Defines division of a natural by a word. Dividing by zero gives the
@@ -263,9 +245,7 @@ impl Storage {
             DivisionResult::Quotient => ("nat.div_word", 0, Binary::Div),
             DivisionResult::Remainder => ("nat.mod_word", 1, Binary::Mod),
         };
-        let f = declare(p, name, &[A, W], &[A]);
-        p.define(f, |b, args| {
-            let (a, d) = (args[0], args[1]);
+        routine(p, name, [A, W], &[A], |b, [a, d]| {
             let zero = number(b, 0);
             let divisor_is_zero = eq(b, d, zero);
             let small_a = is_small(b, a);
@@ -283,8 +263,7 @@ impl Storage {
             let at = object(b, a);
             let out = b.call_one(short, &[at, d, mode]);
             b.ret(&[out]);
-        });
-        f
+        })
     }
 
     /// Calls a digit routine that returns a new object. Immediate operands are
@@ -358,25 +337,21 @@ impl Storage {
 }
 
 pub(super) fn digit_reader(p: &mut Program, word: usize) -> FunctionId {
-    let f = declare(p, "nat.digit", &[A, W], &[W]);
-    p.define(f, |b, args| {
-        let len = length(b, args[0]);
-        let inside = lt(b, args[1], len);
+    routine(p, "nat.digit", [A, W], &[W], |b, [digits, index]| {
+        let len = length(b, digits);
+        let inside = lt(b, index, len);
         let value = b.if_one(
             inside,
             W,
-            |b| read_digit(b, args[0], args[1], word),
+            |b| read_digit(b, digits, index, word),
             |b| number(b, 0),
         );
         b.ret(&[value]);
-    });
-    f
+    })
 }
 
 pub(super) fn trimming(p: &mut Program, word: usize) -> FunctionId {
-    let f = declare(p, "nat.trim", &[A], &[]);
-    p.define(f, |b, args| {
-        let a = args[0];
+    routine(p, "nat.trim", [A], &[], |b, [a]| {
         let len = length(b, a);
         let zero = number(b, 0);
         let one = number(b, 1);
@@ -391,8 +366,7 @@ pub(super) fn trimming(p: &mut Program, word: usize) -> FunctionId {
         })[0];
         set_length(b, a, n);
         b.ret(&[]);
-    });
-    f
+    })
 }
 
 /// Turns the object that a digit routine wrote into a natural. It drops leading
@@ -404,9 +378,7 @@ pub(super) fn finishing(
     release: FunctionId,
     half: u64,
 ) -> FunctionId {
-    let f = declare(p, "nat.finish", &[A], &[A]);
-    p.define(f, |b, args| {
-        let a = args[0];
+    routine(p, "nat.finish", [A], &[A], |b, [a]| {
         b.call(trim, &[a]);
         let len = length(b, a);
         let one = number(b, 1);
@@ -425,8 +397,7 @@ pub(super) fn finishing(
         });
         let named = handle(b, a);
         b.ret(&[named]);
-    });
-    f
+    })
 }
 
 /// Defines the allocation of an object with a given number of digits. It fails
@@ -438,9 +409,7 @@ pub(super) fn digits_allocation(
     word: usize,
     most: u64,
 ) -> FunctionId {
-    let f = declare(p, "nat.digits", &[W], &[A]);
-    p.define(f, |b, args| {
-        let count = args[0];
+    routine(p, "nat.digits", [W], &[A], |b, [count]| {
         let limit = number(b, most);
         let huge = lt(b, limit, count);
         b.fail_if(huge, fail);
@@ -449,8 +418,7 @@ pub(super) fn digits_allocation(
         let out = b.call_one(alloc, &[bytes]);
         set_length(b, out, count);
         b.ret(&[out]);
-    });
-    f
+    })
 }
 
 /// Defines the routine that copies a word to an object, whether or not it would
@@ -461,23 +429,18 @@ pub(super) fn boxing(
     trim: FunctionId,
     word: usize,
 ) -> FunctionId {
-    let f = declare(p, "nat.box", &[W], &[A]);
-    p.define(f, |b, args| {
+    routine(p, "nat.box", [W], &[A], |b, [digit]| {
         let one = number(b, 1);
         let out = b.call_one(digits, &[one]);
         let nil = number(b, 0);
-        write_digit(b, out, nil, args[0], word);
+        write_digit(b, out, nil, digit, word);
         b.call(trim, &[out]);
         b.ret(&[out]);
-    });
-    f
+    })
 }
 
 pub(super) fn comparison(p: &mut Program, word: usize) -> FunctionId {
-    let f = declare(p, "nat.compare_digits", &[A, A], &[W]);
-    p.define(f, |b, args| {
-        let a = args[0];
-        let c = args[1];
+    routine(p, "nat.compare_digits", [A, A], &[W], |b, [a, c]| {
         let la = length(b, a);
         let lc = length(b, c);
         let zero = number(b, 0);
@@ -500,8 +463,7 @@ pub(super) fn comparison(p: &mut Program, word: usize) -> FunctionId {
             b.if_(greater, &[], |b| b.break_(&[two]), |b| b.continue_(&[i]));
         })[0];
         b.ret(&[order]);
-    });
-    f
+    })
 }
 
 fn longer_first(b: &mut Builder<'_>, a: ValueId, c: ValueId) -> [ValueId; 2] {
@@ -623,9 +585,8 @@ pub(super) fn addition(p: &mut Program, storage: Storage) -> FunctionId {
         runs,
         ..
     } = storage;
-    let f = declare(p, "nat.add_digits", &[A, A], &[A]);
-    p.define(f, |b, args| {
-        let [long, short] = longer_first(b, args[0], args[1]);
+    routine(p, "nat.add_digits", [A, A], &[A], |b, [a, c]| {
+        let [long, short] = longer_first(b, a, c);
         let len = length(b, long);
         let limit = number(b, most);
         let fits = lt(b, len, limit);
@@ -637,8 +598,7 @@ pub(super) fn addition(p: &mut Program, storage: Storage) -> FunctionId {
         write_digit(b, out, len, carry, word);
         let result = b.call_one(finish, &[out]);
         b.ret(&[result]);
-    });
-    f
+    })
 }
 
 /// Defines a bitwise operation on digits. The result starts with as many digits
@@ -656,35 +616,37 @@ pub(super) fn bitwise_digits(
         word,
         ..
     } = storage;
-    let f = declare(p, &format!("nat.{name}_digits"), &[A, A], &[A]);
-    p.define(f, |b, args| {
-        let a = args[0];
-        let c = args[1];
-        let la = length(b, a);
-        let lc = length(b, c);
-        let less = lt(b, la, lc);
-        let len = b.if_one(less, W, |_| lc, |_| la);
-        let one = number(b, 1);
-        let zero = number(b, 0);
-        // The extra digit is always zero. An addition has its carry there.
-        let cap = add(b, len, one);
-        let out = b.call_one(alloc, &[cap]);
-        b.loop_(&[zero], &[], |b, state| {
-            let i = state[0];
-            let done = eq(b, i, len);
-            b.exit_if(done, |b| b.break_(&[]));
-            let x = b.call_one(digit, &[a, i]);
-            let y = b.call_one(digit, &[c, i]);
-            let result = b.binary(op, x, y);
-            write_digit(b, out, i, result, word);
-            let next = add(b, i, one);
-            b.continue_(&[next]);
-        });
-        write_digit(b, out, len, zero, word);
-        let result = b.call_one(finish, &[out]);
-        b.ret(&[result]);
-    });
-    f
+    routine(
+        p,
+        &format!("nat.{name}_digits"),
+        [A, A],
+        &[A],
+        |b, [a, c]| {
+            let la = length(b, a);
+            let lc = length(b, c);
+            let less = lt(b, la, lc);
+            let len = b.if_one(less, W, |_| lc, |_| la);
+            let one = number(b, 1);
+            let zero = number(b, 0);
+            // The extra digit is always zero. An addition has its carry there.
+            let cap = add(b, len, one);
+            let out = b.call_one(alloc, &[cap]);
+            b.loop_(&[zero], &[], |b, state| {
+                let i = state[0];
+                let done = eq(b, i, len);
+                b.exit_if(done, |b| b.break_(&[]));
+                let x = b.call_one(digit, &[a, i]);
+                let y = b.call_one(digit, &[c, i]);
+                let result = b.binary(op, x, y);
+                write_digit(b, out, i, result, word);
+                let next = add(b, i, one);
+                b.continue_(&[next]);
+            });
+            write_digit(b, out, len, zero, word);
+            let result = b.call_one(finish, &[out]);
+            b.ret(&[result]);
+        },
+    )
 }
 
 /// Shifts a word right. `near` is whether the distance is less than a word, and
@@ -739,14 +701,13 @@ pub(super) fn shifting_digits(
         Direction::Up => "nat.shift_up_digits",
         Direction::Down => "nat.shift_down_digits",
     };
-    let f = declare(p, name, &[A, W, narrow], &[A]);
-    p.define(f, |b, args| {
+    routine(p, name, [A, W, narrow], &[A], |b, [a, whole, part]| {
         let moved = Moved {
             storage,
             digit,
-            a: args[0],
-            whole: args[1],
-            part: args[2],
+            a,
+            whole,
+            part,
         };
         let out = match direction {
             Direction::Up => moved.up(b),
@@ -754,8 +715,7 @@ pub(super) fn shifting_digits(
         };
         let result = b.call_one(storage.finish, &[out]);
         b.ret(&[result]);
-    });
-    f
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -880,10 +840,7 @@ pub(super) fn monus(p: &mut Program, storage: Storage, compare: FunctionId) -> F
         runs,
         ..
     } = storage;
-    let f = declare(p, "nat.sub_digits", &[A, A], &[A]);
-    p.define(f, |b, args| {
-        let a = args[0];
-        let c = args[1];
+    routine(p, "nat.sub_digits", [A, A], &[A], |b, [a, c]| {
         let order = b.call_one(compare, &[a, c]);
         let two = number(b, 2);
         let greater = eq(b, order, two);
@@ -906,8 +863,7 @@ pub(super) fn monus(p: &mut Program, storage: Storage, compare: FunctionId) -> F
         );
         let result = b.call_one(finish, &[out]);
         b.ret(&[result]);
-    });
-    f
+    })
 }
 
 /// Defines multiplication. It writes one row for each digit of the shorter
@@ -922,9 +878,8 @@ pub(super) fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
         runs,
         ..
     } = storage;
-    let f = declare(p, "nat.mul_digits", &[A, A], &[A]);
-    p.define(f, |b, args| {
-        let [long, short] = longer_first(b, args[0], args[1]);
+    routine(p, "nat.mul_digits", [A, A], &[A], |b, [a, c]| {
+        let [long, short] = longer_first(b, a, c);
         let ll = length(b, long);
         let ls = length(b, short);
         let nil = number(b, 0);
@@ -947,8 +902,7 @@ pub(super) fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
         rows(b, runs, Operands { out, long, short }, word);
         let result = b.call_one(finish, &[out]);
         b.ret(&[result]);
-    });
-    f
+    })
 }
 
 /// Adds up the rows of a product, one for each digit of `short`. `out` must

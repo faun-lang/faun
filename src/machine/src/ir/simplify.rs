@@ -202,11 +202,7 @@ impl rewrite::Pass for Simplify<'_> {
             return true;
         }
         if self.word.bits() >= 32
-            && let Op::Compare {
-                relation,
-                left,
-                right,
-            } = op
+            && let Some((relation, [left, right])) = op.comparison()
             && let Some(replacement) = self.wrote.float_order(rebuild, b, relation, [left, right])
         {
             self.ordered = true;
@@ -214,11 +210,7 @@ impl rewrite::Pass for Simplify<'_> {
             return true;
         }
         if self.legalized
-            && let Op::Compare {
-                relation: Relation::Less,
-                left,
-                right,
-            } = op
+            && let Some((Relation::Less, [left, right])) = op.comparison()
             && let Some(format) = self.wrote.clamped(rebuild.source(), left, right)
         {
             let [value, limit] = [left, right].map(|value| rebuild.value(value));
@@ -227,11 +219,7 @@ impl rewrite::Pass for Simplify<'_> {
             rebuild.stands_for(results[0], b.compare(Relation::Equal, reached, zero));
             return true;
         }
-        if let Op::Compare {
-            relation,
-            left,
-            right,
-        } = op
+        if let Some((relation, [left, right])) = op.comparison()
             && let Some(result) = self.decided(rebuild.source(), relation, left, right)
         {
             self.folded[results[0].index()] = Some(result);
@@ -634,9 +622,7 @@ impl Simplify<'_> {
         {
             let below = b.compare(Relation::Less, rebuild.value(bound), rebuild.value(value));
             let fresh = rebuild.if_(b, below, results, arms[1], arms[0], self);
-            for (&was, now) in results.iter().zip(fresh) {
-                rebuild.stands_for(was, now);
-            }
+            rebuild.stand(results, &fresh);
             return true;
         }
         let tag = self.wrote.tested_tag(condition);
@@ -665,9 +651,7 @@ impl Simplify<'_> {
             }
         };
         let fresh = rebuild.if_(b, test, results, then_region, else_region, self);
-        for (&was, now) in results.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
-        }
+        rebuild.stand(results, &fresh);
         true
     }
 
@@ -730,9 +714,7 @@ impl Simplify<'_> {
             |b| arm(b, 0),
             |b| arm(b, 1),
         );
-        for (&was, now) in results.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
-        }
+        rebuild.stand(results, &fresh);
         true
     }
 
@@ -809,14 +791,7 @@ struct Choice {
 
 impl<'a> Wrote<'a> {
     fn scalar_choice(&self, source: &Program, value: ValueId) -> Option<Choice> {
-        let Op::If {
-            condition: test,
-            then_region,
-            else_region,
-        } = self.op(value)?
-        else {
-            return None;
-        };
+        let (test, [then_region, else_region]) = self.op(value)?.branch()?;
         let (&[yes], &[no]) = (source.yielded(then_region)?, source.yielded(else_region)?) else {
             return None;
         };
@@ -832,23 +807,14 @@ impl<'a> Wrote<'a> {
             while let Some(region) = stack.pop() {
                 for id in source.instructions(region) {
                     let (op, results) = definitions.record(id);
-                    match op {
-                        Op::If {
-                            condition,
-                            then_region,
-                            else_region,
-                        } => {
-                            let regions = [then_region, else_region];
-                            stack.extend(regions);
-                            if !results.is_empty() {
-                                branches
-                                    .entry(condition)
-                                    .or_default()
-                                    .push(Branch { regions, results });
-                            }
-                        }
-                        Op::Loop { body, .. } => stack.push(body),
-                        _ => {}
+                    stack.extend(op.regions());
+                    if !results.is_empty()
+                        && let Some((condition, regions)) = op.branch()
+                    {
+                        branches
+                            .entry(condition)
+                            .or_default()
+                            .push(Branch { regions, results });
                     }
                 }
             }
@@ -918,12 +884,7 @@ impl<'a> Wrote<'a> {
     }
 
     fn equals_constant(&self, condition: ValueId) -> Option<(ValueId, u64)> {
-        let Op::Compare {
-            relation: Relation::Equal,
-            left,
-            right,
-        } = self.op(condition)?
-        else {
+        let Some((Relation::Equal, [left, right])) = self.op(condition)?.comparison() else {
             return None;
         };
         Some((left, self.number(right)?))
@@ -999,21 +960,11 @@ impl<'a> Wrote<'a> {
     /// `length - min(index, length)`. The comparison that chose the minimum
     /// gives the answer.
     fn rest_test(&self, source: &Program, rest: ValueId) -> Option<BranchTest> {
-        let Op::Binary {
-            op: Binary::Sub | Binary::Monus,
-            left: len,
-            right: smaller,
-        } = self.op(rest)?
-        else {
+        let Some((Binary::Sub | Binary::Monus, [len, smaller])) = self.op(rest)?.binary() else {
             return None;
         };
         let Choice { test, yes, no } = self.scalar_choice(source, smaller)?;
-        let Op::Compare {
-            relation: Relation::Less,
-            left: index,
-            right: bound,
-        } = self.op(test)?
-        else {
+        let Some((Relation::Less, [index, bound])) = self.op(test)?.comparison() else {
             return None;
         };
         // Taking low bits never makes a number larger. So the chosen value is
@@ -1084,7 +1035,7 @@ impl<'a> Wrote<'a> {
 fn within(source: &Program, regions: [RegionId; 2]) -> Vec<ValueId> {
     let mut inside = Vec::new();
     for region in regions {
-        inside.extend_from_slice(source.values(source.region(region).params));
+        inside.extend_from_slice(source.params(region));
         for (_, results) in source.walk_within(region) {
             inside.extend_from_slice(results);
         }

@@ -18,9 +18,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{
-    BufferInsertion, BufferReplacement, Class, Holds, Op, Program, ShapeId, TypeId, ValueId,
-};
+use super::{Class, Holds, Op, Program, ShapeId, TypeId, ValueId};
 
 /// Checks the classes, shapes and slot types of `program`, and the objects
 /// that it builds.
@@ -132,19 +130,12 @@ struct Built {
 
 impl Built {
     fn op(&mut self, p: &Program, op: Op, results: &[ValueId]) -> Result<(), String> {
-        let (tag, shape, values) = match op {
-            Op::Cell { tag, fields, shape } => (Some(tag), shape, p.values(fields)),
-            Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => (
-                None,
-                shape,
-                BufferInsertion::read(p.values(operands)).fields,
-            ),
-            Op::BufferReplace { operands, shape } => (
-                None,
-                shape,
-                BufferReplacement::read(p.values(operands)).fields,
-            ),
-            _ => return Ok(()),
+        let (tag, shape, values) = if let Op::Cell { tag, fields, shape } = op {
+            (Some(tag), shape, p.values(fields))
+        } else if let Some(write) = p.buffer_write(op) {
+            (None, write.shape, write.fields)
+        } else {
+            return Ok(());
         };
         let ty = p
             .class(results[0])

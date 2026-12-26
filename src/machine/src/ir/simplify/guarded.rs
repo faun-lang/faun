@@ -206,11 +206,7 @@ impl Walk<'_> {
         if !holds
             && relation == Relation::Equal
             && self.constants[right.index()] == Some(0)
-            && let Some(Op::Binary {
-                op: Binary::Monus,
-                left: len,
-                right: at,
-            }) = self.wrote.op(left)
+            && let Some((Binary::Monus, [len, at])) = self.wrote.op(left).and_then(Op::binary)
         {
             self.found.push(Found {
                 relation: Relation::Less,
@@ -279,12 +275,7 @@ impl Walk<'_> {
             Relation::Less if self.at_least(right, left, 1) => Some(true),
             Relation::Less if self.at_least(left, right, 0) => Some(false),
             Relation::Equal if self.constants[right.index()] == Some(0) => {
-                let Some(Op::Binary {
-                    op: Binary::Monus,
-                    left: len,
-                    right: at,
-                }) = self.wrote.op(left)
-                else {
+                let Some((Binary::Monus, [len, at])) = self.wrote.op(left)?.binary() else {
                     return None;
                 };
                 let (len, at) = (self.same[len.index()], self.same[at.index()]);
@@ -341,11 +332,7 @@ impl Walk<'_> {
     fn offset(&self, value: ValueId) -> (ValueId, u64) {
         let value = self.same[value.index()];
         let class = self.program.class(value);
-        if let Some(Op::Binary {
-            op: Binary::Add,
-            left,
-            right,
-        }) = self.wrote.op(value)
+        if let Some((Binary::Add, [left, right])) = self.wrote.op(value).and_then(Op::binary)
             && matches!(class, Class::Bounded(_))
             && !class.wraps()
         {
@@ -505,11 +492,7 @@ impl Walk<'_> {
     /// above decide it.
     fn answer(&self, relation: Relation, left: ValueId, right: ValueId) -> Option<u64> {
         if relation == Relation::Less
-            && let Some(Op::Binary {
-                op: Binary::Monus,
-                left: minuend,
-                ..
-            }) = self.wrote.op(right)
+            && let Some((Binary::Monus, [minuend, _])) = self.wrote.op(right).and_then(Op::binary)
             && self.same[minuend.index()] == left
         {
             return Some(0);

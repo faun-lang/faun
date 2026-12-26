@@ -22,8 +22,8 @@
 
 use super::together::{field, projection};
 use super::{
-    Arm, Atom, Body, ConsumerStep, Expr, ExprId, FnId, Fusion, HashMap, Local, Program, REST,
-    Scope, SequenceOperation, UNREAD, but, copy, walk,
+    Arm, Atom, Body, ConsumerStep, Expr, ExprId, FnId, Fusion, HashMap, Program, REST, Scope,
+    SequenceOperation, UNREAD, but, copy, walk,
 };
 use crate::{CtorId, Range, TypeId};
 
@@ -102,10 +102,6 @@ fn provided(program: &Program, id: FnId, name: &str) -> bool {
     provider.is_some_and(|provider| program.name(provider) == name)
 }
 
-fn local(level: usize) -> Atom {
-    Atom(Local::at(level))
-}
-
 impl Carrying<'_> {
     fn rewritten(&mut self, id: FnId) -> Option<Body> {
         let program = &*self.fusion.program;
@@ -120,7 +116,7 @@ impl Carrying<'_> {
         }
         let arity = self.fusion.program.params(id).len();
         let locals = Locals {
-            atoms: (0..arity).map(local).collect(),
+            atoms: (0..arity).map(Atom::at).collect(),
             written: vec![None; arity],
         };
         self.body(body, locals, arity)
@@ -144,7 +140,7 @@ impl Carrying<'_> {
         for (at, &expr) in exprs.iter().enumerate() {
             if !changed && let Some(site) = self.site(&exprs[at..], &locals) {
                 let result = self.join(&exprs[at..], locals, &site, &mut scope);
-                return Some(copy::close(self.fusion.program, scope, result));
+                return Some(scope.close(self.fusion.program, result));
             }
             let within = if changed {
                 None
@@ -157,39 +153,35 @@ impl Carrying<'_> {
             });
             locals.push(result, Some(expr));
         }
-        changed.then(|| copy::close(self.fusion.program, scope, result))
+        changed.then(|| scope.close(self.fusion.program, result))
     }
 
     /// Rewrites the first site in the arms of a match.
     fn arms(&mut self, expr: ExprId, locals: &Locals, scope: &mut Scope) -> Option<Atom> {
-        let Expr::Match(on, arms) = self.fusion.program.expr(expr) else {
-            return None;
-        };
+        let (on, arms) = self.fusion.program.expr(expr).matched()?;
         let mut arms = self.fusion.program.arms(arms).to_vec();
         let (found, body) = arms.iter().enumerate().find_map(|(at, arm)| {
-            let (inner, level) = locals.within(self.fusion.program, arm, scope.level);
+            let (inner, level) = locals.within(self.fusion.program, arm, scope.level());
             Some((at, self.body(arm.body, inner, level)?))
         })?;
         for (at, arm) in arms.iter_mut().enumerate() {
             arm.body = if at == found {
                 body
             } else {
-                let (inner, level) = locals.within(self.fusion.program, arm, scope.level);
+                let (inner, level) = locals.within(self.fusion.program, arm, scope.level());
                 copy::body(self.fusion.program, arm.body, inner.atoms, level, None)
             };
         }
         let arms = self.fusion.program.terms.store_arms(&arms);
         let matched = Expr::Match(locals.atoms[on.0.index()], arms);
-        Some(copy::push(self.fusion.program, scope, matched))
+        Some(scope.push(self.fusion.program, matched))
     }
 
     /// Returns the site whose loop is called by the first of `exprs`. The
     /// others are the expressions that follow in the same body.
     fn site(&mut self, exprs: &[ExprId], locals: &Locals) -> Option<Site> {
         let (&call, after) = exprs.split_first()?;
-        let Expr::Call(build, args) = self.fusion.program.expr(call) else {
-            return None;
-        };
+        let (build, args) = self.fusion.program.expr(call).call()?;
         let Loop { list, returned, .. } = self.build(build)?;
         let program = &*self.fusion.program;
         let start = locals.written[program.atoms(args)[list].0.index()]?;
@@ -207,11 +199,10 @@ impl Carrying<'_> {
         written.resize(written.len() + program.fields(arm.ctor).len(), None);
         let (folded, sizes) =
             self.only_reader(&exprs_of(program, arm.body), list, &mut read, &mut written)?;
-        let Expr::Call(fold, args) = program.expr(folded) else {
-            return None;
-        };
+        let (fold, args) = program.expr(folded).call()?;
         let (&first, states) = program.atoms(args).split_first()?;
-        if first != local(list) || !states.iter().all(|&at| known(program, at, level, &written)) {
+        if first != Atom::at(list) || !states.iter().all(|&at| known(program, at, level, &written))
+        {
             return None;
         }
         let states = states.to_vec();
@@ -254,7 +245,7 @@ impl Carrying<'_> {
         let program = &*self.fusion.program;
         let measures = |&expr: &ExprId| {
             matches!(program.expr(expr), Expr::Call(callee, args)
-                if self.fusion.length(callee) && *program.atoms(args) == [local(level)])
+                if self.fusion.length(callee) && *program.atoms(args) == [Atom::at(level)])
         };
         let within = || walk::nested(program, exprs.iter().copied());
         let sizes: Vec<_> = within().filter(measures).collect();
@@ -263,7 +254,7 @@ impl Carrying<'_> {
             return None;
         }
         for &expr in exprs {
-            if walk::operands(program, expr).any(|atom| atom == local(level)) {
+            if walk::operands(program, expr).any(|atom| atom == Atom::at(level)) {
                 return (!measures(&expr)).then_some((expr, sizes));
             }
             let nested = walk::reads(program, walk::nested(program, [expr]), level);
@@ -271,9 +262,7 @@ impl Carrying<'_> {
                 if nested != reads {
                     return None;
                 }
-                let Expr::Match(on, arms) = program.expr(expr) else {
-                    return None;
-                };
+                let (on, arms) = program.expr(expr).matched()?;
                 let &[arm] = program.arms(arms) else {
                     return None;
                 };
@@ -354,7 +343,7 @@ impl Carrying<'_> {
         let carried = self.carried(site.build, site.fold);
         let call = self.call(exprs[0], carried, &locals, site, scope);
         let program = &mut *self.fusion.program;
-        let mut result = copy::push(program, scope, call);
+        let mut result = scope.push(program, call);
         locals.push(result, None);
         let returned = program.function(carried).result;
         let both = program.ctor_at(program.function(site.fold).result, 0);
@@ -373,7 +362,7 @@ impl Carrying<'_> {
                     return Expr::Atom(folded);
                 }
                 length = field(program, scope, folded, both, 0);
-                projection(program, scope.level, folded, both, 1)
+                projection(program, scope.level(), folded, both, 1)
             }
             Expr::Call(..) if site.sizes.contains(&id) => Expr::Atom(length),
             expr => expr,
@@ -408,13 +397,13 @@ impl Carrying<'_> {
         if !site.sizes.is_empty() {
             let count = program.params(carried)[args.len()];
             let zero = program.intern_number(count, 0).expect("a natural");
-            args.push(copy::push(program, scope, Expr::Static(zero)));
+            args.push(scope.push(program, Expr::Static(zero)));
         }
         for &state in &site.states {
             let state = copy_known(program, state, &site.written, &locals.atoms, scope);
             args.push(state);
         }
-        Expr::Call(carried, program.terms.store_atoms(args.into_iter()))
+        Expr::Call(carried, program.terms.store_atoms(args))
     }
 
     fn carried(&mut self, build: FnId, fold: FnId) -> FnId {
@@ -437,7 +426,7 @@ impl Carrying<'_> {
         params.extend_from_slice(&program.params(fold)[1..]);
         let [builds, folds] = [build, fold].map(|id| program.name(program.function(id).name));
         let id = program.declare(&format!("{builds}+{folds}"), &params, result);
-        let mut locals: Vec<_> = (0..kept).map(local).collect();
+        let mut locals: Vec<_> = (0..kept).map(Atom::at).collect();
         locals.insert(read.list, UNREAD);
         let writing = Writing {
             read,
@@ -446,7 +435,7 @@ impl Carrying<'_> {
             step,
             id,
             result,
-            states: (kept..params.len()).map(local).collect(),
+            states: (kept..params.len()).map(Atom::at).collect(),
         };
         let body = program.function(build).body().expect("a loop's body");
         let mut edit = |program: &mut Program, scope: &mut Scope, at, expr| {
@@ -531,7 +520,7 @@ impl Writing {
                 let element = args.remove(self.read.list);
                 if element == UNREAD {
                     args.extend(&self.states);
-                    return Expr::Call(self.id, program.terms.store_atoms(args.into_iter()));
+                    return Expr::Call(self.id, program.terms.store_atoms(args));
                 }
                 self.advance(program, scope, &args, element)
             }
@@ -546,7 +535,7 @@ impl Writing {
                 fields[self.read.returned.field] =
                     copy::into(program, self.step.empty, self.fold_locals(), scope, None);
                 let ctor = program.ctor_at(self.result, program.tag(ctor));
-                Expr::Con(ctor, program.terms.store_atoms(fields.into_iter()))
+                Expr::Con(ctor, program.terms.store_atoms(fields))
             }
             expr => expr,
         }
@@ -565,7 +554,7 @@ impl Writing {
             Expr::Call(callee, args) if callee == self.fold && program.atoms(args)[0] == REST => {
                 let mut args = program.atoms(args).to_vec();
                 args.splice(..1, next.iter().copied());
-                Expr::Call(self.id, program.terms.store_atoms(args.into_iter()))
+                Expr::Call(self.id, program.terms.store_atoms(args))
             }
             expr => expr,
         };
@@ -576,8 +565,7 @@ impl Writing {
         copy::into(program, self.step.item, locals, scope, Some(&mut edit));
         // The step's last expression must stay in tail position, so it is
         // returned instead of bound.
-        scope.level -= 1;
-        program.expr(scope.bindings.pop().expect("the step's result"))
+        program.expr(scope.pop().expect("the step's result"))
     }
 
     /// Returns the atoms for the fold's parameters. The first is the list,
@@ -615,7 +603,7 @@ impl Locals {
         let mut inner = self.clone();
         let fields = program.fields(arm.ctor).len();
         for at in 0..fields {
-            inner.push(local(level + at), None);
+            inner.push(Atom::at(level + at), None);
         }
         (inner, level + fields)
     }
@@ -629,9 +617,7 @@ fn callee(program: &Program, expr: ExprId) -> Option<FnId> {
 }
 
 fn arm_of(program: &Program, expr: ExprId, ctor: CtorId) -> Option<Arm> {
-    let Expr::Match(_, arms) = program.expr(expr) else {
-        return None;
-    };
+    let (_, arms) = program.expr(expr).matched()?;
     program
         .arms(arms)
         .iter()
@@ -678,11 +664,11 @@ fn copy_known(
                 .into_iter()
                 .map(|field| copy_known(program, field, written, atoms, scope))
                 .collect();
-            Expr::Con(ctor, program.terms.store_atoms(fields.into_iter()))
+            Expr::Con(ctor, program.terms.store_atoms(fields))
         }
         expr => expr,
     };
-    copy::push(program, scope, expr)
+    scope.push(program, expr)
 }
 
 /// Checks that a definition is a [`Loop`] that builds the parameter `list`.
@@ -705,7 +691,7 @@ impl Building<'_> {
     /// contains the list with one more element.
     fn body(&mut self, body: Body, mut level: usize, mut longer: Option<usize>) -> bool {
         let program = &*self.fusion.program;
-        let list = local(self.list);
+        let list = Atom::at(self.list);
         for &expr in program.bindings(body.bindings) {
             if self.append.is_none()
                 && let Expr::Call(callee, args) = program.expr(expr)
@@ -726,7 +712,7 @@ impl Building<'_> {
 
     fn tail(&mut self, tail: ExprId, level: usize, longer: Option<usize>) -> bool {
         let program = &*self.fusion.program;
-        let list = local(self.list);
+        let list = Atom::at(self.list);
         let is_list = |atom: Atom| atom == list || Some(atom.0.index()) == longer;
         match program.expr(tail) {
             Expr::Match(on, arms) => {
@@ -762,6 +748,6 @@ impl Building<'_> {
         let program = &*self.fusion.program;
         matches!(program.expr(expr), Expr::Call(callee, _) if callee == self.id)
             || walk::operands(program, expr)
-                .any(|atom| atom == local(self.list) || Some(atom.0.index()) == longer)
+                .any(|atom| atom == Atom::at(self.list) || Some(atom.0.index()) == longer)
     }
 }

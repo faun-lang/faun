@@ -7,7 +7,6 @@ use super::{
 use crate::ast::Arrow;
 use crate::ast::Span;
 use crate::check::components::binary_member;
-use crate::check::unimported::constructor_names;
 use crate::diagnostic::{HasAdvice, Message, Rewrite, defect};
 use crate::spelling::{self, closest};
 use crate::unimported::UnimportedConstructor;
@@ -302,9 +301,7 @@ impl Checker<'_> {
     /// Returns the fields of the record that a wrapper type contains.
     fn wrapper_fields(&self, owner: Symbol) -> Option<Vec<Symbol>> {
         let constructor = self.declaration(owner)?.wrapper.as_ref()?.constructor;
-        let View::Function(fields, _) = self.env.constructors.get(&constructor)?.ty.view() else {
-            return None;
-        };
+        let (fields, _) = self.env.constructors.get(&constructor)?.ty.as_function()?;
         fields.iter().find_map(|field| match field.view() {
             View::Record(fields, None) => Some(fields.iter().map(|(name, _)| *name).collect()),
             _ => None,
@@ -324,7 +321,7 @@ impl Checker<'_> {
         at: usize,
     ) -> Option<WrongArgument> {
         let (span, actual, parameter) = (spans[at], types[at], parameters[at]);
-        let written = ModuleSite { module, span };
+        let written = ModuleSite::new(module, span);
         let wrong = |expected, found| WrongArgument {
             position: at + 1,
             at: written,
@@ -414,10 +411,7 @@ impl Checker<'_> {
                 .iter()
                 .zip(&argument_types[parameter_count..])
                 .map(|(argument, ty)| ExtraArgument {
-                    at: ModuleSite {
-                        module,
-                        span: argument.span,
-                    },
+                    at: ModuleSite::new(module, argument.span),
                     ty: show(self.env.infer.resolve(ty), &self.names),
                 })
                 .collect();
@@ -456,10 +450,7 @@ impl Checker<'_> {
             error,
             MissingArguments {
                 called,
-                list: Some(ModuleSite {
-                    module,
-                    span: parenthesized,
-                }),
+                list: Some(ModuleSite::new(module, parenthesized)),
                 callee: written.as_deref(),
                 given: &given,
                 types: &missing,
@@ -474,7 +465,7 @@ impl Checker<'_> {
         {
             return calls::suggest_builder(error, &name);
         }
-        if at[0] == argument_count && self.is_passed(ModuleSite { module, span }) {
+        if at[0] == argument_count && self.is_passed(ModuleSite::new(module, span)) {
             return calls::pass_rest_later(error, &name, &given, missing.len());
         }
         error
@@ -492,10 +483,7 @@ impl Checker<'_> {
     ) -> Vec<usize> {
         let (given, taken) = (arguments.len(), parameters.len());
         let could_take = |parameter: usize, argument: usize| {
-            let written = ModuleSite {
-                module,
-                span: arguments[argument].span,
-            };
+            let written = ModuleSite::new(module, arguments[argument].span);
             let parameter = self.env.infer.resolve(parameters[parameter]);
             self.could_be(argument_types[argument], parameter)
                 && (!self.is_numeral(written) || self.is_numeric(parameter))
@@ -628,7 +616,7 @@ impl Checker<'_> {
         // the operand produced.
         self.settle(marks)?;
         let Some(Some(join)) = self.work.return_joins.last().copied() else {
-            return Err(defect(LEAVING_GUARD).at(ModuleSite { module, span }));
+            return Err(defect(LEAVING_GUARD).at(ModuleSite::new(module, span)));
         };
         self.record_try(join, span);
         let join_ty = self.join_type(join);
@@ -718,7 +706,7 @@ impl Checker<'_> {
         matched: &Ty,
         pattern: &Ty,
     ) -> Result<(), PassError> {
-        let at = ModuleSite { module, span };
+        let at = ModuleSite::new(module, span);
         self.env.infer.unify(*pattern, *matched).map_err(|reason| {
             let error = self.mismatch(module, span, pattern, matched, &reason);
             let error = self.explain_recorded(error, at, None);
@@ -745,7 +733,7 @@ impl Checker<'_> {
                 let is_record = matches!(row.view(), View::Record(..));
                 if is_record
                     && self.env.infer.resolve(actual) == self.env.infer.resolve(*row)
-                    && self.is_record_written(ModuleSite { module, span })
+                    && self.is_record_written(ModuleSite::new(module, span))
                     && !matches!(tags[..], [field] if self.similar_entry(field, *row).is_some())
                 {
                     let fields: Vec<_> =
@@ -772,7 +760,7 @@ impl Checker<'_> {
         };
         match self.missing_constructor(module, actual, expected) {
             Some(MissingConstructor::Unimported(unimported)) => {
-                let error = self.not_imported(ModuleSite { module, span }, unimported);
+                let error = self.not_imported(ModuleSite::new(module, span), unimported);
                 return self.mark_word(error, self.symbols.text(unimported.spelling));
             }
             Some(MissingConstructor::Undeclared { owner, tag }) => {
@@ -788,7 +776,7 @@ impl Checker<'_> {
                 if matches!(self.env.infer.resolve(*only).view(), View::Tuple(members)
                     if members.len() == counts.parameter_count));
             return if is_tuple {
-                calls::callback_takes_members(ModuleSite { module, span }, counts.parameter_count)
+                calls::callback_takes_members(ModuleSite::new(module, span), counts.parameter_count)
             } else {
                 calls::miscounted_callback(counts.parameter_count, counts.argument_count)
                     .at(module, span)
@@ -796,7 +784,7 @@ impl Checker<'_> {
         }
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
         let shown = show_mismatch(self.env.infer.resolve(expected), actual, &self.names);
-        if let Some(error) = self.point_left_out(ModuleSite { module, span }, Some(types[1])) {
+        if let Some(error) = self.point_left_out(ModuleSite::new(module, span), Some(types[1])) {
             return error;
         }
         let error = types::mismatch(shown).at(module, span);
@@ -811,7 +799,7 @@ impl Checker<'_> {
             Some(holder) => types::contains_a_record(error, self.symbols.spelling(holder)),
             None => error,
         };
-        let error = if nothing && self.ends_empty(ModuleSite { module, span }) {
+        let error = if nothing && self.ends_empty(ModuleSite::new(module, span)) {
             types::block_without_value(error)
         } else {
             error
@@ -827,7 +815,7 @@ impl Checker<'_> {
         if is_list && let Some(error) = self.meant_as_list(error.clone(), expected) {
             return error;
         }
-        let at = ModuleSite { module, span };
+        let at = ModuleSite::new(module, span);
         let error = match self.missing_operator(at, actual, expected) {
             Some(bound) => methods::numbers_need_bound(error, &bound),
             None => self.convert(error, actual, expected),
@@ -932,9 +920,7 @@ impl Checker<'_> {
         let View::Variants([(tag, _)], _) = self.env.infer.resolve(actual).view() else {
             return None;
         };
-        let View::Named(owner, _) = self.env.infer.resolve(expected).view() else {
-            return None;
-        };
+        let owner = self.env.infer.resolve(expected).name()?;
         let tag = *tag;
         if let Some(unimported) = self.unimported_constructor(module, owner, tag) {
             return Some(MissingConstructor::Unimported(unimported));
@@ -942,7 +928,9 @@ impl Checker<'_> {
         let declared = self.declaration(owner)?;
         let spelled = self.symbols.text(tag);
         let missing = !declared.constructors.is_empty()
-            && constructor_names(declared).all(|name| self.symbols.spelling(name) != spelled);
+            && declared
+                .constructor_names()
+                .all(|name| self.symbols.spelling(name) != spelled);
         missing.then_some(MissingConstructor::Undeclared { owner, tag })
     }
 
@@ -963,7 +951,9 @@ impl Checker<'_> {
     /// keep its constructors private.
     fn similar_constructor(&self, module: ModuleId, owner: Symbol, tag: Symbol) -> Option<&str> {
         let visible = &self.program.visible_constructors[&module];
-        let constructors: Vec<&str> = constructor_names(self.declaration(owner)?)
+        let constructors: Vec<&str> = self
+            .declaration(owner)?
+            .constructor_names()
             .filter(|name| visible.contains(name))
             .map(|name| self.symbols.spelling(name))
             .collect();

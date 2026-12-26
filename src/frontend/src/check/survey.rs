@@ -290,10 +290,12 @@ impl Surveyed {
     #[must_use]
     pub fn written(&self, ty: Ty, symbols: &Symbols) -> String {
         let mut names = TypeNames::new(symbols);
-        names.variables = variables_in(ty)
-            .into_iter()
-            .filter_map(|variable| Some((*self.variables.get(&variable)?, variable)))
-            .collect();
+        ty.for_each_variable(|variable| {
+            let ty = variable.to_type();
+            if let Some(&name) = self.variables.get(&ty) {
+                names.variables.insert(name, ty);
+            }
+        });
         show(ty, &names)
     }
 
@@ -371,16 +373,6 @@ impl Surveyed {
     /// Returns the name of `ty`, if it is a named type.
     #[must_use]
     pub fn named(ty: Ty) -> Option<Symbol> {
-        match ty.view() {
-            View::Named(name, _) => Some(name),
-            _ => None,
-        }
+        ty.name()
     }
-}
-
-fn variables_in(ty: Ty) -> Vec<Ty> {
-    if ty.as_variable().is_some() {
-        return vec![ty];
-    }
-    ty.parts().into_iter().flat_map(variables_in).collect()
 }

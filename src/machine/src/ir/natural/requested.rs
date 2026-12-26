@@ -36,7 +36,7 @@ use super::heap::{
 use super::large::{LARGE_BYTES, Mapped};
 use super::{
     A, Binary, Builder, DataId, FunctionId, Offset, Program, ValueId, W, Width, add, address,
-    declare, eq, header, lt, number, size64, sub,
+    declare, eq, header, lt, number, routine, size64, sub,
 };
 use crate::ir::Direction;
 
@@ -502,9 +502,7 @@ impl Requested {
     /// by a free block with enough room. A mapped block may move. Word 0 of the
     /// block must be its size. The caller writes the new capacity to word 2.
     pub(super) fn extending(self, p: &mut Program) -> FunctionId {
-        let f = declare(p, "nat.extend", &[A, W], &[W]);
-        p.define(f, |b, args| {
-            let (block, cap) = (args[0], args[1]);
+        routine(p, "nat.extend", [A, W], &[W], |b, [block, cap]| {
             let requested = block_size(b, cap, self.classes.word);
             let size = size_held_alone(b, block);
             if let Some(mapped) = self.mapped {
@@ -533,8 +531,7 @@ impl Requested {
             );
             let named = b.convert(W, block);
             b.ret(&[named]);
-        });
-        f
+        })
     }
 
     /// Extends a block into the free block after it. The block takes all of it
@@ -586,8 +583,7 @@ impl Requested {
     /// them all again. It does this only if enough was freed since the last
     /// sweep, and returns whether it did.
     fn sweeping(self, p: &mut Program, sweep_cells: Option<FunctionId>) -> FunctionId {
-        let f = declare(p, "nat.sweep", &[], &[W]);
-        p.define(f, |b, _| {
+        routine(p, "nat.sweep", [], &[W], |b, []| {
             if let Some(sweep_cells) = sweep_cells {
                 b.call(sweep_cells, &[]);
             }
@@ -608,8 +604,7 @@ impl Requested {
             })[0];
             self.store(b, LEFT, left);
             b.ret(&[pays]);
-        });
-        f
+        })
     }
 
     /// Returns whether anything was freed since the last sweep, and at least
@@ -702,14 +697,13 @@ impl Requested {
     /// in no list.
     fn growing(self, p: &mut Program, fail: FunctionId) -> FunctionId {
         let ask = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
-        let f = declare(p, "nat.grow", &[W], &[W]);
-        p.define(f, |b, args| {
+        routine(p, "nat.grow", [W], &[W], |b, [requested]| {
             if let Some(mapped) = self.mapped {
                 mapped.kept().unmap_all(b);
             }
             let total = self.load(b, TOTAL);
             let around = number(b, (ARENA_WORDS + END_WORDS) * self.word);
-            let least = add(b, args[0], around);
+            let least = add(b, requested, around);
             let smaller = lt(b, least, total);
             let wanted = b.if_one(smaller, W, |_| total, |_| least);
             // The first request is for as much as the whole heap. If the target
@@ -730,8 +724,7 @@ impl Requested {
             let grown = add(b, total, bytes);
             self.store(b, TOTAL, grown);
             self.add_arena(b, page, bytes);
-        });
-        f
+        })
     }
 
     /// Returns whether the target refused a request for `bytes`. It then

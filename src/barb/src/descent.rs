@@ -29,11 +29,11 @@
 //! subtraction is a definition that was recognized as natural monus on the same
 //! type. If the program has none, one is written here.
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::walk::{calls, split_arms, top_match};
-use super::{Atom, Body, CtorId, Expr, FnId, Local, Operation, Program, TypeId, TypeShape};
+use super::{Atom, Body, CtorId, FnId, Operation, Program, TypeId, TypeShape};
+use super::{Scope, copy};
 
 pub(crate) fn descend(program: &mut Program) {
     let recognised = program.recognised();
@@ -97,9 +97,7 @@ fn descent(program: &Program, id: FnId) -> Option<Descent> {
     if !both_step.bindings.is_empty() {
         return None;
     }
-    let Expr::Call(again, args) = program.expr(both_step.tail) else {
-        return None;
-    };
+    let (again, args) = program.expr(both_step.tail).call()?;
     let args = program.atoms(args);
     let taken_down = |at: usize| match at {
         at if at == first => arity,
@@ -140,12 +138,10 @@ fn monus(program: &mut Program, recognised: &Recognised, number: TypeId) -> FnId
 fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> Body {
     let arity = program.params(id).len();
     let mut scope = Scope::at(arity);
-    let param = |at: usize| Atom(Local::at(at));
+    let param = |at: usize| Atom::at(at);
     let (a, b) = (param(found.first), param(found.second));
-    let args = program.terms.store_atoms([a, b].into_iter());
-    let less = copy::push(program, &mut scope, Expr::Call(monus, args));
-    let args = program.terms.store_atoms([b, a].into_iter());
-    let more = copy::push(program, &mut scope, Expr::Call(monus, args));
+    let less = scope.call(program, monus, [a, b]);
+    let more = scope.call(program, monus, [b, a]);
     let locals: Vec<_> = (0..arity)
         .map(|at| match at {
             at if at == found.first => less,
@@ -159,21 +155,20 @@ fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> B
         .map(|&ctor| {
             let body = if ctor == found.step {
                 let mut inner = locals.clone();
-                inner.push(Atom(Local::at(scope.level)));
-                copy::body(program, found.second_empty, inner, scope.level + 1, None)
+                inner.push(Atom::at(scope.level()));
+                copy::body(program, found.second_empty, inner, scope.level() + 1, None)
             } else {
                 copy::body(
                     program,
                     found.first_empty,
                     locals.clone(),
-                    scope.level,
+                    scope.level(),
                     None,
                 )
             };
             super::Arm { ctor, body }
         })
         .collect();
-    let arms = program.terms.store_arms(&arms);
-    let result = copy::push(program, &mut scope, Expr::Match(less, arms));
-    copy::close(program, scope, result)
+    let result = scope.match_(program, less, &arms);
+    scope.close(program, result)
 }

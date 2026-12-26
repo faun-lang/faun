@@ -169,14 +169,7 @@ fn back_edge(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<(Val
     else {
         return None;
     };
-    let Op::Compare {
-        relation,
-        left,
-        right: end,
-    } = defs.op(condition)?
-    else {
-        return None;
-    };
+    let (relation, [left, end]) = defs.op(condition)?.comparison()?;
     let [again, _] = super::index_arms(relation, then_region, else_region)?;
     let exit = p.region(again).terminator?;
     if p.walk(body).nth_back(1)?.1 != [condition]
@@ -198,20 +191,8 @@ fn rollover(
 ) -> Option<Grid> {
     let (&column, rows) = coords.split_first()?;
     let (last, results) = p.walk(region).nth_back(tail)?;
-    let Op::If {
-        condition,
-        else_region,
-        ..
-    } = *last
-    else {
-        return None;
-    };
-    let Op::Compare {
-        relation: Relation::Equal,
-        left,
-        right: width,
-    } = defs.op(condition)?
-    else {
+    let (condition, [_, else_region]) = last.branch()?;
+    let Some((Relation::Equal, [left, width])) = defs.op(condition)?.comparison() else {
         return None;
     };
     if results != updated
@@ -235,26 +216,12 @@ fn rollover(
 fn border(
     p: &Program,
     defs: &Definitions<'_>,
-    branch: Op,
+    current: Op,
     index: ValueId,
     local: &FxHashSet<ValueId>,
 ) -> Option<(RegionId, ValueId, Option<ValueId>)> {
-    let Op::If {
-        condition,
-        then_region,
-        else_region,
-    } = branch
-    else {
-        return None;
-    };
-    let Op::Compare {
-        relation,
-        left,
-        right,
-    } = defs.op(condition)?
-    else {
-        return None;
-    };
+    let (condition, [then_region, else_region]) = current.branch()?;
+    let (relation, [left, right]) = defs.op(condition)?.comparison()?;
     let constant = |v| matches!(defs.op(v), Some(Op::Constant { .. }));
     Some(match relation {
         Relation::Equal if matches!(defs.op(right), Some(Op::Constant { value: 0 })) => {
@@ -288,11 +255,7 @@ fn before_last(
     left: ValueId,
     right: ValueId,
 ) -> Option<(ValueId, ValueId)> {
-    if let Some(Op::Binary {
-        op: Binary::Monus | Binary::Sub,
-        left: width,
-        right: one,
-    }) = defs.op(right)
+    if let Some((Binary::Monus | Binary::Sub, [width, one])) = defs.op(right).and_then(Op::binary)
         && p.constant_value(one) == Some(1)
     {
         return Some((left, width));
@@ -355,7 +318,7 @@ pub(super) fn read(
     body: RegionId,
     batch: Batch,
 ) -> Option<(ValueId, Row)> {
-    let (&index, params) = p.values(p.region(body).params).split_first()?;
+    let (&index, params) = p.params(body).split_first()?;
     let pass = iteration(p, defs, body, index)?;
     let (states, grid) = coordinates(p, defs, &pass, params)?;
     let (state, changes) = (&params[..states], &pass.updates[..states]);

@@ -42,9 +42,9 @@ use crate::parameter;
 use std::collections::BTreeSet;
 
 use super::budget::{Budget, FoldLimits};
-use super::copy::{self, Scope};
 use super::evaluate::Evaluator;
-use super::{Atom, Expr, ExprId, FnId, Local, Program};
+use super::{Atom, Expr, ExprId, FnId, Program};
+use super::{Scope, copy};
 
 /// Lifts closed computations into constants. Then folds each constant the entry
 /// reaches, leaves it to be inlined, or evaluates it in the entry and passes it
@@ -141,8 +141,8 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
             Ok(constant) => {
                 let value = program.intern_owned(&constant);
                 let mut scope = Scope::at(0);
-                let result = copy::push(program, &mut scope, Expr::Static(value));
-                let body = copy::close(program, scope, result);
+                let result = scope.push(program, Expr::Static(value));
+                let body = scope.close(program, result);
                 program.replace_body(id, body);
             }
             Err(_) => left.push(id),
@@ -279,7 +279,7 @@ impl Hoist<'_> {
             .body()
             .expect("a rewritten definition has a body");
         let params = self.original[id.index()];
-        let locals: Vec<Atom> = (0..params).map(|at| Atom(Local::at(at))).collect();
+        let locals: Vec<Atom> = (0..params).map(Atom::at).collect();
         let mut values: Vec<Option<Atom>> = vec![None; self.hoisted.len()];
         let mut scope;
         if id == entry {
@@ -290,11 +290,11 @@ impl Hoist<'_> {
                     .map(|&needed| values[needed].expect("a constant after what it needs"));
                 let args = program.terms.store_atoms(args);
                 let call = Expr::Call(self.hoisted[place], args);
-                values[place] = Some(copy::push(program, &mut scope, call));
+                values[place] = Some(scope.push(program, call));
             }
         } else {
             for (at, &place) in self.needs[id.index()].iter().enumerate() {
-                values[place] = Some(Atom(Local::at(params + at)));
+                values[place] = Some(Atom::at(params + at));
             }
             scope = Scope::at(params + self.needs[id.index()].len());
         }
@@ -302,7 +302,7 @@ impl Hoist<'_> {
             self.call(program, &values, expr)
         };
         let result = copy::into(program, body, locals, &mut scope, Some(&mut edit));
-        copy::close(program, scope, result)
+        scope.close(program, result)
     }
 
     /// Rewrites a call. A call of a constant becomes a read of its value, and a
@@ -325,7 +325,7 @@ impl Hoist<'_> {
                 .iter()
                 .map(|&place| values[place].expect("a constant passed on")),
         );
-        Expr::Call(callee, program.terms.store_atoms(atoms.into_iter()))
+        Expr::Call(callee, program.terms.store_atoms(atoms))
     }
 
     /// Returns the constants that the entry `id` needs, each after the

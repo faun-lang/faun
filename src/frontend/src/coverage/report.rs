@@ -47,10 +47,7 @@ impl Report<'_> {
     }
 
     const fn at(&self, span: Span) -> ModuleSite {
-        ModuleSite {
-            module: self.module,
-            span,
-        }
+        ModuleSite::new(self.module, span)
     }
 
     pub(super) fn uncovered_sole(

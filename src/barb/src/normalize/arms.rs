@@ -94,12 +94,11 @@ impl Chosen<'_> {
     /// Returns the arms of the binding at `at`, which has level `level`, if the
     /// rest of `body` can be copied into each of them.
     fn arms(&self, body: Body, at: usize, level: usize) -> Option<Range> {
-        let Expr::Call(next, passed) = self.program.expr(body.tail) else {
-            return None;
-        };
-        let Expr::Match(_, arms) = self.program.expr(self.program.terms.binding(at)) else {
-            return None;
-        };
+        let (next, passed) = self.program.expr(body.tail).call()?;
+        let (_, arms) = self
+            .program
+            .expr(self.program.terms.binding(at))
+            .matched()?;
         let after = at + 1..body.bindings.range().end;
         if next != self.walk || after.len() > MOST_REPEATED {
             return None;

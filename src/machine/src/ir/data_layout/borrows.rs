@@ -194,7 +194,7 @@ impl Readers {
     }
 
     fn read_loop(&self, p: &Program, initial: &[ValueId], body: RegionId, value: ValueId) -> bool {
-        let params = p.values(p.region(body).params);
+        let params = p.params(body);
         self.only_reads(p, body, value, None)
             && initial
                 .iter()
@@ -233,7 +233,7 @@ fn initial(source: &Program) -> Vec<Vec<Option<ValueId>>> {
             };
             source.parameters[function.parameters.range()]
                 .iter()
-                .zip(source.values(source.region(body).params))
+                .zip(source.params(body))
                 .map(|(param, &value)| {
                     (param.passing == Some(Passing::Borrowed)
                         && matches!(source.class(value), Class::Buffer(_)))

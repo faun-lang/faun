@@ -20,13 +20,11 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
 
 use crate::ast::Arrow;
-use crate::check::{Ty, View};
+use crate::check::Ty;
 
 use crate::diagnostic::{Message, PassError};
 use crate::hir::LocalId;
-use crate::specialize::{
-    Clause, Definition, Expr, ExprKind, FunctionKey, Pattern, Program, TypeKind,
-};
+use crate::specialize::{Clause, Expr, ExprKind, FunctionKey, Pattern, Program, TypeKind};
 use crate::{ModuleId, Symbol, Symbols, typed};
 use faun_diagnostics::functions::{self, Callee};
 
@@ -58,10 +56,7 @@ fn first_effect_misplaced(
         .filter_map(|function| Some((function.name, Arrows::of_function(function)?)))
         .collect();
     for function in &program.functions {
-        let Definition::Body(clauses) = &function.definition else {
-            continue;
-        };
-        for clause in clauses {
+        for clause in function.clauses() {
             let mut passing = Passing {
                 declared: &declared,
                 clause,
@@ -96,9 +91,7 @@ struct Arrows {
 
 impl Arrows {
     fn of_type(ty: Ty) -> Option<Self> {
-        let View::Function(parameters, _) = ty.view() else {
-            return None;
-        };
+        let (parameters, _) = ty.as_function()?;
         Some(Self {
             arrow: ty.arrow(),
             parameters: parameters.iter().map(|ty| Self::of_type(*ty)).collect(),
@@ -109,10 +102,7 @@ impl Arrows {
     /// a callback is an effect.
     fn of_function(function: &typed::Function) -> Option<Self> {
         let mut arrows = Self::of_type(function.scheme.ty)?;
-        let typed::Definition::Body(clauses) = &function.definition else {
-            return Some(arrows);
-        };
-        for clause in clauses {
+        for clause in function.clauses() {
             for (pattern, taken) in clause.patterns.iter().zip(&mut arrows.parameters) {
                 if let typed::Pattern::Bind(local) = pattern
                     && clause.effects.iter().any(|effect| effect.local == *local)
@@ -293,10 +283,7 @@ fn spelled(symbols: &Symbols, name: Symbol) -> &str {
 
 fn check_function_values(program: &Program, package: &[ModuleId]) -> Result<(), PassError> {
     for function in &program.functions {
-        let Definition::Body(clauses) = &function.definition else {
-            continue;
-        };
-        for clause in clauses {
+        for clause in function.clauses() {
             let passed = passed_locals(clause);
             if let Err(error) = clause
                 .exprs()
@@ -354,19 +341,14 @@ struct CallSite<'a> {
 fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<CallSite<'_>>> {
     let mut callers: HashMap<_, Vec<_>> = HashMap::default();
     for function in &program.functions {
-        let Definition::Body(clauses) = &function.definition else {
-            continue;
-        };
-        for expression in clauses.iter().flat_map(Clause::exprs) {
-            expression.for_each_within(&mut |call| {
-                if let ExprKind::DirectCall(callee, _) = &call.kind {
-                    callers.entry(callee).or_default().push(CallSite {
-                        caller: &function.key,
-                        call,
-                    });
-                }
-            });
-        }
+        function.for_each_expr(|call| {
+            if let ExprKind::DirectCall(callee, _) = &call.kind {
+                callers.entry(callee).or_default().push(CallSite {
+                    caller: &function.key,
+                    call,
+                });
+            }
+        });
     }
     callers
 }

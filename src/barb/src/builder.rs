@@ -6,9 +6,10 @@
 
 use num_bigint::BigUint;
 
-use super::model::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Local, TypeId};
+use super::model::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, TypeId};
 use super::places::{PlaceId, Places};
 use super::program::Program;
+use super::terms::TermArena;
 use super::{ConstructionError, Value};
 
 /// Builds the body of one function.
@@ -19,8 +20,7 @@ use super::{ConstructionError, Value};
 #[derive(Debug)]
 pub struct Builder<'a> {
     program: &'a mut Program,
-    pending: Vec<ExprId>,
-    level: u32,
+    pending: Scope,
 }
 
 impl Builder<'_> {
@@ -32,8 +32,7 @@ impl Builder<'_> {
     ) -> Body {
         let mut builder = Builder {
             program,
-            pending: Vec::new(),
-            level: 0,
+            pending: Scope::at(0),
         };
         builder.scope(arity, build)
     }
@@ -50,8 +49,7 @@ impl Builder<'_> {
     /// It does nothing for a match, because the arms record their own
     /// locations.
     pub fn note_expression(&mut self, value: Atom, place: PlaceId) {
-        if self.level.checked_sub(1).map(Local) == Some(value.0)
-            && let Some(&expression) = self.pending.last()
+        if let Some(expression) = self.pending.last_binding(value)
             && !matches!(
                 self.program.expr(expression),
                 Expr::Atom(_) | Expr::Match(..)
@@ -63,14 +61,13 @@ impl Builder<'_> {
 
     /// Adds a saturated constructor application.
     pub fn con(&mut self, ctor: CtorId, args: &[Atom]) -> Atom {
-        let args = self.program.terms.store_atoms(args.iter().copied());
-        self.emit(Expr::Con(ctor, args))
+        self.pending.con(self.program, ctor, args.iter().copied())
     }
 
     /// Adds a saturated call of a definition.
     pub fn call(&mut self, function: FnId, args: &[Atom]) -> Atom {
-        let args = self.program.terms.store_atoms(args.iter().copied());
-        self.emit(Expr::Call(function, args))
+        self.pending
+            .call(self.program, function, args.iter().copied())
     }
 
     /// Stores a number in the program's pool, to be read with [`Self::known`].
@@ -108,7 +105,7 @@ impl Builder<'_> {
 
     /// Adds a binding of a constant from the pool.
     pub fn known(&mut self, value: ConstId) -> Atom {
-        self.emit(Expr::Static(value))
+        self.pending.push(self.program, Expr::Static(value))
     }
 
     /// Adds a match on `scrutinee`, whose type is `owner`. `arm` is called for
@@ -139,53 +136,112 @@ impl Builder<'_> {
             let body = self.scope(fields, |builder, bound| arm(builder, ctor, bound));
             arms.push(Arm { ctor, body });
         }
-        let arms = self.program.terms.store_arms(&arms);
-        self.emit(Expr::Match(scrutinee, arms))
+        self.pending.match_(self.program, scrutinee, &arms)
     }
 
-    /// Adds `expr` as the next binding and returns its local.
-    fn emit(&mut self, expr: Expr) -> Atom {
-        let id = self.program.terms.push(expr);
-        self.bind(id)
-    }
-
-    fn bind(&mut self, id: ExprId) -> Atom {
-        self.pending.push(id);
-        let bound = Atom(Local(self.level));
-        self.level += 1;
-        bound
-    }
-
-    /// Builds a nested scope whose first `bound` locals are bound by the scope
-    /// itself.
+    /// The arm's fields come after all locals in the enclosing body.
     fn scope(&mut self, bound: u32, build: impl FnOnce(&mut Self, &[Atom]) -> Atom) -> Body {
-        let outer = std::mem::take(&mut self.pending);
-        let level = self.level;
-        let binders: Vec<Atom> = (0..bound).map(|at| Atom(Local(level + at))).collect();
-        self.level = level + bound;
-
+        let level = self.pending.level();
+        let base = level + usize::try_from(bound).expect("an arity that fits a pointer");
+        let binders: Vec<_> = (level..base).map(Atom::at).collect();
+        let outer = std::mem::replace(&mut self.pending, Scope::at(base));
         let result = build(self, &binders);
-        let body = self.close(result);
+        std::mem::replace(&mut self.pending, outer).close(self.program, result)
+    }
+}
 
-        self.pending = outer;
-        self.level = level;
-        body
+/// Bindings under construction. The first binding gets local `base`.
+#[derive(Debug)]
+pub(super) struct Scope {
+    base: usize,
+    bindings: Vec<ExprId>,
+}
+
+impl Scope {
+    pub(super) const fn at(base: usize) -> Self {
+        Self {
+            base,
+            bindings: Vec::new(),
+        }
     }
 
-    /// Ends the scope with `result` as its tail. If `result` reads the last
-    /// binding, that expression becomes the tail, since nothing else can read
-    /// it.
-    fn close(&mut self, result: Atom) -> Body {
-        let mut pending = std::mem::take(&mut self.pending);
-        let last = self.level.checked_sub(1).map(Local);
-        let tail = match pending.pop() {
-            Some(expr) if last == Some(result.0) => expr,
-            Some(expr) => {
-                pending.push(expr);
-                self.program.terms.push(Expr::Atom(result))
-            }
-            None => self.program.terms.push(Expr::Atom(result)),
+    pub(super) const fn base(&self) -> usize {
+        self.base
+    }
+
+    pub(super) const fn level(&self) -> usize {
+        self.base + self.bindings.len()
+    }
+
+    pub(super) fn binding(&self, atom: Atom) -> Option<ExprId> {
+        self.bindings
+            .get(atom.0.index().checked_sub(self.base)?)
+            .copied()
+    }
+
+    pub(super) fn last_binding(&self, atom: Atom) -> Option<ExprId> {
+        let &last = self.bindings.last()?;
+        (atom.0.index() == self.level() - 1).then_some(last)
+    }
+
+    pub(super) fn bind(&mut self, id: ExprId) -> Atom {
+        let local = Atom::at(self.level());
+        self.bindings.push(id);
+        local
+    }
+
+    pub(super) fn pop(&mut self) -> Option<ExprId> {
+        self.bindings.pop()
+    }
+
+    pub(super) fn push(&mut self, program: &mut Program, expr: Expr) -> Atom {
+        self.bind(program.terms.push(expr))
+    }
+
+    pub(super) fn call(
+        &mut self,
+        program: &mut Program,
+        callee: FnId,
+        args: impl IntoIterator<Item = Atom>,
+    ) -> Atom {
+        let args = program.terms.store_atoms(args);
+        self.push(program, Expr::Call(callee, args))
+    }
+
+    pub(super) fn con(
+        &mut self,
+        program: &mut Program,
+        ctor: CtorId,
+        fields: impl IntoIterator<Item = Atom>,
+    ) -> Atom {
+        let fields = program.terms.store_atoms(fields);
+        self.push(program, Expr::Con(ctor, fields))
+    }
+
+    pub(super) fn match_(&mut self, program: &mut Program, on: Atom, arms: &[Arm]) -> Atom {
+        let arms = program.terms.store_arms(arms);
+        self.push(program, Expr::Match(on, arms))
+    }
+
+    pub(super) fn close(self, program: &mut Program, result: Atom) -> Body {
+        self.finish(&mut program.terms, Expr::Atom(result), None)
+    }
+
+    /// Turn `y = f(x); y` into `f(x)`, keeping the binding's source location.
+    pub(super) fn finish(
+        mut self,
+        terms: &mut TermArena,
+        tail: Expr,
+        place: Option<PlaceId>,
+    ) -> Body {
+        let tail = if let Expr::Atom(atom) = tail
+            && let Some(id) = self.last_binding(atom)
+        {
+            self.pop();
+            id
+        } else {
+            terms.push_at(tail, place)
         };
-        self.program.terms.store_body(&pending, tail)
+        terms.store_body(&self.bindings, tail)
     }
 }

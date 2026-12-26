@@ -374,11 +374,7 @@ impl Simplify<'_> {
             return false;
         }
         let mut taken = 0u64;
-        while let Some(Op::Binary {
-            op: Binary::Sub,
-            left: from,
-            right: by,
-        }) = self.wrote.op(value)
+        while let Some((Binary::Sub, [from, by])) = self.wrote.op(value).and_then(Op::binary)
             && let Some(sum) = self.number(by).and_then(|by| taken.checked_add(by))
         {
             taken = sum;
@@ -412,11 +408,7 @@ impl Simplify<'_> {
         };
         let mut value = left;
         while self.uses[value.index()] == 1
-            && let Some(Op::Binary {
-                op: Binary::Sub,
-                left: from,
-                right: by,
-            }) = self.wrote.op(value)
+            && let Some((Binary::Sub, [from, by])) = self.wrote.op(value).and_then(Op::binary)
             && [right, by, value, from].map(|v| rebuild.source().class(v)) == [class; 4]
             && let Some(sum) = self.number(by).and_then(|by| total.checked_add(by))
             && Self::holds(class, sum, self.word.bits())
@@ -447,20 +439,11 @@ impl Simplify<'_> {
     /// Matches `value ∸ bound == 0` and returns `value` and `bound`, if both
     /// fit in a word and nothing else reads the condition or the difference.
     pub(super) fn left_nothing(&self, source: &Program, condition: ValueId) -> Option<BoundTest> {
-        let Op::Compare {
-            relation: Relation::Equal,
-            left: difference,
-            right,
-        } = self.wrote.op(condition)?
+        let Some((Relation::Equal, [difference, right])) = self.wrote.op(condition)?.comparison()
         else {
             return None;
         };
-        let Op::Binary {
-            op: Binary::Monus,
-            left: value,
-            right: bound,
-        } = self.wrote.op(difference)?
-        else {
+        let Some((Binary::Monus, [value, bound])) = self.wrote.op(difference)?.binary() else {
             return None;
         };
         let in_a_word = |at: ValueId| match source.class(at) {
@@ -847,11 +830,7 @@ impl Simplify<'_> {
         power: ValueId,
         result: ValueId,
     ) -> bool {
-        let Some(Op::Binary {
-            op: Binary::ShiftUp,
-            left,
-            right,
-        }) = self.wrote.op(power)
+        let Some((Binary::ShiftUp, [left, right])) = self.wrote.op(power).and_then(Op::binary)
         else {
             return false;
         };
@@ -1077,11 +1056,7 @@ impl Simplify<'_> {
         power: ValueId,
         result: ValueId,
     ) -> bool {
-        let Some(Op::Binary {
-            op: Binary::ShiftUp,
-            left,
-            right,
-        }) = self.wrote.op(power)
+        let Some((Binary::ShiftUp, [left, right])) = self.wrote.op(power).and_then(Op::binary)
         else {
             return false;
         };
@@ -1320,12 +1295,7 @@ impl Simplify<'_> {
         if self.known(source, left).is_some_and(|known| known >= most) {
             return true;
         }
-        let Some(Op::Binary {
-            op: Binary::Add,
-            left: one,
-            right: other,
-        }) = self.wrote.op(left)
-        else {
+        let Some((Binary::Add, [one, other])) = self.wrote.op(left).and_then(Op::binary) else {
             return false;
         };
         [one, other]

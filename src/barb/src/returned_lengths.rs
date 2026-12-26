@@ -251,9 +251,7 @@ fn counted(p: &Program, id: FnId, known: &Recognised) -> Option<Piece> {
         return None;
     };
     let [done, step] = walk::split_arms(p, input.arms, empty, push)?;
-    let Expr::Con(constructor, fields) = p.expr(done.body.tail) else {
-        return None;
-    };
+    let (constructor, fields) = p.expr(done.body.tail).construction()?;
     let proof = Step {
         id,
         count,

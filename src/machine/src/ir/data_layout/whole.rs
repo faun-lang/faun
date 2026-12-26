@@ -61,7 +61,7 @@ fn whole_steps(p: &Program, maps: &reuse::Maps) -> BTreeSet<RegionId> {
                 return Some(map.step);
             }
             let round = reuse::tail_loop(p, f.body()?)?;
-            let state = p.values(p.region(round).params);
+            let state = p.params(round);
             let step = branch(p, round, state)?;
             builds(p, id, step, state).then_some(step)
         })
@@ -169,12 +169,8 @@ fn defined<'a>(
 fn straight(p: &Program, step: RegionId) -> bool {
     p.ops(step).iter().all(|op| match *op {
         Op::Loop { .. } => false,
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => [then_region, else_region]
-            .into_iter()
+        branch @ Op::If { .. } => branch
+            .regions()
             .all(|r| p.yielded(r).is_some() && straight(p, r)),
         _ => true,
     })
@@ -197,11 +193,7 @@ fn fresh(p: &Program, scopes: &[RegionId], buffer: ValueId, shape: ShapeId) -> b
         }
         match *op {
             Op::BufferEmpty { shape: s } | Op::BufferRoom { shape: s, .. } => s == shape,
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => [then_region, else_region].into_iter().all(
+            branch @ Op::If { .. } => branch.regions().all(
                 |arm| matches!(p.yielded(arm), Some(&[value]) if fresh(p, &[arm], value, shape)),
             ),
             _ => false,

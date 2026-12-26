@@ -165,9 +165,7 @@ impl Checker<'_> {
         let constructor =
             constructor.filter(|found| self.constructor_owner(*found) == Some(owner))?;
         let scheme = self.env.constructors.get(&constructor)?.clone();
-        let View::Function(fields, built) = self.env.infer.instantiate(&scheme).view() else {
-            return None;
-        };
+        let (fields, built) = self.env.infer.instantiate(&scheme).as_function()?;
         self.env.infer.unify(built, ty).ok()?;
         Some(fields)
     }

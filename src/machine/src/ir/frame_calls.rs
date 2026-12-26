@@ -357,7 +357,7 @@ fn results_plan(answers: &[Class], threaded: &[Option<usize>], results: usize) -
 
 /// Marks the parameters that some tail call of the function to itself changes.
 fn varying(source: &Program, id: FunctionId, body: RegionId) -> Vec<bool> {
-    let params = source.values(source.region(body).params);
+    let params = source.params(body);
     let mut varying = vec![false; params.len()];
     for region in source.regions(body, Within::Function) {
         if let Some(Terminator {
@@ -397,11 +397,7 @@ impl<'a> Tracer<'a> {
                 body,
             } = *op
             {
-                for (&param, &value) in source
-                    .values(source.region(body).params)
-                    .iter()
-                    .zip(source.values(start))
-                {
+                for (&param, &value) in source.params(body).iter().zip(source.values(start)) {
                     initial.insert(param, value);
                 }
             }
@@ -422,7 +418,7 @@ impl<'a> Tracer<'a> {
     fn threads(&self, id: FunctionId, body: RegionId) -> Vec<Option<usize>> {
         let source = self.source;
         let params: HashMap<ValueId, usize> = source
-            .values(source.region(body).params)
+            .params(body)
             .iter()
             .enumerate()
             .map(|(position, &value)| (value, position))
@@ -489,12 +485,8 @@ impl<'a> Tracer<'a> {
         };
         let source = self.source;
         match source.ops[at] {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                for arm in [then_region, else_region] {
+            branch @ Op::If { .. } => {
+                for arm in branch.regions() {
                     if let Some(yielded) = source.yielded(arm) {
                         self.origin(params, yielded[position], seen, found);
                     }
@@ -532,14 +524,9 @@ fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) ->
     let mut answers = HashMap::default();
     for &region in regions {
         for (op, results) in source.walk(region) {
-            if let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            {
+            if let Some((_, arms)) = op.branch() {
                 for (k, &result) in results.iter().enumerate() {
-                    answers.insert(result, ([then_region, else_region], k));
+                    answers.insert(result, (arms, k));
                 }
             }
         }
@@ -1063,7 +1050,7 @@ impl FrameCalls {
         reason = "the homes of a loop's values and of its results are chosen together"
     )]
     fn homes(&self, source: &Program, initial: &[ValueId], body: RegionId) -> Homes {
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let mut state = vec![None; params.len()];
         if params.len() <= LOOP_REGISTERS {
             return Homes {
@@ -1145,7 +1132,7 @@ impl FrameCalls {
         results: &[ValueId],
     ) {
         let source = rebuild.source();
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         // A loop's values keep the classes that the loop was written with, even
         // if the new initial values have narrower ones.
         let initial: Vec<_> = rebuild

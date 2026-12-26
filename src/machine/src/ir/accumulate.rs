@@ -230,7 +230,7 @@ fn looped(source: &Program, body: RegionId) -> Option<RegionId> {
         )
     };
     (source.region(body).terminator.is_none()
-        && source.values(initial) == source.values(source.region(body).params)
+        && source.values(initial) == source.params(body)
         && before.iter().all(constant))
     .then_some(round)
 }
@@ -337,13 +337,7 @@ impl<'a> Writer<'a> {
             });
             let (&total, params) = state.split_last().expect("a loop carries its total");
             self.total.set(Some(total));
-            for (&was, &now) in source
-                .values(source.region(round).params)
-                .iter()
-                .zip(params)
-            {
-                self.rebuild.stands_for(was, now);
-            }
+            self.rebuild.stand(source.params(round), params);
             self.leave(b, round);
         });
     }
@@ -453,7 +447,7 @@ impl<'a> Writer<'a> {
             unreachable!("a step is a call");
         };
         let round = self.plan.looped.unwrap_or(self.plan.body);
-        let params = source.values(source.region(round).params);
+        let params = source.params(round);
         let mut next: Vec<_> = self
             .rebuild
             .args(args)
@@ -572,11 +566,7 @@ fn is_pure(source: &Program, op: &Op) -> bool {
         source.yielded(region).is_some() && source.ops(region).iter().all(|op| is_pure(source, op))
     };
     match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => answers(then_region) && answers(else_region),
+        branch @ Op::If { .. } => branch.regions().all(answers),
         _ => pure(op),
     }
 }
@@ -603,7 +593,7 @@ mod tests {
             total: Class::Natural,
         };
         let ops: Vec<_> = program.walk(body).collect();
-        let param = program.values(program.region(body).params)[0];
+        let param = program.params(body)[0];
 
         assert_eq!(
             plan.combined(&program, &program.use_counts(), &ops, param),

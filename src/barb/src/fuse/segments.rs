@@ -10,8 +10,8 @@
 //! must pass on all its other arguments unchanged.
 
 use super::{
-    Arm, Atom, Body, Deferred, Expr, ExprId, FnId, Fusion, Local, OriginalCall, Pair, Producer,
-    Scope, but, copy, walk, walked,
+    Arm, Atom, Body, Deferred, Expr, ExprId, FnId, Fusion, OriginalCall, Pair, Producer, Scope,
+    but, copy, walk, walked,
 };
 use crate::Range;
 
@@ -45,10 +45,6 @@ enum Join {
     Reversed(FnId),
     /// The segment is joined after the accumulator.
     Concatenated,
-}
-
-fn local(i: usize) -> Atom {
-    Atom(Local::at(i))
 }
 
 impl Fusion<'_> {
@@ -114,23 +110,19 @@ impl Fusion<'_> {
         let body = step.body;
         let base = p.params(id).len() + p.fields(step.ctor).len();
         let (&last, prefix) = p.bindings(body.bindings).split_last()?;
-        let Expr::Call(inner, args) = p.expr(last) else {
-            return None;
-        };
-        let Expr::Call(f, next) = p.expr(body.tail) else {
-            return None;
-        };
+        let (inner, args) = p.expr(last).call()?;
+        let (f, next) = p.expr(body.tail).call()?;
         let result = base + prefix.len();
         if f != id
             || inner == id
-            || p.atoms(next)[acc] != local(result)
+            || p.atoms(next)[acc] != Atom::at(result)
             || self.reads(body, acc) != 1
             || self.reads_after(body, base, result) != 1
         {
             return None;
         }
         let producer = self.appending(inner)?;
-        (self.program.atoms(args)[producer.acc] == local(acc)).then_some(Segment::Built {
+        (self.program.atoms(args)[producer.acc] == Atom::at(acc)).then_some(Segment::Built {
             inner,
             args,
             producer,
@@ -152,9 +144,7 @@ impl Fusion<'_> {
         let input = walked(p, p.params(inner)[producer.list])?;
         let arms = walk::top_match(p, p.function(inner).body()?)?.arms;
         let [_, item] = walk::split_arms(p, arms, input.empty, input.push)?;
-        let Expr::Call(again, tail) = p.expr(item.body.tail) else {
-            return None;
-        };
+        let (again, tail) = p.expr(item.body.tail).call()?;
         let at = p.atoms(tail).get(producer.acc)?.0.index();
         let push = walk::bound(
             p,
@@ -171,21 +161,17 @@ impl Fusion<'_> {
         if let Expr::Atom(Atom(acc)) = p.expr(end.tail) {
             return (end.bindings.is_empty() && acc.index() < arity).then_some((None, acc.index()));
         }
-        let Expr::Call(reverse, args) = p.expr(end.tail) else {
-            return None;
-        };
+        let (reverse, args) = p.expr(end.tail).call()?;
         if !self.reversal(reverse) {
             return None;
         }
-        let &[Atom(acc), onto] = p.atoms(args) else {
-            return None;
-        };
+        let [Atom(acc), onto] = p.operands(args)?;
         let acc = acc.index();
         let &[nil] = p.bindings(end.bindings) else {
             return None;
         };
         let output = crate::sequence::sequence(p, p.function(id).result)?;
-        if acc >= arity || onto != local(arity) || p.constructor_of(nil) != Some(output.empty) {
+        if acc >= arity || onto != Atom::at(arity) || p.constructor_of(nil) != Some(output.empty) {
             return None;
         }
         Some((Some(reverse), acc))
@@ -199,22 +185,18 @@ impl Fusion<'_> {
         let [prefix @ .., inner_call, joining] = p.bindings(body.bindings) else {
             return None;
         };
-        let Expr::Call(f, again) = p.expr(body.tail) else {
-            return None;
-        };
+        let (f, again) = p.expr(body.tail).call()?;
         let segment = base + prefix.len();
         if f != id
             || !self.joins(*joining, join, acc, segment)
-            || p.atoms(again)[acc] != local(segment + 1)
+            || p.atoms(again)[acc] != Atom::at(segment + 1)
             || self.reads(body, acc) != 1
             || self.reads_after(body, base, segment) != 1
             || self.reads_after(body, base, segment + 1) != 1
         {
             return None;
         }
-        let Expr::Call(inner, args) = p.expr(*inner_call) else {
-            return None;
-        };
+        let (inner, args) = p.expr(*inner_call).call()?;
         // The segment may itself be joined from segments. Each level must start
         // with an empty list, because fusion drops what it starts with.
         let producer = self
@@ -241,12 +223,8 @@ impl Fusion<'_> {
         let base = p.params(id).len() + p.fields(step.ctor).len();
         let body = step.body;
         let (&joining, prefix) = p.bindings(body.bindings).split_last()?;
-        let Expr::Call(_, operands) = p.expr(joining) else {
-            return None;
-        };
-        let Expr::Call(again, next) = p.expr(body.tail) else {
-            return None;
-        };
+        let (_, operands) = p.expr(joining).call()?;
+        let (again, next) = p.expr(body.tail).call()?;
         let segment = p.atoms(operands).get(match join {
             Join::Reversed(_) => 0,
             Join::Concatenated => 1,
@@ -255,7 +233,7 @@ impl Fusion<'_> {
         (again == id
             && segment.0.index() != acc
             && self.joins(joining, join, acc, segment.0.index())
-            && p.atoms(next)[acc] == local(joined)
+            && p.atoms(next)[acc] == Atom::at(joined)
             && self.reads(body, acc) == 1
             && self.reads_after(body, base, joined) == 1)
             .then_some(Segment::Held(*segment))
@@ -271,7 +249,7 @@ impl Fusion<'_> {
             Join::Reversed(reverse) => (joins == reverse, [segment, acc]),
             Join::Concatenated => (self.concatenates(joins), [acc, segment]),
         };
-        joins && self.program.atoms(operands) == expected.map(local)
+        joins && self.program.atoms(operands) == expected.map(Atom::at)
     }
 
     pub(super) fn reads_segments(
@@ -296,7 +274,7 @@ impl Fusion<'_> {
             .iter()
             .chain([&body.tail])
             .find_map(|&e| match p.expr(e) {
-                Expr::Call(f, args) if p.atoms(args).first() == Some(&local(level)) => Some(f),
+                Expr::Call(f, args) if p.atoms(args).first() == Some(&Atom::at(level)) => Some(f),
                 _ => None,
             });
         reader.is_some_and(|id| self.fold_state(id).is_some())
@@ -305,9 +283,7 @@ impl Fusion<'_> {
     pub(super) fn fold_state(&mut self, id: FnId) -> Option<usize> {
         let step = self.fold(id)?.step;
         let p = &*self.program;
-        let Expr::Atom(Atom(state)) = p.expr(step.empty.tail) else {
-            return None;
-        };
+        let Atom(state) = p.expr(step.empty.tail).atom()?;
         let state = state.index();
         if state == 0
             || state >= p.params(id).len()
@@ -324,7 +300,7 @@ impl Fusion<'_> {
             p.atoms(args)
                 .iter()
                 .enumerate()
-                .all(|(i, &a)| i == 0 || i == state || a == local(i))
+                .all(|(i, &a)| i == 0 || i == state || a == Atom::at(i))
         })
         .then_some(state)
     }
@@ -355,7 +331,7 @@ impl Fusion<'_> {
         let fields = self.program.fields(s.step.ctor).len();
         let mut scope = Scope::at(pair.arity + fields);
         let mut locals = pair.p_locals.clone();
-        locals.extend((pair.arity..scope.level).map(local));
+        locals.extend((pair.arity..scope.level()).map(Atom::at));
         let bindings = self.program.bindings(body.bindings).to_vec();
         for &e in &bindings[..s.prefix] {
             locals.push(copy::expr(self.program, e, &locals, &mut scope, None));
@@ -378,7 +354,7 @@ impl Fusion<'_> {
             args,
         }
         .emit(self.program, &mut scope);
-        copy::close(self.program, scope, result)
+        scope.close(self.program, result)
     }
 
     fn fold_segment(

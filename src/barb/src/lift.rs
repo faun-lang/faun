@@ -12,8 +12,8 @@ use super::program::FunctionBody;
 use super::pure::Pure;
 use std::collections::HashMap;
 
-use super::copy::{self, Scope};
-use super::{Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId};
+use super::{Atom, Body, Expr, ExprId, FnId, Program, TypeId};
+use super::{Scope, copy};
 
 const TRIES: usize = 64;
 
@@ -90,7 +90,7 @@ impl Lifter {
             expr,
         ) {
             (Some(Edit::Constant(constant)), _) => {
-                Expr::Call(*constant, program.terms.store_atoms(std::iter::empty()))
+                Expr::Call(*constant, program.terms.store_atoms([]))
             }
             (Some(Edit::Copy(copy, kept)), Expr::Call(_, args)) => {
                 let atoms = program.atoms(args).to_vec();
@@ -101,7 +101,7 @@ impl Lifter {
         };
         let params = program.params(id).len();
         let body = program.function(id).body()?;
-        let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..params).map(Atom::at).collect();
         Some(copy::body(program, body, locals, params, Some(&mut edit)))
     }
 
@@ -244,20 +244,20 @@ impl Lifter {
         let result = program.function(callee).result;
         let copy = program.declare(&name, &types, result);
         let mut scope = Scope::at(open.len());
-        let mut locals = vec![Atom(Local::at(0)); params.len()];
+        let mut locals = vec![Atom::at(0); params.len()];
         for (place, &at) in open.iter().enumerate() {
-            locals[at] = Atom(Local::at(place));
+            locals[at] = Atom::at(place);
         }
         for &(param, body) in closed {
             locals[param] = copy::into(program, body, Vec::new(), &mut scope, None);
         }
-        let fresh = open.len()..scope.level;
+        let fresh = open.len()..scope.level();
         let body = program
             .function(callee)
             .body()
             .expect("a helper copied has a body");
         let result = copy::into(program, body, locals, &mut scope, None);
-        let whole = copy::close(program, scope, result);
+        let whole = scope.close(program, result);
         program.replace_body(copy, whole);
         let lifted = self.function(program, copy, Some(&fresh), depth + 1)?;
         program.replace_body(copy, lifted);
@@ -528,11 +528,11 @@ fn chain(program: &mut Program, root: &Root) -> (Body, TypeId) {
 fn chain_body(program: &mut Program, chain: &[(usize, ExprId)]) -> Body {
     let last = chain.last().map_or(0, |&(level, _)| level);
     let mut scope = Scope::at(0);
-    let mut locals = vec![Atom(Local::at(0)); last + 1];
+    let mut locals = vec![Atom::at(0); last + 1];
     for &(level, expr) in chain {
         locals[level] = copy::expr(program, expr, &locals, &mut scope, None);
     }
-    copy::close(program, scope, locals[last])
+    scope.close(program, locals[last])
 }
 
 /// Returns a key that is equal for bodies with the same structure, so that they

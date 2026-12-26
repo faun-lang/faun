@@ -511,15 +511,7 @@ impl<H: Host> Machine<'_, H> {
             for index in region.ops.range() {
                 let (op, results) = self.instruction(index)?;
                 place(&mut self.places, function, &mut size, ids(results)?)?;
-                match op {
-                    Op::If {
-                        then_region,
-                        else_region,
-                        ..
-                    } => pending.extend([then_region, else_region]),
-                    Op::Loop { body, .. } => pending.push(body),
-                    _ => {}
-                }
+                pending.extend(op.regions());
             }
         }
         self.sizes[function.index()] = Some(size);

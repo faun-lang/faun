@@ -7,7 +7,6 @@ pub(crate) const FUNCTION_USE_NOTE: &str = "a function can only be called or pas
 
 const DATA_HELP: &str = "store data that says what to do, and give its type a method that does it";
 
-#[must_use]
 pub fn stored(ty: &str) -> Message {
     Message::new("this value cannot contain a function")
         .label(format!("this is {}", with_article(ty)))
@@ -15,7 +14,6 @@ pub fn stored(ty: &str) -> Message {
         .help(DATA_HELP)
 }
 
-#[must_use]
 pub fn named() -> Message {
     Message::new("this binding cannot name a function")
         .label("this is a function")
@@ -23,7 +21,6 @@ pub fn named() -> Message {
         .help("write the function itself where the name is used")
 }
 
-#[must_use]
 pub fn in_constructor(constructor: &str) -> Message {
     Message::new(format!(
         "constructor `{constructor}` cannot contain a function"
@@ -32,7 +29,6 @@ pub fn in_constructor(constructor: &str) -> Message {
     .help(DATA_HELP)
 }
 
-#[must_use]
 pub fn returned(name: &str) -> Message {
     Message::new(format!("`{name}` cannot return a function"))
         .note(FUNCTION_USE_NOTE)
@@ -41,13 +37,11 @@ pub fn returned(name: &str) -> Message {
         ))
 }
 
-#[must_use]
 pub fn returned_by_callback() -> Message {
     Message::new("this callback cannot return a function").note(FUNCTION_USE_NOTE)
 }
 
 /// The definition `name` takes a value that is no function but contains one.
-#[must_use]
 pub fn in_parameter(name: &str) -> Message {
     Message::new(format!(
         "`{name}` cannot take a value that contains a function"
@@ -56,7 +50,6 @@ pub fn in_parameter(name: &str) -> Message {
 }
 
 /// The definition `name` returns a value that is no function but contains one.
-#[must_use]
 pub fn in_result(name: &str) -> Message {
     Message::new(format!(
         "`{name}` cannot return a value that contains a function"

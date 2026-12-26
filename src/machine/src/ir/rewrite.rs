@@ -251,11 +251,13 @@ impl<'a> Rebuild<'a> {
     /// Returns the new values for a run of old operands.
     #[must_use]
     pub(super) fn args(&self, operands: Range) -> Vec<ValueId> {
-        self.source
-            .values(operands)
-            .iter()
-            .map(|&old| self.value(old))
-            .collect()
+        self.values(self.source.values(operands))
+    }
+
+    /// Resolves a slice of old values in the new program.
+    #[must_use]
+    pub(super) fn values(&self, old: &[ValueId]) -> Vec<ValueId> {
+        old.iter().map(|&value| self.value(value)).collect()
     }
 
     /// The type of `old`, a cell or a buffer.
@@ -278,7 +280,18 @@ impl<'a> Rebuild<'a> {
 
     /// Returns the old classes of the parameters of the loop with this body.
     pub(super) fn held(&self, body: RegionId) -> Vec<Class> {
-        self.classes(self.source.values(self.source.region(body).params))
+        self.classes(self.source.params(body))
+    }
+
+    /// The initial values viewed as the loop parameters. A pass that reads a
+    /// parameter before the loop must use its class even if it starts narrower.
+    pub(super) fn started(&self, b: &mut Builder, initial: Range, body: RegionId) -> Vec<ValueId> {
+        self.source
+            .values(initial)
+            .iter()
+            .zip(self.source.params(body))
+            .map(|(&arg, &param)| b.convert(self.source.class(param), self.value(arg)))
+            .collect()
     }
 
     /// Writes a region's instructions and its terminator.
@@ -294,9 +307,7 @@ impl<'a> Rebuild<'a> {
         pass.region(region);
         let old = self.source.region(region);
         b.ends(old.termination);
-        for (&was, &now) in self.source.values(old.params).iter().zip(params) {
-            self.stands_for(was, now);
-        }
+        self.stand(self.source.values(old.params), params);
         for (op, results) in self.source.walk(region) {
             b.in_place_of(self.source.written_at(*op, results), |b| {
                 if !pass.op(self, b, *op, results) {

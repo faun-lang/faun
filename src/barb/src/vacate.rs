@@ -34,16 +34,16 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::constant::Value;
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::scoped::{self, Origin};
 use super::sequence::sequence;
 use super::walk::{nested, operands, reads};
 use super::{
-    Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation,
-    TypeId, TypeShape, type_shape,
+    Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId,
+    TypeShape, type_shape,
 };
+use super::{Scope, copy};
 
 pub(crate) fn vacate(program: &mut Program) {
     let recognised = program.recognised();
@@ -74,7 +74,7 @@ pub(crate) fn vacate(program: &mut Program) {
                 takes,
                 kept: HashMap::default(),
             };
-            let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+            let mut locals = (0..arity).map(Atom::at).collect();
             bodies.push(FunctionBody::new(id, taking.body(body, &mut locals, arity)));
         }
     }
@@ -256,9 +256,7 @@ impl<'a> Finder<'a> {
             Origin::Binding(matched) => return self.returned(matched, part),
             Origin::Field { matched, ctor, at } => (matched, ctor, at),
         };
-        let Expr::Match(on, _) = program.expr(matched) else {
-            return None;
-        };
+        let (on, _) = program.expr(matched).matched()?;
         let Some(list) =
             sequence(program, program.ctor(ctor).owner).filter(|list| at != list.recursive)
         else {
@@ -270,7 +268,7 @@ impl<'a> Finder<'a> {
             });
             return Some(reading);
         };
-        let after = Atom(Local::at(part.0.index() - at + list.recursive));
+        let after = Atom::at(part.0.index() - at + list.recursive);
         Some(self.read(matched, on, part, Some(after)))
     }
 
@@ -278,9 +276,7 @@ impl<'a> Finder<'a> {
     /// `list.get(index)` with a default for when the list is too short.
     fn returned(&self, matched: ExprId, element: Atom) -> Option<Reading> {
         let program = self.program;
-        let Expr::Match(from, arms) = program.expr(matched) else {
-            return None;
-        };
+        let (from, arms) = program.expr(matched).matched()?;
         let arm = program.arms(arms).iter().find(|arm| {
             sequence(program, program.ctor(arm.ctor).owner)
                 .is_some_and(|list| list.push == arm.ctor)
@@ -289,9 +285,7 @@ impl<'a> Finder<'a> {
         // The binding and the arm's first field have the same number, because
         // the binding is not in scope inside the arm.
         let fields = element.0.index()..element.0.index() + program.fields(arm.ctor).len();
-        let Expr::Atom(Atom(result)) = program.expr(arm.body.tail) else {
-            return None;
-        };
+        let Atom(result) = program.expr(arm.body.tail).atom()?;
         (arm.body.bindings.is_empty()
             && fields.contains(&result.index())
             && result.index() != fields.start + list.recursive)
@@ -318,9 +312,7 @@ impl<'a> Finder<'a> {
         let Origin::Binding(drop) = self.origins[rest.0.index()] else {
             return None;
         };
-        let Expr::Call(callee, args) = self.program.expr(drop) else {
-            return None;
-        };
+        let (callee, args) = self.program.expr(drop).call()?;
         (self.recognised.sequence(callee) == Some(SequenceOperation::Drop))
             .then(|| self.program.atoms(args).try_into().ok())?
     }
@@ -329,9 +321,7 @@ impl<'a> Finder<'a> {
     /// contains the change. `None` if [`Self::writes`] finds that it can't be.
     fn take(&mut self, reading: &Reading, exprs: &[ExprId]) -> Option<Take> {
         let writes = self.writes(reading, exprs)?;
-        let Expr::Call(replace, _) = self.program.expr(*writes.first()?) else {
-            return None;
-        };
+        let (replace, _) = self.program.expr(*writes.first()?).call()?;
         // The first of `exprs` can be a match that contains the change. Fields
         // bound inside that match are not in scope before it.
         let in_scope = |opened: &&Opened| opened.level < self.origins.len();
@@ -396,7 +386,7 @@ impl<'a> Finder<'a> {
             .collect();
         let fields = opened.iter().flat_map(|opened| {
             let fields = program.fields(opened.ctor).len();
-            (0..fields).map(|at| Atom(Local::at(opened.level + at)))
+            (0..fields).map(|at| Atom::at(opened.level + at))
         });
         fields.filter(|field| used.contains(field)).collect()
     }
@@ -490,7 +480,7 @@ impl Taking<'_> {
             locals.push(value);
         }
         let result = self.expr(body.tail, locals, &mut scope);
-        copy::close(self.program, scope, result)
+        scope.close(self.program, result)
     }
 
     fn expr(&mut self, id: ExprId, locals: &mut Vec<Atom>, scope: &mut Scope) -> Atom {
@@ -503,8 +493,8 @@ impl Taking<'_> {
         let outer = self.program.terms.write_at(self.program.terms.place(id));
         let local = match self.program.expr(id) {
             Expr::Match(on, arms) => {
-                let arms = self.arms(arms, locals, scope.level);
-                copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
+                let arms = self.arms(arms, locals, scope.level());
+                scope.push(self.program, Expr::Match(locals[on.0.index()], arms))
             }
             Expr::Call(replace, args) if self.kept.contains_key(&id) => {
                 let args = self.program.atoms(args);
@@ -513,7 +503,7 @@ impl Taking<'_> {
                     locals[args[1].0.index()],
                     locals[args[2].0.index()],
                 ];
-                self.call(replace, args, scope)
+                scope.call(self.program, replace, args)
             }
             _ => copy::expr(self.program, id, locals, scope, None),
         };
@@ -522,13 +512,12 @@ impl Taking<'_> {
     }
 
     fn arms(&mut self, arms: Range, locals: &mut Vec<Atom>, level: usize) -> Range {
-        let mut copied = Vec::new();
-        for arm in self.program.arms(arms).to_vec() {
+        let mut copied = self.program.arms(arms).to_vec();
+        for arm in &mut copied {
             let fields = self.program.fields(arm.ctor).len();
-            let body = copy::within_arm(locals, level, fields, |locals| {
+            arm.body = copy::within_arm(locals, level, fields, |locals| {
                 self.body(arm.body, locals, level + fields)
             });
-            copied.push(Arm { body, ..arm });
         }
         self.program.terms.store_arms(&copied)
     }
@@ -538,16 +527,16 @@ impl Taking<'_> {
         let index = take.index.map_or_else(
             || {
                 let zero = zero(self.program, self.program.params(take.replace)[1]);
-                copy::push(self.program, scope, zero)
+                scope.push(self.program, zero)
             },
             |index| locals[index.0.index()],
         );
         let element = self.program.params(take.replace)[2];
         let left = self.left(take, &take.opened, element, locals, scope);
-        self.call(
+        scope.call(
+            self.program,
             take.replace,
             [locals[take.list.0.index()], index, left],
-            scope,
         )
     }
 
@@ -565,13 +554,13 @@ impl Taking<'_> {
         let Some((&Opened { ctor, level, at }, inner)) = opened.split_first() else {
             let filler = self.fillers.of(self.program, ty);
             let filler = Expr::Static(filler.expect("only parts with a filler are taken out"));
-            return copy::push(self.program, scope, filler);
+            return scope.push(self.program, filler);
         };
         let fields: Vec<_> = self.program.fields(ctor).to_vec();
         let fields: Vec<_> = (0..)
             .zip(fields)
             .map(|(field, ty)| {
-                let old = Atom(Local::at(level + field));
+                let old = Atom::at(level + field);
                 if field == at {
                     return self.left(take, inner, ty, locals, scope);
                 }
@@ -581,17 +570,11 @@ impl Taking<'_> {
                     .then(|| self.fillers.of(self.program, ty));
                 filler.flatten().map_or_else(
                     || locals[old.0.index()],
-                    |filler| copy::push(self.program, scope, Expr::Static(filler)),
+                    |filler| scope.push(self.program, Expr::Static(filler)),
                 )
             })
             .collect();
-        let fields = self.program.terms.store_atoms(fields.into_iter());
-        copy::push(self.program, scope, Expr::Con(ctor, fields))
-    }
-
-    fn call(&mut self, callee: FnId, args: [Atom; 3], scope: &mut Scope) -> Atom {
-        let args = self.program.terms.store_atoms(args.into_iter());
-        copy::push(self.program, scope, Expr::Call(callee, args))
+        scope.con(self.program, ctor, fields)
     }
 }
 

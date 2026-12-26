@@ -8,7 +8,7 @@
 use super::periodic::Window;
 use super::{Analysis, Level};
 use crate::pure::Pure;
-use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, inline, walk};
+use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Program, TypeId, inline, walk};
 
 pub(crate) fn lift(program: &mut Program) {
     let recognised = program.recognised();
@@ -49,7 +49,7 @@ impl Plan {
         if !(args.len()..base).contains(&args[input.subject].0.index()) {
             return None;
         }
-        let mut analysis = Analysis::new(pure, args.len(), |at| args[at] == local(at));
+        let mut analysis = Analysis::new(pure, args.len(), |at| args[at] == Atom::at(at));
         let plan = Self::candidate(program, &mut analysis, &path, walks, back)?;
         plan.window.is_unique(program, body).then_some(plan)
     }
@@ -130,10 +130,6 @@ fn arguments(program: &Program, body: Body) -> &[Atom] {
     program.atoms(args)
 }
 
-fn local(i: usize) -> Atom {
-    Atom(Local::at(i))
-}
-
 fn closed_match(program: &Program, analysis: &Analysis<'_>, expr: ExprId) -> Level {
     let mut given = false;
     let mut work = false;
@@ -169,9 +165,7 @@ fn tail_path(program: &Program, back: ExprId, arms: &[Arm]) -> Option<(usize, Ve
             let step = arms.iter().position(|a| a.ctor == path[0].ctor)?;
             return Some((step, path));
         }
-        let Expr::Match(_, nested) = program.expr(arm.body.tail) else {
-            return None;
-        };
+        let (_, nested) = program.expr(arm.body.tail).matched()?;
         choices = program.arms(nested);
     }
 }

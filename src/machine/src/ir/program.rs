@@ -10,6 +10,13 @@ use super::model::{
 use barb::index::{Pool, append_range};
 use barb::places::{PlaceId, Places};
 
+/// The destination and new element shared by insertion and replacement.
+pub(super) struct BufferWrite<'a> {
+    pub slice: super::BufferSlice,
+    pub shape: ShapeId,
+    pub fields: &'a [ValueId],
+}
+
 /// A machine IR program. Its first function is the entry, which must have a
 /// body and return one word.
 #[derive(Clone, Debug, Default)]
@@ -353,6 +360,12 @@ impl Program {
         std::str::from_utf8(&self.names[at.range()]).expect("a name was written as text")
     }
 
+    /// The values bound on entry to the region, in parameter order.
+    #[must_use]
+    pub fn params(&self, region: RegionId) -> &[ValueId] {
+        self.values(self.region(region).params)
+    }
+
     /// Returns the values that `region` ends with, or none if it has no
     /// terminator.
     #[must_use]
@@ -386,15 +399,9 @@ impl Program {
         let mut found = vec![body];
         let mut at = 0;
         while let Some(&region) = found.get(at) {
-            for &op in self.ops(region) {
-                match op {
-                    Op::If {
-                        then_region,
-                        else_region,
-                        ..
-                    } => found.extend([then_region, else_region]),
-                    Op::Loop { body, .. } if matches!(within, Within::Function) => found.push(body),
-                    _ => {}
+            for op in self.ops(region) {
+                if matches!(within, Within::Function) || !matches!(op, Op::Loop { .. }) {
+                    found.extend(op.regions());
                 }
             }
             at += 1;
@@ -409,13 +416,8 @@ impl Program {
         let mut regions = vec![body];
         while let Some(region) = regions.pop() {
             for op in self.ops(region) {
-                if let Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } = *op
-                {
-                    regions.extend([then_region, else_region]);
+                if let Some((_, arms)) = op.branch() {
+                    regions.extend(arms);
                 }
             }
             if let Some(end) = self.region(region).terminator
@@ -445,6 +447,28 @@ impl Program {
             counts[value.index()] += 1;
         }
         counts
+    }
+
+    pub(super) fn buffer_write(&self, op: Op) -> Option<BufferWrite<'_>> {
+        match op {
+            Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
+                let write = super::BufferInsertion::read(self.values(operands));
+                Some(BufferWrite {
+                    slice: write.slice,
+                    shape,
+                    fields: write.fields,
+                })
+            }
+            Op::BufferReplace { operands, shape } => {
+                let write = super::BufferReplacement::read(self.values(operands));
+                Some(BufferWrite {
+                    slice: write.slice,
+                    shape,
+                    fields: write.fields,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Iterates over the operands of `op` in order, without allocating.
@@ -677,32 +701,12 @@ impl Program {
         let Some(body) = self.functions[function].body() else {
             return true;
         };
-        let mut pending = vec![body];
-        while let Some(region) = pending.pop() {
-            let region = self.regions[region];
-            if region
-                .terminator
-                .is_some_and(|terminator| match terminator.exit {
-                    Exit::Return => true,
-                    Exit::TailCall(callee) => self.functions[callee].returns != Returns::Never,
-                    Exit::Yield | Exit::Continue | Exit::Break => false,
-                })
-            {
-                return true;
-            }
-            for op in &self.ops[region.ops.range()] {
-                match *op {
-                    Op::If {
-                        then_region,
-                        else_region,
-                        ..
-                    } => pending.extend([then_region, else_region]),
-                    Op::Loop { body, .. } => pending.push(body),
-                    _ => {}
-                }
-            }
-        }
-        false
+        self.exits_within(body)
+            .any(|terminator| match terminator.exit {
+                Exit::Return => true,
+                Exit::TailCall(callee) => self.functions[callee].returns != Returns::Never,
+                Exit::Yield | Exit::Continue | Exit::Break => false,
+            })
     }
 }
 
@@ -1021,7 +1025,7 @@ impl Program {
         match op {
             Op::Call { at, .. } => at.0,
             Op::Loop { body, .. } if results.is_empty() => {
-                let params = self.values(self.region(body).params);
+                let params = self.params(body);
                 self.place_of(*params.first()?)
             }
             _ => self.place_of(*results.first()?),

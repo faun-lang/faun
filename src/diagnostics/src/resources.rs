@@ -218,7 +218,6 @@ impl GoneBy {
 }
 
 impl ResourceError {
-    #[must_use]
     pub fn at(self, at: Place) -> PassError {
         let error = self.worded().at(at.module, at.span);
         match self {
@@ -260,7 +259,6 @@ impl ResourceError {
 
     /// Reports an error that is in a dependency's code. It marks `call`, where
     /// the reader's own package calls `callee`, which leads to that code.
-    #[must_use]
     pub fn at_call(&self, call: Place, callee: &str) -> PassError {
         if let Self::SharedByTasks { resource } = self {
             return shared_by_tasks(resource).at(call.module, call.span);

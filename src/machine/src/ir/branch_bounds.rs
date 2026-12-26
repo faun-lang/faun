@@ -61,7 +61,7 @@ fn narrowed_params(
         if let Op::Loop { body, .. } = *op
             && let Some(classes) = narrowed.get(&body)
         {
-            let own = source.values(source.region(body).params);
+            let own = source.params(body);
             params.extend(
                 own.iter()
                     .zip(classes)
@@ -86,7 +86,7 @@ fn narrowed_branches(
     let mut narrowed = HashMap::default();
     for (op, results) in source.regions.ids().flat_map(|region| source.walk(region)) {
         if let Op::Loop { body, .. } = *op {
-            let own = source.values(source.region(body).params);
+            let own = source.params(body);
             let classes: Vec<Class> = own
                 .iter()
                 .map(|&param| narrower(source.class(param), facts.most(param), most))
@@ -257,12 +257,7 @@ impl Narrow {
         op: Op,
         results: &[ValueId],
     ) -> bool {
-        let Op::Binary {
-            op: Binary::Sub,
-            left,
-            right,
-        } = op
-        else {
+        let Some((Binary::Sub, [left, right])) = op.binary() else {
             return false;
         };
         let Some(&class) = self.params.get(&left) else {
@@ -295,7 +290,7 @@ impl Narrow {
         let narrowed = self.narrowed.get(&body).cloned();
         let classes: Vec<Class> = narrowed.clone().unwrap_or_else(|| {
             source
-                .values(source.region(body).params)
+                .params(body)
                 .iter()
                 .map(|&param| source.class(param))
                 .collect()
@@ -342,12 +337,7 @@ impl Pass for Narrow {
         if self.less_one(rebuild, b, op, results) {
             return true;
         }
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = op
-        else {
+        let Some((condition, [then_region, else_region])) = op.branch() else {
             return false;
         };
         let Some(classes) = self.narrowed.get(&then_region).cloned() else {

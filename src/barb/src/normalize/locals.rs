@@ -1,6 +1,6 @@
 //! Maps the locals of the body being read to atoms of the body being written.
 
-use crate::{Atom, Local};
+use crate::Atom;
 
 /// The atom for each local, by level. Nested bodies extend the map in turn, and
 /// each restores it at the end.
@@ -50,7 +50,7 @@ impl Locals {
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = Atom> {
-        (0..self.len()).map(|level| self.read(Atom(Local::at(level))))
+        (0..self.len()).map(|level| self.read(Atom::at(level)))
     }
 
     pub(super) fn push(&mut self, atom: Atom) {
@@ -99,10 +99,10 @@ impl Locals {
 #[cfg(test)]
 mod tests {
     use super::Locals;
-    use crate::{Atom, Local};
+    use crate::Atom;
 
     fn atom(level: usize) -> Atom {
-        Atom(Local::at(level))
+        Atom::at(level)
     }
 
     fn levels(locals: &Locals) -> Vec<usize> {

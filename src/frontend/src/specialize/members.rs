@@ -1,7 +1,7 @@
 use super::{
     Defect, Equations, Expr, ExprKind, FunctionKey, HashMap, InferredBound, Instance, LocateDefect,
-    ModuleId, ModuleSite, PassError, SchemeInstance, Signature, Specializer, Symbol, Ty, Type,
-    TypeKind, TypeVariable, View, defect, ordinary_variables, substitute_type, t,
+    ModuleSite, PassError, SchemeInstance, Signature, Specializer, Symbol, Ty, Type, TypeKind,
+    TypeVariable, View, defect, substitute_type, t,
 };
 use crate::check::Reach;
 
@@ -28,8 +28,7 @@ impl Specializer<'_> {
         template: &Ty,
         substitution: &HashMap<TypeVariable, Type>,
     ) -> Result<Type, Defect> {
-        let mut free = Vec::new();
-        ordinary_variables(template, &mut free);
+        let mut free = template.ordinary_variables();
         free.retain(|variable| !substitution.contains_key(variable));
         if free.is_empty() {
             return substitute_type(template, substitution, self.symbols);
@@ -74,13 +73,11 @@ impl Specializer<'_> {
     /// `ty`. The first of `arguments` is the receiver.
     pub(super) fn method_call(
         &mut self,
-        module: ModuleId,
-        span: crate::ast::Span,
+        site: ModuleSite,
         ty: Type,
         name: Symbol,
         arguments: Vec<Expr>,
     ) -> Result<ExprKind, PassError> {
-        let site = ModuleSite { module, span };
         let key = if let Some((receiver, rest)) = arguments.split_first() {
             let types: Vec<_> = rest.iter().map(|arg| arg.ty).collect();
             self.method_key(name, receiver.ty, &types, ty)

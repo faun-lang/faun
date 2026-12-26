@@ -225,7 +225,7 @@ fn returns_builder(
     at: usize,
     fields: usize,
 ) -> bool {
-    let params = p.values(p.region(body).params);
+    let params = p.params(body);
     let Some((_, results)) = p.walk(body).last() else {
         return false;
     };
@@ -323,11 +323,7 @@ fn scalar_step(source: &Program, op: &Op, results: &[ValueId]) -> bool {
         Op::Binary { left, right, .. } | Op::Compare { left, right, .. } => {
             number(&left) && number(&right)
         }
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => [then_region, else_region].iter().all(|&arm| {
+        branch @ Op::If { .. } => branch.regions().all(|arm| {
             source
                 .walk(arm)
                 .all(|(op, results)| scalar_step(source, op, results))
@@ -381,11 +377,7 @@ fn reckons(source: &Program, op: &Op) -> bool {
         | Op::Shift { .. }
         | Op::Convert { .. }
         | Op::Select { .. } => true,
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => [then_region, else_region].into_iter().all(|region| {
+        branch @ Op::If { .. } => branch.regions().all(|region| {
             source
                 .yielded(region)
                 .is_some_and(|values| values.iter().all(|&v| !source.class(v).is_buffer()))
@@ -457,7 +449,7 @@ impl<'a> Flat<'a> {
 /// may be calculated from elements already in the list, but nothing else in the
 /// loop reads the list.
 fn counted(source: &Program, body: RegionId, c: &Countdown<'_>) -> Option<(Counted, ValueId)> {
-    let params = source.values(source.region(body).params);
+    let params = source.params(body);
     let leaves = |region: RegionId| source.region(region).terminator.map(|end| end.exit);
     if c.done
         .iter()
@@ -538,7 +530,7 @@ fn question(
     body: RegionId,
     asked: &mut Flat<'_>,
 ) -> Option<(usize, RegionId, RegionId)> {
-    let params = source.values(source.region(body).params);
+    let params = source.params(body);
     let (
         Op::If {
             condition,
@@ -553,12 +545,7 @@ fn question(
     if asked.ops.iter().any(|(op, _)| nests(op)) {
         return None;
     }
-    let Some(Op::Compare {
-        relation: Relation::Equal,
-        left,
-        right,
-    }) = asked.wrote(condition)
-    else {
+    let Some((Relation::Equal, [left, right])) = asked.wrote(condition)?.comparison() else {
         return None;
     };
     let count = params.iter().position(|&param| {
@@ -607,7 +594,7 @@ fn nested(
     c: &Countdown<'_>,
     uses: &std::cell::OnceCell<Vec<usize>>,
 ) -> Option<(Counted, ValueId, RegionId)> {
-    let params = p.values(p.region(body).params);
+    let params = p.params(body);
     let next = p.outgoing(c.step);
     let ([count], [done]) = (&c.counts[..], &c.done[..]) else {
         return None;
@@ -631,7 +618,7 @@ fn nested(
     {
         return None;
     }
-    let list = p.values(p.region(inner).params)[plan.sequence];
+    let list = p.params(inner)[plan.sequence];
     let uses = uses.get_or_init(|| p.use_counts());
     if uses[params[at].index()] != 2
         || uses[list.index()] != 2

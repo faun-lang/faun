@@ -20,15 +20,14 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::scoped::{self, Callers, Origin, is_empty};
 use super::sequence::{self, SequenceConstructors};
 use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation, TypeId,
-    TypeShape,
+    Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId, TypeShape,
 };
+use super::{Scope, copy};
 
 /// Rewrites every walk that copies runs of a list to an accumulator so that it
 /// counts each run.
@@ -255,9 +254,7 @@ impl Reader<'_> {
         else {
             return None;
         };
-        let Expr::Match(on, _) = self.program.expr(matched) else {
-            return None;
-        };
+        let (on, _) = self.program.expr(matched).matched()?;
         let pushes_head = taken == self.shape.push
             && at == 1 - recursive
             && on.0.index() == self.source
@@ -292,9 +289,7 @@ impl Reader<'_> {
             Expr::Call(callee, args) => {
                 let reverses = self.order == Order::Reverse
                     && self.recognised.sequence(callee) == Some(SequenceOperation::ReverseOnto);
-                let &[from, onto] = self.program.atoms(args) else {
-                    return None;
-                };
+                let [from, onto] = self.program.operands(args)?;
                 (reverses && is_accumulator(from) && is_empty(self.program, origins, onto))
                     .then_some(Change::Run)
             }
@@ -321,9 +316,7 @@ fn split_prefix(
     origins: &[Origin],
 ) -> Option<ExprId> {
     let operation = |expr, wanted| {
-        let Expr::Call(id, args) = program.expr(expr) else {
-            return None;
-        };
+        let (id, args) = program.expr(expr).call()?;
         (recognised.sequence(id) == Some(wanted)).then(|| program.atoms(args))
     };
     let &[source, count] = operation(expr, SequenceOperation::Drop)? else {
@@ -352,9 +345,7 @@ fn split_prefix(
     let Origin::Binding(call) = origins[prefix.0.index()] else {
         return None;
     };
-    let Expr::Call(id, args) = program.expr(call) else {
-        return None;
-    };
+    let (id, args) = program.expr(call).call()?;
     (id == walk.id && program.atoms(args)[walk.source] == source).then_some(call)
 }
 
@@ -404,7 +395,7 @@ impl Counted {
     fn walk_body(&self, program: &mut Program, walk: &Walk) -> Body {
         let arity = program.params(walk.id).len();
         let body = program.function(walk.id).body().expect("a walk has a body");
-        let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let mut locals = (0..arity).map(Atom::at).collect();
         self.body(
             program,
             walk,
@@ -431,7 +422,7 @@ impl Counted {
             locals.push(value);
         }
         let result = locals.pop().expect("the tail");
-        copy::close(program, scope, result)
+        scope.close(program, result)
     }
 
     fn counter(&self, program: &Program, walk: &Walk) -> Atom {
@@ -440,7 +431,7 @@ impl Counted {
         } else {
             program.params(walk.id).len()
         };
-        Atom(Local::at(at))
+        Atom::at(at)
     }
 
     fn expr(
@@ -451,19 +442,19 @@ impl Counted {
         locals: &mut Vec<Atom>,
         scope: &mut Scope,
     ) -> Atom {
-        let start = Atom(Local::at(walk.accumulator));
+        let start = Atom::at(walk.accumulator);
         let taken = self.counter(program, walk);
         if matches!(walk.changes.get(&expr), Some(Change::Run)) {
             if self.single {
                 return taken;
             }
             let run = self.run(program, start, taken);
-            return copy::push(program, scope, run);
+            return scope.push(program, run);
         }
         if let Expr::Match(on, arms) = program.expr(expr) {
             let on = if matches!(walk.changes.get(&expr), Some(Change::Emptiness)) {
                 let run = self.run(program, start, taken);
-                copy::push(program, scope, run)
+                scope.push(program, run)
             } else {
                 locals[on.0.index()]
             };
@@ -473,9 +464,7 @@ impl Counted {
             walk.changes.get(&id),
             copied,
         ) {
-            (Some(Change::Count), _) => {
-                Expr::Con(self.succ, program.terms.store_atoms(std::iter::once(taken)))
-            }
+            (Some(Change::Count), _) => Expr::Con(self.succ, program.terms.store_atoms([taken])),
             (Some(Change::Step), Expr::Call(_, args)) => {
                 if self.single {
                     return Expr::Call(self.function, args);
@@ -483,7 +472,7 @@ impl Counted {
                 let mut args = program.atoms(args).to_vec();
                 let count = std::mem::replace(&mut args[walk.accumulator], start);
                 args.push(count);
-                Expr::Call(self.function, program.terms.store_atoms(args.into_iter()))
+                Expr::Call(self.function, program.terms.store_atoms(args))
             }
             (Some(Change::Restart), Expr::Call(_, args)) => {
                 self.started(program, scope, walk, program.atoms(args).to_vec())
@@ -505,7 +494,7 @@ impl Counted {
             .function(caller)
             .body()
             .expect("a caller has a body");
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..arity).map(Atom::at).collect();
         let mut splits = HashSet::default();
         if walk.order == Order::Forward {
             scoped::visit(
@@ -545,19 +534,14 @@ impl Counted {
         locals: &mut Vec<Atom>,
         scope: &mut Scope,
     ) -> Atom {
-        let mut copied = Vec::new();
-        for arm in program.arms(matched.arms).to_vec() {
+        let mut copied = program.arms(matched.arms).to_vec();
+        for arm in &mut copied {
             let fields = program.fields(arm.ctor).len();
-            let body = copy::within_arm(locals, scope.level, fields, |locals| {
-                self.body(program, walk, arm.body, locals, scope.level + fields)
-            });
-            copied.push(Arm {
-                ctor: arm.ctor,
-                body,
+            arm.body = copy::within_arm(locals, scope.level(), fields, |locals| {
+                self.body(program, walk, arm.body, locals, scope.level() + fields)
             });
         }
-        let arms = program.terms.store_arms(&copied);
-        copy::push(program, scope, Expr::Match(matched.on, arms))
+        scope.match_(program, matched.on, &copied)
     }
 
     /// Returns a call of the new walk that starts a run at the source in
@@ -569,24 +553,20 @@ impl Counted {
         walk: &Walk,
         mut args: Vec<Atom>,
     ) -> Expr {
-        let none = program.terms.store_atoms(std::iter::empty());
-        let zero = copy::push(program, scope, Expr::Con(self.zero, none));
+        let zero = scope.con(program, self.zero, []);
         if self.single {
             let start = args[walk.source];
             args[walk.accumulator] = zero;
-            let call = Expr::Call(self.function, program.terms.store_atoms(args.into_iter()));
-            let taken = copy::push(program, scope, call);
+            let call = Expr::Call(self.function, program.terms.store_atoms(args));
+            let taken = scope.push(program, call);
             return self.run(program, start, taken);
         }
         args[walk.accumulator] = args[walk.source];
         args.push(zero);
-        Expr::Call(self.function, program.terms.store_atoms(args.into_iter()))
+        Expr::Call(self.function, program.terms.store_atoms(args))
     }
 
     fn run(&self, program: &mut Program, start: Atom, taken: Atom) -> Expr {
-        Expr::Call(
-            self.take,
-            program.terms.store_atoms([start, taken].into_iter()),
-        )
+        Expr::Call(self.take, program.terms.store_atoms([start, taken]))
     }
 }

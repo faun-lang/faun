@@ -113,11 +113,7 @@ fn leaves(source: &Program, region: RegionId) -> bool {
         .terminator
         .is_some_and(|terminator| terminator.exit != Exit::Yield)
         || source.walk(region).any(|(op, _)| match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => leaves(source, then_region) || leaves(source, else_region),
+            branch @ Op::If { .. } => branch.regions().any(|arm| leaves(source, arm)),
             _ => false,
         })
 }
@@ -131,14 +127,7 @@ struct Deciding {
 
 impl Deciding {
     fn of(source: &Program, op: Op) -> Option<Self> {
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = op
-        else {
-            return None;
-        };
+        let (condition, [then_region, else_region]) = op.branch()?;
         (leaves(source, then_region) || leaves(source, else_region)).then_some(Self {
             condition,
             then_region,
@@ -202,7 +191,7 @@ impl<'a> Counted<'a> {
         {
             return None;
         }
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         self.passed = Some(self.known_of(initial));
         let mut rounds = Vec::new();
         while let Some(passed) = self.passed.take() {
@@ -246,12 +235,8 @@ impl<'a> Counted<'a> {
         }
         match op {
             Op::Constant { .. } | Op::Convert { .. } => return,
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                for arm in [then_region, else_region] {
+            branch @ Op::If { .. } => {
+                for arm in branch.regions() {
                     for (&op, results) in source.walk(arm) {
                         self.count(op, results);
                     }
@@ -407,7 +392,7 @@ impl Written<'_> {
     ) -> Option<Vec<ValueId>> {
         let source = self.rebuild.source();
         let (taken, later) = rounds.split_first().expect("a round for each that goes on");
-        let params = source.values(source.region(self.body).params);
+        let params = source.params(self.body);
         self.rebuild.stand(params, passed);
         let mut round = Round {
             taken: taken.iter(),
@@ -497,7 +482,7 @@ impl Written<'_> {
             }
             Exit::Continue => {
                 let source = self.rebuild.source();
-                let params = source.values(source.region(self.body).params);
+                let params = source.params(self.body);
                 let passed = fitted(self.rebuild, b, terminator, params);
                 // Another arm of this round may be written after the next
                 // round, so the old values have to mean this round's again.
@@ -560,7 +545,7 @@ impl Pass for Unroll {
             return false;
         };
         let source = rebuild.source();
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let passed: Vec<ValueId> = rebuild
             .args(initial)
             .into_iter()

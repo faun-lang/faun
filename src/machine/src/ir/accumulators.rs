@@ -15,7 +15,7 @@ pub(super) fn accumulators(source: &Program) -> HashSet<ValueId> {
     let mut params = HashMap::default();
     for op in &source.ops {
         if let Op::Loop { initial, body } = *op {
-            let values = source.values(source.region(body).params);
+            let values = source.params(body);
             for (at, (&param, &initial)) in values.iter().zip(source.values(initial)).enumerate() {
                 if matches!(source.class(param), Class::Buffer(_)) {
                     params.insert(param, Carried { initial, body, at });

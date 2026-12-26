@@ -192,9 +192,7 @@ impl Pass for Rotate {
             Some((shape, test)) if test == EntryTest::Proven || !shape.leaves => {
                 let initial = rebuild.args(initial);
                 let fresh = self.rotated(rebuild, b, &shape, &initial, test, results);
-                for (&was, now) in results.iter().zip(fresh) {
-                    rebuild.stands_for(was, now);
-                }
+                rebuild.stand(results, &fresh);
             }
             _ => rebuild.copy(b, op, results, self),
         }
@@ -248,14 +246,7 @@ impl Rotate {
             .header
             .iter()
             .find(|(_, results)| results.contains(&shape.condition))?;
-        let Op::Compare {
-            relation,
-            left,
-            right,
-        } = *op
-        else {
-            return None;
-        };
+        let (relation, [left, right]) = op.comparison()?;
         let bounds = |value: ValueId| -> Option<ValueBounds> {
             let value = match shape.params.iter().position(|&param| param == value) {
                 Some(at) => *initial.get(at)?,
@@ -295,9 +286,7 @@ impl Rotate {
             .chain(shape.header.iter().flat_map(|(_, results)| results))
             .map(|&old| (old, rebuild.standing(old)))
             .collect();
-        for (&param, &now) in shape.params.iter().zip(next) {
-            rebuild.stands_for(param, now);
-        }
+        rebuild.stand(&shape.params, next);
         for (op, results) in &shape.header {
             rebuild.copy(b, *op, results, self);
         }
@@ -341,9 +330,7 @@ impl Rotate {
             let classes = rebuild.classes(results);
             return self.going_round(rebuild, b, shape, &initial, &classes);
         }
-        for (&param, &now) in shape.params.iter().zip(&initial) {
-            rebuild.stands_for(param, now);
-        }
+        rebuild.stand(&shape.params, &initial);
         for (op, results) in &shape.header {
             rebuild.copy(b, *op, results, self);
         }
@@ -390,9 +377,7 @@ impl Rotate {
         let held = rebuild.held(shape.body);
         b.loop_at(&held, initial, classes, |b, params| {
             b.ends(rebuild.source().region(shape.body).termination);
-            for (&param, &value) in shape.params.iter().zip(params) {
-                rebuild.stands_for(param, value);
-            }
+            rebuild.stand(&shape.params, params);
             for (op, results) in &shape.constants {
                 rebuild.copy(b, *op, results, self);
             }
@@ -439,14 +424,7 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     let region = source.region(body);
     let mut ops = source.walk(body);
     let (last, returned) = ops.next_back()?;
-    let Op::If {
-        condition,
-        then_region,
-        else_region,
-    } = *last
-    else {
-        return None;
-    };
+    let (condition, [then_region, else_region]) = last.branch()?;
     let leaves = region.terminator?;
     let (_, header) = source.ops(body).split_last()?;
     if leaves.exit != Exit::Break
@@ -516,7 +494,7 @@ fn constants(
     let mut constants: Vec<(Op, Vec<ValueId>)> = Vec::new();
     for read in source
         .walk_within(step)
-        .flat_map(|(op, _)| source.operands(op).collect::<Vec<_>>())
+        .flat_map(|(op, _)| source.operands(op))
         .chain(within_exits(source, step))
     {
         let Some((op, results)) = header.iter().find(|(_, results)| results.contains(&read)) else {
@@ -542,7 +520,7 @@ fn without_step_constants(
 ) -> Vec<(Op, Vec<ValueId>)> {
     let read: Vec<ValueId> = header
         .iter()
-        .flat_map(|(op, _)| source.operands(op).collect::<Vec<_>>())
+        .flat_map(|(op, _)| source.operands(op))
         .chain(source.walk(exit).flat_map(|(op, _)| source.operands(op)))
         .chain(source.outgoing(exit).iter().copied())
         .chain([condition])
@@ -563,17 +541,7 @@ fn within_exits(source: &Program, region: RegionId) -> Vec<ValueId> {
     let mut leaving = Vec::new();
     while let Some(region) = regions.pop() {
         leaving.extend_from_slice(source.outgoing(region));
-        for (op, _) in source.walk(region) {
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => regions.extend([then_region, else_region]),
-                Op::Loop { body, .. } => regions.push(body),
-                _ => {}
-            }
-        }
+        regions.extend(source.ops(region).iter().flat_map(Op::regions));
     }
     leaving
 }

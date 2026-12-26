@@ -168,7 +168,7 @@ impl Placing<'_> {
     }
 
     fn owned_parameters(&self, id: FunctionId, body: RegionId) -> Vec<ValueId> {
-        let params = self.source().values(self.source().region(body).params);
+        let params = self.source().params(body);
         self.owned
             .among(id, params)
             .filter(|&param| !self.region_cell(param))
@@ -216,9 +216,7 @@ impl Placing<'_> {
         let source = self.source();
         let old = source.region(region);
         b.ends(old.termination);
-        for (&was, &now) in source.values(old.params).iter().zip(params) {
-            self.rebuild.stands_for(was, now);
-        }
+        self.rebuild.stand(source.values(old.params), params);
         let live = self.readings.liveness(source, region);
         let borrowed = self.borrowed_in_place(region, kind);
         scopes.push(Scope {
@@ -259,7 +257,7 @@ impl Placing<'_> {
         if kind == ScopeKind::Ordinary {
             return Vec::new();
         }
-        let params = self.source().values(self.source().region(region).params);
+        let params = self.source().params(region);
         let borrowed = params.iter().zip(self.borrows.of_loop(region)).enumerate();
         borrowed
             .filter(|&(_, (_, borrowed))| borrowed)
@@ -500,15 +498,6 @@ impl Placing<'_> {
                 self.take_fields(b, scopes, site, results[0], source.values(fields));
                 return;
             }
-            Op::BufferPush { operands, .. }
-            | Op::BufferAppend { operands, .. }
-            | Op::BufferReplace { operands, .. }
-            | Op::BufferMove { operands, .. }
-            | Op::BufferReserve { operands, .. } => {
-                let mut taken = Vec::new();
-                ownership::sequence_taken(&op, source.values(operands), &mut taken);
-                taken
-            }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = source.values(operands);
                 self.take_joined(b, scopes, live, at, [operands[0], operands[3]]);
@@ -525,7 +514,11 @@ impl Placing<'_> {
             Op::Call { function, args, .. } => {
                 self.owned.among(function, source.values(args)).collect()
             }
-            _ => Vec::new(),
+            _ => {
+                let mut taken = Vec::new();
+                ownership::sequence_taken(source, op, &mut taken);
+                taken
+            }
         };
         for old in taken {
             self.take(b, scopes, live, at, old);
@@ -600,7 +593,7 @@ impl Placing<'_> {
         Site { live, index: at }: Site<'_>,
     ) -> Vec<ValueId> {
         let source = self.source();
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let borrowed: Vec<bool> = self.borrows.of_loop(body).take(params.len()).collect();
         let carried: Vec<_> = params
             .iter()

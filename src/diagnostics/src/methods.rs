@@ -9,7 +9,6 @@ use crate::modules::DEPENDS_ON_TARGET;
 
 pub(crate) const INSPECT_NOTE: &str = "`inspect` writes a value as source does, a `Str` in quotes";
 
-#[must_use]
 pub fn unknown(name: &str) -> Message {
     Message::new(format!("unknown method `{name}`"))
 }
@@ -35,7 +34,6 @@ impl MemberKind {
     }
 }
 
-#[must_use]
 pub fn lacks(receiver: &str, kind: MemberKind, name: &str) -> Message {
     Message::new(format!("`{receiver}` has no {} `{name}`", kind.noun()))
 }
@@ -49,7 +47,6 @@ pub struct Members<'a> {
 }
 
 /// Adds a note that lists the members, unless there are many.
-#[must_use]
 pub fn name_members(error: PassError, members: Members<'_>) -> PassError {
     const FEW: usize = 12;
     let Members {
@@ -77,13 +74,11 @@ pub fn name_members(error: PassError, members: Members<'_>) -> PassError {
 }
 
 /// The host has no such member, but the host of another target may have it.
-#[must_use]
 pub fn lacks_on_target(error: PassError) -> PassError {
     error.note(DEPENDS_ON_TARGET)
 }
 
 /// Several fields of the marked value have the method.
-#[must_use]
 pub fn fields_with_method(error: PassError, fields: &[&str], name: &str) -> PassError {
     error.note(format!(
         "the fields {} have a method `{name}`",
@@ -92,7 +87,6 @@ pub fn fields_with_method(error: PassError, fields: &[&str], name: &str) -> Pass
 }
 
 /// The method's name mentions the `field`, which has `methods` of its own.
-#[must_use]
 pub fn mentioned_field(error: PassError, field: &str, methods: &[&str]) -> PassError {
     error.note(match methods {
         [one] => format!("field `{field}` has the method `{one}`"),
@@ -102,7 +96,6 @@ pub fn mentioned_field(error: PassError, field: &str, methods: &[&str]) -> PassE
 
 /// The receiver has no such method, but its field `field` does. `call` is the
 /// code from the method's name to the end of the call.
-#[must_use]
 pub fn method_of_field(receiver: Span, field: &str, call: Span) -> Rewrite {
     Rewrite {
         help: format!("call the method of its field `{field}`"),
@@ -116,7 +109,6 @@ pub fn method_of_field(receiver: Span, field: &str, call: Span) -> Rewrite {
 
 /// Suggests opening a file before reading it. `path` is the code for its path,
 /// and `open` is the start of the call, `.open!(` or `.files.open!(`.
-#[must_use]
 pub fn open_first(receiver: Span, open: &str, path: Span) -> Rewrite {
     Rewrite {
         help: "open the file first, which returns a `Result`".to_owned(),
@@ -131,7 +123,6 @@ pub fn open_first(receiver: Span, open: &str, path: Span) -> Rewrite {
 
 /// Suggests a pattern for a tuple of `parts` members, which has no fields to
 /// read.
-#[must_use]
 pub fn destructure(tuple: Span, parts: usize) -> Rewrite {
     Rewrite {
         help: "destructure the tuple".to_owned(),
@@ -143,14 +134,12 @@ pub fn destructure(tuple: Span, parts: usize) -> Rewrite {
 }
 
 /// The marked value has the type `ty`.
-#[must_use]
 pub fn this_is(error: Message, ty: &str) -> Message {
     error.label(format!("this is {}", with_article(ty)))
 }
 
 /// `definition` calls the member `name` at the site. The marked value is passed
 /// to `definition`, and its type has no such member.
-#[must_use]
 pub fn needed_here(
     error: PassError,
     ModuleSite { module, span }: ModuleSite,
@@ -161,36 +150,30 @@ pub fn needed_here(
 }
 
 /// `definition` calls the member `name` of a value that it is passed.
-#[must_use]
 pub fn because_of_definition(error: PassError, definition: &str, name: &str) -> PassError {
     error.note(format!("`{definition}` needs `{name}`"))
 }
 
-#[must_use]
 pub fn because_of_operator(error: PassError, name: &str) -> PassError {
     error.note(format!("this operator calls `{name}`"))
 }
 
 /// `&` or `|` on bits is written for an `Int` or a float.
-#[must_use]
 pub fn no_bits(error: PassError) -> PassError {
     error.help("work on the bits of a `Nat`, or of a word such as `U32`")
 }
 
 /// The member is a method that takes only its receiver.
-#[must_use]
 pub fn call_getter(error: PassError) -> PassError {
     error.complete("call the method", "()")
 }
 
-#[must_use]
 pub fn call_method(error: PassError, name: &str) -> PassError {
     only_called(error, name).complete("call it", "(…)")
 }
 
 /// A method is written without a call, where a function of this many
 /// `parameters` is needed.
-#[must_use]
 pub fn call_method_in_lambda(
     error: PassError,
     name: &str,
@@ -211,7 +194,6 @@ fn only_called(error: PassError, name: &str) -> PassError {
 }
 
 /// The member has a name that other languages give to `inspect`.
-#[must_use]
 pub fn call_inspect(error: PassError, value: Option<Span>) -> PassError {
     let error = error.note(INSPECT_NOTE);
     let Some(value) = value else {
@@ -236,7 +218,6 @@ pub enum NatOrigin {
 }
 
 /// `value` is the receiver, if the code writes one.
-#[must_use]
 pub fn method_of_int(
     error: PassError,
     name: &str,
@@ -264,7 +245,6 @@ pub enum Derived {
 
 /// Suggests deriving a member of the type `owner`, whose type parameters are
 /// `variables`.
-#[must_use]
 pub fn derive_member(
     error: PassError,
     derived: Derived,
@@ -340,7 +320,6 @@ impl Uncompared<'_> {
     }
 }
 
-#[must_use]
 pub fn wrapped_record_has_no_order(error: PassError, uncompared: Uncompared<'_>) -> PassError {
     error
         .note(format!(
@@ -351,7 +330,6 @@ pub fn wrapped_record_has_no_order(error: PassError, uncompared: Uncompared<'_>)
 }
 
 /// `record` is a record that the type contains.
-#[must_use]
 pub fn compare_not_derivable(uncompared: Uncompared<'_>, record: &str) -> Message {
     let owner = uncompared.owner;
     Message::new(format!(
@@ -371,7 +349,6 @@ pub enum RecordOrder<'a> {
     Wrapper,
 }
 
-#[must_use]
 pub fn record_has_no_order(error: PassError, order: RecordOrder<'_>) -> PassError {
     error.note("a record has no order").help(match order {
         RecordOrder::SortByKey(key) => format!("sort by a key: `sort_on(|r| {key})`"),
@@ -394,7 +371,6 @@ pub enum Unknown<'a> {
     },
 }
 
-#[must_use]
 pub fn undecided(name: &str, unknown: Unknown<'_>) -> Message {
     let error = Message::new(match unknown {
         Unknown::Receiver => format!("`{name}` is called on a value of unknown type"),
@@ -408,7 +384,6 @@ pub fn undecided(name: &str, unknown: Unknown<'_>) -> Message {
 
 /// The marked value is a parameter without a type. `signature` gives it the
 /// type that has the method, or is `None` if several types do or none does.
-#[must_use]
 pub fn untyped_parameter(error: PassError, signature: Option<&str>) -> PassError {
     let help = "give the parameter its type in a signature";
     error.help(signature.map_or_else(
@@ -417,7 +392,6 @@ pub fn untyped_parameter(error: PassError, signature: Option<&str>) -> PassError
     ))
 }
 
-#[must_use]
 pub fn endless_requirement(name: &str) -> Message {
     Message::new(format!(
         "this call needs `{name}` at larger and larger types"
@@ -441,7 +415,6 @@ pub enum TypeMemberKind {
 }
 
 /// The member is called as a method.
-#[must_use]
 pub fn no_method(TypeMember { owner, name, kind }: TypeMember<'_>) -> Message {
     Message::new(match kind {
         TypeMemberKind::Value => format!("`{owner}.{name}` is a value, not a method"),
@@ -449,7 +422,6 @@ pub fn no_method(TypeMember { owner, name, kind }: TypeMember<'_>) -> Message {
     })
 }
 
-#[must_use]
 pub fn name_through_type(
     error: PassError,
     TypeMember { owner, name, kind }: TypeMember<'_>,
@@ -460,12 +432,10 @@ pub fn name_through_type(
     })
 }
 
-#[must_use]
 pub fn needs_method(error: PassError, definition: &str, name: &str) -> PassError {
     error.note(format!("`{definition}` needs `{name}` to be a method"))
 }
 
-#[must_use]
 pub fn used_as_method(
     error: PassError,
     ModuleSite { module, span }: ModuleSite,
@@ -487,7 +457,6 @@ pub enum Given {
     Argument(usize),
 }
 
-#[must_use]
 pub fn because_of_given(error: PassError, given: Given, name: &str) -> PassError {
     error.note(match given {
         Given::Receiver => format!("`{name}` is called on this value"),
@@ -495,7 +464,6 @@ pub fn because_of_given(error: PassError, given: Given, name: &str) -> PassError
     })
 }
 
-#[must_use]
 pub fn returns_other_type(name: &str, found: &str, expected: &str) -> Message {
     Message::new(format!("`{name}` returns `{found}`, not `{expected}`"))
 }
@@ -505,7 +473,6 @@ fn type_variable(name: Option<&str>) -> String {
     name.map_or_else(|| "this type".to_owned(), |name| format!("type `{name}`"))
 }
 
-#[must_use]
 pub fn variable_lacks(variable: Option<&str>, kind: MemberKind, name: &str) -> Message {
     Message::new(format!(
         "{} has no {} `{name}`",
@@ -515,14 +482,12 @@ pub fn variable_lacks(variable: Option<&str>, kind: MemberKind, name: &str) -> M
 }
 
 /// `variable.name` is written, and no bound names it.
-#[must_use]
 pub fn unbounded_member(variable: &str, name: &str) -> Message {
     let error = variable_lacks(Some(variable), MemberKind::Member, name);
     add_bound(error, &format!("{variable}.{name} : …"))
 }
 
 /// `variable.name(x)` is written, for a method that a value of the type has.
-#[must_use]
 pub fn method_of_variable_called(variable: &str, name: &str) -> Message {
     Message::new(format!(
         "`{variable}.{name}` is a method of a value, not of the type"
@@ -531,7 +496,6 @@ pub fn method_of_variable_called(variable: &str, name: &str) -> Message {
 
 /// Suggests `x.name(y)` for `a.name(x, y)`. `rest` is the code from the second
 /// argument to the closing parenthesis.
-#[must_use]
 pub fn call_on_first(first: Span, name: &str, rest: Option<Span>) -> Rewrite {
     let call = format!(".{name}(");
     let mut code = vec![Piece::Receiver(first), Piece::Text(call)];
@@ -544,7 +508,6 @@ pub fn call_on_first(first: Span, name: &str, rest: Option<Span>) -> Rewrite {
 
 /// Suggests `name(x, y)` for `x.name(y)`. `rest` is the code from the first
 /// argument to the closing parenthesis.
-#[must_use]
 pub fn call_as_function(name: Span, first: Span, rest: Option<Span>) -> Rewrite {
     let mut code = vec![Piece::Source(name), Piece::text("("), Piece::Source(first)];
     match rest {
@@ -640,7 +603,6 @@ impl ForeignCall<'_> {
 
 /// `variable.name` is passed as a function. `count` is the number of values
 /// that the method takes, including the one it is called on.
-#[must_use]
 pub fn method_of_variable_passed(variable: &str, name: &str, count: usize) -> Message {
     let error = method_of_variable_called(variable, name);
     match count {
@@ -652,7 +614,6 @@ pub fn method_of_variable_passed(variable: &str, name: &str, count: usize) -> Me
 
 /// `variable.name` is written, and `variable` is not a name in scope. `similar`
 /// is a value with a similar name.
-#[must_use]
 pub fn unknown_variable(variable: &str, similar: Option<&str>) -> Message {
     let error = Message::new(format!("unknown name `{variable}`"));
     match similar {
@@ -672,7 +633,6 @@ pub(crate) fn any_type<E: Advised>(error: E, variable: Option<&str>) -> E {
 }
 
 /// The code reads `field` from a value whose type is a type variable.
-#[must_use]
 pub fn write_record(error: PassError, variable: Option<&str>, field: &str) -> PassError {
     any_type(error, variable).help(format!(
         "write the type of a record with the field: `{{{field}: _, *}}`"
@@ -693,14 +653,12 @@ pub enum MissingBound<'a> {
 /// Two numbers are combined with an operator where the result needs the type of
 /// a type variable. That type has the operator only if the signature has
 /// `bound`.
-#[must_use]
 pub fn numbers_need_bound(error: PassError, bound: &str) -> PassError {
     error.note(format!(
         "this needs a bound in the signature's `where`: `{bound}`"
     ))
 }
 
-#[must_use]
 pub fn needs_bound(error: PassError, bound: MissingBound<'_>) -> PassError {
     match bound {
         MissingBound::Written(bound) => add_bound(error, bound),

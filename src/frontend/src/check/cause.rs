@@ -119,7 +119,9 @@ impl Checker<'_> {
         // All the code of a derived member has the same span, so the stored
         // cause would refer to itself.
         if outer != Some(span) {
-            self.work.causes.insert(ModuleSite { module, span }, cause);
+            self.work
+                .causes
+                .insert(ModuleSite::new(module, span), cause);
         }
     }
 
@@ -129,7 +131,7 @@ impl Checker<'_> {
         ModuleSite { module, span }: ModuleSite,
         expected: Option<Ty>,
     ) -> PassError {
-        match self.work.causes.get(&ModuleSite { module, span }) {
+        match self.work.causes.get(&ModuleSite::new(module, span)) {
             Some(&cause) => self.explain(error, module, cause, expected),
             None => error,
         }
@@ -167,10 +169,12 @@ impl Checker<'_> {
             }
             Cause::Containing(value) => self.point_at_value(error, module, value),
             Cause::ParameterType(span) => {
-                types::because_of_type(error, ModuleSite { module, span }, Signed::Parameter)
+                types::because_of_type(error, ModuleSite::new(module, span), Signed::Parameter)
             }
             Cause::Join(join) => self.explain_join(error, join),
-            Cause::Within(span) => self.explain_recorded(error, ModuleSite { module, span }, None),
+            Cause::Within(span) => {
+                self.explain_recorded(error, ModuleSite::new(module, span), None)
+            }
         }
     }
 
@@ -182,7 +186,7 @@ impl Checker<'_> {
     ) -> PassError {
         let shown = show(self.env.infer.resolve(ty), &self.names);
         let short = Some(shown.as_str()).filter(|shown| is_small(shown));
-        types::because_of_value(error, ModuleSite { module, span }, short)
+        types::because_of_value(error, ModuleSite::new(module, span), short)
     }
 
     pub(super) fn written_callee(&self, callee: Callee) -> calls::Callee<'_> {
@@ -297,7 +301,7 @@ impl Checker<'_> {
             expected,
         } = part;
         let span = expression.span;
-        if self.is_numeral(ModuleSite { module, span }) {
+        if self.is_numeral(ModuleSite::new(module, span)) {
             return evidence == Evidence::Any && !self.is_numeric(expected);
         }
         // The fields that an update copies can be wrong too, so an update isn't
@@ -309,7 +313,10 @@ impl Checker<'_> {
                 .into_iter()
                 .any(|part| self.is_wrong(module, part, evidence));
         }
-        let was_unknown = self.work.causes.contains_key(&ModuleSite { module, span });
+        let was_unknown = self
+            .work
+            .causes
+            .contains_key(&ModuleSite::new(module, span));
         (evidence == Evidence::Any || !was_unknown) && differ(self.type_of(expression), expected)
     }
 

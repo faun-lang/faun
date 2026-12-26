@@ -54,10 +54,7 @@ impl Checker<'_> {
         }
         let (at, parameter, parameters, reason) = match misfit {
             CallMismatch::Defect(rule) => {
-                return defect(rule).at(ModuleSite {
-                    module,
-                    span: pending.span,
-                });
+                return defect(rule).at(ModuleSite::new(module, pending.span));
             }
             CallMismatch::Argument {
                 at,
@@ -158,9 +155,7 @@ impl Checker<'_> {
             .get(&pending.name)?
             .iter()
             .find(|method| Some(method.target) == target)?;
-        let View::Function(parameters, _) = method.scheme.ty.view() else {
-            return None;
-        };
+        let (parameters, _) = method.scheme.ty.as_function()?;
         let kind = match parameters.first().map(|receiver| receiver.view()) {
             None => TypeMemberKind::Value,
             Some(View::Var(_) | View::Rigid(_)) => return None,
@@ -314,7 +309,7 @@ impl Checker<'_> {
                 .iter()
                 .zip(extra)
                 .map(|(&span, ty)| ExtraArgument {
-                    at: ModuleSite { module, span },
+                    at: ModuleSite::new(module, span),
                     ty: ty.clone(),
                 })
                 .collect();
@@ -338,10 +333,7 @@ impl Checker<'_> {
             start: member.end,
             end: pending.span.end,
         };
-        let list = ModuleSite {
-            module,
-            span: parenthesized,
-        };
+        let list = ModuleSite::new(module, parenthesized);
         missing_after(error, Some(list), &places.arguments)
     }
 
@@ -352,9 +344,7 @@ impl Checker<'_> {
         parameter_count: usize,
     ) -> Option<Meant> {
         let receiver = self.env.infer.resolve(pending.receiver);
-        let View::Named(owner, _) = receiver.view() else {
-            return None;
-        };
+        let owner = receiver.name()?;
         let name = self.symbols.text(pending.name);
         let extra = &pending.arguments[parameter_count..];
         let is_function =
@@ -411,10 +401,7 @@ impl Checker<'_> {
             && is_function(taken_second);
         is_swapped.then(|| {
             calls::lambda_last(
-                ModuleSite {
-                    module: pending.module,
-                    span: places.arguments[0],
-                },
+                ModuleSite::new(pending.module, places.arguments[0]),
                 self.symbols.text(pending.name),
                 places.arguments[1],
             )

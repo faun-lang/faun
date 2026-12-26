@@ -9,7 +9,7 @@ mod countdown;
 mod private;
 
 use super::together::projection;
-use super::{Atom, Body, Expr, ExprId, FnId, HashMap, Local, Program, Recognised, copy, walk};
+use super::{Atom, Body, Expr, ExprId, FnId, HashMap, Program, Recognised, copy, walk};
 use crate::{ConstId, CtorId, InlineLimits, Range, TreeRole, inline, normalize, tree};
 
 pub(crate) fn fuse(p: &mut Program) {
@@ -184,7 +184,7 @@ impl Scan {
                     && builds[build.index()]
                     && start != body.tail
                 {
-                    let value = Atom(Local::at(scope.len()));
+                    let value = Atom::at(scope.len());
                     scan.sites.push(Some(Site {
                         caller,
                         start,
@@ -252,9 +252,7 @@ fn visit(
 }
 
 fn read(p: &Program, end: ExprId, scope: &[Binding], value: Atom) -> Option<Use> {
-    let Expr::Call(id, args) = p.expr(end) else {
-        return None;
-    };
+    let (id, args) = p.expr(end).call()?;
     let (first, rest) = p.atoms(args).split_first()?;
     if *first != value {
         return None;
@@ -318,7 +316,7 @@ fn nodes(
             if p.atoms(args).iter().any(|a| children.contains(a)) {
                 return None;
             }
-            children.push(Atom(Local::at(base + i)));
+            children.push(Atom::at(base + i));
         } else if walk::nested(p, [binding]).any(|e| {
             matches!(p.expr(e), Expr::Call(f, _) if f == id)
                 || walk::operands(p, e).any(|a| children.contains(&a))
@@ -455,7 +453,7 @@ fn make(
     );
     let worker = p.declare(&name, &params, result);
     let body = p.function(build).body().unwrap();
-    let locals = (0..params.len()).map(|i| Atom(Local::at(i))).collect();
+    let locals = (0..params.len()).map(Atom::at).collect();
     let result = copy::body(
         p,
         body,
@@ -469,7 +467,7 @@ fn make(
                     results.push(read.step(p, scope, term, arms, ctor.map(|c| (c, i))));
                 }
                 ctor.map_or(Expr::Atom(results[0]), |c| {
-                    Expr::Con(c, p.terms.store_atoms(results.into_iter()))
+                    Expr::Con(c, p.terms.store_atoms(results))
                 })
             }
             _ => term,
@@ -483,14 +481,14 @@ impl Read {
     fn step(
         &self,
         p: &mut Program,
-        scope: &mut copy::Scope,
+        scope: &mut crate::Scope,
         term: Expr,
         arms: Range,
         packed: Option<(CtorId, usize)>,
     ) -> Atom {
         let mut locals = vec![super::UNREAD];
         for &c in &self.args {
-            locals.push(copy::push(p, scope, Expr::Static(c)));
+            locals.push(scope.push(p, Expr::Static(c)));
         }
         let c = match term {
             Expr::Con(c, args) => {
@@ -501,9 +499,8 @@ impl Read {
                 p.constant(v).constructor()
             }
             _ => {
-                locals[0] = copy::push(p, scope, term);
-                let args = p.terms.store_atoms(locals.into_iter());
-                return copy::push(p, scope, Expr::Call(self.id, args));
+                locals[0] = scope.push(p, term);
+                return scope.call(p, self.id, locals);
             }
         };
         let body = p.arms(arms).iter().find(|a| a.ctor == c).unwrap().body;
@@ -516,7 +513,7 @@ impl Read {
                 Expr::Call(f, args) if f == self.id => {
                     let child = p.atoms(args)[0];
                     packed.map_or(Expr::Atom(child), |(ctor, i)| {
-                        projection(p, scope.level, child, ctor, i)
+                        projection(p, scope.level(), child, ctor, i)
                     })
                 }
                 _ => expr,

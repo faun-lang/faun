@@ -70,7 +70,7 @@ pub(super) struct Totals {
 
 impl Totals {
     pub(super) fn read(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<Self> {
-        let (&index, params) = p.values(p.region(body).params).split_first()?;
+        let (&index, params) = p.params(body).split_first()?;
         let rounds = Rounds::read(p, defs, body)?;
         let mut round = Round::new(p, defs, &rounds, params);
         let state = (0..params.len())

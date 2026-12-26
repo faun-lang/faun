@@ -20,8 +20,8 @@
 
 use super::together::projection;
 use super::{
-    Arm, Atom, Body, ConsumerStep, Expr, ExprId, FnId, Fusion, HashMap, Local, OriginalCall,
-    Program, Scope, SequenceOperation, TypeShape, UNREAD, copy, walk,
+    Arm, Atom, Body, ConsumerStep, Expr, ExprId, FnId, Fusion, HashMap, OriginalCall, Program,
+    Scope, SequenceOperation, TypeShape, UNREAD, copy, walk,
 };
 use crate::{CtorId, TypeId};
 
@@ -37,10 +37,6 @@ struct Returns {
 
 /// The copy made for each walk and field, or `None` if there can't be one.
 type Fields = HashMap<(FnId, usize), Option<FnId>>;
-
-fn local(i: usize) -> Atom {
-    Atom(Local::at(i))
-}
 
 impl Fusion<'_> {
     pub(super) fn expose(&mut self) {
@@ -130,9 +126,9 @@ impl Fusion<'_> {
         }
         if !returns.calls.is_empty() {
             let mut scope = Scope::at(arity);
-            let mut locals = (0..arity).map(local).collect();
+            let mut locals = (0..arity).map(Atom::at).collect();
             let result = returns.rewrite(self.program, body, &mut locals, &mut scope);
-            let body = copy::close(self.program, scope, result);
+            let body = scope.close(self.program, result);
             self.program.replace_body(id, body);
         }
     }
@@ -207,17 +203,13 @@ impl Fusion<'_> {
         let p = &*self.program;
         let bindings = p.bindings(body.bindings);
         let take = bindings[at];
-        let Expr::Call(takes, args) = p.expr(take) else {
-            return None;
-        };
+        let (takes, args) = p.expr(take).call()?;
         if !self.takes(takes) {
             return None;
         }
         let list = p.atoms(args)[0].0.index();
         let level = base + at;
-        let Expr::Call(source, args) = p.expr(walk::bound(p, body, base, list)?) else {
-            return None;
-        };
+        let (source, args) = p.expr(walk::bound(p, body, base, list)?).call()?;
         let args = p.atoms(args).to_vec();
         if self.reads_after(body, base, list) != 1 || self.reads_after(body, base, level) != 1 {
             return None;
@@ -226,7 +218,9 @@ impl Fusion<'_> {
             .iter()
             .chain([&body.tail])
             .find_map(|&e| match p.expr(e) {
-                Expr::Call(f, args) if p.atoms(args).first() == Some(&local(level)) => Some((e, f)),
+                Expr::Call(f, args) if p.atoms(args).first() == Some(&Atom::at(level)) => {
+                    Some((e, f))
+                }
                 _ => None,
             })?;
         let producer = self
@@ -265,21 +259,21 @@ impl Fusion<'_> {
         let counting = CountingFold { id, state, ctor };
         let some_left = counting.advance(p, fold, step, params.len());
         let rest = params.len() + step.recursive;
-        let again = (0..params.len()).map(|at| local(if at == 0 { rest } else { at }));
+        let again = (0..params.len()).map(|at| Atom::at(if at == 0 { rest } else { at }));
         let again = p.terms.store_atoms(again);
         let none_left = Body {
             bindings: crate::Range::EMPTY,
             tail: p.terms.push(Expr::Call(id, again)),
         };
         // The pair's fields come after the two fields of the list.
-        let left = local(params.len() + 2);
+        let left = Atom::at(params.len() + 2);
         let item = matching(p, left, &[(empty, none_left), (push, some_left)]);
-        let item = matching(p, local(state), &[(ctor, item)]);
+        let item = matching(p, Atom::at(state), &[(ctor, item)]);
         let ended = Body {
             bindings: crate::Range::EMPTY,
-            tail: p.terms.push(Expr::Atom(local(state))),
+            tail: p.terms.push(Expr::Atom(Atom::at(state))),
         };
-        let body = matching(p, local(0), &[(list.empty, ended), (list.push, item)]);
+        let body = matching(p, Atom::at(0), &[(list.empty, ended), (list.push, item)]);
         p.replace_body(id, body);
         self.pure.insert(id);
         Some(counting)
@@ -309,14 +303,14 @@ fn count_takes(
         if let Some(fold) = fold {
             return fold.call(p, scope, &args, sources[&args[0].0.index()]);
         }
-        sources.insert(scope.level, [args[0], args[1]]);
+        sources.insert(scope.level(), [args[0], args[1]]);
         // The fold must become the only reader of the list, so the take can't
         // stay. Nothing reads this empty list.
         let list = crate::sequence::sequence(p, p.params(callee)[0]);
-        let none = p.terms.store_atoms(std::iter::empty());
+        let none = p.terms.store_atoms([]);
         Expr::Con(list.expect("a list to take from").empty, none)
     };
-    let locals = (0..arity).map(local).collect();
+    let locals = (0..arity).map(Atom::at).collect();
     copy::body(p, body, locals, arity, Some(&mut edit))
 }
 
@@ -353,21 +347,20 @@ impl CountingFold {
     fn advance(&self, p: &mut Program, fold: FnId, step: ConsumerStep, arity: usize) -> Body {
         // The levels after the parameters are the two fields of the list, the
         // two fields of the pair, and the count minus one.
-        let [before, fewer] = [3, 4].map(|at| local(arity + at));
-        let mut locals: Vec<_> = (0..arity + 2).map(local).collect();
+        let [before, fewer] = [3, 4].map(|at| Atom::at(arity + at));
+        let mut locals: Vec<_> = (0..arity + 2).map(Atom::at).collect();
         locals[self.state] = before;
         let mut edit = |p: &mut Program, scope: &mut Scope, _, expr| {
             let Expr::Call(f, args) = expr else {
                 return expr;
             };
             let mut args = p.atoms(args).to_vec();
-            if f != fold || args[0] != local(arity + step.recursive) {
+            if f != fold || args[0] != Atom::at(arity + step.recursive) {
                 return expr;
             }
             let fields = [fewer, args[self.state]].into_iter();
-            let fields = p.terms.store_atoms(fields);
-            args[self.state] = copy::push(p, scope, Expr::Con(self.ctor, fields));
-            Expr::Call(self.id, p.terms.store_atoms(args.into_iter()))
+            args[self.state] = scope.con(p, self.ctor, fields);
+            Expr::Call(self.id, p.terms.store_atoms(args))
         };
         copy::body(p, step.item, locals, arity + 5, Some(&mut edit))
     }
@@ -381,13 +374,13 @@ impl CountingFold {
         args: &[Atom],
         [list, count]: [Atom; 2],
     ) -> Expr {
-        let fields = p.terms.store_atoms([count, args[self.state]].into_iter());
+        let fields = p.terms.store_atoms([count, args[self.state]]);
         let mut args = args.to_vec();
         args[0] = list;
-        args[self.state] = copy::push(p, scope, Expr::Con(self.ctor, fields));
+        args[self.state] = scope.push(p, Expr::Con(self.ctor, fields));
         let callee = self.id;
         let folded = OriginalCall { callee, args }.emit(p, scope);
-        projection(p, scope.level, folded, self.ctor, 1)
+        projection(p, scope.level(), folded, self.ctor, 1)
     }
 }
 
@@ -416,16 +409,12 @@ struct Single {
 fn single_fields(p: &Program, within: FnId, body: Body, base: usize) -> Vec<Single> {
     let exprs = p.expressions(body);
     let found = exprs.enumerate().filter_map(|(at, opened)| {
-        let Expr::Match(on, arms) = p.expr(opened) else {
-            return None;
-        };
+        let (on, arms) = p.expr(opened).matched()?;
         let &[arm] = p.arms(arms) else {
             return None;
         };
         let call = walk::bound(p, body, base, on.0.index())?;
-        let Expr::Call(callee, _) = p.expr(call) else {
-            return None;
-        };
+        let (callee, _) = p.expr(call).call()?;
         let reads = |level| walk::reads(p, walk::within(p, body), level);
         if callee == within || reads(on.0.index()) != 1 {
             return None;
@@ -506,20 +495,16 @@ impl Returns {
             return result;
         }
         let place = p.terms.write_at(p.terms.place(id));
-        let mut rebuilt = Vec::new();
-        for arm in arms {
+        let mut rebuilt = arms;
+        for arm in &mut rebuilt {
             let fields = p.fields(arm.ctor).len();
-            let mut inner = Scope::at(scope.level + fields);
-            let result = copy::within_arm(locals, scope.level, fields, |locals| {
+            let mut inner = Scope::at(scope.level() + fields);
+            let result = copy::within_arm(locals, scope.level(), fields, |locals| {
                 self.rewrite(p, arm.body, locals, &mut inner)
             });
-            rebuilt.push(Arm {
-                ctor: arm.ctor,
-                body: copy::close(p, inner, result),
-            });
+            arm.body = inner.close(p, result);
         }
-        let arms = p.terms.store_arms(&rebuilt);
-        let result = copy::push(p, scope, Expr::Match(locals[on.0.index()], arms));
+        let result = scope.match_(p, locals[on.0.index()], &rebuilt);
         p.terms.resume(place);
         result
     }

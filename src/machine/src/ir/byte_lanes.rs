@@ -148,9 +148,7 @@ impl Pass for Wide {
         let values = b.loop_at(&r.held(body), &tail, &r.classes(results), |b, args| {
             r.region(b, body, args, self);
         });
-        for (&old, new) in results.iter().zip(values) {
-            r.stands_for(old, new);
-        }
+        r.stand(results, &values);
         true
     }
 }
@@ -339,7 +337,7 @@ impl Walk {
     }
 
     fn read(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<Self> {
-        let [index] = *p.values(p.region(body).params) else {
+        let [index] = *p.params(body) else {
             return None;
         };
         let rounds = Rounds::read(p, defs, body)?;

@@ -5,8 +5,7 @@
 use super::Assumed;
 use super::recognised::Recognised;
 use super::{
-    Arm, Atom, Body, Bounds, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, copy,
-    walk,
+    Arm, Atom, Body, Bounds, ConstantView, Expr, ExprId, FnId, Operation, Program, copy, walk,
 };
 use rustc_hash::FxHashMap as HashMap;
 
@@ -328,17 +327,13 @@ impl Guard {
     fn of(p: &Program, recognised: &Recognised, id: FnId) -> Option<Self> {
         let body = p.function(id).body()?;
         let (comparison, prefix) = p.bindings(body.bindings).split_last()?;
-        let Expr::Call(cmp, args) = p.expr(*comparison) else {
-            return None;
-        };
+        let (cmp, args) = p.expr(*comparison).call()?;
         let test @ (Operation::LessThan { .. } | Operation::Equals { .. }) =
             recognised.operation(cmp)?
         else {
             return None;
         };
-        let Expr::Match(on, arms) = p.expr(body.tail) else {
-            return None;
-        };
+        let (on, arms) = p.expr(body.tail).matched()?;
         if on.0.index() != p.params(id).len() + prefix.len() {
             return None;
         }
@@ -382,9 +377,7 @@ impl Guard {
 }
 
 fn constant_bound(p: &Program, id: ExprId) -> Option<Bounds> {
-    let Expr::Static(value) = p.expr(id) else {
-        return None;
-    };
+    let value = p.expr(id).constant()?;
     let ConstantView::Natural(n) = p.constant(value).view() else {
         return None;
     };
@@ -397,9 +390,7 @@ fn expansion(
     guards: &HashMap<FnId, Guard>,
     site: ExprId,
 ) -> Option<(Arm, usize)> {
-    let Expr::Call(f, _) = p.expr(site) else {
-        return None;
-    };
+    let (f, _) = p.expr(site).call()?;
     let guard = guards.get(&f)?;
     let args = ranges.get(site.index())?;
     if args.len() != p.params(f).len() {
@@ -492,7 +483,7 @@ fn candidates(p: &Program, recognised: &Recognised) -> Option<(HashMap<FnId, Gua
 
 fn expand(p: &mut Program, id: FnId, body: Body, sites: &HashMap<ExprId, Arm>) -> Body {
     let n = p.params(id).len();
-    let locals = (0..n).map(|i| Atom(Local::at(i))).collect();
+    let locals = (0..n).map(Atom::at).collect();
     copy::body(
         p,
         body,
@@ -507,13 +498,9 @@ fn expand(p: &mut Program, id: FnId, body: Body, sites: &HashMap<ExprId, Arm>) -
             let prefix = p.bindings(callee.bindings);
             let prefix = prefix[..prefix.len() - 1].to_vec();
             for id in prefix {
-                locals.push(copy::push(p, scope, p.expr(id)));
+                locals.push(scope.push(p, p.expr(id)));
             }
-            locals.push(copy::push(
-                p,
-                scope,
-                Expr::Con(arm.ctor, super::Range::default()),
-            ));
+            locals.push(scope.push(p, Expr::Con(arm.ctor, super::Range::default())));
             Expr::Atom(copy::into(p, arm.body, locals, scope, None))
         }),
     )

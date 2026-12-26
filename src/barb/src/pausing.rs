@@ -36,7 +36,7 @@ mod sites;
 mod states;
 mod wrapped;
 
-use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, TypeId};
+use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, TypeId};
 use crate::{TypeShape, type_shape};
 
 /// What a target declares of tasks, found by what provides it.
@@ -190,10 +190,6 @@ fn has_no_values(program: &Program, ty: TypeId) -> bool {
 fn constructors(program: &Program, ty: TypeId) -> impl Iterator<Item = CtorId> {
     let count = u32::try_from(program.ctors(ty).len()).expect("few");
     (0..count).map(move |tag| program.ctor_at(ty, tag))
-}
-
-fn local(level: usize) -> Atom {
-    Atom(Local::at(level))
 }
 
 fn stored(program: &mut Program, atoms: &[Atom]) -> Range {

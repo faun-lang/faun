@@ -305,7 +305,7 @@ fn loop_carries_binary64_whole() {
         let Op::Loop { body, .. } = *op else {
             return false;
         };
-        let params = prepared.values(prepared.region(body).params);
+        let params = prepared.params(body);
         params
             .iter()
             .any(|&param| prepared.class(param).width() == Some(64))

@@ -21,10 +21,10 @@
 //! A parameter is a seed if every read of it appends to it, joins it before
 //! another list, passes it to another seed, or returns it.
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
-use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation};
+use super::{Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
+use super::{Scope, copy};
 
 /// Rewrites calls that build a list from an empty seed to start from the list
 /// or element that the result is put after.
@@ -53,7 +53,7 @@ pub(crate) fn seed(program: &mut Program) {
             written: vec![None; arity],
             changed: false,
         };
-        let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let mut locals = (0..arity).map(Atom::at).collect();
         let rewritten = seeding.body(body, &mut locals, arity);
         if seeding.changed {
             bodies.push(FunctionBody::new(id, rewritten));
@@ -259,7 +259,7 @@ impl Seeding<'_> {
         }
         self.written.truncate(base);
         let result = locals.pop().expect("the tail");
-        copy::close(self.program, scope, result)
+        scope.close(self.program, result)
     }
 
     fn expr(
@@ -272,8 +272,8 @@ impl Seeding<'_> {
         let Expr::Match(on, arms) = self.program.expr(expr) else {
             return copy::expr(self.program, expr, locals, scope, None);
         };
-        let mut rebuilt = Vec::new();
-        for arm in self.program.arms(arms).to_vec() {
+        let mut rebuilt = self.program.arms(arms).to_vec();
+        for arm in &mut rebuilt {
             let fields = self.program.fields(arm.ctor).len();
             let outer = self.written.len();
             self.written.resize(outer + fields, None);
@@ -281,17 +281,12 @@ impl Seeding<'_> {
                 Some((callee, prefix)) => self.join_arm(arm.body, callee, prefix),
                 None => arm.body,
             };
-            let body = copy::within_arm(locals, scope.level, fields, |locals| {
-                self.body(body, locals, scope.level + fields)
+            arm.body = copy::within_arm(locals, scope.level(), fields, |locals| {
+                self.body(body, locals, scope.level() + fields)
             });
             self.written.truncate(outer);
-            rebuilt.push(Arm {
-                ctor: arm.ctor,
-                body,
-            });
         }
-        let arms = self.program.terms.store_arms(&rebuilt);
-        copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
+        scope.match_(self.program, locals[on.0.index()], &rebuilt)
     }
 
     // Moves a join after a match into one of its arms. The arm is then planned
@@ -299,9 +294,9 @@ impl Seeding<'_> {
     // without one keeps the join.
     fn join_arm(&mut self, body: Body, join: FnId, prefix: Atom) -> Body {
         let mut bindings = self.program.bindings(body.bindings).to_vec();
-        let result = Atom(Local::at(self.written.len() + bindings.len()));
+        let result = Atom::at(self.written.len() + bindings.len());
         bindings.push(body.tail);
-        let args = self.program.terms.store_atoms([prefix, result].into_iter());
+        let args = self.program.terms.store_atoms([prefix, result]);
         let tail = self.program.terms.push(Expr::Call(join, args));
         self.program.terms.store_body(&bindings, tail)
     }
@@ -355,12 +350,10 @@ impl Seeding<'_> {
                 } else {
                     [element, args[seed]]
                 };
-                let fields = self.program.terms.store_atoms(fields.into_iter());
-                copy::push(self.program, scope, Expr::Con(shape.push, fields))
+                scope.con(self.program, shape.push, fields)
             }
         };
-        let args = self.program.terms.store_atoms(args.into_iter());
-        copy::push(self.program, scope, Expr::Call(callee, args))
+        scope.call(self.program, callee, args)
     }
 
     /// Finds the builder calls that can get a seed, and the joins and pushes
@@ -422,17 +415,13 @@ impl Seeding<'_> {
             Expr::Call(callee, args)
                 if self.recognised.sequence(callee) == Some(SequenceOperation::Prepend) =>
             {
-                let &[first, second] = self.program.atoms(args) else {
-                    return None;
-                };
+                let [first, second] = self.program.operands(args)?;
                 Some((Before::List(first), second))
             }
             Expr::Con(ctor, fields) => {
                 let owner = self.program.ctor(ctor).owner;
                 let shape = super::sequence::sequence(self.program, owner)?;
-                let &[a, b] = self.program.atoms(fields) else {
-                    return None;
-                };
+                let [a, b] = self.program.operands(fields)?;
                 let (element, rest) = if shape.recursive == 0 { (b, a) } else { (a, b) };
                 (ctor == shape.push).then_some((Before::Element(element), rest))
             }

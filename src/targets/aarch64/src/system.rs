@@ -18,9 +18,9 @@ use crate::ARG_COUNT;
 use crate::import::Import;
 use crate::machine::Reg;
 use crate::select::{Arm64, Counter, Extra, Foreign, Opcode};
-use faun_machine::ir::{Offset, Width};
-use faun_regalloc::registers::{BlockId, Terminator, VReg};
-use faun_regalloc::selection::{Immediate, Selector};
+use faun_machine::ir::Width;
+use faun_regalloc::registers::{BlockId, VReg};
+use faun_regalloc::selection::{Immediate, Routine, Selector};
 
 pub(crate) const SYS_EXIT: u64 = 1;
 pub(crate) const SYS_WRITE: u64 = 4;
@@ -119,46 +119,26 @@ fn checked<const NUMBER: u64>(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.checked_call(NUMBER, args)
 }
 
-/// Appends a routine's instructions to a block of the program.
-pub(crate) struct Builder<'s, 'a> {
-    selector: &'s mut Selector<'a, Arm64>,
-    block: BlockId,
+#[derive(Debug)]
+pub(crate) struct Builder<'s, 'a>(Routine<'s, 'a, Arm64>);
+
+impl<'s, 'a> core::ops::Deref for Builder<'s, 'a> {
+    type Target = Routine<'s, 'a, Arm64>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl core::ops::DerefMut for Builder<'_, '_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
 }
 
 impl<'s, 'a> Builder<'s, 'a> {
     pub(crate) const fn new(selector: &'s mut Selector<'a, Arm64>, block: BlockId) -> Self {
-        Self { selector, block }
-    }
-
-    /// Returns the block that the routine ends in. Selection continues there.
-    pub(crate) const fn block(&self) -> BlockId {
-        self.block
-    }
-
-    fn emit(&mut self, opcode: Opcode, operands: &[VReg], immediate: Immediate) -> VReg {
-        let result = self.selector.temporary(crate::WORD_BITS);
-        self.selector
-            .emit_vregs(self.block, opcode, Some(result), operands, immediate);
-        result
-    }
-
-    /// Writes a constant to a new register. A caller usually asks for the same
-    /// number again for its next use. Lowering can then write each one just
-    /// before its reader, or make it an immediate.
-    fn word(&mut self, value: u64) -> VReg {
-        self.emit(Opcode::Constant, &[], Immediate::Integer(value))
-    }
-
-    pub(super) fn binary(&mut self, opcode: Opcode, left: VReg, right: VReg) -> VReg {
-        self.emit(opcode, &[left, right], Immediate::Bits(crate::WORD_BITS))
-    }
-
-    fn add(&mut self, left: VReg, right: VReg) -> VReg {
-        self.binary(Opcode::Add, left, right)
-    }
-
-    fn subtract(&mut self, left: VReg, right: VReg) -> VReg {
-        self.binary(Opcode::Subtract, left, right)
+        Self(Routine::new(selector, block))
     }
 
     /// The value, or `most` where it is more, which `subs` and `csel` find.
@@ -171,19 +151,6 @@ impl<'s, 'a> Builder<'s, 'a> {
         self.subtract(value, past)
     }
 
-    fn multiply(&mut self, left: VReg, right: VReg) -> VReg {
-        self.binary(Opcode::Multiply, left, right)
-    }
-
-    fn multiply_by(&mut self, left: VReg, right: u64) -> VReg {
-        let right = self.word(right);
-        self.multiply(left, right)
-    }
-
-    fn divide(&mut self, left: VReg, right: VReg) -> VReg {
-        self.binary(Opcode::Divide, left, right)
-    }
-
     fn shift_up(&mut self, value: VReg, by: u64) -> VReg {
         let by = self.word(by);
         self.binary(Opcode::ShiftUp, value, by)
@@ -192,84 +159,6 @@ impl<'s, 'a> Builder<'s, 'a> {
     fn shift_down(&mut self, value: VReg, by: u64) -> VReg {
         let by = self.word(by);
         self.binary(Opcode::ShiftDown, value, by)
-    }
-
-    /// Returns `then` if `condition` isn't zero, and `otherwise` if it is.
-    fn select(&mut self, condition: VReg, then: VReg, otherwise: VReg) -> VReg {
-        self.emit(
-            Opcode::Select,
-            &[condition, then, otherwise],
-            Immediate::None,
-        )
-    }
-
-    fn load(&mut self, width: Width, address: VReg, offset: i32) -> VReg {
-        let bits = match width {
-            Width::Bits32 => 32,
-            _ => crate::WORD_BITS,
-        };
-        let result = self.selector.temporary(bits);
-        let immediate = Immediate::Memory {
-            width,
-            offset: Offset::Bytes(offset),
-            scale: 0,
-        };
-        self.selector.emit_vregs(
-            self.block,
-            Opcode::Load,
-            Some(result),
-            &[address],
-            immediate,
-        );
-        result
-    }
-
-    /// Loads from `base` plus `index` shifted left by `scale`.
-    fn load_indexed(&mut self, width: Width, base: VReg, index: VReg, scale: u8) -> VReg {
-        let bits = match width {
-            Width::Bits32 => 32,
-            _ => crate::WORD_BITS,
-        };
-        let result = self.selector.temporary(bits);
-        let immediate = Immediate::Memory {
-            width,
-            offset: Offset::Bytes(0),
-            scale,
-        };
-        self.selector.emit_vregs(
-            self.block,
-            Opcode::Load,
-            Some(result),
-            &[base, index],
-            immediate,
-        );
-        result
-    }
-
-    fn store(&mut self, address: VReg, offset: i32, value: VReg) {
-        let immediate = Immediate::Memory {
-            width: Width::Word,
-            offset: Offset::Bytes(offset),
-            scale: 0,
-        };
-        self.selector.emit_vregs(
-            self.block,
-            Opcode::Store,
-            None,
-            &[address, value],
-            immediate,
-        );
-    }
-
-    /// Returns the address of `bytes` bytes in the calling function's frame,
-    /// for use while the routine runs.
-    ///
-    /// Every call returns the same bytes. A routine calls this again after a
-    /// system call, because adding to the stack pointer is cheaper than keeping
-    /// the address across the call.
-    fn local(&mut self, bytes: u32) -> VReg {
-        let offset = self.selector.routine_bytes(bytes);
-        self.emit(Opcode::FrameAddress, &[], Immediate::Integer(offset.into()))
     }
 
     /// Makes the system call `number` and returns its result, which is in x0.
@@ -290,10 +179,10 @@ impl<'s, 'a> Builder<'s, 'a> {
 
     /// Returns the number in `value`, if a constant instruction defines it.
     fn constant(&self, value: VReg) -> Option<u64> {
-        let &(_, Some(inst)) = self.selector.machine.definitions.get(&value)? else {
+        let &(_, Some(inst)) = self.selector().machine.definitions.get(&value)? else {
             return None;
         };
-        match self.selector.draft.instructions[inst] {
+        match self.selector().draft.instructions[inst] {
             faun_regalloc::selection::Inst {
                 opcode: Opcode::Constant,
                 immediate: Immediate::Integer(number),
@@ -363,46 +252,6 @@ impl<'s, 'a> Builder<'s, 'a> {
     fn arguments(&mut self) -> VReg {
         self.emit(Opcode::Target(Extra::Arguments), &[], Immediate::None)
     }
-
-    /// Ends the current block with a branch. Returns the block for when
-    /// `condition` isn't zero, then the block for when it is.
-    fn branch(&mut self, condition: VReg) -> (BlockId, BlockId) {
-        let then_target = self.selector.split(self.block, &[]);
-        let else_target = self.selector.split(self.block, &[]);
-        self.selector.terminate(
-            self.block,
-            Terminator::Branch {
-                condition,
-                allowed: crate::select::GPRS,
-                then_target,
-                then_args: barb::index::Range::EMPTY,
-                else_target,
-                else_args: barb::index::Range::EMPTY,
-            },
-        );
-        (then_target, else_target)
-    }
-
-    /// Continues building in `block`.
-    const fn enter(&mut self, block: BlockId) {
-        self.block = block;
-    }
-
-    /// Ends each of the `arms` with a jump to one new block, and continues
-    /// building there. Returns a register that holds the value of whichever arm
-    /// ran.
-    fn join(&mut self, arms: &[(BlockId, VReg)]) -> VReg {
-        let value = self.selector.temporary(crate::WORD_BITS);
-        let join = self.selector.split(self.block, &[value]);
-        for &(arm, computed) in arms {
-            let args =
-                faun_regalloc::selection::append(&mut self.selector.draft.operands, &[computed]);
-            self.selector
-                .terminate(arm, Terminator::Jump { target: join, args });
-        }
-        self.block = join;
-        value
-    }
 }
 
 const SYS_MMAP: u64 = 197;
@@ -466,7 +315,7 @@ fn is_tried(builder: &mut Builder, _: &[VReg]) -> VReg {
 
 fn set_tried(builder: &mut Builder, args: &[VReg]) -> VReg {
     let kept = builder.arguments();
-    builder.store(kept, TRIED_AT, args[0]);
+    builder.store(Width::Word, kept, TRIED_AT, args[0]);
     args[0]
 }
 
@@ -542,8 +391,8 @@ fn wall_clock(builder: &mut Builder) -> VReg {
 /// without any descriptors. Returns zero or `-errno`.
 fn wait(builder: &mut Builder, args: &[VReg]) -> VReg {
     let time = builder.local(16);
-    builder.store(time, 0, args[0]);
-    builder.store(time, 8, args[1]);
+    builder.store(Width::Word, time, 0, args[0]);
+    builder.store(Width::Word, time, 8, args[1]);
     let none = [
         builder.word(0),
         builder.word(0),
@@ -581,8 +430,8 @@ fn events(builder: &mut Builder, args: &[VReg]) -> VReg {
     let whole = builder.multiply(seconds, billion);
     let nanos = builder.subtract(timeout, whole);
     let time = builder.local(16);
-    builder.store(time, 0, seconds);
-    builder.store(time, 8, nanos);
+    builder.store(Width::Word, time, 0, seconds);
+    builder.store(Width::Word, time, 8, nanos);
     // kevent(kq, NULL, 0, buffer, bytes / 32, &timeout)
     let room = builder.shift_down(bytes, KEVENT_SHIFT);
     let none = [builder.word(0), builder.word(0)];
@@ -622,7 +471,7 @@ fn poll(builder: &mut Builder, args: &[VReg]) -> VReg {
     let ways = builder.shift_up(args[1], 32);
     let word = builder.add(args[0], ways);
     let polled = builder.local(8);
-    builder.store(polled, 0, word);
+    builder.store(Width::Word, polled, 0, word);
     let polled = builder.local(8);
     let one = builder.word(1);
     builder.checked_call(SYS_POLL, &[polled, one, args[2]])
@@ -644,9 +493,9 @@ fn connection_error(builder: &mut Builder, args: &[VReg]) -> VReg {
     let length_at: i32 = 8;
     let room = builder.local(16);
     let none = builder.word(0);
-    builder.store(room, 0, none);
+    builder.store(Width::Word, room, 0, none);
     let four = builder.word(4);
-    builder.store(room, length_at, four);
+    builder.store(Width::Word, room, length_at, four);
     let room = builder.local(16);
     let past = builder.word(length_at.cast_unsigned().into());
     let length = builder.add(room, past);
@@ -663,7 +512,7 @@ fn connection_error(builder: &mut Builder, args: &[VReg]) -> VReg {
 fn address<const NUMBER: u64>(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (socket, room, size) = (args[0], args[1], args[2]);
     let length = builder.local(8);
-    builder.store(length, 0, size);
+    builder.store(Width::Word, length, 0, size);
     let length = builder.local(8);
     let answer = builder.checked_call(NUMBER, &[socket, room, length]);
     builder.select(answer, answer, size)
@@ -686,7 +535,7 @@ fn receive_from(builder: &mut Builder, args: &[VReg]) -> VReg {
     let bytes = builder.add(room, address_bytes);
     let count = builder.subtract(size, address_bytes);
     let length = builder.local(8);
-    builder.store(length, 0, address_bytes);
+    builder.store(Width::Word, length, 0, address_bytes);
     let length = builder.local(8);
     let flags = builder.word(0);
     let answer = builder.checked_call(SYS_RECVFROM, &[socket, bytes, count, flags, room, length]);

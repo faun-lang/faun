@@ -20,7 +20,7 @@ pub(super) struct Sum {
 
 impl Sum {
     pub(super) fn read(p: &Program, d: &Definitions<'_>, body: RegionId) -> Option<Self> {
-        let [index, total] = *p.values(p.region(body).params) else {
+        let [index, total] = *p.params(body) else {
             return None;
         };
         let (end, &[sum]) = super::counted(p, d, body, index)? else {
@@ -33,12 +33,7 @@ impl Sum {
         {
             return None;
         }
-        let Op::Binary {
-            op: Binary::Add,
-            left,
-            right: item,
-        } = d.op(sum)?
-        else {
+        let Some((Binary::Add, [left, item])) = d.op(sum)?.binary() else {
             return None;
         };
         if left != total {
@@ -217,12 +212,7 @@ fn address(
     let Op::Convert { value } = d.op(address)? else {
         return None;
     };
-    let Op::Binary {
-        op: Binary::Add,
-        left,
-        right,
-    } = d.op(value)?
-    else {
+    let Some((Binary::Add, [left, right])) = d.op(value)?.binary() else {
         return None;
     };
     let Op::Convert { value: base } = d.op(left)? else {

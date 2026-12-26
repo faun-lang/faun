@@ -297,12 +297,7 @@ impl Search<'_> {
     /// The bytes `op` joins, where it is a join of adjacent byte reads that
     /// one word read can stand for, after the read that comes last.
     fn joined(&self, op: Op, at: usize, result: ValueId) -> Option<Found> {
-        let Op::Binary {
-            op: Binary::Or | Binary::Add,
-            left,
-            right,
-        } = op
-        else {
+        let Some((Binary::Or | Binary::Add, [left, right])) = op.binary() else {
             return None;
         };
         let joined = self.adjacent(left, right)?;

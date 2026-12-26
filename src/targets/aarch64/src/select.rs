@@ -20,7 +20,7 @@ use crate::machine::{ProductOp, Reg};
 use crate::system;
 use crate::{ARG_COUNT, WORD_BITS};
 use barb::index::{Pool, Range};
-use faun_machine::ir::{DataId, Offset, Program, ValueId};
+use faun_machine::ir::{DataId, Offset, Program, ValueId, Width};
 use faun_machine::targets::find_routine;
 
 use faun_regalloc::RegSet;
@@ -214,6 +214,13 @@ impl Machine for Arm64 {
     const GPRS: RegSet = GPRS;
     const SCALARS: RegSet = SCALARS;
     const BASE_DISPLACEMENT: bool = true;
+
+    fn routine_load_bits(width: Width) -> u16 {
+        match width {
+            Width::Bits32 => 32,
+            _ => WORD_BITS,
+        }
+    }
 
     fn external(
         selector: &mut Selector<'_, Self>,

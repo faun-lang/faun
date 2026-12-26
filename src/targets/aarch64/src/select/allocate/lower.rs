@@ -22,11 +22,11 @@ use crate::select::{
 use crate::system::{SYS_EXIT, SYS_SIGACTION, SYS_WRITE, SYS_WRITEV};
 use barb::float::Format;
 use faun_machine::ir::{Direction, Offset, Width};
+use faun_regalloc::FrameSlot;
 use faun_regalloc::FunctionId;
-use faun_regalloc::lowering::{Assigned, Side, Uses};
-use faun_regalloc::parallel_copy::{Move, MovePlan, Place};
+use faun_regalloc::lowering::{Assigned, Frame, Labels, Side, Uses};
+use faun_regalloc::parallel_copy::{Move, Place};
 use faun_regalloc::selection::{Lends, Machine as _};
-use faun_regalloc::{FrameOrder, FrameSlot};
 
 type PlannedMove = Move<Reg>;
 
@@ -84,19 +84,6 @@ enum Keeping {
     Restore,
 }
 
-#[derive(Clone, Copy, Default)]
-struct Frame {
-    /// In words, at the bottom of the frame.
-    outgoing: u32,
-    /// In words, above the outgoing area.
-    locals: u32,
-    order: FrameOrder,
-    /// A multiple of 16.
-    bytes: u32,
-    /// The words of arguments in the caller's frame.
-    incoming: u32,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct ExtractedBit {
     length: usize,
@@ -112,8 +99,7 @@ struct Lowering<'a> {
     order: &'a [BlockId],
     code: Assigned<'a, Extra, Reg>,
     asm: Builder,
-    block_labels: Vec<Label>,
-    function_labels: Vec<Option<Label>>,
+    labels: Labels<Label>,
     /// Marks the constants, by value, that are never written to a register
     /// because their only reader takes them as an immediate.
     folded: Vec<bool>,
@@ -140,17 +126,7 @@ impl<'a> Lowering<'a> {
         order: &'a [BlockId],
     ) -> Self {
         let mut asm = Builder::default();
-        let block_labels: Vec<_> = (0..selected.blocks.len()).map(|_| asm.label()).collect();
-        let function_slots = selected
-            .functions
-            .iter()
-            .map(|function| function.source.index())
-            .max()
-            .map_or(0, |last| last + 1);
-        let mut function_labels = vec![None; function_slots];
-        for function in &selected.functions {
-            function_labels[function.source.index()] = Some(block_labels[function.entry.index()]);
-        }
+        let labels = Labels::new(selected, || asm.label());
         Self {
             selected,
             liveness,
@@ -166,8 +142,7 @@ impl<'a> Lowering<'a> {
                 callee_saved: &CALLEE_SAVED,
             },
             asm,
-            block_labels,
-            function_labels,
+            labels,
             folded: Vec::new(),
             pending_comparison: None,
             extracted_bit: None,
@@ -188,10 +163,12 @@ impl<'a> Lowering<'a> {
         self.tail_calls = self.tail_blocks();
         self.calls = self.calling_functions();
         self.saved = self.kept_for_callers(entry);
-        self.frames = self.layout_frames()?;
+        self.frames = self.code.frames(&self.saved, |words, _| {
+            words.next_multiple_of(2) * 8 < 1 << 24
+        })?;
         self.opened = self
             .code
-            .open_blocks(entry, |layout| self.needs_frame(layout));
+            .open_blocks(entry, &self.frames, |layout| self.needs_frame(layout));
         if let Some(slot) = self.selected.arguments {
             self.asm.data_address(ADDRESS_SCRATCH, slot);
             self.asm.store(MemWidth::B64, Reg::x(0), ADDRESS_SCRATCH, 0);
@@ -201,33 +178,30 @@ impl<'a> Lowering<'a> {
         }
         self.report_stack_overflow();
         self.ignore_broken_pipes();
-        let mut starts = vec![None; self.selected.blocks.len()];
-        for function in self.selected.functions.iter().rev() {
-            starts[function.entry.index()] = Some(function.source);
-        }
         for (at, &id) in self.order.iter().enumerate() {
             let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
             let next = self.order.get(at + 1).copied();
-            self.asm.bind(self.block_labels[layout.block.index()]);
+            let label = self.labels.blocks[layout.block.index()];
+            self.asm.bind(label);
             self.pending_comparison = None;
-            if let Some(function) = starts[layout.block.index()] {
-                let label = self.block_labels[layout.block.index()];
+            if let Some(function) = self.labels.starts[layout.block.index()] {
                 self.asm
                     .starts(faun_machine::ir::FunctionId::at(function.index()), label);
                 if self.opened[layout.block.index()] {
                     self.open_frame(function);
                 }
             }
-            self.emit_stores(layout.entry);
+            let owner = block.owner;
+            self.emit_stores(layout.entry, owner);
             for points in &layout.instructions {
-                self.emit_plan(&self.code.setup_moves(points)?, points.early);
-                self.emit_plan(&self.code.late_moves(points, Side::Before)?, points.late);
-                self.emit_instruction(points)?;
-                self.emit_plan(&self.code.late_moves(points, Side::After)?, points.late);
-                self.emit_stores(points.late);
+                self.emit_moves(self.code.setup_moves(points)?.moves(), owner);
+                self.emit_moves(self.code.late_moves(points, Side::Before)?.moves(), owner);
+                self.emit_instruction(points, owner)?;
+                self.emit_moves(self.code.late_moves(points, Side::After)?.moves(), owner);
+                self.emit_stores(points.late, owner);
             }
-            self.emit_plan(&self.code.moves_at(layout.terminator)?, layout.terminator);
+            self.emit_moves(self.code.moves_at(layout.terminator)?.moves(), owner);
             self.emit_terminator(layout, block.terminator, next, entry)?;
         }
         self.asm.finish()
@@ -395,7 +369,7 @@ impl<'a> Lowering<'a> {
                 let candidate = match (inst.opcode, inst.immediate) {
                     (Opcode::Monus, Immediate::Bits(bits)) => {
                         operands.get(1).copied().filter(|&value| {
-                            self.constant(value).is_some_and(|number| {
+                            self.code.constant(value).is_some_and(|number| {
                                 add_immediate(
                                     number & crate::machine::mask(RegisterWidth::for_bits(bits)),
                                 )
@@ -407,7 +381,7 @@ impl<'a> Lowering<'a> {
                         Opcode::Add | Opcode::Subtract | Opcode::Equal | Opcode::Below,
                         Immediate::Bits(bits),
                     ) => operands.get(1).copied().filter(|&value| {
-                        self.constant(value).is_some_and(|number| {
+                        self.code.constant(value).is_some_and(|number| {
                             let mask = crate::machine::mask(RegisterWidth::for_bits(bits));
                             let number = number & mask;
                             add_immediate(number).is_some()
@@ -417,7 +391,7 @@ impl<'a> Lowering<'a> {
                     }),
                     (Opcode::And | Opcode::Or | Opcode::Xor, Immediate::Bits(bits)) => {
                         operands.get(1).copied().filter(|&value| {
-                            self.constant(value).is_some_and(|number| {
+                            self.code.constant(value).is_some_and(|number| {
                                 logical_immediate(number, RegisterWidth::for_bits(bits)).is_some()
                             })
                         })
@@ -425,15 +399,16 @@ impl<'a> Lowering<'a> {
                     (Opcode::Multiply, _) => operands
                         .get(1)
                         .copied()
-                        .filter(|&value| self.constant(value).and_then(multiplier).is_some()),
-                    (Opcode::ShiftUp | Opcode::ShiftDown, _) => operands
-                        .get(1)
-                        .copied()
-                        .filter(|&value| self.constant(value).is_some_and(|number| number < 64)),
+                        .filter(|&value| self.code.constant(value).and_then(multiplier).is_some()),
+                    (Opcode::ShiftUp | Opcode::ShiftDown, _) => {
+                        operands.get(1).copied().filter(|&value| {
+                            self.code.constant(value).is_some_and(|number| number < 64)
+                        })
+                    }
                     (Opcode::Store, _) => operands
                         .get(1)
                         .copied()
-                        .filter(|&value| self.constant(value) == Some(0)),
+                        .filter(|&value| self.code.constant(value) == Some(0)),
                     _ => None,
                 };
                 if let Some(value) = candidate
@@ -446,21 +421,12 @@ impl<'a> Lowering<'a> {
         folded
     }
 
-    fn constant(&self, value: VReg) -> Option<u64> {
-        let definition = self.code.uses.definition(value)?;
-        let inst = self.selected.instructions[definition];
-        match (inst.opcode, inst.immediate) {
-            (Opcode::Constant, Immediate::Integer(number)) => Some(number),
-            _ => None,
-        }
-    }
-
     /// Finds the blocks that end in a tail call. Such a call becomes a jump, so
     /// the function doesn't have to save the link register for it.
     #[expect(clippy::too_many_lines, reason = "each condition a tail call keeps")]
     fn tail_blocks(&self) -> Vec<bool> {
-        let mut incoming = vec![false; self.function_labels.len()];
-        let mut results = vec![false; self.function_labels.len()];
+        let mut incoming = vec![false; self.labels.functions.len()];
+        let mut results = vec![false; self.labels.functions.len()];
         for block in &self.selected.blocks {
             for &id in &self.selected.order[block.instructions.range()] {
                 match self.selected.instructions[id].opcode {
@@ -514,7 +480,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn calling_functions(&self) -> Vec<bool> {
-        let mut calls = vec![false; self.function_labels.len()];
+        let mut calls = vec![false; self.labels.functions.len()];
         for (id, block) in self.selected.blocks.iter_enumerated() {
             let order = &self.selected.order[block.instructions.range()];
             let mut count = order
@@ -574,41 +540,8 @@ impl<'a> Lowering<'a> {
         found.min(width)
     }
 
-    fn layout_frames(&self) -> Result<Vec<Frame>, String> {
-        let areas = self.code.call_areas()?;
-        let orders = self.code.frame_orders(&self.saved);
-        let locals = self.code.locals();
-        areas
-            .iter()
-            .zip(orders)
-            .zip(locals)
-            .map(|((area, order), locals)| {
-                let locals = locals.div_ceil(8);
-                let words = u64::from(area.outgoing) + u64::from(locals) + u64::from(order.words());
-                let bytes = (words * 8).div_ceil(16) * 16;
-                if bytes >= 1 << 24 {
-                    return Err("aarch64 stack frame is too large".to_owned());
-                }
-                Ok(Frame {
-                    outgoing: area.outgoing,
-                    locals,
-                    order,
-                    bytes: u32::try_from(bytes).expect("a checked frame"),
-                    incoming: area.incoming,
-                })
-            })
-            .collect()
-    }
-
     fn frame_bytes(&self, owner: FunctionId) -> u32 {
-        self.frames[owner.index()].bytes
-    }
-
-    fn can_tail_call(&self, label: Label) -> bool {
-        self.function_labels
-            .iter()
-            .position(|&start| start == Some(label))
-            .is_some_and(|function| self.frames[function].incoming == 0)
+        self.frames[owner.index()].words.next_multiple_of(2) * 8
     }
 
     /// Returns the offset in the frame of a word in the area above the locals,
@@ -686,17 +619,11 @@ impl<'a> Lowering<'a> {
             .iter()
             .filter(|&&id| is_call(self.selected.instructions[id].opcode))
             .count();
-        self.frame_bytes(block.owner) == 0
-            || calls > usize::from(self.tail_calls[layout.block.index()])
+        calls > usize::from(self.tail_calls[layout.block.index()])
     }
 
-    fn emit_stores(&mut self, point: Point) {
-        let stores: Vec<_> = self.allocation.stores_at(point).collect();
-        if stores.is_empty() {
-            return;
-        }
-        let owner = self.code.owner_at(point);
-        for (reg, slot) in stores {
+    fn emit_stores(&mut self, point: Point, owner: FunctionId) {
+        for (reg, slot) in self.allocation.stores_at(point) {
             let offset = self.frame_offset(owner, slot);
             self.asm.store(MemWidth::B64, reg, Reg::SP, offset);
         }
@@ -704,12 +631,6 @@ impl<'a> Lowering<'a> {
 
     fn frame_offset(&self, owner: FunctionId, slot: FrameSlot) -> i64 {
         self.word_offset(owner, self.frames[owner.index()].order.slot(slot))
-    }
-
-    fn emit_plan(&mut self, plan: &MovePlan<Reg>, at: Point) {
-        if !plan.moves().is_empty() {
-            self.emit_moves(plan.moves(), self.code.owner_at(at));
-        }
     }
 
     fn emit_moves(&mut self, moves: &[PlannedMove], owner: FunctionId) {
@@ -757,7 +678,7 @@ impl<'a> Lowering<'a> {
         clippy::cognitive_complexity,
         reason = "predates the complexity limit and is still to split"
     )]
-    fn emit_instruction(&mut self, points: &InstPoints) -> Result<(), String> {
+    fn emit_instruction(&mut self, points: &InstPoints, owner: FunctionId) -> Result<(), String> {
         let inst = self.selected.instructions[points.instruction];
         let operands = &self.selected.operands[inst.operands.range()];
         let uses = &self.allocation.operands[inst.operands.range()];
@@ -776,7 +697,7 @@ impl<'a> Lowering<'a> {
         let right = |at: usize| -> Result<Result<Reg, u64>, String> {
             let value = operands[at];
             if self.folded[value.index()] {
-                Ok(Err(self.constant(value).expect("a folded constant")))
+                Ok(Err(self.code.constant(value).expect("a folded constant")))
             } else {
                 reg(at).map(Ok)
             }
@@ -828,7 +749,6 @@ impl<'a> Lowering<'a> {
                 });
             }
             (Opcode::FrameAddress, Immediate::Integer(offset)) => {
-                let owner = self.code.owner_at(points.late);
                 let outgoing = u64::from(self.frames[owner.index()].outgoing) * 8;
                 let offset = i64::try_from(outgoing + offset)
                     .map_err(|_| "aarch64 local is out of reach")?;
@@ -1109,7 +1029,6 @@ impl<'a> Lowering<'a> {
                 | Opcode::StoreOutgoing,
                 Immediate::Slot(slot),
             ) => {
-                let owner = self.code.owner_at(points.late);
                 let incoming = matches!(inst.opcode, Opcode::LoadIncoming | Opcode::StoreIncoming);
                 let offset = i64::from(slot) * 8
                     + if incoming {
@@ -1217,7 +1136,8 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::Call, Immediate::Function(callee)) => {
                 let target = self
-                    .function_labels
+                    .labels
+                    .functions
                     .get(callee.function.index())
                     .and_then(|label| *label)
                     .ok_or_else(|| format!("aarch64 call has no body for {callee:?}"))?;
@@ -1532,7 +1452,7 @@ impl<'a> Lowering<'a> {
             Terminator::Jump { target, .. } => {
                 self.emit_edge(layout.block, target)?;
                 if Some(target) != next {
-                    self.asm.jump(self.block_labels[target.index()]);
+                    self.asm.jump(self.labels.blocks[target.index()]);
                 }
             }
             Terminator::Branch {
@@ -1638,8 +1558,8 @@ impl<'a> Lowering<'a> {
                 };
                 let edges_are_empty = self.edge_is_empty(layout.block, then_target)?
                     && self.edge_is_empty(layout.block, else_target)?;
-                let then_label = self.block_labels[then_target.index()];
-                let else_label = self.block_labels[else_target.index()];
+                let then_label = self.labels.blocks[then_target.index()];
+                let else_label = self.labels.blocks[else_target.index()];
                 if Some(then_target) == next && edges_are_empty {
                     self.asm.push(jump(Way::False, else_label));
                 } else if Some(else_target) == next && edges_are_empty {
@@ -1668,7 +1588,7 @@ impl<'a> Lowering<'a> {
             } => {
                 let owner = self.selected.blocks[layout.block].owner;
                 if let Some(function) = becomes {
-                    let target = self.function_labels[function.index()]
+                    let target = self.labels.functions[function.index()]
                         .ok_or_else(|| format!("aarch64 tail call has no body for {function:?}"))?;
                     if self.opened[layout.block.index()] {
                         self.close_frame(owner);
@@ -1682,7 +1602,9 @@ impl<'a> Lowering<'a> {
                 } else {
                     let tail = if self.tail_calls[layout.block.index()] {
                         match self.asm.last() {
-                            Some(Inst::Call { target }) if self.can_tail_call(target) => {
+                            Some(Inst::Call { target })
+                                if self.labels.accepts_tail_call(target, &self.frames) =>
+                            {
                                 let at = self.asm.code.insts().len() - 1;
                                 self.asm.code.remove(at);
                                 Some(target)

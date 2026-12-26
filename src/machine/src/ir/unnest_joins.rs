@@ -108,12 +108,8 @@ impl Found {
                     self.joins.insert(results[0], join);
                     self.order.push(results[0]);
                 }
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    for arm in [then_region, else_region] {
+                branch @ Op::If { .. } => {
+                    for arm in branch.regions() {
                         self.outer.insert(arm, region);
                         self.region(source, arm);
                     }

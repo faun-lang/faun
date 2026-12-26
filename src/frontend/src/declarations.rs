@@ -41,6 +41,11 @@ pub struct Data {
 }
 
 impl Data {
+    pub(crate) fn constructor_names(&self) -> impl Iterator<Item = Symbol> {
+        let declared = self.constructors.iter().map(|found| found.name);
+        declared.chain(self.wrapper.iter().map(|wrapper| wrapper.constructor))
+    }
+
     /// Whether nothing says how its values are built.
     pub(crate) const fn is_opaque(&self) -> bool {
         self.constructors.is_empty() && self.wrapper.is_none()

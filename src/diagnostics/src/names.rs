@@ -728,7 +728,6 @@ impl NameError {
         )
     }
 
-    #[must_use]
     pub fn at(self, module: ModuleId, span: Span) -> PassError {
         if self.has_one_fix() {
             return Message::from(self).at(module, span).with_one_fix();
@@ -851,7 +850,6 @@ pub enum Foreign<'a> {
 
 /// Adds how Faun writes `foreign`. This is a help if it is sure to fit the
 /// code, and otherwise a note.
-#[must_use]
 #[expect(
     clippy::too_many_lines,
     reason = "one arm for each name that another language has"
@@ -921,7 +919,6 @@ fn uneven(name: &str) -> String {
 }
 
 /// Suggests `c.to_int()` for `Int.from_u8(c)`.
-#[must_use]
 pub fn conversion_method(value: Span, method: &str) -> Rewrite {
     Rewrite {
         help: "convert it".to_owned(),
@@ -931,7 +928,6 @@ pub fn conversion_method(value: Span, method: &str) -> Rewrite {
 
 /// Suggests `host.println!(…)` for `println!(…)`. `has_host` says whether
 /// `host` is in scope.
-#[must_use]
 pub fn host_effect(effect: &str, arguments: Span, has_host: bool) -> Rewrite {
     Rewrite {
         help: if has_host {
@@ -948,7 +944,6 @@ pub fn host_effect(effect: &str, arguments: Span, has_host: bool) -> Rewrite {
 
 /// Suggests `x.f(y)` for `f(x, y)`. `rest` is the code after the first argument
 /// and its comma, here `y)`.
-#[must_use]
 pub fn method_call(receiver: Span, method: &str, rest: &str) -> Rewrite {
     Rewrite {
         help: "call it as a method".to_owned(),

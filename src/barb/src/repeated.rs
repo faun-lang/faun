@@ -6,8 +6,7 @@
 //! a range, if the fold never uses it.
 
 use crate::{
-    Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, arithmetic, recognised::Recognised,
-    walk,
+    Atom, Body, Expr, ExprId, FnId, Operation, Program, arithmetic, recognised::Recognised, walk,
 };
 
 pub(super) fn reduce(p: &mut Program) {
@@ -55,7 +54,7 @@ impl Sum {
             };
             Some(Expr::Call(
                 f,
-                terms.store_atoms(args.into_iter().map(|i| Atom(Local::at(i)))),
+                terms.store_atoms(args.into_iter().map(Atom::at)),
             ))
         });
         p.replace_body(id, result);
@@ -68,9 +67,7 @@ fn repeated(p: &Program, known: &Recognised, id: FnId) -> Option<Sum> {
     let ty = p.params(id)[count];
     let (zero, succ) = arithmetic::natural(p, ty)?;
     let [done, step] = walk::split_arms(p, input.arms, zero, succ)?;
-    let Expr::Atom(Atom(state)) = p.expr(done.body.tail) else {
-        return None;
-    };
+    let Atom(state) = p.expr(done.body.tail).atom()?;
     let state = state.index();
     if !done.body.bindings.is_empty() || state == count || p.function(id).result != ty {
         return None;
@@ -117,12 +114,8 @@ fn advance(
     count: usize,
     state: usize,
 ) -> Option<(FnId, usize)> {
-    let Expr::Call(add, operands) = p.expr(one) else {
-        return None;
-    };
-    let Expr::Call(again, args) = p.expr(body.tail) else {
-        return None;
-    };
+    let (add, operands) = p.expr(one).call()?;
+    let (again, args) = p.expr(body.tail).call()?;
     if again != id {
         return None;
     }
@@ -139,9 +132,7 @@ fn advance(
             return None;
         }
     }
-    let &[Atom(x), Atom(y)] = p.atoms(operands) else {
-        return None;
-    };
+    let [Atom(x), Atom(y)] = p.operands(operands)?;
     if x.index() == state {
         Some((add, y.index()))
     } else if y.index() == state {

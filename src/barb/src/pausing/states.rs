@@ -6,11 +6,11 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::sites::{At, Site, Sites};
-use super::{Routines, constructors, has_no_values, local, only, stored};
+use super::{Routines, constructors, has_no_values, only, stored};
 use crate::constructor;
-use crate::copy::{self, Scope};
 use crate::walk;
 use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, TypeId};
+use crate::{Scope, copy};
 
 /// What may follow a value of one class.
 struct After {
@@ -35,7 +35,7 @@ struct States<'a> {
 
 /// The value given to what follows it, in the function that gives it.
 fn given() -> Atom {
-    local(1)
+    Atom::at(1)
 }
 
 /// What a copy is of: the function, the node of what its result is given to, and what a
@@ -76,7 +76,7 @@ pub(super) fn write(program: &mut Program, routines: &Routines, sites: Sites) {
         states.define_give(program, after);
     }
     // Resuming a task gives it the answer.
-    let args = stored(program, &[local(0), local(1)]);
+    let args = stored(program, &[Atom::at(0), Atom::at(1)]);
     let give = states.next(routines.pause.index()).give;
     let body = only(program, Expr::Call(give, args));
     program.replace_body(routines.resume, body);
@@ -191,14 +191,14 @@ impl States<'_> {
     fn define_copy(&self, program: &mut Program, id: FnId) {
         let body = program.function(id).body().expect("a waiting body");
         let arity = program.params(id).len();
-        let locals: Vec<Atom> = (0..arity).map(local).collect();
+        let locals: Vec<Atom> = (0..arity).map(Atom::at).collect();
         let copy = self.copies.get(&id).copied();
         let mut scope = Scope::at(arity + usize::from(copy.is_some()));
         let next = if copy.is_some() {
-            local(arity)
+            Atom::at(arity)
         } else {
             let end = self.next(id.index()).end.expect("a runner's end");
-            copy::push(program, &mut scope, Expr::Con(end, Range::EMPTY))
+            scope.push(program, Expr::Con(end, Range::EMPTY))
         };
         let source = Source {
             function: id,
@@ -206,7 +206,7 @@ impl States<'_> {
             absent: None,
         };
         let result = self.body(program, source, body, locals, &mut scope, next);
-        let body = copy::close(program, scope, result);
+        let body = scope.close(program, result);
         program.replace_body(copy.unwrap_or(id), body);
     }
 
@@ -230,7 +230,7 @@ impl States<'_> {
             arms.push(Arm { ctor, body });
         }
         let arms = program.terms.store_arms(&arms);
-        let body = only(program, Expr::Match(local(0), arms));
+        let body = only(program, Expr::Match(Atom::at(0), arms));
         program.replace_body(after.give, body);
     }
 
@@ -238,9 +238,9 @@ impl States<'_> {
     fn rest(&self, program: &mut Program, site: &Site) -> Body {
         let next = 2 + site.live.len();
         let mut scope = Scope::at(next + 1);
-        let mut locals = vec![local(0); site.locals.types.len()];
+        let mut locals = vec![Atom::at(0); site.locals.types.len()];
         for (at, &level) in site.live.iter().enumerate() {
-            locals[level] = local(2 + at);
+            locals[level] = Atom::at(2 + at);
         }
         let read: Vec<usize> = walk::within(program, site.rest)
             .flat_map(|id| walk::operands(program, id).collect::<Vec<_>>())
@@ -250,7 +250,7 @@ impl States<'_> {
             if let Some(value) = literal
                 && read.contains(&level)
             {
-                locals[level] = copy::push(program, &mut scope, Expr::Static(*value));
+                locals[level] = scope.push(program, Expr::Static(*value));
             }
         }
         *locals.last_mut().expect("the bound local") = given();
@@ -259,8 +259,15 @@ impl States<'_> {
             node: site.outer,
             absent: site.alone,
         };
-        let result = self.body(program, source, site.rest, locals, &mut scope, local(next));
-        copy::close(program, scope, result)
+        let result = self.body(
+            program,
+            source,
+            site.rest,
+            locals,
+            &mut scope,
+            Atom::at(next),
+        );
+        scope.close(program, result)
     }
 
     /// Writes `body` with its result given to `next`.
@@ -282,7 +289,7 @@ impl States<'_> {
                 kept.push(next);
                 let kept = stored(program, &kept);
                 let place = Expr::Con(self.constructor(at, site), kept);
-                let next = copy::push(program, scope, place);
+                let next = scope.push(program, place);
                 return self.tail(program, source.at(site.node), expr, &locals, scope, next);
             }
             let value = copy::expr(program, expr, &locals, scope, None);
@@ -312,11 +319,11 @@ impl States<'_> {
             if let Expr::Call(callee, _) = program.expr(expr)
                 && never_returns(program, callee)
             {
-                return copy::push(program, scope, Expr::Match(value, Range::EMPTY));
+                return scope.push(program, Expr::Match(value, Range::EMPTY));
             }
             let args = stored(program, &[next, value]);
             let give = self.next(source.node).give;
-            return copy::push(program, scope, Expr::Call(give, args));
+            return scope.push(program, Expr::Call(give, args));
         }
         match program.expr(expr) {
             Expr::Call(callee, args) => {
@@ -326,20 +333,18 @@ impl States<'_> {
             }
             Expr::Match(on, arms) => {
                 let on = locals[on.0.index()];
-                let mut rebuilt = Vec::new();
-                for arm in program.arms(arms).to_vec() {
-                    let level = scope.level;
+                let mut rebuilt = program.arms(arms).to_vec();
+                for arm in &mut rebuilt {
+                    let level = scope.level();
                     let ctor = arm.ctor;
-                    let body = if on == given() && source.absent == Some(ctor) {
+                    arm.body = if on == given() && source.absent == Some(ctor) {
                         let answer = stored(program, &[on]);
                         only(program, Expr::Call(self.never, answer))
                     } else {
-                        self.arm(program, source, arm, locals.to_vec(), level, next)
+                        self.arm(program, source, *arm, locals.to_vec(), level, next)
                     };
-                    rebuilt.push(Arm { ctor, body });
                 }
-                let arms = program.terms.store_arms(&rebuilt);
-                copy::push(program, scope, Expr::Match(on, arms))
+                scope.match_(program, on, &rebuilt)
             }
             _ => unreachable!("only a call or a match waits"),
         }
@@ -355,10 +360,10 @@ impl States<'_> {
         next: Atom,
     ) -> Body {
         let fields = program.fields(arm.ctor).len();
-        locals.extend((0..fields).map(|at| local(level + at)));
+        locals.extend((0..fields).map(|at| Atom::at(level + at)));
         let mut scope = Scope::at(level + fields);
         let result = self.body(program, source, arm.body, locals, &mut scope, next);
-        copy::close(program, scope, result)
+        scope.close(program, result)
     }
 
     /// A pause returns with what is next. Any other call that waits is of the copy.
@@ -372,24 +377,24 @@ impl States<'_> {
     ) -> Atom {
         if callee == self.routines.pause {
             let paused = stored(program, &[args[0], next]);
-            return copy::push(program, scope, Expr::Con(self.routines.paused, paused));
+            return scope.push(program, Expr::Con(self.routines.paused, paused));
         }
         args.push(if never_returns(program, callee) {
             let end = self.next(callee.index()).end;
             let end = Expr::Con(end.expect("a call that never returns"), Range::EMPTY);
-            copy::push(program, scope, end)
+            scope.push(program, end)
         } else {
             next
         });
         let args = stored(program, &args);
-        copy::push(program, scope, Expr::Call(self.copies[&callee], args))
+        scope.push(program, Expr::Call(self.copies[&callee], args))
     }
 }
 
 /// `never(answer)`, which nothing calls as the program runs and which calls itself.
 fn declare_never(program: &mut Program, answer: TypeId, step: TypeId) -> FnId {
     let id = program.declare("never", &[answer], step);
-    let args = stored(program, &[local(0)]);
+    let args = stored(program, &[Atom::at(0)]);
     let body = only(program, Expr::Call(id, args));
     program.replace_body(id, body);
     id

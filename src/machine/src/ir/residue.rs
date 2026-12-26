@@ -192,7 +192,7 @@ impl<'a> Count<'a> {
     fn function(&mut self, function: &Function, body: RegionId) {
         let program = self.program;
         self.region(body);
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         if let [Op::Call { args, .. }] = *program.ops(body)
             && program.values(args) == params
             && function.params.len() == params.len()
@@ -361,7 +361,7 @@ impl<'a> Count<'a> {
 
     fn carried(&mut self, body: RegionId) {
         let program = self.program;
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         let mut passed_back = vec![0; params.len()];
         let rounds = program.exits(body, Exit::Continue);
         for values in &rounds {

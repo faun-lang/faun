@@ -133,26 +133,14 @@ fn looped(program: &Program) -> Vec<RegionId> {
 fn tested(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
     let mut tested = HashSet::default();
     for op in &program.ops {
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = *op
-        else {
+        let Some((condition, arms)) = op.branch() else {
             continue;
         };
         tested.insert(condition);
-        if let Some(Op::Compare {
-            left,
-            right,
-            relation,
-        }) = defined.op(condition)
-        {
+        if let Some((relation, [left, right])) = defined.op(condition).and_then(Op::comparison) {
             // A minimum or maximum only uses the operands as data. It has no
             // control flow that an earlier branch could jump into.
-            if relation == Relation::Less
-                && picks_operands(program, [then_region, else_region], left, right)
-            {
+            if relation == Relation::Less && picks_operands(program, arms, left, right) {
                 continue;
             }
             tested.extend([left, right]);
@@ -166,19 +154,14 @@ fn include_yields(program: &Program, mut tested: HashSet<ValueId>) -> HashSet<Va
     loop {
         let before = tested.len();
         for (op, results) in program.ops.iter().zip(&program.results) {
-            let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            else {
+            let Some((_, arms)) = op.branch() else {
                 continue;
             };
             for (at, result) in program.values(*results).iter().enumerate() {
                 if !tested.contains(result) {
                     continue;
                 }
-                for arm in [then_region, else_region] {
+                for arm in arms {
                     if let Some(values) = program.yielded(arm) {
                         tested.insert(values[at]);
                     }
@@ -211,11 +194,7 @@ fn is_distance(
     condition: ValueId,
     arms: [RegionId; 2],
 ) -> bool {
-    let Some(Op::Compare {
-        left,
-        right,
-        relation: Relation::Less,
-    }) = defined.op(condition)
+    let Some((Relation::Less, [left, right])) = defined.op(condition).and_then(Op::comparison)
     else {
         return false;
     };
@@ -253,12 +232,8 @@ fn is_loaded(program: &Program, defined: &Definitions<'_>, value: ValueId) -> bo
             | Op::Convert { .. }
             | Op::Select { .. }
             | Op::Shift { .. } => program.operands(&op).collect(),
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => [then_region, else_region]
-                .into_iter()
+            branch @ Op::If { .. } => branch
+                .regions()
                 .filter_map(|arm| Some(program.yielded(arm)?[result]))
                 .collect(),
             _ => continue,
@@ -287,12 +262,7 @@ impl Pass for Choices<'_> {
         {
             return true;
         }
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = op
-        else {
+        let Some((condition, [then_region, else_region])) = op.branch() else {
             return false;
         };
         if !self.chosen.contains(&condition) {
@@ -328,9 +298,7 @@ impl Choices<'_> {
         let chosen = self.choices(rebuild, b, condition, &leaving);
         match leaving.exit {
             None => {
-                for (&result, value) in results.iter().zip(chosen) {
-                    rebuild.stands_for(result, value);
-                }
+                rebuild.stand(results, &chosen);
             }
             Some(exit) => b.leave(exit, &chosen),
         }

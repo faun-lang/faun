@@ -8,8 +8,8 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::copy::{self, Scope};
-use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, TypeId};
+use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Program, TypeId};
+use super::{Scope, copy};
 
 const COPIES: usize = 8;
 /// The limit on the size of a copy times the number of constructions that it
@@ -193,7 +193,7 @@ impl Unbuilt<'_> {
         }
         for (expr, copy, args) in self.redirects.drain(..) {
             if self.origins.contains_key(&copy) {
-                let args = self.program.terms.store_atoms(args.into_iter());
+                let args = self.program.terms.store_atoms(args);
                 self.program.write(expr, Expr::Call(copy, args));
             }
         }
@@ -327,12 +327,12 @@ impl Unbuilt<'_> {
                 built(self.program, shape, &mut taken, &mut scope)
             } else {
                 taken += 1;
-                Atom(Local::at(taken - 1))
+                Atom::at(taken - 1)
             };
             locals.push(local);
         }
         let result = copy::into(self.program, body, locals, &mut scope, None);
-        let written = copy::close(self.program, scope, result);
+        let written = scope.close(self.program, result);
         self.program.replace_body(copy, written);
         Some(copy)
     }
@@ -410,10 +410,9 @@ fn built(program: &mut Program, shape: &Shape, next: &mut usize, scope: &mut Sco
                 built(program, inner, next, scope)
             } else {
                 *next += 1;
-                Atom(Local::at(*next - 1))
+                Atom::at(*next - 1)
             }
         })
         .collect();
-    let fields = program.terms.store_atoms(fields.into_iter());
-    copy::push(program, scope, Expr::Con(shape.ctor, fields))
+    scope.con(program, shape.ctor, fields)
 }

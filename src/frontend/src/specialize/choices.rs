@@ -25,21 +25,14 @@ impl Specializer<'_> {
         let mut next = self.test_locals;
         let mut rows = Vec::new();
         for row in t::Pattern::rows(patterns) {
-            let mut tests = Vec::new();
-            let patterns = row
-                .iter()
-                .zip(types)
-                .map(|(pattern, ty)| {
-                    let tested = PatternTests {
-                        next: &mut next,
-                        tests: &mut tests,
-                    };
-                    self.tested(site, pattern, *ty, tested)
-                })
-                .collect::<Result<_, _>>()?;
+            let mut row_tests = PatternTests {
+                next: &mut next,
+                tests: Vec::new(),
+            };
+            let patterns = self.tested_parts(site, &row, types, &mut row_tests)?;
             rows.push(ParameterRow {
                 patterns,
-                guard: self.joined(site.module, site.span, tests, guard.cloned()),
+                guard: self.joined(site, row_tests.tests, guard.cloned()),
             });
         }
         self.test_locals = next;
@@ -80,10 +73,7 @@ impl Specializer<'_> {
     ) -> Result<Body, PassError> {
         let mut bindings = Vec::with_capacity(written.len());
         for (at, t::Binding { pattern, value, .. }) in written.iter().enumerate() {
-            let site = ModuleSite {
-                module,
-                span: value.span,
-            };
+            let site = ModuleSite::new(module, value.span);
             let value = self.expr(module, value, substitution)?;
             if !self.tells_apart(pattern, value.ty).or_defect_at(site)? {
                 bindings.push(Binding {
@@ -97,12 +87,7 @@ impl Specializer<'_> {
             // bind the value first.
             let whole = h::LocalId(self.test_locals);
             self.test_locals += 1;
-            let subject = Expr {
-                module,
-                span: value.span,
-                ty: value.ty,
-                kind: ExprKind::Local(whole),
-            };
+            let subject = Expr::local(ModuleSite::new(module, value.span), value.ty, whole);
             let rows = self.guarded_rows(site, pattern, value.ty, None)?;
             bindings.push(Binding {
                 pattern: Pattern::Bind(whole),
@@ -110,12 +95,7 @@ impl Specializer<'_> {
             });
             let rest = self.lines(module, &written[at + 1..], result, substitution, target)?;
             let (span, ty) = (rest.result.span, rest.result.ty);
-            let expr = |kind| Expr {
-                module,
-                span,
-                ty,
-                kind,
-            };
+            let expr = |kind| Expr::new(ModuleSite::new(module, span), ty, kind);
             let body = expr(ExprKind::Block(Box::new(rest)));
             return Ok(Body {
                 bindings,
@@ -124,10 +104,7 @@ impl Specializer<'_> {
         }
         let result = match target {
             Some(target) => {
-                let site = ModuleSite {
-                    module,
-                    span: result.span,
-                };
+                let site = ModuleSite::new(module, result.span);
                 self.widened(module, result, substitution, target)
                     .or_defect_at(site)?
             }

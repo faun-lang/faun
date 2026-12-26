@@ -53,29 +53,12 @@ impl Definitions<'_> {
         condition: ValueId,
         [first, rest]: [RegionId; 2],
     ) -> Option<(ValueId, u64, u64)> {
-        let Op::Compare {
-            relation: Relation::Less,
-            left,
-            right,
-        } = self.op(condition)?
-        else {
+        let Some((Relation::Less, [left, right])) = self.op(condition)?.comparison() else {
             return None;
         };
         let nested = self.just_yields(rest, true)?;
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = self.op(nested)?
-        else {
-            return None;
-        };
-        let Op::Compare {
-            relation: Relation::Less,
-            left: a,
-            right: b,
-        } = self.op(condition)?
-        else {
+        let (condition, [then_region, else_region]) = self.op(nested)?.branch()?;
+        let Some((Relation::Less, [a, b])) = self.op(condition)?.comparison() else {
             return None;
         };
         if self.number(self.just_yields(first, false)?) != Some(0)

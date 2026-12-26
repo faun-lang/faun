@@ -5,14 +5,14 @@
 //! round, such as allocating large naturals. Only innermost loops are split,
 //! because the test runs once for each time the loop starts.
 
-use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::{Comparison, Recognised};
 use super::scoped::{self, Origin};
 use super::{
-    Arm, Atom, Body, ConstId, ConstantView, Expr, ExprId, FnId, Intrinsic, Local, Operation,
-    Program, Range, SequenceOperation, TypeShape, type_shape, walk,
+    Arm, Atom, Body, ConstId, ConstantView, Expr, ExprId, FnId, Intrinsic, Operation, Program,
+    Range, SequenceOperation, TypeShape, type_shape, walk,
 };
+use super::{Scope, copy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Counted {
@@ -130,7 +130,7 @@ fn redirect_calls(
         }
         let arity = split.params(id).len();
         let known = known_arguments(split, FunctionBody::new(id, body));
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..arity).map(Atom::at).collect();
         let mut edit = |program: &mut Program, scope: &mut Scope, from: ExprId, expr: Expr| {
             let Expr::Call(callee, args) = expr else {
                 return expr;
@@ -179,7 +179,7 @@ fn redirected(
 
 fn copied(split: &mut Program, walk: &Walk) -> FunctionBody {
     let arity = split.params(walk.id).len();
-    let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+    let locals = (0..arity).map(Atom::at).collect();
     let mut edit = |_: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
         Expr::Call(callee, args) if callee == walk.id => Expr::Call(walk.copy, args),
         Expr::Call(..) | Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) | Expr::Match(..) => expr,
@@ -193,12 +193,12 @@ fn copied(split: &mut Program, walk: &Walk) -> FunctionBody {
 
 fn dispatch(split: &mut Program, walk: &Walk) -> FunctionBody {
     let arity = split.params(walk.id).len();
-    let params: Vec<Atom> = (0..arity).map(|at| Atom(Local::at(at))).collect();
+    let params: Vec<Atom> = (0..arity).map(Atom::at).collect();
     let tests: Vec<&Test> = walk.tests.iter().collect();
     let mut scope = Scope::at(arity);
     let result = build_dispatch(split, &mut scope, walk, &tests, &params);
-    let result = copy::push(split, &mut scope, result);
-    FunctionBody::new(walk.dispatch, copy::close(split, scope, result))
+    let result = scope.push(split, result);
+    FunctionBody::new(walk.dispatch, scope.close(split, result))
 }
 
 struct Walk {
@@ -265,19 +265,16 @@ fn build_dispatch(
     let Some((test, rest)) = tests.split_first() else {
         return Expr::Call(walk.copy, operands);
     };
-    let bound = copy::push(program, scope, Expr::Static(test.bound));
+    let bound = scope.push(program, Expr::Static(test.bound));
     let Comparison { callee, yes, no } = test.less;
-    let compared = program
-        .terms
-        .store_atoms([args[test.at], bound].into_iter());
-    let below = copy::push(program, scope, Expr::Call(callee, compared));
-    let mut inner = Scope::at(scope.level);
+    let below = scope.call(program, callee, [args[test.at], bound]);
+    let mut inner = Scope::at(scope.level());
     let result = build_dispatch(program, &mut inner, walk, rest, args);
-    let result = copy::push(program, &mut inner, result);
-    let yes_body = copy::close(program, inner, result);
+    let result = inner.push(program, result);
+    let yes_body = inner.close(program, result);
     let tail = match walk.fails {
         Some(fail) => {
-            let none = program.terms.store_atoms(std::iter::empty());
+            let none = program.terms.store_atoms([]);
             program.terms.push(Expr::Call(fail, none))
         }
         None => program.terms.push(Expr::Call(walk.id, operands)),

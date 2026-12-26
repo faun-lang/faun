@@ -289,7 +289,7 @@ impl<'a> Walk<'a> {
     }
 
     fn params(&self) -> &'a [ValueId] {
-        self.source.values(self.source.region(self.body()).params)
+        self.source.params(self.body())
     }
 
     fn arm(&mut self, path: usize, instruction: usize, arm: Arm) -> usize {
@@ -407,7 +407,7 @@ impl<'a> Walk<'a> {
             }
             Op::Loop { body, .. } => {
                 self.loops.insert(body, at);
-                let params = source.values(source.region(body).params);
+                let params = source.params(body);
                 for (index, &param) in params.iter().enumerate() {
                     self.defs.insert(param, Def::Carried(body, index));
                     self.homes.insert(param, Some(body));
@@ -548,14 +548,11 @@ impl<'a> Walk<'a> {
                     shape,
                     ..
                 } if read == buffer => Some(shape),
-                Op::BufferReplace { operands, shape }
-                | Op::BufferPush { operands, shape }
-                | Op::BufferAppend { operands, shape }
-                    if self.source.values(operands)[0] == buffer =>
-                {
-                    Some(shape)
-                }
-                _ => None,
+                op => self
+                    .source
+                    .buffer_write(op)
+                    .filter(|write| write.slice.buffer == buffer)
+                    .map(|write| write.shape),
             })
     }
 
@@ -577,7 +574,7 @@ impl<'a> Walk<'a> {
             if self.passes(entered, site, &carried, &mut known) {
                 continue;
             }
-            let param = self.source.values(self.source.region(body).params)[index];
+            let param = self.source.params(body)[index];
             let by = self.rewrite(param);
             let (at, shape) = slices[&(body, index)];
             found
@@ -856,13 +853,9 @@ impl<'a> Walk<'a> {
         carried: &Carried,
         known: &mut Fresh,
     ) -> Option<ValueId> {
-        let (Op::BufferReplace { operands, shape }
-        | Op::BufferPush { operands, shape }
-        | Op::BufferAppend { operands, shape }) = instruction.op
-        else {
-            return None;
-        };
-        let buffer = self.source.values(operands)[0];
+        let write = self.source.buffer_write(instruction.op)?;
+        let buffer = write.slice.buffer;
+        let shape = write.shape;
         let alone = self.fresh(buffer, carried, known) && self.moved(buffer, instruction.site);
         (alone && (plain(shape) || matches!(instruction.op, Op::BufferReplace { .. })))
             .then_some(buffer)
@@ -1029,11 +1022,7 @@ impl<'a> Walk<'a> {
     /// least of `len` and another value, as an update clamps it, that
     /// other value, since a replacement is only ever within the sequence.
     fn clamped(&self, index: ValueId, len: ValueId) -> ValueId {
-        let Some(Op::If {
-            then_region,
-            else_region,
-            ..
-        }) = self.definition(index)
+        let Some((_, [then_region, else_region])) = self.definition(index).and_then(Op::branch)
         else {
             return index;
         };
@@ -1074,7 +1063,7 @@ impl<'a> Walk<'a> {
         let source = self.source;
         let mut slices = HashMap::default();
         for (body, index) in self.loop_buffers() {
-            let params = source.values(source.region(body).params);
+            let params = source.params(body);
             let param = params[index];
             let grows = || {
                 self.writes(param, |op| {
@@ -1103,7 +1092,7 @@ impl<'a> Walk<'a> {
     /// for the loop to take, so it is never unshared.
     fn loop_buffers(&self) -> impl Iterator<Item = (RegionId, usize)> + '_ {
         self.loops.keys().flat_map(|&body| {
-            let params = self.source.values(self.source.region(body).params);
+            let params = self.source.params(body);
             params
                 .iter()
                 .zip(self.borrows.of_loop(body))
@@ -1124,20 +1113,14 @@ impl<'a> Walk<'a> {
         let buffer = params[index];
         let position = |value: ValueId| params.iter().position(|&param| param == value);
         let mut named: [Option<usize>; 2] = [None, None];
-        for operands in self
-            .ops
-            .iter()
-            .filter_map(|instruction| match instruction.op {
-                Op::BufferPush { operands, .. }
-                | Op::BufferAppend { operands, .. }
-                | Op::BufferReplace { operands, .. } => {
-                    let operands = self.source.values(operands);
-                    (operands[0] == buffer).then_some([operands[1], operands[2]])
-                }
-                _ => None,
-            })
-        {
-            for (known, operand) in named.iter_mut().zip(operands) {
+        for instruction in &self.ops {
+            let Some(write) = self.source.buffer_write(instruction.op) else {
+                continue;
+            };
+            if write.slice.buffer != buffer {
+                continue;
+            }
+            for (known, operand) in named.iter_mut().zip([write.slice.start, write.slice.len]) {
                 let Some(at) = position(operand) else {
                     continue;
                 };
@@ -1169,7 +1152,7 @@ impl<'a> Walk<'a> {
     /// holds where its list starts. Copying the buffer on entry would then
     /// read a list that is not there, and write zero over the number.
     fn is_always_a_slice(&self, body: RegionId, slice: Slice) -> bool {
-        let params = self.source.values(self.source.region(body).params);
+        let params = self.source.params(body);
         let [buffer, start, len] = [slice.buffer, slice.start, slice.len].map(|at| params[at]);
         let reads: Vec<Site> = self
             .ops
@@ -1212,7 +1195,7 @@ impl<'a> Walk<'a> {
             let (Some(at), Some(from)) = (place(buffer), place(start)) else {
                 return false;
             };
-            let params = self.source.values(self.source.region(body).params);
+            let params = self.source.params(body);
             return self
                 .slice(params, at)
                 .is_some_and(|slice| slice.start == from && self.is_always_a_slice(body, slice));
@@ -1268,13 +1251,12 @@ impl<'a> Walk<'a> {
 
     /// Whether an instruction `kind` says of writes `buffer`.
     fn writes(&self, buffer: ValueId, kind: impl Fn(Op) -> bool) -> bool {
-        self.ops.iter().any(|instruction| match instruction.op {
-            op @ (Op::BufferPush { operands, .. }
-            | Op::BufferAppend { operands, .. }
-            | Op::BufferReplace { operands, .. }) => {
-                kind(op) && self.source.values(operands)[0] == buffer
-            }
-            _ => false,
+        self.ops.iter().any(|instruction| {
+            kind(instruction.op)
+                && self
+                    .source
+                    .buffer_write(instruction.op)
+                    .is_some_and(|write| write.slice.buffer == buffer)
         })
     }
 
@@ -1286,7 +1268,7 @@ impl<'a> Walk<'a> {
     /// Whether no iteration passes on the buffer as it came. A loop that
     /// may never write its buffer is not worth a copy on entry.
     fn changes_every_round(&self, body: RegionId, index: usize) -> bool {
-        let param = self.source.values(self.source.region(body).params)[index];
+        let param = self.source.params(body)[index];
         let mut rounds = self.continues.get(&body).into_iter().flatten();
         rounds.all(|round| round.values[index] != param)
     }

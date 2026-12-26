@@ -282,6 +282,22 @@ pub(crate) struct Function<F: Phase = Callable> {
     pub(crate) definition: Definition<F>,
 }
 
+impl<F: Phase> Function<F> {
+    /// External providers have no clauses to visit.
+    pub(crate) const fn clauses(&self) -> &[Clause<F>] {
+        match &self.definition {
+            Definition::Body(clauses) => clauses.as_slice(),
+            Definition::External(_) => &[],
+        }
+    }
+
+    pub(crate) fn for_each_expr<'a>(&'a self, mut visit: impl FnMut(&'a Expr<F>)) {
+        for expression in self.clauses().iter().flat_map(Clause::exprs) {
+            expression.for_each_within(&mut visit);
+        }
+    }
+}
+
 /// An external provider has no body, even if a body could have no clauses.
 #[derive(Clone, Debug)]
 pub(crate) enum Definition<F: Phase = Callable> {
@@ -409,11 +425,21 @@ pub(crate) struct Expr<F: Phase = Callable> {
 }
 
 impl<F: Phase> Expr<F> {
-    pub(crate) const fn site(&self) -> ModuleSite {
-        ModuleSite {
-            module: self.module,
-            span: self.span,
+    pub(crate) const fn new(site: ModuleSite, ty: Type, kind: ExprKind<F>) -> Self {
+        Self {
+            module: site.module,
+            span: site.span,
+            ty,
+            kind,
         }
+    }
+
+    pub(crate) const fn local(site: ModuleSite, ty: Type, local: h::LocalId) -> Self {
+        Self::new(site, ty, ExprKind::Local(local))
+    }
+
+    pub(crate) const fn site(&self) -> ModuleSite {
+        ModuleSite::new(self.module, self.span)
     }
 
     /// Visits children in evaluation order.
@@ -630,7 +656,11 @@ impl Specializer<'_> {
         for written in literals {
             if self.package.contains(&written.module) {
                 let ty = Type::named(written.ty, Vec::new());
-                self.literal(written.module, written.span, &written.numeral, ty)?;
+                self.literal(
+                    ModuleSite::new(written.module, written.span),
+                    &written.numeral,
+                    ty,
+                )?;
             }
         }
         Ok(())
@@ -684,9 +714,9 @@ fn root_signature(function: &t::Function, cx: &Context) -> Result<Signature, Pas
     // at the empty type suffices. An unconstrained row tail closes to its
     // empty row. A value is not generic, so a variable that no use of it
     // decides is `Nat`, as in `Specializer::site_type`.
-    let mut ordinary = Vec::new();
-    ordinary_variables(&scheme.ty, &mut ordinary);
-    let placeholder = ordinary
+    let placeholder = scheme
+        .ty
+        .ordinary_variables()
         .into_iter()
         .map(|variable| {
             let ty = if scheme.variables.contains(&variable) {
@@ -718,7 +748,15 @@ fn has_function(ty: Type) -> bool {
 
 struct PatternTests<'a> {
     next: &'a mut u32,
-    tests: &'a mut Vec<Expr>,
+    tests: Vec<Expr>,
+}
+
+impl PatternTests<'_> {
+    const fn fresh(&mut self) -> h::LocalId {
+        let local = h::LocalId(*self.next);
+        *self.next = self.next.checked_add(1).expect("fewer than 2^32 locals");
+        local
+    }
 }
 
 struct Conversion<'a> {
@@ -795,34 +833,6 @@ fn convert_pattern(pattern: &t::Pattern) -> Pattern {
     }
 }
 
-fn ordinary_variables(ty: &Ty, output: &mut Vec<TypeVariable>) {
-    if !ty.has_variables() {
-        return;
-    }
-    let tail = |tail: Option<Ty>| tail.filter(|tail| tail.as_variable().is_none());
-    let parts: Vec<Ty> = match ty.view() {
-        View::Var(_) | View::Rigid(_) => {
-            output.extend(ty.as_variable());
-            return;
-        }
-        View::Named(_, parts) | View::Tuple(parts) => parts.to_vec(),
-        View::Function(parameters, result) => parameters.iter().copied().chain([result]).collect(),
-        View::Variants(tags, rest) => tags
-            .iter()
-            .flat_map(|(_, fields)| fields.iter().copied())
-            .chain(tail(rest))
-            .collect(),
-        View::Record(fields, rest) => fields
-            .iter()
-            .map(|(_, field)| *field)
-            .chain(tail(rest))
-            .collect(),
-    };
-    for part in &parts {
-        ordinary_variables(part, output);
-    }
-}
-
 fn concrete_scheme(scheme: &InferredScheme, symbols: &Symbols) -> Result<Type, Defect> {
     if !scheme.variables.is_empty() {
         return Err(defect("an entry has a polymorphic type"));
@@ -862,6 +872,13 @@ fn substituted(
             .map(|ty| substitute_type(ty, substitution, symbols))
             .collect()
     };
+    let row_tail = |tail: Option<Ty>, empty: fn() -> Type| -> Result<Type, Defect> {
+        let Some(tail) = tail else { return Ok(empty()) };
+        if let Some(variable) = tail.as_variable() {
+            return Ok(substitution.get(&variable).copied().unwrap_or_else(empty));
+        }
+        substitute_type(&tail, substitution, symbols)
+    };
     match ty.view() {
         View::Var(_) | View::Rigid(_) => ty
             .as_variable()
@@ -879,16 +896,7 @@ fn substituted(
                 .iter()
                 .map(|(label, fields)| Ok((*label, all(fields)?)))
                 .collect::<Result<Vec<_>, Defect>>()?;
-            let rest = match tail {
-                None => Type::empty(),
-                Some(tail) => match tail.as_variable() {
-                    Some(variable) => substitution
-                        .get(&variable)
-                        .copied()
-                        .unwrap_or_else(Type::empty),
-                    None => substitute_type(&tail, substitution, symbols)?,
-                },
-            };
+            let rest = row_tail(tail, Type::empty)?;
             let TypeKind::Variants(more) = rest.kind() else {
                 return Err(defect("the rest of a tag row is not a row"));
             };
@@ -900,14 +908,7 @@ fn substituted(
                 .iter()
                 .map(|(name, ty)| Ok((*name, substitute_type(ty, substitution, symbols)?)))
                 .collect::<Result<Vec<_>, Defect>>()?;
-            let empty = || Type::new(TypeKind::Record(Vec::new()));
-            let rest = match tail {
-                None => empty(),
-                Some(tail) => match tail.as_variable() {
-                    Some(variable) => substitution.get(&variable).copied().unwrap_or_else(empty),
-                    None => substitute_type(&tail, substitution, symbols)?,
-                },
-            };
+            let rest = row_tail(tail, || Type::new(TypeKind::Record(Vec::new())))?;
             let TypeKind::Record(more) = rest.kind() else {
                 return Err(defect("the rest of a record is not a record"));
             };

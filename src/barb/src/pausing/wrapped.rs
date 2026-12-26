@@ -1,8 +1,8 @@
 //! One type for the results of tasks that differ.
 
-use super::{constructors, local, only, provided, stored};
+use super::{constructors, only, provided, stored};
 use crate::constructor;
-use crate::{Arm, Body, CtorId, Expr, FnId, Program, TypeId};
+use crate::{Arm, Atom, Body, CtorId, Expr, FnId, Program, TypeId};
 
 /// Makes the type that `wrap` returns the sum of every type that is wrapped, and writes
 /// `wrap` and `unwrap` of each.
@@ -31,7 +31,7 @@ pub(super) fn define(program: &mut Program) {
     };
     for id in wraps {
         let ctor = of(program, program.params(id)[0]);
-        let args = stored(program, &[local(0)]);
+        let args = stored(program, &[Atom::at(0)]);
         let body = only(program, Expr::Con(ctor, args));
         program.replace_body(id, body);
     }
@@ -48,15 +48,15 @@ fn unwrapping(program: &mut Program, unwrap: FnId, wrapped: TypeId, wanted: Ctor
     let mut arms = Vec::new();
     for ctor in ctors {
         let result = if ctor == wanted {
-            Expr::Atom(local(1))
+            Expr::Atom(Atom::at(1))
         } else {
-            Expr::Call(unwrap, stored(program, &[local(0)]))
+            Expr::Call(unwrap, stored(program, &[Atom::at(0)]))
         };
         let body = only(program, result);
         arms.push(Arm { ctor, body });
     }
     let arms = program.terms.store_arms(&arms);
-    only(program, Expr::Match(local(0), arms))
+    only(program, Expr::Match(Atom::at(0), arms))
 }
 
 /// Gives the type a constructor around each of `kept`.

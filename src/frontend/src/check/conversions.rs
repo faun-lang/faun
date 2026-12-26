@@ -443,9 +443,7 @@ impl Checker<'_> {
             };
             return (is_value && !differ(from, value)).then_some(Conversion::WrapInOk);
         }
-        let View::Named(owner, _) = to.view() else {
-            return None;
-        };
+        let owner = to.name()?;
         let constructor = *self.env.record_wrappers.get(&owner)?;
         let View::Function(&[record], _) = self.env.constructors.get(&constructor)?.ty.view()
         else {

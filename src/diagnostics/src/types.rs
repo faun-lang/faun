@@ -9,7 +9,6 @@ pub(crate) const MISMATCHED: &str = "mismatched types";
 
 const UNIT_BLOCK_NOTE: &str = "a block ending in a binding or an early-return line returns `{}`";
 
-#[must_use]
 pub fn mismatch(types: Types) -> Message {
     Message::new(MISMATCHED).types(types)
 }
@@ -50,12 +49,10 @@ impl Conflict {
     }
 }
 
-#[must_use]
 pub fn conflict(conflict: Conflict) -> Message {
     Message::new(conflict.text())
 }
 
-#[must_use]
 pub fn because_of_conflict(error: PassError, conflict: Conflict) -> PassError {
     match conflict {
         Conflict::Incompatible => error,
@@ -66,7 +63,6 @@ pub fn because_of_conflict(error: PassError, conflict: Conflict) -> PassError {
 }
 
 /// The marked code writes a record without `fields`.
-#[must_use]
 pub fn record_needs(fields: &[&str]) -> Message {
     let noun = if fields.len() == 1 { "field" } else { "fields" };
     let written: Vec<String> = fields.iter().map(|field| format!("{field}: …")).collect();
@@ -77,7 +73,6 @@ pub fn record_needs(fields: &[&str]) -> Message {
     .help(format!("write the {noun}: `{}`", written.join(", ")))
 }
 
-#[must_use]
 pub fn no_field(record: &str, fields: &[&str]) -> Message {
     Message::new(format!(
         "`{record}` has no field {}",
@@ -85,7 +80,6 @@ pub fn no_field(record: &str, fields: &[&str]) -> Message {
     ))
 }
 
-#[must_use]
 pub fn no_tag(row: &str, tags: &[&str]) -> Message {
     Message::new(format!("`{row}` has no tag {}", quoted(tags).join(" or ")))
 }
@@ -101,7 +95,6 @@ pub enum Rest {
     Fields,
 }
 
-#[must_use]
 pub fn caller_chooses(error: PassError, rest: Rest) -> PassError {
     error.note(match rest {
         Rest::Tags => "the caller chooses the tags that `*` stands for",
@@ -111,7 +104,6 @@ pub fn caller_chooses(error: PassError, rest: Rest) -> PassError {
 
 /// A definition returns `tags` that its row does not list. The row's `*` does
 /// not allow them, because the caller chooses the tags that it stands for.
-#[must_use]
 pub fn tags_beyond_rest(error: PassError, tags: &[&str]) -> PassError {
     caller_chooses(error, Rest::Tags).help(format!(
         "add {} to the row, before the `*`",
@@ -119,7 +111,6 @@ pub fn tags_beyond_rest(error: PassError, tags: &[&str]) -> PassError {
     ))
 }
 
-#[must_use]
 pub fn infer_rest(error: PassError, rest: Rest) -> PassError {
     error.help(match rest {
         Rest::Tags => "write `_` as the return type to let the compiler infer the row's rest",
@@ -143,7 +134,6 @@ pub enum Expectation {
     NoValue,
 }
 
-#[must_use]
 pub fn because(error: PassError, expectation: Expectation) -> PassError {
     match expectation {
         Expectation::IfCondition => titled(error, "this condition is not a `Bool`")
@@ -190,7 +180,6 @@ fn titled(error: PassError, title: impl Into<String>) -> Result<PassError, PassE
 }
 
 /// `subject` has the wrong type, unless the error already says more.
-#[must_use]
 pub(crate) fn wrong_type(error: PassError, subject: &str) -> PassError {
     wrong_title(error, format!("{subject} has the wrong type"))
 }
@@ -205,7 +194,6 @@ pub enum Signed<'a> {
     Value(&'a str),
 }
 
-#[must_use]
 pub fn because_of_type(
     error: PassError,
     ModuleSite { module, span }: ModuleSite,
@@ -235,7 +223,6 @@ pub enum Alike {
     Elements,
 }
 
-#[must_use]
 pub fn between(error: PassError, alike: Alike) -> PassError {
     let title = match alike {
         Alike::Operands => "these operands have different types",
@@ -245,7 +232,6 @@ pub fn between(error: PassError, alike: Alike) -> PassError {
 }
 
 /// `ty` is the type of the value at the site, if it is short.
-#[must_use]
 pub fn because_of_value(
     error: PassError,
     ModuleSite { module, span }: ModuleSite,
@@ -259,7 +245,6 @@ pub fn because_of_value(
 }
 
 /// One operand is a `Result`, and the other is a number.
-#[must_use]
 pub fn result_as_operand(ty: &str) -> Message {
     Message::new("this operand is a `Result`, not a number").label(format!("this is `{ty}`"))
 }
@@ -270,7 +255,6 @@ pub enum Choice {
     Is,
 }
 
-#[must_use]
 pub fn between_branches(error: PassError, choice: Choice) -> PassError {
     error.retitled(match choice {
         Choice::If => "these `if` branches have incompatible types",
@@ -279,7 +263,6 @@ pub fn between_branches(error: PassError, choice: Choice) -> PassError {
 }
 
 /// The top-level value `name` has a type that another use decided.
-#[must_use]
 pub fn decided_elsewhere(error: PassError, name: &str) -> PassError {
     error
         .note(format!(
@@ -290,13 +273,11 @@ pub fn decided_elsewhere(error: PassError, name: &str) -> PassError {
         ))
 }
 
-#[must_use]
 pub fn block_without_value(error: PassError) -> PassError {
     error.note(UNIT_BLOCK_NOTE)
 }
 
 /// `ty` contains a record with the fields that are read.
-#[must_use]
 pub fn contains_a_record(error: PassError, ty: &str) -> PassError {
     error.note(format!(
         "{} contains a record, but it is a type of its own",
@@ -305,14 +286,12 @@ pub fn contains_a_record(error: PassError, ty: &str) -> PassError {
 }
 
 /// Removes the note that [`block_without_value`] adds.
-#[must_use]
 pub fn line_without_value(mut error: PassError) -> PassError {
     error.advice.notes.retain(|note| note != UNIT_BLOCK_NOTE);
     error
 }
 
 /// `[Nat]` in a signature, where a list was meant.
-#[must_use]
 pub fn tag_meant_as_element(error: PassError, ty: &str) -> PassError {
     error.note(format!(
         "`[{ty}]` is the type of the tag `{ty}`, and a list's type is `List({ty})`"
@@ -321,7 +300,6 @@ pub fn tag_meant_as_element(error: PassError, ty: &str) -> PassError {
 
 /// A type variable has the name of the type `ty`, but with a lowercase first
 /// letter.
-#[must_use]
 pub fn variable_meant_as_type(error: PassError, ty: &str) -> PassError {
     error
         .note("a lowercase name in a signature is a type variable")

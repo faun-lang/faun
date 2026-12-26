@@ -88,17 +88,8 @@ impl Reads {
             for value in program.operands(op) {
                 self.read(value, standing);
             }
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.visit(program, then_region, standing);
-                    self.visit(program, else_region, standing);
-                }
-                Op::Loop { body, .. } => self.visit(program, body, standing),
-                _ => {}
+            for inner in op.regions() {
+                self.visit(program, inner, standing);
             }
             for &result in program.values(program.results[at]) {
                 self.home[result.index()] = Some(id);
@@ -158,11 +149,7 @@ impl Reads {
 
     /// Returns the position that the step at `at` moves behind, if it moves.
     fn waits_until(&self, program: &Program, region: RegionId, at: usize) -> Option<usize> {
-        let Op::Binary {
-            op: step @ (Binary::Add | Binary::Sub),
-            left,
-            right,
-        } = program.ops[at]
+        let Some((step @ (Binary::Add | Binary::Sub), [left, right])) = program.ops[at].binary()
         else {
             return None;
         };

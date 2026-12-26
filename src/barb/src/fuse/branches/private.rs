@@ -6,7 +6,7 @@
 //! that a parser returns, even across mutually recursive calls. The final call
 //! of the fold is then removed. Every producer still runs, in the same order.
 
-use super::{Atom, Body, CtorId, Expr, FnId, HashMap, Local, Program, UseOfChildren, copy, walk};
+use super::{Atom, Body, CtorId, Expr, FnId, HashMap, Program, UseOfChildren, copy, walk};
 use crate::{Arm, TypeId, program::FunctionBody};
 
 pub(super) fn fuse(p: &mut Program) {
@@ -195,7 +195,7 @@ impl Rewrite {
         );
         let id = p.declare(&name, &params, result);
         let mut locals = vec![super::super::UNREAD];
-        locals.extend((0..params.len()).map(|i| Atom(Local::at(i))));
+        locals.extend((0..params.len()).map(Atom::at));
         let body = copy::body(
             p,
             arm.body,
@@ -217,7 +217,7 @@ impl Rewrite {
     fn construct(
         &self,
         p: &mut Program,
-        scope: &mut copy::Scope,
+        scope: &mut crate::Scope,
         c: CtorId,
         args: crate::Range,
     ) -> Expr {
@@ -241,7 +241,7 @@ impl Rewrite {
     }
 
     fn body(&self, p: &mut Program, body: Body, arity: usize) -> Body {
-        let locals = (0..arity).map(|i| Atom(Local::at(i))).collect();
+        let locals = (0..arity).map(Atom::at).collect();
         copy::body(
             p,
             body,

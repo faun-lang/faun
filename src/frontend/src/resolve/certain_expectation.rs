@@ -18,7 +18,7 @@ pub(super) fn warn(
         return;
     };
     let span = syntax.tree[result].span;
-    warnings.add(ModuleSite { module, span }, warning);
+    warnings.add(ModuleSite::new(module, span), warning);
 }
 
 fn last_value(body: s::ExprId, tree: &s::Tree) -> s::ExprId {

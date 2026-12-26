@@ -51,20 +51,11 @@ fn collect_loop_contents<'p>(
     outgoing.extend_from_slice(program.outgoing(region));
     for (op, results) in program.walk(region) {
         ops.push((op, results));
-        match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                collect_loop_contents(program, then_region, ops, outgoing, loop_params);
-                collect_loop_contents(program, else_region, ops, outgoing, loop_params);
-            }
-            Op::Loop { body, .. } => {
-                loop_params.extend_from_slice(program.values(program.region(body).params));
-                collect_loop_contents(program, body, ops, outgoing, loop_params);
-            }
-            _ => {}
+        if let Op::Loop { body, .. } = *op {
+            loop_params.extend_from_slice(program.params(body));
+        }
+        for child in op.regions() {
+            collect_loop_contents(program, child, ops, outgoing, loop_params);
         }
     }
 }
@@ -442,12 +433,6 @@ struct PendingComparison {
     comparison: Comparison,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum When {
-    Holds,
-    Fails,
-}
-
 /// `value` is never more than `most`.
 #[derive(Clone, Copy, Debug)]
 struct Bound {
@@ -593,15 +578,10 @@ fn path_to_continue(program: &Program, region: RegionId, path: &mut Vec<Step>) -
         return true;
     }
     for (index, op) in ops.iter().enumerate() {
-        let Op::If {
-            then_region,
-            else_region,
-            ..
-        } = *op
-        else {
+        let Some((_, arms)) = op.branch() else {
             continue;
         };
-        for child in [then_region, else_region] {
+        for child in arms {
             path.push(Step {
                 region,
                 descended: index,
@@ -631,13 +611,8 @@ fn paths_to_continues(
 ) {
     let ops = program.ops(region);
     for (index, op) in ops.iter().enumerate() {
-        if let Op::If {
-            then_region,
-            else_region,
-            ..
-        } = *op
-        {
-            for child in [then_region, else_region] {
+        if let Some((_, arms)) = op.branch() {
+            for child in arms {
                 path.push(Step {
                     region,
                     descended: index,
@@ -675,12 +650,7 @@ fn tested_below(
 ) -> bool {
     path.windows(2).any(|step| {
         let (Step { region, descended }, taken) = (step[0], step[1].region);
-        let Op::If {
-            condition,
-            then_region,
-            ..
-        } = program.ops(region)[descended]
-        else {
+        let Some((condition, [then_region, _])) = program.ops(region)[descended].branch() else {
             return false;
         };
         then_region == taken
@@ -831,7 +801,7 @@ impl<'p> Reads<'p, '_> {
                 self.require(condition, u16::MAX);
             }
             Op::Loop { initial, body } => {
-                let params = program.values(program.region(body).params);
+                let params = program.params(body);
                 let inner = Edges {
                     yields: &[],
                     params,
@@ -1465,7 +1435,7 @@ impl Lowering<'_> {
 
         // Arguments arrive in fixed pairs, so a callee copies them before
         // anything it calls can overwrite them.
-        let params = self.program.values(self.program.region(body).params);
+        let params = self.program.params(body);
         for (index, &param) in params.to_vec().iter().enumerate() {
             let pair = ARGS + 2 * u8::try_from(index).expect("a few arguments");
             self.commit(param, pair);
@@ -1811,7 +1781,7 @@ impl Lowering<'_> {
     fn reach(&self, body: RegionId) -> Vec<Reach> {
         let program = self.program;
         let (mut ops, mut outgoing) = (Vec::new(), Vec::new());
-        let mut loop_params = program.values(program.region(body).params).to_vec();
+        let mut loop_params = program.params(body).to_vec();
         collect_loop_contents(program, body, &mut ops, &mut outgoing, &mut loop_params);
         // Most loops load and store nothing, so check that before counting.
         if !ops
@@ -1985,7 +1955,7 @@ impl Lowering<'_> {
         let lives_there = |value: ValueId| {
             self.alias[value.index()].is_some_and(|from| self.same_place(from, value))
         };
-        for &param in program.values(program.region(region).params) {
+        for &param in program.params(region) {
             written.extend(self.framed_at(param));
         }
         for &value in program.outgoing(region) {
@@ -2074,7 +2044,7 @@ impl Lowering<'_> {
     ) {
         let program = self.program;
         let each = 1u64 << (2 * depth.min(8));
-        for &param in program.values(program.region(region).params) {
+        for &param in program.params(region) {
             values.push(param);
             weight[param.index()] += each;
         }
@@ -2127,13 +2097,10 @@ impl Lowering<'_> {
     ) {
         for op in self.program.ops(region) {
             match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.survey(then_region, depth, weight, uses, values);
-                    self.survey(else_region, depth, weight, uses, values);
+                Op::If { .. } => {
+                    for arm in op.regions() {
+                        self.survey(arm, depth, weight, uses, values);
+                    }
                 }
                 Op::Loop { body, .. } => self.survey(body, depth + 1, weight, uses, values),
                 _ => {}
@@ -2168,7 +2135,7 @@ impl Lowering<'_> {
 
     fn span_region(&self, region: RegionId, params: &[ValueId], at: &mut usize, spans: &mut Spans) {
         let program = self.program;
-        for &param in program.values(program.region(region).params) {
+        for &param in program.params(region) {
             spans.touch(param, *at);
         }
         let steps: Vec<(&Op, &[ValueId])> = program.walk(region).collect();
@@ -2183,17 +2150,14 @@ impl Lowering<'_> {
                 Op::Call { function, .. } if program.function(function).body().is_some() => {
                     spans.calls.push(*at);
                 }
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.span_region(then_region, params, at, spans);
-                    self.span_region(else_region, params, at, spans);
+                Op::If { .. } => {
+                    for arm in op.regions() {
+                        self.span_region(arm, params, at, spans);
+                    }
                 }
                 Op::Loop { body, .. } => {
                     let from = *at;
-                    let inner = program.values(program.region(body).params).to_vec();
+                    let inner = program.params(body).to_vec();
                     self.span_region(body, &inner, at, spans);
                     spans.add_loop(body, from, *at);
                 }
@@ -2261,7 +2225,7 @@ impl Lowering<'_> {
             region: innermost, ..
         } = *path.last().expect("a path to the continue");
         let carried = program.outgoing(innermost);
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         for (slot, (&param, &next)) in params.iter().zip(carried).enumerate() {
             let starts_within = initial
                 .get(slot)
@@ -2431,18 +2395,9 @@ impl Lowering<'_> {
     fn reads_place(&self, op: &Op, param: ValueId) -> bool {
         let program = self.program;
         program.operands(op).any(|read| self.origin(read) == param)
-            || match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.region_reads_place(then_region, param)
-                        || self.region_reads_place(else_region, param)
-                }
-                Op::Loop { body, .. } => self.region_reads_place(body, param),
-                _ => false,
-            }
+            || op
+                .regions()
+                .any(|child| self.region_reads_place(child, param))
     }
 
     fn region_reads_place(&self, region: RegionId, param: ValueId) -> bool {
@@ -2619,7 +2574,7 @@ impl Lowering<'_> {
         // either on the path to the `continue` or not, and is deferred there.
         let mut path = Vec::new();
         if params.is_empty()
-            || program.values(program.region(region).params) != params
+            || program.params(region) != params
             || !path_to_continue(program, region, &mut path)
             || path.len() < 2
         {
@@ -2787,15 +2742,11 @@ impl Lowering<'_> {
                 just_written = results.first().copied();
             }
             match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.share_joins(then_region, shared, out);
-                    self.share_joins(else_region, shared, out);
+                Op::If { .. } | Op::Loop { .. } => {
+                    for child in op.regions() {
+                        self.share_joins(child, shared, out);
+                    }
                 }
-                Op::Loop { body, .. } => self.share_joins(body, shared, out),
                 _ => {
                     if let Some(low) = self.joined_low(op)
                         && before != Some(low)
@@ -2854,7 +2805,7 @@ impl Lowering<'_> {
         };
         self.read_once[low.index()]
             && self.alias[low.index()].is_none()
-            && !program.values(program.region(region).params).contains(&low)
+            && !program.params(region).contains(&low)
             && !matches!(self.source[low.index()], Source::Const(_) | Source::Addr(_))
             && !shares(low)
             && !shares(result)
@@ -2929,7 +2880,7 @@ impl Lowering<'_> {
     }
 
     fn share_any_loop(&self, body: RegionId, out: &mut Vec<Sharing>) {
-        let params = self.program.values(self.program.region(body).params);
+        let params = self.program.params(body);
         match continue_paths(self.program, body).as_slice() {
             [] => {}
             [path] => self.share_loop(params, path, out),
@@ -3151,15 +3102,11 @@ impl Lowering<'_> {
         let steps: Vec<(&Op, &[ValueId])> = program.walk(region).collect();
         for (index, &(op, values)) in steps.iter().enumerate() {
             match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.mark_fetched(then_region, uses);
-                    self.mark_fetched(else_region, uses);
+                Op::If { .. } | Op::Loop { .. } => {
+                    for child in op.regions() {
+                        self.mark_fetched(child, uses);
+                    }
                 }
-                Op::Loop { body, .. } => self.mark_fetched(body, uses),
                 Op::Load {
                     width,
                     address,
@@ -3242,24 +3189,22 @@ impl Lowering<'_> {
     )]
     fn mark(&mut self, region: RegionId, uses: &[u32]) {
         let program = self.program;
-        let ops: Vec<&Op> = program.ops(region).iter().collect();
-        let results: Vec<&[ValueId]> = program.walk(region).map(|(_, results)| results).collect();
-        for (index, (op, values)) in program.walk(region).enumerate() {
+        // Constants and addresses emit nothing, so one between the pair
+        // cannot disturb the accumulator or the flags.
+        let mut steps = program
+            .walk(region)
+            .filter(|(op, _)| !matches!(op, Op::Constant { .. } | Op::AddressOf(_)))
+            .peekable();
+        while let Some((op, values)) = steps.next() {
             let [result] = values else { continue };
             if uses[result.index()] != 1 {
                 continue;
             }
-            // Constants and addresses emit nothing, so one between the pair
-            // cannot disturb the accumulator or the flags.
-            let next = ops[index + 1..]
-                .iter()
-                .enumerate()
-                .find(|(_, op)| !matches!(op, Op::Constant { .. } | Op::AddressOf(_)))
-                .map(|(after, op)| (index + 1 + after, *op));
+            let Some(&(next, next_results)) = steps.peek() else {
+                break;
+            };
             match (op, next) {
-                (Op::Compare { .. }, Some((_, Op::If { condition, .. })))
-                    if condition == result =>
-                {
+                (Op::Compare { .. }, Op::If { condition, .. }) if condition == result => {
                     self.fused.insert(result.index());
                 }
                 (
@@ -3268,19 +3213,16 @@ impl Lowering<'_> {
                         left,
                         right,
                     },
-                    Some((
-                        next,
-                        Op::Shift {
-                            direction: Direction::Down,
-                            value,
-                            by: 1,
-                        },
-                    )),
+                    Op::Shift {
+                        direction: Direction::Down,
+                        value,
+                        by: 1,
+                    },
                 ) if value == result
                     && bits(program.class(*left)) <= 8
                     && bits(program.class(*right)) <= 8
                     && bits(program.class(*result)) <= 9
-                    && results[next]
+                    && next_results
                         .first()
                         .is_some_and(|shifted| self.needed(*shifted) <= 8) =>
                 {
@@ -3293,14 +3235,11 @@ impl Lowering<'_> {
                         value,
                         by: 8,
                     },
-                    Some((
-                        _,
-                        Op::Binary {
-                            op: Binary::Or | Binary::Add,
-                            left,
-                            right,
-                        },
-                    )),
+                    Op::Binary {
+                        op: Binary::Or | Binary::Add,
+                        left,
+                        right,
+                    },
                 ) if bits(program.class(*value)) <= 8
                     && [(left, right), (right, left)]
                         .into_iter()
@@ -3317,19 +3256,16 @@ impl Lowering<'_> {
                         left,
                         right,
                     },
-                    Some((
-                        next,
-                        Op::Binary {
-                            op: second,
-                            left: next_left,
-                            right: next_right,
-                        },
-                    )),
+                    Op::Binary {
+                        op: second,
+                        left: next_left,
+                        right: next_right,
+                    },
                 ) if matches!(first, Binary::And | Binary::Or | Binary::Xor)
                     && first == second
                     && (*next_left == *result) != (*next_right == *result)
                     && self.needed(*result) <= 8
-                    && results[next]
+                    && next_results
                         .first()
                         .is_some_and(|chained| self.needed(*chained) <= 8) =>
                 {
@@ -3339,19 +3275,8 @@ impl Lowering<'_> {
                 _ => {}
             }
         }
-        for op in ops {
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.mark(then_region, uses);
-                    self.mark(else_region, uses);
-                }
-                Op::Loop { body, .. } => self.mark(body, uses),
-                _ => {}
-            }
+        for child in program.ops(region).iter().flat_map(Op::regions) {
+            self.mark(child, uses);
         }
     }
 
@@ -3724,16 +3649,11 @@ impl Lowering<'_> {
     /// the others. Where every arm, however deep, ends with zero or one,
     /// each instead jumps to the one place its number is written.
     fn plan_shared_leaves(&mut self, op: &Op, result: ValueId) {
-        let &Op::If {
-            then_region,
-            else_region,
-            ..
-        } = op
-        else {
+        let Some((_, arms)) = op.branch() else {
             return;
         };
         let mut nested = false;
-        let leaves = [then_region, else_region]
+        let leaves = arms
             .into_iter()
             .all(|arm| self.ends_in_bits(arm, &mut nested));
         if !leaves || !nested || !matches!(self.source[result.index()], Source::Home(_)) {
@@ -3763,22 +3683,16 @@ impl Lowering<'_> {
         if let Some(number) = self.constant(value) {
             return number <= 1;
         }
-        let Some((
-            &Op::If {
-                then_region,
-                else_region,
-                ..
-            },
-            _,
-        )) = program
+        let Some((_, arms)) = program
             .walk(region)
             .last()
             .filter(|(_, results)| *results == [value])
+            .and_then(|(op, _)| op.branch())
         else {
             return false;
         };
         *nested = true;
-        self.ends_in_bits(then_region, nested) && self.ends_in_bits(else_region, nested)
+        arms.into_iter().all(|arm| self.ends_in_bits(arm, nested))
     }
 
     /// Write the number each of a nested choice's arms jumped to write.
@@ -3953,13 +3867,12 @@ impl Lowering<'_> {
         }
     }
 
-    fn decide(&mut self, comparison: Comparison, expected: When, target: super::asm::Label) {
+    fn decide(&mut self, comparison: Comparison, arm: BranchArm, target: super::asm::Label) {
         let Comparison {
             relation,
             left,
             right,
         } = comparison;
-        let expected = expected == When::Holds;
         let settled = low_settles(self.program, relation, left, right);
         // The flags must survive the operand loads, so both operands are
         // loaded before the comparison.
@@ -3974,46 +3887,43 @@ impl Lowering<'_> {
                 self.asm.mark_dead_at_branch(home);
             }
         }
-        match settled {
-            None if expected => self.branch_if_holds(relation, left, right, target),
-            None => self.branch_unless_holds(relation, left, right, target),
-            Some(same) if same == expected => {
-                self.branch_if_holds(Relation::Equal, left.low(), right.low(), target);
+        match (settled, relation) {
+            (Some(same), _) => {
+                let equal = same == (arm == BranchArm::Then);
+                let branch = if equal {
+                    BranchArm::Then
+                } else {
+                    BranchArm::Else
+                };
+                self.branch_equal(branch, left.low(), right.low(), target);
             }
-            Some(_) => self.branch_unless_holds(Relation::Equal, left.low(), right.low(), target),
+            (None, Relation::Equal) => self.branch_equal(arm, left, right, target),
+            (None, Relation::Less) => self.branch_less(arm, left, right, target),
+            (None, Relation::FloatNotAbove(_)) => {
+                unreachable!("accepted only where the target compares floats")
+            }
         }
     }
 
-    fn branch_if_true(
+    fn branch(
         &mut self,
         condition: ValueId,
         comparison: Option<Comparison>,
+        arm: BranchArm,
         target: super::asm::Label,
     ) {
         if let Some(comparison) = comparison {
-            self.decide(comparison, When::Holds, target);
+            self.decide(comparison, arm, target);
             return;
         }
         self.read(T0, condition);
         self.asm.lda_zp(T0);
         self.asm.ora_zp(T0 + 1);
-        self.asm.branch(Cc::NotEqual, target);
-    }
-
-    fn branch_if_false(
-        &mut self,
-        condition: ValueId,
-        comparison: Option<Comparison>,
-        target: super::asm::Label,
-    ) {
-        if let Some(comparison) = comparison {
-            self.decide(comparison, When::Fails, target);
-            return;
-        }
-        self.read(T0, condition);
-        self.asm.lda_zp(T0);
-        self.asm.ora_zp(T0 + 1);
-        self.asm.branch(Cc::Equal, target);
+        let cc = match arm {
+            BranchArm::Then => Cc::NotEqual,
+            BranchArm::Else => Cc::Equal,
+        };
+        self.asm.branch(cc, target);
     }
 
     /// What each arm of a branch on `comparison` knows of a value's top:
@@ -4119,7 +4029,7 @@ impl Lowering<'_> {
         // transfer through storage or a jump over the terminal arm.
         if then_yields && !else_yields {
             let continuing = self.asm.label();
-            self.branch_if_true(condition, comparison, continuing);
+            self.branch(condition, comparison, BranchArm::Then, continuing);
             self.arm(else_region, open.clone(), else_bound);
             self.asm.bind(continuing);
             self.arm(then_region, open, then_bound);
@@ -4127,7 +4037,7 @@ impl Lowering<'_> {
         }
         let otherwise = self.asm.label();
         let end = self.asm.label();
-        self.branch_if_false(condition, comparison, otherwise);
+        self.branch(condition, comparison, BranchArm::Else, otherwise);
         // Only a then arm followed by an else arm that also reaches the
         // continuation needs a jump over the else arm. The else arm, written
         // last, falls straight into the continuation.
@@ -4199,14 +4109,7 @@ impl Lowering<'_> {
             .iter()
             .position(|&index| matches!(ops[index], Op::If { .. }))?;
         let (op, results) = program.walk(body).nth(order[at])?;
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = *op
-        else {
-            return None;
-        };
+        let (condition, [then_region, else_region]) = op.branch()?;
         // A branch with results is rejected, because what follows reads them.
         if !results.is_empty() {
             return None;
@@ -4302,11 +4205,7 @@ impl Lowering<'_> {
         self.asm.bind(question);
         self.run(body, &steps, &order[..test.at]);
         let comparison = self.take_comparison(test.condition);
-        if test.continue_branch == BranchArm::Then {
-            self.branch_if_true(test.condition, comparison, top);
-        } else {
-            self.branch_if_false(test.condition, comparison, top);
-        }
+        self.branch(test.condition, comparison, test.continue_branch, top);
         self.ifs.push(OpenIf {
             results: Vec::new(),
             end: None,
@@ -4321,7 +4220,7 @@ impl Lowering<'_> {
         let end = self.asm.label();
 
         let program = self.program;
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         let kept = self.keep_slots(body);
         self.base_pairs(body);
         let (x, index) = self.enter(initial, body, params);
@@ -4852,11 +4751,7 @@ impl Lowering<'_> {
                 op,
                 Binary::Mul | Binary::MulHigh | Binary::Div | Binary::Mod
             ),
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => self.sets_y_only_to(then_region, held) && self.sets_y_only_to(else_region, held),
+            Op::If { .. } => op.regions().all(|arm| self.sets_y_only_to(arm, held)),
             Op::Load {
                 width: Width::Byte,
                 address,
@@ -5062,18 +4957,25 @@ impl Lowering<'_> {
             return;
         }
         let base = self.reaching(address, offset);
-        // The result goes to its home unless that is the pair being read
-        // through, whose low byte the read of the high byte still needs.
+        self.load_indirect(base, width, result);
+    }
+
+    /// Read from the address in `base` plus Y. Keep the base intact
+    /// until both bytes have been read, even if the result shares it.
+    fn load_indirect(&mut self, base: u8, width: Width, result: ValueId) {
         let dest = match self.dest(result) {
             dest if dest == base => T0,
             dest => dest,
         };
         self.asm.lda_ind_y(base);
         self.asm.sta_zp(dest);
-        if width == Width::Byte && !self.is_wide(result) && dest != T0 {
-            self.commit(result, dest);
-            return;
+        if width != Width::Byte || self.is_wide(result) || dest == T0 {
+            self.load_high(base, width, dest);
         }
+        self.commit(result, dest);
+    }
+
+    fn load_high(&mut self, base: u8, width: Width, dest: u8) {
         if width == Width::Byte {
             self.asm.lda_imm(0);
         } else {
@@ -5081,7 +4983,6 @@ impl Lowering<'_> {
             self.asm.lda_ind_y(base);
         }
         self.asm.sta_zp(dest + 1);
-        self.commit(result, dest);
     }
 
     /// The byte at `place` in the argument at `argument`, through the
@@ -5114,16 +5015,7 @@ impl Lowering<'_> {
             ByteOperand::Imm(value) => self.asm.ldy_imm(value),
             ByteOperand::Zero(at) => self.asm.ldy_zp(at),
         }
-        self.asm.lda_ind_y(T0);
-        let dest = self.dest(result);
-        self.asm.sta_zp(dest);
-        if !self.is_wide(result) && dest != T0 {
-            self.commit(result, dest);
-            return;
-        }
-        self.asm.lda_imm(0);
-        self.asm.sta_zp(dest + 1);
-        self.commit(result, dest);
+        self.load_indirect(T0, Width::Byte, result);
     }
 
     fn store_at(&mut self, width: Width, address: ValueId, offset: Offset, value: ValueId) {
@@ -5505,13 +5397,7 @@ impl Lowering<'_> {
         self.asm.lda_ind_y(base);
         self.asm.sta_zp(T0);
         if self.is_wide(result) {
-            if width == Width::Byte {
-                self.asm.lda_imm(0);
-            } else {
-                self.asm.iny();
-                self.asm.lda_ind_y(base);
-            }
-            self.asm.sta_zp(T0 + 1);
+            self.load_high(base, width, T0);
         }
         self.fetch_with(op, Operand::pair(T0), right_read, result);
     }
@@ -5662,7 +5548,7 @@ impl Lowering<'_> {
             // low byte out of A, so the comparison decides first.
             let under = self.asm.label();
             let done = self.asm.label();
-            self.branch_if_holds(Relation::Less, left, right, under);
+            self.branch_less(BranchArm::Then, left, right, under);
             self.load(left.byte(0));
             let low = self.begin_chain(Binary::Sub, right.byte(0));
             self.accumulate(Binary::Sub, low);
@@ -6064,7 +5950,7 @@ impl Lowering<'_> {
         // The carry out of the remainder is its seventeenth bit, not something
         // to discard before deciding to subtract.
         self.asm.branch(Cc::Carry, subtract);
-        self.branch_if_holds(Relation::Less, Operand::pair(PTR), Operand::pair(T1), next);
+        self.branch_less(BranchArm::Then, Operand::pair(PTR), Operand::pair(T1), next);
         self.asm.bind(subtract);
         self.arithmetic(
             Binary::Sub,
@@ -6150,41 +6036,6 @@ impl Lowering<'_> {
         self.compare_byte(left, right);
     }
 
-    /// High bytes that are the same literal or place tie, so the low byte
-    /// decides alone, by one branch with no label after it for anything else
-    /// to land on.
-    fn branch_if_low_holds(
-        &mut self,
-        relation: Relation,
-        left: Operand,
-        right: Operand,
-        yes: super::asm::Label,
-    ) {
-        let cc = match relation {
-            Relation::Equal => {
-                self.test_equal(left.byte(0), right.byte(0));
-                Cc::Equal
-            }
-            Relation::Less if self.compares_back(left.byte(0), right.byte(0)) => {
-                // Below is above the other way round: carry without equal.
-                let no = self.asm.label();
-                self.compare_byte(right.byte(0), left.byte(0));
-                self.asm.branch(Cc::Equal, no);
-                self.asm.branch(Cc::Carry, yes);
-                self.asm.bind(no);
-                return;
-            }
-            Relation::Less => {
-                self.compare_byte(left.byte(0), right.byte(0));
-                Cc::NoCarry
-            }
-            Relation::FloatNotAbove(_) => {
-                unreachable!("accepted only where the target compares floats")
-            }
-        };
-        self.asm.branch(cc, yes);
-    }
-
     /// Whether a byte comparison is cheaper the other way round: the right
     /// byte is in A, and the left would be loaded over it, where comparing
     /// A with the left byte reads both where they are.
@@ -6195,101 +6046,97 @@ impl Lowering<'_> {
             && !self.asm.needs_load(right)
     }
 
-    fn branch_if_holds(
+    fn branch_equal(
         &mut self,
-        relation: Relation,
+        arm: BranchArm,
         left: Operand,
         right: Operand,
-        yes: super::asm::Label,
+        target: super::asm::Label,
     ) {
-        if left.byte(1) == right.byte(1) {
-            return self.branch_if_low_holds(relation, left, right, yes);
+        let holds = arm == BranchArm::Then;
+        let high_differs = left.byte(1) != right.byte(1);
+        // Only a positive test needs to jump over the high comparison.
+        let skip = (holds && high_differs).then(|| self.asm.label());
+        self.test_equal(left.byte(0), right.byte(0));
+        if high_differs {
+            self.asm.branch(Cc::NotEqual, skip.unwrap_or(target));
+            self.test_equal(left.byte(1), right.byte(1));
         }
-        let no = self.asm.label();
-        match relation {
-            Relation::Equal => {
-                self.test_equal(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::NotEqual, no);
-                self.test_equal(left.byte(1), right.byte(1));
-                self.asm.branch(Cc::Equal, yes);
-            }
-            // The comparison is unsigned. Nothing is below zero, so against a
-            // zero high byte only Z is read.
-            Relation::Less if is_zero(right.byte(1)) => {
-                self.test_equal(left.byte(1), right.byte(1));
-                self.asm.branch(Cc::NotEqual, no);
-                self.compare_byte(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::NoCarry, yes);
-            }
-            Relation::Less => {
-                self.compare_byte(left.byte(1), right.byte(1));
-                self.asm.branch(Cc::NoCarry, yes);
-                self.asm.branch(Cc::NotEqual, no);
-                self.compare_byte(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::NoCarry, yes);
-            }
-            Relation::FloatNotAbove(_) => {
-                unreachable!("accepted only where the target compares floats")
-            }
+        self.asm
+            .branch(if holds { Cc::Equal } else { Cc::NotEqual }, target);
+        if let Some(label) = skip {
+            self.asm.bind(label);
         }
-        self.asm.bind(no);
     }
 
-    fn branch_unless_holds(
+    fn branch_less(
         &mut self,
-        relation: Relation,
+        arm: BranchArm,
         left: Operand,
         right: Operand,
-        no: super::asm::Label,
+        target: super::asm::Label,
     ) {
-        match relation {
-            Relation::Equal => {
-                self.test_equal(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::NotEqual, no);
-                if left.byte(1) != right.byte(1) {
-                    self.test_equal(left.byte(1), right.byte(1));
-                    self.asm.branch(Cc::NotEqual, no);
-                }
-            }
-            Relation::Less
-                if left.byte(1) == right.byte(1)
-                    && self.compares_back(left.byte(0), right.byte(0)) =>
-            {
-                // Not below is not above the other way round: no carry, or
-                // equal.
-                self.compare_byte(right.byte(0), left.byte(0));
-                self.asm.branch(Cc::NoCarry, no);
+        let holds = arm == BranchArm::Then;
+        let (lo, hi) = (left.byte(0), left.byte(1));
+        let (other_lo, other_hi) = (right.byte(0), right.byte(1));
+        if hi == other_hi && self.compares_back(lo, other_lo) {
+            // Below is above the other way round: carry without equal.
+            self.compare_byte(other_lo, lo);
+            if holds {
+                let no = self.asm.label();
                 self.asm.branch(Cc::Equal, no);
+                self.asm.branch(Cc::Carry, target);
+                self.asm.bind(no);
+            } else {
+                self.asm.branch(Cc::NoCarry, target);
+                self.asm.branch(Cc::Equal, target);
             }
-            Relation::Less if left.byte(1) == right.byte(1) => {
-                self.compare_byte(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::Carry, no);
-            }
-            Relation::Less if is_zero(right.byte(1)) => {
-                self.test_equal(left.byte(1), right.byte(1));
-                self.asm.branch(Cc::NotEqual, no);
-                self.compare_byte(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::Carry, no);
-            }
-            Relation::Less => {
-                self.compare_byte(left.byte(1), right.byte(1));
-                let yes = self.asm.label();
-                self.asm.branch(Cc::NoCarry, yes);
-                self.asm.branch(Cc::NotEqual, no);
-                self.compare_byte(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::Carry, no);
-                self.asm.bind(yes);
-            }
-            Relation::FloatNotAbove(_) => {
-                unreachable!("accepted only where the target compares floats")
-            }
+            return;
         }
+        let skip = self.branch_high(arm, hi, other_hi, target);
+        self.compare_byte(lo, other_lo);
+        self.asm
+            .branch(if holds { Cc::NoCarry } else { Cc::Carry }, target);
+        if let Some(label) = skip {
+            self.asm.bind(label);
+        }
+    }
+
+    /// Unequal high bytes decide an unsigned comparison. Return the label
+    /// to bind after testing the low bytes, if a branch skips that test.
+    fn branch_high(
+        &mut self,
+        arm: BranchArm,
+        left: ByteOperand,
+        right: ByteOperand,
+        target: super::asm::Label,
+    ) -> Option<super::asm::Label> {
+        if left == right {
+            return None;
+        }
+        // Nothing is below zero. Only Z is needed, and a negative test
+        // can branch to its target directly.
+        if is_zero(right) {
+            self.test_equal(left, right);
+            let skip = (arm == BranchArm::Then).then(|| self.asm.label());
+            self.asm.branch(Cc::NotEqual, skip.unwrap_or(target));
+            return skip;
+        }
+        self.compare_byte(left, right);
+        let skip = self.asm.label();
+        let (yes, no) = match arm {
+            BranchArm::Then => (target, skip),
+            BranchArm::Else => (skip, target),
+        };
+        self.asm.branch(Cc::NoCarry, yes);
+        self.asm.branch(Cc::NotEqual, no);
+        Some(skip)
     }
 
     fn comparison(&mut self, comparison: Comparison, dest: u8) {
         let yes = self.asm.label();
         let done = self.asm.label();
-        self.decide(comparison, When::Holds, yes);
+        self.decide(comparison, BranchArm::Then, yes);
         self.set_pair(dest, 0);
         self.asm.jmp(done);
         self.asm.bind(yes);
@@ -6554,7 +6401,7 @@ impl Lowering<'_> {
             Some(_) => self.asm.jmp(nonzero),
             None => {
                 let operand = self.operand(value, T0);
-                self.branch_unless_holds(Relation::Equal, operand, Operand::Imm(0), nonzero);
+                self.branch_equal(BranchArm::Else, operand, Operand::Imm(0), nonzero);
                 self.asm.jmp(zero);
             }
         }

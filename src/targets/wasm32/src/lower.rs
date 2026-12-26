@@ -612,7 +612,7 @@ impl Plan {
         self.wides = 0;
         self.doubles = 0;
         // The first locals are the parameters, even those that aren't `i32`.
-        for &param in program.values(program.region(body).params) {
+        for &param in program.params(body) {
             self.source[param.index()] = Source::Local(self.locals);
             self.types[param.index()] = ValueType::of(program.class(param));
             self.locals += 1;
@@ -656,7 +656,7 @@ impl Plan {
     }
 
     fn plan_region(&mut self, program: &Program, region: RegionId) {
-        for &param in program.values(program.region(region).params) {
+        for &param in program.params(region) {
             self.give_local(param);
         }
         self.plan_ops(program, region);
@@ -680,17 +680,8 @@ impl Plan {
             {
                 self.plan_call(program.name(symbol));
             }
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.plan_region(program, then_region);
-                    self.plan_region(program, else_region);
-                }
-                Op::Loop { body, .. } => self.plan_region(program, body),
-                _ => {}
+            for child in op.regions() {
+                self.plan_region(program, child);
             }
         }
     }
@@ -850,16 +841,9 @@ impl Lowering<'_> {
                         .is_some_and(|routine| routine.ends)
                         && !(role == FunctionRole::Entry && self.is_zero_status(args))
                 }
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.region_needs_proc_exit(then_region, role)
-                        || self.region_needs_proc_exit(else_region, role)
-                }
-                Op::Loop { body, .. } => self.region_needs_proc_exit(body, role),
-                _ => false,
+                _ => op
+                    .regions()
+                    .any(|child| self.region_needs_proc_exit(child, role)),
             })
     }
 
@@ -1254,7 +1238,7 @@ impl Lowering<'_> {
 
     fn repeat(&mut self, initial: &[ValueId], body: RegionId, results: &[ValueId]) {
         let program = self.program;
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         self.transfer(initial, params);
         self.body.byte(BLOCK);
         self.body.byte(EMPTY);

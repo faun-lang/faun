@@ -19,10 +19,10 @@ use crate::system::ProgramUses;
 use crate::system::{FMA, Raw, System};
 use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
 use faun_machine::ir::{Direction, Line, Offset, Program, ValueFacts, ValueId, Width};
-use faun_regalloc::lowering::{Assigned, Side, Uses};
-use faun_regalloc::parallel_copy::{self, MovePlan};
+use faun_regalloc::FunctionId;
+use faun_regalloc::lowering::{Assigned, Frame, Labels, Side, Uses};
+use faun_regalloc::parallel_copy;
 use faun_regalloc::selection::{Lends, Machine as _};
-use faun_regalloc::{FrameOrder, FunctionId};
 
 type Place = parallel_copy::Place<Reg>;
 type Move = parallel_copy::Move<Reg>;
@@ -129,8 +129,7 @@ struct Lowering<'a> {
     code: Assigned<'a, Extra, Reg>,
     asm: Assembler,
     system: &'a mut dyn System,
-    block_labels: Vec<Label>,
-    function_labels: Vec<Option<Label>>,
+    labels: Labels<Label>,
     /// Frame pointers let a profiler walk the stack. The entry pushes none:
     /// the system starts a program with `rbp` zero, which ends the chain, and
     /// the entry never holds anything else there.
@@ -140,6 +139,11 @@ struct Lowering<'a> {
     exit_epilogue: Option<Label>,
     final_block: Option<BlockId>,
     saved: Vec<Vec<Reg>>,
+    /// The outgoing call area starts at rsp, followed by allocator spill slots
+    /// and saved registers in their order, then the locals, so that the slots a
+    /// function touches most stay within a byte's reach of rsp. Incoming values
+    /// lie above this frame and the return address. No call area overlaps a
+    /// live spill or its caller's incoming area.
     frames: Vec<Frame>,
     opened: Vec<bool>,
     /// Whether the last call emitted passes the address of a local, so that
@@ -147,25 +151,11 @@ struct Lowering<'a> {
     lends_frame: bool,
 }
 
-/// The outgoing call area starts at rsp, followed by allocator spill slots
-/// and saved registers in their order, then the locals, so that the slots a
-/// function touches most stay within a byte's reach of rsp. Incoming values
-/// lie above this frame and the return address. No call area overlaps a
-/// live spill or its caller's incoming area.
-#[derive(Clone, Copy, Default)]
-struct Frame {
-    outgoing: u32,
-    order: FrameOrder,
-    words: u32,
-    incoming: u32,
-}
-
 impl<'a> Lowering<'a> {
     fn new(assignment: Assignment<'a>, entry: FunctionId, system: &'a mut dyn System) -> Self {
         let selected = assignment.selected;
         let mut asm = Assembler::default();
-        let block_labels: Vec<_> = (0..selected.blocks.len()).map(|_| asm.label()).collect();
-        let function_labels = function_labels(selected, &block_labels);
+        let labels = Labels::new(selected, || asm.label());
         Self {
             selected,
             chunks: assignment.chunks,
@@ -186,8 +176,7 @@ impl<'a> Lowering<'a> {
             },
             asm,
             system,
-            block_labels,
-            function_labels,
+            labels,
             frame_pointers: FramePointers::Omitted,
             level: crate::features::Level::DEFAULT,
             pending_condition: None,
@@ -207,10 +196,12 @@ impl<'a> Lowering<'a> {
     fn run(mut self, entry: FunctionId) -> Result<Allocated, String> {
         self.configure_program(entry);
         self.saved = self.code.kept_for_callers(entry);
-        self.frames = self.layout_frames()?;
-        self.opened = self.code.open_blocks(entry, |layout| {
-            self.frame(self.selected.blocks[layout.block].owner) == 0
-        });
+        // Include the return address, any chained frame pointer and the incoming area.
+        let above = u64::from(self.words_above_frame());
+        self.frames = self.code.frames(&self.saved, |words, incoming| {
+            (words + above + u64::from(incoming)) * 8 <= i32::MAX.cast_unsigned().into()
+        })?;
+        self.opened = self.code.open_blocks(entry, &self.frames, |_| false);
         let uses = ProgramUses {
             recursion: self.code.can_recurse(),
         };
@@ -218,10 +209,6 @@ impl<'a> Lowering<'a> {
             crate::features::detect_fma(&mut self.asm, self.system.kept(FMA));
         }
         self.system.start(uses, &mut self.asm);
-        let mut starts = vec![None; self.selected.blocks.len()];
-        for function in self.selected.functions.iter().rev() {
-            starts[function.entry.index()] = Some(*function);
-        }
         for (at, &id) in self.order.iter().enumerate() {
             let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
@@ -231,20 +218,19 @@ impl<'a> Lowering<'a> {
                 .write_for(if once { Runs::Once } else { Runs::Repeatedly });
             let next = self.order.get(at + 1).copied();
             self.asm.write_at(Line::default());
-            self.asm.bind(self.block_labels[layout.block.index()]);
+            let label = self.labels.blocks[layout.block.index()];
+            self.asm.bind(label);
             self.pending_condition = None;
-            if let Some(function) = starts[layout.block.index()] {
-                let label = self.block_labels[layout.block.index()];
-                self.asm.starts(
-                    faun_machine::ir::FunctionId::at(function.source.index()),
-                    label,
-                );
-                self.enter_function(function.source, entry);
+            if let Some(function) = self.labels.starts[layout.block.index()] {
+                self.asm
+                    .starts(faun_machine::ir::FunctionId::at(function.index()), label);
+                self.enter_function(function, entry);
                 if self.opened[layout.block.index()] {
-                    self.open_frame(function.source);
+                    self.open_frame(function);
                 }
             }
-            self.emit_stores(layout.entry);
+            let owner = block.owner;
+            self.emit_stores(layout.entry, owner);
             for points in &layout.instructions {
                 // An instruction a later step wrote, such as a constant
                 // loaded again, is at the line of the one before it.
@@ -252,13 +238,13 @@ impl<'a> Lowering<'a> {
                 if line.is_some() {
                     self.asm.write_at(line);
                 }
-                self.emit_plan(&self.code.setup_moves(points)?, points.early);
-                self.emit_plan(&self.code.late_moves(points, Side::Before)?, points.late);
-                self.emit_instruction(points)?;
-                self.emit_plan(&self.code.late_moves(points, Side::After)?, points.late);
-                self.emit_stores(points.late);
+                self.emit_moves(self.code.setup_moves(points)?.moves(), owner);
+                self.emit_moves(self.code.late_moves(points, Side::Before)?.moves(), owner);
+                self.emit_instruction(points, owner)?;
+                self.emit_moves(self.code.late_moves(points, Side::After)?.moves(), owner);
+                self.emit_stores(points.late, owner);
             }
-            self.emit_plan(&self.code.moves_at(layout.terminator)?, layout.terminator);
+            self.emit_moves(self.code.moves_at(layout.terminator)?.moves(), owner);
             self.emit_terminator(layout, block.terminator, next, entry)?;
         }
         if let Some(epilogue) = self.exit_epilogue {
@@ -343,16 +329,6 @@ impl<'a> Lowering<'a> {
         (result == Some(Place::Register(right)) && left != right).then_some(left)
     }
 
-    /// The number `value` is, where a constant writes it. A call's later
-    /// results carry an integer immediate too: their place, not their value.
-    fn constant(&self, value: VReg) -> Option<u64> {
-        let definition = self.selected.instructions[self.code.uses.definition(value)?];
-        match (definition.opcode, definition.immediate) {
-            (Opcode::Constant, Immediate::Integer(number)) => Some(number),
-            _ => None,
-        }
-    }
-
     /// The number `value` is, where a float constant loaded it into `reg`
     /// for this reader alone, which then reads it from memory.
     fn fold_float_constant(&mut self, value: VReg, reg: Reg) -> Option<u64> {
@@ -426,13 +402,13 @@ impl<'a> Lowering<'a> {
     }
 
     fn is_only_zero(&self, value: VReg) -> bool {
-        self.constant(value) == Some(0) && self.code.uses.operand_reads(value) == 1
+        self.code.constant(value) == Some(0) && self.code.uses.operand_reads(value) == 1
     }
 
     /// A constant read once can be folded into its reader: the register is
     /// written for that reader alone.
     fn is_unique_constant(&self, value: VReg) -> bool {
-        self.constant(value).is_some() && self.code.uses.operand_reads(value) == 1
+        self.code.constant(value).is_some() && self.code.uses.operand_reads(value) == 1
     }
 
     /// Writes `dst = dst op right`, with `right` as an immediate if it is a
@@ -525,51 +501,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// A caller reuses one outgoing area for all its calls, and recursion gets
-    /// a separate area in each activation.
-    fn layout_frames(&self) -> Result<Vec<Frame>, String> {
-        let areas = self.code.call_areas()?;
-        let orders = self.code.frame_orders(&self.saved);
-        let locals = self.code.locals();
-        areas
-            .iter()
-            .zip(orders)
-            .zip(locals)
-            .map(|((area, order), locals)| {
-                let locals = locals.div_ceil(8);
-                let words = u64::from(area.outgoing) + u64::from(locals) + u64::from(order.words());
-                // The return address and a chained frame pointer sit above
-                // the local frame. The incoming area must fit too, not just
-                // the sub rsp immediate.
-                if (words + u64::from(self.words_above_frame()) + u64::from(area.incoming)) * 8
-                    > i32::MAX.cast_unsigned().into()
-                {
-                    return Err("x86 stack frame is too large".to_owned());
-                }
-                Ok(Frame {
-                    outgoing: area.outgoing,
-                    order,
-                    words: u32::try_from(words).expect("a checked frame"),
-                    incoming: area.incoming,
-                })
-            })
-            .collect()
-    }
-
     fn frame(&self, owner: FunctionId) -> u32 {
         self.frames[owner.index()].words
-    }
-
-    /// A jump leaves the caller's caller's frame where the target expects its
-    /// caller's, so the target must read no arguments from it.
-    fn can_tail_call(&self, label: Label) -> bool {
-        if self.lends_frame {
-            return false;
-        }
-        self.function_labels
-            .iter()
-            .position(|&start| start == Some(label))
-            .is_some_and(|function| self.frames[function].incoming == 0)
     }
 
     fn local_slot(&self, owner: FunctionId, slot: FrameSlot) -> FrameSlot {
@@ -607,26 +540,15 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn emit_stores(&mut self, point: Point) {
-        let stores: Vec<_> = self.allocation.stores_at(point).collect();
-        if stores.is_empty() {
-            return;
-        }
-        let owner = self.code.owner_at(point);
-        for (reg, slot) in stores {
+    fn emit_stores(&mut self, point: Point, owner: FunctionId) {
+        for (reg, slot) in self.allocation.stores_at(point) {
             self.asm.store_slot(reg, self.local_slot(owner, slot));
-        }
-    }
-
-    fn emit_plan(&mut self, plan: &MovePlan<Reg>, at: Point) {
-        if !plan.moves().is_empty() {
-            self.emit_moves_keeping(plan.moves(), self.code.owner_at(at));
         }
     }
 
     /// The allocation keeps only the moves into memory that write something a
     /// slot does not already hold.
-    fn emit_moves_keeping(&mut self, moves: &[Move], owner: FunctionId) {
+    fn emit_moves(&mut self, moves: &[Move], owner: FunctionId) {
         let mut at = 0;
         while at < moves.len() {
             if let Some(swapped) = exchanged_cycle(&moves[at..]) {
@@ -667,7 +589,7 @@ impl<'a> Lowering<'a> {
         clippy::cognitive_complexity,
         reason = "predates the complexity limit and is still to split"
     )]
-    fn emit_instruction(&mut self, points: &InstPoints) -> Result<(), String> {
+    fn emit_instruction(&mut self, points: &InstPoints, owner: FunctionId) -> Result<(), String> {
         let inst = self.selected.instructions[points.instruction];
         let uses = &self.allocation.operands[inst.operands.range()];
         let reg = |at: usize| match uses[at] {
@@ -758,7 +680,6 @@ impl<'a> Lowering<'a> {
                 }
             }
             (Opcode::FrameAddress, Immediate::Integer(offset)) => {
-                let owner = self.code.owner_at(points.late);
                 let frame = self.frames[owner.index()];
                 let plus = u64::from(frame.outgoing + frame.order.words()) * 8 + offset;
                 let plus = i32::try_from(plus).map_err(|_| "x86 local is out of reach")?;
@@ -973,60 +894,43 @@ impl<'a> Lowering<'a> {
                     self.asm.set_if(condition, result);
                 }
             }
-            // A second operand is an index, and the address is the sum.
             (
-                Opcode::Load,
-                Immediate::Memory {
-                    width,
-                    offset,
-                    scale,
-                },
-            ) if self.selected.operands[inst.operands.range()].len() == 2 => {
-                self.asm.load_indexed(
-                    memory_width(width),
-                    result()?,
-                    IndexedAddress {
-                        base: reg(0)?,
-                        index: reg(1)?,
-                        scale,
-                    },
-                    displacement(offset)?,
-                );
-            }
-            (Opcode::Load, Immediate::Memory { width, offset, .. }) => self.asm.load(
-                memory_width(width),
-                result()?,
-                reg(0)?,
-                displacement(offset)?,
-            ),
-            (
-                Opcode::Store,
+                Opcode::Load | Opcode::Store,
                 Immediate::Memory {
                     width,
                     offset,
                     scale,
                 },
             ) => {
-                // A third operand is an index, and the address is the sum.
+                // A load's second or a store's third operand is an index, and the address is the sum.
                 let operands = &self.selected.operands[inst.operands.range()];
-                let index = if operands.len() == 3 {
-                    Some(reg(2)?)
+                let load = inst.opcode == Opcode::Load;
+                let at = if load { 1 } else { 2 };
+                let index = if operands.len() > at {
+                    Some(reg(at)?)
                 } else {
                     None
                 };
-                self.emit_store(
-                    memory_width(width),
-                    Operand {
-                        value: operands[1],
-                        reg: reg(1)?,
-                    },
-                    Address {
-                        base: reg(0)?,
-                        index,
-                        scale,
-                    },
-                    displacement(offset)?,
-                );
+                let address = Address {
+                    base: reg(0)?,
+                    index,
+                    scale,
+                };
+                let width = memory_width(width);
+                let disp = displacement(offset)?;
+                if load {
+                    self.asm.load(width, result()?, address, disp);
+                } else {
+                    self.emit_store(
+                        width,
+                        Operand {
+                            value: operands[1],
+                            reg: reg(1)?,
+                        },
+                        address,
+                        disp,
+                    );
+                }
             }
             (
                 Opcode::LoadIncoming
@@ -1035,7 +939,6 @@ impl<'a> Lowering<'a> {
                 | Opcode::StoreOutgoing,
                 Immediate::Slot(slot),
             ) => {
-                let owner = self.code.owner_at(points.late);
                 let incoming = matches!(inst.opcode, Opcode::LoadIncoming | Opcode::StoreIncoming);
                 let slot = FrameSlot::at(
                     slot + if incoming {
@@ -1084,7 +987,8 @@ impl<'a> Lowering<'a> {
             ),
             (Opcode::Call, Immediate::Function(callee)) => {
                 let target = self
-                    .function_labels
+                    .labels
+                    .functions
                     .get(callee.function.index())
                     .and_then(|label| *label)
                     .ok_or_else(|| format!("x86 call has no body for {callee:?}"))?;
@@ -1184,7 +1088,7 @@ impl<'a> Lowering<'a> {
 
     /// Where a thread starts the program's entry.
     fn entry_label(&self) -> Result<Label, String> {
-        self.function_labels[self.entry.index()].ok_or_else(|| "the entry has no body".to_owned())
+        self.labels.functions[self.entry.index()].ok_or_else(|| "the entry has no body".to_owned())
     }
 
     /// Calls the system's function at `slot` in the table of imports under
@@ -1266,7 +1170,7 @@ impl<'a> Lowering<'a> {
             asm.packed(Packed::StoreWide(addr(args[1]), disp), out, out);
         } else {
             asm.packed(Packed::Pack, out, out);
-            asm.store_indexed(MemoryWidth::Word, out, addr(args[1]), disp);
+            asm.store(MemoryWidth::Word, out, addr(args[1]), disp);
         }
         Ok(())
     }
@@ -1318,16 +1222,7 @@ impl<'a> Lowering<'a> {
         {
             return;
         }
-        let Address { base, index, scale } = address;
-        match index {
-            Some(index) => self.asm.store_indexed(
-                width,
-                src,
-                IndexedAddress { base, index, scale },
-                displacement,
-            ),
-            None => self.asm.store(width, src, base, displacement),
-        }
+        self.asm.store(width, src, address, displacement);
     }
 
     /// Divides `rax` by `divisor`, leaving the quotient in `rax` or the
@@ -1347,7 +1242,7 @@ impl<'a> Lowering<'a> {
             .significant_bits(dividend)
             .max(self.significant_bits(divisor));
         let width = RegisterWidth::of(bits);
-        let may_be_zero = !nonzero && self.constant(divisor).is_none_or(|number| number == 0);
+        let may_be_zero = !nonzero && self.code.constant(divisor).is_none_or(|number| number == 0);
         let divide = |asm: &mut Assembler| {
             asm.xor_self(Reg::Rdx);
             asm.divide(by, width);
@@ -1382,7 +1277,7 @@ impl<'a> Lowering<'a> {
             Terminator::Jump { target, .. } => {
                 self.emit_edge(layout.block, target)?;
                 if Some(target) != next {
-                    self.asm.jump(self.block_labels[target.index()]);
+                    self.asm.jump(self.labels.blocks[target.index()]);
                 }
             }
             Terminator::Branch {
@@ -1421,32 +1316,27 @@ impl<'a> Lowering<'a> {
                     && self.edge_is_empty(layout.block, else_target)?;
                 if Some(then_target) == next && edges_are_empty {
                     self.asm
-                        .jump_if(when_false, self.block_labels[else_target.index()]);
+                        .jump_if(when_false, self.labels.blocks[else_target.index()]);
                 } else if Some(else_target) == next && edges_are_empty {
                     self.asm
-                        .jump_if(when_true, self.block_labels[then_target.index()]);
+                        .jump_if(when_true, self.labels.blocks[then_target.index()]);
                 } else if Some(then_target) == next {
                     let then_path = self.asm.label();
                     self.asm.jump_if(when_true, then_path);
                     self.emit_edge(layout.block, else_target)?;
-                    self.asm.jump(self.block_labels[else_target.index()]);
+                    self.asm.jump(self.labels.blocks[else_target.index()]);
                     self.asm.bind(then_path);
                     self.emit_edge(layout.block, then_target)?;
-                } else if Some(else_target) == next {
-                    let else_path = self.asm.label();
-                    self.asm.jump_if(when_false, else_path);
-                    self.emit_edge(layout.block, then_target)?;
-                    self.asm.jump(self.block_labels[then_target.index()]);
-                    self.asm.bind(else_path);
-                    self.emit_edge(layout.block, else_target)?;
                 } else {
                     let otherwise = self.asm.label();
                     self.asm.jump_if(when_false, otherwise);
                     self.emit_edge(layout.block, then_target)?;
-                    self.asm.jump(self.block_labels[then_target.index()]);
+                    self.asm.jump(self.labels.blocks[then_target.index()]);
                     self.asm.bind(otherwise);
                     self.emit_edge(layout.block, else_target)?;
-                    self.asm.jump(self.block_labels[else_target.index()]);
+                    if Some(else_target) != next {
+                        self.asm.jump(self.labels.blocks[else_target.index()]);
+                    }
                 }
             }
             Terminator::Return {
@@ -1454,7 +1344,7 @@ impl<'a> Lowering<'a> {
             } => {
                 let owner = self.selected.blocks[layout.block].owner;
                 if let Some(function) = becomes {
-                    let target = self.function_labels[function.index()]
+                    let target = self.labels.functions[function.index()]
                         .ok_or_else(|| format!("x86 tail call has no body for {function:?}"))?;
                     self.leave_frame(layout.block, owner);
                     self.asm.jump(target);
@@ -1475,10 +1365,9 @@ impl<'a> Lowering<'a> {
                     // A last call whose result is the return value can be a
                     // jump once the frame is closed, because the callee then
                     // returns to this function's caller.
-                    let tail = self
-                        .asm
-                        .last_call()
-                        .filter(|&callee| self.can_tail_call(callee));
+                    let tail = self.asm.last_call().filter(|&callee| {
+                        !self.lends_frame && self.labels.accepts_tail_call(callee, &self.frames)
+                    });
                     if tail.is_some() {
                         self.asm.remove_last_call();
                     }
@@ -1510,37 +1399,18 @@ impl<'a> Lowering<'a> {
             && self.opened[from.index()] == self.opened[target.index()])
     }
 
-    fn is_frame_opening(&self, from: BlockId, target: BlockId) -> bool {
-        !self.opened[from.index()] && self.opened[target.index()]
-    }
-
     fn emit_edge(&mut self, from: BlockId, target: BlockId) -> Result<(), String> {
-        if self.is_frame_opening(from, target) {
-            self.open_frame(self.selected.blocks[from].owner);
+        let owner = self.selected.blocks[from].owner;
+        if !self.opened[from.index()] && self.opened[target.index()] {
+            self.open_frame(owner);
         }
         let moves = self.code.edge_moves(from, target)?;
-        let owner = self.selected.blocks[from].owner;
-        self.emit_moves_keeping(moves, owner);
+        self.emit_moves(moves, owner);
         if self.opened[from.index()] && !self.opened[target.index()] {
             self.close_frame(owner);
         }
         Ok(())
     }
-}
-
-/// Each function's label, by its number.
-fn function_labels(selected: &Selected, block_labels: &[Label]) -> Vec<Option<Label>> {
-    let slots = selected
-        .functions
-        .iter()
-        .map(|function| function.source.index())
-        .max()
-        .map_or(0, |last| last + 1);
-    let mut labels = vec![None; slots];
-    for function in &selected.functions {
-        labels[function.source.index()] = Some(block_labels[function.entry.index()]);
-    }
-    labels
 }
 
 const fn memory_width(width: Width) -> MemoryWidth {
@@ -1575,7 +1445,7 @@ fn load_lanes(
     } else if chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen {
         asm.packed(Packed::LoadWide(addr, disp), r, r);
     } else {
-        asm.load_indexed(MemoryWidth::Word, r, addr, disp);
+        asm.load(MemoryWidth::Word, r, addr, disp);
         asm.packed(Packed::Extend, r, lanes::ZERO);
     }
 }

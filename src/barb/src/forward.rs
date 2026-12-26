@@ -33,10 +33,10 @@ use std::rc::Rc;
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::copy::{self, Scope};
 use super::recognised::Recognised;
 use super::sequence;
-use super::{Arm, Atom, Body, CtorId, Expr, FnId, Local, Program, TypeId};
+use super::{Arm, Atom, Body, CtorId, Expr, FnId, Program, TypeId};
+use super::{Scope, copy};
 use super::{TypeShape, type_shape};
 
 /// Rewrites every walk that builds a list after its recursive call returns, so
@@ -237,12 +237,8 @@ fn rebuilt(program: &Program, arm: Arm, first: usize) -> Option<(Atom, usize)> {
     let &[pushing] = program.bindings(arm.body.bindings) else {
         return None;
     };
-    let Expr::Con(push, pushed_fields) = program.expr(pushing) else {
-        return None;
-    };
-    let Expr::Con(again, fields) = program.expr(arm.body.tail) else {
-        return None;
-    };
+    let (push, pushed_fields) = program.expr(pushing).construction()?;
+    let (again, fields) = program.expr(arm.body.tail).construction()?;
     let fields = program.atoms(fields);
     if again != arm.ctor || fields.len() != taken {
         return None;
@@ -326,24 +322,20 @@ impl Writer<'_> {
             id,
             forward,
             helpers,
-            built: Atom(Local::at(arity)),
+            built: Atom::at(arity),
         };
         let body = self.program.function(id).body().expect("a walk has a body");
-        let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let mut locals = (0..arity).map(Atom::at).collect();
         let mut scope = Scope::at(arity + 1);
         let result = self.write(&rewriting, body, &mut locals, &mut scope, arity);
-        let written = copy::close(self.program, scope, result);
+        let written = scope.close(self.program, result);
         self.program.replace_body(forward, written);
 
         let mut scope = Scope::at(arity);
-        let none = self.program.terms.store_atoms(std::iter::empty());
-        let nothing = copy::push(self.program, &mut scope, Expr::Con(walk.empty, none));
-        let args = (0..arity)
-            .map(|at| Atom(Local::at(at)))
-            .chain([nothing])
-            .collect();
-        let result = self.call(&mut scope, forward, args);
-        copy::close(self.program, scope, result)
+        let nothing = scope.con(self.program, walk.empty, []);
+        let args = (0..arity).map(Atom::at).chain([nothing]);
+        let result = scope.call(self.program, forward, args);
+        scope.close(self.program, result)
     }
 
     /// Writes one path of `body` into `scope` and returns its result. `base` is
@@ -384,7 +376,7 @@ impl Writer<'_> {
                 let &call = bindings.last().expect("a step calls itself last");
                 let element = locals[element.0.index()];
                 let append = rewriting.helpers.append;
-                let built = self.call(scope, append, vec![rewriting.built, element]);
+                let built = scope.call(self.program, append, [rewriting.built, element]);
                 self.again(rewriting, call, locals, built, scope)
             }
             Tail::Base => {
@@ -409,20 +401,16 @@ impl Writer<'_> {
         let Expr::Match(on, arms) = self.program.expr(expr) else {
             unreachable!("a branch is a match");
         };
-        let mut rebuilt = Vec::new();
-        for arm in self.program.arms(arms).to_vec() {
+        let mut rebuilt = self.program.arms(arms).to_vec();
+        for arm in &mut rebuilt {
             let fields = self.program.fields(arm.ctor).len();
-            let mut arm_scope = Scope::at(scope.level + fields);
-            let result = copy::within_arm(locals, scope.level, fields, |locals| {
+            let mut arm_scope = Scope::at(scope.level() + fields);
+            let result = copy::within_arm(locals, scope.level(), fields, |locals| {
                 self.write(rewriting, arm.body, locals, &mut arm_scope, level + fields)
             });
-            rebuilt.push(Arm {
-                ctor: arm.ctor,
-                body: copy::close(self.program, arm_scope, result),
-            });
+            arm.body = arm_scope.close(self.program, result);
         }
-        let arms = self.program.terms.store_arms(&rebuilt);
-        copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
+        scope.match_(self.program, locals[on.0.index()], &rebuilt)
     }
 
     /// Writes the recursive call `call` as a call of `walk'` that passes on
@@ -438,14 +426,14 @@ impl Writer<'_> {
         let Expr::Call(_, args) = self.program.expr(call) else {
             unreachable!("a recursive step must be a self-call");
         };
-        let args = self
+        let args: Vec<_> = self
             .program
             .atoms(args)
             .iter()
             .map(|atom| locals[atom.0.index()])
             .chain([built])
             .collect();
-        self.call(scope, rewriting.forward, args)
+        scope.call(self.program, rewriting.forward, args)
     }
 
     /// Writes the result of a path without a recursive call, with `built` put
@@ -454,28 +442,19 @@ impl Writer<'_> {
         let prepend = rewriting.helpers.prepend;
         let built = rewriting.built;
         match rewriting.walk.place {
-            Place::Whole => self.call(scope, prepend, vec![built, result]),
+            Place::Whole => scope.call(self.program, prepend, [built, result]),
             Place::Field { ctor, field } => {
                 let fields = self.program.fields(ctor).len();
-                let taken: Vec<Atom> = (0..fields)
-                    .map(|at| Atom(Local::at(scope.level + at)))
-                    .collect();
-                let mut inner = Scope::at(scope.level + fields);
-                let joined = self.call(&mut inner, prepend, vec![built, taken[field]]);
+                let taken: Vec<Atom> = (0..fields).map(|at| Atom::at(scope.level() + at)).collect();
+                let mut inner = Scope::at(scope.level() + fields);
+                let joined = inner.call(self.program, prepend, [built, taken[field]]);
                 let mut rebuilt = taken;
                 rebuilt[field] = joined;
-                let rebuilt = self.program.terms.store_atoms(rebuilt.into_iter());
-                let again = copy::push(self.program, &mut inner, Expr::Con(ctor, rebuilt));
-                let body = copy::close(self.program, inner, again);
-                let arms = self.program.terms.store_arms(&[Arm { ctor, body }]);
-                copy::push(self.program, scope, Expr::Match(result, arms))
+                let again = inner.con(self.program, ctor, rebuilt);
+                let body = inner.close(self.program, again);
+                scope.match_(self.program, result, &[Arm { ctor, body }])
             }
         }
-    }
-
-    fn call(&mut self, scope: &mut Scope, callee: FnId, args: Vec<Atom>) -> Atom {
-        let args = self.program.terms.store_atoms(args.into_iter());
-        copy::push(self.program, scope, Expr::Call(callee, args))
     }
 
     /// Returns the append and concatenation for the walk's type of list. Writes

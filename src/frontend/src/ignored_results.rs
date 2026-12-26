@@ -85,33 +85,20 @@ fn bare_lines<'a>(program: &'a t::Program, cx: &Context) -> Vec<BareLine<'a>> {
     let mut lines = Vec::new();
     for function in &program.functions {
         let module = function.module;
-        let t::Definition::Body(clauses) = &function.definition else {
-            continue;
-        };
         if !cx.package.contains(&module) {
             continue;
         }
-        let mut look = |clause: &'a t::Clause, body: &'a t::Body| {
-            let bare = body.bindings.iter().filter(|line| line.is_bare());
-            lines.extend(bare.map(|line| BareLine {
-                at: ModuleSite {
-                    module,
-                    span: line.value.span,
-                },
-                function: function.name,
-                clause,
-                value: &line.value,
-            }));
-        };
-        for clause in clauses {
-            look(clause, &clause.body);
-            for expression in clause.exprs() {
-                expression.for_each_within(&mut |inner| {
-                    if let t::ExprKind::Block(body) = &inner.kind {
-                        look(clause, body);
-                    }
-                });
-            }
+        for clause in function.clauses() {
+            clause.for_each_binding(|line| {
+                if line.is_bare() {
+                    lines.push(BareLine {
+                        at: ModuleSite::new(module, line.value.span),
+                        function: function.name,
+                        clause,
+                        value: &line.value,
+                    });
+                }
+            });
         }
     }
     lines
@@ -124,10 +111,7 @@ fn for_each_line<'a>(program: &'a m::Program, mut visit: impl FnMut(&'a m::Expr)
         }
     };
     for function in &program.functions {
-        let m::Definition::Body(clauses) = &function.definition else {
-            continue;
-        };
-        for clause in clauses {
+        for clause in function.clauses() {
             look(&clause.body);
             for expression in clause.exprs() {
                 expression.for_each_within(&mut |inner| {

@@ -51,7 +51,7 @@ impl Definitions {
         let types = program.data.iter();
         let sited = types.map(|(&name, data)| {
             let (module, span) = (data.module, data.span);
-            (name, ModuleSite { module, span })
+            (name, ModuleSite::new(module, span))
         });
         Self {
             functions: named.collect(),

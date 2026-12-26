@@ -9,7 +9,7 @@ use faun_machine::ir::natural::Run;
 use faun_machine::ir::{
     Binary, Class, Direction, Exit, FrameLayout, FunctionId, Line, Offset, Op as SourceOp,
     Primitive, Program, RegionId, Relation, Slot, Terminator as SourceTerminator, ValueFacts,
-    ValueId, float_reads, word_rotates as rotates,
+    ValueId, Width, float_reads, word_rotates as rotates,
 };
 
 use super::addresses::linear_step;
@@ -46,6 +46,12 @@ pub trait Machine: Sized {
     /// Whether a base-only memory operand can also hold a byte displacement.
     const BASE_DISPLACEMENT: bool = Self::INDEX_DISPLACEMENT;
     const SCALED_ADD: Option<Self::Extra> = None;
+
+    /// Width of the register a system routine loads a value into.
+    #[must_use]
+    fn routine_load_bits(width: Width) -> u16 {
+        width.bytes(Self::WORD_BITS) * 8
+    }
 
     /// Where the operands of a call travel, the first `floats` of them in
     /// vector registers.
@@ -227,28 +233,18 @@ impl<X: Copy + Eq, R> Selected<X, R> {
             functions,
             registers,
             copy_scratch,
-            deferred: self.call_blocks(),
+            deferred: Vec::new(),
             rounds: self.rounds.clone(),
         };
+        code.defer_calls(|id| {
+            let inst = self.instructions[id];
+            matches!(
+                (inst.opcode, inst.immediate),
+                (Opcode::Call, Immediate::Function(_))
+            )
+        });
         code.reserve_call_results(|id| self.instructions[id].opcode == Opcode::CallResult);
         code
-    }
-
-    /// Blocks containing a direct call to a function in the program.
-    #[must_use]
-    fn call_blocks(&self) -> Vec<bool> {
-        self.blocks
-            .iter()
-            .map(|block| {
-                self.order[block.instructions.range()].iter().any(|&id| {
-                    let inst = self.instructions[id];
-                    matches!(
-                        (inst.opcode, inst.immediate),
-                        (Opcode::Call, Immediate::Function(_))
-                    )
-                })
-            })
-            .collect()
     }
 }
 
@@ -762,7 +758,7 @@ pub fn select<M: Machine>(source: &Program, machine: M) -> Result<Selection<M>, 
         let Some(body) = function.body() else {
             continue;
         };
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let first = if source_id == entry {
             selector.block(owner_of(source_id), &[])
         } else {
@@ -1195,7 +1191,7 @@ impl<M: Machine> Selector<'_, M> {
         self.set_preheaders(block, flow.preheader, flow.loop_preheader);
         let mut operations = source.walk(region);
         if !source.byte_chunks().is_empty()
-            && let [index] = source.values(source.region(region).params)
+            && let [index] = source.params(region)
             && let Some(id) = source.byte_chunks().iter().position(|c| c.index == *index)
             && M::byte_map(self, block, id)
         {
@@ -1530,8 +1526,8 @@ impl<M: Machine> Selector<'_, M> {
                     then_region,
                     else_region,
                 } => {
-                    let then_params = source.values(source.region(then_region).params);
-                    let else_params = source.values(source.region(else_region).params);
+                    let then_params = source.params(then_region);
+                    let else_params = source.params(else_region);
                     if !then_params.is_empty() || !else_params.is_empty() {
                         return Err(format!(
                             "{} if-arm parameters have no incoming values",
@@ -1572,7 +1568,7 @@ impl<M: Machine> Selector<'_, M> {
                     block = join;
                 }
                 Primitive::Loop { initial, body } => {
-                    let head = self.block(owner, source.values(source.region(body).params));
+                    let head = self.block(owner, source.params(body));
                     self.draft.blocks[head].rounds = rounds::rounds(source, body);
                     let exit = self.result_block(owner, results);
                     self.set_preheaders(exit, flow.preheader, flow.loop_preheader);
@@ -1670,15 +1666,22 @@ impl<M: Machine> Selector<'_, M> {
     }
 }
 
-struct Flattened<R: 'static> {
-    order: Vec<InstId>,
-    block_params: Vec<VReg>,
-    block_param_specs: Vec<OperandSpec<R>>,
-    blocks: Pool<BlockId, Block<R>>,
+#[derive(Debug)]
+pub struct Flattened<R: 'static> {
+    pub order: Vec<InstId>,
+    pub block_params: Vec<VReg>,
+    pub block_param_specs: Vec<OperandSpec<R>>,
+    pub blocks: Pool<BlockId, Block<R>>,
 }
 
 /// Lays each block's parameters, specs and instructions end to end.
-fn flatten<R: Copy>(
+///
+/// # Errors
+/// Returns an error for a block without a terminator.
+///
+/// # Panics
+/// Panics if block parameters and their specs differ in length.
+pub fn flatten<R: Copy>(
     drafts: Pool<BlockId, BlockDraft<R>>,
     target: &str,
 ) -> Result<Flattened<R>, String> {

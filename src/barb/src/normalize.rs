@@ -25,8 +25,7 @@ use super::inline::{InlineLimits, Inlining};
 use super::recognised::Recognised;
 use super::rules::{self, Step::Again, Step::Done};
 use super::{
-    Arm, Atom, Body, Expr, ExprId, FnId, Intrinsic, Local, Operation, Program, Range,
-    SequenceOperation,
+    Arm, Atom, Body, Expr, ExprId, FnId, Intrinsic, Operation, Program, Range, SequenceOperation,
 };
 
 /// The longest shape of a match worth looking up.
@@ -629,9 +628,7 @@ impl Rewrite<'_> {
     /// The arms of `binding` where what follows it goes into them: its one
     /// arm, or each where that is `repeated`.
     fn floats(&self, binding: ExprId, locals: &Locals, repeated: bool) -> Option<Range> {
-        let Expr::Match(value, arms) = self.program.expr(binding) else {
-            return None;
-        };
+        let (value, arms) = self.program.expr(binding).matched()?;
         let one = self.program.arms(arms).len() == 1;
         ((one || repeated) && !self.decided(locals.read(value))).then_some(arms)
     }
@@ -679,9 +676,7 @@ impl Rewrite<'_> {
         scope: &Scope,
     ) -> Body {
         let fields = self.program.fields(arm.ctor).len();
-        let taken: Vec<_> = (0..fields)
-            .map(|at| Atom(Local::at(scope.level + at)))
-            .collect();
+        let taken: Vec<_> = (0..fields).map(|at| Atom::at(scope.level + at)).collect();
         self.written.truncate(scope.level);
         self.known_as(scrutinee, arm.ctor, &taken, |rewrite| {
             rewrite.body_with(scope.level + fields, |rewrite, arm_scope| {
@@ -714,7 +709,7 @@ impl Rewrite<'_> {
                 {
                     return rewritten;
                 }
-                Expr::Con(ctor, self.program.terms.store_atoms(fields.into_iter()))
+                Expr::Con(ctor, self.program.terms.store_atoms(fields))
             }
             Expr::Call(called, args) => {
                 let args = self.args(args, locals);
@@ -846,9 +841,7 @@ impl Rewrite<'_> {
         else {
             return None;
         };
-        let Expr::Static(value) = self.written_as(sequence)? else {
-            return None;
-        };
+        let value = self.written_as(sequence)?.constant()?;
         let value = super::single_field_constant(self.program, self.program.constant(value));
         let super::ConstantView::Spine(spine) = value.view() else {
             return None;
@@ -1018,12 +1011,8 @@ impl Rewrite<'_> {
         let &[list, at, value] = args else {
             return None;
         };
-        let Expr::Call(first, inputs) = self.written_as(list)? else {
-            return None;
-        };
-        let &[original, place, _] = self.program.atoms(inputs) else {
-            return None;
-        };
+        let (first, inputs) = self.written_as(list)?.call()?;
+        let [original, place, _] = self.program.operands(inputs)?;
         if called != first || at != place || self.shadowed.iter().any(|&(i, _)| i > list.0.index())
         {
             return None;
@@ -1452,16 +1441,15 @@ impl Rewrite<'_> {
     }
 
     fn known(&self, atom: Atom) -> Option<super::ConstId> {
-        let Expr::Static(value) = self.written_as(atom)? else {
-            return None;
-        };
+        let value = self.written_as(atom)?.constant()?;
         Some(value)
     }
 
     fn constant(&self, scope: &Scope, atom: Atom) -> Option<super::ConstId> {
-        let Expr::Static(value) = self.program.expr(self.wrote_within(scope, atom)?) else {
-            return None;
-        };
+        let value = self
+            .program
+            .expr(self.wrote_within(scope, atom)?)
+            .constant()?;
         Some(value)
     }
 
@@ -1530,12 +1518,8 @@ impl Rewrite<'_> {
     }
 
     fn operation(&self, expr: Expr) -> Option<BinaryCall> {
-        let Expr::Call(called, args) = expr else {
-            return None;
-        };
-        let &[a, b] = self.program.atoms(args) else {
-            return None;
-        };
+        let (called, args) = expr.call()?;
+        let [a, b] = self.program.operands(args)?;
         Some(BinaryCall {
             callee: called,
             operation: self.op(called)?,
@@ -1604,7 +1588,7 @@ impl Rewrite<'_> {
     }
 
     fn bind(&mut self, binding: ExprId, scope: &mut Scope) -> Atom {
-        let value = Atom(Local::at(scope.level));
+        let value = Atom::at(scope.level);
         self.written.truncate(scope.level);
         self.written.push(Some(binding));
         scope.level += 1;

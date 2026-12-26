@@ -138,12 +138,7 @@ impl<'a> Candidates<'a> {
     pub fn record(&mut self, op: &'a Op, results: &[ValueId]) {
         let [result] = *results else { return };
         self.defs[result.index()] = Some(op);
-        if let Op::Binary {
-            op: Binary::Add | Binary::Or | Binary::Xor,
-            left,
-            right,
-        } = *op
-        {
+        if let Some((Binary::Add | Binary::Or | Binary::Xor, [left, right])) = op.binary() {
             self.joins.push(Join::new(result, left, right));
         }
     }
@@ -300,12 +295,7 @@ impl Shapes<'_> {
     }
 
     fn scaled(&self, value: ValueId, power: ValueId) -> Option<Shifted> {
-        let Op::Binary {
-            op: Binary::ShiftUp,
-            left,
-            right,
-        } = self.op(power)?
-        else {
+        let Some((Binary::ShiftUp, [left, right])) = self.op(power)?.binary() else {
             return None;
         };
         matches!(self.op(left), Some(Op::Constant { value: 1 })).then_some(Shifted {

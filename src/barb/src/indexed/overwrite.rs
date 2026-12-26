@@ -7,7 +7,7 @@
 //! original loop runs.
 
 use super::{
-    Arm, Atom, Body, Comparison, ConstantView, Expr, ExprId, FnId, Indexed, Local, Program, Scope,
+    Arm, Atom, Body, Comparison, ConstantView, Expr, ExprId, FnId, Indexed, Program, Scope,
     SequenceOperation, TypeShape, copy, countdown, scoped, type_shape, walk,
 };
 use crate::inplace::Operations;
@@ -158,12 +158,10 @@ impl Map {
         });
         let entry = p.declare_variant(id, "destination", |_| {});
         let n = p.params(id).len();
-        let args: Vec<_> = (0..n).map(|i| Atom(Local::at(i))).collect();
+        let args: Vec<_> = (0..n).map(Atom::at).collect();
         let mut s = Scope::at(n);
-        let input = p.terms.store_atoms(std::iter::once(args[self.list]));
-        let len = copy::push(p, &mut s, Expr::Call(ops.length, input));
-        let pair = p.terms.store_atoms([len, args[self.count]].into_iter());
-        let fits = copy::push(p, &mut s, Expr::Call(self.equal.callee, pair));
+        let len = s.call(p, ops.length, [args[self.list]]);
+        let fits = s.call(p, self.equal.callee, [len, args[self.count]]);
         let mut arms = [self.equal.yes, self.equal.no].map(|ctor| {
             let mut xs = args.clone();
             let callee = if ctor == self.equal.yes {
@@ -172,7 +170,7 @@ impl Map {
             } else {
                 id
             };
-            let inputs = p.terms.store_atoms(xs.into_iter());
+            let inputs = p.terms.store_atoms(xs);
             let tail = p.terms.push(Expr::Call(callee, inputs));
             Arm {
                 ctor,
@@ -181,8 +179,8 @@ impl Map {
         });
         arms.sort_by_key(|a| p.tag(a.ctor));
         let arms = p.terms.store_arms(&arms);
-        let result = copy::push(p, &mut s, Expr::Match(fits, arms));
-        let body = copy::close(p, s, result);
+        let result = s.push(p, Expr::Match(fits, arms));
+        let body = s.close(p, result);
         p.replace_body(entry, body);
         let body = self.placed(p, id, inner, &ops);
         p.replace_body(inner, body);
@@ -191,7 +189,7 @@ impl Map {
 
     fn placed(&self, p: &mut Program, id: FnId, inner: FnId, ops: &Operations) -> Body {
         let (replace, drop) = (ops.replace, ops.drop);
-        let param = |i| Atom(Local::at(i - usize::from(i > self.acc)));
+        let param = |i| Atom::at(i - usize::from(i > self.acc));
         let n = p.params(id).len();
         let mut locals: Vec<_> = (0..n).map(param).collect();
         locals[self.acc] = param(self.list);
@@ -207,13 +205,13 @@ impl Map {
                 {
                     return choice;
                 }
-                return Expr::Call(replace, p.terms.store_atoms(xs.into_iter()));
+                return Expr::Call(replace, p.terms.store_atoms(xs));
             }
             if f == id {
                 let mut xs = p.atoms(args).to_vec();
                 xs[self.list] = xs[self.acc];
                 xs.remove(self.acc);
-                return Expr::Call(inner, p.terms.store_atoms(xs.into_iter()));
+                return Expr::Call(inner, p.terms.store_atoms(xs));
             }
             expr
         };
@@ -232,12 +230,7 @@ fn conditional(
     replace: FnId,
 ) -> Option<Expr> {
     let level = item.0.index();
-    if level + 1 != scope.level {
-        return None;
-    }
-    let Expr::Match(test, arms) = p.expr(*scope.bindings.last()?) else {
-        return None;
-    };
+    let (test, arms) = p.expr(scope.last_binding(item)?).matched()?;
     let arms = p.arms(arms);
     if arms.len() != 2 {
         return None;
@@ -258,15 +251,14 @@ fn conditional(
         let tail = if i == keep {
             p.terms.push(Expr::Atom(list))
         } else {
-            let value = Atom(Local::at(level + p.fields(arm.ctor).len() + bindings.len()));
+            let value = Atom::at(level + p.fields(arm.ctor).len() + bindings.len());
             bindings.push(body.tail);
-            let args = p.terms.store_atoms([list, index, value].into_iter());
+            let args = p.terms.store_atoms([list, index, value]);
             p.terms.push(Expr::Call(replace, args))
         };
         arm.body = p.terms.store_body(&bindings, tail);
     }
-    scope.bindings.pop();
-    scope.level -= 1;
+    scope.pop();
     Some(Expr::Match(test, p.terms.store_arms(&arms)))
 }
 
@@ -274,30 +266,20 @@ fn conditional(
 // inlining. It is recognized by the constructors. The arms may contain only
 // constants, since any other work must stay where it is.
 fn lookup(p: &Program, spine: &[Option<ExprId>], level: usize, e: ExprId) -> Option<ExprId> {
-    let Expr::Match(result, arms) = p.expr(e) else {
-        return None;
-    };
+    let (result, arms) = p.expr(e).matched()?;
     let at = result.0.index();
-    let Expr::Match(suffix, branches) = p.expr(spine[at]?) else {
-        return None;
-    };
+    let (suffix, branches) = p.expr(spine[at]?).matched()?;
     let get = spine[suffix.0.index()]?;
-    let Expr::Call(drop, _) = p.expr(get) else {
-        return None;
-    };
+    let (drop, _) = p.expr(get).call()?;
     let crate::sequence::SequenceConstructors {
         empty,
         push,
         recursive,
     } = crate::sequence::sequence(p, p.function(drop).result)?;
     let [nil, cons] = walk::split_arms(p, branches, empty, push)?;
-    let Expr::Static(miss) = p.expr(nil.body.tail) else {
-        return None;
-    };
-    let Expr::Con(hit, args) = p.expr(cons.body.tail) else {
-        return None;
-    };
-    if p.atoms(args) != [Atom(Local::at(at + 1 - recursive))] || !cons.body.bindings.is_empty() {
+    let miss = p.expr(nil.body.tail).constant()?;
+    let (hit, args) = p.expr(cons.body.tail).construction()?;
+    if p.atoms(args) != [Atom::at(at + 1 - recursive)] || !cons.body.bindings.is_empty() {
         return None;
     }
     let [bad, good] = walk::split_arms(p, arms, p.constant(miss).constructor(), hit)?;

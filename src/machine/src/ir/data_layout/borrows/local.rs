@@ -27,7 +27,7 @@ pub(super) fn loans(
             continue;
         };
         let carried = program
-            .values(program.region(body).params)
+            .params(body)
             .iter()
             .position(|&param| param == holder);
         if carried.is_none() && index.within(index.defined[holder.index()], body) {
@@ -192,17 +192,8 @@ impl Read<'_> {
             {
                 return None;
             }
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.check(then_region, aliases, next)?;
-                    self.check(else_region, aliases, next)?;
-                }
-                Op::Loop { body, .. } => self.check(body, aliases, next)?,
-                _ => (),
+            for inner in op.regions() {
+                self.check(inner, aliases, next)?;
             }
         }
         for (place, value) in self.program.outgoing(region).iter().enumerate() {

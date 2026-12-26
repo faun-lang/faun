@@ -37,6 +37,13 @@ impl Local {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Atom(pub Local);
 
+impl Atom {
+    /// Refer to the local bound at this level.
+    pub(super) fn at(level: usize) -> Self {
+        Self(Local::at(level))
+    }
+}
+
 /// A term.
 ///
 /// Binders are implicit. Locals are de Bruijn levels: a function's parameters
@@ -56,6 +63,43 @@ pub enum Expr {
     Call(FnId, Range),
     /// Destructuring. An arm per constructor of the scrutinee's type.
     Match(Atom, Range),
+}
+
+impl Expr {
+    pub(crate) const fn call(self) -> Option<(FnId, Range)> {
+        match self {
+            Self::Call(callee, args) => Some((callee, args)),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn matched(self) -> Option<(Atom, Range)> {
+        match self {
+            Self::Match(on, arms) => Some((on, arms)),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn construction(self) -> Option<(CtorId, Range)> {
+        match self {
+            Self::Con(ctor, fields) => Some((ctor, fields)),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn constant(self) -> Option<ConstId> {
+        match self {
+            Self::Static(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn atom(self) -> Option<Atom> {
+        match self {
+            Self::Atom(atom) => Some(atom),
+            _ => None,
+        }
+    }
 }
 
 /// A run of bindings and the expression they are for. Each binding takes the

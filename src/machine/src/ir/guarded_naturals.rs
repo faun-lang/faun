@@ -40,12 +40,7 @@ pub(super) fn guarded_naturals(source: &Program, word_bits: u16) -> Option<Progr
     let mut guards = HashMap::default();
     let mut shortcuts = HashMap::default();
     for (op, outs) in source.regions.ids().flat_map(|region| source.walk(region)) {
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = *op
-        else {
+        let Some((condition, [then_region, else_region])) = op.branch() else {
             continue;
         };
         if word_bits == 64
@@ -116,12 +111,7 @@ fn guard(
     condition: ValueId,
     word_bits: u16,
 ) -> Option<Guard> {
-    let Some(Op::Compare {
-        relation: Relation::Less,
-        left,
-        right,
-    }) = definitions.op(condition)
-    else {
+    let Some((Relation::Less, [left, right])) = definitions.op(condition)?.comparison() else {
         return None;
     };
     if source.class(left) != Class::Natural {
@@ -147,15 +137,7 @@ fn reads(source: &Program, region: RegionId, value: ValueId) -> bool {
     terminator.is_some_and(|terminator| source.values(terminator.values).contains(&value))
         || source.walk(region).any(|(op, _)| {
             source.operands(op).any(|operand| operand == value)
-                || match *op {
-                    Op::If {
-                        then_region,
-                        else_region,
-                        ..
-                    } => reads(source, then_region, value) || reads(source, else_region, value),
-                    Op::Loop { body, .. } => reads(source, body, value),
-                    _ => false,
-                }
+                || op.regions().any(|inner| reads(source, inner, value))
         })
 }
 
@@ -252,12 +234,7 @@ impl Narrow {
         if !self.guards.contains_key(&first) {
             return false;
         }
-        let Op::If {
-            condition,
-            else_region,
-            ..
-        } = op
-        else {
+        let Some((condition, [_, else_region])) = op.branch() else {
             unreachable!()
         };
         let fresh = self.branch(r, b, condition, [first, else_region], results);

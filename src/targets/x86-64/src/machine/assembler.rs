@@ -213,47 +213,32 @@ impl Assembler {
         self.push(Inst::MoveImmediate64 { dst, value });
     }
 
-    pub(crate) fn load_indexed(
+    pub(crate) fn load(
         &mut self,
         width: MemoryWidth,
         dst: Reg,
-        address: IndexedAddress,
+        address: impl Into<Address>,
         displacement: i32,
     ) {
-        let IndexedAddress { base, index, scale } = address;
-        self.push(Inst::LoadIndexed {
-            width,
-            dst,
-            base,
-            index,
-            scale,
-            displacement,
-        });
-    }
-
-    pub(crate) fn load(&mut self, width: MemoryWidth, dst: Reg, base: Reg, displacement: i32) {
         self.push(Inst::Load {
             width,
             dst,
-            base,
+            address: address.into(),
             displacement,
         });
     }
 
-    pub(crate) fn store_indexed(
+    pub(crate) fn store(
         &mut self,
         width: MemoryWidth,
         src: Reg,
-        address: IndexedAddress,
+        address: impl Into<Address>,
         displacement: i32,
     ) {
-        let IndexedAddress { base, index, scale } = address;
-        self.push(Inst::StoreIndexed {
+        self.push(Inst::Store {
             width,
             src,
-            base,
-            index,
-            scale,
+            address: address.into(),
             displacement,
         });
     }
@@ -265,23 +250,11 @@ impl Assembler {
         displacement: i32,
         immediate: i32,
     ) {
-        let Address { base, index, scale } = address;
         self.push(Inst::StoreImmediate {
             width,
-            base,
-            index,
-            scale,
+            address,
             displacement,
             immediate,
-        });
-    }
-
-    pub(crate) fn store(&mut self, width: MemoryWidth, src: Reg, base: Reg, displacement: i32) {
-        self.push(Inst::Store {
-            width,
-            src,
-            base,
-            displacement,
         });
     }
 

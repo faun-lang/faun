@@ -566,8 +566,7 @@ fn alias_parameters(
         syntax,
         symbols,
     )?;
-    let mut named = Vec::new();
-    variables(ty, &mut named);
+    let named: Vec<_> = ty.variables().collect();
     if let Some(unused) = parameters
         .iter()
         .find(|parameter| !named.contains(parameter))
@@ -678,17 +677,6 @@ fn undeclared_variable(
         s::Type::Record { fields, .. } => tree[fields]
             .iter()
             .find_map(|field| undeclared_variable(tree, source, is_declared, field.ty)),
-    }
-}
-
-fn variables(ty: &h::Type, found: &mut Vec<Symbol>) {
-    if let h::Type::Variable(variable) = ty
-        && !found.contains(variable)
-    {
-        found.push(*variable);
-    }
-    for each in ty.children() {
-        variables(each, found);
     }
 }
 
@@ -1106,12 +1094,10 @@ impl Expansion<'_> {
             match constraint {
                 h::Constraint::Member { variable, ty, .. } => {
                     own.push(*variable);
-                    type_variables(ty, &mut own);
+                    own.extend(ty.variables());
                 }
                 h::Constraint::Alias { arguments, .. } => {
-                    for argument in arguments {
-                        type_variables(argument, &mut own);
-                    }
+                    own.extend(arguments.iter().flat_map(h::Type::variables));
                 }
             }
         }
@@ -1171,34 +1157,10 @@ impl Expansion<'_> {
     }
 }
 
-fn type_variables(ty: &h::Type, out: &mut Vec<Symbol>) {
-    if let h::Type::Variable(variable) = ty {
-        out.push(*variable);
-    }
-    for child in ty.children() {
-        type_variables(child, out);
-    }
-}
-
 /// The most parts that an expanded alias may have, and the most aliases that
 /// expanding a list of constraints may apply. Without a limit, aliases that
 /// repeat their arguments could grow exponentially.
 const ALIAS_PARTS: usize = 10_000;
-
-fn parts(ty: &h::Type) -> usize {
-    1 + ty.children().into_iter().map(parts).sum::<usize>()
-}
-
-fn occurrences(ty: &h::Type, variable: Symbol) -> usize {
-    match ty {
-        h::Type::Variable(name) => usize::from(*name == variable),
-        _ => ty
-            .children()
-            .into_iter()
-            .map(|part| occurrences(part, variable))
-            .sum(),
-    }
-}
 
 fn expand(
     ty: &h::Type,
@@ -1225,11 +1187,13 @@ fn expand(
             // Compute the size before building the type, because an alias can
             // repeat its arguments.
             let made = alias.parameters.iter().zip(&arguments).fold(
-                parts(&definition),
+                definition.walk().count(),
                 |made, (&parameter, argument)| {
-                    made.saturating_add(
-                        occurrences(&definition, parameter).saturating_mul(parts(argument)),
-                    )
+                    let uses = definition
+                        .variables()
+                        .filter(|&name| name == parameter)
+                        .count();
+                    made.saturating_add(uses.saturating_mul(argument.walk().count()))
                 },
             );
             if made > ALIAS_PARTS {
@@ -1311,7 +1275,7 @@ fn resolve_clause(
     {
         let name = ids.symbols.text(name).to_owned();
         let warning = Warning::UnusedBinding { name, kind };
-        ids.warnings.add(ModuleSite { module, span }, warning);
+        ids.warnings.add(ModuleSite::new(module, span), warning);
     }
     Ok(clauses)
 }

@@ -142,9 +142,7 @@ impl Checker<'_> {
 
     /// Returns the name and the constructor of `ty` if it wraps a record.
     fn record_wrapper(&self, ty: Ty) -> Option<(Symbol, Symbol)> {
-        let View::Named(owner, _) = self.env.infer.resolve(ty).view() else {
-            return None;
-        };
+        let owner = self.env.infer.resolve(ty).name()?;
         let constructor = self.env.record_wrappers.get(&owner)?;
         Some((owner, *constructor))
     }
@@ -200,10 +198,7 @@ impl Checker<'_> {
         let copy = WrapperCopy {
             owner: self.symbols.spelling(owner),
             constructor: self.symbols.spelling(constructor),
-            copied: ModuleSite {
-                module: pending.at.module,
-                span: pending.base.span,
-            },
+            copied: ModuleSite::new(pending.at.module, pending.base.span),
         };
         let built = self
             .env
@@ -245,7 +240,7 @@ impl Checker<'_> {
             })
             // The update inside a path has the same span as the whole update,
             // so an error there wouldn't point to a field.
-            .find(|error| error.at != ModuleSite { module, span });
+            .find(|error| error.at != ModuleSite::new(module, span));
         if let Some(error) = replaced {
             return self.explain(error, module, Cause::Containing(copied), None);
         }
@@ -539,19 +534,15 @@ impl Checker<'_> {
             h::ExprKind::Hole => Ok(self.env.infer.fresh()),
             h::ExprKind::Local(local) => {
                 let Some(scheme) = locals[local.index()].as_ref() else {
-                    return Err(defect("a local has no inferred type").at(ModuleSite {
-                        module,
-                        span: expression.span,
-                    }));
+                    return Err(defect("a local has no inferred type")
+                        .at(ModuleSite::new(module, expression.span)));
                 };
                 Ok(self.env.infer.instantiate(scheme))
             }
             h::ExprKind::Global(global) => {
                 let Some(scheme) = self.env.values.get(global).cloned() else {
-                    return Err(defect("a global has no declared type").at(ModuleSite {
-                        module,
-                        span: expression.span,
-                    }));
+                    return Err(defect("a global has no declared type")
+                        .at(ModuleSite::new(module, expression.span)));
                 };
                 // The code that uses a definition must meet the definition's
                 // bounds.
@@ -587,16 +578,12 @@ impl Checker<'_> {
             }
             h::ExprKind::Constructor(constructor) => {
                 let Some(scheme) = self.env.constructors.get(constructor).cloned() else {
-                    return Err(defect(UNDECLARED_CONSTRUCTOR).at(ModuleSite {
-                        module,
-                        span: expression.span,
-                    }));
+                    return Err(
+                        defect(UNDECLARED_CONSTRUCTOR).at(ModuleSite::new(module, expression.span))
+                    );
                 };
                 if self.sites.is_word(expression.site) {
-                    let at = ModuleSite {
-                        module,
-                        span: expression.span,
-                    };
+                    let at = ModuleSite::new(module, expression.span);
                     self.record_word(at, *constructor);
                 }
                 Ok(self.env.infer.instantiate(&scheme))
@@ -607,10 +594,7 @@ impl Checker<'_> {
             // continues after it.
             h::ExprKind::Return(value) => {
                 let Some(Some(join)) = self.work.return_joins.last().copied() else {
-                    return Err(defect(LEAVING_GUARD).at(ModuleSite {
-                        module,
-                        span: expression.span,
-                    }));
+                    return Err(defect(LEAVING_GUARD).at(ModuleSite::new(module, expression.span)));
                 };
                 let marks = self.marks();
                 self.result(module, value, locals, ClauseJoin { join, marks })?;
@@ -653,7 +637,7 @@ impl Checker<'_> {
             h::ExprKind::Tag(label) => {
                 let span = expression.span;
                 let ty = self.env.infer.fresh();
-                self.record_tag(ModuleSite { module, span }, *label, ty);
+                self.record_tag(ModuleSite::new(module, span), *label, ty);
                 self.work.pending_bare.push(PendingBare {
                     module,
                     span,
@@ -777,10 +761,7 @@ impl Checker<'_> {
                 }
                 named.sort_by_key(|(name, _)| *name);
                 let pending = PendingUpdate {
-                    at: ModuleSite {
-                        module,
-                        span: expression.span,
-                    },
+                    at: ModuleSite::new(module, expression.span),
                     base: TypedSpan {
                         span: base.span,
                         ty: base_ty,
@@ -846,7 +827,7 @@ impl Checker<'_> {
                 }
                 let ty = self.tag(label, fields);
                 let span = expression.span;
-                self.record_tag(ModuleSite { module, span }, label, ty);
+                self.record_tag(ModuleSite::new(module, span), label, ty);
                 Ok(ty)
             }
             h::ExprKind::Call(head, arguments) => self.call(

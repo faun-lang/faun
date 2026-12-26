@@ -6,14 +6,14 @@
 //! longest length, the producer keeps running but drops its elements, so its
 //! effects still happen. Readers with the same longest length share the copies.
 use super::{Change, Origin, Walk, scoped};
-use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, copy, walk};
+use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Program, TypeId, copy, walk};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// The size limit for one set of copies of a producer.
 const WRITTEN: usize = 2304;
 
 fn at(i: usize) -> Atom {
-    Atom(Local::at(i))
+    Atom::at(i)
 }
 
 /// A match on the result of the walk that reads at most a few elements.
@@ -255,7 +255,7 @@ impl Reader {
         let worker = workers[n];
         let body = p.function(builder.id).body().unwrap();
         let count = p.params(worker).len();
-        let mut edit = |p: &mut Program, _: &mut copy::Scope, e, x| {
+        let mut edit = |p: &mut Program, _: &mut crate::Scope, e, x| {
             if let (Some(Change::Append { element }), Expr::Con(_, xs)) =
                 (builder.changes.get(&e), x)
             {
@@ -281,11 +281,11 @@ impl Reader {
             if end {
                 Expr::Con(
                     p.ctor_at(ty, u32::try_from(k).expect("bounded length")),
-                    p.terms.store_atoms(stored.into_iter()),
+                    p.terms.store_atoms(stored),
                 )
             } else {
                 args.extend(stored);
-                Expr::Call(workers[k], p.terms.store_atoms(args.into_iter()))
+                Expr::Call(workers[k], p.terms.store_atoms(args))
             }
         };
         let mut locals = (0..fixed).map(at).collect::<Vec<_>>();
@@ -314,11 +314,11 @@ impl Reader {
             Expr::Call(_, args) if self.leaves.contains(&e) => {
                 let mut args = t.atoms(args).to_vec();
                 args.remove(builder.accumulator);
-                Some(Expr::Call(first, t.store_atoms(args.into_iter())))
+                Some(Expr::Call(first, t.store_atoms(args)))
             }
             Expr::Con(_, xs) if self.leaves.contains(&e) => {
                 let item = t.atoms(xs)[0];
-                Some(Expr::Con(one, t.store_atoms(std::iter::once(item))))
+                Some(Expr::Con(one, t.store_atoms([item])))
             }
             Expr::Match(on, _) if e == self.test => Some(Expr::Match(on, arms)),
             _ => None,

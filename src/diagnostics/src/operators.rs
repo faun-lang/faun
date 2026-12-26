@@ -12,7 +12,6 @@ pub enum Prefix {
     BeforePostfix(&'static str),
 }
 
-#[must_use]
 pub fn because_of_prefix(error: PassError, prefix: Prefix) -> PassError {
     match prefix {
         Prefix::Tested => error
@@ -40,7 +39,6 @@ pub struct Regrouped {
 
 /// Replaces the help of `error` with one about the grouping. The original help,
 /// such as converting a number, is for an operand that the author did not mean.
-#[must_use]
 pub fn because_of_grouping(
     mut error: PassError,
     Regrouped {
@@ -57,7 +55,6 @@ pub fn because_of_grouping(
 }
 
 /// `method`, which the operator calls, is declared with two different types.
-#[must_use]
 pub fn operands_differ(method: &str) -> Message {
     Message::new("this operator takes two operands of one type")
         .note(format!("`{method}` takes two different types"))
@@ -71,7 +68,6 @@ pub struct Operands {
 
 /// Suggests `A.add(A, 3)` for `A + 3`, where the constructor `A` has the same
 /// name as its type, `owner`.
-#[must_use]
 pub fn called_on_type(owner: &str, method: &str, Operands { left, right }: Operands) -> Rewrite {
     Rewrite {
         help: "call the method".to_owned(),
@@ -85,7 +81,6 @@ pub fn called_on_type(owner: &str, method: &str, Operands { left, right }: Opera
     }
 }
 
-#[must_use]
 pub fn called_as_method(method: &str, Operands { left, right }: Operands) -> Rewrite {
     Rewrite {
         help: "call the method".to_owned(),

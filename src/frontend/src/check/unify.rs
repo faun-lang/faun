@@ -642,9 +642,7 @@ fn given_rests(ty: Ty, rests: &mut Vec<u32>) {
     {
         rests.push(rest);
     }
-    for part in ty.parts() {
-        given_rests(part, rests);
-    }
+    ty.for_each_part(|part| given_rests(part, rests));
 }
 
 /// Collects the flexible tails of the tag rows and records in `ty`.
@@ -655,9 +653,7 @@ fn row_tails(ty: Ty, tails: &mut Vec<u32>) {
     {
         tails.push(tail);
     }
-    for part in ty.parts() {
-        row_tails(part, tails);
-    }
+    ty.for_each_part(|part| row_tails(part, tails));
 }
 
 /// The flexible tails of the tag rows that a definition returns, except those
@@ -743,16 +739,16 @@ impl<'de> Deserialize<'de> for Infer {
 
 pub(super) fn free_variables(ty: impl Into<Ty>) -> Vec<u32> {
     fn collect(ty: Ty, output: &mut Vec<u32>) {
+        // A shared subtree of rigid types may have exponentially many paths.
         if !ty.flexible() {
             return;
         }
-        if let View::Var(variable) = ty.view()
-            && !output.contains(&variable)
-        {
-            output.push(variable);
-        }
-        for part in ty.parts() {
-            collect(part, output);
+        if let View::Var(index) = ty.view() {
+            if !output.contains(&index) {
+                output.push(index);
+            }
+        } else {
+            ty.for_each_part(|part| collect(part, output));
         }
     }
     let mut output = Vec::new();
@@ -838,6 +834,16 @@ impl TyEmbedding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_variables_skip_shared_rigid_types_and_preserve_first_use() {
+        let mut rigid = Ty::rigid(0);
+        for _ in 0..26 {
+            rigid = Ty::tuple(vec![rigid, rigid]);
+        }
+        let mixed = Ty::tuple(vec![Ty::var(7), rigid, Ty::var(2), Ty::var(7)]);
+        assert_eq!(free_variables(mixed), [7, 2]);
+    }
 
     fn produced_id(infer: &mut Infer) -> u32 {
         match infer.fresh_produced().view() {

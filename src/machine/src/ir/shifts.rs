@@ -78,12 +78,7 @@ impl Operands {
 
 impl Pass for Expand {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        let Op::Binary {
-            op: op @ (Binary::ShiftUp | Binary::ShiftDown),
-            left,
-            right,
-        } = op
-        else {
+        let Some((op @ (Binary::ShiftUp | Binary::ShiftDown), [left, right])) = op.binary() else {
             return false;
         };
         let class = rebuild.source().class(results[0]);

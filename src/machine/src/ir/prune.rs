@@ -80,15 +80,10 @@ pub(crate) fn undefine_uncalled(program: &mut Program) {
             call(function, &mut regions);
         }
         for op in program.ops(region) {
-            match *op {
-                Op::Call { function, .. } => call(function, &mut regions),
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => regions.extend([then_region, else_region]),
-                Op::Loop { body, .. } => regions.push(body),
-                _ => {}
+            if let Op::Call { function, .. } = *op {
+                call(function, &mut regions);
+            } else {
+                regions.extend(op.regions());
             }
         }
     }
@@ -335,14 +330,14 @@ impl Cut {
         let [Op::Loop { initial, body }] = p.ops(entry) else {
             return None;
         };
-        if p.values(*initial) != p.values(p.region(entry).params)
+        if p.values(*initial) != p.params(entry)
             || p.region(*body).terminator?.exit != Exit::Return
             || p.walk(*body)
                 .any(|(op, out)| self.read.is_needed(p, op, out))
         {
             return None;
         }
-        let params = p.values(p.region(*body).params);
+        let params = p.params(*body);
         let mut pairs = vec![];
         let (results, returned) = (p.values(results), p.outgoing(*body));
         // A function that was already cut only returns the results that are
@@ -651,11 +646,7 @@ fn leaves(source: &Program, region: RegionId) -> bool {
         return true;
     }
     source.walk(region).any(|(op, _)| match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => leaves(source, then_region) || leaves(source, else_region),
+        branch @ Op::If { .. } => branch.regions().any(|arm| leaves(source, arm)),
         // A `break` or `continue` in a loop doesn't leave the region around
         // the loop.
         Op::Loop { body, .. } => returns(source, body),
@@ -675,13 +666,7 @@ fn returns(source: &Program, region: RegionId) -> bool {
     {
         return true;
     }
-    source.walk(region).any(|(op, _)| match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => returns(source, then_region) || returns(source, else_region),
-        Op::Loop { body, .. } => returns(source, body),
-        _ => false,
-    })
+    source
+        .walk(region)
+        .any(|(op, _)| op.regions().any(|inner| returns(source, inner)))
 }

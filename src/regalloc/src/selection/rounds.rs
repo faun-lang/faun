@@ -17,7 +17,7 @@ const STEPS: usize = 8;
 pub(super) fn rounds(source: &Program, body: RegionId) -> Rounds {
     let read = Read::of(source, body);
     let steps = read.steps();
-    let params = source.values(source.region(body).params);
+    let params = source.params(body);
     let is_counter = |at: usize, param: ValueId| {
         let stepped = |&values: &&[ValueId]| {
             origin(&steps, values[at])
@@ -88,11 +88,7 @@ struct Read<'a> {
 impl<'a> Read<'a> {
     fn of(source: &'a Program, body: RegionId) -> Self {
         let mut read = Self {
-            varying: source
-                .values(source.region(body).params)
-                .iter()
-                .copied()
-                .collect(),
+            varying: source.params(body).iter().copied().collect(),
             sums: Vec::new(),
             conversions: Vec::new(),
             compared: Vec::new(),
@@ -120,14 +116,7 @@ impl<'a> Read<'a> {
 
     fn op(&mut self, op: Op, results: &[ValueId], regions: &mut Vec<RegionId>) {
         match (op, results) {
-            (
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                },
-                _,
-            ) => regions.extend([then_region, else_region]),
+            (Op::If { .. }, _) => regions.extend(op.regions()),
             (
                 Op::Binary {
                     op: op @ (Binary::Add | Binary::Sub | Binary::Monus),
