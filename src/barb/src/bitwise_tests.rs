@@ -215,3 +215,47 @@ fn folds_recognized_bitwise_walks() {
         }
     }
 }
+
+#[test]
+fn rotations_require_the_same_shift_in_both_halves() {
+    let (mut p, _, pow) = walk(Walk::Pow);
+    let ty = p.function(pow).result;
+    let arithmetic = arithmetic::recognise(&p);
+    let op = |kind| arithmetic.operation_over(&p, kind, &[ty, ty], ty).unwrap();
+    let [add, mul, modulo, div] = [
+        Operation::Add,
+        Operation::Mul,
+        Operation::Mod,
+        Operation::Div,
+    ]
+    .map(op);
+    let tick = p.declare("tick!", &[], ty);
+    for (wrong_shift, effect) in [(false, false), (true, false), (false, true)] {
+        let turn = p.declare("turn", &[ty, ty], ty);
+        p.define(turn, |b, args| {
+            if effect {
+                b.call(tick, &[]);
+            }
+            let [two, eight] = [2, 8].map(|n| {
+                let value = b.number(ty, n).unwrap();
+                b.known(value)
+            });
+            let limit = b.call(pow, &[two, eight]);
+            let mut shift = |amount| {
+                let count = b.call(modulo, &[amount, eight]);
+                let power = b.call(pow, &[two, count]);
+                b.call(mul, &[args[0], power])
+            };
+            let first = shift(args[1]);
+            let second = shift(if wrong_shift { args[0] } else { args[1] });
+            let low = b.call(modulo, &[first, limit]);
+            let high = b.call(div, &[second, limit]);
+            b.call(add, &[low, high])
+        });
+        validate(&p).unwrap();
+        assert_eq!(
+            p.recognised().rotation(turn),
+            (!wrong_shift && !effect).then_some(Rotation { bits: 8 })
+        );
+    }
+}

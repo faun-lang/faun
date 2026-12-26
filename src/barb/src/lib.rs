@@ -88,6 +88,7 @@ mod specialize;
 mod split;
 mod swap;
 mod sweep;
+mod symbolic;
 mod tags;
 mod target;
 mod terms;
