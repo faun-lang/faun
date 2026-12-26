@@ -59,6 +59,40 @@ fn small_tags_round_trip() {
     }
 }
 
+#[test]
+fn a_row_needs_a_start_only_if_it_can_shift() {
+    for (suffix, bytes, total) in [("", 16, "27"), (".drop(i % 2)", 24, "51")] {
+        let source = format!(
+            r"
+            main!(host) -> (
+              n = host.args!().size() + 5
+              rows = List.range(n).fold(List.repeat([], n), |rows, i|
+                rows.update(i, |row| row.append(i).append(i + 9){suffix})
+              )
+              total = rows.map(|row| row.get(0).ok_or(0) + row.size()).sum()
+              host.println!(total.inspect())
+              host.exit!(0)
+            )
+            "
+        );
+        let package = Package::new("row-start", &source);
+        let entry = package.entry();
+        let report = faun(&["emit", "storage", "--facts"], &entry, &[], b"");
+        assert_eq!(report.status, Some(0), "{}", report.stderr);
+        let rows = report.stdout.split_once("List<List<Nat>>:").unwrap().1;
+        let layout = rows
+            .lines()
+            .find(|line| line.contains("heap element"))
+            .unwrap();
+        assert!(layout.contains(&format!("holds {bytes} bytes")), "{layout}");
+        for target in ["x86_64-linux", "wasm32-wasi"] {
+            let run = faun(&["run", "--target", target], &entry, &[], b"");
+            assert_eq!(run.status, Some(0), "{}", run.stderr);
+            assert_eq!(run.stdout.trim_end(), total, "{target} {suffix}");
+        }
+    }
+}
+
 /// Two lists of the same type in one record. The numbers in `powers` grow
 /// without limit, and those in `columns` stay below a thousand.
 const BESIDE: &str = r#"
