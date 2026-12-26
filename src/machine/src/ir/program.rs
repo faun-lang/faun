@@ -449,13 +449,24 @@ impl Program {
     #[must_use]
     pub fn use_counts(&self) -> Vec<usize> {
         let mut counts = vec![0; self.values_count()];
-        let operands = self.ops.iter().flat_map(|op| self.operands(op));
-        let exits = self
-            .regions
-            .ids()
-            .flat_map(|r| self.outgoing(r).iter().copied());
-        for value in operands.chain(exits) {
-            counts[value.index()] += 1;
+        for mut op in self.ops.iter().copied() {
+            match op.reads() {
+                Reads::Inline(values) => {
+                    for value in values.into_iter().flatten() {
+                        counts[value.index()] += 1;
+                    }
+                }
+                Reads::Run(run) => {
+                    for value in self.values(*run) {
+                        counts[value.index()] += 1;
+                    }
+                }
+            }
+        }
+        for region in self.regions.ids() {
+            for value in self.outgoing(region) {
+                counts[value.index()] += 1;
+            }
         }
         counts
     }
