@@ -12,6 +12,7 @@ use super::model::{CtorId, ExprId, FnId};
 use super::program::Program;
 use super::ranges::Ranges;
 use super::recognised::Recognised;
+use super::sequence_walk::Walk;
 use crate::float::Float;
 
 /// An operation on natural numbers of any size, so none of them overflows.
@@ -145,8 +146,7 @@ pub struct Facts {
     comparisons: Vec<Option<super::FloatComparison>>,
     pure: Pure,
     returns: Vec<bool>,
-    prefixes: Vec<super::prefix::Prefix>,
-    repeats: Vec<Option<super::Repeated>>,
+    walks: Vec<Option<Walk>>,
 }
 
 impl Facts {
@@ -169,26 +169,34 @@ impl Facts {
         self.ranges.omitted.get(id.index()) == Some(&Some(super::solve::Check::Replacement))
     }
 
+    fn walk(&self, id: FnId) -> Option<Walk> {
+        self.walks.get(id.index()).copied().flatten()
+    }
+
     /// Whether the function takes two lists and gives the same result without the
-    /// elements that both start with, as `equals` does. See `prefix.rs`.
+    /// elements that both start with, as `equals` does. See `sequence_walk.rs`.
     #[must_use]
     pub fn skips_common_prefix(&self, id: FnId) -> bool {
-        self.prefixes
-            .get(id.index())
-            .is_some_and(|prefix| prefix.skips)
+        matches!(self.walk(id), Some(Walk::Prefix(_)))
     }
 
     /// The results of a function that compares two lists.
     #[must_use]
     pub fn sequence_equality(&self, id: FnId) -> Option<super::SequenceEquality> {
-        self.prefixes.get(id.index())?.equality
+        let Walk::Prefix(equality) = self.walk(id)? else {
+            return None;
+        };
+        equality
     }
 
     /// The element that the function repeats, if it works like `List.repeat`. See
-    /// `repeat.rs`.
+    /// `sequence_walk.rs`.
     #[must_use]
     pub fn repeated(&self, id: FnId) -> Option<super::Repeated> {
-        self.repeats.get(id.index()).copied().flatten()
+        let Walk::Repeat(value) = self.walk(id)? else {
+            return None;
+        };
+        Some(value)
     }
 
     /// Whether calling the function has no visible effect.
@@ -368,8 +376,7 @@ pub(super) fn analyze(
     let returns = graph.returns(&recognised, |id| ranges.counts_down[id.index()]);
     let comparisons = super::float_compare::analyze(program, &recognised);
     let trees = super::tree::analyze(program, &recognised);
-    let prefixes = super::prefix::analyze(program, &recognised);
-    let repeats = super::repeat::analyze(program);
+    let walks = super::sequence_walk::analyze(program, &recognised);
     Facts {
         recognised,
         ranges,
@@ -378,7 +385,6 @@ pub(super) fn analyze(
         comparisons,
         pure,
         returns,
-        prefixes,
-        repeats,
+        walks,
     }
 }

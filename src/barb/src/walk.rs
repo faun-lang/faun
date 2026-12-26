@@ -133,12 +133,6 @@ pub(super) fn bound(program: &Program, body: Body, base: usize, level: usize) ->
     program.bindings(body.bindings).get(at).copied()
 }
 
-/// Whether none of the bindings of `body` calls a function. A call could have an
-/// effect even if nothing reads its result.
-pub(super) fn only_builds_values(program: &Program, body: Body) -> bool {
-    (program.bindings(body.bindings).iter()).all(|&id| builds_value(program, id))
-}
-
 /// Whether an expression neither calls a function nor matches.
 pub(super) fn builds_value(program: &Program, id: ExprId) -> bool {
     matches!(
