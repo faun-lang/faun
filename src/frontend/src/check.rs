@@ -763,7 +763,7 @@ struct PendingNumeral {
 }
 
 fn first_order(ty: &h::Type) -> bool {
-    !matches!(ty, h::Type::Function(..)) && ty.children().into_iter().all(first_order)
+    !ty.walk().any(|part| matches!(part, h::Type::Function(..)))
 }
 
 const fn names_a_function(kind: &h::ExprKind) -> bool {
@@ -779,7 +779,7 @@ const fn names_a_function(kind: &h::ExprKind) -> bool {
 }
 
 fn has_hole(ty: &h::Type) -> bool {
-    *ty == h::Type::Hole || ty.children().into_iter().any(has_hole)
+    ty.walk().any(|part| *part == h::Type::Hole)
 }
 
 fn passable(ty: &h::Type) -> bool {

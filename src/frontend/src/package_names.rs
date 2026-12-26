@@ -157,12 +157,10 @@ fn signature_names(signature: &h::SignatureDecl) -> Vec<Symbol> {
 }
 
 fn type_names(ty: &h::Type, names: &mut Vec<Symbol>) {
-    if let h::Type::Named(name, _) = ty {
-        names.push(*name);
-    }
-    for child in ty.children() {
-        type_names(child, names);
-    }
+    names.extend(ty.walk().filter_map(|part| match part {
+        h::Type::Named(name, _) => Some(*name),
+        _ => None,
+    }));
 }
 
 fn clause_names(clause: &h::Clause) -> Vec<Symbol> {

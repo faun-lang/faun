@@ -219,7 +219,7 @@ fn collect_parameter_edges(
     {
         for (at, argument) in arguments.iter().enumerate() {
             for (index, parameter) in declared.parameters.iter().enumerate() {
-                if mentions(argument, *parameter) {
+                if argument.variables().any(|name| name == *parameter) {
                     let shape = if *argument == h::Type::Variable(*parameter) {
                         ArgumentShape::Direct
                     } else {
@@ -245,14 +245,6 @@ fn collect_parameter_edges(
     for part in ty.children() {
         collect_parameter_edges(part, declared, data, edges);
     }
-}
-
-fn mentions(ty: &h::Type, variable: Symbol) -> bool {
-    *ty == h::Type::Variable(variable)
-        || ty
-            .children()
-            .into_iter()
-            .any(|part| mentions(part, variable))
 }
 
 fn reaches(edges: &ParameterEdges, from: Parameter, to: Parameter) -> bool {

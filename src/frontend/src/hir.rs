@@ -144,15 +144,44 @@ pub enum Type {
 }
 
 impl Type {
+    fn append_children<'a>(&'a self, out: &mut Vec<&'a Self>) {
+        match self {
+            Self::Variable(_) | Self::Hole => {}
+            Self::Named(_, types) | Self::Tuple(types) => out.extend(types),
+            Self::Function(parameters, _, result) => {
+                out.extend(parameters.iter().chain([&**result]));
+            }
+            Self::Variants(tags, _) => out.extend(tags.iter().flat_map(|tag| &tag.fields)),
+            Self::Record(fields, _) => out.extend(fields.iter().map(|(_, field)| field)),
+        }
+    }
+
     #[must_use]
     pub fn children(&self) -> Vec<&Self> {
-        match self {
-            Self::Variable(_) | Self::Hole => Vec::new(),
-            Self::Named(_, types) | Self::Tuple(types) => types.iter().collect(),
-            Self::Function(parameters, _, result) => parameters.iter().chain([&**result]).collect(),
-            Self::Variants(tags, _) => tags.iter().flat_map(|tag| &tag.fields).collect(),
-            Self::Record(fields, _) => fields.iter().map(|(_, field)| field).collect(),
-        }
+        let mut children = Vec::new();
+        self.append_children(&mut children);
+        children
+    }
+
+    /// Visits the type itself, then each subtree in source order.
+    pub(crate) fn walk(&self) -> impl Iterator<Item = &Self> {
+        let mut pending = Vec::new();
+        let mut root = Some(self);
+        std::iter::from_fn(move || {
+            let ty = root.take().or_else(|| pending.pop())?;
+            let start = pending.len();
+            ty.append_children(&mut pending);
+            pending[start..].reverse();
+            Some(ty)
+        })
+    }
+
+    /// Includes repeated occurrences, which matter when expanding aliases.
+    pub(crate) fn variables(&self) -> impl Iterator<Item = Symbol> + '_ {
+        self.walk().filter_map(|ty| match ty {
+            Self::Variable(name) => Some(*name),
+            _ => None,
+        })
     }
 
     /// Rebuilds the type with each child replaced by the result of `child`, in
