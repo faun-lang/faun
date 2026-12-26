@@ -914,14 +914,19 @@ impl Rewrite<'_> {
         locals: &mut Locals,
         scope: &Scope,
     ) -> Matched {
-        let mut found = vec![];
+        let mut found = Vec::with_capacity(arms.len());
         let scrutinee = locals.read(value);
         for at in arms.range() {
             let arm = self.program.terms.arm(at);
             let fields = self.program.fields(arm.ctor).len();
             let shared = self.shared_fields(scrutinee, arm.ctor, fields);
             let taken: Vec<_> = (0..fields)
-                .map(|at| shared[at].unwrap_or_else(|| Atom::at(scope.level + at)))
+                .map(|at| {
+                    shared
+                        .as_ref()
+                        .and_then(|s| s[at])
+                        .unwrap_or_else(|| Atom::at(scope.level + at))
+                })
                 .collect();
             let outer = locals.mark();
             locals.extend(taken.iter().copied());
@@ -964,22 +969,22 @@ impl Rewrite<'_> {
     /// field can then be read as the original, so work on it before and after
     /// the match is seen to be the same. Arms that build another constructor
     /// are ignored.
-    fn shared_fields(&self, scrutinee: Atom, ctor: CtorId, fields: usize) -> Vec<Option<Atom>> {
-        let none = vec![None; fields];
+    fn shared_fields(
+        &self,
+        scrutinee: Atom,
+        ctor: CtorId,
+        fields: usize,
+    ) -> Option<Vec<Option<Atom>>> {
         if fields == 0 || matches!(self.rules, super::Rules::Recognition | super::Rules::Reread) {
-            return none;
+            return None;
         }
-        let Some(written) = self.wrote(scrutinee) else {
-            return none;
-        };
-        let Expr::Match(..) = self.program.expr(written) else {
-            return none;
-        };
+        let written = self.wrote(scrutinee)?;
+        self.program.expr(written).matched()?;
         let mut shared = None;
         if !self.leaves_share(written, ctor, scrutinee.0.index(), &mut shared) {
-            return none;
+            return None;
         }
-        shared.unwrap_or(none)
+        shared
     }
 
     /// Clears each field in `shared` that the leaves of `expr` building `ctor`

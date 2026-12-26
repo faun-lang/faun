@@ -138,8 +138,18 @@ impl TermArena {
     }
 
     pub(super) fn store_body(&mut self, bindings: &[ExprId], tail: ExprId) -> Body {
+        self.body_from(bindings.iter().copied(), tail)
+    }
+
+    pub(super) fn body_from(
+        &mut self,
+        bindings: impl Iterator<Item = ExprId>,
+        tail: ExprId,
+    ) -> Body {
+        let start = self.bindings.len();
+        self.bindings.extend(bindings);
         Body {
-            bindings: append_range(&mut self.bindings, bindings),
+            bindings: Range::of(start, self.bindings.len() - start),
             tail,
         }
     }
