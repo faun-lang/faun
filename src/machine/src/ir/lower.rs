@@ -739,6 +739,10 @@ enum LoweredValue {
 }
 
 impl LoweredValue {
+    fn from_slice(b: &super::Builder, leaves: barb::Range, slice: BufferSlice) -> Self {
+        Self::list(leaves, b.list_form(slice.buffer), slice)
+    }
+
     fn list(leaves: barb::Range, form: super::ListForm, slice: BufferSlice) -> Self {
         Self::Flat {
             leaves,

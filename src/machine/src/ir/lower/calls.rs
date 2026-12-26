@@ -465,6 +465,17 @@ impl Lowering<'_> {
         self.lower_call_result(b, expr, function, &results, result_class)
     }
 
+    fn list_argument(
+        b: &mut Builder,
+        locals: &Locals,
+        atom: barb::Atom,
+    ) -> (barb::Range, BufferSlice) {
+        let value = locals[atom.0.index()]
+            .as_ref()
+            .expect("a sequence argument is carried");
+        (value.leaves(), b.list_slice(value.values()))
+    }
+
     /// Puts one sequence's elements before another's, in order or reversed.
     fn prepended(
         &self,
@@ -481,28 +492,15 @@ impl Lowering<'_> {
         };
         let sequence = self.barb.params(function)[0];
         let shape = self.sequence_shape(b, sequence);
-        let leaves = locals[onto.0.index()]
-            .as_ref()
-            .expect("a prepended sequence is carried")
-            .leaves();
-        let lowered = |atom: barb::Atom| {
-            locals[atom.0.index()]
-                .as_ref()
-                .expect("a prepended sequence is carried")
-                .values()
-        };
-        let (from, onto) = (b.list_slice(lowered(from)), b.list_slice(lowered(onto)));
+        let (_, from) = Self::list_argument(b, locals, from);
+        let (leaves, onto) = Self::list_argument(b, locals, onto);
         let [buffer, first] = if order == PrependOrder::Reverse {
             b.buffer_prepend(onto, from, shape)
         } else {
             b.buffer_extend(from, onto, shape)
         };
         let len = b.binary_at(Class::Word, Binary::Add, onto.len, from.len);
-        LoweredValue::list(
-            leaves,
-            b.list_form(buffer),
-            BufferSlice::new(buffer, first, len),
-        )
+        LoweredValue::from_slice(b, leaves, BufferSlice::new(buffer, first, len))
     }
 
     /// Lowers `List.drop`. The result shares the buffer and starts further
@@ -518,38 +516,23 @@ impl Lowering<'_> {
         let &[sequence, count] = self.barb.atoms(arguments) else {
             unreachable!("a drop is of a sequence and a count");
         };
-        let sequence = locals[sequence.0.index()]
-            .as_ref()
-            .expect("a dropped sequence is carried");
-        let leaves = sequence.leaves();
-        let BufferSlice {
-            buffer,
-            start: first,
-            len,
-        } = b.list_slice(sequence.values());
+        let (leaves, slice) = Self::list_argument(b, locals, sequence);
+        let len = slice.len;
         let count = self.drop_count(b, expr, Self::scalar(locals, count));
-        if b.class(count).fits(Class::Word, b.word()) {
+        let (start, len) = if b.class(count).fits(Class::Word, b.word()) {
             let rest = b.binary_at(Class::Word, Binary::Monus, len, count);
             let skipped = match start {
                 DroppedStart::Held => b.binary_at(Class::Word, Binary::Sub, len, rest),
                 DroppedStart::Unread => count,
             };
-            let later = b.binary(Binary::Add, first, skipped);
-            return LoweredValue::list(
-                leaves,
-                b.list_form(buffer),
-                BufferSlice::new(buffer, later, rest),
-            );
-        }
-        let bounded = self.bounded_length(b, expr, len);
-        let skipped = Self::skipped(b, count, bounded, None);
-        let later = b.binary(Binary::Add, first, skipped);
-        let rest = b.binary_at(Class::Word, Binary::Sub, len, skipped);
-        LoweredValue::list(
-            leaves,
-            b.list_form(buffer),
-            BufferSlice::new(buffer, later, rest),
-        )
+            (b.binary(Binary::Add, slice.start, skipped), rest)
+        } else {
+            let bounded = self.bounded_length(b, expr, len);
+            let skipped = Self::skipped(b, count, bounded, None);
+            let start = b.binary(Binary::Add, slice.start, skipped);
+            (start, b.binary_at(Class::Word, Binary::Sub, len, skipped))
+        };
+        LoweredValue::from_slice(b, leaves, BufferSlice::new(slice.buffer, start, len))
     }
 
     /// Lowers `List.keep`. The result shares the buffer and the start, and is
@@ -563,21 +546,27 @@ impl Lowering<'_> {
         let &[sequence, count] = self.barb.atoms(arguments) else {
             unreachable!("a take is of a sequence and a count");
         };
-        let sequence = locals[sequence.0.index()]
-            .as_ref()
-            .expect("a taken sequence is carried");
-        let leaves = sequence.leaves();
-        let BufferSlice {
-            buffer,
-            start: first,
-            len,
-        } = b.list_slice(sequence.values());
-        let kept = Self::take_count(b, Self::scalar(locals, count), len);
-        LoweredValue::list(
-            leaves,
-            b.list_form(buffer),
-            BufferSlice::new(buffer, first, kept),
-        )
+        let (leaves, slice) = Self::list_argument(b, locals, sequence);
+        let len = Self::take_count(b, Self::scalar(locals, count), slice.len);
+        LoweredValue::from_slice(b, leaves, BufferSlice { len, ..slice })
+    }
+
+    fn written_element(
+        &self,
+        b: &mut Builder,
+        function: barb::FnId,
+        value: barb::Atom,
+        locals: &Locals,
+    ) -> (super::ShapeId, Vec<ValueId>) {
+        let barb::TypeShape::Sequence {
+            push, recursive, ..
+        } = barb::type_shape(self.barb, self.barb.params(function)[0])
+        else {
+            unreachable!("writing an element requires a sequence");
+        };
+        let element = usize::from(recursive == 0);
+        let fields = self.element_leaves(b, push, element, value, locals);
+        (self.element_shape(b, push, element), fields)
     }
 
     /// Appends an element. It is written in place if nothing else holds the
@@ -594,33 +583,12 @@ impl Lowering<'_> {
         let &[sequence, value] = self.barb.atoms(arguments) else {
             unreachable!("an append is of a sequence and an element");
         };
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, self.barb.params(function)[0])
-        else {
-            unreachable!("an append is to a sequence");
-        };
-        let sequence = locals[sequence.0.index()]
-            .as_ref()
-            .expect("an appended sequence is carried");
-        let leaves = sequence.leaves();
-        let BufferSlice {
-            buffer,
-            start: first,
-            len,
-        } = b.list_slice(sequence.values());
-        let element = usize::from(recursive == 0);
-        let fields = self.element_leaves(b, push, element, value, locals);
-        let shape = self.element_shape(b, push, element);
-        let [written, start] =
-            b.buffer_append(BufferSlice::new(buffer, first, len), shape, &fields);
+        let (leaves, slice) = Self::list_argument(b, locals, sequence);
+        let (shape, fields) = self.written_element(b, function, value, locals);
+        let [buffer, start] = b.buffer_append(slice, shape, &fields);
         let one = b.constant(Class::Word, 1);
-        let longer = b.binary_at(Class::Word, Binary::Add, len, one);
-        LoweredValue::list(
-            leaves,
-            b.list_form(written),
-            BufferSlice::new(written, start, longer),
-        )
+        let len = b.binary_at(Class::Word, Binary::Add, slice.len, one);
+        LoweredValue::from_slice(b, leaves, BufferSlice::new(buffer, start, len))
     }
 
     /// Replaces the element at an index. The buffer is written in place if
@@ -636,37 +604,17 @@ impl Lowering<'_> {
         let &[sequence, count, value] = self.barb.atoms(call.arguments) else {
             unreachable!("a replacement is of a sequence, a count and a value");
         };
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, self.barb.params(call.function)[0])
-        else {
-            unreachable!("a replacement is of a sequence");
-        };
-        let sequence = locals[sequence.0.index()]
-            .as_ref()
-            .expect("a replaced sequence is carried");
-        let leaves = sequence.leaves();
-        let BufferSlice {
-            buffer,
-            start: first,
-            len,
-        } = b.list_slice(sequence.values());
-        let element = usize::from(recursive == 0);
-        let fields = self.element_leaves(b, push, element, value, locals);
-        let shape = self.element_shape(b, push, element);
+        let (leaves, sequence) = Self::list_argument(b, locals, sequence);
+        let (shape, fields) = self.written_element(b, call.function, value, locals);
         let count = Self::scalar(locals, count);
-        let sequence = BufferSlice::new(buffer, first, len);
+        let len = sequence.len;
         let written = if self.facts.replacement_in_bounds(expr) || below(b, count, len) {
             let index = met(b, count, Class::Word);
             b.buffer_replace(sequence, index, shape, &fields).to_vec()
         } else {
             Self::checked_replace(b, sequence, count, shape, &fields)
         };
-        LoweredValue::list(
-            leaves,
-            b.list_form(written[0]),
-            BufferSlice::new(written[0], written[1], len),
-        )
+        LoweredValue::from_slice(b, leaves, BufferSlice::new(written[0], written[1], len))
     }
 
     fn checked_replace(
@@ -951,10 +899,7 @@ impl Lowering<'_> {
             return None;
         };
         let slice = self.initial_buffer(b, list, *len, None);
-        Some((
-            output,
-            LoweredValue::list(leaves, b.list_form(slice.buffer), slice),
-        ))
+        Some((output, LoweredValue::from_slice(b, leaves, slice)))
     }
 
     /// Lowers a value repeated onto an empty list to a new buffer filled with
@@ -986,7 +931,7 @@ impl Lowering<'_> {
         let element = locals[element.0.index()].as_ref();
         let field = self.repeated_byte(b, call.function, repeated, element)?;
         let slice = self.initial_buffer(b, list, count, Some(field));
-        Some(LoweredValue::list(leaves, b.list_form(slice.buffer), slice))
+        Some(LoweredValue::from_slice(b, leaves, slice))
     }
 
     /// Allocates a buffer for `count` elements. With `field`, every element is
