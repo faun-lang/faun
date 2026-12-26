@@ -1926,39 +1926,43 @@ fn unfold_in_order_and_leave_a_stalled_call_alone() {
         (1, true, default, 1),
         (2, false, shallow, 1),
     ] {
-        let mut p = library();
-        let nat = p.function(named(&p, "add")).result;
-        let before = p.declare("before!", &[], nat);
-        let after = p.declare("after!", &[], nat);
-        let repeat = repeat_steps(&mut p, nat, [before, after], stalled);
-        let steps = p.params(repeat)[0];
-        let stop = p.ctor_at(steps, 0);
-        let next = p.ctor_at(steps, 1);
-        let main = p.declare("main", &[nat], nat);
-        p.define(main, |b, args| {
-            let mut times = b.con(stop, &[]);
-            for _ in 0..count {
-                times = b.con(next, &[times]);
-            }
-            b.call(repeat, &[times, args[0]])
-        });
-        p.set_entry(main);
-        normalize_with_limits(&mut p, limits);
-        validate(&p).unwrap();
-        assert_eq!(calls_to(&p, main, repeat), remaining);
-        if remaining != 0 {
-            assert_eq!(calls_to(&p, main, before), 0);
+        check_unfolding(count, stalled, limits, remaining);
+    }
+}
+
+fn check_unfolding(count: usize, stalled: bool, limits: InlineLimits, remaining: usize) {
+    let mut p = library();
+    let nat = p.function(named(&p, "add")).result;
+    let before = p.declare("before!", &[], nat);
+    let after = p.declare("after!", &[], nat);
+    let repeat = repeat_steps(&mut p, nat, [before, after], stalled);
+    let steps = p.params(repeat)[0];
+    let stop = p.ctor_at(steps, 0);
+    let next = p.ctor_at(steps, 1);
+    let main = p.declare("main", &[nat], nat);
+    p.define(main, |b, args| {
+        let mut times = b.con(stop, &[]);
+        for _ in 0..count {
+            times = b.con(next, &[times]);
         }
-        if !stalled {
-            let x = crate::tests::nat(&p, nat, 7);
-            let mut trace = Vec::new();
-            assert_eq!(run(&p, main, vec![x.clone()], &mut trace), x);
-            let expected: Vec<_> = [before, after]
-                .into_iter()
-                .flat_map(|id| (0..count).map(move |_| id))
-                .collect();
-            assert_eq!(trace, expected);
-        }
+        b.call(repeat, &[times, args[0]])
+    });
+    p.set_entry(main);
+    normalize_with_limits(&mut p, limits);
+    validate(&p).unwrap();
+    assert_eq!(calls_to(&p, main, repeat), remaining);
+    if remaining != 0 {
+        assert_eq!(calls_to(&p, main, before), 0);
+    }
+    if !stalled {
+        let x = crate::tests::nat(&p, nat, 7);
+        let mut trace = Vec::new();
+        assert_eq!(run(&p, main, vec![x.clone()], &mut trace), x);
+        let expected: Vec<_> = [before, after]
+            .into_iter()
+            .flat_map(|id| (0..count).map(move |_| id))
+            .collect();
+        assert_eq!(trace, expected);
     }
 }
 
