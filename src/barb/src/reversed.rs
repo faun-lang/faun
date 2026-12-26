@@ -92,7 +92,7 @@ impl Change {
             (Self::Append { element }, Expr::Con(_, fields)) => {
                 let fields = terms.atoms(fields);
                 let args = [fields[1 - element], fields[*element]];
-                Expr::Call(append, terms.store_atoms(args.into_iter()))
+                Expr::Call(append, terms.store_atoms(args))
             }
             (Self::Built, Expr::Call(_, args)) => Expr::Atom(terms.atoms(args)[0]),
             _ => unreachable!("changes were selected from this body"),

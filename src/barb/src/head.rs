@@ -406,7 +406,7 @@ impl Rewrite<'_> {
             }
             let mut passed = program.atoms(built_from).to_vec();
             passed.extend(walker.kept(&args));
-            Expr::Call(copy, program.terms.store_atoms(passed.into_iter()))
+            Expr::Call(copy, program.terms.store_atoms(passed))
         }
     }
 
@@ -518,7 +518,7 @@ impl Head<'_> {
             Expr::Call(callee, args) if callee == self.reading.producer => {
                 let mut args = read(program, args);
                 args.extend(&self.kept);
-                let args = program.terms.store_atoms(args.into_iter());
+                let args = program.terms.store_atoms(args);
                 return copy::push(program, scope, Expr::Call(self.copy, args));
             }
             // Nothing reads past the first element, so the rest can be empty.
@@ -528,7 +528,7 @@ impl Head<'_> {
                 let list = sequence(program, program.ctor(push).owner).expect("a joined list");
                 let mut fields = read(program, fields);
                 fields[list.recursive] = self.empty(program, scope);
-                let fields = program.terms.store_atoms(fields.into_iter());
+                let fields = program.terms.store_atoms(fields);
                 return copy::push(program, scope, Expr::Con(push, fields));
             }
             _ => {}
@@ -562,13 +562,13 @@ impl Head<'_> {
         for (at, arg) in placed {
             args.insert(at, arg);
         }
-        let args = program.terms.store_atoms(args.into_iter());
+        let args = program.terms.store_atoms(args);
         copy::push(program, scope, Expr::Call(walker.walk, args))
     }
 
     /// Builds the reader's result for an empty list.
     fn empty(&self, program: &mut Program, scope: &mut Scope) -> Atom {
-        let none = program.terms.store_atoms(std::iter::empty());
+        let none = program.terms.store_atoms([]);
         copy::push(program, scope, Expr::Con(self.reading.nothing, none))
     }
 

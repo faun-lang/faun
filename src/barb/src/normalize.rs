@@ -709,7 +709,7 @@ impl Rewrite<'_> {
                 {
                     return rewritten;
                 }
-                Expr::Con(ctor, self.program.terms.store_atoms(fields.into_iter()))
+                Expr::Con(ctor, self.program.terms.store_atoms(fields))
             }
             Expr::Call(called, args) => {
                 let args = self.args(args, locals);

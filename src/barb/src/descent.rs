@@ -140,9 +140,9 @@ fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> B
     let mut scope = Scope::at(arity);
     let param = |at: usize| Atom::at(at);
     let (a, b) = (param(found.first), param(found.second));
-    let args = program.terms.store_atoms([a, b].into_iter());
+    let args = program.terms.store_atoms([a, b]);
     let less = copy::push(program, &mut scope, Expr::Call(monus, args));
-    let args = program.terms.store_atoms([b, a].into_iter());
+    let args = program.terms.store_atoms([b, a]);
     let more = copy::push(program, &mut scope, Expr::Call(monus, args));
     let locals: Vec<_> = (0..arity)
         .map(|at| match at {

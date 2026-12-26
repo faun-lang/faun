@@ -121,10 +121,7 @@ impl Read {
                     .position(|&atom| atom == UNREAD)
                     .expect("the list");
                 let updated_args = replace_argument(&args, at, &self.producer_inputs);
-                Expr::Call(
-                    self.copy,
-                    program.terms.store_atoms(updated_args.into_iter()),
-                )
+                Expr::Call(self.copy, program.terms.store_atoms(updated_args))
             }
             Expr::Call(callee, args)
                 if Some(callee) == reads.length && program.atoms(args) == [UNREAD] =>
@@ -136,9 +133,7 @@ impl Read {
             {
                 let position = program.atoms(args)[1];
                 dropped.insert(scope.level, position);
-                let compared = program
-                    .terms
-                    .store_atoms([position, self.count].into_iter());
+                let compared = program.terms.store_atoms([position, self.count]);
                 Expr::Call(self.less.callee, compared)
             }
             Expr::Match(on, arms) if dropped.contains_key(&on.0.index()) => {
@@ -176,9 +171,9 @@ impl Read {
         let (nil, cons) = (body(empty), body(push));
         let mut at_position = self.kept.clone();
         at_position.push(position);
-        let worked = program.terms.store_atoms(at_position.into_iter());
+        let worked = program.terms.store_atoms(at_position);
         let head = program.terms.push(Expr::Call(self.element.id, worked));
-        let none = program.terms.store_atoms(std::iter::empty());
+        let none = program.terms.store_atoms([]);
         let rest = program.terms.push(Expr::Con(empty, none));
         let mut bindings = if recursive == 1 {
             vec![head, rest]
@@ -246,7 +241,7 @@ impl Indexed<'_> {
             };
             let args = self.program.atoms(site.args).to_vec();
             let updated_args = replace_argument(&args, site.list, &site.producer_inputs);
-            let updated_args = self.program.terms.store_atoms(updated_args.into_iter());
+            let updated_args = self.program.terms.store_atoms(updated_args);
             self.program
                 .write(site.call, Expr::Call(copy, updated_args));
             rewrote = true;
@@ -631,7 +626,7 @@ impl Indexed<'_> {
                 let add = add
                     .filter(|&add| program.params(add) == [params[at], nat])
                     .expect("a step is a recognized sum");
-                let operands = program.terms.store_atoms([element, position].into_iter());
+                let operands = program.terms.store_atoms([element, position]);
                 copy::push(program, &mut scope, Expr::Call(add, operands))
             } else {
                 element

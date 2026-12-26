@@ -301,7 +301,7 @@ impl Seeding<'_> {
         let mut bindings = self.program.bindings(body.bindings).to_vec();
         let result = Atom::at(self.written.len() + bindings.len());
         bindings.push(body.tail);
-        let args = self.program.terms.store_atoms([prefix, result].into_iter());
+        let args = self.program.terms.store_atoms([prefix, result]);
         let tail = self.program.terms.push(Expr::Call(join, args));
         self.program.terms.store_body(&bindings, tail)
     }
@@ -355,11 +355,11 @@ impl Seeding<'_> {
                 } else {
                     [element, args[seed]]
                 };
-                let fields = self.program.terms.store_atoms(fields.into_iter());
+                let fields = self.program.terms.store_atoms(fields);
                 copy::push(self.program, scope, Expr::Con(shape.push, fields))
             }
         };
-        let args = self.program.terms.store_atoms(args.into_iter());
+        let args = self.program.terms.store_atoms(args);
         copy::push(self.program, scope, Expr::Call(callee, args))
     }
 

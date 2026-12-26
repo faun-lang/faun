@@ -160,9 +160,9 @@ impl Map {
         let n = p.params(id).len();
         let args: Vec<_> = (0..n).map(Atom::at).collect();
         let mut s = Scope::at(n);
-        let input = p.terms.store_atoms(std::iter::once(args[self.list]));
+        let input = p.terms.store_atoms([args[self.list]]);
         let len = copy::push(p, &mut s, Expr::Call(ops.length, input));
-        let pair = p.terms.store_atoms([len, args[self.count]].into_iter());
+        let pair = p.terms.store_atoms([len, args[self.count]]);
         let fits = copy::push(p, &mut s, Expr::Call(self.equal.callee, pair));
         let mut arms = [self.equal.yes, self.equal.no].map(|ctor| {
             let mut xs = args.clone();
@@ -172,7 +172,7 @@ impl Map {
             } else {
                 id
             };
-            let inputs = p.terms.store_atoms(xs.into_iter());
+            let inputs = p.terms.store_atoms(xs);
             let tail = p.terms.push(Expr::Call(callee, inputs));
             Arm {
                 ctor,
@@ -207,13 +207,13 @@ impl Map {
                 {
                     return choice;
                 }
-                return Expr::Call(replace, p.terms.store_atoms(xs.into_iter()));
+                return Expr::Call(replace, p.terms.store_atoms(xs));
             }
             if f == id {
                 let mut xs = p.atoms(args).to_vec();
                 xs[self.list] = xs[self.acc];
                 xs.remove(self.acc);
-                return Expr::Call(inner, p.terms.store_atoms(xs.into_iter()));
+                return Expr::Call(inner, p.terms.store_atoms(xs));
             }
             expr
         };
@@ -258,7 +258,7 @@ fn conditional(
         } else {
             let value = Atom::at(level + p.fields(arm.ctor).len() + bindings.len());
             bindings.push(body.tail);
-            let args = p.terms.store_atoms([list, index, value].into_iter());
+            let args = p.terms.store_atoms([list, index, value]);
             p.terms.push(Expr::Call(replace, args))
         };
         arm.body = p.terms.store_body(&bindings, tail);

@@ -180,7 +180,7 @@ impl Window {
                 } else {
                     value.expect("call dominates back edge")
                 });
-                return Expr::Call(next, p.terms.store_atoms(args.into_iter()));
+                return Expr::Call(next, p.terms.store_atoms(args));
             }
             expr
         };

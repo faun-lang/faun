@@ -158,7 +158,7 @@ fn copied(program: &mut Program, unpacking: &Unpacked, every: &[Unpacked]) -> su
         next += width;
         locals.push(match product {
             Some(ctor) => {
-                let taken = program.terms.store_atoms(taken.into_iter());
+                let taken = program.terms.store_atoms(taken);
                 copy::push(program, &mut scope, Expr::Con(*ctor, taken))
             }
             None => taken[0],

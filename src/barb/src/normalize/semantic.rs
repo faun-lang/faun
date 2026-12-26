@@ -227,7 +227,7 @@ fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> O
     let mut bindings = program.bindings(body.bindings).to_vec();
     bindings.push(program.terms.push(Expr::Match(on, arms)));
     a[at] = Atom::at(level);
-    let args = program.terms.store_atoms(a.into_iter());
+    let args = program.terms.store_atoms(a);
     let tail = program.terms.push(Expr::Call(called, args));
     Some(program.terms.store_body(&bindings, tail))
 }

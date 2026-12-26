@@ -467,7 +467,7 @@ fn make(
                     results.push(read.step(p, scope, term, arms, ctor.map(|c| (c, i))));
                 }
                 ctor.map_or(Expr::Atom(results[0]), |c| {
-                    Expr::Con(c, p.terms.store_atoms(results.into_iter()))
+                    Expr::Con(c, p.terms.store_atoms(results))
                 })
             }
             _ => term,
@@ -500,7 +500,7 @@ impl Read {
             }
             _ => {
                 locals[0] = copy::push(p, scope, term);
-                let args = p.terms.store_atoms(locals.into_iter());
+                let args = p.terms.store_atoms(locals);
                 return copy::push(p, scope, Expr::Call(self.id, args));
             }
         };

@@ -332,7 +332,7 @@ impl Writer<'_> {
         self.program.replace_body(forward, written);
 
         let mut scope = Scope::at(arity);
-        let none = self.program.terms.store_atoms(std::iter::empty());
+        let none = self.program.terms.store_atoms([]);
         let nothing = copy::push(self.program, &mut scope, Expr::Con(walk.empty, none));
         let args = (0..arity).map(Atom::at).chain([nothing]).collect();
         let result = self.call(&mut scope, forward, args);
@@ -455,7 +455,7 @@ impl Writer<'_> {
                 let joined = self.call(&mut inner, prepend, vec![built, taken[field]]);
                 let mut rebuilt = taken;
                 rebuilt[field] = joined;
-                let rebuilt = self.program.terms.store_atoms(rebuilt.into_iter());
+                let rebuilt = self.program.terms.store_atoms(rebuilt);
                 let again = copy::push(self.program, &mut inner, Expr::Con(ctor, rebuilt));
                 let body = copy::close(self.program, inner, again);
                 let arms = self.program.terms.store_arms(&[Arm { ctor, body }]);
@@ -465,7 +465,7 @@ impl Writer<'_> {
     }
 
     fn call(&mut self, scope: &mut Scope, callee: FnId, args: Vec<Atom>) -> Atom {
-        let args = self.program.terms.store_atoms(args.into_iter());
+        let args = self.program.terms.store_atoms(args);
         copy::push(self.program, scope, Expr::Call(callee, args))
     }
 

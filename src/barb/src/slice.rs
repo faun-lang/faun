@@ -467,9 +467,7 @@ impl Counted {
             walk.changes.get(&id),
             copied,
         ) {
-            (Some(Change::Count), _) => {
-                Expr::Con(self.succ, program.terms.store_atoms(std::iter::once(taken)))
-            }
+            (Some(Change::Count), _) => Expr::Con(self.succ, program.terms.store_atoms([taken])),
             (Some(Change::Step), Expr::Call(_, args)) => {
                 if self.single {
                     return Expr::Call(self.function, args);
@@ -477,7 +475,7 @@ impl Counted {
                 let mut args = program.atoms(args).to_vec();
                 let count = std::mem::replace(&mut args[walk.accumulator], start);
                 args.push(count);
-                Expr::Call(self.function, program.terms.store_atoms(args.into_iter()))
+                Expr::Call(self.function, program.terms.store_atoms(args))
             }
             (Some(Change::Restart), Expr::Call(_, args)) => {
                 self.started(program, scope, walk, program.atoms(args).to_vec())
@@ -563,24 +561,21 @@ impl Counted {
         walk: &Walk,
         mut args: Vec<Atom>,
     ) -> Expr {
-        let none = program.terms.store_atoms(std::iter::empty());
+        let none = program.terms.store_atoms([]);
         let zero = copy::push(program, scope, Expr::Con(self.zero, none));
         if self.single {
             let start = args[walk.source];
             args[walk.accumulator] = zero;
-            let call = Expr::Call(self.function, program.terms.store_atoms(args.into_iter()));
+            let call = Expr::Call(self.function, program.terms.store_atoms(args));
             let taken = copy::push(program, scope, call);
             return self.run(program, start, taken);
         }
         args[walk.accumulator] = args[walk.source];
         args.push(zero);
-        Expr::Call(self.function, program.terms.store_atoms(args.into_iter()))
+        Expr::Call(self.function, program.terms.store_atoms(args))
     }
 
     fn run(&self, program: &mut Program, start: Atom, taken: Atom) -> Expr {
-        Expr::Call(
-            self.take,
-            program.terms.store_atoms([start, taken].into_iter()),
-        )
+        Expr::Call(self.take, program.terms.store_atoms([start, taken]))
     }
 }

@@ -55,7 +55,7 @@ pub(crate) fn unread(program: &mut Program) {
         let mut edit = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
             Expr::Call(callee, args) => {
                 let rewritten = rewrite_arguments(program, &read, id, callee, program.atoms(args));
-                Expr::Call(callee, program.terms.store_atoms(rewritten.into_iter()))
+                Expr::Call(callee, program.terms.store_atoms(rewritten))
             }
             other => other,
         };

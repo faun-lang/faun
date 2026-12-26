@@ -149,11 +149,11 @@ fn flat(
         static_ @ Expr::Static(_) => static_,
         Expr::Con(ctor, fields) => {
             let fields = map(program.atoms(fields));
-            Expr::Con(ctor, program.terms.store_atoms(fields.into_iter()))
+            Expr::Con(ctor, program.terms.store_atoms(fields))
         }
         Expr::Call(callee, args) => {
             let args = map(program.atoms(args));
-            Expr::Call(callee, program.terms.store_atoms(args.into_iter()))
+            Expr::Call(callee, program.terms.store_atoms(args))
         }
         Expr::Match(..) => unreachable!("a match has arms"),
     };

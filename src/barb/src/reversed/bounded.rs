@@ -281,11 +281,11 @@ impl Reader {
             if end {
                 Expr::Con(
                     p.ctor_at(ty, u32::try_from(k).expect("bounded length")),
-                    p.terms.store_atoms(stored.into_iter()),
+                    p.terms.store_atoms(stored),
                 )
             } else {
                 args.extend(stored);
-                Expr::Call(workers[k], p.terms.store_atoms(args.into_iter()))
+                Expr::Call(workers[k], p.terms.store_atoms(args))
             }
         };
         let mut locals = (0..fixed).map(at).collect::<Vec<_>>();
@@ -314,11 +314,11 @@ impl Reader {
             Expr::Call(_, args) if self.leaves.contains(&e) => {
                 let mut args = t.atoms(args).to_vec();
                 args.remove(builder.accumulator);
-                Some(Expr::Call(first, t.store_atoms(args.into_iter())))
+                Some(Expr::Call(first, t.store_atoms(args)))
             }
             Expr::Con(_, xs) if self.leaves.contains(&e) => {
                 let item = t.atoms(xs)[0];
-                Some(Expr::Con(one, t.store_atoms(std::iter::once(item))))
+                Some(Expr::Con(one, t.store_atoms([item])))
             }
             Expr::Match(on, _) if e == self.test => Some(Expr::Match(on, arms)),
             _ => None,

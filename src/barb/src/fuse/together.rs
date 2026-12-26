@@ -349,7 +349,7 @@ fn define(
         })
         .collect();
     let ctor = p.ctor_at(result, 0);
-    let fields = p.terms.store_atoms(values.into_iter());
+    let fields = p.terms.store_atoms(values);
     let value = copy::push(p, &mut scope, Expr::Con(ctor, fields));
     let empty = copy::close(p, scope, value);
     let item = item(p, id, arity, steps);
@@ -386,7 +386,7 @@ fn item(p: &mut Program, id: FnId, arity: usize, steps: &[Step]) -> Body {
         {
             let mut all = next.clone();
             all.extend_from_slice(&p.atoms(args)[1..]);
-            return Expr::Call(id, p.terms.store_atoms(all.into_iter()));
+            return Expr::Call(id, p.terms.store_atoms(all));
         }
         expr
     };
@@ -409,9 +409,7 @@ impl Step {
             else {
                 unreachable!()
             };
-            let n = p
-                .terms
-                .store_atoms(std::iter::once(Atom::at(self.params.start)));
+            let n = p.terms.store_atoms([Atom::at(self.params.start)]);
             next.push(copy::push(p, scope, Expr::Con(push, n)));
             return;
         };

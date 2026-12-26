@@ -193,7 +193,7 @@ impl Unbuilt<'_> {
         }
         for (expr, copy, args) in self.redirects.drain(..) {
             if self.origins.contains_key(&copy) {
-                let args = self.program.terms.store_atoms(args.into_iter());
+                let args = self.program.terms.store_atoms(args);
                 self.program.write(expr, Expr::Call(copy, args));
             }
         }
@@ -414,6 +414,6 @@ fn built(program: &mut Program, shape: &Shape, next: &mut usize, scope: &mut Sco
             }
         })
         .collect();
-    let fields = program.terms.store_atoms(fields.into_iter());
+    let fields = program.terms.store_atoms(fields);
     copy::push(program, scope, Expr::Con(shape.ctor, fields))
 }

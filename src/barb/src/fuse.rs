@@ -138,7 +138,7 @@ impl OriginalCall {
     }
 
     fn emit(self, program: &mut Program, scope: &mut Scope) -> Atom {
-        let args = program.terms.store_atoms(self.args.into_iter());
+        let args = program.terms.store_atoms(self.args);
         copy::push(program, scope, Expr::Call(self.callee, args))
     }
 }
@@ -805,7 +805,7 @@ impl Fusion<'_> {
         let mut going = Vec::with_capacity(pair.arity);
         going.extend(but(again, pair.acc).map(|atom| locals[atom.0.index()]));
         going.extend(but(&pair.c_locals, pair.taken));
-        let args = self.program.terms.store_atoms(going.into_iter());
+        let args = self.program.terms.store_atoms(going);
         copy::push(self.program, scope, Expr::Call(pair.id, args))
     }
 
@@ -869,10 +869,7 @@ impl Fusion<'_> {
                 return Expr::Atom(copy::into(program, continuation.empty, atoms, scope, None));
             };
             going.extend(but(&atoms, continuation.argument));
-            Expr::Call(
-                continuation.fused,
-                program.terms.store_atoms(going.into_iter()),
-            )
+            Expr::Call(continuation.fused, program.terms.store_atoms(going))
         };
         let result = copy::into(
             self.program,
@@ -922,7 +919,7 @@ impl Fusion<'_> {
         }
         let at = if list < acc { list } else { list - 1 };
         let check = self.as_length(walks);
-        let args = self.program.terms.store_atoms(std::iter::once(mapped[at]));
+        let args = self.program.terms.store_atoms([mapped[at]]);
         mapped[at] = copy::push(self.program, scope, Expr::Call(check, args));
     }
 
@@ -1283,7 +1280,7 @@ impl Fusion<'_> {
                 _ => {
                     let mut args = reader.args.clone();
                     args[taken] = copy::expr(self.program, tail, &inner, &mut nest, None);
-                    let args = self.program.terms.store_atoms(args.into_iter());
+                    let args = self.program.terms.store_atoms(args);
                     copy::push(self.program, &mut nest, Expr::Call(reader.callee, args))
                 }
             };

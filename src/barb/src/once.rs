@@ -325,7 +325,7 @@ impl Hoist<'_> {
                 .iter()
                 .map(|&place| values[place].expect("a constant passed on")),
         );
-        Expr::Call(callee, program.terms.store_atoms(atoms.into_iter()))
+        Expr::Call(callee, program.terms.store_atoms(atoms))
     }
 
     /// Returns the constants that the entry `id` needs, each after the

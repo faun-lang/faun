@@ -575,12 +575,12 @@ impl Taking<'_> {
                 )
             })
             .collect();
-        let fields = self.program.terms.store_atoms(fields.into_iter());
+        let fields = self.program.terms.store_atoms(fields);
         copy::push(self.program, scope, Expr::Con(ctor, fields))
     }
 
     fn call(&mut self, callee: FnId, args: [Atom; 3], scope: &mut Scope) -> Atom {
-        let args = self.program.terms.store_atoms(args.into_iter());
+        let args = self.program.terms.store_atoms(args);
         copy::push(self.program, scope, Expr::Call(callee, args))
     }
 }

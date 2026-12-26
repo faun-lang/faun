@@ -228,7 +228,7 @@ fn recalled(
         .enumerate()
         .map(|(i, &a)| arg(i, a))
         .collect::<Option<Vec<_>>>()?;
-    let args = program.terms.store_atoms(args.into_iter());
+    let args = program.terms.store_atoms(args);
     Some(program.terms.push(Expr::Call(callee, args)))
 }
 
@@ -258,7 +258,7 @@ fn settled(
     let mut choices = Vec::new();
     for ctor in ctors {
         let body = if ctor == settled {
-            let none = program.terms.store_atoms(std::iter::empty());
+            let none = program.terms.store_atoms([]);
             let tail = program.terms.push(Expr::Con(settled, none));
             program.terms.store_body(&[], tail)
         } else {

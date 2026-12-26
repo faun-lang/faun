@@ -90,7 +90,7 @@ impl Rewrites {
             let mut args = program.atoms(args).to_vec();
             if let Some(&length) = self.reversals.get(&at) {
                 reversed.insert(scope.level, args[0]);
-                return Expr::Call(length, program.terms.store_atoms(std::iter::once(args[0])));
+                return Expr::Call(length, program.terms.store_atoms([args[0]]));
             }
             let Some(&(list, from_end)) = self.calls.get(&at) else {
                 return expr;
@@ -98,7 +98,7 @@ impl Rewrites {
             let length = args[list];
             args[list] = reversed[&length.0.index()];
             args.push(length);
-            Expr::Call(from_end, program.terms.store_atoms(args.into_iter()))
+            Expr::Call(from_end, program.terms.store_atoms(args))
         };
         let arity = program.params(id).len();
         let locals = (0..arity).map(Atom::at).collect();
@@ -287,7 +287,7 @@ impl Walk {
         let mut scope = Scope::at(arity + 2);
         let dropped = program
             .terms
-            .store_atoms([Atom::at(reading.list), Atom::at(arity + 1)].into_iter());
+            .store_atoms([Atom::at(reading.list), Atom::at(arity + 1)]);
         let suffix = copy::push(program, &mut scope, Expr::Call(reading.drop, dropped));
         let taken = self.taken(program, reading, arity);
         let taken = copy::push(program, &mut scope, Expr::Match(suffix, taken));
@@ -316,7 +316,7 @@ impl Walk {
                 let mut args = program.atoms(args).to_vec();
                 args[list] = Atom::at(list);
                 args.push(Atom::at(arity + 1));
-                Expr::Call(from_end, program.terms.store_atoms(args.into_iter()))
+                Expr::Call(from_end, program.terms.store_atoms(args))
             }
             _ => expr,
         };

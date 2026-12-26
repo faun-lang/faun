@@ -307,7 +307,7 @@ fn count_takes(
         // The fold must become the only reader of the list, so the take can't
         // stay. Nothing reads this empty list.
         let list = crate::sequence::sequence(p, p.params(callee)[0]);
-        let none = p.terms.store_atoms(std::iter::empty());
+        let none = p.terms.store_atoms([]);
         Expr::Con(list.expect("a list to take from").empty, none)
     };
     let locals = (0..arity).map(Atom::at).collect();
@@ -361,7 +361,7 @@ impl CountingFold {
             let fields = [fewer, args[self.state]].into_iter();
             let fields = p.terms.store_atoms(fields);
             args[self.state] = copy::push(p, scope, Expr::Con(self.ctor, fields));
-            Expr::Call(self.id, p.terms.store_atoms(args.into_iter()))
+            Expr::Call(self.id, p.terms.store_atoms(args))
         };
         copy::body(p, step.item, locals, arity + 5, Some(&mut edit))
     }
@@ -375,7 +375,7 @@ impl CountingFold {
         args: &[Atom],
         [list, count]: [Atom; 2],
     ) -> Expr {
-        let fields = p.terms.store_atoms([count, args[self.state]].into_iter());
+        let fields = p.terms.store_atoms([count, args[self.state]]);
         let mut args = args.to_vec();
         args[0] = list;
         args[self.state] = copy::push(p, scope, Expr::Con(self.ctor, fields));

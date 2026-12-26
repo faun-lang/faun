@@ -90,7 +90,7 @@ impl Lifter {
             expr,
         ) {
             (Some(Edit::Constant(constant)), _) => {
-                Expr::Call(*constant, program.terms.store_atoms(std::iter::empty()))
+                Expr::Call(*constant, program.terms.store_atoms([]))
             }
             (Some(Edit::Copy(copy, kept)), Expr::Call(_, args)) => {
                 let atoms = program.atoms(args).to_vec();

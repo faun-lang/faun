@@ -267,9 +267,7 @@ fn build_dispatch(
     };
     let bound = copy::push(program, scope, Expr::Static(test.bound));
     let Comparison { callee, yes, no } = test.less;
-    let compared = program
-        .terms
-        .store_atoms([args[test.at], bound].into_iter());
+    let compared = program.terms.store_atoms([args[test.at], bound]);
     let below = copy::push(program, scope, Expr::Call(callee, compared));
     let mut inner = Scope::at(scope.level);
     let result = build_dispatch(program, &mut inner, walk, rest, args);
@@ -277,7 +275,7 @@ fn build_dispatch(
     let yes_body = copy::close(program, inner, result);
     let tail = match walk.fails {
         Some(fail) => {
-            let none = program.terms.store_atoms(std::iter::empty());
+            let none = program.terms.store_atoms([]);
             program.terms.push(Expr::Call(fail, none))
         }
         None => program.terms.push(Expr::Call(walk.id, operands)),

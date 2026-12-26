@@ -403,7 +403,7 @@ impl Carrying<'_> {
             let state = copy_known(program, state, &site.written, &locals.atoms, scope);
             args.push(state);
         }
-        Expr::Call(carried, program.terms.store_atoms(args.into_iter()))
+        Expr::Call(carried, program.terms.store_atoms(args))
     }
 
     fn carried(&mut self, build: FnId, fold: FnId) -> FnId {
@@ -520,7 +520,7 @@ impl Writing {
                 let element = args.remove(self.read.list);
                 if element == UNREAD {
                     args.extend(&self.states);
-                    return Expr::Call(self.id, program.terms.store_atoms(args.into_iter()));
+                    return Expr::Call(self.id, program.terms.store_atoms(args));
                 }
                 self.advance(program, scope, &args, element)
             }
@@ -535,7 +535,7 @@ impl Writing {
                 fields[self.read.returned.field] =
                     copy::into(program, self.step.empty, self.fold_locals(), scope, None);
                 let ctor = program.ctor_at(self.result, program.tag(ctor));
-                Expr::Con(ctor, program.terms.store_atoms(fields.into_iter()))
+                Expr::Con(ctor, program.terms.store_atoms(fields))
             }
             expr => expr,
         }
@@ -554,7 +554,7 @@ impl Writing {
             Expr::Call(callee, args) if callee == self.fold && program.atoms(args)[0] == REST => {
                 let mut args = program.atoms(args).to_vec();
                 args.splice(..1, next.iter().copied());
-                Expr::Call(self.id, program.terms.store_atoms(args.into_iter()))
+                Expr::Call(self.id, program.terms.store_atoms(args))
             }
             expr => expr,
         };
@@ -665,7 +665,7 @@ fn copy_known(
                 .into_iter()
                 .map(|field| copy_known(program, field, written, atoms, scope))
                 .collect();
-            Expr::Con(ctor, program.terms.store_atoms(fields.into_iter()))
+            Expr::Con(ctor, program.terms.store_atoms(fields))
         }
         expr => expr,
     };
