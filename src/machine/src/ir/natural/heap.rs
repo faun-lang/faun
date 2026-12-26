@@ -178,6 +178,10 @@ fn live_count(b: &mut Builder<'_>, object: ValueId, fail: FunctionId) -> ValueId
 pub(super) fn block_size(b: &mut Builder<'_>, cap: ValueId, word: usize) -> ValueId {
     let overhead = number(b, size64(4 * word - 1));
     let size = add(b, cap, overhead);
+    whole_words(b, size, word)
+}
+
+fn whole_words(b: &mut Builder<'_>, size: ValueId, word: usize) -> ValueId {
     let whole_words = number(b, (u64::MAX >> (64 - 8 * word)) & !size64(word - 1));
     b.binary(Binary::And, size, whole_words)
 }
@@ -490,7 +494,11 @@ impl SizeClasses {
         let word = size64(self.word);
         let smallest = number(b, SMALLEST_BLOCK * word);
         let offset = sub(b, size, smallest);
-        let classes = number(b, SIZE_CLASSES * word);
+        self.class_at(b, offset)
+    }
+
+    fn class_at(self, b: &mut Builder<'_>, offset: ValueId) -> ClassLookup {
+        let classes = number(b, SIZE_CLASSES * size64(self.word));
         let kept = lt(b, offset, classes);
         ClassLookup { offset, kept }
     }
@@ -576,11 +584,46 @@ impl SizeClasses {
         larger: impl FnOnce(&mut Builder<'_>),
     ) {
         let class = self.class(b, requested);
+        self.take_from(b, &class, cap, larger);
+    }
+
+    /// Try the size list before computing the full block size. The first
+    /// list holds one word of payload, the second two, and so on. Rounding
+    /// the last byte's index down to a word gives the list offset directly.
+    /// For zero bytes the subtraction wraps, missing all lists.
+    ///
+    /// On a miss, add back the smallest block size. Pass that size to
+    /// `larger` if there is no list and return it if the list was empty.
+    pub(super) fn take_first(
+        self,
+        b: &mut Builder<'_>,
+        cap: ValueId,
+        larger: impl FnOnce(&mut Builder<'_>, ValueId),
+    ) -> ValueId {
+        let one = number(b, 1);
+        let last = sub(b, cap, one);
+        let offset = whole_words(b, last, self.word);
+        let class = self.class_at(b, offset);
+        let smallest = number(b, SMALLEST_BLOCK * size64(self.word));
+        self.take_from(b, &class, cap, |b| {
+            let requested = add(b, offset, smallest);
+            larger(b, requested);
+        });
+        add(b, offset, smallest)
+    }
+
+    fn take_from(
+        self,
+        b: &mut Builder<'_>,
+        class: &ClassLookup,
+        cap: ValueId,
+        larger: impl FnOnce(&mut Builder<'_>),
+    ) {
         b.if_(
             class.kept,
             &[],
             |b| {
-                let slot = self.listed(b, &class);
+                let slot = self.listed(b, class);
                 let first = b.load(Width::Word, slot, Offset::Words(0));
                 let nil = number(b, 0);
                 let any = lt(b, nil, first);
