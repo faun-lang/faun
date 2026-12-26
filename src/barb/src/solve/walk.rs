@@ -507,11 +507,7 @@ impl FunctionWalk<'_> {
         self.scope.push(place);
         self.state.fresh.push(true);
         if let Some(PackPosition { pack, slot: at }) = place {
-            let domain = self.state.pack(pack);
-            domain.forget(at);
-            if !stored.is_nothing() {
-                domain.introduce(at, stored);
-            }
+            self.state.pack(pack).introduce(at, stored);
         }
     }
 

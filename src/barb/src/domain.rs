@@ -78,11 +78,6 @@ fn widest(sign: i8) -> Bound {
 }
 
 impl Orders {
-    /// The number of variables, including the one that is zero.
-    const fn side(&self) -> usize {
-        self.below.len() + 1
-    }
-
     const fn place(&self, x: usize, y: usize) -> usize {
         x * self.below.len() + y
     }
@@ -154,13 +149,21 @@ impl Orders {
         // update.
         let last_zero = self.between(to, 0);
         let count = self.below.len();
-        let reached: Vec<(usize, Bound)> = (0..count)
-            .map(|value| (value, self.between(to, value + 1)))
-            .filter(|&(_, last)| last < INFINITE)
-            .collect();
+        // Only local packs are sharpened. The larger matrices passed
+        // between functions store assumptions without closing them.
+        let mut paths = [(0, 0); PACK];
+        let mut used = 0;
+        for value in 0..count {
+            let last = self.between(to, value + 1);
+            if last < INFINITE {
+                paths[used] = (value, last);
+                used += 1;
+            }
+        }
+        let reached = &paths[..used];
         let first = self.between(0, from);
         if first < INFINITE {
-            for &(value, last) in &reached {
+            for &(value, last) in reached {
                 self.raise(value, first + bound + last);
             }
         }
@@ -173,7 +176,7 @@ impl Orders {
                 self.lower(source, first + bound + last_zero);
             }
             let row = &mut self.signs[source * count..][..count];
-            for &(value, last) in &reached {
+            for &(value, last) in reached {
                 if value != source {
                     row[value] = row[value].min(sign(first + bound + last));
                 }
@@ -182,28 +185,28 @@ impl Orders {
         true
     }
 
-    /// Adds the interval of a value that isn't related to any other yet, and
-    /// the orders with other values that follow from it.
+    /// A binding can reuse a slot from a sibling arm. Overwrite both
+    /// directions of each order, including those now unknown.
     pub(super) fn introduce(&mut self, value: usize, bounds: Bounds) {
-        self.below[value] = -Bound::from(bounds.low);
-        if let Some(high) = bounds.high {
-            self.above[value] = Bound::from(high);
-        }
-        self.moved |= Self::bit(value);
+        let (below, above) = if bounds.is_nothing() {
+            (INFINITE, INFINITE)
+        } else {
+            self.moved |= Self::bit(value);
+            (
+                -Bound::from(bounds.low),
+                bounds.high.map_or(INFINITE, Bound::from),
+            )
+        };
+        self.below[value] = below;
+        self.above[value] = above;
         for other in 0..self.below.len() {
             if other == value {
                 continue;
             }
-            if self.below[other] < INFINITE
-                && let Some(high) = bounds.high
-            {
-                let at = self.place(value, other);
-                self.signs[at] = sign(self.below[other] + Bound::from(high));
-            }
-            if self.above[other] < INFINITE {
-                let at = self.place(other, value);
-                self.signs[at] = sign(self.above[other] - Bound::from(bounds.low));
-            }
+            let from = self.place(value, other);
+            let to = self.place(other, value);
+            self.signs[from] = sign(above + self.below[other]);
+            self.signs[to] = sign(self.above[other] + below);
         }
     }
 
@@ -229,16 +232,6 @@ impl Orders {
             return Bounds::NOTHING;
         }
         Bounds::new(low, u64::try_from(hi).ok())
-    }
-
-    pub(super) fn forget(&mut self, value: usize) {
-        self.below[value] = INFINITE;
-        self.above[value] = INFINITE;
-        for other in 0..self.below.len() {
-            for at in [self.place(value, other), self.place(other, value)] {
-                self.signs[at] = UNORDERED;
-            }
-        }
     }
 
     pub(super) fn assign(
@@ -288,8 +281,10 @@ impl Orders {
     /// Derives everything that follows from what is recorded. The derivation
     /// uses exact differences between values, and only their signs are stored
     /// at the end.
-    pub(super) fn close(&mut self) -> bool {
-        let side = self.side();
+    /// Only parameters are in scope at entry. The remaining slots have
+    /// no edges, so they cannot lie on a path between parameters.
+    pub(super) fn close(&mut self, parameters: usize) -> bool {
+        let side = parameters + 1;
         let mut entries: Vec<Bound> = (0..side * side)
             .map(|at| self.between(at / side, at % side))
             .collect();
@@ -311,7 +306,7 @@ impl Orders {
                 return false;
             }
         }
-        for value in 0..self.below.len() {
+        for value in 0..parameters {
             self.raise(value, entries[value + 1]);
             let row = &entries[(value + 1) * side..][..side];
             self.lower(value, row[0]);
@@ -361,6 +356,31 @@ mod tests {
         }
         orders.settle();
         orders
+    }
+
+    #[test]
+    fn a_reused_slot_discards_both_directions_of_an_order() {
+        let mut orders = settled();
+        orders.introduce(2, Bounds::at(12));
+        assert_eq!(orders.get(0, 2), -1);
+        orders.introduce(2, Bounds::at(0));
+        assert_eq!(orders.get(0, 2), INFINITE);
+        assert_eq!(orders.get(2, 0), 0);
+        orders.introduce(2, Bounds::NOTHING);
+        assert_eq!(orders.get(2, 0), INFINITE);
+    }
+
+    #[test]
+    fn closing_the_entry_skips_unused_local_slots() {
+        let mut entry = Orders::top(10);
+        entry.introduce(0, Bounds::ANY);
+        entry.introduce(1, Bounds::at(4));
+        entry.assume(Constraint::difference(0, 1, -1));
+        let mut all = entry.clone();
+        assert!(entry.close(2));
+        assert!(all.close(10));
+        assert_eq!(entry, all);
+        assert_eq!(entry.bounds(0).high, Some(3));
     }
 
     #[test]

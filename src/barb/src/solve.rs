@@ -2011,7 +2011,7 @@ fn started(layout: &Layout, entry: &Entry) -> Option<InitialState> {
                 }
             }
         }
-        empty |= related && !domain.close();
+        empty |= related && !domain.close(scope.members(pack).len());
         packs.push(Rc::new(domain));
     }
     let mut state = State {
