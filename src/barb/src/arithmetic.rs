@@ -1,17 +1,18 @@
 //! Recognizes arithmetic and the length of a list from the recursive equations
 //! that define them.
 //!
-//! Each body is first normalized within a budget, which removes aliases and
-//! expands helpers that aren't recursive. A definition that calls one without a
-//! body can't be recognized.
+//! Partially evaluate each side of the recursion on symbolic arguments.
+//! Expand helpers within a budget. Leave the recursive call in the result
+//! so the proof can check its arguments without assuming the operation.
 
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
 
 use super::constant::{ConstantView, Shape};
+use super::partial::{self, Branch, Call, Domain};
 use super::recognised::{Meaning, Recognised};
 use super::shape;
-use super::{Body, CtorId, Expr, FnId, Operation, Program, TypeId, TypeShape, type_shape};
+use super::{Arm, ConstId, CtorId, FnId, Operation, Program, TypeId, TypeShape, type_shape};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Term {
@@ -580,6 +581,7 @@ fn comparison(normal: &Normal<'_>, result: TypeId) -> Option<Operation> {
     None
 }
 
+#[derive(Clone, Copy)]
 struct Normal<'a> {
     program: &'a Program,
     id: FnId,
@@ -617,63 +619,46 @@ impl<'a> Normal<'a> {
         Self { walks, ..self }
     }
 
-    /// The budget bounds normalization of expanded helper calls.
-    fn run(&self, mut args: Vec<Term>) -> Option<Term> {
-        self.body(self.program.function(self.id).body()?, &mut args, &mut 1024)
+    fn run(mut self, args: Vec<Term>) -> Option<Term> {
+        let body = self.program.function(self.id).body()?;
+        partial::run(self.program, &mut self, body, args, 1024, 64)
     }
-    fn body(&self, body: Body, locals: &mut Vec<Term>, fuel: &mut u32) -> Option<Term> {
-        let mark = locals.len();
-        let result = self.bound(body, locals, fuel);
-        locals.truncate(mark);
-        result
-    }
-    fn bound(&self, body: Body, locals: &mut Vec<Term>, fuel: &mut u32) -> Option<Term> {
-        for &binding in self.program.bindings(body.bindings) {
-            let bound = self.expr(binding, locals, fuel)?;
-            locals.push(bound);
-        }
-        self.expr(body.tail, locals, fuel)
-    }
-    fn expr(&self, id: super::ExprId, locals: &mut Vec<Term>, fuel: &mut u32) -> Option<Term> {
-        *fuel = fuel.checked_sub(1)?;
-        let mut args = |range| {
-            self.program
-                .atoms(range)
-                .iter()
-                .map(|a| copied(&locals[a.0.index()], fuel))
-                .collect::<Option<Vec<_>>>()
-        };
-        match self.program.expr(id) {
-            Expr::Atom(a) => copied(&locals[a.0.index()], fuel),
-            Expr::Static(value) => self.constant(value),
-            Expr::Con(ctor, fields) => {
-                let mut fields = args(fields)?;
-                Some(if self.is_zero(ctor) {
-                    zero()
-                } else if self.is_successor(ctor) {
-                    succ(fields.remove(0))
-                } else {
-                    Term::Constructor(ctor, fields)
-                })
-            }
-            Expr::Call(called, fields) => {
-                let mut fields = args(fields)?;
-                if called == self.id {
-                    return Some(Term::Recursive(fields));
-                }
-                if let Some(op) = self.facts.operation(called) {
-                    return Some(Term::Known(op, fields));
-                }
-                if let Some(Some(op)) = self.walks.get(called.index()) {
-                    return Some(Term::Walk(*op, fields));
-                }
-                self.body(self.program.function(called).body()?, &mut fields, fuel)
-            }
-            Expr::Match(value, arms) => self.branch(value.0.index(), arms, locals, fuel),
-        }
+}
+
+impl Domain for Normal<'_> {
+    type Value = Term;
+
+    fn read(value: &Term, remaining: &mut usize) -> Option<Term> {
+        paid(value, remaining)?;
+        Some(value.clone())
     }
 
-    fn constant(&self, value: super::ConstId) -> Option<Term> {
+    fn construct(&mut self, ctor: CtorId, mut fields: Vec<Term>) -> Option<Term> {
+        Some(if self.is_zero(ctor) {
+            zero()
+        } else if self.is_successor(ctor) {
+            succ(fields.remove(0))
+        } else {
+            Term::Constructor(ctor, fields)
+        })
+    }
+
+    fn call(&mut self, called: FnId, fields: Vec<Term>, _: usize) -> Option<Call<Term>> {
+        // A recursive edge is the unknown in the equation, even when
+        // all its arguments are constants.
+        let value = if called == self.id {
+            Term::Recursive(fields)
+        } else if let Some(op) = self.facts.operation(called) {
+            Term::Known(op, fields)
+        } else if let Some(Some(op)) = self.walks.get(called.index()) {
+            Term::Walk(*op, fields)
+        } else {
+            return Some(Call::Expand(fields));
+        };
+        Some(Call::Return(value))
+    }
+
+    fn constant(&mut self, value: ConstId) -> Option<Term> {
         let value = self.program.constant(value);
         match value.view() {
             ConstantView::Natural(n) => Some(Term::Number(n.to_biguint())),
@@ -690,63 +675,26 @@ impl<'a> Normal<'a> {
         }
     }
 
-    fn branch(
-        &self,
-        value: usize,
-        arms: super::Range,
-        locals: &mut Vec<Term>,
-        fuel: &mut u32,
-    ) -> Option<Term> {
-        let (case, fields) = match &locals[value] {
-            Term::Number(n) if n.is_zero() => (Case::Zero, vec![]),
-            Term::Number(n) => (Case::Successor, vec![Term::Number(n - BigUint::one())]),
-            Term::Succ(n) => (Case::Successor, vec![*n.clone()]),
-            Term::Constructor(ctor, fields) => (Case::Constructor(*ctor), fields.clone()),
-            _ => return self.choices(value, arms, locals, fuel),
+    fn branch(&mut self, value: &Term, arms: &[Arm]) -> Option<Branch<Term>> {
+        let successor = || {
+            arms.iter()
+                .find(|a| self.is_successor(a.ctor))
+                .map(|a| a.ctor)
         };
-        let arm = self.program.arms(arms).iter().find(|arm| match case {
-            Case::Zero => self.is_zero(arm.ctor),
-            Case::Successor => self.is_successor(arm.ctor),
-            Case::Constructor(ctor) => arm.ctor == ctor,
-        })?;
-        let mark = locals.len();
-        locals.extend(fields);
-        let result = self.body(arm.body, locals, fuel);
-        locals.truncate(mark);
-        result
-    }
-
-    /// Only enums can be normalized without a known scrutinee.
-    fn choices(
-        &self,
-        value: usize,
-        arms: super::Range,
-        locals: &mut Vec<Term>,
-        fuel: &mut u32,
-    ) -> Option<Term> {
-        let mut choices = Vec::new();
-        for arm in self.program.arms(arms) {
-            if !self.program.fields(arm.ctor).is_empty() {
-                return None;
+        let (ctor, fields) = match value {
+            Term::Number(n) if n.is_zero() => {
+                (arms.iter().find(|a| self.is_zero(a.ctor))?.ctor, vec![])
             }
-            choices.push((arm.ctor, self.body(arm.body, locals, fuel)?));
-        }
-        Some(Term::Match(Box::new(locals[value].clone()), choices))
+            Term::Number(n) => (successor()?, vec![Term::Number(n - BigUint::one())]),
+            Term::Succ(n) => (successor()?, vec![*n.clone()]),
+            Term::Constructor(ctor, fields) => (*ctor, fields.clone()),
+            _ => return Some(Branch::Cases(Term::Match)),
+        };
+        Some(Branch::Take(ctor, fields))
     }
 }
 
-enum Case {
-    Zero,
-    Successor,
-    Constructor(CtorId),
-}
-
-fn copied(term: &Term, fuel: &mut u32) -> Option<Term> {
-    paid(term, fuel)?;
-    Some(term.clone())
-}
-
-fn paid(term: &Term, fuel: &mut u32) -> Option<()> {
+fn paid(term: &Term, fuel: &mut usize) -> Option<()> {
     *fuel = fuel.checked_sub(1)?;
     match term {
         Term::Variable(_) | Term::Number(_) => Some(()),
