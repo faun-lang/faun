@@ -17,6 +17,8 @@ mod placement;
 #[cfg(test)]
 pub(super) use entry::SOON;
 
+use barb::index::Range;
+
 use super::called::{Called, Clobbers};
 use super::distance::Distances;
 use super::order::allocation_order;
@@ -38,8 +40,11 @@ pub(super) struct Scanned<R> {
     pub(super) sources: Vec<Option<Spot<R>>>,
     pub(super) results: Vec<Option<Spot<R>>>,
     pub(super) conditions: Vec<Option<Spot<R>>>,
-    /// The moves between instructions, sorted by point and then by value.
-    pub(super) shifts: Vec<Shift<R>>,
+    /// Each block writes one run of moves, sorted by point then value.
+    /// The scan visits blocks in allocation order. Spill placement reads
+    /// the runs in program order.
+    shifts: Vec<Shift<R>>,
+    runs: Vec<Range>,
     pub(super) occupied: Vec<RegSet>,
     /// The values of each function that are ever spilled, in the order they
     /// are first spilled. This includes a value that was back in a register
@@ -49,6 +54,16 @@ pub(super) struct Scanned<R> {
     /// registers. A call's set leaves out registers that its callee is known
     /// not to use.
     pub(super) clobbers: Clobbers,
+}
+
+impl<R> Scanned<R> {
+    pub(super) fn shifts_in(&self, block: BlockId) -> &[Shift<R>] {
+        &self.shifts[self.runs[block.index()].range()]
+    }
+
+    pub(super) const fn shift_count(&self) -> usize {
+        self.shifts.len()
+    }
 }
 
 /// A move of a value between instructions.
@@ -174,6 +189,7 @@ impl<'a, R: Register> Walk<'a, R> {
                 results: vec![None; code.instructions.len()],
                 conditions: vec![None; code.blocks.len()],
                 shifts: Vec::new(),
+                runs: vec![Range::EMPTY; code.blocks.len()],
                 occupied: vec![RegSet::EMPTY; liveness.points()],
                 spilled: vec![Vec::new(); code.function_count()],
                 clobbers: Clobbers::default(),
@@ -185,11 +201,6 @@ impl<'a, R: Register> Walk<'a, R> {
     fn finish(self) -> Scanned<R> {
         let mut scanned = self.scanned;
         scanned.clobbers = self.called.into_clobbers();
-        // Blocks may be allocated in a different order than their points.
-        let point = |shift: &Shift<R>| shift.at.0;
-        if !scanned.shifts.is_sorted_by_key(point) {
-            scanned.shifts.sort_by_key(point);
-        }
         scanned
     }
 
@@ -226,6 +237,7 @@ impl<'a, R: Register> Walk<'a, R> {
         reading: &mut Reading<R>,
     ) -> Result<(), String> {
         let Input { code, liveness, .. } = self.input;
+        let start = self.scanned.shifts.len();
         self.distances.enter(code, liveness, layout);
         self.now = layout.entry;
         self.inherit(layout);
@@ -236,6 +248,8 @@ impl<'a, R: Register> Walk<'a, R> {
             self.allocate_instruction(points, reading)?;
         }
         self.allocate_terminator(layout)?;
+        self.scanned.runs[layout.block.index()] =
+            Range::of(start, self.scanned.shifts.len() - start);
         self.distances.clear(liveness, layout.terminator);
         for value in liveness.live(layout.terminator).iter() {
             self.placement.remove(value);
