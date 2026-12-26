@@ -429,6 +429,11 @@ fn reserves_buffers_for_runtime_lists() {
     let main = report.function("main!").unwrap();
     assert_eq!(main.site_count(StorageSite::LoopReserve), 1);
     assert_eq!(main.site_count(StorageSite::ReservedWrite), 1);
+    assert!(
+        prepared.render().contains("call seq.room."),
+        "{}",
+        prepared.render()
+    );
     assert_eq!(status(&prepared), 4);
 }
 

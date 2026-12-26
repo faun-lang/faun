@@ -1361,6 +1361,87 @@ fn redirects_each_constant_to_its_own_simplified_copy() {
 }
 
 #[test]
+fn specializes_the_flag_but_keeps_the_changing_counter() {
+    let library = super::fixture::Library::new();
+    let (nat, zero, succ) = (library.nat, library.zero, library.succ);
+    let mut p = library.program;
+    let walk = p.declare("walk", &[nat, nat], nat);
+    p.define(walk, |b, args| {
+        b.match_(args[1], nat, |b, ctor, fields| {
+            if ctor == zero {
+                b.match_(args[0], nat, |b, flag, _| {
+                    if flag == zero {
+                        args[1]
+                    } else {
+                        b.con(succ, &[args[1]])
+                    }
+                })
+            } else {
+                let rest = b.call(walk, &[args[0], fields[0]]);
+                b.con(succ, &[rest])
+            }
+        })
+    });
+    let count = p.intern_number(nat, 3).unwrap();
+    let callers = ["first", "second"].map(|name| p.declare(name, &[], nat));
+    for (number, caller) in [0, 1].into_iter().zip(callers) {
+        let flag = p.intern_number(nat, number).unwrap();
+        p.define(caller, |b, _| {
+            let args = [b.known(flag), b.known(count)];
+            b.call(walk, &args)
+        });
+    }
+    super::fixture::enter(&mut p, &callers);
+    super::specialize::specialize(&mut p);
+    validate(&p).unwrap();
+    for (caller, expected) in callers.into_iter().zip([3, 4]) {
+        let copy = callees(&p, caller)[0];
+        assert_ne!(copy, walk);
+        assert_eq!(callees(&p, copy), [copy]);
+        let result = run(&p, caller, vec![], &mut vec![]);
+        assert_eq!(result, super::tests::nat(&p, nat, expected));
+    }
+}
+
+#[test]
+fn keeps_constructions_with_two_live_readers() {
+    let library = super::fixture::Library::new();
+    let (nat, succ, add) = (library.nat, library.succ, library.add);
+    let mut p = library.program;
+    let read = p.declare("read", &[nat], nat);
+    p.define(read, |b, args| {
+        b.match_(args[0], nat, |b, ctor, fields| {
+            if ctor == succ {
+                b.con(succ, &[fields[0]])
+            } else {
+                args[0]
+            }
+        })
+    });
+    let observe = p.declare("observe", &[nat], nat);
+    let caller = p.declare("caller", &[nat], nat);
+    p.define(caller, |b, args| {
+        let built = b.con(succ, args);
+        let first = b.call(read, &[built]);
+        let second = b.call(read, &[built]);
+        let sum = b.call(add, &[first, second]);
+        let field = b.call(observe, &[sum]);
+        let single = b.con(succ, &[field]);
+        b.call(read, &[single])
+    });
+    super::fixture::enter(&mut p, &[caller, caller]);
+    super::unbuilt::constructions(&mut p);
+    validate(&p).unwrap();
+    // Only the last call can take the field directly.
+    assert_eq!(calls_to(&p, caller, read), 2);
+    let mut trace = vec![];
+    let input = super::tests::nat(&p, nat, 3);
+    let result = run(&p, caller, vec![input], &mut trace);
+    assert_eq!(trace, [observe]);
+    assert_eq!(result, super::tests::nat(&p, nat, 1));
+}
+
+#[test]
 fn specializes_both_constructor_shapes_in_one_round() {
     let library = super::fixture::Library::new();
     let (nat, succ) = (library.nat, library.succ);
@@ -1757,4 +1838,157 @@ fn leaves_helpers_called_outside_an_innermost_loop() {
     for caller in ["tree", "plain", "around"] {
         assert_eq!(calls_to(&p, named(&p, caller), helper), 2, "{caller}");
     }
+}
+
+#[test]
+fn unfold_a_known_tree_only_while_the_whole_walk_fits() {
+    // Two calls can read the very same field. Both execute even if a
+    // later pass can share their results.
+    for (depth, right_field, remaining) in [(2, 1, 0), (3, 1, 1), (2, 0, 0), (3, 0, 1)] {
+        let mut p = library();
+        let nat = p.function(named(&p, "add")).result;
+        let tree = p.declare_type("Tree");
+        p.define_type(
+            tree,
+            &[
+                constructor("Tip", &[nat]),
+                constructor("Pair", &[tree, tree]),
+            ],
+        );
+        let tip = p.ctor_at(tree, 0);
+        let pair = p.ctor_at(tree, 1);
+        let add = named(&p, "add");
+        let sum = p.declare("sum", &[tree], nat);
+        p.define(sum, |b, args| {
+            b.match_(args[0], tree, |b, ctor, fields| {
+                if ctor == tip {
+                    return fields[0];
+                }
+                let left = b.call(sum, &[fields[0]]);
+                let right = b.call(sum, &[fields[right_field]]);
+                b.call(add, &[left, right])
+            })
+        });
+        let main = p.declare("main", &[nat], nat);
+        p.define(main, |b, args| {
+            let mut node = b.con(tip, args);
+            for _ in 0..depth {
+                node = b.con(pair, &[node, node]);
+            }
+            b.call(sum, &[node])
+        });
+        p.set_entry(main);
+        normalize_with_limits(&mut p, InlineLimits::default());
+        validate(&p).unwrap();
+        assert_eq!(calls_to(&p, main, sum), remaining);
+        let n = |i| crate::tests::nat(&p, nat, i);
+        assert_eq!(run(&p, main, vec![n(3)], &mut vec![]), n(3 << depth));
+    }
+}
+
+fn repeat_steps(p: &mut Program, nat: TypeId, effects: [FnId; 2], stalled: bool) -> FnId {
+    let [before, after] = effects;
+    let steps = p.declare_type("Steps");
+    p.define_type(
+        steps,
+        &[
+            constructor("Stop", &[]),
+            constructor("Next", &[steps]),
+            constructor("Skip", &[steps]),
+        ],
+    );
+    let repeat = p.declare("repeat!", &[steps, nat], nat);
+    p.define(repeat, |b, args| {
+        b.match_(args[0], steps, |b, _, fields| {
+            let Some(&rest) = fields.first() else {
+                return args[1];
+            };
+            b.call(before, &[]);
+            let next = if stalled { args[0] } else { rest };
+            let result = b.call(repeat, &[next, args[1]]);
+            b.call(after, &[]);
+            result
+        })
+    });
+    repeat
+}
+
+#[test]
+fn unfold_in_order_and_leave_a_stalled_call_alone() {
+    let default = InlineLimits::default();
+    let shallow = InlineLimits {
+        max_depth: 1,
+        ..default
+    };
+    for (count, stalled, limits, remaining) in [
+        (8, false, default, 0),
+        (9, false, default, 1),
+        (1, true, default, 1),
+        (2, false, shallow, 1),
+    ] {
+        check_unfolding(count, stalled, limits, remaining);
+    }
+}
+
+fn check_unfolding(count: usize, stalled: bool, limits: InlineLimits, remaining: usize) {
+    let mut p = library();
+    let nat = p.function(named(&p, "add")).result;
+    let before = p.declare("before!", &[], nat);
+    let after = p.declare("after!", &[], nat);
+    let repeat = repeat_steps(&mut p, nat, [before, after], stalled);
+    let steps = p.params(repeat)[0];
+    let stop = p.ctor_at(steps, 0);
+    let next = p.ctor_at(steps, 1);
+    let main = p.declare("main", &[nat], nat);
+    p.define(main, |b, args| {
+        let mut times = b.con(stop, &[]);
+        for _ in 0..count {
+            times = b.con(next, &[times]);
+        }
+        b.call(repeat, &[times, args[0]])
+    });
+    p.set_entry(main);
+    normalize_with_limits(&mut p, limits);
+    validate(&p).unwrap();
+    assert_eq!(calls_to(&p, main, repeat), remaining);
+    if remaining != 0 {
+        assert_eq!(calls_to(&p, main, before), 0);
+    }
+    if !stalled {
+        let x = crate::tests::nat(&p, nat, 7);
+        let mut trace = Vec::new();
+        assert_eq!(run(&p, main, vec![x.clone()], &mut trace), x);
+        let expected: Vec<_> = [before, after]
+            .into_iter()
+            .flat_map(|id| (0..count).map(move |_| id))
+            .collect();
+        assert_eq!(trace, expected);
+    }
+}
+
+#[test]
+fn unfold_a_constant_tree_with_a_dynamic_argument() {
+    let mut p = library();
+    let nat = p.function(named(&p, "add")).result;
+    let before = p.declare("before!", &[], nat);
+    let after = p.declare("after!", &[], nat);
+    let repeat = repeat_steps(&mut p, nat, [before, after], false);
+    let steps = p.params(repeat)[0];
+    let stop = Value(p.ctor_at(steps, 0), vec![]);
+    let next = Value(p.ctor_at(steps, 1), vec![stop]);
+    let times = Value(p.ctor_at(steps, 2), vec![next]);
+    let main = p.declare("main", &[nat], nat);
+    p.define(main, |b, args| {
+        let value = b.value(steps, &times).unwrap();
+        let known = b.known(value);
+        b.call(repeat, &[known, args[0]])
+    });
+    p.set_entry(main);
+    normalize_with_limits(&mut p, InlineLimits::default());
+    validate(&p).unwrap();
+    assert_eq!(calls_to(&p, main, repeat), 0);
+    let x = crate::tests::nat(&p, nat, 7);
+    let mut trace = Vec::new();
+    assert_eq!(run(&p, main, vec![x.clone()], &mut trace), x);
+    assert_eq!(trace, [before, before, after, after]);
 }

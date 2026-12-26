@@ -62,9 +62,6 @@ Locations don't affect the code that is generated.
 
 ## Where a pass belongs
 
-List the facts that prove the change safe, and the facts that tell you whether
-it's worth doing. Make the decision at the first tier that has them all.
-
 | Facts the decision needs                                            | Owner      | Example                                                 |
 | ------------------------------------------------------------------- | ---------- | ------------------------------------------------------- |
 | The programmer's words, types                                       | Frontend   | Report an unknown name                                  |
@@ -78,20 +75,9 @@ it's worth doing. Make the decision at the first tier that has them all.
   can add that field to a running total as each member arrives. It follows the
   group through pairs, even when the pairs are sorted. The total is an ordinary
   natural number. Machine IR uses its bounds to choose how to store it.
-- If a later pass has to work out from loads and branches that a loop is a
-  fold, move the decision to Barb, where you can still see the recursive
-  definition.
 - Splitting a task where it waits belongs to Barb, which can see effects,
   recursion and the locals that are read afterwards. The library implements the
   rest of [tasks](tasks.md).
-- When a decision needs facts from several tiers, record the proof in Barb and
-  lower it once. If it depends on a target's limit, pass the limit as an
-  argument.
-- If a later pass exposes another case, run the same rule again at a named point
-  in the schedule.
-
-Test the rewrite, a case it must decline, and the result on the targets it
-affects.
 
 ## Seeing what the compiler did
 

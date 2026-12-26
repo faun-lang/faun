@@ -1,12 +1,6 @@
 # Optimizing
 
-How to choose and measure an optimization, and the results of earlier attempts.
-
-## Choosing one
-
-Start with a hot loop and ask what a good hand-written version would leave
-out. Prefer removing a traversal, a copy or a large live buffer to tuning
-instruction placement.
+## Inspecting a program
 
 ```sh
 faun census --code -o code.json "$p" 1000000      # operations executed, by function
@@ -15,25 +9,19 @@ faun emit barb "$p"                               # repeated traversals
 faun emit machine "$p"                            # copies and checks in loops
 ```
 
-Put the rule at the [earliest tier](architecture.md#where-a-pass-belongs)
-that has the facts, reusing an existing analysis if there is one, and check
-that the work is gone at the next tier. Test a program that improves and one
-that must not change.
-
 The [probes](../src/cli/tests/probes) named `family-spelling`, such as
-`count-fold` and `count-filter`, write one computation several ways. If a
-natural spelling misses an optimization, fix the compiler.
+`count-fold` and `count-filter`, write one computation several ways.
 
 Don't recognize a program in this repository by its name, text or input, or
 compute its result in advance for the sizes measured. Don't remove a check, an
 error or a release of memory. Don't rewrite a program to make a change to the
 compiler look better.
 
-## Measuring one
+## Measuring changes
 
 - To find the images that changed, build the probes and
-  [workloads](../src/cli/tests/workloads) with the compilers before and after,
-  for each target, and compare the files.
+  [workloads](../src/cli/tests/workloads) with both compilers
+  and compare the files.
 - To measure how programs run, use `just bench faun` in
   [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks). It measures
   time, instructions, memory, size and compile time on x86-64 Linux. Its README
@@ -91,9 +79,6 @@ instructions can form a longer dependency chain.
   calls, cost zstd's decoder 13% of its instructions.
 
 ## Rejected, and what each would need
-
-When an idea fails, add an entry with what it cost and what would have to
-change before trying again.
 
 ### Instructions and registers
 

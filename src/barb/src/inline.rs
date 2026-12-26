@@ -54,9 +54,9 @@ impl InlineLimits {
 /// of the limits.
 pub(super) struct Inlining {
     /// Definitions whose calls aren't inlined, because that breaks every cycle
-    /// of the call graph. The exception is a fold over a short known list,
-    /// whose length limits the recursion.
+    /// of the call graph. A small known input can bound direct recursion.
     breakers: Vec<bool>,
+    mutual: Vec<bool>,
     moved: Vec<Move>,
     costs: Vec<usize>,
     limits: InlineLimits,
@@ -78,7 +78,14 @@ impl Inlining {
         }
         let graph = program.graph();
         let breakers = super::calls::breakers(&graph.calls);
+        let mut mutual = vec![false; graph.calls.len()];
+        for round in graph.rounds.iter().filter(|r| r.len() > 1) {
+            for id in round {
+                mutual[id.index()] = true;
+            }
+        }
         Some(Self {
+            mutual,
             moved: moved(program, &graph.calls, &breakers),
             breakers,
             costs: program
@@ -172,6 +179,40 @@ impl Inlining {
 
     pub(super) fn breaks_cycle(&self, called: FnId) -> bool {
         self.breakers[called.index()]
+    }
+
+    /// Check room for every direct recursive call before copying the
+    /// first one. Each copy still pays the usual charge when inlined.
+    pub(super) fn can_unfold(&self, called: FnId, depth: usize, calls: usize) -> bool {
+        let at = called.index();
+        !self.mutual[at]
+            && calls <= self.limits.max_depth.saturating_sub(depth)
+            && self.costs[at] <= self.limits.max_callee
+            && self.costs[at].saturating_mul(calls) <= self.function_left.min(self.total_left)
+    }
+
+    /// Expanding a walk can copy a helper once per step. Allow all extra
+    /// copies together the budget of one inlined function.
+    pub(super) fn fits_helpers(
+        &self,
+        program: &Program,
+        recognised: &Recognised,
+        copies: impl Iterator<Item = Body>,
+    ) -> bool {
+        let mut left = self.limits.max_callee;
+        for id in copies.flat_map(|body| walk::within(program, body)) {
+            if let Expr::Call(f, _) = program.expr(id)
+                && !self.breaks_cycle(f)
+                && !recognised.is_recognised(f)
+                && self.costs[f.index()] <= self.limits.max_callee
+            {
+                let Some(rest) = left.checked_sub(self.costs[f.index()]) else {
+                    return false;
+                };
+                left = rest;
+            }
+        }
+        true
     }
 
     /// Returns the body of `called` if it may be inlined, and charges its cost

@@ -148,14 +148,10 @@ Faun's own words, show the code that it refers to:
 Don't use "structural tag", "receiver", "closure", "unify", "lowering" or any
 other word for how the compiler or its types work.
 
-## What is checked
+## Messages from tools and compiler bugs
 
-A debug build panics when it creates a message that breaks one of the rules a
-program can check: the person, the first letter, the full stop, the length and
-a list of banned words. The tests run a debug build, so they catch these. The
-person who reviews the diff checks the other rules. `Diagnostic::new` is
-public so that the tools in faun-tools can write their own messages. Outside
-`src/diagnostics`, the compiler's crates don't call it.
+Tools such as `faun-tools` can use `Diagnostic::new` to write their own messages.
+The compiler calls it only inside `src/diagnostics`.
 
 When the compiler finds that it has broken one of its own rules, it reports
 "this code triggers a compiler bug", or "this program" if it has no location,
