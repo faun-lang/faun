@@ -44,7 +44,7 @@ pub(in crate::ir) fn remove(source: &Program) -> Option<Program> {
 impl Reading<'_> {
     fn prefix_bound(&self) -> Option<(RegionId, ValueId)> {
         let p = self.source;
-        let params = p.values(p.region(self.body).params);
+        let params = p.params(self.body);
         let slot = |value| params.iter().position(|&v| v == value);
         let (suffix, active) = self.nonempty(self.body)?;
         let Some((Binary::Monus, [bound, index])) = self.definitions.op(suffix)?.binary() else {
@@ -70,7 +70,7 @@ impl Reading<'_> {
 
     fn redundant_exit(&self) -> Option<(ValueId, usize)> {
         let p = self.source;
-        let params = p.values(p.region(self.body).params);
+        let params = p.params(self.body);
         let (active, length) = self.prefix_bound()?;
         let (left, next) = self.nonempty(active)?;
         let remaining = params.iter().position(|&v| v == left)?;

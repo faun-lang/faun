@@ -47,7 +47,7 @@ impl Pass<'_> {
 
     pub(super) fn map(&self, b: &mut Builder, body: RegionId, params: &[ValueId], map: &Map) {
         let source = self.source;
-        let old = source.values(source.region(body).params);
+        let old = source.params(body);
         for (&old, &new) in old.iter().zip(params) {
             self.mapped(old, new);
         }

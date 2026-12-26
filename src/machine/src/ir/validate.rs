@@ -413,7 +413,7 @@ impl Checker<'_> {
         };
         let p = self.program;
         if !p
-            .values(p.region(body).params)
+            .params(body)
             .iter()
             .map(|&v| p.class(v))
             .eq(p.signature(function.params).iter().copied())
@@ -867,7 +867,7 @@ impl Checker<'_> {
                 };
                 let mut transfers = Transfers::default();
                 for branch in [then_region, else_region] {
-                    if !p.values(p.region(branch).params).is_empty() {
+                    if !p.params(branch).is_empty() {
                         return Err("branch region cannot have parameters".into());
                     }
                     transfers.merge(self.region(branch, &inner)?);
@@ -883,7 +883,7 @@ impl Checker<'_> {
                 })
             }
             Op::Loop { initial, body } => {
-                let carried = self.classes(p.values(p.region(body).params));
+                let carried = self.classes(p.params(body));
                 self.check_arguments(p.values(initial), &carried, "loop initial values")?;
                 let result_classes = self.classes(results);
                 let inner = Context {

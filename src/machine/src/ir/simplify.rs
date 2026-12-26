@@ -1041,7 +1041,7 @@ impl<'a> Wrote<'a> {
 fn within(source: &Program, regions: [RegionId; 2]) -> Vec<ValueId> {
     let mut inside = Vec::new();
     for region in regions {
-        inside.extend_from_slice(source.values(source.region(region).params));
+        inside.extend_from_slice(source.params(region));
         for (_, results) in source.walk_within(region) {
             inside.extend_from_slice(results);
         }

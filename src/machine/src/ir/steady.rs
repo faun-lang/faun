@@ -180,7 +180,7 @@ impl Found {
         rounds: &[Vec<ValueId>],
         reads: &Reads,
     ) -> bool {
-        let params = source.values(source.region(entry.body).params);
+        let params = source.params(entry.body);
         let mut changed = false;
         for (at, (&param, &start)) in params.iter().zip(&entry.initial).enumerate() {
             if self.same[param.index()].is_some() {
@@ -219,7 +219,7 @@ impl Found {
         reads: &Reads,
         pair: [usize; 2],
     ) -> bool {
-        let params = pair.map(|at| source.values(source.region(entry.body).params)[at]);
+        let params = pair.map(|at| source.params(entry.body)[at]);
         let equal = |[x, y]: [ValueId; 2]| {
             let constant = source.constant_value(x);
             source.class(x) == source.class(y)
@@ -379,7 +379,7 @@ pub(super) fn started(
     body: RegionId,
 ) -> Vec<ValueId> {
     let source = rebuild.source();
-    let params = source.values(source.region(body).params);
+    let params = source.params(body);
     rebuild
         .args(initial)
         .into_iter()

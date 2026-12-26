@@ -44,7 +44,7 @@ impl Found {
             let Op::Loop { body, .. } = *op else {
                 continue;
             };
-            let params = source.values(source.region(body).params);
+            let params = source.params(body);
             for (at, &param) in params.iter().enumerate() {
                 if source.class(param) != Class::Natural || !is_steady(source, body, at) {
                     continue;
@@ -72,7 +72,7 @@ impl Found {
 /// Returns whether every `Continue` of the loop passes on the parameter at `at`
 /// unchanged.
 pub(super) fn is_steady(source: &Program, body: RegionId, at: usize) -> bool {
-    let param = source.values(source.region(body).params)[at];
+    let param = source.params(body)[at];
     source
         .exits(body, Exit::Continue)
         .iter()
@@ -94,7 +94,7 @@ impl Pass for SteadyWords {
                     return false;
                 };
                 let source = rebuild.source();
-                let params = source.values(source.region(body).params);
+                let params = source.params(body);
                 for at in read {
                     let start = rebuild.value(source.values(initial)[at]);
                     self.words.insert(params[at], b.convert(Class::Word, start));

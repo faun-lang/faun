@@ -131,9 +131,9 @@ impl Map {
     }
 
     fn of(source: &Program, id: FunctionId, body: RegionId) -> Option<Self> {
-        input(source, source.values(source.region(body).params))?;
+        input(source, source.params(body))?;
         let round = tail_loop(source, body)?;
-        let input = source.values(source.region(body).params)[0];
+        let input = source.params(body)[0];
         let (step, carried) = map_step(source, round, input)?;
         Step::of(source, id, round, step, carried)
     }
@@ -149,7 +149,7 @@ fn isolated(p: &Program, class: Class) -> bool {
 }
 
 pub(in crate::ir) fn tail_loop(source: &Program, body: RegionId) -> Option<RegionId> {
-    let params = source.values(source.region(body).params);
+    let params = source.params(body);
 
     let mut ops = source.walk(body);
     let (
@@ -195,7 +195,7 @@ pub(in crate::ir) fn is_step(
 }
 
 fn map_step(source: &Program, round: RegionId, input: ValueId) -> Option<(RegionId, usize)> {
-    let state = source.values(source.region(round).params);
+    let state = source.params(round);
     let mut walk = source.walk(round);
     let (&Op::Constant { value: 0 }, &[zero]) = walk.next()? else {
         return None;
@@ -298,7 +298,7 @@ impl<'a> Step<'a> {
         step: RegionId,
         carried: usize,
     ) -> Option<Map> {
-        let state = source.values(source.region(round).params);
+        let state = source.params(round);
         let (&Op::BufferAppend { operands, shape }, written) = source
             .walk(step)
             .find(|(op, _)| matches!(op, Op::BufferAppend { .. }))?

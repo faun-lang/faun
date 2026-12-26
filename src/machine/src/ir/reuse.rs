@@ -432,7 +432,7 @@ impl<'a> Wanted<'a> {
                 Op::CellField { cell, .. } => self.pass(&[cell], results),
                 Op::Call { function, args, .. } => {
                     if let Some(body) = source.function(function).body() {
-                        let params = source.values(source.region(body).params);
+                        let params = source.params(body);
                         self.pass(source.values(args), params);
                     }
                 }
@@ -447,7 +447,7 @@ impl<'a> Wanted<'a> {
                     }
                 }
                 Op::Loop { initial, body } => {
-                    let params = source.values(source.region(body).params);
+                    let params = source.params(body);
                     self.pass(source.values(initial), params);
                     self.flow(body, Some(Within { params, results }));
                 }
@@ -483,7 +483,7 @@ impl<'a> Wanted<'a> {
     /// taken apart where a cell of the same shape is then built.
     fn rebuilt_in(&mut self, region: RegionId) {
         let source = self.source;
-        let params = source.values(source.region(region).params);
+        let params = source.params(region);
         let results = source.walk(region).flat_map(|(_, results)| results);
         for &value in params.iter().chain(results) {
             if source.class(value).is_cell() {

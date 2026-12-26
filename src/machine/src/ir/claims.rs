@@ -168,7 +168,7 @@ impl Placing<'_> {
     }
 
     fn owned_parameters(&self, id: FunctionId, body: RegionId) -> Vec<ValueId> {
-        let params = self.source().values(self.source().region(body).params);
+        let params = self.source().params(body);
         self.owned
             .among(id, params)
             .filter(|&param| !self.region_cell(param))
@@ -259,7 +259,7 @@ impl Placing<'_> {
         if kind == ScopeKind::Ordinary {
             return Vec::new();
         }
-        let params = self.source().values(self.source().region(region).params);
+        let params = self.source().params(region);
         let borrowed = params.iter().zip(self.borrows.of_loop(region)).enumerate();
         borrowed
             .filter(|&(_, (_, borrowed))| borrowed)
@@ -600,7 +600,7 @@ impl Placing<'_> {
         Site { live, index: at }: Site<'_>,
     ) -> Vec<ValueId> {
         let source = self.source();
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let borrowed: Vec<bool> = self.borrows.of_loop(body).take(params.len()).collect();
         let carried: Vec<_> = params
             .iter()

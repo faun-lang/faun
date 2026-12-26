@@ -225,7 +225,7 @@ fn returns_builder(
     at: usize,
     fields: usize,
 ) -> bool {
-    let params = p.values(p.region(body).params);
+    let params = p.params(body);
     let Some((_, results)) = p.walk(body).last() else {
         return false;
     };
@@ -457,7 +457,7 @@ impl<'a> Flat<'a> {
 /// may be calculated from elements already in the list, but nothing else in the
 /// loop reads the list.
 fn counted(source: &Program, body: RegionId, c: &Countdown<'_>) -> Option<(Counted, ValueId)> {
-    let params = source.values(source.region(body).params);
+    let params = source.params(body);
     let leaves = |region: RegionId| source.region(region).terminator.map(|end| end.exit);
     if c.done
         .iter()
@@ -538,7 +538,7 @@ fn question(
     body: RegionId,
     asked: &mut Flat<'_>,
 ) -> Option<(usize, RegionId, RegionId)> {
-    let params = source.values(source.region(body).params);
+    let params = source.params(body);
     let (
         Op::If {
             condition,
@@ -602,7 +602,7 @@ fn nested(
     c: &Countdown<'_>,
     uses: &std::cell::OnceCell<Vec<usize>>,
 ) -> Option<(Counted, ValueId, RegionId)> {
-    let params = p.values(p.region(body).params);
+    let params = p.params(body);
     let next = p.outgoing(c.step);
     let ([count], [done]) = (&c.counts[..], &c.done[..]) else {
         return None;
@@ -626,7 +626,7 @@ fn nested(
     {
         return None;
     }
-    let list = p.values(p.region(inner).params)[plan.sequence];
+    let list = p.params(inner)[plan.sequence];
     let uses = uses.get_or_init(|| p.use_counts());
     if uses[params[at].index()] != 2
         || uses[list.index()] != 2

@@ -1490,7 +1490,7 @@ impl Split {
         results: &[ValueId],
     ) {
         let source = rebuild.source();
-        let olds = source.values(source.region(body).params).to_vec();
+        let olds = source.params(body).to_vec();
         let state: Vec<_> = olds.iter().map(|&param| source.class(param)).collect();
         let mut start = Vec::new();
         let mut held = Vec::new();
@@ -1579,7 +1579,7 @@ impl rewrite::Pass for Split {
         let source = rebuild.source();
         let declared = source.function(function);
         let body = declared.body().expect("a function entered has a body");
-        let olds = source.values(source.region(body).params).to_vec();
+        let olds = source.params(body).to_vec();
         let classes = source.signature(declared.params).to_vec();
         self.returns = source.signature(declared.returns.classes()).to_vec();
         self.yields.clear();

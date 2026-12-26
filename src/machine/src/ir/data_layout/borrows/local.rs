@@ -27,7 +27,7 @@ pub(super) fn loans(
             continue;
         };
         let carried = program
-            .values(program.region(body).params)
+            .params(body)
             .iter()
             .position(|&param| param == holder);
         if carried.is_none() && index.within(index.defined[holder.index()], body) {

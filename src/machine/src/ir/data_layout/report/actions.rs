@@ -153,7 +153,7 @@ impl Report {
             let Some(body) = function.body() else {
                 continue;
             };
-            let params = program.values(program.region(body).params);
+            let params = program.params(body);
             let parameters = &program.parameters[function.parameters.range()];
             let written = params.iter().zip(parameters);
             let written = written.filter(|(_, parameter)| parameter.written.is_some());

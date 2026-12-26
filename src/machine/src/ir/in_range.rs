@@ -153,7 +153,7 @@ impl<'a> Walked<'a> {
         if !comes_back || !small || !innermost || rounds.is_empty() {
             return None;
         }
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let made = source
             .walk_within(body)
             .flat_map(|(_, results)| results.iter().map(|&result| (result, None)))
@@ -234,7 +234,7 @@ impl<'a> Walked<'a> {
     /// Returns whether every round adds one to the parameter at `at`, or
     /// subtracts one, without wrapping.
     fn steps(&self, at: usize, step: Binary) -> bool {
-        let param = self.source.values(self.source.region(self.body).params)[at];
+        let param = self.source.params(self.body)[at];
         self.rounds.iter().all(|round| {
             // A count of the rounds left was tested against zero, so
             // subtracting one can't wrap.

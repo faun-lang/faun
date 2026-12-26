@@ -61,7 +61,7 @@ pub(in crate::ir) fn carry(source: &Program, indexed: bool) -> Option<Program> {
 /// A loop that tests the next index at its end keeps the index, because the
 /// 6502 steps it in `Y`.
 fn tests_first(source: &Program, body: RegionId) -> bool {
-    let params = source.values(source.region(body).params);
+    let params = source.params(body);
     source.ops(body).iter().any(|op| {
         matches!(op, Op::Compare { relation: Relation::Equal, left, right }
             if params.contains(left) || params.contains(right))
@@ -139,7 +139,7 @@ impl<'a> Accesses<'a> {
     /// Returns `None` if the loop contains a call or another loop.
     fn of(reading: &'a Reading<'a>) -> Option<Self> {
         let source = reading.source;
-        let params = source.values(source.region(reading.body).params);
+        let params = source.params(reading.body);
         let steady = params.iter().enumerate().filter_map(|(at, &param)| {
             let mut rounds = reading.rounds.iter();
             rounds.all(|round| round[at] == param).then_some(param)
@@ -165,7 +165,7 @@ impl<'a> Accesses<'a> {
 
     fn cursors(&self, indexed: bool) -> Vec<Cursor> {
         let source = self.reading.source;
-        let params = source.values(source.region(self.reading.body).params);
+        let params = source.params(self.reading.body);
         (0..params.len())
             .filter_map(|at| self.cursor(at, params[at], indexed))
             .collect()
@@ -458,7 +458,7 @@ impl Carry {
         results: &[ValueId],
     ) {
         let source = rebuild.source();
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let before = started(rebuild, b, initial, body);
         let entry = |value| {
             params

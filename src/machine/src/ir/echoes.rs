@@ -179,9 +179,7 @@ impl<'a> Tracer<'a> {
                 writers[value.index()] = Some((at, position));
             }
             if let Op::Loop { body, .. } = *op {
-                for (position, &param) in
-                    source.values(source.region(body).params).iter().enumerate()
-                {
+                for (position, &param) in source.params(body).iter().enumerate() {
                     loops.insert(param, (at, position));
                 }
             }
@@ -198,7 +196,7 @@ impl<'a> Tracer<'a> {
     fn function(&self, echoes: &[Vec<Echo>], body: RegionId, count: usize) -> Vec<Echo> {
         let source = self.source;
         let params: HashMap<ValueId, usize> = source
-            .values(source.region(body).params)
+            .params(body)
             .iter()
             .enumerate()
             .map(|(position, &value)| (value, position))

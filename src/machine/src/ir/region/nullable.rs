@@ -94,7 +94,7 @@ fn reader_cells(
     }
     let body = p.function(reader).body()?;
     let mut params = p
-        .values(p.region(body).params)
+        .params(body)
         .iter()
         .enumerate()
         .filter(|&(_, v)| p.class(*v).is_cell());

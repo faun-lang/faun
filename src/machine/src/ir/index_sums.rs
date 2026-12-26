@@ -229,7 +229,7 @@ impl Uses<'_> {
 
     fn entered(&mut self, initial: &[ValueId], body: RegionId, below: &mut Vec<ValueId>) {
         self.keep_exact(initial.iter().copied());
-        let params = self.source.values(self.source.region(body).params);
+        let params = self.source.params(body);
         for (at, (&param, &initial)) in params.iter().zip(initial).enumerate() {
             self.carried.insert(param, Carried { body, at, initial });
         }
@@ -328,7 +328,7 @@ impl Pass for IndexSums {
                     return false;
                 };
                 let source = rebuild.source();
-                let params = source.values(source.region(body).params);
+                let params = source.params(body);
                 for at in places {
                     let start = source.values(initial)[at];
                     let (number, _) = self.number(rebuild, b, start);

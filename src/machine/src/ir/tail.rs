@@ -270,7 +270,7 @@ impl Lent {
     /// Finds the lent values of a function's body. `owned` says which of its
     /// parameters the function owns.
     pub(super) fn infer(&mut self, p: &Program, body: RegionId, owned: &[bool], borrows: &Borrows) {
-        for (&param, &owns) in p.values(p.region(body).params).iter().zip(owned) {
+        for (&param, &owns) in p.params(body).iter().zip(owned) {
             self.0[param.index()] = !owns;
         }
         self.region(p, borrows, body);
@@ -316,7 +316,7 @@ impl Lent {
     /// and its first value must be lent. If a later round passes a value read
     /// from another parameter, that one must be lent too.
     fn carried(&mut self, p: &Program, borrows: &Borrows, body: RegionId, initial: &[ValueId]) {
-        let params = p.values(p.region(body).params);
+        let params = p.params(body);
         let starts = initial.iter().zip(borrows.of_loop(body));
         let mut lent: Vec<bool> = starts
             .map(|(&start, borrowed)| borrowed && self.is(start))

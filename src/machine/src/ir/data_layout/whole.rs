@@ -61,7 +61,7 @@ fn whole_steps(p: &Program, maps: &reuse::Maps) -> BTreeSet<RegionId> {
                 return Some(map.step);
             }
             let round = reuse::tail_loop(p, f.body()?)?;
-            let state = p.values(p.region(round).params);
+            let state = p.params(round);
             let step = branch(p, round, state)?;
             builds(p, id, step, state).then_some(step)
         })

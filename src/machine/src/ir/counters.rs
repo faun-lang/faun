@@ -197,7 +197,7 @@ impl Reading<'_> {
     }
 
     fn params(&self) -> &[ValueId] {
-        self.source.values(self.source.region(self.body).params)
+        self.source.params(self.body)
     }
 
     /// Returns whether parameter `at` is a word that is only read by additions
@@ -365,7 +365,7 @@ impl Counters {
             return true;
         };
         let source = rebuild.source();
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let before = started(rebuild, b, initial, body);
         let dropped: Vec<bool> = (0..params.len())
             .map(|at| gone.iter().any(|gone| gone.at == at))

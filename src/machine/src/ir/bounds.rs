@@ -259,7 +259,7 @@ impl Walk<'_> {
     /// value that isn't zero on that path.
     fn nonzero_params(&self, initial: Range, body: RegionId, edges: &[Edge]) -> Vec<ValueId> {
         let program = self.program;
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         let starts = program.values(initial);
         params
             .iter()
@@ -296,7 +296,7 @@ impl Walk<'_> {
         if edges.is_empty() {
             return;
         }
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         let starts = program.values(initial);
         let mut down = Vec::new();
         for (at, (&param, &start)) in params.iter().zip(starts).enumerate() {
@@ -338,7 +338,7 @@ impl Walk<'_> {
         if program.word().bits() > PAIRED_WORD_BITS {
             return;
         }
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         let starts = program.values(initial);
         for (at, (&param, &start)) in params.iter().zip(starts).enumerate() {
             if self.facts.most(param).is_none()

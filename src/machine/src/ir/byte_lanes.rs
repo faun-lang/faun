@@ -339,7 +339,7 @@ impl Walk {
     }
 
     fn read(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<Self> {
-        let [index] = *p.values(p.region(body).params) else {
+        let [index] = *p.params(body) else {
             return None;
         };
         let rounds = Rounds::read(p, defs, body)?;

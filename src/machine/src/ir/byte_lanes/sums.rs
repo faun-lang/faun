@@ -20,7 +20,7 @@ pub(super) struct Sum {
 
 impl Sum {
     pub(super) fn read(p: &Program, d: &Definitions<'_>, body: RegionId) -> Option<Self> {
-        let [index, total] = *p.values(p.region(body).params) else {
+        let [index, total] = *p.params(body) else {
             return None;
         };
         let (end, &[sum]) = super::counted(p, d, body, index)? else {

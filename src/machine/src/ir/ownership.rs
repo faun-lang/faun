@@ -262,7 +262,7 @@ impl Inference<'_> {
             borrows: &self.borrows,
         };
         consumed_in(source, body, ownership, &mut consumed);
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         for (&param, owns) in params.iter().zip(&mut self.owned[id]) {
             if managed(source.class(param))
                 && !*owns
@@ -357,11 +357,7 @@ impl Unclaimed {
             let Some(body) = function.body() else {
                 continue;
             };
-            for (&param, &owns) in source
-                .values(source.region(body).params)
-                .iter()
-                .zip(&owned[id])
-            {
+            for (&param, &owns) in source.params(body).iter().zip(&owned[id]) {
                 unclaimed.borrowed[param.index()] = held_by_address(source.class(param)) && !owns;
             }
             unclaimed.region(source, borrows, body);
@@ -412,7 +408,7 @@ impl Unclaimed {
                     self.branch(source, [then_region, else_region], results);
                 }
                 Op::Loop { body, .. } => {
-                    let params = source.values(source.region(body).params);
+                    let params = source.params(body);
                     for (&param, lent) in params.iter().zip(borrows.of_loop(body)) {
                         self.borrowed[param.index()] = lent && held_by_address(source.class(param));
                     }
@@ -612,7 +608,7 @@ pub(super) fn taken_by(
 /// down a tree borrows the tree as a read of one field does, and a walk
 /// that goes on from an element of a list it borrows borrows that.
 fn borrowed_loop(source: &Program, body: RegionId, ownership: Ownership<'_>) -> Loan {
-    let params = source.values(source.region(body).params);
+    let params = source.params(body);
     let mut passed = vec![true; params.len()];
     let mut consumed = Vec::new();
     let mut reads = Reads {

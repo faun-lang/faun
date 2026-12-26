@@ -278,7 +278,7 @@ impl<'a> Rebuild<'a> {
 
     /// Returns the old classes of the parameters of the loop with this body.
     pub(super) fn held(&self, body: RegionId) -> Vec<Class> {
-        self.classes(self.source.values(self.source.region(body).params))
+        self.classes(self.source.params(body))
     }
 
     /// Writes a region's instructions and its terminator.

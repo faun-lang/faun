@@ -330,14 +330,14 @@ impl Cut {
         let [Op::Loop { initial, body }] = p.ops(entry) else {
             return None;
         };
-        if p.values(*initial) != p.values(p.region(entry).params)
+        if p.values(*initial) != p.params(entry)
             || p.region(*body).terminator?.exit != Exit::Return
             || p.walk(*body)
                 .any(|(op, out)| self.read.is_needed(p, op, out))
         {
             return None;
         }
-        let params = p.values(p.region(*body).params);
+        let params = p.params(*body);
         let mut pairs = vec![];
         let (results, returned) = (p.values(results), p.outgoing(*body));
         // A function that was already cut only returns the results that are

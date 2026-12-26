@@ -130,7 +130,7 @@ impl<'a> Nest<'a> {
     fn enter(&mut self, region: RegionId, around: &[RegionId], read: &mut Set<ValueId>) {
         let source = self.source;
         self.around[region.index()] = around.to_vec();
-        for &param in source.values(source.region(region).params) {
+        for &param in source.params(region) {
             self.depth[param.index()] = around.len();
         }
         for (op, results) in source.walk(region) {

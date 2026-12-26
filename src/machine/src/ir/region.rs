@@ -444,7 +444,7 @@ impl Escapes<'_> {
                     self.merge(results, [then_region, else_region]);
                 }
                 Op::Loop { initial, body } => {
-                    let params = p.values(p.region(body).params);
+                    let params = p.params(body);
                     for (initial, &param) in p.values(initial).iter().zip(params) {
                         if let Some(&group) = self.roots.get(initial) {
                             self.roots.insert(param, group);

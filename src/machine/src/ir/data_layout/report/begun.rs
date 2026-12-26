@@ -53,7 +53,7 @@ impl Lists {
             lists: Self::default(),
             carried: HashMap::default(),
         };
-        for &param in program.values(program.region(body).params) {
+        for &param in program.params(body) {
             walk.lists.values.entry(param).or_default().is_given = true;
         }
         walk.region(body, Around::default());
@@ -112,7 +112,7 @@ impl<'a> Walk<'a> {
                 self.region(else_region, inside);
             }
             Op::Loop { initial, body } => {
-                let params = program.values(program.region(body).params);
+                let params = program.params(body);
                 let at = giver(program.places(), at);
                 self.enter(program.values(initial), params, at);
                 self.region(

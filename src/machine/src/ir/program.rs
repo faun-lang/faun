@@ -353,6 +353,10 @@ impl Program {
         std::str::from_utf8(&self.names[at.range()]).expect("a name was written as text")
     }
 
+    pub(super) fn params(&self, region: RegionId) -> &[ValueId] {
+        self.values(self.region(region).params)
+    }
+
     /// Returns the values that `region` ends with, or none if it has no
     /// terminator.
     #[must_use]
@@ -990,7 +994,7 @@ impl Program {
         match op {
             Op::Call { at, .. } => at.0,
             Op::Loop { body, .. } if results.is_empty() => {
-                let params = self.values(self.region(body).params);
+                let params = self.params(body);
                 self.place_of(*params.first()?)
             }
             _ => self.place_of(*results.first()?),

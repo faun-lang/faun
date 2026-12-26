@@ -426,7 +426,7 @@ impl Pass<'_> {
 
     /// A loop parameter carrying a region's root releases the same chunks.
     fn carry_root_heads(&self, initial: crate::ir::Range, body: RegionId) {
-        let params = self.source.values(self.source.region(body).params);
+        let params = self.source.params(body);
         let mut heads = self.root_heads.borrow_mut();
         for (root, &param) in self.source.values(initial).iter().zip(params) {
             if self.plan.roots.contains(&param)
@@ -1115,7 +1115,7 @@ impl Pass<'_> {
             .loops
             .get(&body)
             .map(|counted| counted.sequence);
-        let params = self.source.values(self.source.region(body).params);
+        let params = self.source.params(body);
         for &Owned { at, shape, by } in owning {
             if reserved == Some(at.buffer) {
                 continue;
@@ -1204,7 +1204,7 @@ impl Pass<'_> {
             })
             .expect("a counted loop has a count");
         let sequence = BufferSlice::new(initial[at], start, len);
-        let params = self.source.values(self.source.region(body).params);
+        let params = self.source.params(body);
         let element = self.element(params[at], plan.shape);
         self.record_entry(b, Storage::LoopReserve, roots[at], params[at]);
         let fresh = end == End::Back
@@ -2638,7 +2638,7 @@ impl Pass<'_> {
                     .source
                     .values(initial)
                     .iter()
-                    .zip(self.source.values(self.source.region(body).params))
+                    .zip(self.source.params(body))
                     .map(|(&old, &parameter)| {
                         let value = v(old);
                         // Builder derives loop parameter classes from initial

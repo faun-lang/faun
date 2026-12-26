@@ -29,7 +29,7 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
         let Some(body) = function.body() else {
             continue;
         };
-        let &[input] = source.values(source.region(body).params) else {
+        let &[input] = source.params(body) else {
             continue;
         };
         if source.class(input) != SCALAR {

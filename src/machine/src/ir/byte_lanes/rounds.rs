@@ -25,7 +25,7 @@ impl<'a> Rounds<'a> {
     ///
     /// A round before all the ends does the work and goes on.
     pub(super) fn read(p: &'a Program, defs: &Definitions<'_>, body: RegionId) -> Option<Self> {
-        let params = p.values(p.region(body).params);
+        let params = p.params(body);
         let &index = params.first()?;
         let mut ends = vec![];
         let mut ops = vec![];

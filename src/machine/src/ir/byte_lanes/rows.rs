@@ -318,7 +318,7 @@ pub(super) fn read(
     body: RegionId,
     batch: Batch,
 ) -> Option<(ValueId, Row)> {
-    let (&index, params) = p.values(p.region(body).params).split_first()?;
+    let (&index, params) = p.params(body).split_first()?;
     let pass = iteration(p, defs, body, index)?;
     let (states, grid) = coordinates(p, defs, &pass, params)?;
     let (state, changes) = (&params[..states], &pass.updates[..states]);

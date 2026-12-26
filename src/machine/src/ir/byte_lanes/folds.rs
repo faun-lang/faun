@@ -141,7 +141,7 @@ impl Fold {
         body: RegionId,
         initial: &[ValueId],
     ) -> Option<Self> {
-        let (&index, params) = p.values(p.region(body).params).split_first()?;
+        let (&index, params) = p.params(body).split_first()?;
         let (end, updates) = super::counted(p, defs, body, index)?;
         let Round {
             state,

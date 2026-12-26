@@ -195,7 +195,7 @@ impl<'a> Counted<'a> {
         {
             return None;
         }
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         self.passed = Some(self.known_of(initial));
         let mut rounds = Vec::new();
         while let Some(passed) = self.passed.take() {
@@ -400,7 +400,7 @@ impl Written<'_> {
     ) -> Option<Vec<ValueId>> {
         let source = self.rebuild.source();
         let (taken, later) = rounds.split_first().expect("a round for each that goes on");
-        let params = source.values(source.region(self.body).params);
+        let params = source.params(self.body);
         self.rebuild.stand(params, passed);
         let mut round = Round {
             taken: taken.iter(),
@@ -490,7 +490,7 @@ impl Written<'_> {
             }
             Exit::Continue => {
                 let source = self.rebuild.source();
-                let params = source.values(source.region(self.body).params);
+                let params = source.params(self.body);
                 let passed = fitted(self.rebuild, b, terminator, params);
                 // Another arm of this round may be written after the next
                 // round, so the old values have to mean this round's again.
@@ -553,7 +553,7 @@ impl Pass for Unroll {
             return false;
         };
         let source = rebuild.source();
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let passed: Vec<ValueId> = rebuild
             .args(initial)
             .into_iter()

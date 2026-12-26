@@ -289,7 +289,7 @@ impl<'a> Walk<'a> {
     }
 
     fn params(&self) -> &'a [ValueId] {
-        self.source.values(self.source.region(self.body()).params)
+        self.source.params(self.body())
     }
 
     fn arm(&mut self, path: usize, instruction: usize, arm: Arm) -> usize {
@@ -407,7 +407,7 @@ impl<'a> Walk<'a> {
             }
             Op::Loop { body, .. } => {
                 self.loops.insert(body, at);
-                let params = source.values(source.region(body).params);
+                let params = source.params(body);
                 for (index, &param) in params.iter().enumerate() {
                     self.defs.insert(param, Def::Carried(body, index));
                     self.homes.insert(param, Some(body));
@@ -577,7 +577,7 @@ impl<'a> Walk<'a> {
             if self.passes(entered, site, &carried, &mut known) {
                 continue;
             }
-            let param = self.source.values(self.source.region(body).params)[index];
+            let param = self.source.params(body)[index];
             let by = self.rewrite(param);
             let (at, shape) = slices[&(body, index)];
             found
@@ -1070,7 +1070,7 @@ impl<'a> Walk<'a> {
         let source = self.source;
         let mut slices = HashMap::default();
         for (body, index) in self.loop_buffers() {
-            let params = source.values(source.region(body).params);
+            let params = source.params(body);
             let param = params[index];
             let grows = || {
                 self.writes(param, |op| {
@@ -1099,7 +1099,7 @@ impl<'a> Walk<'a> {
     /// for the loop to take, so it is never unshared.
     fn loop_buffers(&self) -> impl Iterator<Item = (RegionId, usize)> + '_ {
         self.loops.keys().flat_map(|&body| {
-            let params = self.source.values(self.source.region(body).params);
+            let params = self.source.params(body);
             params
                 .iter()
                 .zip(self.borrows.of_loop(body))
@@ -1165,7 +1165,7 @@ impl<'a> Walk<'a> {
     /// holds where its list starts. Copying the buffer on entry would then
     /// read a list that is not there, and write zero over the number.
     fn is_always_a_slice(&self, body: RegionId, slice: Slice) -> bool {
-        let params = self.source.values(self.source.region(body).params);
+        let params = self.source.params(body);
         let [buffer, start, len] = [slice.buffer, slice.start, slice.len].map(|at| params[at]);
         let reads: Vec<Site> = self
             .ops
@@ -1208,7 +1208,7 @@ impl<'a> Walk<'a> {
             let (Some(at), Some(from)) = (place(buffer), place(start)) else {
                 return false;
             };
-            let params = self.source.values(self.source.region(body).params);
+            let params = self.source.params(body);
             return self
                 .slice(params, at)
                 .is_some_and(|slice| slice.start == from && self.is_always_a_slice(body, slice));
@@ -1282,7 +1282,7 @@ impl<'a> Walk<'a> {
     /// Whether no iteration passes on the buffer as it came. A loop that
     /// may never write its buffer is not worth a copy on entry.
     fn changes_every_round(&self, body: RegionId, index: usize) -> bool {
-        let param = self.source.values(self.source.region(body).params)[index];
+        let param = self.source.params(body)[index];
         let mut rounds = self.continues.get(&body).into_iter().flatten();
         rounds.all(|round| round.values[index] != param)
     }

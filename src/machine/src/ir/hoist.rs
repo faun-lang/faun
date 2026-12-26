@@ -183,7 +183,7 @@ impl Plan {
         if rounds.is_empty() || source.every(body).any(holds_claims) {
             return None;
         }
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let handed = |at: usize, like: &dyn Fn(ValueId, ValueId) -> bool| {
             rounds.iter().all(|round| like(round[at], params[at]))
         };
@@ -721,7 +721,7 @@ impl Pass for Hoist {
                 return true;
             };
             let source = rebuild.source();
-            let params = source.values(source.region(body).params);
+            let params = source.params(body);
             rebuild.stand(params, &started(rebuild, b, initial, body));
             let answered = self.under(rebuild, b, &plan, 0, (op, results));
             rebuild.stand(results, &answered);
