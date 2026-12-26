@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::program::Within;
 use super::rewrite::{self, Rebuild};
 use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
 
@@ -203,7 +204,7 @@ impl<'a> Tracer<'a> {
             .map(|(position, &value)| (value, position))
             .collect();
         let mut found = vec![Echo::Open; count];
-        for region in regions(source, body) {
+        for region in source.regions(body, Within::Function) {
             let Some(Terminator { exit, values, .. }) = source.region(region).terminator else {
                 continue;
             };
@@ -266,7 +267,7 @@ impl<'a> Tracer<'a> {
                 unreachable!("a loop parameter's loop");
             };
             let mut echo = self.origin(echoes, params, source.values(initial)[position], seen);
-            for region in loop_regions(source, body) {
+            for region in source.regions(body, Within::Loop) {
                 if let Some(Terminator {
                     exit: Exit::Continue,
                     values,
@@ -305,7 +306,8 @@ impl<'a> Tracer<'a> {
                 .fold(Echo::Open, |echo, yielded| {
                     echo.meet(self.origin(echoes, params, yielded[position], seen))
                 }),
-            Op::Loop { body, .. } => loop_regions(source, body)
+            Op::Loop { body, .. } => source
+                .regions(body, Within::Loop)
                 .into_iter()
                 .filter_map(|region| match source.region(region).terminator {
                     Some(Terminator {
@@ -328,49 +330,6 @@ impl<'a> Tracer<'a> {
             _ => Echo::Other,
         }
     }
-}
-
-/// Returns a body and every region inside it, with the body first.
-fn regions(source: &Program, body: RegionId) -> Vec<RegionId> {
-    let mut found = vec![body];
-    let mut at = 0;
-    while let Some(&region) = found.get(at) {
-        for (op, _) in source.walk(region) {
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => found.extend([then_region, else_region]),
-                Op::Loop { body, .. } => found.push(body),
-                _ => {}
-            }
-        }
-        at += 1;
-    }
-    found
-}
-
-/// Returns the regions whose `Break` or `Continue` belongs to this loop. These
-/// are its body and the arms of the branches in it, without the bodies of inner
-/// loops.
-fn loop_regions(source: &Program, body: RegionId) -> Vec<RegionId> {
-    let mut found = vec![body];
-    let mut at = 0;
-    while let Some(&region) = found.get(at) {
-        for (op, _) in source.walk(region) {
-            if let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            {
-                found.extend([then_region, else_region]);
-            }
-        }
-        at += 1;
-    }
-    found
 }
 
 #[cfg(test)]

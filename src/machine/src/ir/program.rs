@@ -161,6 +161,14 @@ pub(super) struct Knowns {
     ids: rustc_hash::FxHashMap<super::Known, super::KnownId>,
 }
 
+/// A function exit can occur inside a nested loop. A loop exit belongs
+/// only to its innermost loop.
+#[derive(Clone, Copy)]
+pub(super) enum Within {
+    Function,
+    Loop,
+}
+
 impl Program {
     #[must_use]
     pub const fn layout(&self) -> Option<super::Layout> {
@@ -370,6 +378,27 @@ impl Program {
             .iter()
             .map(|&value| self.constant_value(value))
             .collect()
+    }
+
+    /// Lists the regions that can exit this function or loop, body first.
+    pub(super) fn regions(&self, body: RegionId, within: Within) -> Vec<RegionId> {
+        let mut found = vec![body];
+        let mut at = 0;
+        while let Some(&region) = found.get(at) {
+            for &op in self.ops(region) {
+                match op {
+                    Op::If {
+                        then_region,
+                        else_region,
+                        ..
+                    } => found.extend([then_region, else_region]),
+                    Op::Loop { body, .. } if matches!(within, Within::Function) => found.push(body),
+                    _ => {}
+                }
+            }
+            at += 1;
+        }
+        found
     }
 
     /// Returns the values passed by each `exit` of the loop with `body`. This
