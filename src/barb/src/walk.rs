@@ -36,6 +36,35 @@ pub(super) fn calls(program: &Program, body: Body, id: FnId) -> bool {
         .any(|expr| matches!(program.expr(expr), Expr::Call(callee, _) if callee == id))
 }
 
+/// Counts recursive calls that take the tail as their next list. Decline
+/// if any call takes something else or any other operand reads the tail.
+/// Unfolding would duplicate work on suffixes, and walking from the end
+/// would give another reader the wrong suffix.
+pub(super) fn fold_calls(
+    program: &Program,
+    walk: FnId,
+    step: Body,
+    list: usize,
+    rest: usize,
+) -> Option<usize> {
+    let mut calls = 0;
+    let mut reads = 0;
+    for id in within(program, step) {
+        reads += operands(program, id)
+            .filter(|a| a.0.index() == rest)
+            .count();
+        if let Expr::Call(f, args) = program.expr(id)
+            && f == walk
+        {
+            if program.atoms(args)[list].0.index() != rest {
+                return None;
+            }
+            calls += 1;
+        }
+    }
+    (calls > 0 && reads == calls).then_some(calls)
+}
+
 /// Returns the locals that `id` reads directly, without those read in its arms.
 pub(super) fn operands(program: &Program, id: ExprId) -> impl Iterator<Item = Atom> + '_ {
     let (one, many) = match program.expr(id) {

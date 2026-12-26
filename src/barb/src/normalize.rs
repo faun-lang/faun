@@ -336,10 +336,7 @@ fn order(program: &Program, rules: Rules, only: Option<&[FnId]>) -> Vec<FnId> {
 // and the driver retries from the first rule whenever a site changes.
 impl Rewrite<'_> {
     fn call_rule(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
-        if let Some(step) = self
-            .evaluated_call(scope, site)
-            .or_else(|| self.counted(scope, site))
-        {
+        if let Some(step) = self.evaluated_call(scope, site) {
             return Some(step);
         }
         if self.rules.identities()
@@ -800,6 +797,14 @@ impl Rewrite<'_> {
 
     fn evaluated_call(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
+        // Length depends only on the spine. Avoid evaluating the walk or
+        // decoding the elements, even when all of them are known.
+        if let [list] = args
+            && self.recognised.sequence(called) == Some(SequenceOperation::Length)
+            && let Some(length) = self.list_length(*list)
+        {
+            return self.number_of(called, length, scope).map(Done);
+        }
         // Whatever else is worth evaluating was, when it was simplified.
         if matches!(self.rules, Rules::Reread) && !self.recognised.is_recognised(called) {
             return None;
@@ -832,22 +837,6 @@ impl Rewrite<'_> {
             self.calls.insert(call, (value, wrote));
         }
         value
-    }
-
-    fn counted(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
-        let (called, args) = site.parts();
-        let (Some(SequenceOperation::Length), &[sequence]) =
-            (self.recognised.sequence(called), args)
-        else {
-            return None;
-        };
-        let value = self.written_as(sequence)?.constant()?;
-        let value = super::single_field_constant(self.program, self.program.constant(value));
-        let super::ConstantView::Spine(spine) = value.view() else {
-            return None;
-        };
-        let length = u64::try_from(spine.length()).ok()?;
-        self.number_of(called, length, scope).map(Done)
     }
 
     fn opened(
@@ -989,7 +978,7 @@ impl Rewrite<'_> {
         args: &[Atom],
         scope: &mut Scope,
     ) -> Option<Atom> {
-        use SequenceOperation::{Drop, Length, Prepend, Replace, ReverseOnto, Take};
+        use SequenceOperation::{Drop, Prepend, Replace, ReverseOnto, Take};
         let params = self.program.params(called).to_vec();
         let empty = |at: usize| self.empty(args[at], params[at]);
         Some(match op {
@@ -999,7 +988,6 @@ impl Rewrite<'_> {
             Drop if self.small(args[1]) == Some(0) => args[0],
             Drop | Take | Replace if empty(0) => args[0],
             Replace => return self.overwritten(called, args, scope),
-            Length if empty(0) => self.number_of(called, 0, scope)?,
             _ => return None,
         })
     }
