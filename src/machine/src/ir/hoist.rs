@@ -585,7 +585,7 @@ impl Hoist {
                 rebuild.copy(b, *op, results, self);
             }
             self.carrying(rebuild, b, plan, (op, results));
-            return results.iter().map(|&old| rebuild.value(old)).collect();
+            return rebuild.values(results);
         };
         let mut ops = source.walk(test.region);
         ops.next_back();

@@ -251,11 +251,13 @@ impl<'a> Rebuild<'a> {
     /// Returns the new values for a run of old operands.
     #[must_use]
     pub(super) fn args(&self, operands: Range) -> Vec<ValueId> {
-        self.source
-            .values(operands)
-            .iter()
-            .map(|&old| self.value(old))
-            .collect()
+        self.values(self.source.values(operands))
+    }
+
+    /// Resolves a slice of old values in the new program.
+    #[must_use]
+    pub(super) fn values(&self, old: &[ValueId]) -> Vec<ValueId> {
+        old.iter().map(|&value| self.value(value)).collect()
     }
 
     /// The type of `old`, a cell or a buffer.

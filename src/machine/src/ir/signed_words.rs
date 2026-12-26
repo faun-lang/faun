@@ -749,7 +749,7 @@ impl Pass for Written {
         let written = run.members.iter().flat_map(|member| &member.results);
         let written: Vec<_> = written.copied().collect();
         let leave = |b: &mut Builder| {
-            let values: Vec<_> = written.iter().map(|&value| rebuild.value(value)).collect();
+            let values = rebuild.values(&written);
             b.yield_(&values);
         };
         let small = run.small(rebuild, b);

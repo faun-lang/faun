@@ -461,7 +461,7 @@ impl Pass for InRange {
             let pass = std::cell::RefCell::new(&mut *self);
             let written = |b: &mut Builder| {
                 rebuild.copy(b, op, results, *pass.borrow_mut());
-                let answers: Vec<_> = results.iter().map(|&old| rebuild.value(old)).collect();
+                let answers = rebuild.values(results);
                 b.yield_(&answers);
             };
             let answers = plan.checks.iter().map(|check| (check.asked, check.answer));

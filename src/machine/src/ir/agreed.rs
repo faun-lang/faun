@@ -416,10 +416,7 @@ impl Pass for Agreed {
             Op::If { .. } | Op::Call { .. } => rebuild.copy(b, op, results, &mut *self),
             _ => return false,
         }
-        let fresh: Vec<_> = results
-            .iter()
-            .map(|&result| rebuild.value(result))
-            .collect();
+        let fresh = rebuild.values(results);
         let own = self.read(source, b, results, &fresh);
         rebuild.stand(results, &own);
         true
