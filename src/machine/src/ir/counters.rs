@@ -34,7 +34,6 @@ use barb::Bounds;
 
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
-use super::steady::{kept, within};
 use super::{
     Binary, Builder, Class, Direction, Exit, Op, Program, Range, RegionId, Relation, Terminator,
     ValueId, prune,
@@ -83,52 +82,24 @@ fn paired_counters(source: &Program) -> Option<Program> {
             initial: source.values(initial),
             rounds: source.exits(body, Exit::Continue),
         };
-        let found = reading.gone();
-        if !found.is_empty() {
-            gone.insert(body, found);
+        if let Some(plan) = reading.plan() {
+            gone.insert(body, plan);
         }
     }
-    if gone.is_empty() {
-        return None;
-    }
-    let mut pass = Counters {
-        gone,
-        loops: Vec::new(),
-        ending: HashMap::default(),
-    };
-    Some(prune(rewrite::rebuild(source, &mut pass)))
+    reduce(source, gone).map(prune)
 }
 
-/// A counter that is removed, at position `at`, and the counter that replaces
-/// it.
-#[derive(Clone, Copy)]
-struct Gone {
-    at: usize,
-    kept: usize,
-    role: Role,
-}
-
-impl Gone {
-    /// Computes the value that relates the two counters and never changes,
-    /// from their values before the loop. It is their sum or their difference.
-    fn fixed(self, b: &mut Builder, before: &[ValueId]) -> Option<ValueId> {
-        let (gone, kept) = (before[self.at], before[self.kept]);
-        match self.role {
-            Role::Left => Some(ending(b, kept, gone)),
-            Role::Ahead => Some(b.binary_at(Class::Word, Binary::Sub, gone, kept)),
-            Role::Same => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Role {
-    /// Counts down as the kept one counts up, and is only tested for zero.
-    Left,
-    /// Counts up with the kept one, at a constant distance.
-    Ahead,
-    /// Always equal to the kept one.
-    Same,
+/// How a loop body reads one of its old parameters after reduction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Read {
+    Itself,
+    Start,
+    /// Equal to the parameter at this position.
+    Same(usize),
+    /// Counts down as this counter counts up. Only tested for zero.
+    Left(usize),
+    /// Counts up with this counter, at a constant distance.
+    Ahead(usize),
 }
 
 /// A loop that is searched for counters to remove.
@@ -142,47 +113,43 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
-    fn gone(&self) -> Vec<Gone> {
+    fn plan(&self) -> Option<Vec<Read>> {
         let params = self.params();
         let up: Vec<_> = (0..params.len())
             .map(|at| self.stepped(at, Binary::Add))
             .collect();
-        let mut gone: Vec<Gone> = Vec::new();
+        let mut reads = vec![Read::Itself; params.len()];
+        let mut needed = vec![false; params.len()];
         for at in 0..params.len() {
-            if gone.iter().any(|other| other.kept == at) {
+            if needed[at] {
                 continue;
             }
-            let (role, step) = if let Some(step) = self.stepped(at, Binary::Sub)
-                && self.only_tested(at).is_some()
-            {
-                (Role::Left, step)
-            } else if let Some(step) = up[at]
-                && self.only_summed(at)
-            {
-                (Role::Ahead, step)
-            } else {
-                let twin = (0..params.len()).find(|&k| {
-                    k != at && gone.iter().all(|other| other.at != k) && self.alike(at, k, &up)
-                });
-                if let Some(kept) = twin {
-                    gone.push(Gone {
-                        at,
-                        kept,
-                        role: Role::Same,
-                    });
+            let available = |k: usize| k != at && reads[k] == Read::Itself;
+            let down = self
+                .stepped(at, Binary::Sub)
+                .filter(|_| self.only_tested(at).is_some());
+            let step = down.or_else(|| up[at].filter(|_| self.only_summed(at)));
+            if let Some(step) = step {
+                // Prefer a bounded counter so its bounds stay known.
+                let kept = (0..params.len())
+                    .filter(|&k| available(k) && up[k] == Some(step))
+                    .min_by_key(|&k| self.source.class(params[k]) == Class::Word);
+                if let Some(k) = kept {
+                    reads[at] = if down.is_some() {
+                        Read::Left(k)
+                    } else {
+                        Read::Ahead(k)
+                    };
+                    needed[k] = true;
                 }
-                continue;
-            };
-            // A bounded counter is preferred, so that its bounds stay known.
-            let kept = (0..params.len())
-                .filter(|&k| k != at && up[k] == Some(step))
-                .filter(|&k| gone.iter().all(|other| other.at != k))
-                .min_by_key(|&k| self.source.class(params[k]) == Class::Word);
-            if let Some(kept) = kept {
-                gone.push(Gone { at, kept, role });
+            } else if let Some(k) =
+                (0..params.len()).find(|&k| available(k) && self.alike(at, k, &up))
+            {
+                reads[at] = Read::Same(k);
+                needed[k] = true;
             }
         }
-        gone
+        needed.contains(&true).then_some(reads)
     }
 
     /// Returns whether the word at `at` always equals the number at `kept`,
@@ -303,12 +270,24 @@ impl Reading<'_> {
     }
 }
 
-/// Rebuilds each loop without the removed counters.
-struct Counters {
-    gone: HashMap<RegionId, Vec<Gone>>,
-    /// For each loop being written, the innermost last, the parameters it
-    /// drops.
-    loops: Vec<Option<Vec<bool>>>,
+/// Both steady parameters and paired counters change the loop entry, the
+/// body's parameter bindings and every continue, with the same slot order.
+pub(super) fn reduce(source: &Program, plans: HashMap<RegionId, Vec<Read>>) -> Option<Program> {
+    if plans.is_empty() {
+        return None;
+    }
+    let mut pass = Reduce {
+        plans,
+        active: None,
+        ending: HashMap::default(),
+    };
+    Some(rewrite::rebuild(source, &mut pass))
+}
+
+struct Reduce {
+    plans: HashMap<RegionId, Vec<Read>>,
+    /// The plan for the innermost loop, used by its continues.
+    active: Option<Vec<Read>>,
     /// For each removed counter that counted down, by its old parameter, the
     /// comparison that replaces its test for zero.
     ending: HashMap<ValueId, Ending>,
@@ -320,7 +299,7 @@ struct Ending {
     end: ValueId,
 }
 
-impl Pass for Counters {
+impl Pass for Reduce {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         match op {
             Op::Loop { initial, body } => self.loop_(rebuild, b, initial, body, results),
@@ -341,15 +320,40 @@ impl Pass for Counters {
         if terminator.exit != Exit::Continue {
             return false;
         }
-        let Some(Some(dropped)) = self.loops.last() else {
+        let Some(reads) = &self.active else {
             return false;
         };
-        b.continue_(&kept(&rebuild.args(terminator.values), dropped));
+        b.continue_(&kept(&rebuild.args(terminator.values), reads));
         true
     }
 }
 
-impl Counters {
+/// A replacement that depends on another parameter. Fix its sum or distance
+/// before entering the loop so only the changing value needs to be carried.
+enum Replacement {
+    Same(usize),
+    Left(usize, ValueId),
+    Ahead(usize, ValueId),
+}
+
+fn replacements(b: &mut Builder, reads: &[Read], start: &[ValueId]) -> Vec<(usize, Replacement)> {
+    let mut changes = Vec::new();
+    for (at, &read) in reads.iter().enumerate() {
+        let change = match read {
+            Read::Itself | Read::Start => continue,
+            Read::Same(k) => Replacement::Same(k),
+            Read::Left(k) => Replacement::Left(k, ending(b, start[k], start[at])),
+            Read::Ahead(k) => Replacement::Ahead(
+                k,
+                b.binary_at(Class::Word, Binary::Sub, start[at], start[k]),
+            ),
+        };
+        changes.push((at, change));
+    }
+    changes
+}
+
+impl Reduce {
     fn loop_(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -358,48 +362,54 @@ impl Counters {
         body: RegionId,
         results: &[ValueId],
     ) -> bool {
-        let Some(gone) = self.gone.remove(&body) else {
-            self.loops.push(None);
+        let outer = self.active.take();
+        let Some(reads) = self.plans.remove(&body) else {
             rebuild.copy(b, Op::Loop { initial, body }, results, self);
-            self.loops.pop();
+            self.active = outer;
             return true;
         };
-        let source = rebuild.source();
-        let params = source.params(body);
-        let before = rebuild.started(b, initial, body);
-        let dropped: Vec<bool> = (0..params.len())
-            .map(|at| gone.iter().any(|gone| gone.at == at))
-            .collect();
-        let fixed: Vec<_> = gone.iter().map(|gone| gone.fixed(b, &before)).collect();
-        self.loops.push(Some(dropped.clone()));
-        let fresh = b.loop_at(
-            &kept(&rebuild.held(body), &dropped),
-            &kept(&before, &dropped),
-            &rebuild.classes(results),
-            |b, now| {
-                let mut own = within(&before, &dropped, now);
-                for (&Gone { at, kept, role }, &fixed) in gone.iter().zip(&fixed) {
-                    let done = own[kept];
-                    match (role, fixed) {
-                        (Role::Left, Some(end)) => {
-                            self.ending.insert(params[at], Ending { done, end });
-                        }
-                        (Role::Ahead, Some(ahead)) => {
-                            own[at] = b.binary_at(Class::Word, Binary::Add, done, ahead);
-                        }
-                        // The value is used without a conversion. A conversion
-                        // would come before the loop's test and prevent the
-                        // loop from being rotated.
-                        _ => own[at] = done,
+        let params = rebuild.source().params(body);
+        let mut own = rebuild.started(b, initial, body);
+        let held = kept(&rebuild.held(body), &reads);
+        let start = kept(&own, &reads);
+        let changes = replacements(b, &reads, &own);
+        let fresh = b.loop_at(&held, &start, &rebuild.classes(results), |b, now| {
+            let mut now = now.iter();
+            for (value, &read) in own.iter_mut().zip(&reads) {
+                if read == Read::Itself {
+                    *value = *now.next().expect("a kept parameter");
+                }
+            }
+            // A steady parameter can alias an earlier one, itself replaced.
+            for (at, change) in changes {
+                match change {
+                    // No conversion before the loop test: it would block rotation.
+                    Replacement::Same(k) => own[at] = own[k],
+                    Replacement::Left(k, end) => {
+                        self.ending.insert(params[at], Ending { done: own[k], end });
+                    }
+                    Replacement::Ahead(k, by) => {
+                        own[at] = b.binary_at(Class::Word, Binary::Add, own[k], by);
                     }
                 }
-                rebuild.region(b, body, &own, self);
-            },
-        );
-        self.loops.pop();
+            }
+            self.active = Some(reads);
+            rebuild.region(b, body, &own, self);
+        });
+        self.active = outer;
         rebuild.stand(results, &fresh);
         true
     }
+}
+
+/// Returns the `values` of the parameters that are kept.
+fn kept<T: Copy>(values: &[T], reads: &[Read]) -> Vec<T> {
+    values
+        .iter()
+        .zip(reads)
+        .filter(|&(_, &read)| read == Read::Itself)
+        .map(|(&value, _)| value)
+        .collect()
 }
 
 /// Returns the sum of a pair's starting values.
