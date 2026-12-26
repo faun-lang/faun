@@ -263,19 +263,15 @@ impl Census {
         let old = b.convert(W, args[0]);
         let header = b.constant(W, 24);
         let requested = b.binary(Binary::Add, header, args[1]);
-        let granted = b.if_(
+        let granted = b.if_one(
             block,
-            &[W],
+            W,
             |b| {
                 let at = b.convert(A, block);
-                let size = b.load(Width::Word, at, Offset::Words(0));
-                b.yield_(&[size]);
+                b.load(Width::Word, at, Offset::Words(0))
             },
-            |b| {
-                let zero = b.constant(W, 0);
-                b.yield_(&[zero]);
-            },
-        )[0];
+            |b| b.constant(W, 0),
+        );
         let kind = b.constant(W, EXTEND);
         b.call(self.emit, &[kind, old, block, requested, granted]);
     }

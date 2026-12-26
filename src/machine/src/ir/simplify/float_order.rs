@@ -643,22 +643,18 @@ impl Rank {
 impl Patterns {
     fn same(self, b: &mut Builder, left: ValueId, right: ValueId) -> ValueId {
         let same_bits = b.compare(Relation::Equal, left, right);
-        b.if_(
+        b.if_one(
             same_bits,
-            &[Class::Word],
-            |b| {
-                let yes = b.constant(Class::Word, 1);
-                b.yield_(&[yes]);
-            },
+            Class::Word,
+            |b| b.constant(Class::Word, 1),
             |b| {
                 let cutoff = self.number_cutoff(b);
                 let a = self.is_number(b, left, cutoff);
                 let c = self.is_number(b, right, cutoff);
                 let numbers = b.binary(Binary::Or, a, c);
-                let both = invert(b, numbers);
-                b.yield_(&[both]);
+                invert(b, numbers)
             },
-        )[0]
+        )
     }
 
     fn less(self, b: &mut Builder, left: ValueId, right: ValueId) -> ValueId {
@@ -669,18 +665,12 @@ impl Patterns {
         // the cutoff, both are nonnegative numbers, whose patterns are in
         // order.
         let ordered_bits = b.compare(Relation::Less, combined, cutoff);
-        b.if_(
+        b.if_one(
             ordered_bits,
-            &[Class::Word],
-            |b| {
-                let result = b.compare(Relation::Less, left, right);
-                b.yield_(&[result]);
-            },
-            |b| {
-                let result = self.other_less(b, combined, left, right);
-                b.yield_(&[result]);
-            },
-        )[0]
+            Class::Word,
+            |b| b.compare(Relation::Less, left, right),
+            |b| self.other_less(b, combined, left, right),
+        )
     }
 
     /// Returns whether `left` is before `right`, using float comparisons if
@@ -688,30 +678,20 @@ impl Patterns {
     /// includes the two zeros, or one is NaN, the patterns decide.
     fn native_less(self, b: &mut Builder, left: ValueId, right: ValueId) -> ValueId {
         let not_above = b.float_not_above(self.format, left, right);
-        b.if_(
+        b.if_one(
             not_above,
-            &[Class::Word],
+            Class::Word,
             |b| {
                 let not_below = b.float_not_above(self.format, right, left);
-                let result = b.if_(
+                b.if_one(
                     not_below,
-                    &[Class::Word],
-                    |b| {
-                        let result = self.unordered_or_equal_less(b, left, right);
-                        b.yield_(&[result]);
-                    },
-                    |b| {
-                        let yes = b.constant(Class::Word, 1);
-                        b.yield_(&[yes]);
-                    },
-                )[0];
-                b.yield_(&[result]);
+                    Class::Word,
+                    |b| self.unordered_or_equal_less(b, left, right),
+                    |b| b.constant(Class::Word, 1),
+                )
             },
-            |b| {
-                let no = b.constant(Class::Word, 0);
-                b.yield_(&[no]);
-            },
-        )[0]
+            |b| b.constant(Class::Word, 0),
+        )
     }
 
     /// Compares two floats when neither is numerically below the other. They
@@ -719,18 +699,12 @@ impl Patterns {
     /// first.
     fn unordered_or_equal_less(self, b: &mut Builder, left: ValueId, right: ValueId) -> ValueId {
         let same = b.compare(Relation::Equal, left, right);
-        b.if_(
+        b.if_one(
             same,
-            &[Class::Word],
-            |b| {
-                let no = b.constant(Class::Word, 0);
-                b.yield_(&[no]);
-            },
-            |b| {
-                let result = self.less(b, left, right);
-                b.yield_(&[result]);
-            },
-        )[0]
+            Class::Word,
+            |b| b.constant(Class::Word, 0),
+            |b| self.less(b, left, right),
+        )
     }
 
     /// Returns the bit pattern of the number with this rank.
@@ -751,19 +725,15 @@ impl Patterns {
     ) -> ValueId {
         let cutoff = self.number_cutoff(b);
         let a = self.is_number(b, left, cutoff);
-        b.if_(
+        b.if_one(
             a,
-            &[Class::Word],
+            Class::Word,
             |b| {
                 let c = self.is_number(b, right, cutoff);
-                let result = self.right_number(b, c, combined, [left, right]);
-                b.yield_(&[result]);
+                self.right_number(b, c, combined, [left, right])
             },
-            |b| {
-                let no = b.constant(Class::Word, 0);
-                b.yield_(&[no]);
-            },
-        )[0]
+            |b| b.constant(Class::Word, 0),
+        )
     }
 
     fn right_number(
@@ -773,18 +743,12 @@ impl Patterns {
         combined: ValueId,
         [left, right]: [ValueId; 2],
     ) -> ValueId {
-        b.if_(
+        b.if_one(
             number,
-            &[Class::Word],
-            |b| {
-                let result = self.number_less(b, combined, left, right);
-                b.yield_(&[result]);
-            },
-            |b| {
-                let yes = b.constant(Class::Word, 1);
-                b.yield_(&[yes]);
-            },
-        )[0]
+            Class::Word,
+            |b| self.number_less(b, combined, left, right),
+            |b| b.constant(Class::Word, 1),
+        )
     }
 
     fn number_less(
@@ -799,18 +763,12 @@ impl Patterns {
         // larger than those of nonnegative numbers. So if either number is
         // negative, the comparison is reversed.
         let nonnegative = b.compare(Relation::Less, combined, sign);
-        b.if_(
+        b.if_one(
             nonnegative,
-            &[Class::Word],
-            |b| {
-                let less = b.compare(Relation::Less, left, right);
-                b.yield_(&[less]);
-            },
-            |b| {
-                let less = b.compare(Relation::Less, right, left);
-                b.yield_(&[less]);
-            },
-        )[0]
+            Class::Word,
+            |b| b.compare(Relation::Less, left, right),
+            |b| b.compare(Relation::Less, right, left),
+        )
     }
 
     fn is_nan(self, b: &mut Builder, value: ValueId) -> ValueId {

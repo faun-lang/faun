@@ -113,19 +113,15 @@ impl Storage {
         let whole = b.binary(Binary::Div, k, size);
         let part = b.binary(Binary::Mod, k, size);
         let part = b.convert(distance_class(bits), part);
-        let encoded = b.if_(
+        let encoded = b.if_one(
             named,
-            &[A],
-            |b| {
-                let at = object(b, a);
-                b.yield_(&[at]);
-            },
+            A,
+            |b| object(b, a),
             |b| {
                 let n = unwrapped(b, a);
-                let at = b.call_one(self.boxed, &[n]);
-                b.yield_(&[at]);
+                b.call_one(self.boxed, &[n])
             },
-        )[0];
+        );
         let out = b.call_one(objects, &[encoded, whole, part]);
         b.unless(named, |b| {
             b.call(self.release, &[encoded]);
@@ -307,13 +303,10 @@ impl Storage {
         };
         let encoded = [(a, scratch[0]), (c, scratch[1])].map(|(value, scratch)| {
             let named = is_object(b, value);
-            b.if_(
+            b.if_one(
                 named,
-                &[A],
-                |b| {
-                    let at = object(b, value);
-                    b.yield_(&[at]);
-                },
+                A,
+                |b| object(b, value),
                 |b| {
                     let n = unwrapped(b, value);
                     let at = b.address_of(scratch);
@@ -321,9 +314,9 @@ impl Storage {
                     write_digit(b, at, zero, n, word);
                     let len = lt(b, zero, n);
                     set_length(b, at, len);
-                    b.yield_(&[at]);
+                    at
                 },
-            )[0]
+            )
         });
         b.call_one(objects, &encoded)
     }
@@ -341,19 +334,15 @@ impl Storage {
         let (boxed, release) = (self.boxed, self.release);
         let encoded = [a, c].map(|value| {
             let named = is_object(b, value);
-            let object = b.if_(
+            let object = b.if_one(
                 named,
-                &[A],
-                |b| {
-                    let at = object(b, value);
-                    b.yield_(&[at]);
-                },
+                A,
+                |b| object(b, value),
                 |b| {
                     let n = unwrapped(b, value);
-                    let object = b.call_one(boxed, &[n]);
-                    b.yield_(&[object]);
+                    b.call_one(boxed, &[n])
                 },
-            )[0];
+            );
             (named, object)
         });
         let mut args = vec![encoded[0].1, encoded[1].1];
@@ -373,18 +362,12 @@ pub(super) fn digit_reader(p: &mut Program, word: usize) -> FunctionId {
     p.define(f, |b, args| {
         let len = length(b, args[0]);
         let inside = lt(b, args[1], len);
-        let value = b.if_(
+        let value = b.if_one(
             inside,
-            &[W],
-            |b| {
-                let digit = read_digit(b, args[0], args[1], word);
-                b.yield_(&[digit]);
-            },
-            |b| {
-                let zero = number(b, 0);
-                b.yield_(&[zero]);
-            },
-        )[0];
+            W,
+            |b| read_digit(b, args[0], args[1], word),
+            |b| number(b, 0),
+        );
         b.ret(&[value]);
     });
     f
@@ -619,15 +602,7 @@ fn paired(
         b.exit_if(done, |b| b.break_(&[carry]));
         let x = read_digit(b, long, i, word);
         let inside = lt(b, i, common);
-        let y = b.if_(
-            inside,
-            &[W],
-            |b| {
-                let y = read_digit(b, short, i, word);
-                b.yield_(&[y]);
-            },
-            |b| b.yield_(&[zero]),
-        )[0];
+        let y = b.if_one(inside, W, |b| read_digit(b, short, i, word), |_| zero);
         let crate::ir::digits::CarriedDigit { digit, carry } = match operation {
             Carry::Subtract => crate::ir::digits::sub_borrow(b, x, y, carry),
             Carry::Add => crate::ir::digits::add_carry(b, x, y, carry),
@@ -688,7 +663,7 @@ pub(super) fn bitwise_digits(
         let la = length(b, a);
         let lc = length(b, c);
         let less = lt(b, la, lc);
-        let len = b.if_(less, &[W], |b| b.yield_(&[lc]), |b| b.yield_(&[la]))[0];
+        let len = b.if_one(less, W, |_| lc, |_| la);
         let one = number(b, 1);
         let zero = number(b, 0);
         // The extra digit is always zero. An addition has its carry there.
@@ -721,19 +696,15 @@ fn shifted_down_within(
     near: ValueId,
     narrow: Class,
 ) -> ValueId {
-    b.if_(
+    b.if_one(
         near,
-        &[W],
+        W,
         |b| {
             let by = b.convert(narrow, k);
-            let moved = b.binary(Binary::ShiftDown, x, by);
-            b.yield_(&[moved]);
+            b.binary(Binary::ShiftDown, x, by)
         },
-        |b| {
-            let zero = number(b, 0);
-            b.yield_(&[zero]);
-        },
-    )[0]
+        |b| number(b, 0),
+    )
 }
 
 fn write_zeros(b: &mut Builder<'_>, out: ValueId, count: ValueId, word: usize) {

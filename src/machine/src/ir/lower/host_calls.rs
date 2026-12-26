@@ -216,12 +216,7 @@ impl Lowering<'_> {
         let len = word(b, len);
         let most = b.constant(Class::Word, u64::from(PIECES));
         let fewer = b.compare(Relation::Less, len, most);
-        let count = b.if_(
-            fewer,
-            &[Class::Word],
-            |b| b.yield_(&[len]),
-            |b| b.yield_(&[most]),
-        )[0];
+        let count = b.if_one(fewer, Class::Word, |_| len, |_| most);
         let first = word(b, first);
         let zero = b.constant(Class::Word, 0);
         b.loop_(&[zero, pairs], &[], |b, state| {
@@ -331,15 +326,12 @@ impl Lowering<'_> {
         args.extend([at, count]);
         let result = b.call_one(call.routine, &args);
         let read_failed = b.compare(Relation::Less, count, result);
-        let got = b.if_(
+        let got = b.if_one(
             read_failed,
-            &[Class::Word],
-            |b| {
-                let none = b.constant(Class::Word, 0);
-                b.yield_(&[none]);
-            },
-            |b| b.yield_(&[result]),
-        )[0];
+            Class::Word,
+            |b| b.constant(Class::Word, 0),
+            |_| result,
+        );
         [result, got]
     }
 

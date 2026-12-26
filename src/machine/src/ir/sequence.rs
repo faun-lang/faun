@@ -550,15 +550,12 @@ impl Library {
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
         let one = number(b, 1);
         let alone = b.compare(Relation::Equal, refs, one);
-        b.if_(
+        b.if_one(
             alone,
-            &[A],
-            |b| b.yield_(&[buffer]),
-            |b| {
-                let fresh = b.call_one(own, &[buffer, start, len, index]);
-                b.yield_(&[fresh]);
-            },
-        )[0]
+            A,
+            |_| buffer,
+            |b| b.call_one(own, &[buffer, start, len, index]),
+        )
     }
 
     /// Does what [`Library::replace`] does for a buffer known to be unshared at
@@ -1340,22 +1337,21 @@ impl Library {
         };
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
         let alone = b.compare(Relation::Equal, refs, one);
-        let crowded = b.if_(
+        let crowded = b.if_one(
             alone,
-            &[W],
+            W,
             |b| {
-                let short = if back {
+                if back {
                     let capacity = element.header().capacity(b, buffer, self.word_bits);
                     let end = b.binary(Binary::Add, start, len);
                     let past = b.binary(Binary::Add, end, count);
                     b.compare(Relation::Less, capacity, past)
                 } else {
                     b.compare(Relation::Less, start, count)
-                };
-                b.yield_(&[short]);
+                }
             },
-            |b| b.yield_(&[one]),
-        )[0];
+            |_| one,
+        );
         let result = b.if_(crowded, &[A, W], moved, |b| b.yield_(&[buffer, start]));
         [result[0], result[1]]
     }
@@ -1484,17 +1480,16 @@ impl Library {
         then: BufferSlice,
     ) -> [ValueId; 2] {
         let before = b.compare(Relation::Less, then.start, first.start);
-        let outside = b.if_(
+        let outside = b.if_one(
             before,
-            &[W],
-            |b| b.yield_(&[before]),
+            W,
+            |_| before,
             |b| {
                 let first_end = b.binary(Binary::Add, first.start, first.len);
                 let then_end = b.binary(Binary::Add, then.start, then.len);
-                let past = b.compare(Relation::Less, first_end, then_end);
-                b.yield_(&[past]);
+                b.compare(Relation::Less, first_end, then_end)
             },
-        )[0];
+        );
         let joined = b.if_(
             outside,
             &[A, W],
@@ -1697,20 +1692,16 @@ impl Library {
         let was = b.convert(W, buffer);
         let is = b.convert(W, room);
         let same = b.compare(Relation::Equal, was, is);
-        b.if_(
+        b.if_one(
             same,
-            &[W],
-            |b| {
-                let front = b.binary(Binary::Sub, start, added);
-                b.yield_(&[front]);
-            },
+            W,
+            |b| b.binary(Binary::Sub, start, added),
             |b| {
                 let capacity = element.header().capacity(b, room, self.word_bits);
                 let longer = b.binary(Binary::Add, len, added);
-                let front = b.binary(Binary::Sub, capacity, longer);
-                b.yield_(&[front]);
+                b.binary(Binary::Sub, capacity, longer)
             },
-        )[0]
+        )
     }
 }
 
@@ -1749,15 +1740,7 @@ fn kept_start(b: &mut Builder<'_>, buffer: ValueId, room: ValueId, start: ValueI
     let was = b.convert(W, buffer);
     let is = b.convert(W, room);
     let same = b.compare(Relation::Equal, was, is);
-    b.if_(
-        same,
-        &[W],
-        |b| b.yield_(&[start]),
-        |b| {
-            let zero = number(b, 0);
-            b.yield_(&[zero]);
-        },
-    )[0]
+    b.if_one(same, W, |_| start, |b| number(b, 0))
 }
 
 #[derive(Clone, Copy)]

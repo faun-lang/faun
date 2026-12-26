@@ -529,18 +529,12 @@ impl Lowering<'_> {
         let yes = u64::from(self.barb.tag(comparison.yes));
         let no = u64::from(self.barb.tag(comparison.no));
         let class = width(barb::Bounds::at(yes).or(barb::Bounds::at(no)));
-        b.if_(
+        b.if_one(
             condition,
-            &[class],
-            |b| {
-                let value = b.constant(class, yes);
-                b.yield_(&[value]);
-            },
-            |b| {
-                let value = b.constant(class, no);
-                b.yield_(&[value]);
-            },
-        )[0]
+            class,
+            |b| b.constant(class, yes),
+            |b| b.constant(class, no),
+        )
     }
 
     pub(super) fn expr(

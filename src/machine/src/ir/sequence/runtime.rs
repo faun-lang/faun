@@ -634,7 +634,7 @@ fn least_room(b: &mut Builder<'_>, capacity: ValueId, element: &Packed) -> Value
 
 fn greater(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
     let less = b.compare(Relation::Less, left, right);
-    b.if_(less, &[W], |b| b.yield_(&[right]), |b| b.yield_(&[left]))[0]
+    b.if_one(less, W, |_| right, |_| left)
 }
 
 /// Returns whether `from.reverse().concat(buffer)` can reverse the `from`
@@ -655,19 +655,18 @@ pub(super) fn in_place(
 ) -> ValueId {
     let zero = number(b, 0);
     let nothing = b.compare(Relation::Equal, len, zero);
-    b.if_(
+    b.if_one(
         nothing,
-        &[W],
+        W,
         |b| {
             let refs = b.load(Width::Word, from, Offset::Words(1));
             let one = number(b, 1);
-            let alone = b.compare(Relation::Equal, refs, one);
-            b.yield_(&[alone]);
+            b.compare(Relation::Equal, refs, one)
         },
         |b| {
             let (known, other) = (b.convert(W, from), b.convert(W, buffer));
             let same = b.compare(Relation::Equal, known, other);
-            let ahead = b.both(same, |b| {
+            b.both(same, |b| {
                 let past = b.binary(Binary::Add, from_start, count);
                 let adjoining = b.compare(Relation::Equal, past, start);
                 b.both(adjoining, |b| {
@@ -675,10 +674,9 @@ pub(super) fn in_place(
                     let two = number(b, 2);
                     b.compare(Relation::Equal, refs, two)
                 })
-            });
-            b.yield_(&[ahead]);
+            })
         },
-    )[0]
+    )
 }
 
 pub(super) const SMALL_BYTES: u64 = 256;
@@ -851,7 +849,7 @@ fn define_move(program: &mut Program, word_bits: u16, access: WordAccess) -> Fun
             WordAccess::Anywhere => words,
             WordAccess::Aligned => {
                 let aligned = are_aligned(b, [source, dest], word);
-                b.if_(aligned, &[W], |b| b.yield_(&[words]), |b| b.yield_(&[zero]))[0]
+                b.if_one(aligned, W, |_| words, |_| zero)
             }
         };
         let copy = |b: &mut Builder<'_>, Span { from, to }: Span, width, step| {

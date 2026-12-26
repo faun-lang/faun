@@ -182,12 +182,7 @@ impl Runs {
             let doubled = b.binary(Binary::Add, bytes, bytes);
             let most = number(b, heap.most_run);
             let small = b.compare(Relation::Less, doubled, most);
-            let next = b.if_(
-                small,
-                &[W],
-                |b| b.yield_(&[doubled]),
-                |b| b.yield_(&[bytes]),
-            )[0];
+            let next = b.if_one(small, W, |_| doubled, |_| bytes);
             b.store(Width::Word, slot, Offset::Words(NEXT_BYTES), next);
             let cell = b.convert(A, first);
             b.store(Width::Word, cell, Offset::Words(0), one);
@@ -342,19 +337,15 @@ impl Sweep {
         let slot = self.slot;
         let named = b.convert(W, run);
         let is_newest = b.compare(Relation::Equal, named, newest);
-        b.if_(
+        b.if_one(
             is_newest,
-            &[W],
-            |b| {
-                let filled = b.load(Width::Word, slot, Offset::Words(FILLED));
-                b.yield_(&[filled]);
-            },
+            W,
+            |b| b.load(Width::Word, slot, Offset::Words(FILLED)),
             |b| {
                 let bytes = b.load(Width::Word, run, Offset::Words(0));
-                let end = b.binary(Binary::Add, named, bytes);
-                b.yield_(&[end]);
+                b.binary(Binary::Add, named, bytes)
             },
-        )[0]
+        )
     }
 }
 

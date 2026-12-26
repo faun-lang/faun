@@ -924,24 +924,36 @@ impl Builder<'_> {
         self.push(op, results)
     }
 
+    /// A branch whose arms each yield one value. Use [`Self::if_`] if
+    /// either arm exits instead.
+    pub fn if_one(
+        &mut self,
+        condition: ValueId,
+        class: Class,
+        then: impl FnOnce(&mut Builder) -> ValueId,
+        otherwise: impl FnOnce(&mut Builder) -> ValueId,
+    ) -> ValueId {
+        self.if_(
+            condition,
+            &[class],
+            |b| {
+                let value = then(b);
+                b.yield_(&[value]);
+            },
+            |b| {
+                let value = otherwise(b);
+                b.yield_(&[value]);
+            },
+        )[0]
+    }
+
     /// Short-circuiting lets a target branch without materializing booleans.
     pub fn both(
         &mut self,
         first: ValueId,
         second: impl FnOnce(&mut Builder) -> ValueId,
     ) -> ValueId {
-        self.if_(
-            first,
-            &[Class::Word],
-            |b| {
-                let second = second(b);
-                b.yield_(&[second]);
-            },
-            |b| {
-                let zero = b.constant(Class::Word, 0);
-                b.yield_(&[zero]);
-            },
-        )[0]
+        self.if_one(first, Class::Word, second, |b| b.constant(Class::Word, 0))
     }
 
     pub fn when(&mut self, condition: ValueId, then: impl FnOnce(&mut Builder)) {

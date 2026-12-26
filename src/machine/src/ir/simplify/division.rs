@@ -264,18 +264,7 @@ impl Simplify<'_> {
                 Divided::Quotient => b.constant(class, 1),
                 Divided::Remainder => b.binary_at(class, Binary::Sub, value, divisor),
             };
-            b.if_(
-                less,
-                &[class],
-                |b| {
-                    let answer = below(b);
-                    b.yield_(&[answer]);
-                },
-                |b| {
-                    let answer = past(b);
-                    b.yield_(&[answer]);
-                },
-            )[0]
+            b.if_one(less, class, |b| below(b), |b| past(b))
         };
         rebuild.stands_for(result, answer);
         true
@@ -512,26 +501,22 @@ impl Simplify<'_> {
         let (dividend, divisor) = (rebuild.value(dividend), rebuild.value(right));
         let limit = b.constant(Class::Natural, limit);
         let is_machine_number = b.compare(Relation::Less, divisor, limit);
-        let computed = b.if_(
+        let computed = b.if_one(
             is_machine_number,
-            &[narrow],
+            narrow,
             |b| {
                 let divisor = b.convert(narrow, divisor);
                 let op = match wanted {
                     Divided::Quotient => Binary::Div,
                     Divided::Remainder => Binary::Mod,
                 };
-                let computed = b.binary_at(narrow, op, dividend, divisor);
-                b.yield_(&[computed]);
+                b.binary_at(narrow, op, dividend, divisor)
             },
-            |b| {
-                let computed = match wanted {
-                    Divided::Quotient => b.constant(narrow, 0),
-                    Divided::Remainder => dividend,
-                };
-                b.yield_(&[computed]);
+            |b| match wanted {
+                Divided::Quotient => b.constant(narrow, 0),
+                Divided::Remainder => dividend,
             },
-        )[0];
+        );
         let computed = b.convert(Class::Natural, computed);
         rebuild.stands_for(result, computed);
         true

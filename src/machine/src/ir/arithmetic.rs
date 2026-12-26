@@ -180,28 +180,26 @@ impl WordWidth {
             b.exit_if(done, |b| b.break_(&[built]));
             let two = b.constant(Class::fixed(2), 2);
             let low = self.lower(b, Operation::Mod, bit, exponent, two);
-            let built = b.if_(
+            let built = b.if_one(
                 low,
-                &[work],
+                work,
                 |b| {
                     let product = b.binary_at(work, Binary::Mul, built, base);
-                    let remainder = self.reduced(b, work, product, modulus);
-                    b.yield_(&[remainder]);
+                    self.reduced(b, work, product, modulus)
                 },
-                |b| b.yield_(&[built]),
-            )[0];
+                |_| built,
+            );
             let rest = self.lower(b, Operation::Div, counted, exponent, two);
             let last = self.compare(b, Relation::Equal, rest, zero);
-            let base = b.if_(
+            let base = b.if_one(
                 last,
-                &[work],
-                |b| b.yield_(&[base]),
+                work,
+                |_| base,
                 |b| {
                     let square = b.binary_at(work, Binary::Mul, base, base);
-                    let squared = self.reduced(b, work, square, modulus);
-                    b.yield_(&[squared]);
+                    self.reduced(b, work, square, modulus)
                 },
-            )[0];
+            );
             b.continue_(&[built, base, rest]);
         })[0]
     }

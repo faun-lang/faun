@@ -181,18 +181,12 @@ impl Comparison<'_> {
         let runs = self.runs.map(|run| b.list_slice(run));
         let equal = lower.byte_comparison(b, self.ty, runs);
         let [yes, no] = self.tags;
-        let result = b.if_(
+        let result = b.if_one(
             equal,
-            &[self.class],
-            |b| {
-                let tag = b.constant(self.class, yes);
-                b.yield_(&[tag]);
-            },
-            |b| {
-                let tag = b.constant(self.class, no);
-                b.yield_(&[tag]);
-            },
-        )[0];
+            self.class,
+            |b| b.constant(self.class, yes),
+            |b| b.constant(self.class, no),
+        );
         LoweredValue::One(result)
     }
 }

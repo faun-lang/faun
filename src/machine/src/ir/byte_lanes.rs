@@ -530,16 +530,16 @@ impl Map {
         } = self.span(r, b, start, self.lanes());
         let (dest, _) = self.guard(r, b, &mut refused, last, one);
         let refused = any(b, refused);
-        let n = b.if_(
+        let n = b.if_one(
             refused,
-            &[W],
-            |b| b.yield_(&[zero]),
+            W,
+            |_| zero,
             |b| {
                 let target = Target { dest, ramp: None };
                 self.batches(r, b, chunks, target, zero, len);
-                b.yield_(&[len]);
+                len
             },
-        )[0];
+        );
         let n = b.convert(class, n);
         b.binary_at(class, Binary::Add, start, n)
     }

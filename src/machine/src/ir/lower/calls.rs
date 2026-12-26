@@ -728,12 +728,7 @@ impl Lowering<'_> {
         let class = Class::Word;
         let (wide_count, wide_len) = (met(b, count, class), met(b, len, class));
         let more = b.compare(Relation::Less, wide_len, wide_count);
-        let skipped = b.if_(
-            more,
-            &[class],
-            |b| b.yield_(&[wide_len]),
-            |b| b.yield_(&[wide_count]),
-        )[0];
+        let skipped = b.if_one(more, class, |_| wide_len, |_| wide_count);
         met(b, skipped, Class::Word)
     }
 
@@ -781,18 +776,12 @@ impl Lowering<'_> {
     fn natural_skipped(b: &mut Builder, count: ValueId, len: ValueId) -> ValueId {
         let wide_len = met(b, len, Class::Natural);
         let within = b.compare(Relation::Less, count, wide_len);
-        b.if_(
+        b.if_one(
             within,
-            &[Class::Word],
-            |b| {
-                let count = b.convert(Class::Word, count);
-                b.yield_(&[count]);
-            },
-            |b| {
-                let len = met(b, len, Class::Word);
-                b.yield_(&[len]);
-            },
-        )[0]
+            Class::Word,
+            |b| b.convert(Class::Word, count),
+            |b| met(b, len, Class::Word),
+        )
     }
 
     /// Narrows `len`, the length of a call's first argument, to the range
@@ -1014,21 +1003,15 @@ impl Lowering<'_> {
         let ty = self.buffer(list);
         let zero = b.constant(Class::Word, 0);
         let empty = b.compare(Relation::Equal, len, zero);
-        let buffer = b.if_(
+        let buffer = b.if_one(
             empty,
-            &[Class::Buffer(ty)],
-            |b| {
-                let buffer = b.buffer_empty(ty, shape);
-                b.yield_(&[buffer]);
+            Class::Buffer(ty),
+            |b| b.buffer_empty(ty, shape),
+            |b| match field {
+                Some(field) => b.buffer_repeat(ty, count, &[field], shape),
+                None => b.buffer_room(ty, len, shape),
             },
-            |b| {
-                let buffer = match field {
-                    Some(field) => b.buffer_repeat(ty, count, &[field], shape),
-                    None => b.buffer_room(ty, len, shape),
-                };
-                b.yield_(&[buffer]);
-            },
-        )[0];
+        );
         BufferSlice::new(buffer, zero, if field.is_some() { len } else { zero })
     }
 
@@ -1338,20 +1321,18 @@ impl Lowering<'_> {
                 let word = self.arithmetic();
                 let join = word.widest(class, word.widest(yes_class, no_class));
                 let test = word.compare(b, relation, args[0], args[1]);
-                let result = b.if_(
+                let result = b.if_one(
                     test,
-                    &[join],
+                    join,
                     |b| {
                         let value = b.constant(yes_class, yes);
-                        let value = met(b, value, join);
-                        b.yield_(&[value]);
+                        met(b, value, join)
                     },
                     |b| {
                         let value = b.constant(no_class, no);
-                        let value = met(b, value, join);
-                        b.yield_(&[value]);
+                        met(b, value, join)
                     },
-                )[0];
+                );
                 met(b, result, class)
             }
             operation => self
@@ -1384,18 +1365,12 @@ fn converted_tag(
     let join = word.widest(class, last);
     let limit = b.constant(width(barb::Bounds::at(named.into())), named.into());
     let is_named = word.compare(b, Relation::Less, passed, limit);
-    let tag = b.if_(
+    let tag = b.if_one(
         is_named,
-        &[join],
-        |b| {
-            let tag = met(b, passed, join);
-            b.yield_(&[tag]);
-        },
-        |b| {
-            let tag = b.constant(join, past.into());
-            b.yield_(&[tag]);
-        },
-    )[0];
+        join,
+        |b| met(b, passed, join),
+        |b| b.constant(join, past.into()),
+    );
     met(b, tag, class)
 }
 
@@ -1422,22 +1397,20 @@ fn truncation(
     let magnitude = b.binary_at(bits, Binary::And, pattern, unsigned);
     let limit = b.constant(bits, format.power_of_two(63));
     let small = b.compare(Relation::Less, magnitude, limit);
-    b.if_(
+    b.if_one(
         small,
-        &[class],
+        class,
         |b| {
             let whole = b.truncate(format, magnitude);
-            let whole = met(b, whole, class);
-            b.yield_(&[whole]);
+            met(b, whole, class)
         },
         |b| {
             let required = b.parameter_classes(fallback)[0];
             let pattern = met(b, pattern, required);
             let whole = b.call(fallback, &[pattern])[0];
-            let whole = met(b, whole, class);
-            b.yield_(&[whole]);
+            met(b, whole, class)
         },
-    )[0]
+    )
 }
 
 #[test]

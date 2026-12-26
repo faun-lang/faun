@@ -754,19 +754,16 @@ impl Pass<'_> {
             Self::store_units(b, Payload::new(object, payload), written, |at| claimed[at]);
             return self.tagged(b, object, constructor);
         }
-        let object = b.if_(
+        let object = b.if_one(
             block.at,
-            &[Class::Address],
-            |b| {
-                let object = b.convert(Class::Address, block.at);
-                b.yield_(&[object]);
-            },
+            Class::Address,
+            |b| b.convert(Class::Address, block.at),
             |b| {
                 let object = self.new_block(b, constructor).at;
                 Self::store_units(b, Payload::new(object, payload), kept, |at| claimed[at]);
-                b.yield_(&[object]);
+                object
             },
-        )[0];
+        );
         // After both arms, so that the one reusing a block stays empty: a
         // new block that came with its header is written it once more.
         self.store_header(b, object, constructor);
@@ -2009,20 +2006,18 @@ impl Pass<'_> {
             return;
         }
         let unique = Self::held_once(b, object);
-        let at = b.if_(
+        let at = b.if_one(
             unique,
-            &[Class::Word],
+            Class::Word,
             |b| {
                 self.empty_destructured_cell(b, cell, shape, claimed);
-                let block = b.convert(Class::Word, object);
-                b.yield_(&[block]);
+                b.convert(Class::Word, object)
             },
             |b| {
                 self.share_destructured_cell(b, object, claimed);
-                let none = b.constant(Class::Word, 0);
-                b.yield_(&[none]);
+                b.constant(Class::Word, 0)
             },
-        )[0];
+        );
         let block = Block {
             cell,
             at,
@@ -2035,15 +2030,12 @@ impl Pass<'_> {
     /// too, the one `copy` makes of it.
     fn own_block(b: &mut Builder, object: ValueId, copy: FunctionId) -> ValueId {
         let unique = Self::held_once(b, object);
-        let own = b.if_(
+        let own = b.if_one(
             unique,
-            &[Class::Address],
-            |b| b.yield_(&[object]),
-            |b| {
-                let copied = b.call_one(copy, &[object]);
-                b.yield_(&[copied]);
-            },
-        )[0];
+            Class::Address,
+            |_| object,
+            |b| b.call_one(copy, &[object]),
+        );
         b.convert(Class::Word, own)
     }
 

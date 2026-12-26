@@ -321,12 +321,7 @@ impl Requested {
         };
         let least = number(b, mapped.least_requested());
         let small = lt(b, rounded, least);
-        b.if_(
-            small,
-            &[W],
-            |b| b.yield_(&[rounded]),
-            |b| b.yield_(&[requested]),
-        )[0]
+        b.if_one(small, W, |_| rounded, |_| requested)
     }
 
     /// Defines `nat.search(cap, requested)`, which runs after the quicker ways
@@ -653,21 +648,20 @@ impl Requested {
             let block = b.convert(A, at);
             let free = self.is_free(b, block);
             b.exit_if(free, |b| {
-                let run = b.if_(run, &[W], |b| b.yield_(&[run]), |b| b.yield_(&[at]))[0];
+                let run = b.if_one(run, W, |_| run, |_| at);
                 let size = b.load(Width::Word, block, Offset::Words(0));
                 let next = add(b, at, size);
                 b.continue_(&[next, run, left]);
             });
-            let left = b.if_(
+            let left = b.if_one(
                 run,
-                &[W],
+                W,
                 |b| {
                     let size = sub(b, at, run);
-                    let left = self.list_run(b, run, size, left);
-                    b.yield_(&[left]);
+                    self.list_run(b, run, size, left)
                 },
-                |b| b.yield_(&[left]),
-            )[0];
+                |_| left,
+            );
             // The count after the last block is not zero, so a run always ends
             // by there.
             let done = eq(b, at, end);
@@ -688,7 +682,7 @@ impl Requested {
         b.call(self.list, &[block]);
         let kept = self.classes.keeps(b, size);
         let more = add(b, left, size);
-        b.if_(kept, &[W], |b| b.yield_(&[more]), |b| b.yield_(&[left]))[0]
+        b.if_one(kept, W, |_| more, |_| left)
     }
 
     /// Returns whether a block is free. A block on a size list has the count
@@ -717,12 +711,7 @@ impl Requested {
             let around = number(b, (ARENA_WORDS + END_WORDS) * self.word);
             let least = add(b, args[0], around);
             let smaller = lt(b, least, total);
-            let wanted = b.if_(
-                smaller,
-                &[W],
-                |b| b.yield_(&[total]),
-                |b| b.yield_(&[least]),
-            )[0];
+            let wanted = b.if_one(smaller, W, |_| total, |_| least);
             // The first request is for as much as the whole heap. If the target
             // refuses that, ask for the least that is needed.
             let got = b.loop_(&[wanted], &[A, W], |b, state| {
