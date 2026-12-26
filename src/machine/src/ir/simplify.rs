@@ -825,23 +825,14 @@ impl<'a> Wrote<'a> {
             while let Some(region) = stack.pop() {
                 for id in source.instructions(region) {
                     let (op, results) = definitions.record(id);
-                    match op {
-                        Op::If {
-                            condition,
-                            then_region,
-                            else_region,
-                        } => {
-                            let regions = [then_region, else_region];
-                            stack.extend(regions);
-                            if !results.is_empty() {
-                                branches
-                                    .entry(condition)
-                                    .or_default()
-                                    .push(Branch { regions, results });
-                            }
-                        }
-                        Op::Loop { body, .. } => stack.push(body),
-                        _ => {}
+                    stack.extend(op.regions());
+                    if !results.is_empty()
+                        && let Some((condition, regions)) = op.branch()
+                    {
+                        branches
+                            .entry(condition)
+                            .or_default()
+                            .push(Branch { regions, results });
                     }
                 }
             }

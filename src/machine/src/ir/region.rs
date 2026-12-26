@@ -198,12 +198,7 @@ fn consumed(
 /// What is left of `live` after `op`, where it is a branch: each arm must
 /// leave the same cells.
 fn after_branch(p: &Program, op: &Op, live: HashSet<ValueId>) -> Option<HashSet<ValueId>> {
-    let Op::If {
-        then_region,
-        else_region,
-        ..
-    } = *op
-    else {
+    let Some((_, [then_region, else_region])) = op.branch() else {
         return Some(live);
     };
     let then = consumed(p, then_region, super::Exit::Yield, live.clone())?;
@@ -249,18 +244,12 @@ fn reader(p: &Program, id: FunctionId) -> bool {
                 return false;
             }
 
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => regions.extend([then_region, else_region]),
-                Op::Loop { body, .. } => regions.push(body),
-                // A reader building cells may own what it reads, to build
-                // them there.
-                Op::Cell { fields, .. } if !fields.is_empty() => return false,
-                _ => {}
+            // A reader building cells may own what it reads, to build
+            // them there.
+            if matches!(op, Op::Cell { fields, .. } if !fields.is_empty()) {
+                return false;
             }
+            regions.extend(op.regions());
         }
     }
     true

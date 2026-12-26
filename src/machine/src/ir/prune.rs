@@ -80,15 +80,10 @@ pub(crate) fn undefine_uncalled(program: &mut Program) {
             call(function, &mut regions);
         }
         for op in program.ops(region) {
-            match *op {
-                Op::Call { function, .. } => call(function, &mut regions),
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => regions.extend([then_region, else_region]),
-                Op::Loop { body, .. } => regions.push(body),
-                _ => {}
+            if let Op::Call { function, .. } = *op {
+                call(function, &mut regions);
+            } else {
+                regions.extend(op.regions());
             }
         }
     }

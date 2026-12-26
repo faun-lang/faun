@@ -502,7 +502,7 @@ fn constants(
     let mut constants: Vec<(Op, Vec<ValueId>)> = Vec::new();
     for read in source
         .walk_within(step)
-        .flat_map(|(op, _)| source.operands(op).collect::<Vec<_>>())
+        .flat_map(|(op, _)| source.operands(op))
         .chain(within_exits(source, step))
     {
         let Some((op, results)) = header.iter().find(|(_, results)| results.contains(&read)) else {
@@ -528,7 +528,7 @@ fn without_step_constants(
 ) -> Vec<(Op, Vec<ValueId>)> {
     let read: Vec<ValueId> = header
         .iter()
-        .flat_map(|(op, _)| source.operands(op).collect::<Vec<_>>())
+        .flat_map(|(op, _)| source.operands(op))
         .chain(source.walk(exit).flat_map(|(op, _)| source.operands(op)))
         .chain(source.outgoing(exit).iter().copied())
         .chain([condition])
@@ -549,17 +549,7 @@ fn within_exits(source: &Program, region: RegionId) -> Vec<ValueId> {
     let mut leaving = Vec::new();
     while let Some(region) = regions.pop() {
         leaving.extend_from_slice(source.outgoing(region));
-        for (op, _) in source.walk(region) {
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => regions.extend([then_region, else_region]),
-                Op::Loop { body, .. } => regions.push(body),
-                _ => {}
-            }
-        }
+        regions.extend(source.ops(region).iter().flat_map(Op::regions));
     }
     leaving
 }

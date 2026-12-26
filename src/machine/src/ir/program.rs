@@ -386,15 +386,9 @@ impl Program {
         let mut found = vec![body];
         let mut at = 0;
         while let Some(&region) = found.get(at) {
-            for &op in self.ops(region) {
-                match op {
-                    Op::If {
-                        then_region,
-                        else_region,
-                        ..
-                    } => found.extend([then_region, else_region]),
-                    Op::Loop { body, .. } if matches!(within, Within::Function) => found.push(body),
-                    _ => {}
+            for op in self.ops(region) {
+                if matches!(within, Within::Function) || !matches!(op, Op::Loop { .. }) {
+                    found.extend(op.regions());
                 }
             }
             at += 1;
@@ -672,32 +666,12 @@ impl Program {
         let Some(body) = self.functions[function].body() else {
             return true;
         };
-        let mut pending = vec![body];
-        while let Some(region) = pending.pop() {
-            let region = self.regions[region];
-            if region
-                .terminator
-                .is_some_and(|terminator| match terminator.exit {
-                    Exit::Return => true,
-                    Exit::TailCall(callee) => self.functions[callee].returns != Returns::Never,
-                    Exit::Yield | Exit::Continue | Exit::Break => false,
-                })
-            {
-                return true;
-            }
-            for op in &self.ops[region.ops.range()] {
-                match *op {
-                    Op::If {
-                        then_region,
-                        else_region,
-                        ..
-                    } => pending.extend([then_region, else_region]),
-                    Op::Loop { body, .. } => pending.push(body),
-                    _ => {}
-                }
-            }
-        }
-        false
+        self.exits_within(body)
+            .any(|terminator| match terminator.exit {
+                Exit::Return => true,
+                Exit::TailCall(callee) => self.functions[callee].returns != Returns::Never,
+                Exit::Yield | Exit::Continue | Exit::Break => false,
+            })
     }
 }
 
