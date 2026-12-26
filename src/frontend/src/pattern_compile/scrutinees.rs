@@ -10,15 +10,21 @@ use super::{
 /// including the right side of a short-circuit operator.
 pub(super) fn hoisted(body: d::Body, fresh: &mut u32, symbols: &Symbols) -> d::Body {
     let mut bindings = Vec::with_capacity(body.bindings.len());
-    for binding in body.bindings {
-        let value = lifted(binding.value, &mut bindings, fresh, symbols);
-        bindings.push(d::Binding {
-            pattern: binding.pattern,
-            value,
-        });
-    }
-    let result = lifted(body.result, &mut bindings, fresh, symbols);
+    let result = lift_body(body, &mut bindings, fresh, symbols);
     d::Body { bindings, result }
+}
+
+fn lift_body(
+    body: d::Body,
+    bindings: &mut Vec<d::Binding>,
+    fresh: &mut u32,
+    symbols: &Symbols,
+) -> Expr {
+    for mut binding in body.bindings {
+        binding.value = lifted(binding.value, bindings, fresh, symbols);
+        bindings.push(binding);
+    }
+    lifted(body.result, bindings, fresh, symbols)
 }
 
 /// Export branch assignments read by later bindings. An `if` or match that
@@ -151,11 +157,7 @@ pub(super) fn branches_leave(value: &Expr) -> bool {
 }
 
 fn leaves(expression: &Expr) -> bool {
-    let mut found = false;
-    expression.for_each_within(&mut |inner| {
-        found |= matches!(inner.kind, ExprKind::Try(_) | ExprKind::Return(_));
-    });
-    found
+    expression.any(|inner| matches!(inner.kind, ExprKind::Try(_) | ExprKind::Return(_)))
 }
 
 /// A join takes free locals in addition to the branch result.
@@ -430,6 +432,13 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
         .iter()
         .map(|entry| Pattern::Bind(entry.local))
         .collect();
+    let arm = |label, fields, body| d::Arm {
+        rows: vec![d::GuardedPattern {
+            pattern: Pattern::Constructor(label, fields),
+            guard: None,
+        }],
+        body,
+    };
     Expr {
         module: yes.module,
         span,
@@ -437,20 +446,8 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
         kind: ExprKind::Match(
             Box::new(chosen),
             vec![
-                d::Arm {
-                    rows: vec![d::GuardedPattern {
-                        pattern: Pattern::Constructor(true_constructor, bindings),
-                        guard: None,
-                    }],
-                    body: yes,
-                },
-                d::Arm {
-                    rows: vec![d::GuardedPattern {
-                        pattern: Pattern::Constructor(failed, Vec::new()),
-                        guard: None,
-                    }],
-                    body: no,
-                },
+                arm(true_constructor, bindings, yes),
+                arm(failed, Vec::new(), no),
             ],
         ),
     }
@@ -458,14 +455,12 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
 
 /// Copying a branching expression can duplicate its destination bodies.
 fn branches(expression: &Expr) -> bool {
-    let mut found = false;
-    expression.for_each_within(&mut |part| {
-        found |= matches!(
-            part.kind,
+    expression.any(|inner| {
+        matches!(
+            inner.kind,
             ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Block(..)
-        );
-    });
-    found
+        )
+    })
 }
 
 /// An `&` combines both binding sets and an `|` keeps their intersection.
@@ -576,13 +571,7 @@ fn in_order(
 /// Whether evaluating `expression` calls an effect, a definition whose name
 /// ends in `!`, or a lambda or instance of one.
 fn calls_effect(expression: &Expr, symbols: &Symbols) -> bool {
-    let mut found = false;
-    expression.for_each_within(&mut |inner| {
-        if let ExprKind::DirectCall(key, _) = &inner.kind {
-            found |= symbols.text(key.name).ends_with('!');
-        }
-    });
-    found
+    expression.any(|inner| matches!(&inner.kind, ExprKind::DirectCall(key, _) if symbols.text(key.name).ends_with('!')))
 }
 
 /// Bind `part` to a fresh local, where it is not one already or a constant.
@@ -614,14 +603,7 @@ fn lifted(
     symbols: &Symbols,
 ) -> Expr {
     if let ExprKind::Block(block) = expression.kind {
-        for binding in block.bindings {
-            let value = lifted(binding.value, bindings, fresh, symbols);
-            bindings.push(d::Binding {
-                pattern: binding.pattern,
-                value,
-            });
-        }
-        return lifted(block.result, bindings, fresh, symbols);
+        return lift_body(*block, bindings, fresh, symbols);
     }
     let branch = |result: Expr, fresh: &mut u32| {
         let body = d::Body {

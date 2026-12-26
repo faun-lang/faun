@@ -192,9 +192,7 @@ fn rollover(
     let (&column, rows) = coords.split_first()?;
     let (last, results) = p.walk(region).nth_back(tail)?;
     let (condition, [_, else_region]) = last.branch()?;
-    let Some((Relation::Equal, [left, width])) = defs.op(condition)?.comparison() else {
-        return None;
-    };
+    let [left, width] = defs.op(condition)?.compared(Relation::Equal)?;
     if results != updated
         || !plus_one(defs, left, column)
         || !p.ops(else_region).is_empty()

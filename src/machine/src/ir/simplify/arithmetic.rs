@@ -439,13 +439,8 @@ impl Simplify<'_> {
     /// Matches `value ∸ bound == 0` and returns `value` and `bound`, if both
     /// fit in a word and nothing else reads the condition or the difference.
     pub(super) fn left_nothing(&self, source: &Program, condition: ValueId) -> Option<BoundTest> {
-        let Some((Relation::Equal, [difference, right])) = self.wrote.op(condition)?.comparison()
-        else {
-            return None;
-        };
-        let Some((Binary::Monus, [value, bound])) = self.wrote.op(difference)?.binary() else {
-            return None;
-        };
+        let [difference, right] = self.wrote.op(condition)?.compared(Relation::Equal)?;
+        let [value, bound] = self.wrote.op(difference)?.binary_inputs(Binary::Monus)?;
         let in_a_word = |at: ValueId| match source.class(at) {
             Class::Word => true,
             class => class.facts().is_some_and(|facts| facts.high.is_some()),
@@ -542,11 +537,7 @@ impl Simplify<'_> {
             };
             b.binary_at(class, Binary::Add, rest, index)
         });
-        let base = if b.class(base) == Class::Address {
-            base
-        } else {
-            b.convert(Class::Address, base)
-        };
+        let base = b.convert(Class::Address, base);
         Some(EffectiveAddress {
             address: base,
             offset: Offset::Bytes(at),
@@ -1348,12 +1339,6 @@ fn narrow(b: &mut Builder, op: Binary, p: ValueId, q: ValueId) -> Option<ValueId
         return None;
     }
     let bounded = Class::Bounded(Bounds::new(0, Some(most)));
-    let [p, q] = [p, q].map(|value| {
-        if b.class(value) == bounded {
-            value
-        } else {
-            b.convert(bounded, value)
-        }
-    });
+    let [p, q] = [p, q].map(|value| b.convert(bounded, value));
     Some(b.binary_at(bounded, op, p, q))
 }

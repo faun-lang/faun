@@ -279,6 +279,62 @@ impl Ty {
         }
     }
 
+    /// Test immediate children without allocating a list of parts.
+    pub(crate) fn any_part(self, mut test: impl FnMut(Self) -> bool) -> bool {
+        let mut found = false;
+        self.for_each_part(|part| found = found || test(part));
+        found
+    }
+
+    /// Rebuild one layer in field order. Row tails are separate because a
+    /// pass may open or close a row independently of rewriting its fields.
+    pub(super) fn map_fields(
+        self,
+        mut map: impl FnMut(Self) -> Self,
+        tail: impl FnOnce(Option<Self>) -> Option<Self>,
+    ) -> Self {
+        let mut all =
+            |types: &[Self]| -> Vec<Self> { types.iter().copied().map(&mut map).collect() };
+        match self.view() {
+            View::Var(_) | View::Rigid(_) => self,
+            View::Named(name, args) => {
+                let mapped = all(args);
+                if mapped == args {
+                    return self;
+                }
+                Self::named(name, mapped)
+            }
+            View::Tuple(members) => {
+                let mapped = all(members);
+                if mapped == members {
+                    return self;
+                }
+                Self::tuple(mapped)
+            }
+            View::Function(parameters, result) => {
+                let mapped = all(parameters);
+                let output = map(result);
+                if mapped == parameters && result == output {
+                    return self;
+                }
+                Self::function(mapped, self.arrow(), output)
+            }
+            View::Variants(tags, rest) => Self::variants(
+                tags.iter()
+                    .map(|(name, fields)| (*name, all(fields)))
+                    .collect(),
+                tail(rest),
+            ),
+            View::Record(fields, rest) => Self::record(
+                fields
+                    .iter()
+                    .map(|(name, field)| (*name, map(*field)))
+                    .collect(),
+                tail(rest),
+            ),
+        }
+    }
+
     /// Variables in source order, with duplicates. A tail may be a row in
     /// its own right, so descend into it even when skipping tail variables.
     fn visit_variables(self, tails: bool, visit: &mut impl FnMut(TypeVariable)) {

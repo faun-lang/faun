@@ -330,9 +330,7 @@ impl Wrote<'_> {
     /// than, equal to or greater than another, and those two values.
     fn order_leaves(&self, source: &Program, order: ValueId) -> Option<([u64; 3], [ValueId; 2])> {
         let Choice { test, yes, no } = self.scalar_choice(source, order)?;
-        let Some((Relation::Less, [left, right])) = self.op(test)?.comparison() else {
-            return None;
-        };
+        let [left, right] = self.op(test)?.compared(Relation::Less)?;
         let Choice {
             test,
             yes: equal,

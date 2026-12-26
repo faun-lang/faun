@@ -541,14 +541,6 @@ const fn is_zero(byte: ByteOperand) -> bool {
     matches!(byte, ByteOperand::Imm(0))
 }
 
-fn region_reads(program: &Program, region: RegionId, value: ValueId) -> bool {
-    program.outgoing(region).contains(&value)
-        || program
-            .ops(region)
-            .iter()
-            .any(|op| op_reads(program, op, value))
-}
-
 fn is_written_in(program: &Program, region: RegionId, value: ValueId) -> bool {
     program
         .walk(region)
@@ -556,43 +548,48 @@ fn is_written_in(program: &Program, region: RegionId, value: ValueId) -> bool {
 }
 
 fn op_reads(program: &Program, op: &Op, value: ValueId) -> bool {
-    program.operands(op).any(|read| read == value)
-        || op
-            .regions()
-            .any(|child| region_reads(program, child, value))
+    reads_matching(program, op, |read| read == value)
 }
 
-/// The innermost step's index is past the last instruction, since the
-/// `continue` is that region's terminator.
-fn path_to_continue(program: &Program, region: RegionId, path: &mut Vec<Step>) -> bool {
-    let ops = program.ops(region);
+fn reads_matching(program: &Program, op: &Op, matches: impl Fn(ValueId) -> bool + Copy) -> bool {
+    program.operands(op).any(matches)
+        || op.regions().any(|region| {
+            program.outgoing(region).iter().copied().any(matches)
+                || program
+                    .ops(region)
+                    .iter()
+                    .any(|child| reads_matching(program, child, matches))
+        })
+}
+
+/// The first branch on a path to a `continue`, if any, and the region
+/// that ends with it. Sinking needs only these two ends of the path.
+struct Continue {
+    branch: Option<usize>,
+    end: RegionId,
+}
+
+fn first_continue(program: &Program, region: RegionId) -> Option<Continue> {
     if program
         .region(region)
         .terminator
         .is_some_and(|t| t.exit == Exit::Continue)
     {
-        path.push(Step {
-            region,
-            descended: ops.len(),
+        return Some(Continue {
+            branch: None,
+            end: region,
         });
-        return true;
     }
-    for (index, op) in ops.iter().enumerate() {
-        let Some((_, arms)) = op.branch() else {
-            continue;
-        };
-        for child in arms {
-            path.push(Step {
-                region,
-                descended: index,
-            });
-            if path_to_continue(program, child, path) {
-                return true;
-            }
-            path.pop();
-        }
-    }
-    false
+    program.ops(region).iter().enumerate().find_map(|(at, op)| {
+        let (_, arms) = op.branch()?;
+        let found = arms
+            .into_iter()
+            .find_map(|arm| first_continue(program, arm))?;
+        Some(Continue {
+            branch: Some(at),
+            end: found.end,
+        })
+    })
 }
 
 /// Follow both arms of a branch, stopping at nested loops whose
@@ -2393,23 +2390,7 @@ impl Lowering<'_> {
     }
 
     fn reads_place(&self, op: &Op, param: ValueId) -> bool {
-        let program = self.program;
-        program.operands(op).any(|read| self.origin(read) == param)
-            || op
-                .regions()
-                .any(|child| self.region_reads_place(child, param))
-    }
-
-    fn region_reads_place(&self, region: RegionId, param: ValueId) -> bool {
-        let program = self.program;
-        program
-            .outgoing(region)
-            .iter()
-            .any(|&value| self.origin(value) == param)
-            || program
-                .ops(region)
-                .iter()
-                .any(|op| self.reads_place(op, param))
+        reads_matching(self.program, op, |read| self.origin(read) == param)
     }
 
     /// A value that only the `continue` reads can be computed last.
@@ -2572,18 +2553,16 @@ impl Lowering<'_> {
         let program = self.program;
         // Only the loop's own body moves. Code inside a branch of it is
         // either on the path to the `continue` or not, and is deferred there.
-        let mut path = Vec::new();
-        if params.is_empty()
-            || program.params(region) != params
-            || !path_to_continue(program, region, &mut path)
-            || path.len() < 2
-        {
+        if params.is_empty() || program.params(region) != params {
             return Vec::new();
         }
-        let Step {
-            region: innermost, ..
-        } = *path.last().expect("a path to the continue");
-        let descended = path[0].descended;
+        let Some(Continue {
+            branch: Some(descended),
+            end: innermost,
+        }) = first_continue(program, region)
+        else {
+            return Vec::new();
+        };
         let ops = program.ops(region);
         let mut tested = None;
         let mut moved: Vec<Sunk> = program
@@ -4114,7 +4093,6 @@ impl Lowering<'_> {
         if !results.is_empty() {
             return None;
         }
-        let reaches_continue = |arm: RegionId| path_to_continue(program, arm, &mut Vec::new());
         let position = if at + 1 == order.len() {
             LoopPosition::Last
         } else {
@@ -4129,7 +4107,7 @@ impl Lowering<'_> {
         // and the exit arm must exit the loop.
         let body_follows = at + 1 < order.len() || !program.ops(continue_arm).is_empty();
         let short = self.short_body(body, &order[at + 1..], continue_arm);
-        (body_follows && short && !reaches_continue(exit_arm)).then_some(LoopTest {
+        (body_follows && short && first_continue(program, exit_arm).is_none()).then_some(LoopTest {
             at,
             condition,
             continue_arm,
@@ -4142,14 +4120,12 @@ impl Lowering<'_> {
     /// a branch over a jump as well as the jump in.
     fn short_body(&self, body: RegionId, after: &[usize], continue_arm: RegionId) -> bool {
         let program = self.program;
-        let following: Vec<&Op> = after
-            .iter()
-            .map(|&index| &program.ops(body)[index])
-            .chain(program.ops(continue_arm))
-            .collect();
-        following.len() <= SHORT_BODY
-            && following
+        let tail = program.ops(continue_arm);
+        after.len() + tail.len() <= SHORT_BODY
+            && after
                 .iter()
+                .map(|&index| &program.ops(body)[index])
+                .chain(tail)
                 .all(|op| !matches!(op, Op::If { .. } | Op::Loop { .. } | Op::Call { .. }))
     }
 
@@ -4160,7 +4136,7 @@ impl Lowering<'_> {
         then_region: RegionId,
         else_region: RegionId,
     ) -> Option<BranchArm> {
-        let reaches_continue = |arm: RegionId| path_to_continue(self.program, arm, &mut Vec::new());
+        let reaches_continue = |arm: RegionId| first_continue(self.program, arm).is_some();
         let (then_continues, else_continues) = match exit {
             // The body continues at its end, so the arm that yields continues.
             Some(Exit::Continue) => (self.yields(then_region), self.yields(else_region)),
@@ -5434,18 +5410,17 @@ impl Lowering<'_> {
     /// the first byte of a sum and set for a difference's.
     fn starting(&mut self, op: Binary) -> Mnemonic {
         match op {
-            Binary::Add => {
-                if self.asm.known_carry() != Some(false) {
-                    self.asm.clc();
-                }
-                Mnemonic::Adc
-            }
-            Binary::Sub => {
-                if self.asm.known_carry() != Some(true) {
-                    self.asm.sec();
-                }
-                Mnemonic::Sbc
-            }
+            Binary::Add => self.asm.clc(),
+            Binary::Sub => self.asm.sec(),
+            _ => {}
+        }
+        Self::byte_op(op)
+    }
+
+    fn byte_op(op: Binary) -> Mnemonic {
+        match op {
+            Binary::Add => Mnemonic::Adc,
+            Binary::Sub => Mnemonic::Sbc,
             Binary::And => Mnemonic::And,
             Binary::Or => Mnemonic::Ora,
             Binary::Xor => Mnemonic::Eor,
@@ -5618,129 +5593,61 @@ impl Lowering<'_> {
     /// load of the next touches it, so a shift up starts at the low byte and a
     /// shift down at the high one.
     fn shifted(&mut self, direction: Direction, value: Operand, dest: u8, by: u16, width: Width) {
+        // Seven places cost only twenty cycles as a byte move followed
+        // by a shift back through carry, against seventy for seven shifts.
+        let back = width != Width::Byte && by == 7;
+        let first = u8::from(direction == Direction::Down);
+        let second = 1 - first;
+        let up = (direction == Direction::Up) != back;
+        let shift = |asm: &mut Assembler| if up { asm.asl() } else { asm.lsr() };
+        let rotate = |asm: &mut Assembler| if up { asm.rol() } else { asm.ror() };
+
         if width == Width::Byte {
-            return self.shifted_byte(direction, value, dest, by);
+            self.load(value.byte(0));
+            for _ in 0..by {
+                shift(&mut self.asm);
+            }
+            self.asm.sta_zp(dest);
+        } else if back {
+            self.load(value.byte(second));
+            shift(&mut self.asm);
+            self.load(value.byte(first));
+            rotate(&mut self.asm);
+            self.asm.sta_zp(dest + second);
+            self.asm.lda_imm(0);
+            rotate(&mut self.asm);
+            self.asm.sta_zp(dest + first);
+        } else if (8..=15).contains(&by) {
+            self.load(value.byte(first));
+            for _ in 8..by {
+                shift(&mut self.asm);
+            }
+            self.asm.sta_zp(dest + second);
+            self.asm.copy_byte(ByteOperand::Imm(0), dest + first);
+        } else {
+            self.load(value.byte(first));
+            shift(&mut self.asm);
+            self.asm.sta_zp(dest + first);
+            self.load(value.byte(second));
+            rotate(&mut self.asm);
+            self.asm.sta_zp(dest + second);
+            for _ in 1..by {
+                self.shift_pair(direction, dest);
+            }
         }
-        let (first, second) = match direction {
-            Direction::Up => (0, 1),
-            Direction::Down => (1, 0),
-        };
-        if self.shifted_by_bytes(direction, value, dest, by) {
-            return;
-        }
-        self.load(value.byte(first));
+    }
+
+    fn shift_pair(&mut self, direction: Direction, dest: u8) {
         match direction {
-            Direction::Up => self.asm.asl(),
-            Direction::Down => self.asm.lsr(),
-        }
-        self.asm.sta_zp(dest + first);
-        self.load(value.byte(second));
-        match direction {
-            Direction::Up => self.asm.rol(),
-            Direction::Down => self.asm.ror(),
-        }
-        self.asm.sta_zp(dest + second);
-        for _ in 1..by {
-            match direction {
-                Direction::Up => {
-                    self.asm.asl_zp(dest);
-                    self.asm.rol_zp(dest + 1);
-                }
-                Direction::Down => {
-                    self.asm.lsr_zp(dest + 1);
-                    self.asm.ror_zp(dest);
-                }
+            Direction::Up => {
+                self.asm.asl_zp(dest);
+                self.asm.rol_zp(dest + 1);
+            }
+            Direction::Down => {
+                self.asm.lsr_zp(dest + 1);
+                self.asm.ror_zp(dest);
             }
         }
-    }
-
-    fn shifted_byte(&mut self, direction: Direction, value: Operand, dest: u8, by: u16) {
-        self.load(value.byte(0));
-        for _ in 0..by {
-            match direction {
-                Direction::Up => self.asm.asl(),
-                Direction::Down => self.asm.lsr(),
-            }
-        }
-        self.asm.sta_zp(dest);
-    }
-
-    /// A shift by seven is a byte move and one shift back through the carry,
-    /// which takes twenty cycles where one place at a time takes seventy.
-    fn shifted_by_bytes(
-        &mut self,
-        direction: Direction,
-        value: Operand,
-        dest: u8,
-        by: u16,
-    ) -> bool {
-        // Each half is read before the other is written, so the pair may be
-        // shifted in place.
-        let (crosses, left) = match direction {
-            Direction::Up => (0, 1),
-            Direction::Down => (1, 0),
-        };
-        match by {
-            8..=15 => {
-                self.load(value.byte(crosses));
-                for _ in 8..by {
-                    match direction {
-                        Direction::Up => self.asm.asl(),
-                        Direction::Down => self.asm.lsr(),
-                    }
-                }
-                self.asm.sta_zp(dest + left);
-                self.asm.copy_byte(ByteOperand::Imm(0), dest + crosses);
-            }
-            7 => {
-                self.load(value.byte(left));
-                match direction {
-                    Direction::Up => self.asm.lsr(),
-                    Direction::Down => self.asm.asl(),
-                }
-                self.load(value.byte(crosses));
-                match direction {
-                    Direction::Up => self.asm.ror(),
-                    Direction::Down => self.asm.rol(),
-                }
-                self.asm.sta_zp(dest + left);
-                self.asm.lda_imm(0);
-                match direction {
-                    Direction::Up => self.asm.ror(),
-                    Direction::Down => self.asm.rol(),
-                }
-                self.asm.sta_zp(dest + crosses);
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    /// The original remains in its home until the final store, so the result
-    /// may share that home without losing the addend.
-    fn multiply_by_three(&mut self, value: ValueId, result: ValueId) -> bool {
-        if self.needed(result) > 8 {
-            return false;
-        }
-        let from = self.operand(value, T0);
-        let dest = self.dest(result);
-        self.load(from.byte(0));
-        self.asm.asl();
-        if self.upper_bound(value).is_some_and(|high| high < 128) {
-            self.asm.record_carry(false);
-        }
-        self.asm.clc();
-        self.accumulate(Binary::Add, from.byte(0));
-        if self
-            .upper_bound(value)
-            .and_then(|high| high.checked_mul(3))
-            .is_some_and(|high| high < 256)
-        {
-            self.asm.record_carry(false);
-        }
-        self.asm.sta_zp(dest);
-        self.commit(result, dest);
-        true
     }
 
     /// Multiplying by seven this way takes 17 cycles, where the loop that
@@ -5748,6 +5655,7 @@ impl Lowering<'_> {
     fn multiply_by(&mut self, value: ValueId, by: u16, result: ValueId) -> bool {
         // Only the low byte of the product is kept, so only the low byte of
         // the multiplier counts.
+        let triple = by == 3;
         let by = by.to_le_bytes()[0];
         if self.needed(result) > 8 || by < 2 {
             return false;
@@ -5757,11 +5665,20 @@ impl Lowering<'_> {
         // The original remains in its home until the final store, so the
         // result may share that home without losing the addend.
         self.load(from.byte(0));
+        // Tripling has one shift and one addition. Either can be known
+        // to leave carry clear from the bound on the original byte.
+        let bound = triple.then(|| self.upper_bound(value)).flatten();
         for bit in (0..by.ilog2()).rev() {
             self.asm.asl();
             if by >> bit & 1 == 1 {
+                if bound.is_some_and(|high| high < 128) {
+                    self.asm.record_carry(false);
+                }
                 self.asm.clc();
                 self.accumulate(Binary::Add, from.byte(0));
+                if bound.is_some_and(|high| high <= 255 / 3) {
+                    self.asm.record_carry(false);
+                }
             }
         }
         self.asm.sta_zp(dest);
@@ -5911,8 +5828,7 @@ impl Lowering<'_> {
         let head = self.asm.label();
         let skip = self.asm.label();
         self.asm.bind_reentered(head);
-        self.asm.lsr_zp(T1 + 1);
-        self.asm.ror_zp(T1);
+        self.shift_pair(Direction::Down, T1);
         self.asm.branch(Cc::NoCarry, skip);
         self.arithmetic(
             Binary::Add,
@@ -5923,8 +5839,7 @@ impl Lowering<'_> {
             None,
         );
         self.asm.bind(skip);
-        self.asm.asl_zp(T0);
-        self.asm.rol_zp(T0 + 1);
+        self.shift_pair(Direction::Up, T0);
         self.asm.dex();
         self.asm.branch(Cc::NotEqual, head);
     }
@@ -5943,8 +5858,7 @@ impl Lowering<'_> {
         self.asm.branch(Cc::Equal, zero);
         self.asm.ldx_imm(16);
         self.asm.bind_reentered(head);
-        self.asm.asl_zp(T0);
-        self.asm.rol_zp(T0 + 1);
+        self.shift_pair(Direction::Up, T0);
         self.asm.rol_zp(PTR);
         self.asm.rol_zp(PTR + 1);
         // The carry out of the remainder is its seventeenth bit, not something
@@ -5977,42 +5891,22 @@ impl Lowering<'_> {
     }
 
     fn accumulate(&mut self, op: Binary, byte: ByteOperand) {
-        match (op, byte) {
-            (Binary::Add, ByteOperand::Imm(value)) => self.asm.adc_imm(value),
-            (Binary::Add, ByteOperand::Zero(at)) => self.asm.adc_zp(at),
-            (Binary::Sub, ByteOperand::Imm(value)) => self.asm.sbc_imm(value),
-            (Binary::Sub, ByteOperand::Zero(at)) => self.asm.sbc_zp(at),
-            (Binary::And, byte) => self.asm.logic(Mnemonic::And, byte),
-            (Binary::Or, byte) => self.asm.logic(Mnemonic::Ora, byte),
-            (Binary::Xor, byte) => self.asm.logic(Mnemonic::Eor, byte),
-            _ => unreachable!("multiply/divide use bitwise legalization"),
-        }
+        self.asm.op_byte(Self::byte_op(op), byte);
     }
 
     fn compare_byte(&mut self, left: ByteOperand, right: ByteOperand) {
         // Comparing through X preserves a different byte already in A. The
         // argument hook returns a word in A:X, so its high half can be tested
         // without a spill.
-        if self.asm.needs_load(left) && self.asm.is_in_x(left) {
-            match right {
-                ByteOperand::Imm(value) => self.asm.cpx_imm(value),
-                ByteOperand::Zero(at) => self.asm.cpx_zp(at),
-            }
-            return;
-        }
-        // An index `Y` holds in its place is compared where it is.
-        if self.asm.is_in_y(left) {
-            match right {
-                ByteOperand::Imm(value) => self.asm.cpy_imm(value),
-                ByteOperand::Zero(at) => self.asm.cpy_zp(at),
-            }
-            return;
-        }
-        self.load(left);
-        match right {
-            ByteOperand::Imm(value) => self.asm.cmp_imm(value),
-            ByteOperand::Zero(at) => self.asm.cmp_zp(at),
-        }
+        let mnemonic = if self.asm.needs_load(left) && self.asm.is_in_x(left) {
+            Mnemonic::Cpx
+        } else if self.asm.is_in_y(left) {
+            Mnemonic::Cpy
+        } else {
+            self.load(left);
+            Mnemonic::Cmp
+        };
+        self.asm.op_byte(mnemonic, right);
     }
 
     /// The result is in Z only, and a branch on carry must not read it.
@@ -6213,15 +6107,9 @@ impl Lowering<'_> {
                     return;
                 }
                 if *op == Binary::Mul {
-                    let scaled = match (self.constant(*left), self.constant(*right)) {
-                        (Some(3), _) => Some(*right),
-                        (_, Some(3)) => Some(*left),
-                        _ => None,
-                    };
-                    if scaled.is_some_and(|value| self.multiply_by_three(value, results[0])) {
-                        return;
-                    }
                     let known = match (self.constant(*left), self.constant(*right)) {
+                        (Some(3), _) => Some((*right, 3)),
+                        (_, Some(3)) => Some((*left, 3)),
                         (Some(by), _) => Some((*right, by)),
                         (_, Some(by)) => Some((*left, by)),
                         _ => None,

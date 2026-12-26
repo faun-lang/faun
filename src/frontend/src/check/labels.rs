@@ -139,25 +139,14 @@ impl Environment {
 }
 
 fn with_identities(ty: Ty, identity: Symbol, symbols: &mut Symbols) -> Ty {
-    let mut each = |types: &[Ty]| -> Vec<Ty> {
-        let types = types.iter();
-        types
-            .map(|&ty| with_identities(ty, identity, symbols))
-            .collect()
-    };
     let own = Ty::named(identity, Vec::new());
     match ty.view() {
-        View::Var(_) | View::Rigid(_) => ty,
-        View::Named(name, arguments) => Ty::named(name, each(arguments)),
-        View::Tuple(members) => Ty::tuple(each(members)),
-        View::Function(parameters, result) => {
-            let parameters = each(parameters);
-            let result = with_identities(result, identity, symbols);
-            Ty::function(parameters, ty.arrow(), result)
-        }
         View::Variants(tags, tail) => {
             let tags = tags.iter().map(|(name, values)| {
-                let mut values = each(values);
+                let mut values: Vec<_> = values
+                    .iter()
+                    .map(|&part| with_identities(part, identity, symbols))
+                    .collect();
                 values.push(own);
                 (*name, values)
             });
@@ -171,6 +160,10 @@ fn with_identities(ty: Ty, identity: Symbol, symbols: &mut Symbols) -> Ty {
             }
             Ty::record(identified, tail)
         }
+        _ => ty.map_fields(
+            |part| with_identities(part, identity, symbols),
+            std::convert::identity,
+        ),
     }
 }
 

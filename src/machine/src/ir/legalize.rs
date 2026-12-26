@@ -381,11 +381,7 @@ fn empty(packed: &Packed, word_bits: u16) -> Vec<u8> {
 
 /// A count as a word, however narrow it was held.
 fn word(b: &mut Builder, value: ValueId) -> ValueId {
-    if b.class(value) == Class::Word {
-        value
-    } else {
-        b.convert(Class::Word, value)
-    }
+    b.convert(Class::Word, value)
 }
 
 #[derive(Clone, Copy)]

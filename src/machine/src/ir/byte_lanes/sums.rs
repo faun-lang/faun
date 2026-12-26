@@ -33,9 +33,7 @@ impl Sum {
         {
             return None;
         }
-        let Some((Binary::Add, [left, item])) = d.op(sum)?.binary() else {
-            return None;
-        };
+        let [left, item] = d.op(sum)?.binary_inputs(Binary::Add)?;
         if left != total {
             return None;
         }
@@ -212,9 +210,7 @@ fn address(
     let Op::Convert { value } = d.op(address)? else {
         return None;
     };
-    let Some((Binary::Add, [left, right])) = d.op(value)?.binary() else {
-        return None;
-    };
+    let [left, right] = d.op(value)?.binary_inputs(Binary::Add)?;
     let Op::Convert { value: base } = d.op(left)? else {
         return None;
     };

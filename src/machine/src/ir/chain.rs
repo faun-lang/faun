@@ -122,9 +122,7 @@ pub(super) fn equal_to_number(
     definitions: &Definitions<'_>,
     condition: ValueId,
 ) -> Option<(ValueId, (u64, Class))> {
-    let Some((Relation::Equal, [left, right])) = definitions.op(condition)?.comparison() else {
-        return None;
-    };
+    let [left, right] = definitions.op(condition)?.compared(Relation::Equal)?;
     let number = |value| Some((source.constant_value(value)?, source.class(value)));
     match (number(left), number(right)) {
         (None, Some(number)) => Some((left, number)),

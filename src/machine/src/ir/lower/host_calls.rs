@@ -213,11 +213,11 @@ impl Lowering<'_> {
         let word_bytes = u32::try_from(self.word_bytes).expect("a word of a few bytes");
         let align = Alignment::new(word_bytes).expect("a word is a power of two bytes");
         let pairs = b.frame(PIECES * 2 * word_bytes, align);
-        let len = word(b, len);
+        let len = b.convert(Class::Word, len);
         let most = b.constant(Class::Word, u64::from(PIECES));
         let fewer = b.compare(Relation::Less, len, most);
         let count = b.if_one(fewer, Class::Word, |_| len, |_| most);
-        let first = word(b, first);
+        let first = b.convert(Class::Word, first);
         let zero = b.constant(Class::Word, 0);
         b.loop_(&[zero, pairs], &[], |b, state| {
             let [at, pair] = [state[0], state[1]];
@@ -249,7 +249,7 @@ impl Lowering<'_> {
         // A short string may be stored inside the list's buffer. The caller
         // keeps that buffer live until the routine returns.
         let ByteView { address, len } = Self::byte_view(b, &held);
-        let bytes = word(b, len);
+        let bytes = b.convert(Class::Word, len);
         b.store(Width::Word, pair, Offset::Words(0), address);
         b.store(Width::Word, pair, Offset::Words(1), bytes);
     }
@@ -300,7 +300,8 @@ impl Lowering<'_> {
     fn filled_onto(b: &mut Builder, call: &Fill<'_>, sequence: BufferSlice) -> Vec<ValueId> {
         let count = met(b, call.count, Class::Word);
         let bytes = b.shape(&[call.bytes.element]);
-        let [start, len] = [sequence.start, sequence.len].map(|value| word(b, value));
+        let [start, len] =
+            [sequence.start, sequence.len].map(|value| b.convert(Class::Word, value));
         let held = BufferSlice::new(sequence.buffer, start, len);
         let [room, start] = b.buffer_reserve(held, count, bytes);
         let end = b.binary(Binary::Add, start, len);
@@ -367,14 +368,6 @@ fn number(b: &mut Builder, value: ValueId, class: Class) -> ValueId {
         b.convert(class, value)
     } else {
         value
-    }
-}
-
-fn word(b: &mut Builder, value: ValueId) -> ValueId {
-    if b.class(value) == Class::Word {
-        value
-    } else {
-        b.convert(Class::Word, value)
     }
 }
 

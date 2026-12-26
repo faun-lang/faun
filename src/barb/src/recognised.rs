@@ -72,6 +72,11 @@ impl Recognised {
         self.meaning(id).is_some()
     }
 
+    /// Snapshot the function range before a pass starts adding helpers.
+    pub(super) fn remaining(&self, program: &Program) -> impl Iterator<Item = FnId> + '_ {
+        program.function_ids().filter(|&id| !self.is_recognised(id))
+    }
+
     /// The recognized functions, in the order they were declared.
     pub(super) fn iter(&self) -> impl Iterator<Item = (FnId, Meaning)> {
         let functions = self.0.iter_enumerated();

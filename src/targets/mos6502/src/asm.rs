@@ -66,39 +66,76 @@ pub(crate) enum Half {
     High,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Mnemonic {
-    Lda,
-    Sta,
-    Ldx,
-    Stx,
-    Ldy,
-    Sty,
-    Iny,
-    Dey,
-    Dex,
-    Inx,
-    Asl,
-    Rol,
-    Lsr,
-    Ror,
-    And,
-    Ora,
-    Eor,
-    Txs,
-    Tsx,
-    Clc,
-    Sec,
-    Adc,
-    Sbc,
-    Cmp,
-    Cpx,
-    Cpy,
-    Inc,
-    Dec,
-    Rts,
-    Jsr,
-    Jmp,
+// Each addressing mode has an encoding and, for plain instructions, a
+// matching assembler method. Instructions that can be elided or replaced
+// when registers hold known values have their own methods below.
+macro_rules! instructions {
+    ($($name:ident { $($mode:ident $code:literal $(=> $method:ident)?),+ })+) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub(crate) enum Mnemonic { $($name),+ }
+
+        const fn opcode(mnemonic: Mnemonic, operand: Operand) -> u8 {
+            match (mnemonic, operand) {
+                $($((Mnemonic::$name, instructions!(@pattern $mode)) => $code,)+)+
+                _ => panic!("no such instruction on this machine"),
+            }
+        }
+
+        impl Assembler {
+            $($($(instructions!(@emit $name $mode $method);)?)+)+
+        }
+    };
+    (@pattern Implied) => { Operand::Implied };
+    (@pattern $mode:ident) => { Operand::$mode(_) };
+    (@emit $name:ident Implied $method:ident) => {
+        pub(crate) fn $method(&mut self) {
+            self.op(Mnemonic::$name, Operand::Implied);
+        }
+    };
+    (@emit $name:ident Abs $method:ident) => {
+        pub(crate) fn $method(&mut self, at: u16) {
+            self.op(Mnemonic::$name, Operand::Abs(at));
+        }
+    };
+    (@emit $name:ident $mode:ident $method:ident) => {
+        pub(crate) fn $method(&mut self, byte: u8) {
+            self.op(Mnemonic::$name, Operand::$mode(byte));
+        }
+    };
+}
+
+instructions! {
+    Lda { Imm 0xA9 => lda_imm, Zero 0xA5 => lda_zp, Indirect 0xB1, Abs 0xAD }
+    Sta { Zero 0x85, Indirect 0x91, Abs 0x8D }
+    Ldx { Imm 0xA2, Zero 0xA6 => ldx_zp }
+    Stx { Zero 0x86 => stx_zp }
+    Ldy { Imm 0xA0, Zero 0xA4 => ldy_zp }
+    Sty { Zero 0x84 }
+    Iny { Implied 0xC8 => iny }
+    Dey { Implied 0x88 => dey }
+    Dex { Implied 0xCA => dex }
+    Inx { Implied 0xE8 }
+    Asl { Implied 0x0A => asl, Zero 0x06 => asl_zp }
+    Rol { Implied 0x2A => rol, Zero 0x26 => rol_zp }
+    Lsr { Implied 0x4A => lsr, Zero 0x46 => lsr_zp }
+    Ror { Implied 0x6A => ror, Zero 0x66 => ror_zp }
+    And { Imm 0x29 => and_imm, Zero 0x25, Indirect 0x31 }
+    Ora { Imm 0x09, Zero 0x05 => ora_zp, Indirect 0x11 }
+    Eor { Imm 0x49, Zero 0x45, Indirect 0x51 }
+    Txs { Implied 0x9A => txs }
+    Tsx { Implied 0xBA => tsx }
+    Clc { Implied 0x18 }
+    Sec { Implied 0x38 }
+    Adc { Zero 0x65 => adc_zp, Indirect 0x71, Imm 0x69 => adc_imm }
+    Sbc { Indirect 0xF1, Zero 0xE5, Imm 0xE9 => sbc_imm }
+    Cmp { Indirect 0xD1, Imm 0xC9, Zero 0xC5 }
+    Cpx { Imm 0xE0 => cpx_imm, Zero 0xE4 }
+    Cpy { Imm 0xC0, Zero 0xC4 }
+    Inc { Zero 0xE6 => inc_zp }
+    Dec { Zero 0xC6 => dec_zp }
+    Rts { Implied 0x60 => rts }
+    Jsr { Abs 0x20 }
+    Jmp { Abs 0x4C => jmp_abs }
 }
 
 impl Mnemonic {
@@ -376,77 +413,6 @@ impl Inst {
             Self::Branch { .. } | Self::Half { .. } | Self::Word(_) | Self::Address(_) => 2,
             Self::Byte(_) => 1,
         }
-    }
-}
-
-/// # Panics
-/// Panics if the 6502 has no such instruction. The methods of [`Assembler`]
-/// never ask for one.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the exhaustive instruction encoding table is clearer in one place"
-)]
-const fn opcode(mnemonic: Mnemonic, operand: Operand) -> u8 {
-    use Mnemonic as M;
-    use Operand as O;
-    match (mnemonic, operand) {
-        (M::Lda, O::Imm(_)) => 0xA9,
-        (M::Lda, O::Zero(_)) => 0xA5,
-        (M::Lda, O::Indirect(_)) => 0xB1,
-        (M::Lda, O::Abs(_)) => 0xAD,
-        (M::Sta, O::Zero(_)) => 0x85,
-        (M::Sta, O::Indirect(_)) => 0x91,
-        (M::Sta, O::Abs(_)) => 0x8D,
-        (M::Ldx, O::Imm(_)) => 0xA2,
-        (M::Ldx, O::Zero(_)) => 0xA6,
-        (M::Stx, O::Zero(_)) => 0x86,
-        (M::Ldy, O::Imm(_)) => 0xA0,
-        (M::Ldy, O::Zero(_)) => 0xA4,
-        (M::Cpy, O::Imm(_)) => 0xC0,
-        (M::Cpy, O::Zero(_)) => 0xC4,
-        (M::Sty, O::Zero(_)) => 0x84,
-        (M::Iny, O::Implied) => 0xC8,
-        (M::Dey, O::Implied) => 0x88,
-        (M::Dex, O::Implied) => 0xCA,
-        (M::Inx, O::Implied) => 0xE8,
-        (M::Asl, O::Implied) => 0x0A,
-        (M::Asl, O::Zero(_)) => 0x06,
-        (M::Rol, O::Implied) => 0x2A,
-        (M::Rol, O::Zero(_)) => 0x26,
-        (M::Lsr, O::Implied) => 0x4A,
-        (M::Lsr, O::Zero(_)) => 0x46,
-        (M::Ror, O::Implied) => 0x6A,
-        (M::Ror, O::Zero(_)) => 0x66,
-        (M::And, O::Imm(_)) => 0x29,
-        (M::And, O::Zero(_)) => 0x25,
-        (M::Ora, O::Imm(_)) => 0x09,
-        (M::Ora, O::Zero(_)) => 0x05,
-        (M::Eor, O::Imm(_)) => 0x49,
-        (M::Eor, O::Zero(_)) => 0x45,
-        (M::Txs, O::Implied) => 0x9A,
-        (M::Tsx, O::Implied) => 0xBA,
-        (M::Clc, O::Implied) => 0x18,
-        (M::Sec, O::Implied) => 0x38,
-        (M::Adc, O::Zero(_)) => 0x65,
-        (M::Adc, O::Indirect(_)) => 0x71,
-        (M::Sbc, O::Indirect(_)) => 0xF1,
-        (M::And, O::Indirect(_)) => 0x31,
-        (M::Ora, O::Indirect(_)) => 0x11,
-        (M::Eor, O::Indirect(_)) => 0x51,
-        (M::Cmp, O::Indirect(_)) => 0xD1,
-        (M::Adc, O::Imm(_)) => 0x69,
-        (M::Sbc, O::Zero(_)) => 0xE5,
-        (M::Sbc, O::Imm(_)) => 0xE9,
-        (M::Cmp, O::Imm(_)) => 0xC9,
-        (M::Cmp, O::Zero(_)) => 0xC5,
-        (M::Cpx, O::Imm(_)) => 0xE0,
-        (M::Cpx, O::Zero(_)) => 0xE4,
-        (M::Inc, O::Zero(_)) => 0xE6,
-        (M::Dec, O::Zero(_)) => 0xC6,
-        (M::Rts, O::Implied) => 0x60,
-        (M::Jsr, O::Abs(_)) => 0x20,
-        (M::Jmp, O::Abs(_)) => 0x4C,
-        _ => panic!("no such instruction on this machine"),
     }
 }
 
@@ -931,10 +897,7 @@ impl Assembler {
         if !self.needs_load(byte) {
             return;
         }
-        match byte {
-            ByteOperand::Imm(value) => self.lda_imm(value),
-            ByteOperand::Zero(at) => self.lda_zp(at),
-        }
+        self.op_byte(Mnemonic::Lda, byte);
     }
 
     pub(crate) fn copy_byte(&mut self, from: ByteOperand, to: u8) {
@@ -1691,10 +1654,6 @@ impl Assembler {
 
     // In the methods below, a pair is two zero-page bytes, the low byte first.
 
-    pub(crate) fn lda_imm(&mut self, value: u8) {
-        self.op(Mnemonic::Lda, Operand::Imm(value));
-    }
-
     pub(crate) fn lda_imm_half(&mut self, label: Label, half: Half) {
         // The address may be used to jump to the label from anywhere, so
         // nothing is known there.
@@ -1728,20 +1687,12 @@ impl Assembler {
         }
     }
 
-    pub(crate) fn lda_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Lda, Operand::Zero(at));
-    }
-
     /// Stores `A`, unless the byte is already known to equal it.
     pub(crate) fn sta_zp(&mut self, at: u8) {
         if self.state.acc.place == Some(at) {
             return;
         }
         self.op(Mnemonic::Sta, Operand::Zero(at));
-    }
-
-    pub(crate) fn stx_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Stx, Operand::Zero(at));
     }
 
     /// Loads a byte that may be a hardware register. It can change without a
@@ -1794,10 +1745,6 @@ impl Assembler {
         }
     }
 
-    pub(crate) fn ldx_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Ldx, Operand::Zero(at));
-    }
-
     /// Loads a number into `Y`, unless `Y` already contains it. N and Z are
     /// then not set from it, and no caller relies on them.
     ///
@@ -1824,66 +1771,6 @@ impl Assembler {
         self.state.y = Some(YIndex { named, past });
     }
 
-    pub(crate) fn ldy_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Ldy, Operand::Zero(at));
-    }
-
-    pub(crate) fn dey(&mut self) {
-        self.op(Mnemonic::Dey, Operand::Implied);
-    }
-
-    pub(crate) fn iny(&mut self) {
-        self.op(Mnemonic::Iny, Operand::Implied);
-    }
-
-    pub(crate) fn dex(&mut self) {
-        self.op(Mnemonic::Dex, Operand::Implied);
-    }
-
-    pub(crate) fn asl(&mut self) {
-        self.op(Mnemonic::Asl, Operand::Implied);
-    }
-
-    pub(crate) fn rol(&mut self) {
-        self.op(Mnemonic::Rol, Operand::Implied);
-    }
-
-    pub(crate) fn lsr(&mut self) {
-        self.op(Mnemonic::Lsr, Operand::Implied);
-    }
-
-    pub(crate) fn ror(&mut self) {
-        self.op(Mnemonic::Ror, Operand::Implied);
-    }
-
-    pub(crate) fn asl_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Asl, Operand::Zero(at));
-    }
-
-    pub(crate) fn rol_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Rol, Operand::Zero(at));
-    }
-
-    pub(crate) fn lsr_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Lsr, Operand::Zero(at));
-    }
-
-    pub(crate) fn ror_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Ror, Operand::Zero(at));
-    }
-
-    pub(crate) fn and_imm(&mut self, value: u8) {
-        self.op(Mnemonic::And, Operand::Imm(value));
-    }
-
-    pub(crate) fn txs(&mut self) {
-        self.op(Mnemonic::Txs, Operand::Implied);
-    }
-
-    pub(crate) fn tsx(&mut self) {
-        self.op(Mnemonic::Tsx, Operand::Implied);
-    }
-
     pub(crate) const fn known_carry(&self) -> Option<bool> {
         self.state.flags.carry
     }
@@ -1906,63 +1793,7 @@ impl Assembler {
         self.state.flags.carry = Some(set);
     }
 
-    pub(crate) fn adc_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Adc, Operand::Zero(at));
-    }
-
-    pub(crate) fn adc_imm(&mut self, value: u8) {
-        self.op(Mnemonic::Adc, Operand::Imm(value));
-    }
-
-    pub(crate) fn sbc_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Sbc, Operand::Zero(at));
-    }
-
-    pub(crate) fn sbc_imm(&mut self, value: u8) {
-        self.op(Mnemonic::Sbc, Operand::Imm(value));
-    }
-
-    pub(crate) fn cmp_imm(&mut self, value: u8) {
-        self.op(Mnemonic::Cmp, Operand::Imm(value));
-    }
-
-    pub(crate) fn cpx_imm(&mut self, value: u8) {
-        self.op(Mnemonic::Cpx, Operand::Imm(value));
-    }
-
-    pub(crate) fn cpx_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Cpx, Operand::Zero(at));
-    }
-
-    pub(crate) fn cpy_imm(&mut self, value: u8) {
-        self.op(Mnemonic::Cpy, Operand::Imm(value));
-    }
-
-    pub(crate) fn cpy_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Cpy, Operand::Zero(at));
-    }
-
-    pub(crate) fn inc_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Inc, Operand::Zero(at));
-    }
-
-    pub(crate) fn dec_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Dec, Operand::Zero(at));
-    }
-
-    pub(crate) fn cmp_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Cmp, Operand::Zero(at));
-    }
-
-    pub(crate) fn ora_zp(&mut self, at: u8) {
-        self.op(Mnemonic::Ora, Operand::Zero(at));
-    }
-
-    pub(crate) fn logic(&mut self, mnemonic: Mnemonic, byte: ByteOperand) {
-        debug_assert!(matches!(
-            mnemonic,
-            Mnemonic::And | Mnemonic::Ora | Mnemonic::Eor
-        ));
+    pub(crate) fn op_byte(&mut self, mnemonic: Mnemonic, byte: ByteOperand) {
         let operand = match byte {
             ByteOperand::Imm(value) => Operand::Imm(value),
             ByteOperand::Zero(at) => Operand::Zero(at),
@@ -1982,20 +1813,12 @@ impl Assembler {
         self.op(Mnemonic::Jsr, Operand::Abs(at));
     }
 
-    pub(crate) fn jmp_abs(&mut self, at: u16) {
-        self.op(Mnemonic::Jmp, Operand::Abs(at));
-    }
-
     /// Jumps to an address that ends the program.
     pub(crate) fn jmp_end(&mut self, at: u16) {
         if !self.ends.contains(&at) {
             self.ends.push(at);
         }
         self.jmp_abs(at);
-    }
-
-    pub(crate) fn rts(&mut self) {
-        self.op(Mnemonic::Rts, Operand::Implied);
     }
 
     pub(crate) fn branch(&mut self, cc: Cc, label: Label) {
@@ -2413,7 +2236,7 @@ mod tests {
         asm.ldx_zp(0x22);
         assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x21)));
         assert!(asm.is_reflected_in_z(ByteOperand::Zero(0x22)));
-        asm.cmp_imm(3);
+        asm.op_byte(Mnemonic::Cmp, ByteOperand::Imm(3));
         assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x21)));
         assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x22)));
     }

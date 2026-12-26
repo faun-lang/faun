@@ -363,13 +363,32 @@ impl<'a> Specializer<'a> {
 /// Returns whether a signature wrote part of `ty`. Only written types have
 /// rigid variables.
 fn is_signed(ty: Ty) -> bool {
-    ty.as_variable().is_some_and(|variable| variable.rigid) || ty.parts().into_iter().any(is_signed)
+    ty.has_variables()
+        && (ty.as_variable().is_some_and(|variable| variable.rigid) || ty.any_part(is_signed))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::monomorphize_from_entry;
+    use super::super::{Signature, Type, embeds_signature, monomorphize_from_entry};
     use std::path::Path;
+
+    #[test]
+    fn signature_growth_compares_corresponding_parts_of_shared_types() {
+        let leaf = Type::empty();
+        let mut nested = leaf;
+        for _ in 0..26 {
+            nested = Type::tuple(vec![nested, nested]);
+        }
+        let signature = |input, result| Signature {
+            parameters: vec![input],
+            result,
+        };
+        let small = signature(leaf, nested);
+        let large = signature(nested, nested);
+        assert!(embeds_signature(&small, &large));
+        assert!(!embeds_signature(&large, &small));
+        assert!(!embeds_signature(&small, &signature(nested, leaf)));
+    }
 
     /// Returns the error for the definition `entry` of `utilities.fn` when the
     /// definition `lost`, which it uses, is removed.

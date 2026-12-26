@@ -420,16 +420,13 @@ fn rewrite_calls(
     callers: &[usize],
 ) {
     let limits = InlineLimits::for_program(p);
-    let mut changes = vec![];
     let mut total = limits.total;
-    for id in callers.iter().copied().map(FnId::at) {
-        let Some(body) = p
-            .function(id)
-            .body()
-            .filter(|_| !recognised.is_recognised(id))
-        else {
-            continue;
-        };
+    let functions = callers
+        .iter()
+        .copied()
+        .map(FnId::at)
+        .filter(|&id| !recognised.is_recognised(id));
+    let changed = p.rewrite_bodies(functions, |p, id, body| {
         let mut left = limits.per_function.min(total);
         let sites: HashMap<_, _> = walk::within(p, body)
             .filter_map(|site| {
@@ -442,13 +439,9 @@ fn rewrite_calls(
                 Some((site, arm))
             })
             .collect();
-        if !sites.is_empty() {
-            let new = expand(p, id, body, &sites);
-            changes.push(super::program::FunctionBody::new(id, new));
-        }
-    }
-    if !changes.is_empty() {
-        p.replace_bodies(changes);
+        (!sites.is_empty()).then(|| expand(p, id, body, &sites))
+    });
+    if changed {
         p.redefined();
     }
 }

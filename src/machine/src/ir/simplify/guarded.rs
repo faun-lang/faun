@@ -275,9 +275,7 @@ impl Walk<'_> {
             Relation::Less if self.at_least(right, left, 1) => Some(true),
             Relation::Less if self.at_least(left, right, 0) => Some(false),
             Relation::Equal if self.constants[right.index()] == Some(0) => {
-                let Some((Binary::Monus, [len, at])) = self.wrote.op(left)?.binary() else {
-                    return None;
-                };
+                let [len, at] = self.wrote.op(left)?.binary_inputs(Binary::Monus)?;
                 let (len, at) = (self.same[len.index()], self.same[at.index()]);
                 self.at_least(len, at, 1).then_some(false)
             }
