@@ -500,15 +500,6 @@ impl Placing<'_> {
                 self.take_fields(b, scopes, site, results[0], source.values(fields));
                 return;
             }
-            Op::BufferPush { operands, .. }
-            | Op::BufferAppend { operands, .. }
-            | Op::BufferReplace { operands, .. }
-            | Op::BufferMove { operands, .. }
-            | Op::BufferReserve { operands, .. } => {
-                let mut taken = Vec::new();
-                ownership::sequence_taken(&op, source.values(operands), &mut taken);
-                taken
-            }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = source.values(operands);
                 self.take_joined(b, scopes, live, at, [operands[0], operands[3]]);
@@ -525,7 +516,11 @@ impl Placing<'_> {
             Op::Call { function, args, .. } => {
                 self.owned.among(function, source.values(args)).collect()
             }
-            _ => Vec::new(),
+            _ => {
+                let mut taken = Vec::new();
+                ownership::sequence_taken(source, op, &mut taken);
+                taken
+            }
         };
         for old in taken {
             self.take(b, scopes, live, at, old);

@@ -22,10 +22,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::natural::ReferenceCounts;
 use super::tail::{Lent, Site};
-use super::{
-    BufferInsertion, BufferReplacement, Class, Function, FunctionId, Op, Program, RegionId,
-    Returns, ValueId,
-};
+use super::{Class, Function, FunctionId, Op, Program, RegionId, Returns, ValueId};
 
 /// Whether a value's class carries a reference count.
 pub(super) const fn managed(class: Class) -> bool {
@@ -448,31 +445,6 @@ pub(super) const fn held_by_address(class: Class) -> bool {
     matches!(class, Class::Cell(_) | Class::Buffer(_))
 }
 
-/// What an instruction building a sequence from `operands` takes a claim
-/// to. A push takes its buffer and its fields, past the start and length,
-/// and a replacement past its index too; and a prepend or a join both
-/// buffers, either of which may become the result: a prepend onto nothing
-/// of a buffer nothing else holds turns it round where it lies.
-pub(super) fn sequence_taken(op: &Op, operands: &[ValueId], out: &mut Vec<ValueId>) {
-    match op {
-        Op::BufferPush { .. } | Op::BufferAppend { .. } => {
-            let write = BufferInsertion::read(operands);
-            out.push(write.slice.buffer);
-            out.extend_from_slice(write.fields);
-        }
-        Op::BufferReplace { .. } => {
-            let write = BufferReplacement::read(operands);
-            out.push(write.slice.buffer);
-            out.extend_from_slice(write.fields);
-        }
-        Op::BufferMove { .. } | Op::BufferReserve { .. } => out.push(operands[0]),
-        Op::BufferPrepend { .. } | Op::BufferExtend { .. } => {
-            out.extend([operands[0], operands[3]]);
-        }
-        _ => unreachable!("only a sequence's instructions build one from operands"),
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Ownership<'a> {
     pub(super) owned: &'a OwnedParameters,
@@ -540,8 +512,8 @@ pub(super) fn leaving_taken(
 }
 
 /// The values one instruction takes a claim to itself, not counting what
-/// the regions it holds take: a cell its fields, a sequence's instruction
-/// what [`sequence_taken`] says, a conversion within one class its value,
+/// the regions it holds take: a cell its fields, a sequence its buffers
+/// and any fields written, a conversion within one class its value,
 /// a call what it hands an owned parameter, and a loop its initial state.
 pub(super) fn taken_by(
     source: &Program,
@@ -553,15 +525,6 @@ pub(super) fn taken_by(
     let Ownership { owned, borrows } = ownership;
     match *op {
         Op::Cell { fields, .. } => out.extend_from_slice(source.values(fields)),
-        Op::BufferPush { operands, .. }
-        | Op::BufferAppend { operands, .. }
-        | Op::BufferReplace { operands, .. }
-        | Op::BufferMove { operands, .. }
-        | Op::BufferReserve { operands, .. }
-        | Op::BufferPrepend { operands, .. }
-        | Op::BufferExtend { operands, .. } => {
-            sequence_taken(op, source.values(operands), out);
-        }
         Op::Convert { value } if source.class(value) == source.class(results[0]) => {
             out.push(value);
         }
@@ -576,7 +539,27 @@ pub(super) fn taken_by(
                 .filter(|&(_, borrowed)| !borrowed)
                 .map(|(&value, _)| value),
         ),
-        _ => {}
+        _ => sequence_taken(source, *op, out),
+    }
+}
+
+/// Each sequence instruction takes its destination buffer and any fields
+/// written. A join takes both buffers, either of which may become the result.
+pub(super) fn sequence_taken(source: &Program, op: Op, out: &mut Vec<ValueId>) {
+    match op {
+        Op::BufferMove { operands, .. } | Op::BufferReserve { operands, .. } => {
+            out.push(source.values(operands)[0]);
+        }
+        Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
+            let operands = source.values(operands);
+            out.extend([operands[0], operands[3]]);
+        }
+        _ => {
+            if let Some(write) = source.buffer_write(op) {
+                out.push(write.slice.buffer);
+                out.extend_from_slice(write.fields);
+            }
+        }
     }
 }
 

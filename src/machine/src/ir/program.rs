@@ -10,6 +10,13 @@ use super::model::{
 use barb::index::{Pool, append_range};
 use barb::places::{PlaceId, Places};
 
+/// The destination and new element shared by insertion and replacement.
+pub(super) struct BufferWrite<'a> {
+    pub slice: super::BufferSlice,
+    pub shape: ShapeId,
+    pub fields: &'a [ValueId],
+}
+
 /// A machine IR program. Its first function is the entry, which must have a
 /// body and return one word.
 #[derive(Clone, Debug, Default)]
@@ -438,6 +445,28 @@ impl Program {
             counts[value.index()] += 1;
         }
         counts
+    }
+
+    pub(super) fn buffer_write(&self, op: Op) -> Option<BufferWrite<'_>> {
+        match op {
+            Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
+                let write = super::BufferInsertion::read(self.values(operands));
+                Some(BufferWrite {
+                    slice: write.slice,
+                    shape,
+                    fields: write.fields,
+                })
+            }
+            Op::BufferReplace { operands, shape } => {
+                let write = super::BufferReplacement::read(self.values(operands));
+                Some(BufferWrite {
+                    slice: write.slice,
+                    shape,
+                    fields: write.fields,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Iterates over the operands of `op` in order, without allocating.

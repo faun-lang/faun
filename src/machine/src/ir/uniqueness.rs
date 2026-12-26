@@ -548,14 +548,11 @@ impl<'a> Walk<'a> {
                     shape,
                     ..
                 } if read == buffer => Some(shape),
-                Op::BufferReplace { operands, shape }
-                | Op::BufferPush { operands, shape }
-                | Op::BufferAppend { operands, shape }
-                    if self.source.values(operands)[0] == buffer =>
-                {
-                    Some(shape)
-                }
-                _ => None,
+                op => self
+                    .source
+                    .buffer_write(op)
+                    .filter(|write| write.slice.buffer == buffer)
+                    .map(|write| write.shape),
             })
     }
 
@@ -856,13 +853,9 @@ impl<'a> Walk<'a> {
         carried: &Carried,
         known: &mut Fresh,
     ) -> Option<ValueId> {
-        let (Op::BufferReplace { operands, shape }
-        | Op::BufferPush { operands, shape }
-        | Op::BufferAppend { operands, shape }) = instruction.op
-        else {
-            return None;
-        };
-        let buffer = self.source.values(operands)[0];
+        let write = self.source.buffer_write(instruction.op)?;
+        let buffer = write.slice.buffer;
+        let shape = write.shape;
         let alone = self.fresh(buffer, carried, known) && self.moved(buffer, instruction.site);
         (alone && (plain(shape) || matches!(instruction.op, Op::BufferReplace { .. })))
             .then_some(buffer)
@@ -1120,20 +1113,14 @@ impl<'a> Walk<'a> {
         let buffer = params[index];
         let position = |value: ValueId| params.iter().position(|&param| param == value);
         let mut named: [Option<usize>; 2] = [None, None];
-        for operands in self
-            .ops
-            .iter()
-            .filter_map(|instruction| match instruction.op {
-                Op::BufferPush { operands, .. }
-                | Op::BufferAppend { operands, .. }
-                | Op::BufferReplace { operands, .. } => {
-                    let operands = self.source.values(operands);
-                    (operands[0] == buffer).then_some([operands[1], operands[2]])
-                }
-                _ => None,
-            })
-        {
-            for (known, operand) in named.iter_mut().zip(operands) {
+        for instruction in &self.ops {
+            let Some(write) = self.source.buffer_write(instruction.op) else {
+                continue;
+            };
+            if write.slice.buffer != buffer {
+                continue;
+            }
+            for (known, operand) in named.iter_mut().zip([write.slice.start, write.slice.len]) {
                 let Some(at) = position(operand) else {
                     continue;
                 };
@@ -1264,13 +1251,12 @@ impl<'a> Walk<'a> {
 
     /// Whether an instruction `kind` says of writes `buffer`.
     fn writes(&self, buffer: ValueId, kind: impl Fn(Op) -> bool) -> bool {
-        self.ops.iter().any(|instruction| match instruction.op {
-            op @ (Op::BufferPush { operands, .. }
-            | Op::BufferAppend { operands, .. }
-            | Op::BufferReplace { operands, .. }) => {
-                kind(op) && self.source.values(operands)[0] == buffer
-            }
-            _ => false,
+        self.ops.iter().any(|instruction| {
+            kind(instruction.op)
+                && self
+                    .source
+                    .buffer_write(instruction.op)
+                    .is_some_and(|write| write.slice.buffer == buffer)
         })
     }
 
