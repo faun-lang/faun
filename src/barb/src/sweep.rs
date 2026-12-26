@@ -13,7 +13,7 @@ use crate::index::Pool;
 
 pub(crate) fn sweep(program: &mut Program) {
     let entry = program.entry();
-    let reached = program.graph().reached(entry);
+    let (reached, calls) = reached_calls(program, entry);
     if reached.iter().all(|&kept| kept) {
         return;
     }
@@ -25,7 +25,7 @@ pub(crate) fn sweep(program: &mut Program) {
         }
     }
     let renamed = |id: FnId| renamed[id.index()].expect("a reached definition");
-    for expr in calls(program, &reached) {
+    for expr in calls {
         let Expr::Call(callee, args) = program.expr(expr) else {
             unreachable!("a call found reaching");
         };
@@ -36,30 +36,37 @@ pub(crate) fn sweep(program: &mut Program) {
     program.redefined();
 }
 
-/// Every call in the functions that are `reached`. Bodies can share an
-/// expression, but it is only listed once.
-fn calls(program: &Program, reached: &[bool]) -> Vec<ExprId> {
+/// Collect each call to rename as we find the reachable definitions.
+/// Inlined bodies can share expressions, so visit each expression once.
+fn reached_calls(program: &Program, entry: FnId) -> (Vec<bool>, Vec<ExprId>) {
+    let mut reached = vec![false; program.functions().len()];
     let mut seen = vec![false; program.terms.exprs_count()];
     let mut calls = Vec::new();
-    let functions = program.function_ids().filter(|id| reached[id.index()]);
-    for body in functions.filter_map(|id| program.function(id).body()) {
-        let mut exprs = program.bindings(body.bindings).to_vec();
-        exprs.push(body.tail);
-        while let Some(expr) = exprs.pop() {
-            if std::mem::replace(&mut seen[expr.index()], true) {
-                continue;
+    let mut pending = Vec::new();
+    let mut visit = |callee: FnId, pending: &mut Vec<ExprId>| {
+        if !std::mem::replace(&mut reached[callee.index()], true)
+            && let Some(body) = program.function(callee).body()
+        {
+            pending.extend(program.expressions(body));
+        }
+    };
+    visit(entry, &mut pending);
+    while let Some(expr) = pending.pop() {
+        if std::mem::replace(&mut seen[expr.index()], true) {
+            continue;
+        }
+        match program.expr(expr) {
+            Expr::Call(callee, _) => {
+                calls.push(expr);
+                visit(callee, &mut pending);
             }
-            match program.expr(expr) {
-                Expr::Call(..) => calls.push(expr),
-                Expr::Match(_, arms) => {
-                    for arm in program.arms(arms) {
-                        exprs.extend_from_slice(program.bindings(arm.body.bindings));
-                        exprs.push(arm.body.tail);
-                    }
+            Expr::Match(_, arms) => {
+                for arm in program.arms(arms) {
+                    pending.extend(program.expressions(arm.body));
                 }
-                Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) => {}
             }
+            Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) => {}
         }
     }
-    calls
+    (reached, calls)
 }
