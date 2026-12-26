@@ -33,10 +33,7 @@ fn miscounted(
     let error = signatures::miscounted_parameters(name, expected, clause.patterns.len())
         .at(module, parameters_span(clause, symbols));
     let Some(signature) = &function.signature else {
-        let first = ModuleSite {
-            module,
-            span: parameters_span(&function.clauses[0], symbols),
-        };
+        let first = ModuleSite::new(module, parameters_span(&function.clauses[0], symbols));
         return signatures::because_of_count(error, first, ParameterCount::FirstClause(expected));
     };
     let error = point_at_signature(error, module, signature);
@@ -73,7 +70,7 @@ fn point_at_signature(
         [only] => *only,
     };
     let count = ParameterCount::Signature(parameters.len());
-    signatures::because_of_count(error, ModuleSite { module, span }, count)
+    signatures::because_of_count(error, ModuleSite::new(module, span), count)
 }
 
 /// Returns the span of a clause's parameters. If it has none, returns the span

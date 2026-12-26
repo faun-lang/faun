@@ -92,10 +92,7 @@ fn bare_lines<'a>(program: &'a t::Program, cx: &Context) -> Vec<BareLine<'a>> {
             clause.for_each_binding(|line| {
                 if line.is_bare() {
                     lines.push(BareLine {
-                        at: ModuleSite {
-                            module,
-                            span: line.value.span,
-                        },
+                        at: ModuleSite::new(module, line.value.span),
                         function: function.name,
                         clause,
                         value: &line.value,

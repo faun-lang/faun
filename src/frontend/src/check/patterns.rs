@@ -38,12 +38,8 @@ impl Checker<'_> {
             bounds: self.work.current.clone(),
         });
         let View::Function(parameters, result) = self.env.infer.resolve(function).view() else {
-            return Err(
-                defect("a definition's type is not a function").at(ModuleSite {
-                    module,
-                    span: clause.span,
-                }),
-            );
+            return Err(defect("a definition's type is not a function")
+                .at(ModuleSite::new(module, clause.span)));
         };
         let mut locals = vec![None; usize::try_from(clause.locals).expect("u32 fits usize")];
         for (at, (pattern, parameter)) in clause.patterns.iter().zip(parameters.iter()).enumerate()
@@ -54,9 +50,10 @@ impl Checker<'_> {
             if let Some(h::SignatureSource::Written { parameters, .. }) = written
                 && let Some(&parameter) = parameters.get(at)
             {
-                self.work
-                    .causes
-                    .insert(ModuleSite { module, span }, Cause::ParameterType(parameter));
+                self.work.causes.insert(
+                    ModuleSite::new(module, span),
+                    Cause::ParameterType(parameter),
+                );
             }
             self.pattern(module, pattern, parameter, &mut locals, span)?;
         }
@@ -190,7 +187,7 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         self.work
             .causes
-            .insert(ModuleSite { module, span }, Cause::Containing(tested));
+            .insert(ModuleSite::new(module, span), Cause::Containing(tested));
         self.pattern(module, pattern, &tested.ty, locals, span)?;
         let mut bound = Vec::new();
         collect_pattern_locals(pattern, &mut bound);
@@ -275,7 +272,7 @@ impl Checker<'_> {
             }
             h::Pattern::Constructor(constructor, fields) => {
                 let Some(scheme) = self.env.constructors.get(constructor).cloned() else {
-                    return Err(defect(UNDECLARED_CONSTRUCTOR).at(ModuleSite { module, span }));
+                    return Err(defect(UNDECLARED_CONSTRUCTOR).at(ModuleSite::new(module, span)));
                 };
                 let ty = self.env.infer.instantiate(&scheme);
                 let (parameters, result) = match ty.view() {
@@ -303,7 +300,7 @@ impl Checker<'_> {
                     vec![(*label, field_types.clone())],
                     Some(self.env.infer.fresh()),
                 );
-                self.record_tag(ModuleSite { module, span }, *label, row);
+                self.record_tag(ModuleSite::new(module, span), *label, row);
                 self.unify_pattern_at(module, span, expected, &row)?;
                 for (field, ty) in fields.iter().zip(&field_types) {
                     self.pattern(module, field, ty, locals, span)?;
@@ -329,13 +326,15 @@ impl Checker<'_> {
                 Ok(())
             }
             h::Pattern::Range(start, end) => {
-                let whole = ModuleSite { module, span };
+                let whole = ModuleSite::new(module, span);
                 let [before, after] = self.range_ends(whole);
                 let starts = start.iter().map(|bound| (bound, before));
                 let ends = end.iter().map(|bound| (bound, after));
                 for (bound, span) in starts.chain(ends) {
                     if let Some(&cause) = self.work.causes.get(&whole) {
-                        self.work.causes.insert(ModuleSite { module, span }, cause);
+                        self.work
+                            .causes
+                            .insert(ModuleSite::new(module, span), cause);
                     }
                     self.work.pending_numerals.push(PendingNumeral {
                         site: None,

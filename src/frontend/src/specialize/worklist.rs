@@ -279,10 +279,7 @@ impl<'a> Specializer<'a> {
         let module = function.module;
         let mut specialized = Vec::with_capacity(clauses.len());
         for clause in clauses {
-            let site = ModuleSite {
-                module,
-                span: clause.span,
-            };
+            let site = ModuleSite::new(module, clause.span);
             let mut substitution = HashMap::default();
             match_parameters(
                 &clause.signature.parameters,

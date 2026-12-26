@@ -439,10 +439,7 @@ impl<F: Phase> Expr<F> {
     }
 
     pub(crate) const fn site(&self) -> ModuleSite {
-        ModuleSite {
-            module: self.module,
-            span: self.span,
-        }
+        ModuleSite::new(self.module, self.span)
     }
 
     /// Visits children in evaluation order.

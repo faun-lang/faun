@@ -35,10 +35,7 @@ impl Checker<'_> {
             let arrow = Arrow::of_name(self.symbols.text(pending.name));
             let ty = Ty::function(parameters, arrow, pending.result);
             let member = pending.name;
-            let site = ModuleSite {
-                module: pending.module,
-                span: pending.span,
-            };
+            let site = ModuleSite::new(pending.module, pending.span);
             let shares = |bound: &Bound| {
                 bound.member == member
                     && bound.reach == pending.reach
@@ -146,10 +143,7 @@ impl Checker<'_> {
                 }
                 _ => self.tag(pending.label, pending.identity.into_iter().collect()),
             };
-            let at = ModuleSite {
-                module: pending.module,
-                span: pending.span,
-            };
+            let at = ModuleSite::new(pending.module, pending.span);
             self.unify_at(pending.module, pending.span, &expected_type, &pending.ty)
                 .map_err(|error| self.explain_recorded(error, at, None))?;
         }

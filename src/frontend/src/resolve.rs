@@ -1311,7 +1311,7 @@ fn resolve_clause(
     {
         let name = ids.symbols.text(name).to_owned();
         let warning = Warning::UnusedBinding { name, kind };
-        ids.warnings.add(ModuleSite { module, span }, warning);
+        ids.warnings.add(ModuleSite::new(module, span), warning);
     }
     Ok(clauses)
 }

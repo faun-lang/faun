@@ -307,10 +307,7 @@ impl Elaborator<'_> {
         let arithmetic = t::Arithmetic {
             operator,
             sides: [left, right],
-            at: ModuleSite {
-                module: self.module,
-                span,
-            },
+            at: ModuleSite::new(self.module, span),
             ty: (!self.is_generic).then_some(ty),
             value: self.value,
         };

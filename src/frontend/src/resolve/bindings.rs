@@ -231,10 +231,7 @@ impl ClauseResolver<'_> {
             binding.local == local && self.symbols.text(binding.name) == name
         };
         if let Some(binding) = self.bound.pop_if(itself) {
-            let at = ModuleSite {
-                module: self.module,
-                span: binding.span.through(read.0),
-            };
+            let at = ModuleSite::new(self.module, binding.span.through(read.0));
             let name = name.to_owned();
             self.warnings.add(at, Warning::SelfBinding { name });
         }
@@ -248,10 +245,7 @@ impl ClauseResolver<'_> {
         }
         let in_braces = self.names_in_braces(body);
         for binding in unused {
-            let at = ModuleSite {
-                module: self.module,
-                span: binding.span,
-            };
+            let at = ModuleSite::new(self.module, binding.span);
             let name = self.symbols.text(binding.name).to_owned();
             let kind = if in_braces.contains(&binding.name) {
                 UnusedBinding::InBraces

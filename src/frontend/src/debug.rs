@@ -128,10 +128,7 @@ fn expr(expression: &mut h::Expr, module: ModuleId, written: &mut DebugBinding, 
     if !written.is_named_by(head) {
         return;
     }
-    let at = ModuleSite {
-        module,
-        span: head.span,
-    };
+    let at = ModuleSite::new(module, head.span);
     cx.warnings.add(at, Warning::LeftInDbg);
     let [value] = arguments.as_slice() else {
         let is_builder = cx.sites.is_build(expression.site);
@@ -173,7 +170,7 @@ fn miscounted(name: Span, arguments: &[h::Expr], is_builder: bool, module: Modul
     if is_builder {
         return calls::miscounted_builder(Some("dbg"), 1).at(module, name);
     }
-    let at = |span| ModuleSite { module, span };
+    let at = |span| ModuleSite::new(module, span);
     let extra: Vec<_> = (arguments.iter().skip(1))
         .map(|argument| at(argument.span))
         .collect();

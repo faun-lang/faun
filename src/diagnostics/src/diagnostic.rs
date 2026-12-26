@@ -217,6 +217,13 @@ pub struct ModuleSite {
     pub span: Span,
 }
 
+impl ModuleSite {
+    #[must_use]
+    pub const fn new(module: crate::ModuleId, span: Span) -> Self {
+        Self { module, span }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SiteLabel {
     pub site: ModuleSite,

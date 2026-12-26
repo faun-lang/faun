@@ -112,10 +112,7 @@ impl Checker<'_> {
                 && span.start <= numeral.span.start
                 && numeral.span.end <= span.end
         })?;
-        let at = ModuleSite {
-            module,
-            span: decimal.span,
-        };
+        let at = ModuleSite::new(module, decimal.span);
         let other = match self.work.causes.get(&at) {
             Some(Cause::Equal(_, other)) => *other,
             _ => self.right_operand(at)?,
@@ -143,10 +140,7 @@ impl Checker<'_> {
     fn right_operand(&self, left: ModuleSite) -> Option<TypedSpan> {
         self.work.pending_methods.iter().find_map(|pending| {
             let places = pending.places.as_ref()?;
-            let written = ModuleSite {
-                module: pending.module,
-                span: places.receiver,
-            };
+            let written = ModuleSite::new(pending.module, places.receiver);
             (places.same_operands && written == left).then(|| TypedSpan {
                 span: places.arguments[0],
                 ty: pending.arguments[0],
@@ -173,10 +167,7 @@ impl Checker<'_> {
     /// error then marks that use.
     fn misplaced_numeral(&self, numeral: &PendingNumeral, ty: Ty) -> PassError {
         let shown = show(ty, &self.names);
-        let at = ModuleSite {
-            module: numeral.module,
-            span: numeral.span,
-        };
+        let at = ModuleSite::new(numeral.module, numeral.span);
         if let Some(used) = self.carried(at, ty) {
             let error = numerals::carried_mismatch(&shown).at(at.module, used);
             let at = ModuleSite { span: used, ..at };
@@ -218,10 +209,7 @@ impl Checker<'_> {
         &mut self,
         numeral: &PendingNumeral,
     ) -> Result<(), PassError> {
-        let at = ModuleSite {
-            module: numeral.module,
-            span: numeral.span,
-        };
+        let at = ModuleSite::new(numeral.module, numeral.span);
         let ty = self.env.infer.resolve(numeral.ty);
         let float = match ty.view() {
             View::Named(name, []) => self.prelude.floats.iter().find(|float| float.ty == name),

@@ -77,7 +77,7 @@ pub(crate) fn warn(program: &h::Program, entrances: &Entrances, cx: &mut Context
         let name = cx.symbols.spelling(name).to_owned();
         let start = usize::try_from(span.start).expect("u32 fits usize");
         let span = Span::new(start, start + name.len());
-        let at = ModuleSite { module, span };
+        let at = ModuleSite::new(module, span);
         cx.warnings.add(at, Warning::UnusedDefinition { name });
     }
 }

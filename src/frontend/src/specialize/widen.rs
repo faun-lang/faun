@@ -69,7 +69,7 @@ impl Specializer<'_> {
         if (given == target && !branches) || given == Type::empty() {
             return Ok(self.expr(module, value, substitution)?);
         }
-        let at = |kind| Expr::new(ModuleSite { module, span }, target, kind);
+        let at = |kind| Expr::new(ModuleSite::new(module, span), target, kind);
         match &value.kind {
             t::ExprKind::Construct(name, fields) => {
                 if let Some(types) = target.fields_of(*name, &self.data, self.symbols)?
@@ -134,7 +134,7 @@ impl Specializer<'_> {
             return Ok(value);
         }
         Ok(Expr::new(
-            ModuleSite { module, span },
+            ModuleSite::new(module, span),
             target,
             ExprKind::Widen(Box::new(value)),
         ))
@@ -215,7 +215,7 @@ impl Specializer<'_> {
             },
             instance: Instance::Written,
         };
-        self.request_from(key.clone(), ModuleSite { module, span })?;
+        self.request_from(key.clone(), ModuleSite::new(module, span))?;
         Ok(ExprKind::DirectCall(key, arguments))
     }
 
@@ -309,10 +309,7 @@ impl Specializer<'_> {
         let outer = self.answer.replace(signature.result);
         let specialized = self.widened(module, body, substitution, signature.result);
         self.answer = outer;
-        let written = ModuleSite {
-            module,
-            span: body.span,
-        };
+        let written = ModuleSite::new(module, body.span);
         let rows = self.rows(written, patterns, &signature.parameters, None)?;
         Ok(ExprKind::Lambda(
             site,

@@ -495,10 +495,7 @@ struct PendingMethod {
 
 impl PendingMethod {
     const fn at(&self) -> ModuleSite {
-        ModuleSite {
-            module: self.module,
-            span: self.span,
-        }
+        ModuleSite::new(self.module, self.span)
     }
 
     /// Whether the program writes the member's name. It does not write the name

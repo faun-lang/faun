@@ -98,10 +98,7 @@ impl Scope {
     ) {
         let tree = &module.syntax.tree;
         let mut warn = |name: s::Name, provides| {
-            let at = ModuleSite {
-                module: module.id,
-                span: name.0,
-            };
+            let at = ModuleSite::new(module.id, name.0);
             let name = name.text(source).to_owned();
             warnings.add_unused_import(at, name, provides);
         };

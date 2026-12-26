@@ -650,7 +650,7 @@ impl Checker<'_> {
         let places = pending.places.as_ref()?;
         let is_numeral = |span| {
             let module = pending.module;
-            self.is_numeral(ModuleSite { module, span })
+            self.is_numeral(ModuleSite::new(module, span))
         };
         let result = std::iter::once(places.receiver)
             .chain(places.arguments.iter().copied())

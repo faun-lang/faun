@@ -82,10 +82,7 @@ fn callback_agrees(function: &n::Function, at: usize, symbols: &Symbols) -> Resu
     let (mark, span) = match (declared, marked.next()) {
         (Some((Arrow::Pure, span)), Some((clause, effect))) => {
             let error = effects::wrong_arrow(source_name(symbols, effect.name)).at(module, span);
-            let named = ModuleSite {
-                module,
-                span: parameter_span(clause, at),
-            };
+            let named = ModuleSite::new(module, parameter_span(clause, at));
             return Err(effects::named_as_effect(error, named));
         }
         (Some((Arrow::Effect, span)), _) => (CallbackMark::Type, span),
@@ -102,10 +99,10 @@ fn callback_agrees(function: &n::Function, at: usize, symbols: &Symbols) -> Resu
     let Some(clause) = unmarked else {
         return Ok(());
     };
-    let marked = ModuleSite { module, span };
+    let marked = ModuleSite::new(module, span);
     let span = parameter_span(clause, at);
     Err(effects::unmarked_callback(
-        ModuleSite { module, span },
+        ModuleSite::new(module, span),
         mark,
         marked,
     ))

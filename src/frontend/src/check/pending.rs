@@ -213,7 +213,7 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         let Some(bounds) = self.env.bounds.get(&definition).cloned() else {
             self.work.component_uses.push(ComponentUse {
-                site: ModuleSite { module, span },
+                site: ModuleSite::new(module, span),
                 definition,
             });
             return Ok(());
@@ -235,7 +235,7 @@ impl Checker<'_> {
                 bound.member,
                 definition,
                 &required_ty,
-                ModuleSite { module, span },
+                ModuleSite::new(module, span),
             )?
             else {
                 continue;
@@ -363,7 +363,7 @@ impl Checker<'_> {
             .into_iter()
             .collect();
         if !unknown.is_empty() {
-            let at = ModuleSite { module, span };
+            let at = ModuleSite::new(module, span);
             self.work.held_uses.push(HeldUse { value, at, unknown });
         }
     }
@@ -565,10 +565,7 @@ impl Checker<'_> {
                 .iter()
                 .find(|literal| !literal.resolved && literal.sign == sign && undecided(literal.ty));
             if let Some(literal) = written {
-                let site = ModuleSite {
-                    module: literal.module,
-                    span: literal.span,
-                };
+                let site = ModuleSite::new(literal.module, literal.span);
                 return Some(DefaultCandidate {
                     site,
                     written: site,
@@ -587,10 +584,7 @@ impl Checker<'_> {
                         && undecided(method.receiver)
                 });
             if let Some(method) = conversion {
-                let site = ModuleSite {
-                    module: method.module,
-                    span: method.span,
-                };
+                let site = ModuleSite::new(method.module, method.span);
                 return Some(DefaultCandidate {
                     site,
                     written: method.origin.unwrap_or(site),

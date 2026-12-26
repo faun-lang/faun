@@ -28,10 +28,7 @@ impl Specializer<'_> {
             self.answer
         };
         let body = self.body(module, &clause.body, substitution, target)?;
-        let site = ModuleSite {
-            module,
-            span: clause.span,
-        };
+        let site = ModuleSite::new(module, clause.span);
         let rows = self.rows(site, &clause.patterns, parameters, guard.as_ref())?;
         let clauses = rows
             .into_iter()
@@ -274,7 +271,7 @@ impl Specializer<'_> {
         let mut joined = conditions.next()?;
         for condition in conditions {
             let both = ExprKind::Connective(Connective::And, Box::new(joined), Box::new(condition));
-            joined = Expr::new(ModuleSite { module, span }, bool_ty, both);
+            joined = Expr::new(ModuleSite::new(module, span), bool_ty, both);
         }
         Some(joined)
     }
@@ -296,10 +293,7 @@ impl Specializer<'_> {
         substitution: &HashMap<TypeVariable, Type>,
     ) -> Result<Expr, PassError> {
         self.specialized(module, expression, substitution)
-            .or_defect_at(ModuleSite {
-                module,
-                span: expression.span,
-            })
+            .or_defect_at(ModuleSite::new(module, expression.span))
     }
 
     fn specialized(
@@ -333,7 +327,7 @@ impl Specializer<'_> {
                     signature: ty.into_signature()?,
                     instance: Instance::Written,
                 };
-                self.request_from(key.clone(), ModuleSite { module, span })?;
+                self.request_from(key.clone(), ModuleSite::new(module, span))?;
                 ExprKind::Function(key, Callable)
             }
             t::ExprKind::Constructor(name) => {
@@ -451,7 +445,7 @@ impl Specializer<'_> {
             }
             t::ExprKind::Is(value, pattern) => {
                 let value = self.expr(module, value, substitution)?;
-                let site = ModuleSite { module, span };
+                let site = ModuleSite::new(module, span);
                 let rows = self.guarded_rows(site, pattern, value.ty, None)?;
                 ExprKind::Is(Box::new(value), rows)
             }
@@ -470,7 +464,7 @@ impl Specializer<'_> {
                 ExprKind::Return(Box::new(self.returned(module, value, substitution)?))
             }
         };
-        Ok(Expr::new(ModuleSite { module, span }, ty, kind))
+        Ok(Expr::new(ModuleSite::new(module, span), ty, kind))
     }
 
     /// Specializes a match. If `target` is given, each arm's value is widened
@@ -492,7 +486,7 @@ impl Specializer<'_> {
                 .as_ref()
                 .map(|guard| self.expr(module, guard, substitution))
                 .transpose()?;
-            let site = ModuleSite { module, span };
+            let site = ModuleSite::new(module, span);
             let rows = self.guarded_rows(site, &arm.pattern, value.ty, guard.as_ref())?;
             let body = match target {
                 Some(target) => self.widened(module, &arm.body, substitution, target)?,

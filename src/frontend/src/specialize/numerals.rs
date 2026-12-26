@@ -25,7 +25,7 @@ impl<'a> Specializer<'a> {
                 _ => None,
             }
             .ok_or_else(|| {
-                self.not_numeric(ty, NumeralForm::Decimal, ModuleSite { module, span })
+                self.not_numeric(ty, NumeralForm::Decimal, ModuleSite::new(module, span))
             })?;
             let literal =
                 crate::blessed::decimal(numeral.magnitude.clone(), scale, numeral.sign, float);
@@ -52,9 +52,9 @@ impl<'a> Specializer<'a> {
         numeral: IntegerLiteral,
         ty: Type,
     ) -> Result<Expr, PassError> {
-        let kind = self
-            .numeral_type(ty)
-            .ok_or_else(|| self.not_numeric(ty, NumeralForm::Whole, ModuleSite { module, span }))?;
+        let kind = self.numeral_type(ty).ok_or_else(|| {
+            self.not_numeric(ty, NumeralForm::Whole, ModuleSite::new(module, span))
+        })?;
         if numeral.notation == Notation::Character {
             crate::blessed::character(&numeral.magnitude, kind, self.prelude)
                 .map_err(|failure| failure.at(module, span))?;
@@ -167,7 +167,7 @@ impl<'a> Specializer<'a> {
         literal: &LiteralExpr,
         expected: Type,
     ) -> Result<Expr, PassError> {
-        let site = ModuleSite { module, span };
+        let site = ModuleSite::new(module, span);
         let kind = match literal {
             LiteralExpr::Narrowed {
                 from_nat,
@@ -234,7 +234,7 @@ impl<'a> Specializer<'a> {
                 ExprKind::DirectCall(key, arguments)
             }
         };
-        Ok(Expr::new(ModuleSite { module, span }, expected, kind))
+        Ok(Expr::new(ModuleSite::new(module, span), expected, kind))
     }
 
     /// Returns a literal for the value in the `Ok` that `from_nat` returns for
@@ -250,7 +250,7 @@ impl<'a> Specializer<'a> {
         }: Conversion<'_>,
         expected: Type,
     ) -> Result<LiteralExpr, PassError> {
-        let site = ModuleSite { module, span };
+        let site = ModuleSite::new(module, span);
         match self.converted(site, from_nat, written, expected)? {
             Narrowed::Value(value) => Ok(value),
             Narrowed::Rejected(result) => {

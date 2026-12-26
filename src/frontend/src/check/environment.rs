@@ -63,7 +63,7 @@ impl<'a> Checker<'a> {
             let module = function.module;
             self.env
                 .defined
-                .insert(function.name, super::ModuleSite { module, span });
+                .insert(function.name, super::ModuleSite::new(module, span));
         }
         Ok(())
     }
@@ -492,10 +492,7 @@ impl<'a> Checker<'a> {
         } else {
             return Ok(());
         };
-        let site = super::ModuleSite {
-            module,
-            span: Span::default(),
-        };
+        let site = super::ModuleSite::new(module, Span::default());
         Err(defect(format!("the prelude does not define `{missing}`")).at(site))
     }
 }

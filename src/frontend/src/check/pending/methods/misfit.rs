@@ -54,10 +54,7 @@ impl Checker<'_> {
         }
         let (at, parameter, parameters, reason) = match misfit {
             CallMismatch::Defect(rule) => {
-                return defect(rule).at(ModuleSite {
-                    module,
-                    span: pending.span,
-                });
+                return defect(rule).at(ModuleSite::new(module, pending.span));
             }
             CallMismatch::Argument {
                 at,
@@ -312,7 +309,7 @@ impl Checker<'_> {
                 .iter()
                 .zip(extra)
                 .map(|(&span, ty)| ExtraArgument {
-                    at: ModuleSite { module, span },
+                    at: ModuleSite::new(module, span),
                     ty: ty.clone(),
                 })
                 .collect();
@@ -336,10 +333,7 @@ impl Checker<'_> {
             start: member.end,
             end: pending.span.end,
         };
-        let list = ModuleSite {
-            module,
-            span: parenthesized,
-        };
+        let list = ModuleSite::new(module, parenthesized);
         missing_after(error, Some(list), &places.arguments)
     }
 
@@ -407,10 +401,7 @@ impl Checker<'_> {
             && is_function(taken_second);
         is_swapped.then(|| {
             calls::lambda_last(
-                ModuleSite {
-                    module: pending.module,
-                    span: places.arguments[0],
-                },
+                ModuleSite::new(pending.module, places.arguments[0]),
                 self.symbols.text(pending.name),
                 places.arguments[1],
             )

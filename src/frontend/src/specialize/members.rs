@@ -80,7 +80,7 @@ impl Specializer<'_> {
         name: Symbol,
         arguments: Vec<Expr>,
     ) -> Result<ExprKind, PassError> {
-        let site = ModuleSite { module, span };
+        let site = ModuleSite::new(module, span);
         let key = if let Some((receiver, rest)) = arguments.split_first() {
             let types: Vec<_> = rest.iter().map(|arg| arg.ty).collect();
             self.method_key(name, receiver.ty, &types, ty)
