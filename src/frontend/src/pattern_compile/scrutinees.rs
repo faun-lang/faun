@@ -603,17 +603,17 @@ fn settled(part: &mut Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) {
     ) {
         return;
     }
+    bind_local(part, bindings, fresh);
+}
+
+/// Allocate synthetic locals downward from the end of the index space.
+fn bind_local(part: &mut Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) {
     let local = LocalId(u32::MAX - *fresh);
     *fresh += 1;
-    let read = Expr {
-        module: part.module,
-        span: part.span,
-        ty: part.ty,
-        kind: ExprKind::Local(local),
-    };
+    let kind = std::mem::replace(&mut part.kind, ExprKind::Local(local));
     bindings.push(d::Binding {
         pattern: Pattern::Bind(local),
-        value: std::mem::replace(part, read),
+        value: Expr { kind, ..*part },
     });
 }
 
@@ -633,6 +633,16 @@ fn lifted(
         }
         return lifted(block.result, bindings, fresh, symbols);
     }
+    let branch = |result: Expr, fresh: &mut u32| {
+        let body = d::Body {
+            bindings: Vec::new(),
+            result,
+        };
+        Expr {
+            kind: ExprKind::Block(Box::new(hoisted(body, fresh, symbols))),
+            ..expression
+        }
+    };
     let mut extract = |inner: Expr| lifted(inner, bindings, fresh, symbols);
     let kind = match expression.kind {
         ExprKind::Block(_) => unreachable!("taken out above"),
@@ -695,16 +705,8 @@ fn lifted(
             if within.is_empty() {
                 ExprKind::Connective(connective, Box::new(left), Box::new(rest))
             } else {
-                let decided = LocalId(u32::MAX - *fresh);
-                *fresh += 1;
-                let read = Expr {
-                    kind: ExprKind::Local(decided),
-                    ..left
-                };
-                bindings.push(d::Binding {
-                    pattern: Pattern::Bind(decided),
-                    value: left,
-                });
+                let mut read = left;
+                bind_local(&mut read, bindings, fresh);
                 let block = |bindings, result: Expr| Expr {
                     module: result.module,
                     span: result.span,
@@ -717,18 +719,7 @@ fn lifted(
                     Connective::And => (undecided, settled),
                     Connective::Or => (settled, undecided),
                 };
-                let local = LocalId(u32::MAX - *fresh);
-                *fresh += 1;
-                bindings.push(d::Binding {
-                    pattern: Pattern::Bind(local),
-                    value: Expr {
-                        module: expression.module,
-                        span: expression.span,
-                        ty: expression.ty,
-                        kind: ExprKind::If(Box::new(read), Box::new(yes), Box::new(no)),
-                    },
-                });
-                ExprKind::Local(local)
+                ExprKind::If(Box::new(read), Box::new(yes), Box::new(no))
             }
         }
         ExprKind::Widen(value) => ExprKind::Widen(Box::new(extract(*value))),
@@ -751,32 +742,11 @@ fn lifted(
                 },
                 condition => extract(condition),
             };
-            let branch = |branch: Expr, fresh: &mut u32| {
-                let body = d::Body {
-                    bindings: Vec::new(),
-                    result: branch,
-                };
-                Expr {
-                    module: expression.module,
-                    span: expression.span,
-                    ty: expression.ty,
-                    kind: ExprKind::Block(Box::new(hoisted(body, fresh, symbols))),
-                }
-            };
-            let yes = branch(*yes, fresh);
-            let no = branch(*no, fresh);
-            let local = LocalId(u32::MAX - *fresh);
-            *fresh += 1;
-            bindings.push(d::Binding {
-                pattern: Pattern::Bind(local),
-                value: Expr {
-                    module: expression.module,
-                    span: expression.span,
-                    ty: expression.ty,
-                    kind: ExprKind::If(Box::new(condition), Box::new(yes), Box::new(no)),
-                },
-            });
-            ExprKind::Local(local)
+            ExprKind::If(
+                Box::new(condition),
+                Box::new(branch(*yes, fresh)),
+                Box::new(branch(*no, fresh)),
+            )
         }
         // Lift the scrutinee ahead of the match and leave each arm's bindings
         // in its own block.
@@ -784,57 +754,21 @@ fn lifted(
             let value = extract(*value);
             let arms = arms
                 .into_iter()
-                .map(|arm| {
-                    let body = d::Body {
-                        bindings: Vec::new(),
-                        result: arm.body,
-                    };
-                    d::Arm {
-                        rows: arm.rows,
-                        body: Expr {
-                            module: expression.module,
-                            span: expression.span,
-                            ty: expression.ty,
-                            kind: ExprKind::Block(Box::new(hoisted(body, fresh, symbols))),
-                        },
-                    }
+                .map(|arm| d::Arm {
+                    rows: arm.rows,
+                    body: branch(arm.body, fresh),
                 })
                 .collect();
-            let local = LocalId(u32::MAX - *fresh);
-            *fresh += 1;
-            bindings.push(d::Binding {
-                pattern: Pattern::Bind(local),
-                value: Expr {
-                    module: expression.module,
-                    span: expression.span,
-                    ty: expression.ty,
-                    kind: ExprKind::Match(Box::new(value), arms),
-                },
-            });
-            ExprKind::Local(local)
+            ExprKind::Match(Box::new(value), arms)
         }
-        ExprKind::Try(value) => {
-            let value = extract(*value);
-            // Allocate synthetic locals downward from the end of the index
-            // space.
-            let local = LocalId(u32::MAX - *fresh);
-            *fresh += 1;
-            bindings.push(d::Binding {
-                pattern: Pattern::Bind(local),
-                value: Expr {
-                    module: expression.module,
-                    span: expression.span,
-                    ty: expression.ty,
-                    kind: ExprKind::Try(Box::new(value)),
-                },
-            });
-            ExprKind::Local(local)
-        }
+        ExprKind::Try(value) => ExprKind::Try(Box::new(extract(*value))),
     };
-    Expr {
-        module: expression.module,
-        span: expression.span,
-        ty: expression.ty,
-        kind,
+    let mut result = Expr { kind, ..expression };
+    if matches!(
+        result.kind,
+        ExprKind::Try(_) | ExprKind::If(..) | ExprKind::Match(..)
+    ) {
+        bind_local(&mut result, bindings, fresh);
     }
+    result
 }
