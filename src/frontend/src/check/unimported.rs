@@ -1,7 +1,7 @@
 //! Report a tag or a word that was meant as a constructor the module has not
 //! imported.
 
-use super::{Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, n, show};
+use super::{Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, show};
 use crate::ast::Span;
 use crate::diagnostic::Message;
 use crate::unimported::{Access, UnimportedConstructor};
@@ -140,7 +140,7 @@ impl Checker<'_> {
             return error;
         };
         let visible = &self.program.visible_constructors[&module];
-        let declared: Vec<Symbol> = constructor_names(data).collect();
+        let declared: Vec<Symbol> = data.constructor_names().collect();
         if declared.iter().all(|name| visible.contains(name)) {
             let names: Vec<_> = declared
                 .iter()
@@ -192,7 +192,7 @@ impl Checker<'_> {
         };
         let visible = &self.program.visible_constructors[&module];
         let owned = tags.iter().find_map(|(tag, _)| {
-            constructor_names(data)
+            data.constructor_names()
                 .any(|found| {
                     self.symbols.spelling(found) == self.symbols.text(*tag)
                         && visible.contains(&found)
@@ -251,7 +251,8 @@ impl Checker<'_> {
         };
         tags.iter().all(|(tag, _)| {
             let spelled = self.symbols.text(*tag);
-            constructor_names(data).any(|found| self.symbols.spelling(found) == spelled)
+            data.constructor_names()
+                .any(|found| self.symbols.spelling(found) == spelled)
         })
     }
 
@@ -306,11 +307,6 @@ impl Checker<'_> {
                 Access::Sealed { .. } => None,
             })
     }
-}
-
-pub(super) fn constructor_names(data: &n::Data) -> impl Iterator<Item = Symbol> {
-    let declared = data.constructors.iter().map(|found| found.name);
-    declared.chain(data.wrapper.iter().map(|wrapper| wrapper.constructor))
 }
 
 /// Returns whether two closed rows have the same tags. This also finds rows

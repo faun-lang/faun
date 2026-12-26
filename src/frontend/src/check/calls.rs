@@ -7,7 +7,6 @@ use super::{
 use crate::ast::Arrow;
 use crate::ast::Span;
 use crate::check::components::binary_member;
-use crate::check::unimported::constructor_names;
 use crate::diagnostic::{HasAdvice, Message, Rewrite, defect};
 use crate::spelling::{self, closest};
 use crate::unimported::UnimportedConstructor;
@@ -938,7 +937,9 @@ impl Checker<'_> {
         let declared = self.declaration(owner)?;
         let spelled = self.symbols.text(tag);
         let missing = !declared.constructors.is_empty()
-            && constructor_names(declared).all(|name| self.symbols.spelling(name) != spelled);
+            && declared
+                .constructor_names()
+                .all(|name| self.symbols.spelling(name) != spelled);
         missing.then_some(MissingConstructor::Undeclared { owner, tag })
     }
 
@@ -959,7 +960,9 @@ impl Checker<'_> {
     /// keep its constructors private.
     fn similar_constructor(&self, module: ModuleId, owner: Symbol, tag: Symbol) -> Option<&str> {
         let visible = &self.program.visible_constructors[&module];
-        let constructors: Vec<&str> = constructor_names(self.declaration(owner)?)
+        let constructors: Vec<&str> = self
+            .declaration(owner)?
+            .constructor_names()
             .filter(|name| visible.contains(name))
             .map(|name| self.symbols.spelling(name))
             .collect();
