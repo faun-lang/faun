@@ -285,20 +285,12 @@ impl Fusion<'_> {
         if !self.takes_part(id) {
             return None;
         }
-        let body = self.program.function(id).body()?;
-        let walk::TopMatch {
-            subject: list,
-            arms,
-        } = walk::top_match(self.program, body)?;
+        let input = walk::spine(self.program, id)?;
+        let list = input.subject;
         let params = self.program.params(id);
-        let SequenceConstructors {
-            empty,
-            push,
-            recursive,
-        } = walked(self.program, params[list])?;
         let arity = params.len();
-        let [nil_arm, push_arm] = walk::split_arms(self.program, arms, empty, push)?;
-        let (mut acc, ended) = match self.program.expr(nil_arm.body.tail) {
+        let nil = input.done.body;
+        let (mut acc, ended) = match self.program.expr(nil.tail) {
             Expr::Atom(Atom(acc)) => (acc.index(), None),
             Expr::Call(reverse, args) => {
                 let [Atom(acc), Atom(onto)] = self.program.operands(args)?;
@@ -311,11 +303,11 @@ impl Fusion<'_> {
         // element.
         if acc >= arity && self.runs.is_some_and(|runs| runs.contains(&id)) {
             let (reverse, _) = ended?;
-            if !self.reversal(reverse) || self.reads_after(nil_arm.body, arity, acc) != 1 {
+            if !self.reversal(reverse) || self.reads_after(nil, arity, acc) != 1 {
                 return None;
             }
             let built = sequence::sequence(self.program, self.program.function(id).result)?;
-            let binding = walk::bound(self.program, nil_arm.body, arity, acc)?;
+            let binding = walk::bound(self.program, nil, arity, acc)?;
             let (ctor, fields) = self.program.expr(binding).construction()?;
             if ctor != built.push {
                 return None;
@@ -329,13 +321,13 @@ impl Fusion<'_> {
         if let Some((reverse, onto)) = ended {
             let ends = self.reversal(reverse)
                 || self.recognised.sequence(reverse) == Some(SequenceOperation::Prepend);
-            let onto = walk::bound(self.program, nil_arm.body, arity, onto.index())?;
+            let onto = walk::bound(self.program, nil, arity, onto.index())?;
             if !ends || self.program.constructor_of(onto) != Some(built.empty) {
                 return None;
             }
         }
-        let push_body = push_arm.body;
-        let fields = self.program.fields(push).len();
+        let push_body = input.step.body;
+        let fields = self.program.fields(input.step.ctor).len();
         let mut recursive_paths = Vec::new();
         let mut stops = StopCount {
             accumulator: acc,
@@ -359,7 +351,7 @@ impl Fusion<'_> {
         } in &recursive_paths
         {
             let args = self.program.atoms(args);
-            exact &= args[list].0.index() == arity + recursive && args[acc].0.index() != acc;
+            exact &= args[list].0.index() == arity + input.recursive && args[acc].0.index() != acc;
             if args[acc].0.index() == acc {
                 continue;
             }
@@ -378,7 +370,7 @@ impl Fusion<'_> {
                 return None;
             }
         }
-        let reads = self.reads(push_body, acc) + self.reads(nil_arm.body, acc);
+        let reads = self.reads(push_body, acc) + self.reads(nil, acc);
         (append_paths > 0 && reads == recursive_paths.len() + stops.paths + 1).then_some(Producer {
             list,
             acc,
@@ -591,7 +583,7 @@ impl Fusion<'_> {
     }
 
     fn fuse_pair(&mut self, producer: FnId, consumer: FnId, pair: &mut Pair) {
-        let p_body = self.program.function(producer).body().expect("a producer");
+        let input = walk::spine(self.program, producer).expect("a producer");
         let mut step = self.consumers[&consumer].expect("a consumer").step;
         // In the fused step, the producer's work comes before the consumer
         // tests whether its state is final. Move that test to the front here,
@@ -608,19 +600,13 @@ impl Fusion<'_> {
         ) {
             step.item = item;
         }
-        let walk::TopMatch { arms: p_arms, .. } =
-            walk::top_match(self.program, p_body).expect("a producer's match");
-        let SequenceConstructors { empty, push, .. } =
-            walked(self.program, self.program.params(producer)[pair.list])
-                .expect("a list or a number");
-        let [_, p_step] = walk::split_arms(self.program, p_arms, empty, push).expect("two arms");
         self.add_continuations(producer, pair, step.item, step.recursive);
-        let mut arms = self.program.arms(p_arms).to_vec();
+        let mut arms = self.program.arms(input.arms).to_vec();
         for arm in &mut arms {
-            arm.body = if arm.ctor == empty {
+            arm.body = if arm.ctor == input.done.ctor {
                 self.finish(pair, arm.body, step)
             } else {
-                self.step(pair, p_step, step)
+                self.step(pair, input.step, step)
             };
         }
         let arms = self.program.terms.store_arms(&arms);
@@ -1441,27 +1427,6 @@ impl Fusion<'_> {
                 }
                 _ => false,
             })
-    }
-}
-
-fn walked(program: &Program, ty: TypeId) -> Option<SequenceConstructors> {
-    match super::type_shape(program, ty) {
-        TypeShape::Natural {
-            empty,
-            push,
-            recursive,
-        }
-        | TypeShape::Sequence {
-            empty,
-            push,
-            recursive,
-            ..
-        } => Some(SequenceConstructors {
-            empty,
-            push,
-            recursive,
-        }),
-        _ => None,
     }
 }
 

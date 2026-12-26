@@ -3,7 +3,7 @@
 
 use crate::{
     Body, Bounds, Expr, FnId, Program, ResultField, ReturnedPiece, SequenceOperation, TypeId,
-    TypeShape, recognised::Recognised, single_field, type_shape, walk,
+    TypeShape, recognised::Recognised, single_field, walk,
 };
 
 #[derive(Debug, Default)]
@@ -160,7 +160,7 @@ fn forwarded(program: &Program, body: Body, params: usize, lengths: &[Lengths]) 
 
 fn simplify(program: &Program, id: FnId, result: TypeId, piece: &ReturnedPiece) -> Option<Piece> {
     let input = program.params(id)[piece.parameter];
-    if !is_counted_list(program, input) {
+    if !matches!(program.bare_shape(input)?, TypeShape::Sequence { .. }) {
         return None;
     }
     let field = if transparent(program, result, &piece.fields) {
@@ -204,16 +204,6 @@ fn transparent(program: &Program, ty: TypeId, path: &[ResultField]) -> bool {
     }
 }
 
-fn is_counted_list(program: &Program, mut ty: TypeId) -> bool {
-    for _ in 0..program.types().len() {
-        match single_field(program, ty) {
-            Some(inner) => ty = inner.field,
-            None => return crate::sequence::sequence(program, ty).is_some(),
-        }
-    }
-    false
-}
-
 fn constructors(program: &Program, result: TypeId) -> Vec<(usize, usize)> {
     program
         .ctors(result)
@@ -234,36 +224,20 @@ fn constructors(program: &Program, result: TypeId) -> Vec<(usize, usize)> {
 // Other recursive calls build separate lists.
 fn counted(p: &Program, id: FnId, known: &Recognised) -> Option<Piece> {
     let params = p.params(id);
-    let input = walk::top_match(p, p.function(id).body()?)?;
-    let count = input.subject;
-    let (TypeShape::Natural {
-        empty,
-        push,
-        recursive,
-    }
-    | TypeShape::Sequence {
-        empty,
-        push,
-        recursive,
-        ..
-    }) = type_shape(p, params[count])
-    else {
-        return None;
-    };
-    let [done, step] = walk::split_arms(p, input.arms, empty, push)?;
-    let (constructor, fields) = p.expr(done.body.tail).construction()?;
+    let input = walk::spine(p, id)?;
+    let (constructor, fields) = p.expr(input.done.body.tail).construction()?;
     let proof = Step {
         id,
-        count,
-        rest: params.len() + recursive,
+        count: input.subject,
+        rest: params.len() + input.recursive,
         known,
     };
     proof.output(
         p,
         constructor,
         fields,
-        step.body,
-        params.len() + p.fields(push).len(),
+        input.step.body,
+        params.len() + p.fields(input.step.ctor).len(),
     )
 }
 

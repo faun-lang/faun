@@ -11,7 +11,7 @@
 
 use super::{
     Arm, Atom, Body, Deferred, Expr, ExprId, FnId, Fusion, OriginalCall, Pair, Producer, Scope,
-    but, copy, walk, walked,
+    but, copy, walk,
 };
 use crate::Range;
 
@@ -66,13 +66,10 @@ impl Fusion<'_> {
         }
         let p = &*self.program;
 
-        let walk::TopMatch {
-            subject: list,
-            arms,
-        } = walk::top_match(p, p.function(id).body()?)?;
-        let input = walked(p, p.params(id)[list])?;
-        let [end, step] = walk::split_arms(p, arms, input.empty, input.push)?;
-        let (reverse, acc) = self.segment_end(id, end.body)?;
+        let input = walk::spine(p, id)?;
+        let list = input.subject;
+        let step = input.step;
+        let (reverse, acc) = self.segment_end(id, input.done.body)?;
         if acc == list {
             return None;
         }
@@ -94,7 +91,7 @@ impl Fusion<'_> {
                 acc,
                 exact: false,
             },
-            arms,
+            arms: input.arms,
             step,
             segment,
             forward: reverse.is_none(),
@@ -141,9 +138,7 @@ impl Fusion<'_> {
             return None;
         }
         let p = &*self.program;
-        let input = walked(p, p.params(inner)[producer.list])?;
-        let arms = walk::top_match(p, p.function(inner).body()?)?.arms;
-        let [_, item] = walk::split_arms(p, arms, input.empty, input.push)?;
+        let item = walk::spine(p, inner)?.step;
         let (again, tail) = p.expr(item.body.tail).call()?;
         let at = p.atoms(tail).get(producer.acc)?.0.index();
         let push = walk::bound(

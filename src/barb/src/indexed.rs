@@ -348,25 +348,17 @@ impl Indexed<'_> {
         }
         let program = &*self.program;
         let body = program.function(id).body()?;
-        let params = program.params(id);
-        let arity = params.len();
-        let walk::TopMatch {
-            subject: count,
-            arms,
-        } = walk::top_match(program, body)?;
-        let TypeShape::Natural { empty, push, .. } = type_shape(program, params[count]) else {
-            return None;
-        };
-        let [zero, step] = walk::split_arms(program, arms, empty, push)?;
-        let Atom(acc) = program.expr(zero.body.tail).atom()?;
+        let arity = program.params(id).len();
+        let (count, [zero, step]) = walk::countdown(program, id, body)?;
+        let Atom(acc) = program.expr(zero.tail).atom()?;
         let acc = acc.index();
         if acc >= arity || acc == count {
             return None;
         }
-        let producer = self.stepped(id, step.body, count, acc)?;
+        let producer = self.stepped(id, step, count, acc)?;
         // The accumulator and the rest must not be read anywhere else, and the
         // count must not be read at all.
-        let reads = |level| walk::reads(program, walk::within(program, step.body), level);
+        let reads = |level| walk::reads(program, walk::within(program, step), level);
         (reads(acc) == 1 && reads(arity) == 1 && reads(count) == 0).then_some(producer)
     }
 
@@ -742,18 +734,10 @@ struct Countdown {
 /// Finds a walk that counts one parameter down to zero and only calls itself in
 /// tail position.
 fn countdown(p: &Program, reader: FnId, body: Body) -> Option<Countdown> {
-    let params = p.params(reader);
-    let arity = params.len();
-    let walk::TopMatch {
-        subject: count,
-        arms,
-    } = walk::top_match(p, body)?;
-    let TypeShape::Natural { empty, push, .. } = type_shape(p, params[count]) else {
-        return None;
-    };
-    let [_, step] = walk::split_arms(p, arms, empty, push)?;
+    let arity = p.params(reader).len();
+    let (count, [_, step]) = walk::countdown(p, reader, body)?;
     // A match with a single arm can't end the loop early, so look through it.
-    let mut tail = step.body.tail;
+    let mut tail = step.tail;
     while let Expr::Match(_, arms) = p.expr(tail) {
         let [only] = p.arms(arms) else { return None };
         tail = only.body.tail;
@@ -767,8 +751,5 @@ fn countdown(p: &Program, reader: FnId, body: Body) -> Option<Countdown> {
     {
         return None;
     }
-    Some(Countdown {
-        step: step.body,
-        args: actual,
-    })
+    Some(Countdown { step, args: actual })
 }

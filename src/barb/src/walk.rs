@@ -5,7 +5,7 @@
 //! can use these functions. It then doesn't have to walk the arms of matches
 //! itself.
 
-use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range};
+use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, TypeShape};
 
 /// Returns every expression in `roots` and in the arms of their matches, at any
 /// depth. A match comes before its arms, and everything else is in program
@@ -77,6 +77,53 @@ pub(super) fn top_match(program: &Program, body: Body) -> Option<TopMatch> {
         subject: on.index(),
         arms,
     })
+}
+
+/// The initial match of a walk over a list or a natural number. Keep the
+/// original arm order for rewriting, and identify the base and step by tag.
+pub(super) struct Spine {
+    pub(super) subject: usize,
+    pub(super) arms: Range,
+    pub(super) done: Arm,
+    pub(super) step: Arm,
+    pub(super) recursive: usize,
+}
+
+pub(super) fn spine(p: &Program, id: FnId) -> Option<Spine> {
+    let TopMatch { subject, arms } = top_match(p, p.function(id).body()?)?;
+    let (TypeShape::Natural {
+        empty,
+        push,
+        recursive,
+    }
+    | TypeShape::Sequence {
+        empty,
+        push,
+        recursive,
+        ..
+    }) = super::type_shape(p, p.params(id)[subject])
+    else {
+        return None;
+    };
+    let [done, step] = split_arms(p, arms, empty, push)?;
+    Some(Spine {
+        subject,
+        arms,
+        done,
+        step,
+        recursive,
+    })
+}
+
+/// A match on a natural parameter, with the zero case first. The caller
+/// checks how the successor arm uses the predecessor.
+pub(super) fn countdown(p: &Program, id: FnId, body: Body) -> Option<(usize, [Body; 2])> {
+    let TopMatch { subject, arms } = top_match(p, body)?;
+    let (zero, succ) = super::arithmetic::natural(p, p.params(id)[subject])?;
+    Some((
+        subject,
+        split_arms(p, arms, zero, succ)?.map(|arm| arm.body),
+    ))
 }
 
 /// Returns the arms for `first` and `second`, in that order. Returns `None` if
