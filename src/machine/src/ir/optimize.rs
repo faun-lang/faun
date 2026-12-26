@@ -235,7 +235,7 @@ pub(crate) fn pass_names() -> impl Iterator<Item = &'static str> {
     named(SHAPES)
         .chain(named(REDUCTION))
         .chain(ROUNDS.map(|(name, _)| name))
-        .chain(["reduce", "accumulate", "signed-words"])
+        .chain(["flat-rows", "reduce", "accumulate", "signed-words"])
 }
 
 /// Optimizes a program that has been validated.
@@ -296,6 +296,13 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
         }
         watch(name, &program);
     }
+    if program.word().bits() == 64
+        && let Some(flat) = super::flat_rows::flatten(&program, machine.longest_list)
+    {
+        program = flat;
+        is_written_out = true;
+    }
+    watch("flat-rows", &program);
     if is_written_out {
         for (name, pass) in REDUCTION {
             if repeat_after_writing_out(name, program.word().bits()) {

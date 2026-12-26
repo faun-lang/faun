@@ -93,6 +93,49 @@ fn a_row_needs_a_start_only_if_it_can_shift() {
     }
 }
 
+/// Read across the rows in reverse order, including an out-of-bounds
+/// column and an empty row in the triangular case.
+#[test]
+fn indexed_rows_share_storage() {
+    for (width, change, buffers, expected) in [
+        ("n", "", 1, "294"),
+        ("24", "", 1, "294"),
+        ("y", "", 2, "198"),
+        ("n", ".set(1, U32.wrap(900))", 0, "1128"),
+    ] {
+        let source = format!(
+            r"
+            main!(host) -> (
+              n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(256).min(8192)
+              rows = List.range(n).map(|y| List.range({width}).map(|x| U32.wrap(y * 13 + x)))
+              total = List.range(n).fold(0, |s, i|
+                s + rows.get(n - 1 - i).ok_or([]){change}.get(i).ok_or(U32.wrap(0)).to_nat()
+              )
+              host.println!(total.inspect())
+              host.exit!(0)
+            )
+            "
+        );
+        let package = Package::new("indexed-rows", &source);
+        let entry = package.entry();
+        for target in ["x86_64-linux", "aarch64-macos"] {
+            let command = ["emit", "machine", "--after=flat-rows", "--target", target];
+            let ir = faun(&command, &entry, &[], b"");
+            assert_eq!(ir.status, Some(0), "{}", ir.stderr);
+            assert_eq!(
+                ir.stdout.matches("buffer_room ").count(),
+                buffers,
+                "{target} {width} {change}"
+            );
+        }
+        for (n, total) in [("0", "0"), ("1", "0"), ("7", expected)] {
+            let run = faun(&["run", "--target=x86_64-linux"], &entry, &[n], b"");
+            assert_eq!(run.status, Some(0), "{}", run.stderr);
+            assert_eq!(run.stdout.trim_end(), total, "{width} {change} {n}");
+        }
+    }
+}
+
 /// Two lists of the same type in one record. The numbers in `powers` grow
 /// without limit, and those in `columns` stay below a thousand.
 const BESIDE: &str = r#"
