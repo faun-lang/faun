@@ -153,9 +153,19 @@ fn solve_within(numeric: &Numeric, walks: usize) -> Result<Solution, NotSettled>
     // Narrowing can recover bounds lost to widening, such as a divisor's
     // upper bound on the remainder. Keep the climb itself for fallback.
     climbed.phase = Phase::Narrowing;
-    let (mut stored, _) = narrow(numeric, &plan, &climbed, NARROWINGS);
+    let (mut stored, settled) = narrow(numeric, &plan, &climbed, NARROWINGS);
+    // A walk apart needs a first call from outside the countdown. Without
+    // one, specialization would repeat the pass that just settled.
+    let candidates = || {
+        let walks = plan.walked.borrow();
+        walks
+            .iter()
+            .flatten()
+            .any(|walk| walk.result.found.can_specialize)
+    };
     stored.phase = Phase::Specializing;
-    if let Some(mut specialized) = specialized(numeric, &plan, &stored)
+    if (!settled || candidates())
+        && let Some(mut specialized) = specialized(numeric, &plan, &stored)
         && let Some(solution) = finished(numeric, &plan, &mut specialized, LastWalk::Checked)
     {
         return Ok(solution);
@@ -325,12 +335,18 @@ fn agree<T: Eq>(seen: &mut bool, value: &mut Option<T>, next: Option<T>) {
 /// What each definition is passed and returns, by its general entry and
 /// result and each walk apart, and whether it counts down.
 fn summaries(plan: &Plan, stored: &Propagation, apart: Vec<SpecializedCall>) -> Solution {
+    let mut starts = plan.started.borrow_mut();
     let mut parameter_bounds: Vec<Option<Vec<Bounds>>> = stored
         .entries
         .iter()
         .enumerate()
         .map(|(at, entry)| {
-            let InitialState::Reachable { state, .. } = started(&plan.layouts[at], entry)? else {
+            let initial = starts[at]
+                .take()
+                .filter(|cached| cached.entry == *entry)
+                .map(|cached| cached.state)
+                .or_else(|| started(&plan.layouts[at], entry))?;
+            let InitialState::Reachable { state, .. } = initial else {
                 return None;
             };
             let mut values = state.values.to_vec();
@@ -1021,10 +1037,16 @@ impl Plan {
         stored: &Propagation,
         last: LastWalk,
     ) -> Option<Rc<CachedWalk>> {
-        if last == LastWalk::Trusted || !self.reads[at].entries.is_empty() {
+        if last == LastWalk::Trusted {
             return None;
         }
-        self.last_walk(at, stored)
+        let cached = self.last_walk(at, stored)?;
+        if !self.reads[at].entries.is_empty()
+            && (stored.phase != Phase::Narrowing || cached.result.found.can_specialize)
+        {
+            return None;
+        }
+        Some(cached)
     }
 
     fn keep(&self, at: usize, kept: Rc<Kept>) {
@@ -1828,7 +1850,7 @@ fn once(numeric: &Numeric, plan: &Plan, stored: &mut Propagation, at: usize) -> 
     }
     let mut arguments = Vec::new();
     let keep = !stored.terms.is_empty() && !plan.reads.is_empty();
-    let record = (keep && plan.reads[at].entries.is_empty()).then_some(&mut arguments);
+    let record = keep.then_some(&mut arguments);
     let Some(walked) = walk(numeric, plan, stored, at, record) else {
         return Vec::new();
     };
@@ -1904,7 +1926,8 @@ fn walk_narrowing(
         return Some(last);
     }
     let mut arguments = Vec::new();
-    let record = plan.reads[at].entries.is_empty().then_some(&mut arguments);
+    let record = (stored.phase == Phase::Narrowing || plan.reads[at].entries.is_empty())
+        .then_some(&mut arguments);
     let WalkResult { computed, found } = walk(numeric, plan, stored, at, record)?;
     let kept = Rc::new(CachedWalk {
         phase: stored.phase,
@@ -2093,6 +2116,8 @@ enum RecordedBounds {
 struct Found {
     /// An unreached operand made this walk depend on widening rules.
     widening_only: bool,
+    /// A call could start a separate walk in the specialization pass.
+    can_specialize: bool,
     /// What the definition's answer was built as, where every way it is
     /// made is seen.
     result_shape: Option<Rc<Record>>,

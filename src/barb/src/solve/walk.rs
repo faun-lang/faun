@@ -1235,15 +1235,14 @@ impl FunctionWalk<'_> {
         args: &[Var],
         stored: &[Bounds],
     ) -> Option<(Bounds, Option<Rc<Record>>)> {
-        // Specialize after the general result has settled so narrowing discards
-        // only unreachable results.
-        if self.phase != Phase::Specializing {
-            return None;
-        }
         // If the joined result already fits in half a word, specialization has
         // little to gain.
         let counted = &self.counts_down[callee];
         if counted.is_empty() {
+            return None;
+        }
+        // Only a call already being walked apart can specialize itself.
+        if callee == self.id && self.context.is_none() {
             return None;
         }
         // The budget cannot prevent specialization of a call outside the
@@ -1273,6 +1272,10 @@ impl FunctionWalk<'_> {
             counted.iter().any(|&at| small(at))
         };
         if !goes || (self.budget.get() == 0 && !forced) {
+            return None;
+        }
+        if self.phase != Phase::Specializing {
+            self.found.can_specialize = true;
             return None;
         }
         self.plan.specialized_sites.borrow_mut()[self.site] = true;

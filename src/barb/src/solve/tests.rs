@@ -1483,9 +1483,16 @@ fn final_walk_rechecks_calls_that_can_specialize() {
     let plan = Plan::new(&program);
     let mut stored = Propagation::start(&program, &plan, program.terms);
     stored.phase = Phase::Narrowing;
-    walk_narrowing(&program, &plan, &stored, 0).unwrap();
-    assert!(plan.last_walk(0, &stored).is_some());
+    let first = walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    assert!(first.result.found.can_specialize);
     assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+
+    // A small general result rules out the first specialization.
+    stored.results[1] = Some(Bounds::at(1));
+    let last = walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    assert!(!last.result.found.can_specialize);
+    assert!(!last.arguments.is_empty());
+    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_some());
 }
 
 #[test]
