@@ -784,7 +784,7 @@ struct Specializer<'a> {
     package: &'a [ModuleId],
     prelude: &'a PreludeIds,
     members: &'a HashMap<(Symbol, Symbol), Symbol>,
-    definitions: HashMap<Symbol, &'a t::Function>,
+    definitions: Rc<HashMap<Symbol, &'a t::Function>>,
     data: HashMap<Symbol, Data>,
     work: worklist::Worklist,
     structural: HashMap<FunctionKey, ModuleSite>,

@@ -24,13 +24,15 @@ use faun_diagnostics::literals::{
 pub(crate) struct Narrowings<'a> {
     program: &'a t::Program,
     cx: &'a Context,
+    /// Specializing a conversion uses the same definitions as the caller.
+    pub(crate) definitions: Rc<HashMap<Symbol, &'a t::Function>>,
     /// An entry is `None` while its function is being compiled. Finding such an
     /// entry means that the conversion needs itself.
     compiled_functions: RefCell<HashMap<FunctionKey, Option<Rc<Narrowing>>>>,
-    results: RefCell<HashMap<(FunctionKey, BigUint), Narrowed>>,
 }
 
 struct Narrowing {
+    results: RefCell<HashMap<BigUint, Narrowed>>,
     evaluator: ConstEvaluator,
     function: FnId,
     constructors: HashMap<CtorId, Symbol>,
@@ -49,7 +51,7 @@ impl<'a> Narrowings<'a> {
             program,
             cx,
             compiled_functions: RefCell::default(),
-            results: RefCell::default(),
+            definitions: Rc::new(program.functions.iter().map(|f| (f.name, f)).collect()),
         }
     }
 
@@ -65,11 +67,10 @@ impl<'a> Narrowings<'a> {
         written: &BigUint,
         at: ModuleSite,
     ) -> Result<Narrowed, PassError> {
-        let cached = (key.clone(), written.clone());
-        if let Some(found) = self.results.borrow().get(&cached) {
+        let narrowing = self.narrowing(key, shown, at)?;
+        if let Some(found) = narrowing.results.borrow().get(written) {
             return Ok(found.clone());
         }
-        let narrowing = self.narrowing(key, shown, at)?;
         let constant = narrowing
             .evaluator
             .evaluate(narrowing.function, std::slice::from_ref(written))
@@ -96,7 +97,10 @@ impl<'a> Narrowings<'a> {
             }
             _ => Narrowed::Rejected(narrowing.shown(constant, self.cx)),
         };
-        self.results.borrow_mut().insert(cached, result.clone());
+        narrowing
+            .results
+            .borrow_mut()
+            .insert(written.clone(), result.clone());
         Ok(result)
     }
 
@@ -139,6 +143,7 @@ impl<'a> Narrowings<'a> {
         let evaluator = ConstEvaluator::new(lowered.program)
             .map_err(|error| defect(error.to_string()).at(at))?;
         Ok(Narrowing {
+            results: RefCell::default(),
             evaluator,
             function,
             constructors: lowered.constructors,

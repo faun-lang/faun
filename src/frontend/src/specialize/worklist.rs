@@ -140,11 +140,7 @@ impl<'a> Specializer<'a> {
             package: &cx.package,
             prelude: &cx.prelude,
             members: &program.members,
-            definitions: program
-                .functions
-                .iter()
-                .map(|function| (function.name, function))
-                .collect(),
+            definitions: Rc::clone(&narrowings.definitions),
             data: program.data.clone(),
             work: Worklist::default(),
             structural: HashMap::default(),
