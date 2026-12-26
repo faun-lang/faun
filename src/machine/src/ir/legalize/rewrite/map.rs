@@ -48,9 +48,7 @@ impl Pass<'_> {
     pub(super) fn map(&self, b: &mut Builder, body: RegionId, params: &[ValueId], map: &Map) {
         let source = self.source;
         let old = source.params(body);
-        for (&old, &new) in old.iter().zip(params) {
-            self.mapped(old, new);
-        }
+        self.bind(old, params);
         let input = BufferSlice::read(params);
         let zero = b.constant(Class::Word, 0);
         let empty = b.compare(Relation::Equal, input.len, zero);
@@ -85,12 +83,8 @@ impl Pass<'_> {
     }
 
     fn map_round(&self, b: &mut Builder, walk: &Walk, state: &[ValueId]) {
-        let original = self
-            .source
-            .values(self.source.region(walk.map.round).params);
-        for (&old, &new) in original.iter().zip(state) {
-            self.mapped(old, new);
-        }
+        let original = self.source.params(walk.map.round);
+        self.bind(original, state);
         let zero = b.constant(Class::Word, 0);
         let done = b.compare(Relation::Equal, state[2], zero);
         b.exit_if(done, |b| b.break_(&walk.map.outputs(state)));
@@ -104,35 +98,30 @@ impl Pass<'_> {
         let map = walk.map;
         let packed = self.shapes.packed(map.shape);
         for (op, results) in self.source.walk(map.step) {
-            let fresh = match *op {
+            match *op {
                 Op::BufferField { index, .. }
                     if walk.deferred[usize::try_from(index).expect("checked leaf index")]
-                        .is_some() =>
-                {
-                    continue;
-                }
+                        .is_some() => {}
                 Op::BufferField { index, .. } => {
                     let field = PackedField {
                         layout: packed,
                         index,
                     };
-                    vec![self.load_leaf(b, results[0], slot, field)]
+                    self.mapped(results[0], self.load_leaf(b, results[0], slot, field));
                 }
-                Op::Claim { value } if value == map.child || map.retained.contains(&value) => {
-                    continue;
-                }
+                Op::Claim { value } if value == map.child || map.retained.contains(&value) => {}
                 Op::Call { args, function, .. }
                     if self.source.values(args).first() == Some(&map.child) =>
                 {
-                    self.map_child(b, walk, function, self.source.values(args), results)
+                    self.bind(
+                        results,
+                        &self.map_child(b, walk, function, self.source.values(args), results),
+                    );
                 }
                 Op::BufferAppend { operands, .. } => {
-                    self.map_write(b, walk, slot, operands, results)
+                    self.bind(results, &self.map_write(b, walk, slot, operands, results));
                 }
                 _ => self.op(b, *op, results),
-            };
-            for (&old, new) in results.iter().zip(fresh) {
-                self.mapped(old, new);
             }
         }
         let end = self
@@ -220,14 +209,7 @@ impl Pass<'_> {
                     self.retained(b, self.source.class(value), value);
                 }
                 let saved = self.reload_unchanged(b, walk, slot, &old[3..]);
-                let appended = self.op(
-                    b,
-                    Op::BufferAppend {
-                        operands,
-                        shape: map.shape,
-                    },
-                    results,
-                );
+                let appended = self.insert(b, super::End::Back, operands, map.shape, results[0]);
                 for (value, previous) in saved.into_iter().rev() {
                     self.values[value.index()].set(Some(previous));
                 }

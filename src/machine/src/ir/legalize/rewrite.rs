@@ -417,6 +417,12 @@ impl Pass<'_> {
         BufferSlice::new(self.value(slice.buffer), start, len)
     }
 
+    fn bind(&self, old: &[ValueId], fresh: &[ValueId]) {
+        for (&old, &new) in old.iter().zip(fresh) {
+            self.mapped(old, new);
+        }
+    }
+
     fn mapped(&self, old: ValueId, new: ValueId) {
         assert!(
             self.values[old.index()].replace(Some(new)).is_none(),
@@ -884,7 +890,7 @@ impl Pass<'_> {
         operands: crate::ir::Range,
         shape: ShapeId,
         result: ValueId,
-    ) -> Vec<ValueId> {
+    ) -> [ValueId; 2] {
         let BufferInsertion { slice, fields } = BufferInsertion::read(self.source.values(operands));
         let root = slice.buffer;
         let mut sequence = self.slice(b, slice);
@@ -924,7 +930,7 @@ impl Pass<'_> {
         unique: bool,
         element: sequence::Element<'_>,
         claimed: &[ValueId],
-    ) -> Vec<ValueId> {
+    ) -> [ValueId; 2] {
         let sequences = self.sequence_library();
         let packed = element.packed;
         match end {
@@ -934,7 +940,7 @@ impl Pass<'_> {
                     .form
                     .read(b, room, packed, front, self.shapes.header.word_bits());
                 element.form.write(b, at, packed, claimed);
-                vec![room, front]
+                [room, front]
             }
             End::Back => {
                 let [room, start, at] = if unique {
@@ -943,7 +949,7 @@ impl Pass<'_> {
                     sequences.after(b, element, sequence)
                 };
                 Self::store_leaves(b, Payload::new(at, 0), packed, claimed);
-                vec![room, start]
+                [room, start]
             }
         }
     }
@@ -1286,7 +1292,7 @@ impl Pass<'_> {
         end: End,
         (shape, form): (ShapeId, super::ListForm),
         claimed: &[ValueId],
-    ) -> Vec<ValueId> {
+    ) -> [ValueId; 2] {
         let packed = self.shapes.packed(shape);
         self.record(b, Storage::ReservedWrite);
         let (front, at) = match end {
@@ -1299,7 +1305,7 @@ impl Pass<'_> {
         };
         let element = form.read(b, buffer, packed, at, self.shapes.header.word_bits());
         form.write(b, element, packed, claimed);
-        vec![buffer, front]
+        [buffer, front]
     }
 
     /// A fresh buffer of `count` copies of an element, as one fill: of a
@@ -1498,18 +1504,13 @@ impl Pass<'_> {
                 return;
             }
         }
-        let fresh = self.op(b, *op, results);
-        for (&old, new) in results.iter().zip(fresh) {
-            self.mapped(old, new);
-        }
+        self.op(b, *op, results);
     }
 
     fn enter(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
         let old = self.source.region(region);
         b.ends(old.termination);
-        for (&old, &new) in self.source.values(old.params).iter().zip(params) {
-            self.mapped(old, new);
-        }
+        self.bind(self.source.values(old.params), params);
         self.free_unused(b, region);
     }
 
@@ -1545,10 +1546,7 @@ impl Pass<'_> {
         b.in_place_of(place, |b| {
             for &at in &run.known {
                 let (op, results) = ops[at];
-                let fresh = self.op(b, *op, results);
-                for (&old, new) in results.iter().zip(fresh) {
-                    self.mapped(old, new);
-                }
+                self.op(b, *op, results);
             }
             self.record_change(b, Storage::Join, run.pieces[0].values[0]);
             self.emit_pieces(b, &run);
@@ -2317,8 +2315,9 @@ impl Pass<'_> {
         clippy::too_many_lines,
         reason = "exhaustive operation dispatch keeps scalar cloning beside each representation rewrite"
     )]
-    pub(super) fn op(&self, b: &mut Builder, op: Op, results: &[ValueId]) -> Vec<ValueId> {
+    fn op(&self, b: &mut Builder, op: Op, results: &[ValueId]) {
         let v = |old| self.value(old);
+        let bind = |fresh: &[ValueId]| self.bind(results, fresh);
         let result_class = || self.source.class(results[0]);
         let one = match op {
             Op::Constant { .. } | Op::NaturalConstant(_) if result_class() == Class::Natural => {
@@ -2408,26 +2407,26 @@ impl Pass<'_> {
                 self.difference(b, runs, count, shape)
             }
             // What it holds is released after it, as after any last use.
-            Op::Keep { .. } => return Vec::new(),
+            Op::Keep { .. } => return,
             Op::Claim { value } => {
                 self.retained(b, self.source.class(value), value);
-                return Vec::new();
+                return;
             }
             Op::Release { value } => {
                 if self.reserved.transferred.take() != Some(value) {
                     self.release_value(b, value);
                 }
-                return Vec::new();
+                return;
             }
             Op::BufferPush { operands, shape } => {
-                return self.insert(b, End::Front, operands, shape, results[0]);
+                return bind(&self.insert(b, End::Front, operands, shape, results[0]));
             }
             Op::BufferAppend { operands, shape } => {
-                return self.insert(b, End::Back, operands, shape, results[0]);
+                return bind(&self.insert(b, End::Back, operands, shape, results[0]));
             }
             Op::BufferReplace { operands, shape } => {
                 let write = BufferReplacement::read(self.source.values(operands));
-                return self.replace(b, write, shape, results[0]).to_vec();
+                return bind(&self.replace(b, write, shape, results[0]));
             }
             Op::BufferMove { operands, shape } => {
                 let operands = self.source.values(operands);
@@ -2435,10 +2434,12 @@ impl Pass<'_> {
                 let sequence = self.slice(b, BufferSlice::read(operands));
                 let [from, count, to] = [3, 4, 5].map(|at| word(b, v(operands[at])));
                 let element = self.element(operands[0], shape);
-                return self
-                    .sequence_library()
-                    .move_within(b, element, sequence, BufferMove::new(from, count, to))
-                    .to_vec();
+                return bind(&self.sequence_library().move_within(
+                    b,
+                    element,
+                    sequence,
+                    BufferMove::new(from, count, to),
+                ));
             }
             Op::BufferReserve { operands, shape } => {
                 let operands = self.source.values(operands);
@@ -2446,9 +2447,7 @@ impl Pass<'_> {
                 let sequence = self.slice(b, BufferSlice::read(operands));
                 let count = word(b, v(operands[3]));
                 let element = self.element(operands[0], shape);
-                return self
-                    .reserve(b, operands[0], element, sequence, count, End::Back)
-                    .to_vec();
+                return bind(&self.reserve(b, operands[0], element, sequence, count, End::Back));
             }
             Op::BufferPrepend { operands, shape } | Op::BufferExtend { operands, shape } => {
                 let operands = self.source.values(operands);
@@ -2464,7 +2463,7 @@ impl Pass<'_> {
                 } else {
                     sequences.prepend(b, element, first, then)
                 };
-                return joined.to_vec();
+                return bind(&joined);
             }
             Op::BufferConcat {
                 operands,
@@ -2473,7 +2472,7 @@ impl Pass<'_> {
                 ..
             } => {
                 self.record(b, Storage::Concat);
-                return vec![self.concat(b, operands, shape, format.dynamic(), results[0])];
+                self.concat(b, operands, shape, format.dynamic(), results[0])
             }
             Op::BufferField {
                 buffer,
@@ -2570,7 +2569,7 @@ impl Pass<'_> {
                 let operands = self.values(self.source.values(operands));
                 match b.block(block, &operands) {
                     Some(index) => index,
-                    None => return Vec::new(),
+                    None => return,
                 }
             }
             // A shift is never over a natural, so there is no helper for it
@@ -2610,7 +2609,7 @@ impl Pass<'_> {
                 value,
             } => {
                 b.store(width, v(address), offset, v(value));
-                return Vec::new();
+                return;
             }
             Op::Call {
                 function,
@@ -2621,16 +2620,17 @@ impl Pass<'_> {
                     && self.byte_borrows.contains(*result)
                 {
                     let data = v(self.source.values(operands)[0]);
-                    return vec![super::super::data_layout::ByteView::slice_base(b, data)];
+                    super::super::data_layout::ByteView::slice_base(b, data)
+                } else {
+                    return bind(&self.call(b, function, self.source.values(operands), results));
                 }
-                return self.call(b, function, self.source.values(operands), results);
             }
             Op::If {
                 condition,
                 then_region,
                 else_region,
             } => {
-                return self.branch(b, condition, [then_region, else_region], results);
+                return bind(&self.branch(b, condition, [then_region, else_region], results));
             }
             Op::Loop { initial, body } => {
                 let initial_roots = initial;
@@ -2652,11 +2652,11 @@ impl Pass<'_> {
                 let roots = self.source.values(initial_roots);
                 let initial = self.owned_on_entry(roots, b, body, initial);
                 let initial = self.reserved_on_entry(roots, b, body, initial);
-                return b.loop_(&initial, &self.classes(results), |b, params| {
+                return bind(&b.loop_(&initial, &self.classes(results), |b, params| {
                     self.region(b, body, params);
-                });
+                }));
             }
         };
-        vec![one]
+        self.mapped(results[0], one);
     }
 }
