@@ -582,21 +582,22 @@ impl Read {
                     };
                     self.region(source, function, body, state, next);
                 }
-                Op::Store { address, value, .. } => {
-                    // A store to a global uses its address, but doesn't count
-                    // as reading the global.
-                    if let Some(data) = self.address_of[address.index()] {
-                        next.stores.push(data);
-                    }
-                    self.values[address.index()] = true;
-                    self.read(value, next);
-                }
                 _ => self.instruction(source, op, results, next),
             }
         }
     }
 
     fn instruction(&mut self, source: &Program, op: &Op, results: &[ValueId], next: &mut Demands) {
+        if let Op::Store { address, value, .. } = *op {
+            // A store to a global uses its address, but doesn't count
+            // as reading the global.
+            if let Some(data) = self.address_of[address.index()] {
+                next.stores.push(data);
+            }
+            self.values[address.index()] = true;
+            self.read(value, next);
+            return;
+        }
         if let Op::Call { function, .. } = *op {
             let slots = source.function(function).returns.classes().range();
             next.returned.extend(
