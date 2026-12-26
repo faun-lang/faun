@@ -22,11 +22,11 @@ use crate::select::{
 use crate::system::{SYS_EXIT, SYS_SIGACTION, SYS_WRITE, SYS_WRITEV};
 use barb::float::Format;
 use faun_machine::ir::{Direction, Offset, Width};
+use faun_regalloc::FrameSlot;
 use faun_regalloc::FunctionId;
-use faun_regalloc::lowering::{Assigned, Side, Uses};
+use faun_regalloc::lowering::{Assigned, Frame, Side, Uses};
 use faun_regalloc::parallel_copy::{Move, MovePlan, Place};
 use faun_regalloc::selection::{Lends, Machine as _};
-use faun_regalloc::{FrameOrder, FrameSlot};
 
 type PlannedMove = Move<Reg>;
 
@@ -82,19 +82,6 @@ pub(super) fn lower(
 enum Keeping {
     Save,
     Restore,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Frame {
-    /// In words, at the bottom of the frame.
-    outgoing: u32,
-    /// In words, above the outgoing area.
-    locals: u32,
-    order: FrameOrder,
-    /// A multiple of 16.
-    bytes: u32,
-    /// The words of arguments in the caller's frame.
-    incoming: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -188,10 +175,12 @@ impl<'a> Lowering<'a> {
         self.tail_calls = self.tail_blocks();
         self.calls = self.calling_functions();
         self.saved = self.kept_for_callers(entry);
-        self.frames = self.layout_frames()?;
+        self.frames = self.code.frames(&self.saved, |words, _| {
+            words.next_multiple_of(2) * 8 < 1 << 24
+        })?;
         self.opened = self
             .code
-            .open_blocks(entry, |layout| self.needs_frame(layout));
+            .open_blocks(entry, &self.frames, |layout| self.needs_frame(layout));
         if let Some(slot) = self.selected.arguments {
             self.asm.data_address(ADDRESS_SCRATCH, slot);
             self.asm.store(MemWidth::B64, Reg::x(0), ADDRESS_SCRATCH, 0);
@@ -574,34 +563,8 @@ impl<'a> Lowering<'a> {
         found.min(width)
     }
 
-    fn layout_frames(&self) -> Result<Vec<Frame>, String> {
-        let areas = self.code.call_areas()?;
-        let orders = self.code.frame_orders(&self.saved);
-        let locals = self.code.locals();
-        areas
-            .iter()
-            .zip(orders)
-            .zip(locals)
-            .map(|((area, order), locals)| {
-                let locals = locals.div_ceil(8);
-                let words = u64::from(area.outgoing) + u64::from(locals) + u64::from(order.words());
-                let bytes = (words * 8).div_ceil(16) * 16;
-                if bytes >= 1 << 24 {
-                    return Err("aarch64 stack frame is too large".to_owned());
-                }
-                Ok(Frame {
-                    outgoing: area.outgoing,
-                    locals,
-                    order,
-                    bytes: u32::try_from(bytes).expect("a checked frame"),
-                    incoming: area.incoming,
-                })
-            })
-            .collect()
-    }
-
     fn frame_bytes(&self, owner: FunctionId) -> u32 {
-        self.frames[owner.index()].bytes
+        self.frames[owner.index()].words.next_multiple_of(2) * 8
     }
 
     fn can_tail_call(&self, label: Label) -> bool {
@@ -686,8 +649,7 @@ impl<'a> Lowering<'a> {
             .iter()
             .filter(|&&id| is_call(self.selected.instructions[id].opcode))
             .count();
-        self.frame_bytes(block.owner) == 0
-            || calls > usize::from(self.tail_calls[layout.block.index()])
+        calls > usize::from(self.tail_calls[layout.block.index()])
     }
 
     fn emit_stores(&mut self, point: Point) {

@@ -19,10 +19,10 @@ use crate::system::ProgramUses;
 use crate::system::{FMA, Raw, System};
 use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
 use faun_machine::ir::{Direction, Line, Offset, Program, ValueFacts, ValueId, Width};
-use faun_regalloc::lowering::{Assigned, Side, Uses};
+use faun_regalloc::FunctionId;
+use faun_regalloc::lowering::{Assigned, Frame, Side, Uses};
 use faun_regalloc::parallel_copy::{self, MovePlan};
 use faun_regalloc::selection::{Lends, Machine as _};
-use faun_regalloc::{FrameOrder, FunctionId};
 
 type Place = parallel_copy::Place<Reg>;
 type Move = parallel_copy::Move<Reg>;
@@ -140,24 +140,16 @@ struct Lowering<'a> {
     exit_epilogue: Option<Label>,
     final_block: Option<BlockId>,
     saved: Vec<Vec<Reg>>,
+    /// The outgoing call area starts at rsp, followed by allocator spill slots
+    /// and saved registers in their order, then the locals, so that the slots a
+    /// function touches most stay within a byte's reach of rsp. Incoming values
+    /// lie above this frame and the return address. No call area overlaps a
+    /// live spill or its caller's incoming area.
     frames: Vec<Frame>,
     opened: Vec<bool>,
     /// Whether the last call emitted passes the address of a local, so that
     /// it stays a call.
     lends_frame: bool,
-}
-
-/// The outgoing call area starts at rsp, followed by allocator spill slots
-/// and saved registers in their order, then the locals, so that the slots a
-/// function touches most stay within a byte's reach of rsp. Incoming values
-/// lie above this frame and the return address. No call area overlaps a
-/// live spill or its caller's incoming area.
-#[derive(Clone, Copy, Default)]
-struct Frame {
-    outgoing: u32,
-    order: FrameOrder,
-    words: u32,
-    incoming: u32,
 }
 
 impl<'a> Lowering<'a> {
@@ -207,10 +199,12 @@ impl<'a> Lowering<'a> {
     fn run(mut self, entry: FunctionId) -> Result<Allocated, String> {
         self.configure_program(entry);
         self.saved = self.code.kept_for_callers(entry);
-        self.frames = self.layout_frames()?;
-        self.opened = self.code.open_blocks(entry, |layout| {
-            self.frame(self.selected.blocks[layout.block].owner) == 0
-        });
+        // Include the return address, any chained frame pointer and the incoming area.
+        let above = u64::from(self.words_above_frame());
+        self.frames = self.code.frames(&self.saved, |words, incoming| {
+            (words + above + u64::from(incoming)) * 8 <= i32::MAX.cast_unsigned().into()
+        })?;
+        self.opened = self.code.open_blocks(entry, &self.frames, |_| false);
         let uses = ProgramUses {
             recursion: self.code.can_recurse(),
         };
@@ -523,37 +517,6 @@ impl<'a> Lowering<'a> {
         } else {
             Condition::Below
         }
-    }
-
-    /// A caller reuses one outgoing area for all its calls, and recursion gets
-    /// a separate area in each activation.
-    fn layout_frames(&self) -> Result<Vec<Frame>, String> {
-        let areas = self.code.call_areas()?;
-        let orders = self.code.frame_orders(&self.saved);
-        let locals = self.code.locals();
-        areas
-            .iter()
-            .zip(orders)
-            .zip(locals)
-            .map(|((area, order), locals)| {
-                let locals = locals.div_ceil(8);
-                let words = u64::from(area.outgoing) + u64::from(locals) + u64::from(order.words());
-                // The return address and a chained frame pointer sit above
-                // the local frame. The incoming area must fit too, not just
-                // the sub rsp immediate.
-                if (words + u64::from(self.words_above_frame()) + u64::from(area.incoming)) * 8
-                    > i32::MAX.cast_unsigned().into()
-                {
-                    return Err("x86 stack frame is too large".to_owned());
-                }
-                Ok(Frame {
-                    outgoing: area.outgoing,
-                    order,
-                    words: u32::try_from(words).expect("a checked frame"),
-                    incoming: area.incoming,
-                })
-            })
-            .collect()
     }
 
     fn frame(&self, owner: FunctionId) -> u32 {
