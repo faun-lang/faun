@@ -163,8 +163,8 @@ pub(super) struct Knowns {
 
 /// A function exit can occur inside a nested loop. A loop exit belongs
 /// only to its innermost loop.
-#[derive(Clone, Copy)]
-pub(super) enum Within {
+#[derive(Clone, Copy, Debug)]
+pub enum Within {
     Function,
     Loop,
 }
@@ -381,7 +381,8 @@ impl Program {
     }
 
     /// Lists the regions that can exit this function or loop, body first.
-    pub(super) fn regions(&self, body: RegionId, within: Within) -> Vec<RegionId> {
+    #[must_use]
+    pub fn regions(&self, body: RegionId, within: Within) -> Vec<RegionId> {
         let mut found = vec![body];
         let mut at = 0;
         while let Some(&region) = found.get(at) {
