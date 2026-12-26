@@ -718,7 +718,15 @@ fn has_function(ty: Type) -> bool {
 
 struct PatternTests<'a> {
     next: &'a mut u32,
-    tests: &'a mut Vec<Expr>,
+    tests: Vec<Expr>,
+}
+
+impl PatternTests<'_> {
+    const fn fresh(&mut self) -> h::LocalId {
+        let local = h::LocalId(*self.next);
+        *self.next = self.next.checked_add(1).expect("fewer than 2^32 locals");
+        local
+    }
 }
 
 struct Conversion<'a> {

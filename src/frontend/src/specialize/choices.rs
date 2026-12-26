@@ -25,21 +25,14 @@ impl Specializer<'_> {
         let mut next = self.test_locals;
         let mut rows = Vec::new();
         for row in t::Pattern::rows(patterns) {
-            let mut tests = Vec::new();
-            let patterns = row
-                .iter()
-                .zip(types)
-                .map(|(pattern, ty)| {
-                    let tested = PatternTests {
-                        next: &mut next,
-                        tests: &mut tests,
-                    };
-                    self.tested(site, pattern, *ty, tested)
-                })
-                .collect::<Result<_, _>>()?;
+            let mut row_tests = PatternTests {
+                next: &mut next,
+                tests: Vec::new(),
+            };
+            let patterns = self.tested_parts(site, &row, types, &mut row_tests)?;
             rows.push(ParameterRow {
                 patterns,
-                guard: self.joined(site.module, site.span, tests, guard.cloned()),
+                guard: self.joined(site.module, site.span, row_tests.tests, guard.cloned()),
             });
         }
         self.test_locals = next;

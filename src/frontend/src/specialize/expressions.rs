@@ -2,18 +2,8 @@ use super::{
     Arm, Body, Callable, Clause, Connective, Conversion, Expr, ExprKind, FunctionKey, HashMap,
     Instance, IntegerLiteral, LiteralExpr, LocateDefect, ModuleId, ModuleSite, Notation,
     NumeralType, ParameterRow, PassError, Pattern, PatternTests, Sign, Specializer, Split,
-    StepError, Symbol, Type, TypeKind, TypeVariable, convert_pattern, defect, h, t,
+    StepError, Symbol, Type, TypeKind, TypeVariable, convert_pattern, defect, t,
 };
-
-struct ConstructorPattern<'a> {
-    constructor: Symbol,
-    fields: Vec<PatternField<'a>>,
-}
-
-struct PatternField<'a> {
-    pattern: &'a t::Pattern,
-    ty: Type,
-}
 
 impl Specializer<'_> {
     /// Specializes a clause. A pattern with alternatives gives a clause for
@@ -32,20 +22,12 @@ impl Specializer<'_> {
             .transpose()?;
         // A value that already has the clause's result type doesn't need
         // widening.
-        let body = if clause.body.result.ty == clause.signature.result {
-            self.body(module, &clause.body, substitution)?
+        let target = if clause.body.result.ty == clause.signature.result {
+            None
         } else {
-            {
-                let written = &clause.body;
-                self.lines(
-                    module,
-                    &written.bindings,
-                    &written.result,
-                    substitution,
-                    self.answer,
-                )?
-            }
+            self.answer
         };
+        let body = self.body(module, &clause.body, substitution, target)?;
         let site = ModuleSite {
             module,
             span: clause.span,
@@ -63,23 +45,36 @@ impl Specializer<'_> {
         Ok(clauses.collect())
     }
 
+    pub(super) fn tested_parts(
+        &mut self,
+        site: ModuleSite,
+        patterns: &[t::Pattern],
+        types: &[Type],
+        row: &mut PatternTests<'_>,
+    ) -> Result<Vec<Pattern>, PassError> {
+        patterns
+            .iter()
+            .zip(types)
+            .map(|(pattern, ty)| self.tested(site, pattern, *ty, row))
+            .collect()
+    }
+
     /// Moves the tests of literals out of a pattern.
     ///
     /// A string literal or a range becomes a fresh local, and the test of that
     /// local is added to `tests`, which run before the clause's guard. A
     /// numeral of a word type becomes the pattern of its value.
-    pub(super) fn tested(
+    fn tested(
         &mut self,
         site: ModuleSite,
         pattern: &t::Pattern,
         ty: Type,
-        PatternTests { next, tests }: PatternTests<'_>,
+        row: &mut PatternTests<'_>,
     ) -> Result<Pattern, PassError> {
         let ModuleSite { module, span } = site;
         // Use the type's `compare` to test each written endpoint.
         if let t::Pattern::Range(start, end) = pattern {
-            let local = h::LocalId(*next);
-            *next = next.checked_add(1).expect("fewer than 2^32 locals");
+            let local = row.fresh();
             let subject = Expr {
                 module,
                 span,
@@ -97,7 +92,8 @@ impl Specializer<'_> {
                     },
                     ty,
                 )?;
-                tests.push(self.at_most(site, low, subject.clone(), ty)?);
+                row.tests
+                    .push(self.at_most(site, low, subject.clone(), ty)?);
             }
             if let Some(end) = end {
                 let high = self.natural_numeral(
@@ -110,7 +106,7 @@ impl Specializer<'_> {
                     },
                     ty,
                 )?;
-                tests.push(self.at_most(site, subject, high, ty)?);
+                row.tests.push(self.at_most(site, subject, high, ty)?);
             }
             return Ok(Pattern::Bind(local));
         }
@@ -153,8 +149,7 @@ impl Specializer<'_> {
             _ => None,
         };
         if let Some((literal, equals)) = literal {
-            let local = h::LocalId(*next);
-            *next = next.checked_add(1).expect("fewer than 2^32 locals");
+            let local = row.fresh();
             let value = self.literal(module, span, &literal, ty)?;
             let subject = Expr {
                 module,
@@ -167,7 +162,7 @@ impl Specializer<'_> {
                 .method_key(equals, ty, std::slice::from_ref(&ty), bool_ty)
                 .or_defect_at(site)?;
             self.work.add(key.clone());
-            tests.push(Expr {
+            row.tests.push(Expr {
                 module,
                 span,
                 ty: bool_ty,
@@ -175,19 +170,10 @@ impl Specializer<'_> {
             });
             return Ok(Pattern::Bind(local));
         }
-        let fields = match (pattern, ty.kind()) {
-            (t::Pattern::Constructor(constructor, fields), TypeKind::Named(..)) => {
-                let types = self
-                    .constructor_fields(*constructor, ty)
-                    .or_defect_at(site)?;
-                Some(ConstructorPattern {
-                    constructor: *constructor,
-                    fields: fields
-                        .iter()
-                        .zip(types)
-                        .map(|(pattern, ty)| PatternField { pattern, ty })
-                        .collect(),
-                })
+        Ok(match (pattern, ty.kind()) {
+            (t::Pattern::Constructor(name, fields), TypeKind::Named(..)) => {
+                let types = self.constructor_fields(*name, ty).or_defect_at(site)?;
+                Pattern::Constructor(*name, self.tested_parts(site, fields, &types, row)?)
             }
             (
                 t::Pattern::Tag(label, fields) | t::Pattern::Constructor(label, fields),
@@ -195,37 +181,16 @@ impl Specializer<'_> {
             ) => {
                 let types = tags
                     .iter()
-                    .find(|(found, _)| found == label)
-                    .map(|(_, types)| types.clone())
-                    .unwrap_or_default();
-                Some(ConstructorPattern {
-                    constructor: *label,
-                    fields: fields
-                        .iter()
-                        .zip(types)
-                        .map(|(pattern, ty)| PatternField { pattern, ty })
-                        .collect(),
-                })
+                    .find(|(name, _)| name == label)
+                    .map_or(&[][..], |(_, types)| types.as_slice());
+                Pattern::Constructor(*label, self.tested_parts(site, fields, types, row)?)
             }
-            _ => None,
-        };
-        if let Some(ConstructorPattern {
-            constructor,
-            fields,
-        }) = fields
-        {
-            let fields = fields
-                .into_iter()
-                .map(|PatternField { pattern, ty }| {
-                    self.tested(site, pattern, ty, PatternTests { next, tests })
-                })
-                .collect::<Result<_, _>>()?;
-            return Ok(Pattern::Constructor(constructor, fields));
-        }
-        Ok(match (pattern, ty.kind()) {
+            (t::Pattern::Tuple(members), TypeKind::Tuple(types)) => {
+                Pattern::Product(self.tested_parts(site, members, types, row)?)
+            }
             // `[*rest]` matches the whole list.
             (t::Pattern::List(elements, Some(rest)), _) if elements.is_empty() => {
-                self.tested(site, rest, ty, PatternTests { next, tests })?
+                self.tested(site, rest, ty, row)?
             }
             (t::Pattern::List(elements, rest), TypeKind::Named(_, arguments))
                 if arguments.len() == 1 =>
@@ -234,10 +199,10 @@ impl Specializer<'_> {
                 Pattern::List(
                     elements
                         .iter()
-                        .map(|item| self.tested(site, item, element, PatternTests { next, tests }))
+                        .map(|item| self.tested(site, item, element, row))
                         .collect::<Result<_, _>>()?,
                     rest.as_deref()
-                        .map(|rest| self.tested(site, rest, ty, PatternTests { next, tests }))
+                        .map(|rest| self.tested(site, rest, ty, row))
                         .transpose()?
                         .map(Box::new),
                 )
@@ -258,10 +223,10 @@ impl Specializer<'_> {
                     self.work.add(key.clone());
                 }
                 Pattern::Split(Box::new(Split {
-                    front: self.tested(site, front, ty, PatternTests { next, tests })?,
+                    front: self.tested(site, front, ty, row)?,
                     last: last
                         .iter()
-                        .map(|item| self.tested(site, item, element, PatternTests { next, tests }))
+                        .map(|item| self.tested(site, item, element, row))
                         .collect::<Result<_, _>>()?,
                     len,
                     take,
@@ -279,26 +244,13 @@ impl Specializer<'_> {
                             .ok_or_else(|| {
                                 defect("a record pattern names a field its type lacks").at(site)
                             })?;
-                        Ok((
-                            *name,
-                            self.tested(site, field, field_ty, PatternTests { next, tests })?,
-                        ))
+                        Ok((*name, self.tested(site, field, field_ty, row)?))
                     })
                     .collect::<Result<_, PassError>>()?,
             ),
-            (t::Pattern::Tuple(members), TypeKind::Tuple(types)) => Pattern::Product(
-                members
-                    .iter()
-                    .zip(types)
-                    .map(|(member, ty)| {
-                        self.tested(site, member, *ty, PatternTests { next, tests })
-                    })
-                    .collect::<Result<_, _>>()?,
-            ),
-            (t::Pattern::As(local, pattern), _) => Pattern::As(
-                *local,
-                Box::new(self.tested(site, pattern, ty, PatternTests { next, tests })?),
-            ),
+            (t::Pattern::As(local, pattern), _) => {
+                Pattern::As(*local, Box::new(self.tested(site, pattern, ty, row)?))
+            }
             _ => convert_pattern(pattern),
         })
     }
@@ -366,8 +318,9 @@ impl Specializer<'_> {
         module: ModuleId,
         body: &t::Body,
         substitution: &HashMap<TypeVariable, Type>,
+        target: Option<Type>,
     ) -> Result<Body, PassError> {
-        self.lines(module, &body.bindings, &body.result, substitution, None)
+        self.lines(module, &body.bindings, &body.result, substitution, target)
     }
 
     pub(super) fn expr(
@@ -391,9 +344,21 @@ impl Specializer<'_> {
     ) -> Result<Expr, StepError> {
         let ty = self.site_type(&expression.ty, substitution)?;
         let span = expression.span;
+        let each = |this: &mut Self, arguments: &[t::Expr]| {
+            arguments
+                .iter()
+                .map(|e| this.expr(module, e, substitution))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let fields = |this: &mut Self, fields: &[(Symbol, t::Expr)]| {
+            fields
+                .iter()
+                .map(|(name, value)| Ok((*name, this.expr(module, value, substitution)?)))
+                .collect::<Result<Vec<_>, PassError>>()
+        };
         let kind = match &expression.kind {
             t::ExprKind::Block(body) => {
-                ExprKind::Block(Box::new(self.body(module, body, substitution)?))
+                ExprKind::Block(Box::new(self.body(module, body, substitution, None)?))
             }
             t::ExprKind::Local(local) => ExprKind::Local(*local),
             t::ExprKind::Function(name) => {
@@ -412,51 +377,26 @@ impl Specializer<'_> {
                     ExprKind::Construct(*name, Vec::new())
                 }
             }
-            t::ExprKind::Construct(name, fields) => ExprKind::Construct(
-                *name,
-                fields
-                    .iter()
-                    .map(|e| self.expr(module, e, substitution))
-                    .collect::<Result<_, _>>()?,
-            ),
+            t::ExprKind::Construct(name, fields) => ExprKind::Construct(*name, each(self, fields)?),
             t::ExprKind::List(elements, rest) => ExprKind::List(
-                elements
-                    .iter()
-                    .map(|e| self.expr(module, e, substitution))
-                    .collect::<Result<_, _>>()?,
+                each(self, elements)?,
                 rest.as_deref()
                     .map(|rest| self.expr(module, rest, substitution).map(Box::new))
                     .transpose()?,
             ),
             t::ExprKind::Literal(literal) => return Ok(self.literal(module, span, literal, ty)?),
             t::ExprKind::Numeral(numeral) => return Ok(self.numeral(module, span, numeral, ty)?),
-            t::ExprKind::Record(fields) => ExprKind::Record(
-                fields
-                    .iter()
-                    .map(|(name, value)| Ok((*name, self.expr(module, value, substitution)?)))
-                    .collect::<Result<_, PassError>>()?,
-            ),
-            t::ExprKind::Update(base, fields) => ExprKind::Update(
+            t::ExprKind::Record(entries) => ExprKind::Record(fields(self, entries)?),
+            t::ExprKind::Update(base, entries) => ExprKind::Update(
                 Box::new(self.expr(module, base, substitution)?),
-                fields
-                    .iter()
-                    .map(|(name, value)| Ok((*name, self.expr(module, value, substitution)?)))
-                    .collect::<Result<_, PassError>>()?,
+                fields(self, entries)?,
             ),
-            t::ExprKind::Tuple(members) => ExprKind::Tuple(
-                members
-                    .iter()
-                    .map(|e| self.expr(module, e, substitution))
-                    .collect::<Result<_, _>>()?,
-            ),
+            t::ExprKind::Tuple(members) => ExprKind::Tuple(each(self, members)?),
             t::ExprKind::Lambda(patterns, body) => {
                 self.lambda(module, expression.site, patterns, body, substitution, ty)?
             }
             t::ExprKind::Call(head, arguments) => {
-                let arguments = arguments
-                    .iter()
-                    .map(|e| self.expr(module, e, substitution))
-                    .collect::<Result<_, _>>()?;
+                let arguments = each(self, arguments)?;
                 if let t::ExprKind::Function(name) = head.kind {
                     self.direct_call(module, head.span, name, arguments, ty)?
                 } else {
@@ -497,10 +437,7 @@ impl Specializer<'_> {
             t::ExprKind::Method(target, arguments) => {
                 self.exact(expression.site, ty)?;
                 let name = self.target_name(target, substitution)?;
-                let arguments = arguments
-                    .iter()
-                    .map(|e| self.expr(module, e, substitution))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let arguments = each(self, arguments)?;
                 self.method_call(module, span, ty, name, arguments)?
             }
             // Only the operators of `Bool` short-circuit. At another type, this

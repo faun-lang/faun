@@ -115,13 +115,7 @@ impl Specializer<'_> {
                 return Ok(at(kind));
             }
             t::ExprKind::Block(body) => {
-                let body = self.lines(
-                    module,
-                    &body.bindings,
-                    &body.result,
-                    substitution,
-                    Some(target),
-                )?;
+                let body = self.body(module, body, substitution, Some(target))?;
                 return Ok(at(ExprKind::Block(Box::new(body))));
             }
             t::ExprKind::Lambda(patterns, body)
