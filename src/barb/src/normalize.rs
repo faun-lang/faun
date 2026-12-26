@@ -996,7 +996,6 @@ impl Rewrite<'_> {
             ReverseOnto | Prepend if empty(0) => args[1],
             Prepend if empty(1) => args[0],
             Prepend => return self.one_joined(called, args, scope),
-            ReverseOnto => return self.short_reverse(called, args, scope),
             Drop if self.small(args[1]) == Some(0) => args[0],
             Drop | Take | Replace if empty(0) => args[0],
             Replace => return self.overwritten(called, args, scope),
@@ -1596,7 +1595,11 @@ impl Rewrite<'_> {
     }
 
     fn callee(&mut self, called: FnId, args: &[Atom]) -> Option<Body> {
-        if self.recognised.is_recognised(called) {
+        // Reversing onto an accumulator is itself a fold. Its body can
+        // be unfolded over a short input under the same limits.
+        if self.recognised.is_recognised(called)
+            && self.recognised.sequence(called) != Some(SequenceOperation::ReverseOnto)
+        {
             return None;
         }
         if self.inlining.as_ref()?.breaks_cycle(called) {

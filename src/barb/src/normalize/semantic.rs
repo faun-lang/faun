@@ -3,7 +3,7 @@ use super::{Again, Atom, Called, Expr, FnId, Rewrite, Scope, Step};
 use super::{Budget, FoldLimits};
 use crate::float::{Float, Format, Operation};
 use crate::recognised::Meaning;
-use crate::sequence::{self, SequenceConstructors};
+use crate::sequence;
 use crate::{
     Body, ConstId, Constant, ConstantView, CtorId, Program, SequenceOperation, TypeShape,
     type_shape, walk,
@@ -13,7 +13,6 @@ use crate::{
 const MAX_CALLS: usize = 9;
 
 struct FoldInput {
-    seq: SequenceConstructors,
     length: usize,
     known: bool,
 }
@@ -29,30 +28,6 @@ fn known_child<'a>(c: Constant<'a>, child: usize, budget: &mut Budget) -> Option
 }
 
 impl Rewrite<'_> {
-    /// Reverses a list of at most four constructed elements by building the
-    /// result directly. The elements are already evaluated, so effects keep
-    /// their order.
-    pub(super) fn short_reverse(
-        &mut self,
-        called: FnId,
-        args: &[Atom],
-        scope: &mut Scope,
-    ) -> Option<Atom> {
-        let ty = self.program.params(called)[0];
-        let (seq, elements) = self.short_sequence(args[0], ty, 4)?;
-        let SequenceConstructors {
-            push, recursive, ..
-        } = seq;
-        let mut result = args[1];
-        for element in elements {
-            let mut fields = [element; 2];
-            fields[recursive] = result;
-            let fields = self.store_operands(&fields);
-            result = self.push(Expr::Con(push, fields), scope);
-        }
-        Some(result)
-    }
-
     /// Turns a join with a list of one element into an append, which fusion can
     /// follow.
     ///
@@ -67,12 +42,16 @@ impl Rewrite<'_> {
         scope: &mut Scope,
     ) -> Option<Atom> {
         let list = self.program.params(called)[1];
-        let element = match self.known(args[1]) {
-            Some(known) => self.only_known(known, list, scope)?,
-            None if self.wrote(args[0]).is_some() => return None,
-            None => *self.short_sequence(args[1], list, 1)?.1.first()?,
-        };
         let seq = sequence::sequence(self.program, list)?;
+        let element = match self.written_as(args[1])? {
+            Expr::Static(id) => self.only_known(id, seq.recursive, scope)?,
+            Expr::Con(ctor, fields) if ctor == seq.push && self.wrote(args[0]).is_none() => {
+                let fields = self.program.atoms(fields);
+                self.empty(fields[seq.recursive], list)
+                    .then_some(fields[1 - seq.recursive])?
+            }
+            _ => return None,
+        };
         let ty = self.program.fields(seq.push)[1 - seq.recursive];
         let append =
             self.recognised
@@ -82,8 +61,7 @@ impl Rewrite<'_> {
 
     /// Returns the element of a known list of length one, unless the list is
     /// text.
-    fn only_known(&mut self, list: ConstId, ty: crate::TypeId, scope: &mut Scope) -> Option<Atom> {
-        let recursive = sequence::sequence(self.program, ty)?.recursive;
+    fn only_known(&mut self, list: ConstId, recursive: usize, scope: &mut Scope) -> Option<Atom> {
         let constant = self.program.constant(list);
         let ConstantView::Spine(spine) = constant.view() else {
             return None;
@@ -108,18 +86,23 @@ impl Rewrite<'_> {
         let root = args[input.subject];
         match type_shape(self.program, ty) {
             TypeShape::Natural { .. } => return None,
-            TypeShape::Sequence { .. } => {
-                let FoldInput { seq, length, known } = self.fold_input(root, ty)?;
-                let [done, step] = walk::split_arms(self.program, input.arms, seq.empty, seq.push)?;
+            TypeShape::Sequence {
+                empty,
+                push,
+                recursive,
+                ..
+            } => {
+                let FoldInput { length, known } = self.fold_input(root, empty, push, recursive)?;
+                let [done, step] = walk::split_arms(self.program, input.arms, empty, push)?;
                 let copies = std::iter::repeat_n(step.body, length.saturating_sub(1));
                 if !self.fold_base(done.body, known) || !self.fits_walk(called, length + 1, copies)
                 {
                     return None;
                 }
-                let rest = args.len() + seq.recursive;
+                let rest = args.len() + recursive;
                 match self.fold_calls(called, step.body, input.subject, rest)? {
                     1 => {}
-                    2 => body.tail = self.join_step(called, input, seq.push, args.len() + 2)?,
+                    2 => body.tail = self.join_step(called, input, push, args.len() + 2)?,
                     _ => return None,
                 }
             }
@@ -141,32 +124,42 @@ impl Rewrite<'_> {
             && inlining.fits_helpers(self.program, &self.recognised, copies)
     }
 
-    /// Returns the shape of a short list and whether each element is known.
-    /// A constant must also be small enough for `known_fields` to open it.
-    fn fold_input(&self, list: Atom, ty: crate::TypeId) -> Option<FoldInput> {
-        const LIMIT: usize = MAX_CALLS - 1;
-        if let Some(value) = self.known(list) {
-            let constant = self.program.constant(value);
-            let ConstantView::Spine(spine) = constant.view() else {
-                return None;
-            };
-            let length = usize::try_from(spine.length()).ok()?;
-            if constant.encoded_len() > super::LONG_REST || length > LIMIT {
-                return None;
+    /// Count the constructed prefix without collecting its elements. A
+    /// constant tail must be small enough for `known_fields` to open it.
+    fn fold_input(
+        &self,
+        mut list: Atom,
+        empty: CtorId,
+        push: CtorId,
+        recursive: usize,
+    ) -> Option<FoldInput> {
+        let mut known = true;
+        for length in 0..MAX_CALLS {
+            match self.written_as(list)? {
+                Expr::Con(ctor, _) if ctor == empty => return Some(FoldInput { length, known }),
+                Expr::Con(ctor, fields) if ctor == push => {
+                    let fields = self.program.atoms(fields);
+                    let element = fields[1 - recursive];
+                    known = known
+                        && (self.known(element).is_some()
+                            || self.wrote(element).and_then(|id| self.tag(id)).is_some());
+                    list = fields[recursive];
+                }
+                Expr::Static(value) => {
+                    let constant = self.program.constant(value);
+                    if constant.encoded_len() > super::LONG_REST {
+                        return None;
+                    }
+                    let ConstantView::Spine(spine) = constant.view() else {
+                        return None;
+                    };
+                    let length = length.checked_add(usize::try_from(spine.length()).ok()?)?;
+                    return (length < MAX_CALLS).then_some(FoldInput { length, known });
+                }
+                _ => return None,
             }
-            return Some(FoldInput {
-                seq: sequence::sequence(self.program, ty)?,
-                length,
-                known: true,
-            });
         }
-        let (seq, elements) = self.short_sequence(list, ty, LIMIT)?;
-        let length = elements.len();
-        let known = elements.into_iter().all(|element| {
-            self.known(element).is_some()
-                || self.wrote(element).and_then(|id| self.tag(id)).is_some()
-        });
-        Some(FoldInput { seq, length, known })
+        None
     }
 
     /// A fold returns its accumulator. A search can instead build a result
@@ -273,33 +266,6 @@ impl Rewrite<'_> {
                 .terms
                 .push(Expr::Match(Atom::at(input.subject), arms)),
         )
-    }
-
-    fn short_sequence(
-        &self,
-        mut rest: Atom,
-        ty: crate::TypeId,
-        limit: usize,
-    ) -> Option<(SequenceConstructors, Vec<Atom>)> {
-        let seq = sequence::sequence(self.program, ty)?;
-        let SequenceConstructors {
-            push, recursive, ..
-        } = seq;
-
-        let mut elements = Vec::new();
-        while !self.empty(rest, ty) {
-            if elements.len() == limit {
-                return None;
-            }
-            let (ctor, fields) = self.written_as(rest)?.construction()?;
-            if ctor != push {
-                return None;
-            }
-            let fields = self.program.atoms(fields);
-            elements.push(fields[1 - recursive]);
-            rest = fields[recursive];
-        }
-        Some((seq, elements))
     }
 
     fn float_bits(&self, atom: Atom) -> Option<u64> {

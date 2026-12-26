@@ -1674,7 +1674,7 @@ fn short_reversal_preserves_sharing_and_effects() {
     });
     let original = p.clone();
     p.set_entry(entry);
-    crate::normalize::identities(&mut p);
+    crate::normalize::inline_with_identities(&mut p, crate::InlineLimits::default());
     validate(&p).unwrap();
     assert!(!callees(&p, entry).contains(&w.reverse));
     for tail in [&[][..], &[1, 2, 3][..]] {
@@ -1685,6 +1685,31 @@ fn short_reversal_preserves_sharing_and_effects() {
         assert_eq!(run(&p, entry, args, &mut after), expected);
         assert_eq!(after, before);
         assert_eq!(after, vec![first, second, observe]);
+    }
+}
+
+#[test]
+fn a_reversal_counts_both_the_constructed_prefix_and_the_constant_tail() {
+    for tail_length in [7, 8] {
+        let (mut p, w) = walks();
+        let tail = w.list_of(&p, &vec![2; tail_length]);
+        let entry = p.declare("reverse", &[w.nat, w.list], w.list);
+        p.define(entry, |b, args| {
+            let id = b.value(w.list, &tail).unwrap();
+            let rest = b.known(id);
+            let list = b.con(w.cons, &[args[0], rest]);
+            b.call(w.reverse, &[list, args[1]])
+        });
+        p.set_entry(entry);
+        let original = p.clone();
+        crate::normalize::inline_with_identities(&mut p, crate::InlineLimits::default());
+        validate(&p).unwrap();
+        assert_eq!(callees(&p, entry).contains(&w.reverse), tail_length == 8);
+        let args = vec![crate::tests::nat(&p, w.nat, 4), w.list_of(&p, &[5, 6])];
+        assert_eq!(
+            run(&p, entry, args.clone(), &mut vec![]),
+            run(&original, entry, args, &mut vec![])
+        );
     }
 }
 
