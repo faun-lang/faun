@@ -408,6 +408,43 @@ impl Usage {
     }
 }
 
+/// The part of a function's liveness that other functions can observe.
+/// Return slots and globals are shared. Values and regions belong to one body.
+#[derive(Default)]
+struct Demands {
+    returned: Vec<usize>,
+    globals: Vec<DataId>,
+    stores: Vec<DataId>,
+    tails: Vec<FunctionId>,
+}
+
+impl Demands {
+    fn collect(&self, source: &Program, caller: Range, current: &Usage, next: &mut Usage) {
+        for &slot in &self.returned {
+            next.returned[slot] = true;
+        }
+        for &data in &self.globals {
+            next.globals[data.index()] = true;
+        }
+        // A function and its tail callee must return the same results.
+        for &callee in &self.tails {
+            let shared = source.function(callee).returns.classes();
+            for (called, own) in shared.range().zip(caller.range()) {
+                next.returned[called] |= current.returned[own];
+                next.returned[own] |= current.returned[called];
+            }
+        }
+    }
+
+    fn affected(&self, results: Range, current: &Usage, next: &Usage) -> bool {
+        current.returned[results.range()] != next.returned[results.range()]
+            || self
+                .stores
+                .iter()
+                .any(|data| current.globals[data.index()] != next.globals[data.index()])
+    }
+}
+
 impl Read {
     /// Starts with every result and every addressed global in use, and repeats
     /// until nothing changes. Each round can only find fewer uses, so this
@@ -428,20 +465,58 @@ impl Read {
             address_of,
             usage: Usage { globals, returned },
         };
-        let mut next = read.usage.clone();
+        read.solve(source);
+        read
+    }
+
+    fn solve(&mut self, source: &Program) {
+        let mut next = self.usage.clone();
+        let mut bodies: Vec<_> = source
+            .functions
+            .iter_enumerated()
+            .filter_map(|(id, function)| {
+                Some((
+                    id,
+                    function.body()?,
+                    function.returns.classes(),
+                    Demands::default(),
+                ))
+            })
+            .collect();
+        for (id, body, _, demands) in &mut bodies {
+            self.region(source, *id, *body, RegionResults::default(), demands);
+        }
         loop {
             next.reset(source);
-            for (id, function) in source.functions.iter_enumerated() {
-                if let Some(body) = function.body() {
-                    read.region(source, id, body, RegionResults::default(), &mut next);
+            for (_, _, results, demands) in &bodies {
+                demands.collect(source, *results, &self.usage, &mut next);
+            }
+            if next == self.usage {
+                return;
+            }
+            std::mem::swap(&mut self.usage, &mut next);
+            for (id, body, results, demands) in &mut bodies {
+                if demands.affected(*results, &next, &self.usage) {
+                    self.clear(source, *body);
+                    *demands = Demands::default();
+                    self.region(source, *id, *body, RegionResults::default(), demands);
                 }
             }
-            if next == read.usage {
-                return read;
+        }
+    }
+
+    /// Only the values defined in this body could have been marked by it.
+    fn clear(&mut self, source: &Program, body: RegionId) {
+        for id in source.regions_within(body) {
+            if std::mem::take(&mut self.regions[id.index()]) {
+                for value in source
+                    .params(id)
+                    .iter()
+                    .chain(source.walk(id).flat_map(|(_, results)| results))
+                {
+                    self.values[value.index()] = false;
+                }
             }
-            std::mem::swap(&mut read.usage, &mut next);
-            read.values.fill(false);
-            read.regions.fill(false);
         }
     }
 
@@ -473,7 +548,7 @@ impl Read {
         function: FunctionId,
         region: RegionId,
         region_results: RegionResults<'_>,
-        next: &mut Usage,
+        next: &mut Demands,
     ) {
         self.regions[region.index()] = true;
         if let Some(terminator) = source.region(region).terminator {
@@ -510,6 +585,9 @@ impl Read {
                 Op::Store { address, value, .. } => {
                     // A store to a global uses its address, but doesn't count
                     // as reading the global.
+                    if let Some(data) = self.address_of[address.index()] {
+                        next.stores.push(data);
+                    }
                     self.values[address.index()] = true;
                     self.read(value, next);
                 }
@@ -518,14 +596,14 @@ impl Read {
         }
     }
 
-    fn instruction(&mut self, source: &Program, op: &Op, results: &[ValueId], next: &mut Usage) {
+    fn instruction(&mut self, source: &Program, op: &Op, results: &[ValueId], next: &mut Demands) {
         if let Op::Call { function, .. } = *op {
-            for (kept, result) in next.returned[source.function(function).returns.classes().range()]
-                .iter_mut()
-                .zip(results)
-            {
-                *kept |= self.values[result.index()];
-            }
+            let slots = source.function(function).returns.classes().range();
+            next.returned.extend(
+                slots
+                    .zip(results)
+                    .filter_map(|(at, result)| self.values[result.index()].then_some(at)),
+            );
         }
         for value in source.operands(op) {
             self.read(value, next);
@@ -538,16 +616,11 @@ impl Read {
         function: FunctionId,
         terminator: Terminator,
         region_results: RegionResults<'_>,
-        next: &mut Usage,
+        next: &mut Demands,
     ) {
-        // A function and the one it tail-calls must return the same results.
         let results = source.function(function).returns.classes();
         if let Exit::TailCall(callee) = terminator.exit {
-            let shared = source.function(callee).returns.classes();
-            for (called, caller) in shared.range().zip(results.range()) {
-                next.returned[called] |= self.usage.returned[caller];
-                next.returned[caller] |= self.usage.returned[called];
-            }
+            next.tails.push(callee);
         }
         for (at, &value) in source.values(terminator.values).iter().enumerate() {
             let kept = match terminator.exit {
@@ -636,16 +709,16 @@ impl Read {
         })
     }
 
-    fn read(&mut self, value: ValueId, next: &mut Usage) {
+    fn read(&mut self, value: ValueId, next: &mut Demands) {
         self.values[value.index()] = true;
         self.escape(value, next);
     }
 
     /// Marks a global as read if its address is used by anything other than a
     /// direct store.
-    fn escape(&self, value: ValueId, next: &mut Usage) {
+    fn escape(&self, value: ValueId, next: &mut Demands) {
         if let Some(data) = self.address_of[value.index()] {
-            next.globals[data.index()] = true;
+            next.globals.push(data);
         }
     }
 
