@@ -80,7 +80,6 @@ pub(super) const fn infix(kind: Kind) -> Option<Infix> {
 
 /// Returns the level of an infix operator, including `is`, which isn't a
 /// [`BinaryOp`].
-#[cfg(test)]
 pub(crate) fn level(kind: Kind) -> Option<Level> {
     match kind {
         Kind::KwIs => Some(Level::Is),
