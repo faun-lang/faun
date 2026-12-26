@@ -65,9 +65,6 @@ impl Facts<'_> {
     /// binding if nothing uses it.
     fn name_of(&self, function: usize, local: LocalId) -> Option<Span> {
         let function = &self.program.functions[function];
-        let d::Definition::Body(clauses) = &function.definition else {
-            return None;
-        };
         let mut name = None;
         let mut bound = None;
         let mut find = |binding: &d::Binding| {
@@ -75,7 +72,7 @@ impl Facts<'_> {
                 bound = Some(super::place(&binding.value));
             }
         };
-        for clause in clauses {
+        for clause in function.clauses() {
             clause.body.bindings.iter().for_each(&mut find);
             for expression in clause.exprs() {
                 expression.for_each_within(&mut |inner| match &inner.kind {

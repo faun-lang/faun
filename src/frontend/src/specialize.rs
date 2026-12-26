@@ -282,6 +282,22 @@ pub(crate) struct Function<F: Phase = Callable> {
     pub(crate) definition: Definition<F>,
 }
 
+impl<F: Phase> Function<F> {
+    /// External providers have no clauses to visit.
+    pub(crate) const fn clauses(&self) -> &[Clause<F>] {
+        match &self.definition {
+            Definition::Body(clauses) => clauses.as_slice(),
+            Definition::External(_) => &[],
+        }
+    }
+
+    pub(crate) fn for_each_expr<'a>(&'a self, mut visit: impl FnMut(&'a Expr<F>)) {
+        for expression in self.clauses().iter().flat_map(Clause::exprs) {
+            expression.for_each_within(&mut visit);
+        }
+    }
+}
+
 /// An external provider has no body, even if a body could have no clauses.
 #[derive(Clone, Debug)]
 pub(crate) enum Definition<F: Phase = Callable> {

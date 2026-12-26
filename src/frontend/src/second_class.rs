@@ -24,9 +24,7 @@ use crate::check::{Ty, View};
 
 use crate::diagnostic::{Message, PassError};
 use crate::hir::LocalId;
-use crate::specialize::{
-    Clause, Definition, Expr, ExprKind, FunctionKey, Pattern, Program, TypeKind,
-};
+use crate::specialize::{Clause, Expr, ExprKind, FunctionKey, Pattern, Program, TypeKind};
 use crate::{ModuleId, Symbol, Symbols, typed};
 use faun_diagnostics::functions::{self, Callee};
 
@@ -58,10 +56,7 @@ fn first_effect_misplaced(
         .filter_map(|function| Some((function.name, Arrows::of_function(function)?)))
         .collect();
     for function in &program.functions {
-        let Definition::Body(clauses) = &function.definition else {
-            continue;
-        };
-        for clause in clauses {
+        for clause in function.clauses() {
             let mut passing = Passing {
                 declared: &declared,
                 clause,
@@ -293,10 +288,7 @@ fn spelled(symbols: &Symbols, name: Symbol) -> &str {
 
 fn check_function_values(program: &Program, package: &[ModuleId]) -> Result<(), PassError> {
     for function in &program.functions {
-        let Definition::Body(clauses) = &function.definition else {
-            continue;
-        };
-        for clause in clauses {
+        for clause in function.clauses() {
             let passed = passed_locals(clause);
             if let Err(error) = clause
                 .exprs()
@@ -354,19 +346,14 @@ struct CallSite<'a> {
 fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<CallSite<'_>>> {
     let mut callers: HashMap<_, Vec<_>> = HashMap::default();
     for function in &program.functions {
-        let Definition::Body(clauses) = &function.definition else {
-            continue;
-        };
-        for expression in clauses.iter().flat_map(Clause::exprs) {
-            expression.for_each_within(&mut |call| {
-                if let ExprKind::DirectCall(callee, _) = &call.kind {
-                    callers.entry(callee).or_default().push(CallSite {
-                        caller: &function.key,
-                        call,
-                    });
-                }
-            });
-        }
+        function.for_each_expr(|call| {
+            if let ExprKind::DirectCall(callee, _) = &call.kind {
+                callers.entry(callee).or_default().push(CallSite {
+                    caller: &function.key,
+                    call,
+                });
+            }
+        });
     }
     callers
 }

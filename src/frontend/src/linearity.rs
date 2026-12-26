@@ -356,9 +356,7 @@ impl<'a> Facts<'a> {
     /// them.
     fn paths(&self, at: usize, known: &[Vec<Contract>]) -> (Vec<Path>, Vec<Found>) {
         let function = &self.program.functions[at];
-        let d::Definition::Body(clauses) = &function.definition else {
-            return (Vec::new(), Vec::new());
-        };
+        let clauses = function.clauses();
         let mut paths = Vec::new();
         let mut errors = Vec::new();
         for (index, clause) in clauses.iter().enumerate() {
@@ -880,19 +878,12 @@ mod branches;
 mod consumption;
 
 fn call_of(function: &d::Function, sought: &FunctionKey) -> Option<Place> {
-    let d::Definition::Body(clauses) = &function.definition else {
-        return None;
-    };
     let mut call = None;
-    for expression in clauses.iter().flat_map(d::Clause::exprs) {
-        expression.for_each_within(&mut |inner| {
-            if call.is_none()
-                && matches!(&inner.kind, ExprKind::DirectCall(key, _) if key == sought)
-            {
-                call = Some(place(inner));
-            }
-        });
-    }
+    function.for_each_expr(|inner| {
+        if call.is_none() && matches!(&inner.kind, ExprKind::DirectCall(key, _) if key == sought) {
+            call = Some(place(inner));
+        }
+    });
     call
 }
 

@@ -124,10 +124,7 @@ fn for_each_line<'a>(program: &'a m::Program, mut visit: impl FnMut(&'a m::Expr)
         }
     };
     for function in &program.functions {
-        let m::Definition::Body(clauses) = &function.definition else {
-            continue;
-        };
-        for clause in clauses {
+        for clause in function.clauses() {
             look(&clause.body);
             for expression in clause.exprs() {
                 expression.for_each_within(&mut |inner| {

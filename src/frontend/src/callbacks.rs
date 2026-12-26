@@ -145,10 +145,8 @@ struct LocalCapture {
 impl Frame {
     fn written(owner: FunctionKey, function: &Function) -> Self {
         let mut highest = 0;
-        if let Definition::Body(clauses) = &function.definition {
-            for clause in clauses {
-                highest = highest.max(clause_highest(clause));
-            }
+        for clause in function.clauses() {
+            highest = highest.max(clause_highest(clause));
         }
         Self {
             owner,
@@ -279,25 +277,18 @@ struct Callbacks<'a> {
 fn collect_lambdas(functions: &[Function]) -> Lambdas<'_> {
     let mut lambdas = HashMap::default();
     for function in functions {
-        let Definition::Body(clauses) = &function.definition else {
-            continue;
-        };
-        for clause in clauses {
-            for expression in clause.exprs() {
-                expression.for_each_within(&mut |expression| {
-                    if let ExprKind::Lambda(site, rows, body, _) = &expression.kind {
-                        lambdas
-                            .entry((function.key.clone(), *site))
-                            .or_insert_with(|| LambdaSite {
-                                captures: captures(rows, body),
-                                rows,
-                                body,
-                                ty: &expression.ty,
-                            });
-                    }
-                });
+        function.for_each_expr(|expression| {
+            if let ExprKind::Lambda(site, rows, body, _) = &expression.kind {
+                lambdas
+                    .entry((function.key.clone(), *site))
+                    .or_insert_with(|| LambdaSite {
+                        captures: captures(rows, body),
+                        rows,
+                        body,
+                        ty: &expression.ty,
+                    });
             }
-        }
+        });
     }
     lambdas
 }
