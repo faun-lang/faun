@@ -534,28 +534,13 @@ impl<'a> Checker<'a> {
 /// Closes each tag row in the result of `ty` that the caller could extend.
 fn closed_result(ty: Ty) -> Ty {
     fn close(ty: Ty) -> Ty {
-        if !ty.has_variables() {
+        if !ty.has_variables() || matches!(ty.view(), View::Function(..)) {
             return ty;
         }
-        let all = |types: &[Ty]| -> Vec<Ty> { types.iter().map(|ty| close(*ty)).collect() };
-        match ty.view() {
-            View::Var(_) | View::Rigid(_) | View::Function(..) => ty,
-            View::Named(name, arguments) => Ty::named(name, all(arguments)),
-            View::Variants(tags, tail) => Ty::variants(
-                tags.iter()
-                    .map(|(name, fields)| (*name, all(fields)))
-                    .collect(),
-                tail.filter(|tail| !matches!(tail.view(), View::Rigid(_))),
-            ),
-            View::Record(fields, tail) => Ty::record(
-                fields
-                    .iter()
-                    .map(|(name, ty)| (*name, close(*ty)))
-                    .collect(),
-                tail,
-            ),
-            View::Tuple(members) => Ty::tuple(all(members)),
-        }
+        ty.map_fields(close, |tail| match ty.view() {
+            View::Variants(..) => tail.filter(|tail| !matches!(tail.view(), View::Rigid(_))),
+            _ => tail,
+        })
     }
     match ty.view() {
         View::Function(parameters, result) => {

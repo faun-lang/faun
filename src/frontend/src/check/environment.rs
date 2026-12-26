@@ -382,8 +382,6 @@ impl<'a> Checker<'a> {
                 .collect()
         };
         match ty.view() {
-            View::Var(_) | View::Rigid(_) => ty,
-            View::Named(name, arguments) => Ty::named(name, all(self, arguments, given)),
             View::Function(parameters, result) => Ty::function(
                 all(self, parameters, !given),
                 ty.arrow(),
@@ -400,14 +398,10 @@ impl<'a> Checker<'a> {
                 };
                 Ty::variants(tags, tail)
             }
-            View::Record(fields, tail) => Ty::record(
-                fields
-                    .iter()
-                    .map(|(name, ty)| (*name, self.open_result_rows(*ty, given)))
-                    .collect(),
-                tail,
+            _ => ty.map_fields(
+                |part| self.open_result_rows(part, given),
+                std::convert::identity,
             ),
-            View::Tuple(members) => Ty::tuple(all(self, members, given)),
         }
     }
 
