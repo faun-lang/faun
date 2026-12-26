@@ -74,6 +74,24 @@ impl TermArena {
         }
     }
 
+    pub(super) fn place_within(&mut self, body: Body, around: PlaceId) {
+        fn push(terms: &TermArena, pending: &mut Vec<ExprId>, body: Body) {
+            pending.push(body.tail);
+            pending.extend(terms.bindings(body.bindings).iter().rev().copied());
+        }
+        let mut pending = Vec::with_capacity(body.bindings.len() + 1);
+        push(self, &mut pending, body);
+        while let Some(id) = pending.pop() {
+            let place = self.places.0.join(self.place(id), Some(around));
+            self.set_place(id, place);
+            if let Expr::Match(_, arms) = self.expr(id) {
+                for arm in self.arms(arms).iter().rev() {
+                    push(self, &mut pending, arm.body);
+                }
+            }
+        }
+    }
+
     /// Adds an expression that replaces one at the location `place`.
     pub(super) fn push_at(&mut self, expr: Expr, place: Option<PlaceId>) -> ExprId {
         let id = self.exprs.push(expr);
