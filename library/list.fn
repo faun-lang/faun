@@ -839,21 +839,20 @@ with_index_from([head, *tail], at) -> [(at, head), *with_index_from(tail, at + 1
 # reversed, since reversing equal keys would change their order.
 merge_sort : (List(a), a -> k) -> List(a) where Ordered(k)
 merge_sort(values, key) -> (
-  values is [first, second, *rest] else return values
-  first_key = key(first)
-  second_key = key(second)
-  descending = first_key > second_key
-  if ordered(rest, second_key, key, descending) return (
+  values is [first, second, *] else return values
+  descending = key(first) > key(second)
+  if ordered(values.drop(1), key, descending) return (
     if descending then values.reverse() else values
   )
   merge_runs(merge_pairs(values, values, key, 0), values, key, 2)
 )
 
-ordered : (List(a), k, a -> k, Bool) -> Bool where Ordered(k)
-ordered([], _, _, _) -> True
-ordered([next, *rest], previous, key, descending) -> (
-  current = key(next)
-  (previous > current) == descending & ordered(rest, current, key, descending)
+# Compare neighbours in the list. Carrying the previous key into the next
+# call would copy a short string out of the list at every step.
+ordered : (List(a), a -> k, Bool) -> Bool where Ordered(k)
+ordered(values, key, descending) -> (
+  values is [first, second, *] else return True
+  (key(first) > key(second)) == descending & ordered(values.drop(1), key, descending)
 )
 
 # Both lists start out equal, so only pairs in the wrong order need a
