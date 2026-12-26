@@ -433,12 +433,6 @@ struct PendingComparison {
     comparison: Comparison,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum When {
-    Holds,
-    Fails,
-}
-
 /// `value` is never more than `most`.
 #[derive(Clone, Copy, Debug)]
 struct Bound {
@@ -3884,13 +3878,12 @@ impl Lowering<'_> {
         }
     }
 
-    fn decide(&mut self, comparison: Comparison, expected: When, target: super::asm::Label) {
+    fn decide(&mut self, comparison: Comparison, arm: BranchArm, target: super::asm::Label) {
         let Comparison {
             relation,
             left,
             right,
         } = comparison;
-        let expected = expected == When::Holds;
         let settled = low_settles(self.program, relation, left, right);
         // The flags must survive the operand loads, so both operands are
         // loaded before the comparison.
@@ -3905,46 +3898,43 @@ impl Lowering<'_> {
                 self.asm.mark_dead_at_branch(home);
             }
         }
-        match settled {
-            None if expected => self.branch_if_holds(relation, left, right, target),
-            None => self.branch_unless_holds(relation, left, right, target),
-            Some(same) if same == expected => {
-                self.branch_if_holds(Relation::Equal, left.low(), right.low(), target);
+        match (settled, relation) {
+            (Some(same), _) => {
+                let equal = same == (arm == BranchArm::Then);
+                let branch = if equal {
+                    BranchArm::Then
+                } else {
+                    BranchArm::Else
+                };
+                self.branch_equal(branch, left.low(), right.low(), target);
             }
-            Some(_) => self.branch_unless_holds(Relation::Equal, left.low(), right.low(), target),
+            (None, Relation::Equal) => self.branch_equal(arm, left, right, target),
+            (None, Relation::Less) => self.branch_less(arm, left, right, target),
+            (None, Relation::FloatNotAbove(_)) => {
+                unreachable!("accepted only where the target compares floats")
+            }
         }
     }
 
-    fn branch_if_true(
+    fn branch(
         &mut self,
         condition: ValueId,
         comparison: Option<Comparison>,
+        arm: BranchArm,
         target: super::asm::Label,
     ) {
         if let Some(comparison) = comparison {
-            self.decide(comparison, When::Holds, target);
+            self.decide(comparison, arm, target);
             return;
         }
         self.read(T0, condition);
         self.asm.lda_zp(T0);
         self.asm.ora_zp(T0 + 1);
-        self.asm.branch(Cc::NotEqual, target);
-    }
-
-    fn branch_if_false(
-        &mut self,
-        condition: ValueId,
-        comparison: Option<Comparison>,
-        target: super::asm::Label,
-    ) {
-        if let Some(comparison) = comparison {
-            self.decide(comparison, When::Fails, target);
-            return;
-        }
-        self.read(T0, condition);
-        self.asm.lda_zp(T0);
-        self.asm.ora_zp(T0 + 1);
-        self.asm.branch(Cc::Equal, target);
+        let cc = match arm {
+            BranchArm::Then => Cc::NotEqual,
+            BranchArm::Else => Cc::Equal,
+        };
+        self.asm.branch(cc, target);
     }
 
     /// What each arm of a branch on `comparison` knows of a value's top:
@@ -4050,7 +4040,7 @@ impl Lowering<'_> {
         // transfer through storage or a jump over the terminal arm.
         if then_yields && !else_yields {
             let continuing = self.asm.label();
-            self.branch_if_true(condition, comparison, continuing);
+            self.branch(condition, comparison, BranchArm::Then, continuing);
             self.arm(else_region, open.clone(), else_bound);
             self.asm.bind(continuing);
             self.arm(then_region, open, then_bound);
@@ -4058,7 +4048,7 @@ impl Lowering<'_> {
         }
         let otherwise = self.asm.label();
         let end = self.asm.label();
-        self.branch_if_false(condition, comparison, otherwise);
+        self.branch(condition, comparison, BranchArm::Else, otherwise);
         // Only a then arm followed by an else arm that also reaches the
         // continuation needs a jump over the else arm. The else arm, written
         // last, falls straight into the continuation.
@@ -4226,11 +4216,7 @@ impl Lowering<'_> {
         self.asm.bind(question);
         self.run(body, &steps, &order[..test.at]);
         let comparison = self.take_comparison(test.condition);
-        if test.continue_branch == BranchArm::Then {
-            self.branch_if_true(test.condition, comparison, top);
-        } else {
-            self.branch_if_false(test.condition, comparison, top);
-        }
+        self.branch(test.condition, comparison, test.continue_branch, top);
         self.ifs.push(OpenIf {
             results: Vec::new(),
             end: None,
@@ -5582,7 +5568,7 @@ impl Lowering<'_> {
             // low byte out of A, so the comparison decides first.
             let under = self.asm.label();
             let done = self.asm.label();
-            self.branch_if_holds(Relation::Less, left, right, under);
+            self.branch_less(BranchArm::Then, left, right, under);
             self.load(left.byte(0));
             let low = self.begin_chain(Binary::Sub, right.byte(0));
             self.accumulate(Binary::Sub, low);
@@ -5984,7 +5970,7 @@ impl Lowering<'_> {
         // The carry out of the remainder is its seventeenth bit, not something
         // to discard before deciding to subtract.
         self.asm.branch(Cc::Carry, subtract);
-        self.branch_if_holds(Relation::Less, Operand::pair(PTR), Operand::pair(T1), next);
+        self.branch_less(BranchArm::Then, Operand::pair(PTR), Operand::pair(T1), next);
         self.asm.bind(subtract);
         self.arithmetic(
             Binary::Sub,
@@ -6070,41 +6056,6 @@ impl Lowering<'_> {
         self.compare_byte(left, right);
     }
 
-    /// High bytes that are the same literal or place tie, so the low byte
-    /// decides alone, by one branch with no label after it for anything else
-    /// to land on.
-    fn branch_if_low_holds(
-        &mut self,
-        relation: Relation,
-        left: Operand,
-        right: Operand,
-        yes: super::asm::Label,
-    ) {
-        let cc = match relation {
-            Relation::Equal => {
-                self.test_equal(left.byte(0), right.byte(0));
-                Cc::Equal
-            }
-            Relation::Less if self.compares_back(left.byte(0), right.byte(0)) => {
-                // Below is above the other way round: carry without equal.
-                let no = self.asm.label();
-                self.compare_byte(right.byte(0), left.byte(0));
-                self.asm.branch(Cc::Equal, no);
-                self.asm.branch(Cc::Carry, yes);
-                self.asm.bind(no);
-                return;
-            }
-            Relation::Less => {
-                self.compare_byte(left.byte(0), right.byte(0));
-                Cc::NoCarry
-            }
-            Relation::FloatNotAbove(_) => {
-                unreachable!("accepted only where the target compares floats")
-            }
-        };
-        self.asm.branch(cc, yes);
-    }
-
     /// Whether a byte comparison is cheaper the other way round: the right
     /// byte is in A, and the left would be loaded over it, where comparing
     /// A with the left byte reads both where they are.
@@ -6115,101 +6066,97 @@ impl Lowering<'_> {
             && !self.asm.needs_load(right)
     }
 
-    fn branch_if_holds(
+    fn branch_equal(
         &mut self,
-        relation: Relation,
+        arm: BranchArm,
         left: Operand,
         right: Operand,
-        yes: super::asm::Label,
+        target: super::asm::Label,
     ) {
-        if left.byte(1) == right.byte(1) {
-            return self.branch_if_low_holds(relation, left, right, yes);
+        let holds = arm == BranchArm::Then;
+        let high_differs = left.byte(1) != right.byte(1);
+        // Only a positive test needs to jump over the high comparison.
+        let skip = (holds && high_differs).then(|| self.asm.label());
+        self.test_equal(left.byte(0), right.byte(0));
+        if high_differs {
+            self.asm.branch(Cc::NotEqual, skip.unwrap_or(target));
+            self.test_equal(left.byte(1), right.byte(1));
         }
-        let no = self.asm.label();
-        match relation {
-            Relation::Equal => {
-                self.test_equal(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::NotEqual, no);
-                self.test_equal(left.byte(1), right.byte(1));
-                self.asm.branch(Cc::Equal, yes);
-            }
-            // The comparison is unsigned. Nothing is below zero, so against a
-            // zero high byte only Z is read.
-            Relation::Less if is_zero(right.byte(1)) => {
-                self.test_equal(left.byte(1), right.byte(1));
-                self.asm.branch(Cc::NotEqual, no);
-                self.compare_byte(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::NoCarry, yes);
-            }
-            Relation::Less => {
-                self.compare_byte(left.byte(1), right.byte(1));
-                self.asm.branch(Cc::NoCarry, yes);
-                self.asm.branch(Cc::NotEqual, no);
-                self.compare_byte(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::NoCarry, yes);
-            }
-            Relation::FloatNotAbove(_) => {
-                unreachable!("accepted only where the target compares floats")
-            }
+        self.asm
+            .branch(if holds { Cc::Equal } else { Cc::NotEqual }, target);
+        if let Some(label) = skip {
+            self.asm.bind(label);
         }
-        self.asm.bind(no);
     }
 
-    fn branch_unless_holds(
+    fn branch_less(
         &mut self,
-        relation: Relation,
+        arm: BranchArm,
         left: Operand,
         right: Operand,
-        no: super::asm::Label,
+        target: super::asm::Label,
     ) {
-        match relation {
-            Relation::Equal => {
-                self.test_equal(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::NotEqual, no);
-                if left.byte(1) != right.byte(1) {
-                    self.test_equal(left.byte(1), right.byte(1));
-                    self.asm.branch(Cc::NotEqual, no);
-                }
-            }
-            Relation::Less
-                if left.byte(1) == right.byte(1)
-                    && self.compares_back(left.byte(0), right.byte(0)) =>
-            {
-                // Not below is not above the other way round: no carry, or
-                // equal.
-                self.compare_byte(right.byte(0), left.byte(0));
-                self.asm.branch(Cc::NoCarry, no);
+        let holds = arm == BranchArm::Then;
+        let (lo, hi) = (left.byte(0), left.byte(1));
+        let (other_lo, other_hi) = (right.byte(0), right.byte(1));
+        if hi == other_hi && self.compares_back(lo, other_lo) {
+            // Below is above the other way round: carry without equal.
+            self.compare_byte(other_lo, lo);
+            if holds {
+                let no = self.asm.label();
                 self.asm.branch(Cc::Equal, no);
+                self.asm.branch(Cc::Carry, target);
+                self.asm.bind(no);
+            } else {
+                self.asm.branch(Cc::NoCarry, target);
+                self.asm.branch(Cc::Equal, target);
             }
-            Relation::Less if left.byte(1) == right.byte(1) => {
-                self.compare_byte(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::Carry, no);
-            }
-            Relation::Less if is_zero(right.byte(1)) => {
-                self.test_equal(left.byte(1), right.byte(1));
-                self.asm.branch(Cc::NotEqual, no);
-                self.compare_byte(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::Carry, no);
-            }
-            Relation::Less => {
-                self.compare_byte(left.byte(1), right.byte(1));
-                let yes = self.asm.label();
-                self.asm.branch(Cc::NoCarry, yes);
-                self.asm.branch(Cc::NotEqual, no);
-                self.compare_byte(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::Carry, no);
-                self.asm.bind(yes);
-            }
-            Relation::FloatNotAbove(_) => {
-                unreachable!("accepted only where the target compares floats")
-            }
+            return;
         }
+        let skip = self.branch_high(arm, hi, other_hi, target);
+        self.compare_byte(lo, other_lo);
+        self.asm
+            .branch(if holds { Cc::NoCarry } else { Cc::Carry }, target);
+        if let Some(label) = skip {
+            self.asm.bind(label);
+        }
+    }
+
+    /// Unequal high bytes decide an unsigned comparison. Return the label
+    /// to bind after testing the low bytes, if a branch skips that test.
+    fn branch_high(
+        &mut self,
+        arm: BranchArm,
+        left: ByteOperand,
+        right: ByteOperand,
+        target: super::asm::Label,
+    ) -> Option<super::asm::Label> {
+        if left == right {
+            return None;
+        }
+        // Nothing is below zero. Only Z is needed, and a negative test
+        // can branch to its target directly.
+        if is_zero(right) {
+            self.test_equal(left, right);
+            let skip = (arm == BranchArm::Then).then(|| self.asm.label());
+            self.asm.branch(Cc::NotEqual, skip.unwrap_or(target));
+            return skip;
+        }
+        self.compare_byte(left, right);
+        let skip = self.asm.label();
+        let (yes, no) = match arm {
+            BranchArm::Then => (target, skip),
+            BranchArm::Else => (skip, target),
+        };
+        self.asm.branch(Cc::NoCarry, yes);
+        self.asm.branch(Cc::NotEqual, no);
+        Some(skip)
     }
 
     fn comparison(&mut self, comparison: Comparison, dest: u8) {
         let yes = self.asm.label();
         let done = self.asm.label();
-        self.decide(comparison, When::Holds, yes);
+        self.decide(comparison, BranchArm::Then, yes);
         self.set_pair(dest, 0);
         self.asm.jmp(done);
         self.asm.bind(yes);
@@ -6474,7 +6421,7 @@ impl Lowering<'_> {
             Some(_) => self.asm.jmp(nonzero),
             None => {
                 let operand = self.operand(value, T0);
-                self.branch_unless_holds(Relation::Equal, operand, Operand::Imm(0), nonzero);
+                self.branch_equal(BranchArm::Else, operand, Operand::Imm(0), nonzero);
                 self.asm.jmp(zero);
             }
         }
