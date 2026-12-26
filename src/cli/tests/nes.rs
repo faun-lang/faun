@@ -197,8 +197,7 @@ fn brick_breaker_full_speed() {
 /// The cycles of each kernel, without the cycles of a cartridge that only
 /// starts. The README of the kernels compares them with `NESFab`.
 ///
-/// If a change to the code generator makes a kernel faster or slower, the test
-/// of the kernels fails. Write the new counts here to record the change.
+/// Each answer is exact. The cycle count is an upper bound.
 const KERNELS: [Kernel; 8] = [
     kernel("array", 128, 851_777),
     kernel("band", 160, 793_485),
@@ -227,7 +226,7 @@ const fn kernel(name: &'static str, answer: u8, cycles: u64) -> Kernel {
 
 #[test]
 #[ignore = "plays a cartridge in Mesen"]
-fn kernel_cycles_match_record() {
+fn kernel_cycles_fit_budgets() {
     let package = Package::new("nes-kernels", "main!(host) -> host.exit!(0)");
     let run = |name: &str| -> (u8, u64) {
         let cartridge = build_cartridge(&package, &example(&format!("kernels/{name}.fn")));
@@ -247,12 +246,18 @@ fn kernel_cycles_match_record() {
         (u8::try_from(result).unwrap(), cycles)
     };
     let (_, start) = run("base");
-    let measured: Vec<Kernel> = KERNELS
-        .iter()
-        .map(|&Kernel { name, .. }| {
-            let (answer, cycles) = run(name);
-            kernel(name, answer, cycles - start)
-        })
-        .collect();
-    assert_eq!(measured, KERNELS, "(kernel, answer, cycles)");
+    for &Kernel {
+        name,
+        answer,
+        cycles,
+    } in &KERNELS
+    {
+        let (result, total) = run(name);
+        assert_eq!(result, answer, "{name}");
+        let used = total.saturating_sub(start);
+        println!("FAUN\tnes\t{name}\tcycles\t{used}");
+        if std::env::var_os("FAUN_COMPARE").is_none() {
+            assert!(used <= cycles, "{name}: {used} cycles, limit {cycles}");
+        }
+    }
 }

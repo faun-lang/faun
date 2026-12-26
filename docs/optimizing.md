@@ -19,9 +19,37 @@ compiler look better.
 
 ## Measuring changes
 
-- To find the images that changed, build the probes and
-  [workloads](../src/cli/tests/workloads) with both compilers
-  and compare the files.
+Run `just compare` to compare the working tree, including uncommitted changes,
+with local `main`. It needs Python 3.9 or later. For example:
+
+```sh
+just compare HEAD           # uncommitted changes
+just compare origin/main    # a branch, tag or commit
+just compare HEAD --quick   # omit bulk builds of probes and workloads
+just compare HEAD --all     # show every change
+```
+
+Both compilers build the same examples, [probes](../src/cli/tests/probes) and
+[workloads](../src/cli/tests/workloads). The report counts byte-identical images
+and distinguishes changes that leave the size alone. It lists the largest
+increases and decreases per metric. For a changed probe such as `probes/count-fold`,
+inspect its code with `faun emit target src/cli/tests/probes/count-fold.fn`.
+
+The three optimization cases track hoisting a list out of a loop, avoiding a
+copy of a previous list and vectorizing a blur. On x86-64 Linux, `faun census`
+counts executed machine IR operations, block copies, heap acquisitions and
+peak live bytes for three stdin workloads. With `sim65` or `Mesen` on the path, the
+corresponding 6502 or NES tests also measure cycles. The 6502 ladder measures
+work beyond a matching input reader. Tiny programs such as Hello World have
+separate unit tests with absolute size limits.
+
+The first comparison builds the base in a temporary directory. Later runs reuse
+its measurements under `target/compare`. The working compiler is rebuilt by
+Cargo as needed. Both revisions need to support the current test harness.
+`target/compare/latest.json` contains both sets of measurements. The PR check
+publishes this file and a summary. Correctness tests and size budgets run
+independently of the comparison.
+
 - To measure how programs run, use `just bench faun` in
   [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks). It measures
   time, instructions, memory, size and compile time on x86-64 Linux. Its README
