@@ -35,10 +35,6 @@ struct Piece<'a> {
 /// Slices appended to one list, one after another.
 struct PieceRun<'a> {
     pieces: Vec<Piece<'a>>,
-    /// The length before each piece but the first.
-    sums: Vec<ValueId>,
-    /// Which operations are the literals laid out between the appends.
-    known: Vec<usize>,
     /// How many operations the run takes up.
     ops: usize,
 }
@@ -1479,9 +1475,10 @@ impl Pass<'_> {
             .iter()
             .find_map(|(op, results)| self.source.written_at(**op, results));
         b.in_place_of(place, |b| {
-            for &at in &run.known {
-                let (op, results) = ops[at];
-                self.op(b, *op, results);
+            for &(op, results) in &ops[..run.ops] {
+                if matches!(op, Op::Known(_) | Op::Constant { .. }) {
+                    self.op(b, *op, results);
+                }
             }
             self.record_change(b, Storage::Join, run.pieces[0].values[0]);
             self.emit_pieces(b, &run);
@@ -1499,17 +1496,13 @@ impl Pass<'_> {
         }
         let mut run = PieceRun {
             pieces: vec![first],
-            sums: Vec::new(),
-            known: Vec::new(),
             ops: at,
         };
-        while let Some((piece, sum, known)) = self.next_piece(ops, &mut at, run.pieces.last()?)
+        while let Some(piece) = self.next_piece(ops, &mut at, run.pieces.last()?)
             && piece.values[3] != list
             && self.can_place(list, &piece)
         {
             run.pieces.push(piece);
-            run.sums.push(sum);
-            run.known.extend(known);
             run.ops = at;
         }
         // Two slices alone are joined by the routine, which is less code.
@@ -1517,18 +1510,16 @@ impl Pass<'_> {
         (run.pieces.len() > 1 && run.pieces.iter().take(2).any(is_short)).then_some(run)
     }
 
-    /// The append to what `last` made that `ops` has next, the sum that is
-    /// the length it appends at, and where the literals between are.
+    /// Skip literals and check the next append starts at the sum of the
+    /// lengths in the previous one.
     fn next_piece<'a>(
         &'a self,
         ops: &[(&Op, &'a [ValueId])],
         at: &mut usize,
         last: &Piece,
-    ) -> Option<(Piece<'a>, ValueId, Vec<usize>)> {
-        let mut known = Vec::new();
-        let mut skip = |at: &mut usize| {
+    ) -> Option<Piece<'a>> {
+        let skip = |at: &mut usize| {
             while let Some((Op::Known(_) | Op::Constant { .. }, _)) = ops.get(*at) {
-                known.push(*at);
                 *at += 1;
             }
         };
@@ -1555,7 +1546,7 @@ impl Pass<'_> {
             && piece.values[..2] == *last.results
             && piece.shape == last.shape
             && last.results.iter().all(|v| uses[v.index()] == 1);
-        follows.then_some((piece, sum, known))
+        follows.then_some(piece)
     }
 
     fn piece<'a>(&'a self, ops: &[(&Op, &'a [ValueId])], at: &mut usize) -> Option<Piece<'a>> {
@@ -1624,16 +1615,14 @@ impl Pass<'_> {
             .map(|piece| self.slice(b, BufferSlice::read(&piece.values[3..])))
             .collect();
         let mut length = base.len;
-        for (part, &sum) in parts.iter().zip(&run.sums) {
+        for (part, next) in parts.iter().zip(&run.pieces[1..]) {
             length = b.binary(Binary::Add, length, part.len);
-            self.mapped(sum, length);
+            self.mapped(next.values[2], length);
         }
         let element = self.element(first.values[0], first.shape);
         let out = s.place(b, element, base, &parts, End::Back);
         let last = &run.pieces[run.pieces.len() - 1];
-        for (&old, new) in last.results.iter().zip(out) {
-            self.mapped(old, new);
-        }
+        self.bind(last.results, &out);
         for piece in &run.pieces {
             let value = piece.values[3];
             if !piece.borrowed
