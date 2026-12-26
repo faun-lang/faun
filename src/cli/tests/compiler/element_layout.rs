@@ -136,6 +136,57 @@ fn indexed_rows_share_storage() {
     }
 }
 
+// Some updates miss at the middle or last dimension. Checking just the
+// linear index would overwrite cells in the next plane or row.
+const CELLS: &str = r"
+    main!(host) -> (
+      n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(0).min(8192)
+      rows = List.range(n).map(|y|
+        List.range(8).map(|z|
+          List.range(4).map(|x| U32.wrap((y * 8 + z) * 4 + x))
+        )
+      )
+      changed = List.range(n * 16).fold(rows, |a, i|
+        a.update(i * 7919 % n, |plane|
+          plane.update(i % 9, |row| row.set(i % 5, U32.wrap(i + 77)))
+        )
+      )
+      total = List.range(n).fold(0, |s, i| (
+        plane = changed.get(i * 7919 % n).ok_or([])
+        row = plane.get(i % 8).ok_or([])
+        s + row.get(i % 4).ok_or(U32.wrap(0)).to_nat()
+      ))
+      host.println!(total.inspect())
+      host.exit!(0)
+    )
+";
+
+#[test]
+fn fixed_dimensions_share_storage_across_cell_updates() {
+    let snapshot = CELLS.replace(
+        "s + row.get",
+        "s + rows.get(i).ok_or([]).get(0).ok_or([]).get(0).ok_or(U32.wrap(0)).to_nat() + row.get",
+    );
+    for (source, rooms, expected) in [(CELLS, 1, "3944"), (snapshot.as_str(), 0, "8296")] {
+        let package = Package::new("fixed-dimensions", source);
+        let entry = package.entry();
+        for target in ["x86_64-linux", "aarch64-macos"] {
+            let command = ["emit", "machine", "--after=reduce", "--target", target];
+            let ir = faun(&command, &entry, &[], b"");
+            assert_eq!(ir.status, Some(0), "{}", ir.stderr);
+            assert_eq!(ir.stdout.matches("buffer_room ").count(), rooms, "{target}");
+            if rooms == 1 {
+                assert_eq!(ir.stdout.matches("buffer_replace ").count(), 1, "{target}");
+            }
+        }
+        for (n, total) in [("0", "0"), ("1", "77"), ("17", expected)] {
+            let run = faun(&["run", "--target=x86_64-linux"], &entry, &[n], b"");
+            assert_eq!(run.status, Some(0), "{}", run.stderr);
+            assert_eq!(run.stdout.trim_end(), total, "{n}");
+        }
+    }
+}
+
 /// Two lists of the same type in one record. The numbers in `powers` grow
 /// without limit, and those in `columns` stay below a thousand.
 const BESIDE: &str = r#"

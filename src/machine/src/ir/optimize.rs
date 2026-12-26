@@ -223,11 +223,10 @@ type WriteOut = fn(&Program) -> Option<Program>;
 
 /// These run after reduction, so that each one measures the code that will
 /// really run.
-const ROUNDS: [(&str, WriteOut); 4] = [
+const ROUNDS: [(&str, WriteOut); 3] = [
     ("in-range", super::in_range::in_range),
     ("short-calls", super::short_calls::short_calls),
     ("recurrence", super::recurrence::carry),
-    ("unroll", super::unroll::unroll),
 ];
 
 pub(crate) fn pass_names() -> impl Iterator<Item = &'static str> {
@@ -235,7 +234,13 @@ pub(crate) fn pass_names() -> impl Iterator<Item = &'static str> {
     named(SHAPES)
         .chain(named(REDUCTION))
         .chain(ROUNDS.map(|(name, _)| name))
-        .chain(["flat-rows", "reduce", "accumulate", "signed-words"])
+        .chain([
+            "flat-rows",
+            "unroll",
+            "reduce",
+            "accumulate",
+            "signed-words",
+        ])
 }
 
 /// Optimizes a program that has been validated.
@@ -303,6 +308,14 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
         is_written_out = true;
     }
     watch("flat-rows", &program);
+    // A small inner dimension is still a counted builder until unrolling.
+    if ample_word(&program).is_some()
+        && let Some(written) = super::unroll::unroll(&program)
+    {
+        program = written;
+        is_written_out = true;
+    }
+    watch("unroll", &program);
     if is_written_out {
         for (name, pass) in REDUCTION {
             if repeat_after_writing_out(name, program.word().bits()) {

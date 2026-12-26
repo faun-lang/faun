@@ -1,6 +1,8 @@
-//! Build rows in one buffer when they are only read by index. A rectangular
-//! matrix needs just its stride. For varying widths keep the cumulative ends,
-//! preceded by zero, so even an empty row is an ordinary slice.
+//! Concatenate independently built lists. At each fixed dimension the
+//! next slice starts at (start + index) * width. Only the last dimension
+//! needs a real buffer. Read-only ragged rows use cumulative ends instead.
+
+mod updates;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -29,7 +31,7 @@ pub(super) fn flatten(p: &Program, limit: u64) -> Option<Program> {
                 defs: p.definitions(),
                 uses: p.use_counts(),
             });
-            if let Some(plan) = facts.plan(initial, body, buffer, limit) {
+            if let Some(plan) = facts.plan(initial, body, p.values(results), limit) {
                 plans.insert(body, plan);
             }
         }
@@ -41,7 +43,7 @@ pub(super) fn flatten(p: &Program, limit: u64) -> Option<Program> {
     let mut declared = rewrite::Declarations::of(p);
     let offsets = plans
         .values()
-        .any(|plan| plan.stride.is_none() && p.constant_value(plan.width).is_none())
+        .any(|plan| plan.stride.is_none() && p.constant_value(plan.axes[0].width).is_none())
         .then(|| {
             declared
                 .types
@@ -51,6 +53,7 @@ pub(super) fn flatten(p: &Program, limit: u64) -> Option<Program> {
         offsets,
         plans,
         reads: HashMap::default(),
+        updates: HashMap::default(),
     };
     Some(rewrite::rebuild_declared(p, declared, &mut write))
 }
@@ -59,6 +62,7 @@ const fn straight(op: &Op) -> bool {
     matches!(
         op,
         Op::Constant { .. }
+            | Op::Shift { .. }
             | Op::Convert { .. }
             | Op::Binary { .. }
             | Op::BufferEmpty { .. }
@@ -79,47 +83,95 @@ struct Build {
     fields: Range,
 }
 
-struct Plan {
-    outer: Build,
-    elements: ShapeId,
+struct Axis {
+    build: Build,
     ty: TypeId,
     width: ValueId,
-    stride: Option<ValueId>,
     readers: Vec<ValueId>,
 }
 
-impl Analysis<'_> {
-    fn plan(&self, initial: Range, body: RegionId, buffer: ValueId, limit: u64) -> Option<Plan> {
-        let p = self.defs.source;
-        let outer = self.build(initial, body, 3)?;
-        let (ty, elements, width) = self.row(&outer)?;
-        let height = p.values(initial)[outer.counter];
+struct Plan {
+    update: Option<updates::Fold>,
+    axes: Vec<Axis>,
+    elements: ShapeId,
+    ty: TypeId,
+    stride: Option<ValueId>,
+}
 
-        let maximum = |v| p.constant_value(v).or_else(|| p.class(v).facts()?.high);
-        // Both buffers must fit, including the leading offset. No extra
-        // failure path is needed when concatenating the rows.
-        let most = maximum(height)?;
-        if most >= limit || most.checked_mul(maximum(width)?)? > limit {
-            return None;
-        }
+impl Analysis<'_> {
+    fn plan(&self, initial: Range, body: RegionId, slice: &[ValueId], limit: u64) -> Option<Plan> {
+        let p = self.defs.source;
+        let (mut axes, build, ty) = self.dimensions(initial, body, limit)?;
+
+        let outer = &axes[0];
         let stride = p
             .values(p.region(body).params)
             .iter()
-            .position(|&v| v == width)
-            .filter(|&i| p.outgoing(outer.step)[i] == width)
+            .position(|&v| v == outer.width)
+            .filter(|&i| p.outgoing(outer.build.step)[i] == outer.width)
             .map(|i| p.values(initial)[i]);
-        let readers = self.readers(buffer, outer.shape, ty)?;
+        let update = self.update(slice, &axes, build.shape);
+        self.readers(
+            update.as_ref().map_or(slice[0], |fold| fold.result),
+            &mut axes,
+        )?;
         Some(Plan {
-            outer,
-            elements,
+            update,
+            axes,
+            elements: build.shape,
             ty,
-            width,
             stride,
-            readers,
         })
     }
 
-    fn row(&self, outer: &Build) -> Option<(TypeId, ShapeId, ValueId)> {
+    fn dimensions(
+        &self,
+        initial: Range,
+        body: RegionId,
+        limit: u64,
+    ) -> Option<(Vec<Axis>, Build, TypeId)> {
+        let p = self.defs.source;
+        let mut build = self.build(initial, body, 3)?;
+        let height = p.values(initial)[build.counter];
+        let maximum = |v| p.constant_value(v).or_else(|| p.class(v).facts()?.high);
+        let mut size = maximum(height)?;
+        // Leave room for the leading offset.
+        if size >= limit {
+            return None;
+        }
+        let mut axes = Vec::new();
+        let ty = loop {
+            let (ty, child, width) = self.row(&build)?;
+            size = size.checked_mul(maximum(width)?)?;
+            if size > limit {
+                return None;
+            }
+            axes.push(Axis {
+                build,
+                ty,
+                width,
+                readers: Vec::new(),
+            });
+            build = child;
+            if matches!(p.shaped(build.shape), [Class::Bounded(bounds)] if matches!(bounds.high, Some(1..)))
+            {
+                break ty;
+            }
+        };
+        if p.ops(build.step)
+            .iter()
+            .any(|op| matches!(op, Op::Loop { .. }))
+            || (axes.len() > 1
+                && !axes
+                    .iter()
+                    .all(|a| matches!(p.constant_value(a.width), Some(1..))))
+        {
+            return None;
+        }
+        Some((axes, build, ty))
+    }
+
+    fn row(&self, outer: &Build) -> Option<(TypeId, Build, ValueId)> {
         let p = self.defs.source;
         let fields = &p.values(outer.fields)[3..];
         let &[row, _, _] = fields else { return None };
@@ -147,15 +199,7 @@ impl Analysis<'_> {
         {
             return None;
         }
-        if !matches!(p.shaped(inner.shape), [Class::Bounded(bounds)] if matches!(bounds.high, Some(1..)))
-            || p.ops(inner.step)
-                .iter()
-                .any(|op| matches!(op, Op::Loop { .. }))
-            || p.class(p.values(inner.fields)[0]) != Class::Buffer(ty)
-        {
-            return None;
-        }
-        Some((ty, inner.shape, width))
+        (p.class(p.values(inner.fields)[0]) == Class::Buffer(ty)).then_some((ty, inner, width))
     }
 
     // Exactly one append per round. No intermediate slice, even its length,
@@ -265,37 +309,57 @@ impl Analysis<'_> {
         Some((readers, seen))
     }
 
-    fn readers(&self, buffer: ValueId, shape: ShapeId, ty: TypeId) -> Option<Vec<ValueId>> {
+    fn readers(&self, buffer: ValueId, axes: &mut [Axis]) -> Option<()> {
         let p = self.defs.source;
-        let (readers, mut seen) = self.carried(buffer)?;
-        let mut rows = HashSet::default();
-        for (&op, &results) in p.ops.iter().zip(&p.results) {
-            if let Op::BufferField {
-                buffer,
-                shape: read,
-                index,
-                ..
-            } = op
-                && read == shape
-                && readers.contains(&buffer)
-            {
-                seen += 1;
-                let result = p.values(results)[0];
-                if index == 0 {
-                    if p.class(result) != Class::Buffer(ty) {
-                        return None;
+        let (mut readers, mut seen) = self.carried(buffer)?;
+        let depth = axes.len();
+        for (level, axis) in axes.iter_mut().enumerate() {
+            let mut rows = HashSet::default();
+            for (&op, &results) in p.ops.iter().zip(&p.results) {
+                if let Op::BufferField {
+                    buffer,
+                    shape,
+                    index,
+                    ..
+                } = op
+                    && shape == axis.build.shape
+                    && readers.contains(&buffer)
+                {
+                    seen += 1;
+                    let result = p.values(results)[0];
+                    if index == 0 {
+                        if p.class(result) != Class::Buffer(axis.ty) {
+                            return None;
+                        }
+                        rows.insert(result);
                     }
-                    rows.insert(result);
                 }
             }
+            if rows.is_empty() || seen != self.count(&readers) {
+                return None;
+            }
+            axis.readers = readers;
+            seen = self.joins(&mut rows, level + 1 < depth)?;
+            readers = rows.into_iter().collect();
         }
-        let uses = readers.iter().map(|v| self.uses[v.index()]).sum::<usize>();
-        (seen == uses && self.local_rows(rows)).then_some(readers)
+        // A selected row must not keep the whole matrix alive, or be updated.
+        for op in &p.ops {
+            if let Op::BufferField { buffer, .. } = op
+                && readers.contains(buffer)
+            {
+                seen += 1;
+            }
+        }
+        (seen == self.count(&readers)).then_some(())
     }
 
-    // A selected row must not keep the whole matrix alive, or be updated.
-    // Follow the join with the default row of a bounds-checked lookup.
-    fn local_rows(&self, mut rows: HashSet<ValueId>) -> bool {
+    fn count(&self, values: &[ValueId]) -> usize {
+        values.iter().map(|v| self.uses[v.index()]).sum()
+    }
+
+    // The innermost row is an ordinary slice. For a virtual row, the
+    // fallback of a bounds-checked lookup must itself be empty.
+    fn joins(&self, rows: &mut HashSet<ValueId>, virtual_row: bool) -> Option<usize> {
         let p = self.defs.source;
         let mut seen = 0;
         for (&op, &results) in p.ops.iter().zip(&p.results) {
@@ -305,30 +369,33 @@ impl Analysis<'_> {
                 ..
             } = op
             {
-                for arm in [then_region, else_region] {
-                    if let Some(values) = p.yielded(arm) {
-                        for (&value, &result) in values.iter().zip(p.values(results)) {
-                            if rows.contains(&value) {
-                                rows.insert(result);
-                                seen += 1;
+                for (arm, other) in [(then_region, else_region), (else_region, then_region)] {
+                    let Some(values) = p.yielded(arm) else {
+                        continue;
+                    };
+                    for (i, &value) in values.iter().enumerate() {
+                        if rows.contains(&value) {
+                            if virtual_row
+                                && !matches!(
+                                    self.defs.op(p.yielded(other)?[i]),
+                                    Some(Op::BufferEmpty { .. })
+                                )
+                            {
+                                return None;
                             }
+                            rows.insert(p.values(results)[i]);
+                            seen += 1;
                         }
                     }
                 }
             }
         }
-        for op in &p.ops {
-            if let Op::BufferField { buffer, .. } = op
-                && rows.contains(buffer)
-            {
-                seen += 1;
-            }
-        }
-        !rows.is_empty() && seen == rows.iter().map(|v| self.uses[v.index()]).sum::<usize>()
+        Some(seen)
     }
 }
 
 struct Write {
+    updates: HashMap<ValueId, (updates::Fold, Plan, Rows, ValueId)>,
     offsets: Option<TypeId>,
     plans: HashMap<RegionId, Plan>,
     reads: HashMap<ValueId, Rows>,
@@ -350,19 +417,28 @@ impl Pass for Write {
     fn op(&mut self, r: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         match op {
             Op::Loop { initial, body } => {
-                let Some(plan) = self.plans.remove(&body) else {
+                let Some(mut plan) = self.plans.remove(&body) else {
                     return false;
                 };
-                let (rows, height) = plan.write(r, b, initial, body, self);
-                for reader in plan.readers {
-                    self.reads.insert(reader, rows);
+                let (rows, height, size) = plan.write(r, b, initial, body, self);
+                if let Some(fold) = plan.update.take() {
+                    self.updates.insert(fold.result, (fold, plan, rows, size));
+                } else {
+                    plan.bind(r, b, rows, self);
                 }
                 // The old buffer now only feeds unused loop parameters.
                 let args = r.args(initial);
-                r.stand(
-                    results,
-                    &[args[args.len() - 3], b.constant(Class::Word, 0), height],
-                );
+                let empty = args[args.len() - 3];
+                r.stand(results, &[empty, b.constant(Class::Word, 0), height]);
+            }
+            Op::Call { args, .. } if !results.is_empty() => {
+                let Some((fold, plan, mut rows, size)) = self.updates.remove(&results[0]) else {
+                    return false;
+                };
+                rows.data = fold.write(r, b, args, rows.data, size);
+                plan.bind(r, b, rows, self);
+                let empty = r.args(args)[fold.slot];
+                r.stand(results, &[empty, b.constant(Class::Word, 0)]);
             }
             Op::BufferField {
                 buffer,
@@ -413,6 +489,30 @@ impl Rows {
 }
 
 impl Plan {
+    fn bind(&self, r: &Rebuild<'_>, b: &mut Builder, rows: Rows, pass: &mut Write) {
+        for (level, axis) in self.axes.iter().enumerate() {
+            let data = self
+                .axes
+                .get(level + 1)
+                .map_or(rows.data, |next| b.buffer_empty(axis.ty, next.build.shape));
+            let index = if level == 0 {
+                rows.index
+            } else {
+                Index::Stride(
+                    b.constant(
+                        Class::Word,
+                        r.source()
+                            .constant_value(axis.width)
+                            .expect("fixed dimension"),
+                    ),
+                )
+            };
+            for &reader in &axis.readers {
+                pass.reads.insert(reader, Rows { data, index });
+            }
+        }
+    }
+
     fn write(
         &self,
         r: &Rebuild<'_>,
@@ -420,22 +520,14 @@ impl Plan {
         initial: Range,
         body: RegionId,
         pass: &mut Write,
-    ) -> (Rows, ValueId) {
+    ) -> (Rows, ValueId, ValueId) {
         let height = b.convert(
             Class::Word,
-            r.value(r.source().values(initial)[self.outer.counter]),
+            r.value(r.source().values(initial)[self.axes[0].build.counter]),
         );
-        let stride = self
-            .stride
-            .map(|v| b.convert(Class::Word, r.value(v)))
-            .or_else(|| {
-                r.source()
-                    .constant_value(self.width)
-                    .map(|w| b.constant(Class::Word, w))
-            });
         let zero = b.constant(Class::Word, 0);
-        let (index, size) = if let Some(width) = stride {
-            (Index::Stride(width), b.binary(Binary::Mul, height, width))
+        let (index, size) = if let Some(rectangle) = self.rectangle(r, b, height) {
+            rectangle
         } else {
             // Count first. Growing the buffer can temporarily cost more than
             // separate rows. Only the scalar arithmetic for each width repeats.
@@ -445,6 +537,8 @@ impl Plan {
             let table = b.buffer_room(pass.offsets.expect("variable widths"), count, shape);
             let table = b.buffer_append(BufferSlice::new(table, zero, zero), shape, &[zero])[0];
             let fill = Fill {
+                depth: 0,
+                total: zero,
                 initial,
                 body,
                 buffer: table,
@@ -455,13 +549,42 @@ impl Plan {
         };
         let buffer = self.reserve(b, size);
         let fill = Fill {
+            depth: 0,
+            total: zero,
             initial,
             body,
             buffer,
             offsets: None,
         };
         let [data, _] = self.fill(r, b, fill, pass);
-        (Rows { data, index }, height)
+        (Rows { data, index }, height, size)
+    }
+
+    fn rectangle(
+        &self,
+        r: &Rebuild<'_>,
+        b: &mut Builder,
+        height: ValueId,
+    ) -> Option<(Index, ValueId)> {
+        let width = self
+            .stride
+            .map(|v| b.convert(Class::Word, r.value(v)))
+            .or_else(|| {
+                r.source()
+                    .constant_value(self.axes[0].width)
+                    .map(|w| b.constant(Class::Word, w))
+            })?;
+        let mut size = b.binary(Binary::Mul, height, width);
+        for axis in &self.axes[1..] {
+            let extent = b.constant(
+                Class::Word,
+                r.source()
+                    .constant_value(axis.width)
+                    .expect("fixed dimension"),
+            );
+            size = b.binary(Binary::Mul, size, extent);
+        }
+        Some((Index::Stride(width), size))
     }
 
     fn reserve(&self, b: &mut Builder, size: ValueId) -> ValueId {
@@ -489,6 +612,7 @@ impl Plan {
         let n = held.len() - 3;
         held[n] = b.class(fill.buffer);
         args[n] = fill.buffer;
+        args[n + 1] = fill.total;
         let results = [held[n], Class::Word];
         let built = b.loop_at(&held, &args, &results, |b, params| {
             let state = p.values(p.region(fill.body).params);
@@ -502,7 +626,7 @@ impl Plan {
                 }
             }
             let prefix = [params[n], params[n + 1]];
-            self.step(r, b, prefix, fill.offsets, pass);
+            self.step(r, b, prefix, fill, pass);
         });
         [built[0], built[1]]
     }
@@ -511,52 +635,68 @@ impl Plan {
         &self,
         r: &Rebuild<'_>,
         b: &mut Builder,
-        [data, total]: [ValueId; 2],
-        offsets: Option<ShapeId>,
+        [mut data, total]: [ValueId; 2],
+        fill: Fill,
         pass: &mut Write,
     ) {
         let p = r.source();
-        for (&op, results) in p.walk(self.outer.step) {
+        let axis = &self.axes[fill.depth];
+        let mut end = total;
+        for (&op, results) in p.walk(axis.build.step) {
             match op {
-                Op::Loop { initial, body } => {
-                    if offsets.is_some() {
-                        continue;
-                    }
-                    let mut args = r.args(initial);
-                    let last = args.len() - 1;
-                    args[last - 2] = data;
-                    args[last] = total;
-                    let row = b.loop_at(&r.held(body), &args, &r.classes(results), |b, inner| {
-                        r.region(b, body, inner, pass);
-                    });
-                    r.stand(results, &row);
+                Op::Loop { initial, body } if fill.depth + 1 < self.axes.len() => {
+                    let inner = fill.child(initial, body, data, total);
+                    [data, end] = self.fill(r, b, inner, pass);
                 }
-                Op::BufferAppend { operands, .. } if operands == self.outer.fields => {}
+                Op::Loop { initial, body } => {
+                    let width = b.convert(Class::Word, r.value(axis.width));
+                    end = b.binary(Binary::Add, total, width);
+                    if fill.offsets.is_none() {
+                        let mut args = r.args(initial);
+                        let last = args.len() - 1;
+                        args[last - 2] = data;
+                        args[last] = total;
+                        data = b.loop_at(&r.held(body), &args, &r.classes(results), |b, inner| {
+                            r.region(b, body, inner, pass);
+                        })[0];
+                    }
+                }
+                Op::BufferAppend { .. } => {}
                 _ => r.plain(b, op, results),
             }
         }
-        let next = p.outgoing(self.outer.step);
+        let next = p.outgoing(axis.build.step);
         let n = next.len() - 3;
         let mut args: Vec<_> = next[..n].iter().map(|&v| r.value(v)).collect();
         let count = r.value(next[n + 2]);
-        let width = b.convert(Class::Word, r.value(self.width));
-        let end = b.binary(Binary::Add, total, width);
-        let buffer = offsets.map_or_else(
-            || r.value(p.values(self.outer.fields)[3]),
-            |shape| {
-                let zero = b.constant(Class::Word, 0);
-                b.buffer_append(BufferSlice::new(data, zero, count), shape, &[end])[0]
-            },
-        );
-        args.extend([buffer, end, count]);
+        if let Some(shape) = fill.offsets {
+            let zero = b.constant(Class::Word, 0);
+            data = b.buffer_append(BufferSlice::new(data, zero, count), shape, &[end])[0];
+        }
+        args.extend([data, end, count]);
         b.continue_(&args);
     }
 }
 
 #[derive(Clone, Copy)]
 struct Fill {
+    depth: usize,
+    total: ValueId,
     initial: Range,
     body: RegionId,
     buffer: ValueId,
     offsets: Option<ShapeId>,
+}
+
+impl Fill {
+    const fn child(self, initial: Range, body: RegionId, buffer: ValueId, total: ValueId) -> Self {
+        Self {
+            initial,
+            body,
+            buffer,
+            total,
+            depth: self.depth + 1,
+            ..self
+        }
+    }
 }
