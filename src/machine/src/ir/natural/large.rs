@@ -63,22 +63,19 @@ impl Mapped {
             let (requested, cap) = (args[0], args[1]);
             let bytes = pages(b, requested);
             let taken = mapped.kept.take(b, bytes);
-            let at = b.if_(
+            let at = b.if_one(
                 taken,
-                &[A],
-                |b| {
-                    let at = b.convert(A, taken);
-                    b.yield_(&[at]);
-                },
+                A,
+                |b| b.convert(A, taken),
                 |b| {
                     mapped.kept.fresh(b, bytes);
                     let at = b.call_one(map, &[bytes]);
                     let failed = mapped.failed(b, at);
                     b.fail_if(failed, fail);
                     mapped.fill_fresh(b, at, bytes);
-                    b.yield_(&[at]);
+                    at
                 },
-            )[0];
+            );
             let at = claimed(b, at, bytes, requested, cap);
             b.ret(&[at]);
         });
@@ -253,7 +250,7 @@ fn prefix(b: &mut Builder<'_>, base: ValueId, bytes: ValueId, requested: ValueId
     let spare = sub(b, bytes, requested);
     let short = lt(b, spare, skip);
     let zero = number(b, 0);
-    b.if_(short, &[W], |b| b.yield_(&[zero]), |b| b.yield_(&[skip]))[0]
+    b.if_one(short, W, |_| zero, |_| skip)
 }
 
 struct Mapping {

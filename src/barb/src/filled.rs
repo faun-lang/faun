@@ -111,8 +111,7 @@ impl Search<'_> {
     /// `written` has the expression that each local in scope is bound to.
     fn body(&mut self, body: Body, written: &mut Vec<Option<ExprId>>) {
         let outer = written.len();
-        let bindings = self.program.bindings(body.bindings);
-        for &expr in bindings.iter().chain([&body.tail]) {
+        for expr in self.program.expressions(body) {
             match self.program.expr(expr) {
                 Expr::Call(routine, args) => {
                     if let Some(list) = filled_parameter(self.program, routine) {

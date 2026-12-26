@@ -453,8 +453,7 @@ impl<'a> Finder<'a> {
 
 /// The bindings of `body` and then its tail.
 pub(super) fn exprs(program: &Program, body: Body) -> Vec<ExprId> {
-    let bindings = program.bindings(body.bindings).iter().copied();
-    bindings.chain([body.tail]).collect()
+    program.expressions(body).collect()
 }
 
 /// Whether a value of type `ty` can contain one of type `wanted`.

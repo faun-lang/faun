@@ -11,7 +11,7 @@ use barb::index::Range;
 use faun_regalloc as codegen;
 use faun_regalloc::FunctionId;
 use faun_regalloc::layout;
-use faun_regalloc::registers::{self, Code};
+use faun_regalloc::registers;
 
 pub(super) use registers::{BlockPoints, InstPoints, Liveness, Point};
 
@@ -28,46 +28,10 @@ fn allocatable_registers() -> Vec<Reg> {
 }
 
 pub(super) fn allocate(selected: &Selected, entry: FunctionId) -> Result<Allocated, String> {
-    let code = selected.code();
+    let code = selected.allocation_code(allocatable_registers(), COPY, allocator_inst);
     let (liveness, allocation) = registers::allocate(&code)?;
     let order = layout::order(&code);
     lower::lower(selected, &liveness, &allocation, &order, entry)
-}
-
-impl Selected {
-    fn code(&self) -> Code<Reg> {
-        let mut specs = Vec::new();
-        let instructions = self
-            .instructions
-            .iter()
-            .map(|inst| allocator_inst(inst, &mut specs))
-            .collect();
-        let functions = self
-            .functions
-            .iter()
-            .map(|function| registers::Function {
-                source: function.source,
-                entry: function.entry,
-            })
-            .collect();
-        let mut code = Code {
-            values: self.widths.len(),
-            operands: self.operands.clone(),
-            instructions,
-            specs,
-            order: self.order.clone(),
-            block_params: self.block_params.clone(),
-            block_param_specs: self.block_param_specs.clone(),
-            blocks: self.blocks.clone(),
-            functions,
-            registers: allocatable_registers(),
-            copy_scratch: COPY,
-            deferred: self.call_blocks(),
-            rounds: self.rounds.clone(),
-        };
-        code.reserve_call_results(|id| self.instructions[id].opcode == super::Opcode::CallResult);
-        code
-    }
 }
 
 fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {

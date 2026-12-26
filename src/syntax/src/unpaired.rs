@@ -18,6 +18,7 @@
 
 use super::code::{Code, index};
 use super::error::SyntaxError;
+use super::grammar::operators;
 use super::lex::{Kind, Token};
 use super::mistakes::unclosed;
 use faun_diagnostics::syntax::tokens as token_errors;
@@ -366,30 +367,14 @@ const fn pairs(open: Kind, close: Kind) -> bool {
 
 /// Whether a row that begins with a token of `kind`, such as `+`, continues the
 /// row above it.
-const fn continues_value(kind: Kind) -> bool {
+fn continues_value(kind: Kind) -> bool {
     kind.is_closing()
+        || operators::level(kind).is_some()
         || matches!(
             kind,
             Kind::Dot
                 | Kind::Comma
                 | Kind::Question
-                | Kind::Plus
-                | Kind::Minus
-                | Kind::Star
-                | Kind::Slash
-                | Kind::Percent
-                | Kind::Amp
-                | Kind::Bar
-                | Kind::Caret
-                | Kind::EqEq
-                | Kind::Ne
-                | Kind::Lt
-                | Kind::Le
-                | Kind::Gt
-                | Kind::Ge
-                | Kind::Shl
-                | Kind::Shr
-                | Kind::KwIs
                 | Kind::KwIf
                 | Kind::KwThen
                 | Kind::KwElse

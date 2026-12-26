@@ -38,7 +38,6 @@ use barb::float::Format;
 
 use super::arm_sums;
 use super::definitions::Definitions;
-use super::reuse::regions;
 use super::rewrite::{self, Pass, Rebuild};
 use super::sums::{self, Words};
 use super::{
@@ -176,7 +175,7 @@ impl<'a> Finder<'a> {
             }
             let calculates = self.calculates(&op);
             if !(reads && calculates) {
-                regions(&op).for_each(|region| self.region(region));
+                op.regions().for_each(|region| self.region(region));
             }
             if reads {
                 if calculates && run.waiting.len() < MOST_BETWEEN {
@@ -219,7 +218,7 @@ impl<'a> Finder<'a> {
 
     /// Returns every value read by `op` or by the regions inside it.
     fn within(&self, op: &Op) -> impl Iterator<Item = ValueId> {
-        let inside = regions(op).flat_map(|region| {
+        let inside = op.regions().flat_map(|region| {
             let ops = self.source.every(region);
             let exits = self.source.exits_within(region);
             ops.flat_map(|op| self.source.operands(op))
@@ -239,7 +238,7 @@ impl<'a> Finder<'a> {
             _ => arm_sums::calculates(op),
         };
         each(op)
-            && regions(op).all(|arm| {
+            && op.regions().all(|arm| {
                 let mut exits = self.source.exits_within(arm);
                 exits.all(|end| end.exit == Exit::Yield) && self.source.every(arm).all(each)
             })
@@ -251,7 +250,7 @@ impl<'a> Finder<'a> {
         if !self.calculates(&op) {
             return None;
         }
-        let written = regions(&op).flat_map(|arm| self.source.walk_within(arm));
+        let written = op.regions().flat_map(|arm| self.source.walk_within(arm));
         let written = written.flat_map(|(_, results)| results);
         let mut reader = Reader {
             finder: self,

@@ -61,6 +61,25 @@ impl From<Reg> for u8 {
 }
 
 impl Reg {
+    pub(crate) const VECTORS: [Self; 16] = [
+        Self::Xmm0,
+        Self::Xmm1,
+        Self::Xmm2,
+        Self::Xmm3,
+        Self::Xmm4,
+        Self::Xmm5,
+        Self::Xmm6,
+        Self::Xmm7,
+        Self::Xmm8,
+        Self::Xmm9,
+        Self::Xmm10,
+        Self::Xmm11,
+        Self::Xmm12,
+        Self::Xmm13,
+        Self::Xmm14,
+        Self::Xmm15,
+    ];
+
     pub(crate) fn index(self) -> usize {
         usize::from(u8::from(self))
     }
@@ -83,22 +102,7 @@ impl Reg {
             13 => Some(Self::R13),
             14 => Some(Self::R14),
             15 => Some(Self::R15),
-            16 => Some(Self::Xmm0),
-            17 => Some(Self::Xmm1),
-            18 => Some(Self::Xmm2),
-            19 => Some(Self::Xmm3),
-            20 => Some(Self::Xmm4),
-            21 => Some(Self::Xmm5),
-            22 => Some(Self::Xmm6),
-            23 => Some(Self::Xmm7),
-            24 => Some(Self::Xmm8),
-            25 => Some(Self::Xmm9),
-            26 => Some(Self::Xmm10),
-            27 => Some(Self::Xmm11),
-            28 => Some(Self::Xmm12),
-            29 => Some(Self::Xmm13),
-            30 => Some(Self::Xmm14),
-            31 => Some(Self::Xmm15),
+            16..=31 => Some(Self::VECTORS[index - 16]),
             _ => None,
         }
     }

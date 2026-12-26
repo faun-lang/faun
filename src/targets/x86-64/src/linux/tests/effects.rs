@@ -11,7 +11,7 @@ use faun_machine::ir::Direction;
 use faun_machine::ir::byte_lanes::Pairing;
 use faun_regalloc::{FrameSlot, RegSet};
 
-use super::floats::{XMMS, capture};
+use super::floats::capture;
 use crate::machine::{
     Address, Against, Alu, Assembler, Bitwise, ByteVector, Condition, FloatTest, IndexedAddress,
     Inst, Joined, LaneBits, Lanes, Memory, MemoryWidth, Packed, Reg, RegisterWidth, ScanDirection,
@@ -613,7 +613,7 @@ fn append_run(b: &mut Assembler, sample: &Sample, inst: Option<Inst>, changed: R
         op: ByteVector::ZeroUpper,
         lanes: Lanes::ThirtyTwo,
     });
-    for xmm in XMMS {
+    for xmm in Reg::VECTORS {
         // Without its two top bits, the number is a double that isn't a NaN.
         b.mov_imm64(Reg::Rax, number(xmm, round(xmm)) >> 2);
         b.push(Inst::Packed {
@@ -654,7 +654,7 @@ fn append_run(b: &mut Assembler, sample: &Sample, inst: Option<Inst>, changed: R
         });
         b.store_slot(Reg::Rax, slot);
     }
-    for (at, xmm) in (0..).zip(XMMS) {
+    for (at, xmm) in (0..).zip(Reg::VECTORS) {
         point(b, Reg::Rax, out + VECTORS_AT + 2 * at, 0);
         b.push(Inst::Bytes {
             op: ByteVector::Store {
@@ -693,7 +693,7 @@ impl<'a> Run<'a> {
     fn of(slots: &'a [u64]) -> Self {
         let (general, slots) = slots.split_at(GENERAL.len());
         let (flags, slots) = slots.split_at(CONDITIONS.len());
-        let (vectors, memory) = slots.split_at(2 * XMMS.len());
+        let (vectors, memory) = slots.split_at(2 * Reg::VECTORS.len());
         Self {
             general,
             flags,
@@ -761,7 +761,7 @@ fn an_instruction_reads_and_changes_only_what_its_effects_list() {
         // A system call returns the address of the next instruction in `rcx`,
         // which is different in each run.
         let comparable = !matches!(inst, Inst::Syscall);
-        for reg in GENERAL.into_iter().chain(XMMS) {
+        for reg in GENERAL.into_iter().chain(Reg::VECTORS) {
             if effects.writes.contains(reg) {
                 assert!(
                     !comparable || first.register(reg) == second.register(reg),

@@ -164,7 +164,7 @@ impl Walk {
 /// become the result of the function or the value of a binding.
 fn yields(program: &Program, body: Body, found: &mut HashSet<ExprId>) {
     found.insert(body.tail);
-    for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
+    for expr in program.expressions(body) {
         if let Expr::Match(_, arms) = program.expr(expr) {
             for arm in program.arms(arms) {
                 yields(program, arm.body, found);

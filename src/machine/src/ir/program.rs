@@ -161,6 +161,14 @@ pub(super) struct Knowns {
     ids: rustc_hash::FxHashMap<super::Known, super::KnownId>,
 }
 
+/// A function exit can occur inside a nested loop. A loop exit belongs
+/// only to its innermost loop.
+#[derive(Clone, Copy, Debug)]
+pub enum Within {
+    Function,
+    Loop,
+}
+
 impl Program {
     #[must_use]
     pub const fn layout(&self) -> Option<super::Layout> {
@@ -372,6 +380,28 @@ impl Program {
             .collect()
     }
 
+    /// Lists the regions that can exit this function or loop, body first.
+    #[must_use]
+    pub fn regions(&self, body: RegionId, within: Within) -> Vec<RegionId> {
+        let mut found = vec![body];
+        let mut at = 0;
+        while let Some(&region) = found.get(at) {
+            for &op in self.ops(region) {
+                match op {
+                    Op::If {
+                        then_region,
+                        else_region,
+                        ..
+                    } => found.extend([then_region, else_region]),
+                    Op::Loop { body, .. } if matches!(within, Within::Function) => found.push(body),
+                    _ => {}
+                }
+            }
+            at += 1;
+        }
+        found
+    }
+
     /// Returns the values passed by each `exit` of the loop with `body`. This
     /// includes exits in the arms of branches, but not those of nested loops.
     pub(super) fn exits(&self, body: RegionId, exit: Exit) -> Vec<Vec<ValueId>> {
@@ -524,17 +554,13 @@ impl Program {
 
     /// Returns the terminators of `region` and of every region within it.
     pub(super) fn exits_within(&self, region: RegionId) -> impl Iterator<Item = Terminator> + '_ {
-        let held = self.every(region).flat_map(|op| match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => vec![then_region, else_region],
-            Op::Loop { body, .. } => vec![body],
-            _ => Vec::new(),
-        });
-        let every = std::iter::once(region).chain(held);
-        every.filter_map(|region| self.regions[region].terminator)
+        self.regions_within(region)
+            .filter_map(|id| self.regions[id].terminator)
+    }
+
+    /// Visit the body first and nested regions as their enclosing operations are read.
+    pub(super) fn regions_within(&self, region: RegionId) -> impl Iterator<Item = RegionId> + '_ {
+        std::iter::once(region).chain(self.every(region).flat_map(Op::regions))
     }
 
     /// Returns the name of the external routine that each call uses. A routine

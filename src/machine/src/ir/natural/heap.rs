@@ -44,16 +44,15 @@ impl SizeWord {
         };
         let one = number(b, 1);
         let shared = b.binary(Binary::And, word, one);
-        b.if_(
+        b.if_one(
             shared,
-            &[W],
+            W,
             |b| {
                 let mask = number(b, size);
-                let size = b.binary(Binary::And, word, mask);
-                b.yield_(&[size]);
+                b.binary(Binary::And, word, mask)
             },
-            |b| b.yield_(&[word]),
-        )[0]
+            |_| word,
+        )
     }
 
     /// Does the same as [`Self::size`] for a word read after a run.
@@ -126,9 +125,9 @@ fn define_release(
         let next = if classes.is_some() || sizes != SizeWord::Whole || mapped.is_some() {
             let one = number(b, 1);
             let last = eq(b, refs, one);
-            b.if_(
+            b.if_one(
                 last,
-                &[W],
+                W,
                 |b| {
                     b.census_free(a);
                     match (classes, mapped) {
@@ -137,14 +136,10 @@ fn define_release(
                         (None, None) => {}
                     }
                     sizes.free(b, a);
-                    let nil = number(b, 0);
-                    b.yield_(&[nil]);
+                    number(b, 0)
                 },
-                |b| {
-                    let next = one_fewer(b, refs, max, fail);
-                    b.yield_(&[next]);
-                },
-            )[0]
+                |b| one_fewer(b, refs, max, fail),
+            )
         } else {
             one_fewer(b, refs, max, fail)
         };

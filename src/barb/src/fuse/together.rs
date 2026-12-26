@@ -181,8 +181,8 @@ impl Fusion<'_> {
         let mut readers: Vec<Call> = Vec::new();
         let mut separated = false;
         let mut effects = false;
-        let exprs = p.bindings(body.bindings).iter().chain([&body.tail]);
-        for (i, &expr) in exprs.enumerate().skip(at + 1) {
+        let exprs = p.expressions(body);
+        for (i, expr) in exprs.enumerate().skip(at + 1) {
             let previous = |x: Atom| readers.iter().any(|r| x == local(base + r.at));
             if let Expr::Call(id, args) = p.expr(expr)
                 && p.atoms(args).first() == Some(&local(level))

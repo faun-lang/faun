@@ -732,9 +732,9 @@ fn park_one(b: &mut Builder, head: DataId, chunks: ValueId) -> ValueId {
     let some = b.compare(Relation::Less, none, chunks);
     let vacant = b.compare(Relation::Equal, current, none);
     let parks = b.binary(Binary::And, some, vacant);
-    b.if_(
+    b.if_one(
         parks,
-        &[W],
+        W,
         |b| {
             let block = b.convert(A, chunks);
             let next = b.load(Width::Word, block, NEXT);
@@ -742,10 +742,10 @@ fn park_one(b: &mut Builder, head: DataId, chunks: ValueId) -> ValueId {
             b.store(Width::Word, block, ROOM, room);
             b.store(Width::Word, block, NEXT, none);
             b.store(Width::Word, head_at, Offset::Words(0), chunks);
-            b.yield_(&[next]);
+            next
         },
-        |b| b.yield_(&[chunks]),
-    )[0]
+        |_| chunks,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -796,15 +796,7 @@ fn define_joined_bump(
         let head_at = b.address_of(head);
         let head = b.load(Width::Word, head_at, Offset::Words(0));
         let current = b.convert(A, head);
-        let room = b.if_(
-            head,
-            &[W],
-            |b| {
-                let room = b.load(Width::Word, current, ROOM);
-                b.yield_(&[room]);
-            },
-            |b| b.yield_(&[head]),
-        )[0];
+        let room = b.if_one(head, W, |b| b.load(Width::Word, current, ROOM), |_| head);
         let short = b.compare(Relation::Less, room, args[0]);
         let chunk = b.if_(
             short,

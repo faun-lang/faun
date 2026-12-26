@@ -123,13 +123,12 @@ impl Shortcut {
         } else {
             Class::Natural
         };
-        let result = b.if_(
+        let result = b.if_one(
             small,
-            &[class],
+            class,
             |b| {
                 let whole = b.truncate(self.format, input);
-                let value = b.convert(class, whole);
-                b.yield_(&[value]);
+                b.convert(class, whole)
             },
             |b| {
                 let old = r.standing(self.field.condition);
@@ -137,14 +136,13 @@ impl Shortcut {
                 r.copy(b, op, &[out], pass);
                 r.restand(self.field.condition, old);
                 let value = r.value(out);
-                let slow = if self.bounded {
+                if self.bounded {
                     inline(b, value)
                 } else {
                     value
-                };
-                b.yield_(&[slow]);
+                }
             },
-        )[0];
+        );
         r.stands_for(out, b.convert(Class::Natural, result));
     }
 }
@@ -254,16 +252,10 @@ fn inline(b: &mut Builder, value: ValueId) -> ValueId {
     let class = Class::fixed(63);
     let largest = b.constant(Class::Natural, super::caps::LARGE);
     let small = b.compare(Relation::Less, value, largest);
-    b.if_(
+    b.if_one(
         small,
-        &[class],
-        |b| {
-            let number = b.fit_word(class, value);
-            b.yield_(&[number]);
-        },
-        |b| {
-            let cap = b.constant(class, super::caps::LARGE);
-            b.yield_(&[cap]);
-        },
-    )[0]
+        class,
+        |b| b.fit_word(class, value),
+        |b| b.constant(class, super::caps::LARGE),
+    )
 }

@@ -233,21 +233,17 @@ impl Expand {
         let bits = class.width().unwrap_or(self.word_bits);
         let width = b.constant(Class::fixed(16), u64::from(bits));
         let near = super::WordWidth::new(self.word_bits).compare(b, Relation::Less, count, width);
-        b.if_(
+        b.if_one(
             near,
-            &[class],
+            class,
             |b| {
                 let needed = (bits - 1).bit_width().max(1);
                 let narrow = Class::fixed(u16::try_from(needed).expect("a width's bits"));
                 let count = b.convert(narrow, count);
-                let moved = self.moved(b, direction, shift, value, count);
-                b.yield_(&[moved]);
+                self.moved(b, direction, shift, value, count)
             },
-            |b| {
-                let zero = b.constant(class, 0);
-                b.yield_(&[zero]);
-            },
-        )[0]
+            |b| b.constant(class, 0),
+        )
     }
 
     /// Shifts `value` by a `count` below its width, in one instruction if the

@@ -56,18 +56,12 @@ pub(super) fn fused(
         return without(b, float, &operands, fallback, split);
     };
     let available = b.call(available, &[])[0];
-    b.if_(
+    b.if_one(
         available,
-        &[class],
-        |b| {
-            let fused = b.float(float, args);
-            b.yield_(&[fused]);
-        },
-        |b| {
-            let answer = without(b, float, &operands, fallback, split);
-            b.yield_(&[answer]);
-        },
-    )[0]
+        class,
+        |b| b.float(float, args),
+        |b| without(b, float, &operands, fallback, split),
+    )
 }
 
 /// Writes `float` without the instruction. The error of a product uses Dekker's
@@ -88,18 +82,12 @@ fn without(
     }
     let class = Class::fixed(float.format.bits());
     let outside = outside_dekker(b, x, y);
-    b.if_(
+    b.if_one(
         outside,
-        &[class],
-        |b| {
-            let answer = called(b, float, args, fallback.body);
-            b.yield_(&[answer]);
-        },
-        |b| {
-            let answer = dekker(b, float, operands, None, fallback.wide);
-            b.yield_(&[answer]);
-        },
-    )[0]
+        class,
+        |b| called(b, float, args, fallback.body),
+        |b| dekker(b, float, operands, None, fallback.wide),
+    )
 }
 
 /// The operands of a call, and the bits of those that are constants. The bits

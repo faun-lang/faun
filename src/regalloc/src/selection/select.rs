@@ -17,7 +17,9 @@ use super::arguments::{Passed, parameters};
 use super::in_turn::Asked;
 use super::{BlockDraft, Callee, Draft, Function, Immediate, Inst, Lends, Opcode, append, rounds};
 use crate::FunctionId as Owner;
-use crate::registers::{Block, BlockId, Constraint, InstId, OperandSpec, Rounds, Terminator, VReg};
+use crate::registers::{
+    self, Block, BlockId, Constraint, InstId, OperandSpec, Rounds, Terminator, VReg,
+};
 use crate::{RegSet, Register};
 
 /// What a target tells the selector of itself.
@@ -187,9 +189,54 @@ pub struct Selected<X, R: 'static> {
 }
 
 impl<X: Copy + Eq, R> Selected<X, R> {
+    /// Describe the selected blocks to the allocator. The target supplies
+    /// its register bank and the constraints on each instruction.
+    #[must_use]
+    pub fn allocation_code(
+        &self,
+        registers: Vec<R>,
+        copy_scratch: R,
+        allocator_inst: impl Fn(&Inst<X>, &mut Vec<OperandSpec<R>>) -> registers::Inst,
+    ) -> registers::Code<R>
+    where
+        R: Register,
+    {
+        let mut specs = Vec::new();
+        let instructions = self
+            .instructions
+            .iter()
+            .map(|inst| allocator_inst(inst, &mut specs))
+            .collect();
+        let functions = self
+            .functions
+            .iter()
+            .map(|function| registers::Function {
+                source: function.source,
+                entry: function.entry,
+            })
+            .collect();
+        let mut code = registers::Code {
+            values: self.widths.len(),
+            operands: self.operands.clone(),
+            instructions,
+            specs,
+            order: self.order.clone(),
+            block_params: self.block_params.clone(),
+            block_param_specs: self.block_param_specs.clone(),
+            blocks: self.blocks.clone(),
+            functions,
+            registers,
+            copy_scratch,
+            deferred: self.call_blocks(),
+            rounds: self.rounds.clone(),
+        };
+        code.reserve_call_results(|id| self.instructions[id].opcode == Opcode::CallResult);
+        code
+    }
+
     /// Blocks containing a direct call to a function in the program.
     #[must_use]
-    pub fn call_blocks(&self) -> Vec<bool> {
+    fn call_blocks(&self) -> Vec<bool> {
         self.blocks
             .iter()
             .map(|block| {

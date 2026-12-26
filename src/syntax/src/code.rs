@@ -9,6 +9,7 @@
 //! function, or a line of a block. A *row* is what is between two newlines.
 
 use crate::ast::Span;
+use crate::grammar::operators;
 use crate::lex::{BYTE_ORDER_MARK, Kind, Token};
 use std::ops::Range;
 
@@ -476,7 +477,7 @@ impl<'a> Part<'a> {
             let kind = self.code.kind_at(at);
             let joins = at > self.first && self.code.kind_at(at - 1).ends_operand();
             let is_word = matches!(self.code.text_at(at), "and" | "or") && at + 1 < self.end;
-            (joins && (is_operator(kind) || is_word)).then_some(kind)
+            (joins && (operators::level(kind).is_some() || is_word)).then_some(kind)
         })
     }
 
@@ -539,29 +540,6 @@ const fn opens(kind: Kind) -> bool {
 
 const fn closes(kind: Kind) -> bool {
     kind.is_closing() || matches!(kind, Kind::StrEnd)
-}
-
-const fn is_operator(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Plus
-            | Kind::Minus
-            | Kind::Star
-            | Kind::Slash
-            | Kind::Percent
-            | Kind::Amp
-            | Kind::Bar
-            | Kind::Caret
-            | Kind::EqEq
-            | Kind::Ne
-            | Kind::Lt
-            | Kind::Le
-            | Kind::Gt
-            | Kind::Ge
-            | Kind::Shl
-            | Kind::Shr
-            | Kind::KwIs
-    )
 }
 
 /// Whether an expression stops at a token of `kind`. It stops at an `if` too,

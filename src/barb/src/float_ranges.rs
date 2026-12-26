@@ -341,7 +341,7 @@ fn callees(program: &Program, body: Body) -> Vec<FnId> {
     let mut found = Vec::new();
     let mut bodies = vec![body];
     while let Some(body) = bodies.pop() {
-        for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
+        for expr in program.expressions(body) {
             match program.expr(expr) {
                 Expr::Call(callee, _) => found.push(callee),
                 Expr::Match(_, arms) => {

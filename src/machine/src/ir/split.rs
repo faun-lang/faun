@@ -471,18 +471,12 @@ impl Split {
         }
         let zero = b.constant(W, 0);
         let small = b.compare(Relation::Equal, high, zero);
-        b.if_(
+        b.if_one(
             small,
-            &[Class::Natural],
-            |b| {
-                let n = b.convert(Class::Natural, low);
-                b.yield_(&[n]);
-            },
-            |b| {
-                let n = self.natural_of_words(b, words);
-                b.yield_(&[n]);
-            },
-        )[0]
+            Class::Natural,
+            |b| b.convert(Class::Natural, low),
+            |b| self.natural_of_words(b, words),
+        )
     }
 
     /// Words put together as a natural, the most significant first.

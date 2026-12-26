@@ -444,18 +444,12 @@ impl Library {
         }
         let top = number(b, self.half);
         let fits = lt(b, n, top);
-        b.if_(
+        b.if_one(
             fits,
-            &[A],
-            |b| {
-                let encoded = small_word(b, n);
-                b.yield_(&[encoded]);
-            },
-            |b| {
-                let out = b.call_one(from_word, &[n]);
-                b.yield_(&[out]);
-            },
-        )[0]
+            A,
+            |b| small_word(b, n),
+            |b| b.call_one(from_word, &[n]),
+        )
     }
 
     pub(super) fn constant_handle(b: &mut Builder<'_>, data: DataId) -> ValueId {
@@ -547,18 +541,12 @@ impl Library {
         let both = self.together(b, x, y);
         let both = self.rotated(b, both);
         let slow = b.shift(W, Direction::Down, both, self.top_bit() - 1);
-        b.if_(
+        b.if_one(
             slow,
-            &[A],
-            |b| {
-                let result = b.call_one(helper, &[a, c]);
-                b.yield_(&[result]);
-            },
-            |b| {
-                let result = b.convert(A, sum);
-                b.yield_(&[result]);
-            },
-        )[0]
+            A,
+            |b| b.call_one(helper, &[a, c]),
+            |b| b.convert(A, sum),
+        )
     }
 
     /// Adds or subtracts two naturals. For a loop counter, the call would be
@@ -635,20 +623,16 @@ impl Library {
         let most = b.constant(W, top / factor / 2);
         let number = self.rotated(b, other);
         let slow = lt(b, most, number);
-        b.if_(
+        b.if_one(
             slow,
-            &[A],
-            |b| {
-                let out = b.call_one(helper, &[a, c]);
-                b.yield_(&[out]);
-            },
+            A,
+            |b| b.call_one(helper, &[a, c]),
             |b| {
                 let by = b.constant(W, factor);
                 let product = b.binary(Binary::Mul, x, by);
-                let encoded = b.convert(A, product);
-                b.yield_(&[encoded]);
+                b.convert(A, product)
             },
-        )[0]
+        )
     }
 
     /// Multiplies two naturals. If both are immediates below the square root of
@@ -668,20 +652,16 @@ impl Library {
         let most = number(b, root - 1);
         let both = self.rotated(b, both);
         let slow = lt(b, most, both);
-        b.if_(
+        b.if_one(
             slow,
-            &[A],
-            |b| {
-                let out = b.call_one(helper, &[a, c]);
-                b.yield_(&[out]);
-            },
+            A,
+            |b| b.call_one(helper, &[a, c]),
             |b| {
                 let half_x = b.shift(W, Direction::Down, x, 1);
                 let product = b.binary(Binary::Mul, half_x, y);
-                let encoded = b.convert(A, product);
-                b.yield_(&[encoded]);
+                b.convert(A, product)
             },
-        )[0]
+        )
     }
 
     /// Compares two naturals. Two immediates are compared directly, which
@@ -697,20 +677,16 @@ impl Library {
             return self.ordered(b, relation, a, c);
         }
         let objects = either_object(b, a, c);
-        b.if_(
+        b.if_one(
             objects,
-            &[W],
-            |b| {
-                let result = self.ordered(b, relation, a, c);
-                b.yield_(&[result]);
-            },
+            W,
+            |b| self.ordered(b, relation, a, c),
             |b| {
                 let x = b.convert(W, a);
                 let y = b.convert(W, c);
-                let result = b.compare(relation, x, y);
-                b.yield_(&[result]);
+                b.compare(relation, x, y)
             },
-        )[0]
+        )
     }
 
     fn ordered(&self, b: &mut Builder<'_>, relation: Relation, a: ValueId, c: ValueId) -> ValueId {
@@ -738,18 +714,12 @@ impl Library {
             Side::Right => (a, relation == Relation::Less),
         };
         let small = is_small(b, other);
-        b.if_(
+        b.if_one(
             small,
-            &[W],
-            |b| {
-                let answer = b.constant(W, u64::from(below));
-                b.yield_(&[answer]);
-            },
-            |b| {
-                let result = self.ordered(b, relation, a, c);
-                b.yield_(&[result]);
-            },
-        )[0]
+            W,
+            |b| b.constant(W, u64::from(below)),
+            |b| self.ordered(b, relation, a, c),
+        )
     }
 
     /// Compares `a` and `c` when the operands named by `immediate` are never
@@ -848,39 +818,33 @@ impl Library {
         }
         let small_a = is_small(b, a);
         if let Some(class) = remainder {
-            let remainder = b.if_(
+            let remainder = b.if_one(
                 small_a,
-                &[class],
+                class,
                 |b| {
                     let n = unwrapped(b, a);
                     let out = b.binary(op, n, divisor);
-                    let kept = b.convert(class, out);
-                    b.yield_(&[kept]);
+                    b.convert(class, out)
                 },
                 |b| {
                     let out = b.call_one(helper, &[a, divisor]);
                     let n = unwrapped(b, out);
-                    let kept = b.convert(class, n);
-                    b.yield_(&[kept]);
+                    b.convert(class, n)
                 },
-            )[0];
+            );
             let number = b.convert(W, remainder);
             return small_word(b, number);
         }
-        b.if_(
+        b.if_one(
             small_a,
-            &[A],
+            A,
             |b| {
                 let n = unwrapped(b, a);
                 let out = b.binary(op, n, divisor);
-                let encoded = small_word(b, out);
-                b.yield_(&[encoded]);
+                small_word(b, out)
             },
-            |b| {
-                let out = b.call_one(helper, &[a, divisor]);
-                b.yield_(&[out]);
-            },
-        )[0]
+            |b| b.call_one(helper, &[a, divisor]),
+        )
     }
 
     pub(super) fn narrowed(&self, b: &mut Builder<'_>, helper: FunctionId, a: ValueId) -> ValueId {
@@ -888,18 +852,12 @@ impl Library {
             return b.call_one(helper, &[a]);
         }
         let small_a = is_small(b, a);
-        b.if_(
+        b.if_one(
             small_a,
-            &[W],
-            |b| {
-                let n = unwrapped(b, a);
-                b.yield_(&[n]);
-            },
-            |b| {
-                let out = b.call_one(helper, &[a]);
-                b.yield_(&[out]);
-            },
-        )[0]
+            W,
+            |b| unwrapped(b, a),
+            |b| b.call_one(helper, &[a]),
+        )
     }
 
     pub(super) const fn get(&self, helper: Helper) -> Option<FunctionId> {
@@ -1632,15 +1590,7 @@ fn narrowing(p: &mut Program, word: usize) -> FunctionId {
         let len = length(b, a);
         let zero = number(b, 0);
         let empty = eq(b, len, zero);
-        let out = b.if_(
-            empty,
-            &[W],
-            |b| b.yield_(&[zero]),
-            |b| {
-                let low = read_digit(b, a, zero, word);
-                b.yield_(&[low]);
-            },
-        )[0];
+        let out = b.if_one(empty, W, |_| zero, |b| read_digit(b, a, zero, word));
         b.ret(&[out]);
     });
     f

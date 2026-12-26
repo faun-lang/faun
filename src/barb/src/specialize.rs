@@ -281,7 +281,7 @@ impl Sites {
         known: &mut Vec<Option<ConstId>>,
     ) {
         let depth = known.len();
-        for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
+        for expr in program.expressions(body) {
             let value = match program.expr(expr) {
                 Expr::Static(value) => Some(value),
                 Expr::Atom(atom) => known[atom.0.index()],

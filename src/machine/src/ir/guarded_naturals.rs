@@ -180,21 +180,11 @@ pub(super) fn small_within(source: &Program, word_bits: u16) -> BTreeSet<(Region
             found.into_iter().map(move |guard| (arm, guard))
         })
         .flat_map(|(arm, guard)| {
-            regions_within(source, arm).map(move |region| (region, guard.value))
+            source
+                .regions_within(arm)
+                .map(move |region| (region, guard.value))
         })
         .collect()
-}
-
-fn regions_within(p: &Program, region: RegionId) -> impl Iterator<Item = RegionId> + '_ {
-    std::iter::once(region).chain(p.walk_within(region).flat_map(|(op, _)| match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => vec![then_region, else_region],
-        Op::Loop { body, .. } => vec![body],
-        _ => Vec::new(),
-    }))
 }
 
 struct Narrow {

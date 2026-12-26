@@ -503,8 +503,7 @@ impl Rewrite<'_> {
         fields: &[Option<CtorId>],
         written: &mut Vec<ExprId>,
     ) {
-        let bindings = self.program.bindings(body.bindings);
-        for &expr in bindings.iter().chain([&body.tail]) {
+        for expr in self.program.expressions(body) {
             written.push(expr);
             let Expr::Match(on, arms) = self.program.expr(expr) else {
                 continue;
@@ -597,10 +596,8 @@ impl Rewrite<'_> {
             Expr::Call(callee, _) => self.pure.contains(callee),
             Expr::Match(_, arms) => self.program.arms(arms).iter().all(|arm| {
                 self.program
-                    .bindings(arm.body.bindings)
-                    .iter()
-                    .chain(std::iter::once(&arm.body.tail))
-                    .all(|&inner| self.quiet(inner))
+                    .expressions(arm.body)
+                    .all(|inner| self.quiet(inner))
             }),
         }
     }
@@ -1069,8 +1066,7 @@ pub(super) fn reads_built(program: &Program, body: Body, level: usize) -> bool {
 /// parameter or a field.
 fn reads_built_within(program: &Program, body: Body, written: &mut Vec<Option<ExprId>>) -> bool {
     let level = written.len();
-    let bindings = program.bindings(body.bindings);
-    for (at, expr) in bindings.iter().copied().chain([body.tail]).enumerate() {
+    for (at, expr) in program.expressions(body).enumerate() {
         written.truncate(level + at);
         let Expr::Match(Atom(on), arms) = program.expr(expr) else {
             written.push(Some(expr));

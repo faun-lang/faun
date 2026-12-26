@@ -106,7 +106,7 @@ fn passes_unbounded_value(
                 .is_none_or(|bounds| bounds.high.is_none())
         })
     };
-    for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
+    for expr in program.expressions(body) {
         match program.expr(expr) {
             Expr::Call(id, args) if id == callee && unbounded(&locals, args) => return true,
             Expr::Match(_, arms) => {

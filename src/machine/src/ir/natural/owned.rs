@@ -295,17 +295,12 @@ fn extending(p: &mut Program, region: Region, Arena { word, fail, .. }: Arena) -
         let unit = number(b, size64(word));
         let quarter = b.binary(Binary::Mul, quarter, unit);
         let more = lt(b, requested, quarter);
-        let step = b.if_(
-            more,
-            &[W],
-            |b| b.yield_(&[quarter]),
-            |b| b.yield_(&[requested]),
-        )[0];
+        let step = b.if_one(more, W, |_| quarter, |_| requested);
         // If the rest would be too small to be a block, take it as well.
         let smallest = number(b, size64(SMALLEST_BLOCK * word));
         let kept = add(b, step, smallest);
         let last = lt(b, left, kept);
-        let size = b.if_(last, &[W], |b| b.yield_(&[left]), |b| b.yield_(&[step]))[0];
+        let size = b.if_one(last, W, |_| left, |_| step);
         let base = region.start(b);
         let at = address(b, base, used);
         let nil = number(b, 0);

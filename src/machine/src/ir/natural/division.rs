@@ -67,21 +67,17 @@ fn half_quotient(
         let (q, r) = (state[0], state[1]);
         let most = number(b, (1 << bits) - 1);
         let wide = lt(b, most, q);
-        let over = b.if_(
+        let over = b.if_one(
             wide,
-            &[W],
-            |b| {
-                let yes = number(b, 1);
-                b.yield_(&[yes]);
-            },
+            W,
+            |b| number(b, 1),
             |b| {
                 let product = b.binary(Binary::Mul, q, lower);
                 let lifted = b.shift(W, Direction::Up, r, bits);
                 let lifted = add(b, lifted, next);
-                let over = lt(b, lifted, product);
-                b.yield_(&[over]);
+                lt(b, lifted, product)
             },
-        )[0];
+        );
         let one = number(b, 1);
         let fine = lt(b, over, one);
         b.exit_if(fine, |b| b.break_(&[q]));
@@ -255,20 +251,19 @@ fn quotient_digit(
     write_digit(b, u, top, rest, word);
     // If the top digit has to borrow, the estimate was one too high.
     let short = lt(b, x, carry);
-    b.if_(
+    b.if_one(
         short,
-        &[W],
+        W,
         |b| {
             let carry = steps.runs.call(b, Run::Add, [at, at, from, n]);
             let x = read_digit(b, u, top, word);
             let x = add(b, x, carry);
             write_digit(b, u, top, x, word);
             let one = number(b, 1);
-            let q = sub(b, q, one);
-            b.yield_(&[q]);
+            sub(b, q, one)
         },
-        |b| b.yield_(&[q]),
-    )[0]
+        |_| q,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -321,19 +316,15 @@ fn short_division(
             divisor: b.binary(Binary::Mul, d, pow),
         };
         let r = short_digits(b, short, divide, word);
-        let out = b.if_(
+        let out = b.if_one(
             remainder,
-            &[A],
+            A,
             |b| {
                 let r = b.binary(Binary::Div, r, pow);
-                let out = b.call_one(from_word, &[r]);
-                b.yield_(&[out]);
+                b.call_one(from_word, &[r])
             },
-            |b| {
-                let out = b.call_one(finish, &[q]);
-                b.yield_(&[out]);
-            },
-        )[0];
+            |b| b.call_one(finish, &[q]),
+        );
         b.ret(&[out]);
     });
     f
@@ -358,19 +349,15 @@ fn quotient_room(
     a: ValueId,
     remainder: ValueId,
 ) -> ValueId {
-    b.if_(
+    b.if_one(
         remainder,
-        &[A],
-        |b| {
-            let none = small(b, 0);
-            b.yield_(&[none]);
-        },
+        A,
+        |b| small(b, 0),
         |b| {
             let len = length(b, a);
-            let q = b.call_one(alloc, &[len]);
-            b.yield_(&[q]);
+            b.call_one(alloc, &[len])
         },
-    )[0]
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -441,18 +428,17 @@ fn scaled_digit(
     let moved = b.binary(Binary::Mul, x, pow);
     let zero = number(b, 0);
     let bottom = eq(b, i, zero);
-    let below = b.if_(
+    let below = b.if_one(
         bottom,
-        &[W],
-        |b| b.yield_(&[zero]),
+        W,
+        |_| zero,
         |b| {
             let one = number(b, 1);
             let lower = sub(b, i, one);
             let y = read_digit(b, a, lower, word);
-            let up = b.binary(Binary::Div, y, worth);
-            b.yield_(&[up]);
+            b.binary(Binary::Div, y, worth)
         },
-    )[0];
+    );
     add(b, moved, below)
 }
 
@@ -510,19 +496,15 @@ pub(super) fn division(
         // The input is borrowed here, so returning it takes a claim.
         for trivial in [empty, less] {
             b.exit_if(trivial, |b| {
-                let result = b.if_(
+                let result = b.if_one(
                     remainder,
-                    &[A],
+                    A,
                     |b| {
                         let kept = b.call_one(retain, &[a]);
-                        let kept = handle(b, kept);
-                        b.yield_(&[kept]);
+                        handle(b, kept)
                     },
-                    |b| {
-                        let z = small(b, 0);
-                        b.yield_(&[z]);
-                    },
-                )[0];
+                    |b| small(b, 0),
+                );
                 b.ret(&[result]);
             });
         }
@@ -561,21 +543,19 @@ pub(super) fn division(
             write_digit(b, q, j, digit, word);
             b.continue_(&[j]);
         });
-        let out = b.if_(
+        let out = b.if_one(
             remainder,
-            &[A],
+            A,
             |b| {
                 b.call(release, &[q]);
                 set_length(b, u, lc);
-                let out = b.call_one(finish, &[u]);
-                b.yield_(&[out]);
+                b.call_one(finish, &[u])
             },
             |b| {
                 b.call(release, &[u]);
-                let out = b.call_one(finish, &[q]);
-                b.yield_(&[out]);
+                b.call_one(finish, &[q])
             },
-        )[0];
+        );
         b.ret(&[out]);
     });
     f

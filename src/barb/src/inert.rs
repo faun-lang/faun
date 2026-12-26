@@ -36,13 +36,10 @@ impl<'a> Inert<'a> {
         let program = self.program;
         let inert = match program.expr(id) {
             Expr::Call(called, _) => self.is_pure(called),
-            Expr::Match(_, arms) => program.arms(arms).iter().all(|arm| {
-                program
-                    .bindings(arm.body.bindings)
-                    .iter()
-                    .chain([&arm.body.tail])
-                    .all(|&inner| self.is(inner))
-            }),
+            Expr::Match(_, arms) => program
+                .arms(arms)
+                .iter()
+                .all(|arm| program.expressions(arm.body).all(|inner| self.is(inner))),
             Expr::Atom(..) | Expr::Static(..) | Expr::Con(..) => true,
         };
         self.known.insert(id, inert);

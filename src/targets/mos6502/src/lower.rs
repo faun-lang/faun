@@ -123,18 +123,6 @@ struct Term {
     up: u16,
 }
 
-fn nested(op: &Op) -> Vec<RegionId> {
-    match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => vec![then_region, else_region],
-        Op::Loop { body, .. } => vec![body],
-        _ => Vec::new(),
-    }
-}
-
 fn byte_reads(program: &Program, ops: &[(&Op, &[ValueId])], address: ValueId) -> Option<Vec<u8>> {
     let mut offsets = Vec::new();
     let mut reached = |width: Width, offset: Offset| {
@@ -584,40 +572,9 @@ fn is_written_in(program: &Program, region: RegionId, value: ValueId) -> bool {
 
 fn op_reads(program: &Program, op: &Op, value: ValueId) -> bool {
     program.operands(op).any(|read| read == value)
-        || match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                region_reads(program, then_region, value)
-                    || region_reads(program, else_region, value)
-            }
-            Op::Loop { body, .. } => region_reads(program, body, value),
-            _ => false,
-        }
-}
-
-/// A nested loop's `continue`s belong to it, so the walk stops at one.
-fn continues(program: &Program, region: RegionId) -> usize {
-    let own = usize::from(
-        program
-            .region(region)
-            .terminator
-            .is_some_and(|t| t.exit == Exit::Continue),
-    );
-    own + program
-        .ops(region)
-        .iter()
-        .map(|op| match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => continues(program, then_region) + continues(program, else_region),
-            _ => 0,
-        })
-        .sum::<usize>()
+        || op
+            .regions()
+            .any(|child| region_reads(program, child, value))
 }
 
 /// The innermost step's index is past the last instruction, since the
@@ -658,8 +615,14 @@ fn path_to_continue(program: &Program, region: RegionId, path: &mut Vec<Step>) -
     false
 }
 
-/// Every path from `region` to a `continue` of its own, each as
-/// [`path_to_continue`] gives one.
+/// Follow both arms of a branch, stopping at nested loops whose
+/// `continue`s belong to them.
+fn continue_paths(program: &Program, body: RegionId) -> Vec<Vec<Step>> {
+    let mut paths = Vec::new();
+    paths_to_continues(program, body, &mut Vec::new(), &mut paths);
+    paths
+}
+
 fn paths_to_continues(
     program: &Program,
     region: RegionId,
@@ -2030,7 +1993,7 @@ impl Lowering<'_> {
         }
         let mut inner = Vec::new();
         for (op, results) in program.walk(region) {
-            inner.extend(nested(op));
+            inner.extend(op.regions());
             if results
                 .first()
                 .is_some_and(|result| self.unbuilt[result.index()])
@@ -2290,29 +2253,29 @@ impl Lowering<'_> {
         uses: &[u32],
     ) {
         let program = self.program;
-        let mut path = Vec::new();
-        if continues(program, body) != 1 || !path_to_continue(program, body, &mut path) {
+        let paths = continue_paths(program, body);
+        let [path] = paths.as_slice() else {
             return;
-        }
+        };
         let Step {
             region: innermost, ..
         } = *path.last().expect("a path to the continue");
-        let carried = program.outgoing(innermost).to_vec();
-        let params = program.values(program.region(body).params).to_vec();
-        for (slot, (&param, &next)) in params.iter().zip(&carried).enumerate() {
+        let carried = program.outgoing(innermost);
+        let params = program.values(program.region(body).params);
+        for (slot, (&param, &next)) in params.iter().zip(carried).enumerate() {
             let starts_within = initial
                 .get(slot)
                 .is_some_and(|&start| self.is_within(start, 255) || small.contains(&start));
             if bits(program.class(param)) > 8
                 && starts_within
-                && tested_below(program, &path, next, |limit| self.is_within(limit, 256))
+                && tested_below(program, path, next, |limit| self.is_within(limit, 256))
             {
                 self.needs[param.index()] = self.needs[param.index()].min(8);
                 self.narrowed_counts[param.index()] = true;
                 // A next value that only the test and the `continue` read,
                 // where the low byte settles the test, fits a byte as well.
                 let settled = |limit| low_settles(program, Relation::Less, next, limit).is_some();
-                if uses[next.index()] == 2 && tested_below(program, &path, next, settled) {
+                if uses[next.index()] == 2 && tested_below(program, path, next, settled) {
                     self.needs[next.index()] = self.needs[next.index()].min(8);
                 }
             }
@@ -2966,27 +2929,19 @@ impl Lowering<'_> {
     }
 
     fn share_any_loop(&self, body: RegionId, out: &mut Vec<Sharing>) {
-        if continues(self.program, body) > 1 {
-            self.share_loop_paths(body, out);
-        } else {
-            self.share_loop(body, out);
+        let params = self.program.values(self.program.region(body).params);
+        match continue_paths(self.program, body).as_slice() {
+            [] => {}
+            [path] => self.share_loop(params, path, out),
+            paths => self.share_loop_paths(params, paths, out),
         }
     }
 
-    fn share_loop(&self, body: RegionId, out: &mut Vec<Sharing>) {
-        let program = self.program;
-        let params = program.values(program.region(body).params).to_vec();
-        if continues(program, body) != 1 {
-            return;
-        }
-        let mut path = Vec::new();
-        if !path_to_continue(program, body, &mut path) {
-            return;
-        }
+    fn share_loop(&self, params: &[ValueId], path: &[Step], out: &mut Vec<Sharing>) {
         let Step {
             region: innermost, ..
         } = *path.last().expect("a path to the continue");
-        let carried = program.outgoing(innermost).to_vec();
+        let carried = self.program.outgoing(innermost);
         // Each region's order is computed once and kept, because it is the
         // same for every parameter and a loop may carry many.
         let mut orders: Vec<RegionOrder> = Vec::new();
@@ -3014,7 +2969,7 @@ impl Lowering<'_> {
             {
                 continue;
             }
-            if let Some(unit) = self.overwrites_safely(&path, &params, value, param, &mut orders) {
+            if let Some(unit) = self.overwrites_safely(path, params, value, param, &mut orders) {
                 out.extend(unit.into_iter().map(|value| Sharing { value, with: param }));
             }
         }
@@ -3025,16 +2980,12 @@ impl Lowering<'_> {
     /// one value, read through conversions that keep its place. That value
     /// is written safely on every path carrying it, and never on a path
     /// carrying the parameter, which would find its place overwritten.
-    fn share_loop_paths(&self, body: RegionId, out: &mut Vec<Sharing>) {
-        let program = self.program;
-        let params = program.values(program.region(body).params);
-        let mut paths = Vec::new();
-        paths_to_continues(program, body, &mut Vec::new(), &mut paths);
-        let carried: Vec<Vec<ValueId>> = paths
+    fn share_loop_paths(&self, params: &[ValueId], paths: &[Vec<Step>], out: &mut Vec<Sharing>) {
+        let carried: Vec<_> = paths
             .iter()
             .map(|path| {
                 let innermost = path.last().expect("a path to a continue").region;
-                program.outgoing(innermost).to_vec()
+                self.program.outgoing(innermost)
             })
             .collect();
         let mut orders: Vec<RegionOrder> = Vec::new();
@@ -3066,7 +3017,7 @@ impl Lowering<'_> {
     /// where that value may take the parameter's place.
     fn carried_one(
         &self,
-        carried: &[Vec<ValueId>],
+        carried: &[&[ValueId]],
         slot: usize,
         params: &[ValueId],
         out: &[Sharing],

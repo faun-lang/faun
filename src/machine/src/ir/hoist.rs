@@ -784,13 +784,10 @@ fn one_past(b: &mut Builder, remainder: ValueId, divisor: ValueId) -> ValueId {
     let one = b.constant(Class::Word, 1);
     let next = b.binary_at(Class::Word, Binary::Add, remainder, one);
     let around = b.compare(Relation::Equal, next, divisor);
-    b.if_(
+    b.if_one(
         around,
-        &[Class::Word],
-        |b| {
-            let zero = b.constant(Class::Word, 0);
-            b.yield_(&[zero]);
-        },
-        |b| b.yield_(&[next]),
-    )[0]
+        Class::Word,
+        |b| b.constant(Class::Word, 0),
+        |_| next,
+    )
 }

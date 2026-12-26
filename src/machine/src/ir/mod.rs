@@ -194,7 +194,7 @@ pub(crate) use optimize::{
 };
 pub use pretty::{Detail, Rendering};
 pub use primitive::Primitive;
-pub use program::Program;
+pub use program::{Program, Within};
 pub(crate) use prune::{prune, undefine_uncalled};
 pub use residue::Residue;
 pub(crate) use rewrite::drop_unwritten;

@@ -45,50 +45,29 @@ pub(super) fn exported(mut body: d::Body) -> d::Body {
     body
 }
 
-fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
-    let inner = |branch: Expr| match branch.kind {
-        ExprKind::Block(body) => Expr {
-            kind: ExprKind::Block(Box::new(exported(*body))),
-            ..branch
-        },
-        kind => Expr { kind, ..branch },
-    };
-    let value = binding.value;
-    let value = match value.kind {
-        ExprKind::If(condition, yes, no) => Expr {
-            kind: ExprKind::If(condition, Box::new(inner(*yes)), Box::new(inner(*no))),
-            ..value
-        },
-        ExprKind::Match(subject, arms) => Expr {
-            kind: ExprKind::Match(
-                subject,
-                arms.into_iter()
-                    .map(|arm| d::Arm {
-                        rows: arm.rows,
-                        body: inner(arm.body),
-                    })
-                    .collect(),
-            ),
-            ..value
-        },
-        kind => {
-            return d::Binding {
-                pattern: binding.pattern,
-                value: Expr { kind, ..value },
-            };
+/// Rewrite only the result branches. The condition or match subject runs
+/// before them and cannot receive their exported locals.
+fn map_branches(kind: ExprKind, rewrite: impl Fn(Expr) -> Expr) -> ExprKind {
+    match kind {
+        ExprKind::If(condition, yes, no) => {
+            ExprKind::If(condition, Box::new(rewrite(*yes)), Box::new(rewrite(*no)))
         }
-    };
-    if branches_leave(&value) {
-        return d::Binding {
-            pattern: binding.pattern,
-            value,
-        };
+        ExprKind::Match(subject, arms) => ExprKind::Match(
+            subject,
+            arms.into_iter()
+                .map(|arm| d::Arm {
+                    rows: arm.rows,
+                    body: rewrite(arm.body),
+                })
+                .collect(),
+        ),
+        other => other,
     }
-    let branches: Vec<&Expr> = match &value.kind {
-        ExprKind::If(_, yes, no) => vec![yes, no],
-        ExprKind::Match(_, arms) => arms.iter().map(|arm| &arm.body).collect(),
-        _ => unreachable!("matched above"),
-    };
+}
+
+/// Keep the type of the last binding in the first branch for each name
+/// that all branches bind.
+fn common_bindings<'a>(branches: impl Iterator<Item = &'a Expr>) -> BTreeMap<LocalId, Type> {
     let bound_last = |branch: &Expr| -> BTreeMap<LocalId, Type> {
         let ExprKind::Block(body) = &branch.kind else {
             return BTreeMap::new();
@@ -101,20 +80,35 @@ fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
             })
             .collect()
     };
-    let mut exports: BTreeMap<LocalId, Type> = branches
-        .first()
-        .map(|branch| bound_last(branch))
-        .unwrap_or_default();
-    for branch in branches.iter().skip(1) {
-        let bound = bound_last(branch);
-        exports.retain(|local, _| bound.contains_key(local));
+    branches
+        .map(bound_last)
+        .reduce(|mut common, bound| {
+            common.retain(|local, _| bound.contains_key(local));
+            common
+        })
+        .unwrap_or_default()
+}
+
+fn export_binding(mut binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
+    binding.value.kind = map_branches(binding.value.kind, |branch| match branch.kind {
+        ExprKind::Block(body) => Expr {
+            kind: ExprKind::Block(Box::new(exported(*body))),
+            ..branch
+        },
+        _ => branch,
+    });
+    let value = &binding.value;
+    if branches_leave(value) {
+        return binding;
     }
+    let mut exports = match &value.kind {
+        ExprKind::If(_, yes, no) => common_bindings([yes.as_ref(), no.as_ref()].into_iter()),
+        ExprKind::Match(_, arms) => common_bindings(arms.iter().map(|arm| &arm.body)),
+        _ => return binding,
+    };
     exports.retain(|local, _| after.contains(local));
     if exports.is_empty() {
-        return d::Binding {
-            pattern: binding.pattern,
-            value,
-        };
+        return binding;
     }
     let mut members = vec![value.ty];
     members.extend(exports.values().copied());
@@ -125,16 +119,14 @@ fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
         };
         let mut members = vec![body.result];
         members.extend(exports.iter().map(|(local, ty)| Expr {
-            module: branch.module,
-            span: branch.span,
             ty: *ty,
             kind: ExprKind::Local(*local),
+            ..branch
         }));
         body.result = Expr {
-            module: branch.module,
-            span: branch.span,
             ty: tuple,
             kind: ExprKind::Tuple(members),
+            ..branch
         };
         Expr {
             ty: tuple,
@@ -142,33 +134,12 @@ fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
             ..branch
         }
     };
-    let kind = match value.kind {
-        ExprKind::If(condition, yes, no) => ExprKind::If(
-            condition,
-            Box::new(export_branch(*yes)),
-            Box::new(export_branch(*no)),
-        ),
-        ExprKind::Match(subject, arms) => ExprKind::Match(
-            subject,
-            arms.into_iter()
-                .map(|arm| d::Arm {
-                    rows: arm.rows,
-                    body: export_branch(arm.body),
-                })
-                .collect(),
-        ),
-        _ => unreachable!("matched above"),
-    };
     let mut parts = vec![binding.pattern];
     parts.extend(exports.keys().map(|local| Pattern::Bind(*local)));
-    d::Binding {
-        pattern: Pattern::Product(parts),
-        value: Expr {
-            ty: tuple,
-            kind,
-            ..value
-        },
-    }
+    binding.pattern = Pattern::Product(parts);
+    binding.value.ty = tuple;
+    binding.value.kind = map_branches(binding.value.kind, export_branch);
+    binding
 }
 
 pub(super) fn branches_leave(value: &Expr) -> bool {
@@ -291,69 +262,48 @@ impl Names {
     }
 }
 
+pub(super) fn tested_body(body: d::Body, prelude: &PreludeIds, symbols: &Symbols) -> d::Body {
+    d::Body {
+        bindings: body
+            .bindings
+            .into_iter()
+            .map(|binding| d::Binding {
+                pattern: binding.pattern,
+                value: tested(binding.value, prelude, symbols),
+            })
+            .collect(),
+        result: tested(body.result, prelude, symbols),
+    }
+}
+
 /// Give each pattern test its own branch. Place the bindings in scope for
 /// following tests and the successful arm.
 pub(super) fn tested(expression: Expr, prelude: &PreludeIds, symbols: &Symbols) -> Expr {
-    let Expr {
-        module,
-        span,
-        ty,
-        kind,
-    } = expression;
-    let each = |list: Vec<Expr>| {
-        list.into_iter()
-            .map(|e| tested(e, prelude, symbols))
+    let visit = |part| tested(part, prelude, symbols);
+    let each = |list: Vec<Expr>| list.into_iter().map(visit).collect();
+    let one = |part: Box<Expr>| Box::new(visit(*part));
+    let fields = |fields: Vec<(crate::Symbol, Expr)>| {
+        fields
+            .into_iter()
+            .map(|(name, field)| (name, visit(field)))
             .collect()
     };
-    let one = |e: Box<Expr>| Box::new(tested(*e, prelude, symbols));
-    let kind = match kind {
+    let as_test = |condition: Expr| {
+        let yes = boolean(&condition, true, prelude);
+        let no = boolean(&condition, false, prelude);
+        branched(condition, yes, no, prelude, symbols)
+    };
+    let kind = match expression.kind {
         ExprKind::If(condition, yes, no) => {
-            let yes = tested(*yes, prelude, symbols);
-            let no = tested(*no, prelude, symbols);
-            return branched(*condition, yes, no, prelude, symbols);
+            return branched(*condition, visit(*yes), visit(*no), prelude, symbols);
         }
-        kind @ ExprKind::Is(..) => {
-            let condition = Expr {
-                module,
-                span,
-                ty,
-                kind,
-            };
-            let (yes, no) = (
-                boolean(&condition, true, prelude),
-                boolean(&condition, false, prelude),
-            );
-            return branched(condition, yes, no, prelude, symbols);
-        }
-        kind @ ExprKind::Connective(..) if binds_within(&kind) => {
-            let condition = Expr {
-                module,
-                span,
-                ty,
-                kind,
-            };
-            let (yes, no) = (
-                boolean(&condition, true, prelude),
-                boolean(&condition, false, prelude),
-            );
-            return branched(condition, yes, no, prelude, symbols);
-        }
+        ExprKind::Is(..) => return as_test(expression),
+        ExprKind::Connective(..) if binds(&expression) => return as_test(expression),
         kind @ (ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_)) => kind,
         ExprKind::Construct(constructor, fields) => ExprKind::Construct(constructor, each(fields)),
         ExprKind::List(elements, rest) => ExprKind::List(each(elements), rest.map(one)),
-        ExprKind::Record(fields) => ExprKind::Record(
-            fields
-                .into_iter()
-                .map(|(name, field)| (name, tested(field, prelude, symbols)))
-                .collect(),
-        ),
-        ExprKind::Update(base, fields) => ExprKind::Update(
-            one(base),
-            fields
-                .into_iter()
-                .map(|(name, field)| (name, tested(field, prelude, symbols)))
-                .collect(),
-        ),
+        ExprKind::Record(entries) => ExprKind::Record(fields(entries)),
+        ExprKind::Update(base, entries) => ExprKind::Update(one(base), fields(entries)),
         ExprKind::Tuple(members) => ExprKind::Tuple(each(members)),
         ExprKind::Project(receiver, field) => ExprKind::Project(one(receiver), field),
         ExprKind::DirectCall(key, arguments) => ExprKind::DirectCall(key, each(arguments)),
@@ -369,28 +319,13 @@ pub(super) fn tested(expression: Expr, prelude: &PreludeIds, symbols: &Symbols) 
             arms.into_iter()
                 .map(|arm| d::Arm {
                     rows: arm.rows,
-                    body: tested(arm.body, prelude, symbols),
+                    body: visit(arm.body),
                 })
                 .collect(),
         ),
-        ExprKind::Block(body) => ExprKind::Block(Box::new(d::Body {
-            bindings: body
-                .bindings
-                .into_iter()
-                .map(|binding| d::Binding {
-                    pattern: binding.pattern,
-                    value: tested(binding.value, prelude, symbols),
-                })
-                .collect(),
-            result: tested(body.result, prelude, symbols),
-        })),
+        ExprKind::Block(body) => ExprKind::Block(Box::new(tested_body(*body, prelude, symbols))),
     };
-    Expr {
-        module,
-        span,
-        ty,
-        kind,
-    }
+    Expr { kind, ..expression }
 }
 
 /// The type of an `if` with these branches: a branch that never returns takes
@@ -592,12 +527,6 @@ pub(super) fn guard_tests(guard: Expr) -> Vec<Rc<GuardTest>> {
 pub(super) fn binds(expression: &Expr) -> bool {
     match &expression.kind {
         ExprKind::Is(..) => true,
-        kind => binds_within(kind),
-    }
-}
-
-fn binds_within(kind: &ExprKind) -> bool {
-    match kind {
         ExprKind::Connective(_, left, right) => binds(left) || binds(right),
         _ => false,
     }

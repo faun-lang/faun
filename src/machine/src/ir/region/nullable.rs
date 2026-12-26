@@ -25,18 +25,12 @@ impl Tags {
         if (self.empty, self.payload) == (1, 0) {
             return empty;
         }
-        b.if_(
+        b.if_one(
             empty,
-            &[Class::Word],
-            |b| {
-                let tag = b.constant(Class::Word, u64::from(self.empty));
-                b.yield_(&[tag]);
-            },
-            |b| {
-                let tag = b.constant(Class::Word, u64::from(self.payload));
-                b.yield_(&[tag]);
-            },
-        )[0]
+            Class::Word,
+            |b| b.constant(Class::Word, u64::from(self.empty)),
+            |b| b.constant(Class::Word, u64::from(self.payload)),
+        )
     }
 }
 

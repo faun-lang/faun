@@ -327,22 +327,8 @@ impl Compiler<'_> {
         self.plan_function(parameters, result, rows, &subjects)
     }
 
-    fn normalize_tests(&self, body: d::Body) -> d::Body {
-        d::Body {
-            bindings: body
-                .bindings
-                .into_iter()
-                .map(|binding| d::Binding {
-                    pattern: binding.pattern,
-                    value: tested(binding.value, self.prelude, self.symbols),
-                })
-                .collect(),
-            result: tested(body.result, self.prelude, self.symbols),
-        }
-    }
-
     fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<BodyId, StepError> {
-        let body = self.normalize_tests(body);
+        let body = tested_body(body, self.prelude, self.symbols);
         let body = self.joins.hoist(body, self.symbols);
         let body = exported(body);
         let body = self.joined(body, key)?;
@@ -351,10 +337,10 @@ impl Compiler<'_> {
 
     fn value(&self, value: Expr) -> Result<BodyId, StepError> {
         let ty = value.ty;
-        let body = self.normalize_tests(d::Body {
+        let body = d::Body {
             bindings: Vec::new(),
-            result: value,
-        });
+            result: tested(value, self.prelude, self.symbols),
+        };
         self.selected(self.joins.hoist(body, self.symbols), ty)
     }
 
@@ -1113,7 +1099,7 @@ impl Compiler<'_> {
 mod scrutinees;
 use scrutinees::{
     binds, branches_leave, exported, free_in_body, free_in_rows, guard_tests, hoisted, live_in,
-    tested,
+    tested, tested_body,
 };
 
 /// A test is the same only as itself.

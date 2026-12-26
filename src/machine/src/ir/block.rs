@@ -449,12 +449,7 @@ fn copy(b: &mut Builder<'_>, [source, dest]: [ValueId; 2], bytes: ValueId, words
         Words::Anywhere { .. } => whole_bytes,
         Words::Aligned { .. } => {
             let aligned = are_aligned(b, [source, dest], word);
-            b.if_(
-                aligned,
-                &[Class::Word],
-                |b| b.yield_(&[whole_bytes]),
-                |b| b.yield_(&[zero]),
-            )[0]
+            b.if_one(aligned, Class::Word, |_| whole_bytes, |_| zero)
         }
     };
     let run = |b: &mut Builder<'_>, from: ValueId, to: ValueId, width: Width, step: u64| {
@@ -497,13 +492,10 @@ fn equal(b: &mut Builder<'_>, runs: [ValueId; 2], bytes: ValueId, words: Words) 
     let step = words.bytes();
     let word = b.constant(Class::Word, step);
     let short = b.compare(Relation::Less, bytes, word);
-    b.if_(
+    b.if_one(
         short,
-        &[Class::Word],
-        |b| {
-            let result = equal_run(b, runs, [zero, bytes], Width::Byte, 1);
-            b.yield_(&[result]);
-        },
+        Class::Word,
+        |b| equal_run(b, runs, [zero, bytes], Width::Byte, 1),
         |b| {
             // The final word can overlap the one before. Both loads stay within
             // the runs.
@@ -512,10 +504,9 @@ fn equal(b: &mut Builder<'_>, runs: [ValueId; 2], bytes: ValueId, words: Words) 
             let before_end = b.binary_at(Class::Word, Binary::Sub, bytes, one);
             let end = whole_words(b, before_end, step);
             let same = equal_run(b, runs, [zero, end], Width::Word, step);
-            let result = b.both(same, |b| equal_at(b, runs, last, Width::Word));
-            b.yield_(&[result]);
+            b.both(same, |b| equal_at(b, runs, last, Width::Word))
         },
-    )[0]
+    )
 }
 
 // The first and last loads can overlap, but neither goes past the end.
@@ -601,10 +592,10 @@ fn find_pair(
 ) -> ValueId {
     let two = b.constant(Class::Word, 2);
     let short = b.compare(Relation::Less, bytes, two);
-    b.if_(
+    b.if_one(
         short,
-        &[Class::Word],
-        |b| b.yield_(&[bytes]),
+        Class::Word,
+        |_| bytes,
         |b| {
             let one = b.constant(Class::Word, 1);
             let next = offset(b, start, one);
@@ -616,10 +607,9 @@ fn find_pair(
             let found = search(b, pair, ends, words, counts);
             let none = b.compare(Relation::Equal, found, ends);
             let none = b.convert(Class::fixed(1), none);
-            let index = b.select_at(Class::Word, none, bytes, found);
-            b.yield_(&[index]);
+            b.select_at(Class::Word, none, bytes, found)
         },
-    )[0]
+    )
 }
 
 /// Writes a search for the first index where the scan stops, or `bytes` if
@@ -689,13 +679,10 @@ fn search(
 fn search_words(b: &mut Builder<'_>, search: Scan, bytes: ValueId, bits: u16) -> ValueId {
     let step = b.constant(Class::Word, u64::from(bits / 8));
     let short = b.compare(Relation::Less, bytes, step);
-    b.if_(
+    b.if_one(
         short,
-        &[Class::Word],
-        |b| {
-            let found = scan(b, search, bytes, Words::Aligned { word_bits: bits });
-            b.yield_(&[found]);
-        },
+        Class::Word,
+        |b| scan(b, search, bytes, Words::Aligned { word_bits: bits }),
         |b| {
             let ones = (u64::MAX / 255) >> (64 - bits);
             let pattern = Pattern {
@@ -704,7 +691,7 @@ fn search_words(b: &mut Builder<'_>, search: Scan, bytes: ValueId, bits: u16) ->
             };
             let last = b.binary_at(Class::Word, Binary::Sub, bytes, step);
             let zero = b.constant(Class::Word, 0);
-            let found = b.loop_(&[zero], &[Class::Word], |b, state| {
+            b.loop_(&[zero], &[Class::Word], |b, state| {
                 let at = state[0];
                 let mask = stop_mask(b, search, at, pattern);
                 let missed = b.compare(Relation::Equal, mask, zero);
@@ -720,10 +707,9 @@ fn search_words(b: &mut Builder<'_>, search: Scan, bytes: ValueId, bits: u16) ->
                 let past = b.convert(Class::fixed(1), past);
                 let next = b.select_at(Class::Word, past, last, next);
                 b.continue_(&[next]);
-            })[0];
-            b.yield_(&[found]);
+            })[0]
         },
-    )[0]
+    )
 }
 
 fn first_byte(b: &mut Builder<'_>, mask: ValueId, bits: u16) -> ValueId {

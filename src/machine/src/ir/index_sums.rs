@@ -308,18 +308,12 @@ fn clipped(b: &mut Builder, value: ValueId, clip: u64) -> ValueId {
     let most = b.constant(Class::Word, clip);
     let most = b.convert(Class::Natural, most);
     let smaller = b.compare(Relation::Less, value, most);
-    b.if_(
+    b.if_one(
         smaller,
-        &[class],
-        |b| {
-            let number = b.fit_word(class, value);
-            b.yield_(&[number]);
-        },
-        |b| {
-            let most = b.constant(class, clip);
-            b.yield_(&[most]);
-        },
-    )[0]
+        class,
+        |b| b.fit_word(class, value),
+        |b| b.constant(class, clip),
+    )
 }
 
 const fn up_to(high: u64) -> Class {

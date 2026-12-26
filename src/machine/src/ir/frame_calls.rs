@@ -40,6 +40,7 @@ use barb::index::append_range;
 
 use super::contract::{Effects, Passing};
 use super::model::Parameter;
+use super::program::Within;
 use super::rewrite::{self, Declarations, Rebuild};
 use super::{
     Alignment, Builder, Class, Exit, FRAME_LIMIT, FrameLayout, FunctionId, Offset, Op, Program,
@@ -117,27 +118,6 @@ fn writers(source: &Program) -> Vec<Option<(usize, usize)>> {
     writers
 }
 
-/// Returns every region of a body, with the body first.
-fn regions(source: &Program, body: RegionId) -> Vec<RegionId> {
-    let mut found = vec![body];
-    let mut at = 0;
-    while let Some(&region) = found.get(at) {
-        for (op, _) in source.walk(region) {
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => found.extend([then_region, else_region]),
-                Op::Loop { body, .. } => found.push(body),
-                _ => {}
-            }
-        }
-        at += 1;
-    }
-    found
-}
-
 fn plans(source: &Program, arguments: usize, results: usize) -> Vec<Option<Plan>> {
     let wide: Vec<_> = source
         .functions
@@ -189,7 +169,7 @@ fn tail_calls_between(source: &Program) -> Vec<bool> {
         let Some(body) = function.body() else {
             continue;
         };
-        for region in regions(source, body) {
+        for region in source.regions(body, Within::Function) {
             if let Some(Terminator {
                 exit: Exit::TailCall(callee),
                 ..
@@ -225,12 +205,7 @@ fn repeated(source: &Program) -> Vec<bool> {
             }
         }
         let recursive = callees[id.index()].contains(&id)
-            || regions(source, body).into_iter().any(|region| {
-                matches!(
-                    source.region(region).terminator,
-                    Some(Terminator { exit: Exit::TailCall(callee), .. }) if callee == id
-                )
-            });
+            || source.tail_calls_within(body).any(|callee| callee == id);
         if recursive {
             for &callee in &callees[id.index()] {
                 repeated[callee.index()] = true;
@@ -384,7 +359,7 @@ fn results_plan(answers: &[Class], threaded: &[Option<usize>], results: usize) -
 fn varying(source: &Program, id: FunctionId, body: RegionId) -> Vec<bool> {
     let params = source.values(source.region(body).params);
     let mut varying = vec![false; params.len()];
-    for region in regions(source, body) {
+    for region in source.regions(body, Within::Function) {
         if let Some(Terminator {
             exit: Exit::TailCall(callee),
             values,
@@ -456,7 +431,7 @@ impl<'a> Tracer<'a> {
             .signature(source.function(id).returns.classes())
             .len();
         let mut votes: Vec<HashMap<usize, usize>> = vec![HashMap::default(); answers];
-        for region in regions(source, body) {
+        for region in source.regions(body, Within::Function) {
             let Some(Terminator {
                 exit: Exit::Return,
                 values,
@@ -526,7 +501,7 @@ impl<'a> Tracer<'a> {
                 }
             }
             Op::Loop { body, .. } => {
-                for region in loop_regions(source, body) {
+                for region in source.regions(body, Within::Loop) {
                     if let Some(Terminator {
                         exit: Exit::Break,
                         values,
@@ -545,27 +520,6 @@ impl<'a> Tracer<'a> {
             _ => {}
         }
     }
-}
-
-/// Returns the regions that a `Break` out of this loop can be in: the body and
-/// the arms of its branches, without the bodies of inner loops.
-fn loop_regions(source: &Program, body: RegionId) -> Vec<RegionId> {
-    let mut found = vec![body];
-    let mut at = 0;
-    while let Some(&region) = found.get(at) {
-        for (op, _) in source.walk(region) {
-            if let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            {
-                found.extend([then_region, else_region]);
-            }
-        }
-        at += 1;
-    }
-    found
 }
 
 /// Marks the loop parameters that some iteration passes on unchanged, directly
@@ -1117,7 +1071,7 @@ impl FrameCalls {
                 results: Vec::new(),
             };
         }
-        let regions = loop_regions(source, body);
+        let regions = source.regions(body, Within::Loop);
         let kept = kept_somewhere(source, &regions, params);
         let mut used = rustc_hash::FxHashSet::default();
         for (m, &start) in initial.iter().enumerate() {
