@@ -140,6 +140,11 @@ pub fn single_field_constant<'a>(program: &'a Program, mut value: Constant<'a>) 
 }
 
 impl Program {
+    /// Look through wrappers, declining a cycle of single-field types.
+    pub(super) fn bare_shape(&self, ty: TypeId) -> Option<TypeShape> {
+        Some(type_shape(self, peeled(self, ty)?))
+    }
+
     pub(super) fn type_info(&self) -> TypeInfo<'_> {
         TypeInfo::new(&self.types, &self.ctors, &self.types_pool)
     }

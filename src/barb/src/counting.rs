@@ -438,19 +438,6 @@ fn count(program: &Program, term: &Term, bits: u16) -> Option<Count> {
     }
 }
 
-/// Returns whether `ty` is a natural or a wrapper around one, to any depth.
-fn natural(program: &Program, ty: super::TypeId) -> bool {
-    let mut ty = ty;
-    for _ in 0..=program.types().len() {
-        match type_shape(program, ty) {
-            TypeShape::Wrapper { field, .. } => ty = field,
-            TypeShape::Natural { .. } => return true,
-            _ => return false,
-        }
-    }
-    false
-}
-
 /// Returns the bit count that `id` computes, if it is one of those in the
 /// module's documentation. Work is limited by [`READ`], [`DEPTH`] and
 /// [`WORDS`].
@@ -459,7 +446,7 @@ pub(super) fn recognise(program: &Program, recognised: &Recognised, id: FnId) ->
     let &[param] = program.params(id) else {
         return None;
     };
-    if !natural(program, param)
+    if !matches!(program.bare_shape(param)?, TypeShape::Natural { .. })
         || !matches!(
             type_shape(program, function.result),
             TypeShape::Natural { .. }
