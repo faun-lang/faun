@@ -16,43 +16,39 @@ use super::recognised::Recognised;
 /// no cycle of calls is left without one. Of `is_even` and `is_odd`, one is
 /// returned. Inlining the other into it makes a function that calls itself,
 /// which can become a loop.
-pub(super) fn breakers(calls: &[Vec<FnId>]) -> Vec<bool> {
-    let mut breaker = vec![false; calls.len()];
-    for round in rounds(calls) {
-        for &id in &round {
-            if calls[id.index()].contains(&id) {
-                breaker[id.index()] = true;
-            }
-        }
-        if round.len() == 1 {
-            continue;
-        }
-        // Take one function out of each cycle that is left, until there are none.
+pub(super) fn breakers(graph: &Graph) -> Vec<bool> {
+    let mut breaker: Vec<_> = graph
+        .calls
+        .iter()
+        .enumerate()
+        .map(|(at, calls)| calls.contains(&FnId::at(at)))
+        .collect();
+    // Removing functions can split a round but can't join two. Number each
+    // mutual group locally, in declaration order, to keep the same tie break
+    // without walking the whole program for every group.
+    for group in graph.rounds.iter().filter(|group| group.len() > 1) {
+        let mut left: Vec<Vec<_>> = group
+            .iter()
+            .map(|id| {
+                if breaker[id.index()] {
+                    return Vec::new();
+                }
+                graph.calls[id.index()]
+                    .iter()
+                    .filter_map(|callee| group.binary_search(callee).ok().map(FnId::at))
+                    .collect()
+            })
+            .collect();
         loop {
-            let left: Vec<Vec<FnId>> = calls
-                .iter()
-                .enumerate()
-                .map(|(at, callees)| {
-                    if breaker[at] || !round.contains(&FnId::at(at)) {
-                        return Vec::new();
-                    }
-                    callees
-                        .iter()
-                        .copied()
-                        .filter(|callee| round.contains(callee) && !breaker[callee.index()])
-                        .collect()
-                })
-                .collect();
-            let cycles: Vec<_> = rounds(&left)
-                .into_iter()
-                .filter(|within| within.len() > 1)
-                .collect();
-            if cycles.is_empty() {
-                break;
+            let mut changed = false;
+            for cycle in rounds(&left).iter().filter(|cycle| cycle.len() > 1) {
+                let first = cycle[0].index();
+                breaker[group[first].index()] = true;
+                left[first].clear();
+                changed = true;
             }
-            for within in cycles {
-                let first = within.iter().min().expect("a round has a member");
-                breaker[first.index()] = true;
+            if !changed {
+                break;
             }
         }
     }
@@ -170,9 +166,10 @@ pub fn rounds<I: Id>(calls: &[Vec<I>]) -> Vec<Vec<I>> {
         next: 0,
         components: Vec::new(),
     };
+    let mut going = Vec::new();
     for at in 0..calls.len() {
         if state.reached[at] == usize::MAX {
-            state.walk(I::at(at));
+            state.walk(I::at(at), &mut going);
         }
     }
     state.components
@@ -195,9 +192,9 @@ struct Rounds<'a, I> {
 }
 
 impl<I: Id> Rounds<'_, I> {
-    fn walk(&mut self, from: I) {
+    fn walk(&mut self, from: I, going: &mut Vec<(I, usize)>) {
         // The functions being visited, each with the index of its next call.
-        let mut going = vec![(from, 0)];
+        going.push((from, 0));
         self.enter(from);
 
         while let Some(&mut (at, ref mut step)) = going.last_mut() {
@@ -251,7 +248,7 @@ impl<I: Id> Rounds<'_, I> {
 /// The functions that each function calls.
 fn calls(program: &Program) -> Vec<Vec<FnId>> {
     // The calls are in the same order as `walk::within` visits them. That
-    // function allocates for each body, and this one doesn't.
+    // function allocates for each body with matches. This reuses one stack.
     let mut pending = Vec::new();
     program
         .functions()
@@ -284,6 +281,24 @@ fn calls(program: &Program) -> Vec<Vec<FnId>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn breakers_only_remove_members_of_remaining_cycles() {
+        let [a, b, c, d, e, f] = [0, 1, 2, 3, 4, 5].map(FnId::at);
+        let calls = vec![
+            vec![c],
+            vec![d],
+            vec![a, e],
+            vec![d, b],
+            vec![f],
+            vec![e, a, b],
+        ];
+        let graph = Graph {
+            rounds: rounds(&calls),
+            calls,
+        };
+        assert_eq!(breakers(&graph), [true, false, false, true, true, false]);
+    }
 
     #[test]
     fn finds_what_the_entry_reaches_and_what_runs_once() {

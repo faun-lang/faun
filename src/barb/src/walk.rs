@@ -14,10 +14,10 @@ pub(super) fn nested(
     program: &Program,
     roots: impl IntoIterator<Item = ExprId>,
 ) -> impl Iterator<Item = ExprId> {
-    let mut waiting: Vec<_> = roots.into_iter().collect();
-    waiting.reverse();
+    let mut roots = roots.into_iter();
+    let mut waiting = Vec::new();
     std::iter::from_fn(move || {
-        let id = waiting.pop()?;
+        let id = waiting.pop().or_else(|| roots.next())?;
         if let Expr::Match(_, arms) = program.expr(id) {
             for arm in program.arms(arms).iter().rev() {
                 waiting.extend(program.expressions(arm.body).rev());

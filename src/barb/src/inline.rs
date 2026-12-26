@@ -77,7 +77,7 @@ impl Inlining {
             return None;
         }
         let graph = program.graph();
-        let breakers = super::calls::breakers(&graph.calls);
+        let breakers = super::calls::breakers(&graph);
         let mut mutual = vec![false; graph.calls.len()];
         for round in graph.rounds.iter().filter(|r| r.len() > 1) {
             for id in round {
