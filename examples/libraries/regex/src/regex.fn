@@ -50,6 +50,8 @@ Regex : {source: Str, search: Search, groups: Groups}.(
     Ok(Regex({source, search: search(whole), groups: groups(tree)}))
   )
   expect Regex.compile("a(b|c)*d").is_ok()
+  expect Regex.compile("(?")
+    == Error(InvalidPattern({at: 2, problem: Unsupported}))
   expect Regex.compile("(ab")
     == Error(InvalidPattern({at: 0, problem: Unbalanced}))
   expect Regex.compile("a**")
@@ -367,6 +369,7 @@ expect matching("(?s).", "\n") & matching("(?is)A.", "a\n")
 expect Regex.compile("a(?i)b").is_error() & Regex.compile("(?)").is_error()
 
 # Groups.
+expect capture("(?i)(?:a)(b)", "AB") == Ok(["B"])
 expect capture("((a)|(b))*", "ab") == Ok(["b", "a", "b"])
 expect capture("(a|ab)(c|bcd)(d*)", "abcd") == Ok(["ab", "c", "d"])
 expect capture("(a+)(a*)", "aaa") == Ok(["aaa", ""])

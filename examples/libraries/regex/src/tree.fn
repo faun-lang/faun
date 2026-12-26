@@ -108,9 +108,11 @@ group_offsets(Nothing | One(_) | Place(_) | Except(_)) -> []
 parse : List(U8) -> Result(Tree, Failure)
 parse(bytes) -> (
   plain = {bytes, caseless: False, by_line: False, dot_all: False}
-  (source, from) = if bytes.keep(2) == "(?".to_utf8() & bytes.get(2) != Ok(':') then
-    flags(plain, 2)?
-  else (plain, 0)
+  (source, from) = bytes is (
+    ['(', '?', ':', *] then (plain, 0)
+    ['(', '?', *] then flags(plain, 2)?
+    _ then (plain, 0)
+  )
   (tree, at) = alternatives(source, from)?
   if at < bytes.size() return Error({at, problem: Unbalanced})
   Ok(tree)
@@ -209,12 +211,12 @@ atom : (Source, Nat) -> Parsed
 atom(source, at) -> source.bytes.get(at) is (
   Error(_) then Error({at, problem: Unbalanced})
   Ok('(') then (
-    named = source.bytes.get(at + 1) == Ok('?')
-    if named & source.bytes.get(at + 2) != Ok(':') return
+    noncapturing = source.bytes.get(at + 1) == Ok('?')
+    if noncapturing & source.bytes.get(at + 2) != Ok(':') return
       Error({at, problem: Unsupported})
-    (inner, after) = alternatives(source, if named then at + 3 else at + 1)?
+    (inner, after) = alternatives(source, if noncapturing then at + 3 else at + 1)?
     if source.bytes.get(after) != Ok(')') return Error({at, problem: Unbalanced})
-    Ok((if named then inner else Group(at, inner), after + 1))
+    Ok((if noncapturing then inner else Group(at, inner), after + 1))
   )
   Ok('[') then class(source, at)
   Ok('.') then Ok((One(if source.dot_all then !Scalars.empty else !newline), at + 1))
@@ -274,8 +276,7 @@ escape(bytes, at) -> (
 )
 
 is_punctuation : U8 -> Bool
-is_punctuation(byte) ->
-  byte < 0x80 & !byte.is_ascii_letter() & !byte.is_ascii_digit()
+is_punctuation(byte) -> byte < 0x80 & !byte.is_ascii_alphanumeric()
 
 # Parses the scalar in a hexadecimal escape: two digits, or one to six in
 # braces.
