@@ -344,6 +344,29 @@ mod tests {
     }
 
     #[test]
+    fn forwards_through_two_calls_without_renaming_their_results() {
+        let (mut program, main) = Program::new("main");
+        let identity = program.declare("identity", &[Class::Word], &[Class::Word]);
+        program.define(identity, |b, params| b.ret(params));
+        program.define(main, |b, _| {
+            let seven = b.constant(Class::Word, 7);
+            let first = b.call_one(identity, &[seven]);
+            let second = b.call_one(identity, &[first]);
+            b.ret(&[second]);
+        });
+        forward_echoes(&mut program);
+        validate(&program).unwrap();
+        let body = program.function(main).body().unwrap();
+        let answer = program.outgoing(body)[0];
+        assert_eq!(program.constant_value(answer), Some(7));
+        for op in program.ops(body) {
+            if let Op::Call { args, .. } = *op {
+                assert_eq!(program.values(args), &[answer]);
+            }
+        }
+    }
+
+    #[test]
     fn keeps_the_results_of_tail_calls_on_a_cycle() {
         let (mut program, main) = Program::new("main");
         let word = [Class::Word];

@@ -3895,3 +3895,30 @@ fn takes_numbers_at_once_where_nothing_reads_what_is_left_between() {
         assert_eq!(differences(class, from, true), 2, "{class:?} {from}");
     }
 }
+
+#[test]
+fn pruning_follows_a_discarded_result_back_through_callers() {
+    let (mut program, main) = Program::new("main");
+    let pair = [Class::Word; 2];
+    let leaf = program.declare("leaf", &[], &pair);
+    program.define(leaf, |b, _| {
+        let values = [7, 42].map(|n| b.constant(Class::Word, n));
+        b.ret(&values);
+    });
+    let mut called = leaf;
+    for name in ["inner", "outer"] {
+        let caller = program.declare(name, &[], &pair);
+        program.define(caller, |b, _| {
+            let values = b.call(called, &[]);
+            b.ret(&values);
+        });
+        called = caller;
+    }
+    program.define(main, |b, _| {
+        let values = b.call(called, &[]);
+        b.ret(&values[1..]);
+    });
+    let pruned = super::prune::prune(program);
+    assert_eq!(returns(&pruned), BigUint::from(42_u8));
+    assert_eq!(pruned.function(leaf).returns.classes().len(), 1);
+}
