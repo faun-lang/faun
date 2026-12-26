@@ -320,12 +320,12 @@ impl Live {
     fn of(draft: &Draft<Extra, Reg>, literals: &[Option<Literal>], owners: &Set<Owner>) -> Self {
         let uncounted = uncounted(draft, literals);
         let counted = |value: &VReg| !uncounted[value.index()];
-        let count = draft.blocks.len();
-        let blocks: Vec<BlockId> = (0..count)
-            .map(BlockId::at)
+        let blocks: Vec<_> = draft
+            .blocks
+            .ids()
             .filter(|&id| owners.contains(&draft.blocks[id].owner))
             .collect();
-        let mut predecessors = vec![Vec::new(); count];
+        let mut predecessors = vec![Vec::new(); draft.blocks.len()];
         let mut definitions = vec![None; draft.widths.len()];
         for &id in &blocks {
             let block = &draft.blocks[id];
@@ -341,19 +341,12 @@ impl Live {
             }
         }
         let reads = blocks.iter().flat_map(|&id| {
-            let block = &draft.blocks[id];
-            let operands = block.instructions.iter().flat_map(|&inst| {
-                draft.operands[draft.instructions[inst].operands.range()]
-                    .iter()
-                    .copied()
-            });
-            operands
-                .chain(terminator_reads(draft, block.terminator))
+            block_reads(draft, id)
                 .filter(counted)
                 .map(move |value| (id, value))
         });
         let out = live_out(&definitions, &predecessors, |&from| from, reads);
-        let mut most = vec![0; count];
+        let mut most = vec![0; draft.blocks.len()];
         // Stamp each live value with the current block to avoid clearing
         // the membership table between blocks.
         let mut live = vec![None; draft.widths.len()];
@@ -362,6 +355,16 @@ impl Live {
         }
         Self { most }
     }
+}
+
+fn block_reads(draft: &Draft<Extra, Reg>, id: BlockId) -> impl Iterator<Item = VReg> + '_ {
+    let block = &draft.blocks[id];
+    let operands = block.instructions.iter().flat_map(|&inst| {
+        draft.operands[draft.instructions[inst].operands.range()]
+            .iter()
+            .copied()
+    });
+    operands.chain(terminator_reads(draft, block.terminator))
 }
 
 /// Returns the largest number of general registers in use at once in `block`.
