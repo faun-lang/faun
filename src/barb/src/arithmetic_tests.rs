@@ -1461,3 +1461,81 @@ fn checking_a_rectangle_leaves_each_side_unbounded_when_the_other_can_be_zero() 
     let facts = p.assuming(&assumed);
     assert_eq!(facts.parameter_bounds(lib.add), &[Bounds::ANY; 2]);
 }
+
+/// A helper can hide the successor in the addition equation. It must be
+/// safe to expand the entire helper, including bindings the result ignores.
+#[test]
+fn proves_addition_through_bounded_pure_helpers() {
+    for (depth, effect, expected) in [
+        (64, false, Some(Operation::Add)),
+        (65, false, None),
+        (1, true, None),
+    ] {
+        let fixture::Library {
+            mut program,
+            nat,
+            zero,
+            succ,
+            ..
+        } = fixture::Library::new();
+        let external = program.declare("effect!", &[], nat);
+        let mut step = program.declare("step", &[nat], nat);
+        program.define(step, |b, args| {
+            if effect {
+                b.call(external, &[]);
+            }
+            b.con(succ, args)
+        });
+        for _ in 1..depth {
+            let wrapper = program.declare("wrapper", &[nat], nat);
+            program.define(wrapper, |b, args| b.call(step, args));
+            step = wrapper;
+        }
+        let plus = program.declare("plus", &[nat, nat], nat);
+        program.define(plus, |b, args| {
+            b.match_(args[1], nat, |b, ctor, fields| {
+                if ctor == zero {
+                    return args[0];
+                }
+                let rest = b.call(plus, &[args[0], fields[0]]);
+                b.call(step, &[rest])
+            })
+        });
+        program.set_entry(plus);
+        validate(&program).unwrap();
+        assert_eq!(arithmetic::recognise(&program).operation(plus), expected);
+    }
+}
+
+#[test]
+fn charges_the_size_of_copied_equation_terms() {
+    let fixture::Library {
+        mut program,
+        nat,
+        add,
+        zero,
+        succ,
+        ..
+    } = fixture::Library::new();
+    // Repeated uses cost one reference in the bit-operation domain.
+    // The equation domain copies trees and must stop before they explode.
+    for (count, expected) in [(2, Some(Operation::Add)), (12, None)] {
+        let plus = program.declare("plus", &[nat, nat], nat);
+        program.define(plus, |b, args| {
+            b.match_(args[1], nat, |b, ctor, fields| {
+                if ctor == zero {
+                    return args[0];
+                }
+                let mut x = args[0];
+                for _ in 0..count {
+                    x = b.call(add, &[x, x]);
+                }
+                let rest = b.call(plus, &[args[0], fields[0]]);
+                b.con(succ, &[rest])
+            })
+        });
+        program.set_entry(plus);
+        validate(&program).unwrap();
+        assert_eq!(arithmetic::recognise(&program).operation(plus), expected);
+    }
+}
