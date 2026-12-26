@@ -47,6 +47,46 @@ fn moves_claim_only_at_last_use() {
     assert_eq!(returned(&placed, placed.entry()), [5u8.into()]);
 }
 
+/// Two accumulators start with the same buffer. One can take its original
+/// claim unless another reader needs it during or after the loop.
+#[test]
+fn shares_the_last_claim_between_loop_inputs() {
+    for (borrow, keep, claims) in [(false, false, 1), (false, true, 2), (true, false, 1)] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let word = b.shape(&[Class::Word]);
+            let zero = b.constant(Class::Word, 0);
+            let one = b.constant(Class::Word, 1);
+            let initial = b.buffer_repeat(BUFFERS, one, &[one], word);
+            let result = b.loop_(&[initial, initial], &[Class::Word], |b, state| {
+                let mut sum = zero;
+                for (i, &buffer) in state.iter().enumerate() {
+                    let at = if borrow && i == 1 {
+                        BufferPosition::new(buffer, zero)
+                    } else {
+                        let slice = BufferSlice::new(buffer, zero, one);
+                        b.buffer_replace(slice, zero, word, &[zero]).into()
+                    };
+                    let read = b.buffer_field(Class::Word, word, at, 0);
+                    sum = b.binary(Binary::Add, sum, read);
+                }
+                b.break_(&[sum]);
+            });
+            let mut total = result[0];
+            if keep {
+                let at = BufferPosition::new(initial, zero);
+                let original = b.buffer_field(Class::Word, word, at, 0);
+                total = b.binary(Binary::Add, total, original);
+            }
+            b.ret(&[total]);
+        });
+        validate(&p).unwrap();
+        let placed = test_support::placed(&p);
+        assert_eq!(counted(&placed).0, claims, "borrow={borrow}, keep={keep}");
+        assert_eq!(returned(&placed, main), returned(&p, main));
+    }
+}
+
 /// A byte converted to a natural, and twice that byte, always fit in a word.
 /// Neither needs a claim or a release.
 #[test]

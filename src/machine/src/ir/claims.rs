@@ -603,13 +603,16 @@ impl Placing<'_> {
             })
             .map(|(&param, _)| param)
             .collect();
-        let mut start = Vec::new();
-        for (&old, &borrowed) in source.values(initial).iter().zip(&borrowed) {
-            if !borrowed {
-                self.take(b, scopes, live, at, old);
-            }
-            start.push(self.rebuild.value(old));
-        }
+        // Two accumulators can start with the same buffer. Transfer its
+        // last claim to one of them only if every occurrence takes ownership.
+        let owned: Vec<_> = source
+            .values(initial)
+            .iter()
+            .zip(&borrowed)
+            .filter_map(|(&old, &borrow)| (!borrow && managed(source.class(old))).then_some(old))
+            .collect();
+        self.take_all(b, scopes, live, at, &owned);
+        let start = self.rebuild.args(initial);
         let outer: &[Scope] = scopes;
         let held = self.rebuild.held(body);
         b.loop_at(&held, &start, &self.rebuild.classes(results), |b, now| {
