@@ -16,9 +16,9 @@ pub(super) enum Branch<V> {
     Take(CtorId, Vec<V>),
     /// Keep a match on an unknown enum, with a result for every arm.
     Cases(fn(Box<V>, Vec<(CtorId, V)>) -> V),
-    /// Visit all arms for the calls they contain. The fields and result
-    /// are unknown. No branch has been chosen in the emitted program.
-    Visit(V),
+    /// Inspect reachable arms for calls. The tag can be known even
+    /// when the fields bound by its arm are all unknown.
+    Visit(Option<CtorId>, V),
 }
 
 pub(super) trait Domain {
@@ -104,30 +104,40 @@ impl<D: Domain> Evaluation<'_, D> {
                     }
                 }
             }
-            Expr::Match(on, arms) => self.matched(on, arms, scope),
+            Expr::Match(on, arms) => {
+                self.nesting = self.nesting.checked_sub(1)?;
+                let result = self.matched(on, arms, scope)?;
+                self.nesting += 1;
+                Some(result)
+            }
         }
     }
 
     fn matched(&mut self, on: Atom, arms: Range, scope: &mut Vec<D::Value>) -> Option<D::Value> {
-        self.nesting = self.nesting.checked_sub(1)?;
         let mark = scope.len();
         let value = &scope[on.0.index()];
+        let selected = |ctor| self.program.arm(arms, ctor);
         let arms = self.program.arms(arms);
         let result = match self.domain.branch(value, arms)? {
             Branch::Take(ctor, fields) => {
-                let arm = arms.iter().find(|a| a.ctor == ctor)?;
+                let arm = selected(ctor)?;
                 scope.extend(fields);
                 self.body(arm.body, scope)?
             }
-            Branch::Visit(unknown) => {
-                for arm in arms {
+            Branch::Visit(tag, unknown) => {
+                let reachable = match tag {
+                    Some(ctor) => std::slice::from_ref(selected(ctor)?),
+                    None => arms,
+                };
+                let mut result = unknown.clone();
+                for arm in reachable {
                     let fields = self.program.fields(arm.ctor).len();
                     self.remaining = self.remaining.checked_sub(fields)?;
                     scope.resize(mark + fields, unknown.clone());
-                    self.body(arm.body, scope)?;
+                    result = self.body(arm.body, scope)?;
                     scope.truncate(mark);
                 }
-                unknown
+                if tag.is_some() { result } else { unknown }
             }
             Branch::Cases(build) => {
                 let subject = Box::new(self.domain.read(value, &mut self.remaining)?);
@@ -143,7 +153,6 @@ impl<D: Domain> Evaluation<'_, D> {
             }
         };
         scope.truncate(mark);
-        self.nesting += 1;
         Some(result)
     }
 }

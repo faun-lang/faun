@@ -84,14 +84,11 @@ impl Domain for Step<'_> {
     }
 
     fn branch(&mut self, value: &Field, _: &[Arm]) -> Option<Branch<Field>> {
-        match self.input {
-            Input::Fold(tail) if *value == Some(tail) => None,
-            Input::Tree(tag) => Some(
-                value
-                    .and_then(tag)
-                    .map_or(Branch::Visit(None), |ctor| Branch::Take(ctor, vec![])),
-            ),
-            Input::Fold(_) => Some(Branch::Visit(None)),
-        }
+        let tag = match self.input {
+            Input::Fold(tail) if *value == Some(tail) => return None,
+            Input::Fold(_) => None,
+            Input::Tree(tag) => value.and_then(tag),
+        };
+        Some(Branch::Visit(tag, None))
     }
 }

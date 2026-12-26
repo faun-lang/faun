@@ -167,10 +167,11 @@ Barb leaves the operation unrecognized.
 
 ### When can Barb unfold a recursive call?
 
-A known stop flag can end a tree walk even when the subtree is unknown.
-The [partial evaluator](../src/barb/src/partial/step.rs) tracks each field
-by its position and looks up its tag at a match. It counts calls in every
-arm if the tag is unknown. Each recursive call must descend to a field.
+A tree walk can stop at `Give(x)` and return `x` even when both `x` and
+the rest of the tree are unknown. The [partial evaluator](../src/barb/src/partial/step.rs)
+tracks fields by position. If a field was built with a known constructor,
+only its arm contributes calls. Otherwise Barb counts calls in every arm.
+Each recursive call must descend to a field of the original node.
 
 The [inliner](../src/barb/src/inline.rs) budgets for the whole walk,
 including repeated visits and extra copies of helpers. A short list needs

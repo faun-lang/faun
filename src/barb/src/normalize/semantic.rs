@@ -173,6 +173,16 @@ impl Rewrite<'_> {
         None
     }
 
+    /// A direct construction can always be opened by the rewriter.
+    /// For a constant, avoid assuming that its payload fits the decode budget.
+    fn field_tag(&self, field: Atom) -> Option<CtorId> {
+        let id = self.wrote(field)?;
+        match self.program.expr(id) {
+            Expr::Con(ctor, _) => Some(ctor),
+            _ => self.tag(id),
+        }
+    }
+
     /// Count each use of a shared subtree. Every recursive call must
     /// descend into a field of the matched constructor.
     fn walk_known(
@@ -205,11 +215,9 @@ impl Rewrite<'_> {
                 Node::Built(tag, _) => tag,
                 Node::Known(c) => c.constructor(),
             };
-            let arm = *p.arms(input.arms).iter().find(|a| a.ctor == ctor)?;
-            // The rewriter selects a match on a known nullary field.
-            // Only its selected arm can add recursive calls or helpers.
+            let arm = *p.arm(input.arms, ctor)?;
             let tag = |at: usize| match value {
-                Node::Built(_, fields) => self.tag(self.wrote(fields[at])?),
+                Node::Built(_, fields) => self.field_tag(fields[at]),
                 Node::Known(_) => None,
             };
             let tree = Input::Tree(&tag);
