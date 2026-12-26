@@ -487,6 +487,20 @@ impl Walk<'_> {
             .then_some(1)
     }
 
+    /// Two tests of the same value can each have their own copy of the
+    /// constant they compare it with, even in neighbouring branches.
+    fn same_operands(&self, found: &Found, left: ValueId, right: ValueId) -> bool {
+        let same_number = |a: ValueId, b: ValueId| {
+            self.constants[a.index()].is_some()
+                && self.constants[a.index()] == self.constants[b.index()]
+        };
+        if found.left == left {
+            found.right == right || same_number(found.right, right)
+        } else {
+            found.right == right && same_number(found.left, left)
+        }
+    }
+
     /// Returns the result of `relation` of `left` and `right`, if the branches
     /// above decide it.
     fn answer(&self, relation: Relation, left: ValueId, right: ValueId) -> Option<u64> {
@@ -504,9 +518,8 @@ impl Walk<'_> {
             return Some(u64::from(answer));
         }
         self.found.iter().rev().find_map(|found| {
-            let same = found.left == left && found.right == right;
-            let swapped = found.left == right && found.right == left;
-            let either = same || swapped;
+            let same = self.same_operands(found, left, right);
+            let either = same || self.same_operands(found, right, left);
             let answer = match (found.relation, relation) {
                 (Relation::Less, Relation::Less) if same => Some(found.holds),
                 (Relation::Equal, Relation::Equal) if either => Some(found.holds),
