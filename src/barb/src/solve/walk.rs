@@ -761,16 +761,10 @@ impl FunctionWalk<'_> {
                 return false;
             }
         }
-        for (pack, constraints) in packed.into_iter().enumerate() {
-            if constraints.is_empty() {
-                continue;
-            }
-            let holds = self.state.pack(pack).add_all(&constraints);
-            if !holds || !self.state.sync(pack, &self.scope) {
-                return false;
-            }
-        }
-        true
+        packed.iter().enumerate().all(|(pack, constraints)| {
+            constraints.is_empty()
+                || self.state.pack(pack).add_all(constraints) && self.state.sync(pack, &self.scope)
+        })
     }
 
     fn differ(&mut self, a: Var, b: Var) -> bool {
@@ -1224,6 +1218,19 @@ impl FunctionWalk<'_> {
         inputs
     }
 
+    /// A call to itself can only continue an existing specialization
+    /// with a smaller count.
+    fn small_countdown(&self, callee: usize, stored: &[Bounds]) -> bool {
+        self.counts_down[callee].iter().any(|&at| {
+            let Some(count) = stored[at].high else {
+                return false;
+            };
+            let shrinks =
+                |context: &[Bounds]| context[at].high.is_some_and(|previous| count < previous);
+            count <= COUNTED && (callee != self.id || self.context.as_deref().is_some_and(shrinks))
+        })
+    }
+
     /// A decreasing count bounds recursion during specialization, so it does
     /// not need widening.
     fn try_specialize_call(
@@ -1232,16 +1239,11 @@ impl FunctionWalk<'_> {
         args: &[Var],
         stored: &[Bounds],
     ) -> Option<(Bounds, Option<Rc<Record>>)> {
+        if !self.small_countdown(callee, stored) {
+            return None;
+        }
         // If the joined result already fits in half a word, specialization has
         // little to gain.
-        let counted = &self.counts_down[callee];
-        if counted.is_empty() {
-            return None;
-        }
-        // Only a call already being walked apart can specialize itself.
-        if callee == self.id && self.context.is_none() {
-            return None;
-        }
         // The budget cannot prevent specialization of a call outside the
         // general entry's bounds.
         let forced = !self.covered(callee, args, stored);
@@ -1255,20 +1257,7 @@ impl FunctionWalk<'_> {
         {
             return None;
         }
-        let small = |at: usize| stored[at].high.is_some_and(|high| high <= COUNTED);
-        let goes = if callee == self.id {
-            let context = self.context.as_ref()?;
-            counted.iter().any(|&at| {
-                small(at)
-                    && stored[at]
-                        .high
-                        .zip(context[at].high)
-                        .is_some_and(|(x, y)| x < y)
-            })
-        } else {
-            counted.iter().any(|&at| small(at))
-        };
-        if !goes || (self.budget.get() == 0 && !forced) {
+        if self.budget.get() == 0 && !forced {
             return None;
         }
         if self.phase != Phase::Specializing {

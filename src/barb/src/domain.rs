@@ -132,6 +132,22 @@ impl Orders {
         self.moved = 0;
     }
 
+    fn paths_from<'a>(
+        &self,
+        from: usize,
+        paths: &'a mut [(usize, Bound); PACK],
+    ) -> &'a [(usize, Bound)] {
+        let mut used = 0;
+        for value in 0..self.below.len() {
+            let last = self.between(from, value + 1);
+            if last < INFINITE {
+                paths[used] = (value, last);
+                used += 1;
+            }
+        }
+        &paths[..used]
+    }
+
     fn sharpen(&mut self, from: usize, to: usize, bound: Bound) -> bool {
         if bound >= self.between(from, to) {
             return !self.empty;
@@ -152,15 +168,7 @@ impl Orders {
         // Only local packs are sharpened. The larger matrices passed
         // between functions store assumptions without closing them.
         let mut paths = [(0, 0); PACK];
-        let mut used = 0;
-        for value in 0..count {
-            let last = self.between(to, value + 1);
-            if last < INFINITE {
-                paths[used] = (value, last);
-                used += 1;
-            }
-        }
-        let reached = &paths[..used];
+        let reached = self.paths_from(to, &mut paths);
         let first = self.between(0, from);
         if first < INFINITE {
             for &(value, last) in reached {

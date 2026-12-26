@@ -332,11 +332,9 @@ fn agree<T: Eq>(seen: &mut bool, value: &mut Option<T>, next: Option<T>) {
     }
 }
 
-/// What each definition is passed and returns, by its general entry and
-/// result and each walk apart, and whether it counts down.
-fn summaries(plan: &Plan, stored: &Propagation, apart: Vec<SpecializedCall>) -> Solution {
+fn general_parameters(plan: &Plan, stored: &Propagation) -> Vec<Option<Vec<Bounds>>> {
     let mut starts = plan.started.borrow_mut();
-    let mut parameter_bounds: Vec<Option<Vec<Bounds>>> = stored
+    stored
         .entries
         .iter()
         .enumerate()
@@ -353,7 +351,13 @@ fn summaries(plan: &Plan, stored: &Propagation, apart: Vec<SpecializedCall>) -> 
             plan.bound_ordered_parameters(at, entry, &mut values);
             Some(values)
         })
-        .collect();
+        .collect()
+}
+
+/// What each definition is passed and returns, by its general entry and
+/// result and each walk apart, and whether it counts down.
+fn summaries(plan: &Plan, stored: &Propagation, apart: Vec<SpecializedCall>) -> Solution {
+    let mut parameter_bounds = general_parameters(plan, stored);
     let mut result_bounds = stored.results.clone();
     for SpecializedCall {
         callee: at,
