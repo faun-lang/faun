@@ -381,9 +381,7 @@ impl Builder<'_> {
         shape: ShapeId,
         fields: &[ValueId],
     ) -> [ValueId; 2] {
-        let mut operands = sequence.operands().to_vec();
-        operands.extend_from_slice(fields);
-        let operands = self.program.store_operands(&operands);
+        let operands = self.store_fields(sequence.operands(), fields);
         let result = self.two(Op::BufferPush { operands, shape });
         self.keep_stored(shape, fields);
         result
@@ -396,9 +394,7 @@ impl Builder<'_> {
         shape: ShapeId,
         fields: &[ValueId],
     ) -> [ValueId; 2] {
-        let mut operands = sequence.operands().to_vec();
-        operands.extend_from_slice(fields);
-        let operands = self.program.store_operands(&operands);
+        let operands = self.store_fields(sequence.operands(), fields);
         let result = self.two(Op::BufferAppend { operands, shape });
         self.keep_stored(shape, fields);
         result
@@ -412,12 +408,14 @@ impl Builder<'_> {
         shape: ShapeId,
         fields: &[ValueId],
     ) -> [ValueId; 2] {
-        let mut operands = vec![buffer, start, len, index];
-        operands.extend_from_slice(fields);
-        let operands = self.program.store_operands(&operands);
+        let operands = self.store_fields([buffer, start, len, index], fields);
         let result = self.two(Op::BufferReplace { operands, shape });
         self.keep_stored(shape, fields);
         result
+    }
+
+    fn store_fields<const N: usize>(&mut self, prefix: [ValueId; N], fields: &[ValueId]) -> Range {
+        self.store_operands(prefix.into_iter().chain(fields.iter().copied()))
     }
 
     fn keep_stored(&mut self, shape: ShapeId, fields: &[ValueId]) {
@@ -445,16 +443,18 @@ impl Builder<'_> {
         self.two(Op::BufferMove { operands, shape })
     }
 
+    fn store_slices(&mut self, parts: &[BufferSlice]) -> Range {
+        self.store_operands(parts.iter().flat_map(|part| part.operands()))
+    }
+
     /// Prepends the source elements in reverse order.
     pub fn buffer_prepend(
         &mut self,
-        BufferSlice { buffer, start, len }: BufferSlice,
+        first: BufferSlice,
         from: BufferSlice,
         shape: ShapeId,
     ) -> [ValueId; 2] {
-        let operands =
-            self.program
-                .store_operands(&[buffer, start, len, from.buffer, from.start, from.len]);
+        let operands = self.store_slices(&[first, from]);
         self.two(Op::BufferPrepend { operands, shape })
     }
 
@@ -464,14 +464,7 @@ impl Builder<'_> {
         then: BufferSlice,
         shape: ShapeId,
     ) -> [ValueId; 2] {
-        let operands = self.program.store_operands(&[
-            first.buffer,
-            first.start,
-            first.len,
-            then.buffer,
-            then.start,
-            then.len,
-        ]);
+        let operands = self.store_slices(&[first, then]);
         self.two(Op::BufferExtend { operands, shape })
     }
 
@@ -481,8 +474,7 @@ impl Builder<'_> {
         shape: ShapeId,
         format: super::model::ConcatFormat,
     ) -> ValueId {
-        let values: Vec<_> = parts.iter().flat_map(|part| part.operands()).collect();
-        let operands = self.program.store_operands(&values);
+        let operands = self.store_slices(parts);
         self.push_one(
             Op::BufferConcat {
                 operands,
@@ -512,10 +504,7 @@ impl Builder<'_> {
         fields: &[ValueId],
         shape: ShapeId,
     ) -> ValueId {
-        let operands: Vec<_> = std::iter::once(count)
-            .chain(fields.iter().copied())
-            .collect();
-        let operands = self.program.store_operands(&operands);
+        let operands = self.store_fields([count], fields);
         self.push_one(Op::BufferRepeat { operands, shape }, Class::Buffer(ty))
     }
 
@@ -544,19 +533,8 @@ impl Builder<'_> {
 
     /// The index of the first element pair of `left` and `right` whose bytes
     /// differ, or the shorter length.
-    pub fn buffer_difference(
-        &mut self,
-        [left, right]: [BufferSlice; 2],
-        shape: ShapeId,
-    ) -> ValueId {
-        let operands = self.program.store_operands(&[
-            left.buffer,
-            left.start,
-            left.len,
-            right.buffer,
-            right.start,
-            right.len,
-        ]);
+    pub fn buffer_difference(&mut self, parts: [BufferSlice; 2], shape: ShapeId) -> ValueId {
+        let operands = self.store_slices(&parts);
         self.push_one(Op::BufferDifference { operands, shape }, Class::Word)
     }
 
