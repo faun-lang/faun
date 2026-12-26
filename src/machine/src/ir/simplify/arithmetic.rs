@@ -439,13 +439,8 @@ impl Simplify<'_> {
     /// Matches `value ∸ bound == 0` and returns `value` and `bound`, if both
     /// fit in a word and nothing else reads the condition or the difference.
     pub(super) fn left_nothing(&self, source: &Program, condition: ValueId) -> Option<BoundTest> {
-        let Some((Relation::Equal, [difference, right])) = self.wrote.op(condition)?.comparison()
-        else {
-            return None;
-        };
-        let Some((Binary::Monus, [value, bound])) = self.wrote.op(difference)?.binary() else {
-            return None;
-        };
+        let [difference, right] = self.wrote.op(condition)?.compared(Relation::Equal)?;
+        let [value, bound] = self.wrote.op(difference)?.binary_inputs(Binary::Monus)?;
         let in_a_word = |at: ValueId| match source.class(at) {
             Class::Word => true,
             class => class.facts().is_some_and(|facts| facts.high.is_some()),

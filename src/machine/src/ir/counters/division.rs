@@ -172,10 +172,7 @@ fn part(read: &Reading<'_>, value: ValueId, counter: ValueId) -> Option<(ValueId
         Binary::Div => Some((right, Part::Quotient)),
         Binary::Mod => Some((right, Part::Remainder)),
         Binary::Sub => {
-            let Some((Binary::Mul, [quotient, divisor])) = read.definitions.op(right)?.binary()
-            else {
-                return None;
-            };
+            let [quotient, divisor] = read.definitions.op(right)?.binary_inputs(Binary::Mul)?;
             let holds = |value| {
                 source
                     .class(counter)

@@ -190,10 +190,11 @@ impl<'a> Accesses<'a> {
         let fits = |value| source.class(value).fits(Class::Word, source.word());
         let mut steps = self.reading.rounds.iter().map(|round| {
             let next = self.through_fit(round[at]);
-            let Some((Binary::Add, [left, right])) = self.reading.definitions.op(next)?.binary()
-            else {
-                return None;
-            };
+            let [left, right] = self
+                .reading
+                .definitions
+                .op(next)?
+                .binary_inputs(Binary::Add)?;
             let by = match (left == index, right == index) {
                 (true, false) => right,
                 (false, true) => left,

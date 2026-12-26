@@ -111,9 +111,7 @@ fn guard(
     condition: ValueId,
     word_bits: u16,
 ) -> Option<Guard> {
-    let Some((Relation::Less, [left, right])) = definitions.op(condition)?.comparison() else {
-        return None;
-    };
+    let [left, right] = definitions.op(condition)?.compared(Relation::Less)?;
     if source.class(left) != Class::Natural {
         return None;
     }

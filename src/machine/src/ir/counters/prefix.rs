@@ -37,9 +37,7 @@ impl Reading<'_> {
         let params = p.params(self.body);
         let slot = |value| params.iter().position(|&v| v == value);
         let (suffix, active) = self.nonempty(self.body)?;
-        let Some((Binary::Monus, [bound, index])) = self.definitions.op(suffix)?.binary() else {
-            return None;
-        };
+        let [bound, index] = self.definitions.op(suffix)?.binary_inputs(Binary::Monus)?;
         let done = slot(index)?;
         if !self.is_zero(self.initial[done])
             || self.stepped(done, Binary::Add) != Some(1)
@@ -99,10 +97,7 @@ impl Reading<'_> {
         else {
             return None;
         };
-        let Some((Relation::Equal, [left, right])) = self.definitions.op(*condition)?.comparison()
-        else {
-            return None;
-        };
+        let [left, right] = self.definitions.op(*condition)?.compared(Relation::Equal)?;
         self.is_zero(right).then_some((left, *else_region))
     }
 

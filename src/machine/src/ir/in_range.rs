@@ -265,10 +265,7 @@ impl<'a> Walked<'a> {
                 left,
                 right,
             } if self.source.constant_value(right) == Some(0) => {
-                let Some((Binary::Monus, [length, index])) = self.definitions.op(left)?.binary()
-                else {
-                    return None;
-                };
+                let [length, index] = self.definitions.op(left)?.binary_inputs(Binary::Monus)?;
                 (index, length, 0)
             }
             _ => return None,

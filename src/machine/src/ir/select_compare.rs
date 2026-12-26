@@ -47,9 +47,7 @@ fn folded(
     uses: &[usize],
     op: Op,
 ) -> Option<(ValueId, ValueId)> {
-    let Some((Relation::Equal, [left, right])) = op.comparison() else {
-        return None;
-    };
+    let [left, right] = op.compared(Relation::Equal)?;
     let (answer, number_value, number) =
         match (source.constant_value(left), source.constant_value(right)) {
             (None, Some(number)) => (left, right, number),
@@ -108,9 +106,7 @@ fn tested(
     holds: bool,
     number: u64,
 ) -> Option<(ValueId, Option<u64>)> {
-    let Some((Relation::Less, [left, right])) = definitions.op(condition)?.comparison() else {
-        return None;
-    };
+    let [left, right] = definitions.op(condition)?.compared(Relation::Less)?;
     match (source.constant_value(left), source.constant_value(right)) {
         // The test is `k < v`. In the number arm, `v <= k` if `holds`, and
         // `v > k` otherwise.
