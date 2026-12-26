@@ -523,6 +523,20 @@ impl<F: Phase> Expr<F> {
         self.for_each_child(|child| child.for_each_within(visit));
     }
 
+    /// Visit parents before children, stopping at the first error.
+    pub(crate) fn try_for_each_within<'a, E>(
+        &'a self,
+        visit: &mut impl FnMut(&'a Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        visit(self)?;
+        self.try_for_each_child(|child| child.try_for_each_within(visit))
+    }
+
+    pub(crate) fn any(&self, test: impl Fn(&Self) -> bool) -> bool {
+        self.try_for_each_within(&mut |expr| if test(expr) { Err(()) } else { Ok(()) })
+            .is_err()
+    }
+
     /// Bindings belonging to child expressions are excluded.
     pub(crate) fn for_each_bound(&self, mut visit: impl FnMut(h::LocalId)) {
         let visit = &mut visit;

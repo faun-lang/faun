@@ -66,15 +66,9 @@ fn first_effect_misplaced(
             if let Some(arrows) = declared.get(&function.key.name) {
                 passing.bind(&clause.patterns, &arrows.parameters);
             }
-            let mut found = Ok(());
             for expression in clause.exprs() {
-                expression.for_each_within(&mut |inner| {
-                    if found.is_ok() {
-                        found = passing.call(inner);
-                    }
-                });
+                expression.try_for_each_within(&mut |inner| passing.call(inner))?;
             }
-            found?;
         }
     }
     Ok(())
@@ -261,15 +255,11 @@ impl Passing<'_> {
 
     /// The first effect a lambda's body calls or passes on.
     fn effect_used(&self, body: &Expr) -> Option<Symbol> {
-        let mut used = None;
-        body.for_each_within(&mut |inner| {
-            let effect = match &inner.kind {
-                ExprKind::DirectCall(key, _) if self.is_effect(key) => Some(key.name),
-                _ => self.named_effect(inner),
-            };
-            used = used.or(effect);
-        });
-        used
+        body.try_for_each_within(&mut |inner| match &inner.kind {
+            ExprKind::DirectCall(key, _) if self.is_effect(key) => Err(key.name),
+            _ => self.named_effect(inner).map_or(Ok(()), Err),
+        })
+        .err()
     }
 }
 
