@@ -18,7 +18,7 @@ use faun_machine::ir::block::{Block, BlockKind};
 use faun_machine::ir::word_rotates::{self as rotates, Rotate};
 use faun_machine::ir::{
     Binary, Class, DataId, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Primitive,
-    Program, Range, RegionId, Relation, Returns, Terminator, ValueFacts, ValueId, Width,
+    Program, Range, RegionId, Relation, Returns, Terminator, ValueFacts, ValueId, Width, Within,
 };
 use faun_machine::platform::WideFloat;
 use faun_machine::targets::bytes::{Bytes, len32};
@@ -478,7 +478,7 @@ fn low_bits_read(program: &Program, facts: &ValueFacts) -> Vec<Demand> {
         .iter()
         .filter_map(faun_machine::ir::Function::body)
     {
-        for region in regions_within(program, body) {
+        for region in program.regions(body, Within::Function) {
             for &value in program.outgoing(region) {
                 low[value.index()] = Demand {
                     used: true,
@@ -530,26 +530,6 @@ fn operand_bits(
         } => result_bits_read,
         _ => ALL_BITS,
     }
-}
-
-fn regions_within(program: &Program, region: RegionId) -> Vec<RegionId> {
-    let mut found = vec![region];
-    let mut at = 0;
-    while let Some(&region) = found.get(at) {
-        at += 1;
-        for op in program.ops(region) {
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => found.extend([then_region, else_region]),
-                Op::Loop { body, .. } => found.push(body),
-                _ => {}
-            }
-        }
-    }
-    found
 }
 
 #[derive(Clone, Copy, Default)]
