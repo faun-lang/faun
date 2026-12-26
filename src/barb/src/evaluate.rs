@@ -188,8 +188,12 @@ impl Evaluator<'_> {
         let tag = usize::try_from(self.program.tag(ctor)).expect("an arm index");
         let arm = &self.program.arms(arms)[tag];
         debug_assert_eq!(arm.ctor, ctor);
-        env.extend(fields.drain(..).map(Ok));
+        Self::bind_fields(env, fields);
         Ok(arm.body)
+    }
+
+    fn bind_fields(env: &mut Vec<Evaluation>, fields: &mut Vec<OwnedConstant>) {
+        env.extend(fields.drain(..).map(Ok));
     }
 
     pub(super) fn arithmetic(
@@ -272,7 +276,7 @@ impl Evaluator<'_> {
             }
             match self.program.expr(body.tail) {
                 Expr::Match(value, arms) => {
-                    body = self.arm(value, arms, env, budget, &mut fields)?
+                    body = self.arm(value, arms, env, budget, &mut fields)?;
                 }
                 Expr::Call(called, args) => {
                     self.args(args, env, budget, &mut fields)?;
@@ -289,7 +293,7 @@ impl Evaluator<'_> {
                         return self.body(body, fields.into_iter().map(Ok).collect(), budget);
                     }
                     env.clear();
-                    env.extend(fields.drain(..).map(Ok));
+                    Self::bind_fields(env, &mut fields);
                 }
                 Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) => {
                     return self.expr_with(body.tail, env, budget, &mut fields);

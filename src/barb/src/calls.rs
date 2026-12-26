@@ -284,14 +284,14 @@ mod tests {
 
     #[test]
     fn breakers_only_remove_members_of_remaining_cycles() {
-        let [a, b, c, d, e, f] = [0, 1, 2, 3, 4, 5].map(FnId::at);
+        let [first, helper, second, direct, left, right] = [0, 1, 2, 3, 4, 5].map(FnId::at);
         let calls = vec![
-            vec![c],
-            vec![d],
-            vec![a, e],
-            vec![d, b],
-            vec![f],
-            vec![e, a, b],
+            vec![second],
+            vec![direct],
+            vec![first, left],
+            vec![direct, helper],
+            vec![right],
+            vec![left, first, helper],
         ];
         let graph = Graph {
             rounds: rounds(&calls),

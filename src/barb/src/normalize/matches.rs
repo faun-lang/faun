@@ -937,10 +937,7 @@ impl Rewrite<'_> {
                 rewrite.body(arm.body, locals, scope.level + fields)
             });
             locals.restore(outer);
-            found.push(Arm {
-                ctor: arm.ctor,
-                body,
-            });
+            found.push(Arm { body, ..arm });
         }
         self.written.truncate(scope.level);
         if rebuilt(self.program, &found, scope.level) {

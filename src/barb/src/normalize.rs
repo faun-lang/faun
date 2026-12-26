@@ -743,6 +743,10 @@ impl Rewrite<'_> {
                 Err(result) => return result,
             },
         };
+        self.share_or_push(expr, scope)
+    }
+
+    fn share_or_push(&mut self, expr: Expr, scope: &mut Scope) -> Atom {
         let Some(shape) = self.shape(expr, scope.level) else {
             return self.push(expr, scope);
         };
