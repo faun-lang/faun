@@ -140,7 +140,7 @@ impl Carrying<'_> {
         for (at, &expr) in exprs.iter().enumerate() {
             if !changed && let Some(site) = self.site(&exprs[at..], &locals) {
                 let result = self.join(&exprs[at..], locals, &site, &mut scope);
-                return Some(copy::close(self.fusion.program, scope, result));
+                return Some(scope.close(self.fusion.program, result));
             }
             let within = if changed {
                 None
@@ -153,7 +153,7 @@ impl Carrying<'_> {
             });
             locals.push(result, Some(expr));
         }
-        changed.then(|| copy::close(self.fusion.program, scope, result))
+        changed.then(|| scope.close(self.fusion.program, result))
     }
 
     /// Rewrites the first site in the arms of a match.
@@ -174,7 +174,7 @@ impl Carrying<'_> {
         }
         let arms = self.fusion.program.terms.store_arms(&arms);
         let matched = Expr::Match(locals.atoms[on.0.index()], arms);
-        Some(copy::push(self.fusion.program, scope, matched))
+        Some(scope.push(self.fusion.program, matched))
     }
 
     /// Returns the site whose loop is called by the first of `exprs`. The
@@ -343,7 +343,7 @@ impl Carrying<'_> {
         let carried = self.carried(site.build, site.fold);
         let call = self.call(exprs[0], carried, &locals, site, scope);
         let program = &mut *self.fusion.program;
-        let mut result = copy::push(program, scope, call);
+        let mut result = scope.push(program, call);
         locals.push(result, None);
         let returned = program.function(carried).result;
         let both = program.ctor_at(program.function(site.fold).result, 0);
@@ -397,7 +397,7 @@ impl Carrying<'_> {
         if !site.sizes.is_empty() {
             let count = program.params(carried)[args.len()];
             let zero = program.intern_number(count, 0).expect("a natural");
-            args.push(copy::push(program, scope, Expr::Static(zero)));
+            args.push(scope.push(program, Expr::Static(zero)));
         }
         for &state in &site.states {
             let state = copy_known(program, state, &site.written, &locals.atoms, scope);
@@ -668,7 +668,7 @@ fn copy_known(
         }
         expr => expr,
     };
-    copy::push(program, scope, expr)
+    scope.push(program, expr)
 }
 
 /// Checks that a definition is a [`Loop`] that builds the parameter `list`.

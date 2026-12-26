@@ -354,7 +354,7 @@ impl Fusion<'_> {
             args,
         }
         .emit(self.program, &mut scope);
-        copy::close(self.program, scope, result)
+        scope.close(self.program, result)
     }
 
     fn fold_segment(

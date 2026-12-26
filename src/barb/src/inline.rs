@@ -498,13 +498,9 @@ fn expand(p: &mut Program, id: FnId, body: Body, sites: &HashMap<ExprId, Arm>) -
             let prefix = p.bindings(callee.bindings);
             let prefix = prefix[..prefix.len() - 1].to_vec();
             for id in prefix {
-                locals.push(copy::push(p, scope, p.expr(id)));
+                locals.push(scope.push(p, p.expr(id)));
             }
-            locals.push(copy::push(
-                p,
-                scope,
-                Expr::Con(arm.ctor, super::Range::default()),
-            ));
+            locals.push(scope.push(p, Expr::Con(arm.ctor, super::Range::default())));
             Expr::Atom(copy::into(p, arm.body, locals, scope, None))
         }),
     )

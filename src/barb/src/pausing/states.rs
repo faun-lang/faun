@@ -198,7 +198,7 @@ impl States<'_> {
             Atom::at(arity)
         } else {
             let end = self.next(id.index()).end.expect("a runner's end");
-            copy::push(program, &mut scope, Expr::Con(end, Range::EMPTY))
+            scope.push(program, Expr::Con(end, Range::EMPTY))
         };
         let source = Source {
             function: id,
@@ -206,7 +206,7 @@ impl States<'_> {
             absent: None,
         };
         let result = self.body(program, source, body, locals, &mut scope, next);
-        let body = copy::close(program, scope, result);
+        let body = scope.close(program, result);
         program.replace_body(copy.unwrap_or(id), body);
     }
 
@@ -250,7 +250,7 @@ impl States<'_> {
             if let Some(value) = literal
                 && read.contains(&level)
             {
-                locals[level] = copy::push(program, &mut scope, Expr::Static(*value));
+                locals[level] = scope.push(program, Expr::Static(*value));
             }
         }
         *locals.last_mut().expect("the bound local") = given();
@@ -267,7 +267,7 @@ impl States<'_> {
             &mut scope,
             Atom::at(next),
         );
-        copy::close(program, scope, result)
+        scope.close(program, result)
     }
 
     /// Writes `body` with its result given to `next`.
@@ -289,7 +289,7 @@ impl States<'_> {
                 kept.push(next);
                 let kept = stored(program, &kept);
                 let place = Expr::Con(self.constructor(at, site), kept);
-                let next = copy::push(program, scope, place);
+                let next = scope.push(program, place);
                 return self.tail(program, source.at(site.node), expr, &locals, scope, next);
             }
             let value = copy::expr(program, expr, &locals, scope, None);
@@ -319,11 +319,11 @@ impl States<'_> {
             if let Expr::Call(callee, _) = program.expr(expr)
                 && never_returns(program, callee)
             {
-                return copy::push(program, scope, Expr::Match(value, Range::EMPTY));
+                return scope.push(program, Expr::Match(value, Range::EMPTY));
             }
             let args = stored(program, &[next, value]);
             let give = self.next(source.node).give;
-            return copy::push(program, scope, Expr::Call(give, args));
+            return scope.push(program, Expr::Call(give, args));
         }
         match program.expr(expr) {
             Expr::Call(callee, args) => {
@@ -345,7 +345,7 @@ impl States<'_> {
                     };
                 }
                 let arms = program.terms.store_arms(&rebuilt);
-                copy::push(program, scope, Expr::Match(on, arms))
+                scope.push(program, Expr::Match(on, arms))
             }
             _ => unreachable!("only a call or a match waits"),
         }
@@ -364,7 +364,7 @@ impl States<'_> {
         locals.extend((0..fields).map(|at| Atom::at(level + at)));
         let mut scope = Scope::at(level + fields);
         let result = self.body(program, source, arm.body, locals, &mut scope, next);
-        copy::close(program, scope, result)
+        scope.close(program, result)
     }
 
     /// A pause returns with what is next. Any other call that waits is of the copy.
@@ -378,17 +378,17 @@ impl States<'_> {
     ) -> Atom {
         if callee == self.routines.pause {
             let paused = stored(program, &[args[0], next]);
-            return copy::push(program, scope, Expr::Con(self.routines.paused, paused));
+            return scope.push(program, Expr::Con(self.routines.paused, paused));
         }
         args.push(if never_returns(program, callee) {
             let end = self.next(callee.index()).end;
             let end = Expr::Con(end.expect("a call that never returns"), Range::EMPTY);
-            copy::push(program, scope, end)
+            scope.push(program, end)
         } else {
             next
         });
         let args = stored(program, &args);
-        copy::push(program, scope, Expr::Call(self.copies[&callee], args))
+        scope.push(program, Expr::Call(self.copies[&callee], args))
     }
 }
 

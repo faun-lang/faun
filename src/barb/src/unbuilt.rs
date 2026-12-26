@@ -332,7 +332,7 @@ impl Unbuilt<'_> {
             locals.push(local);
         }
         let result = copy::into(self.program, body, locals, &mut scope, None);
-        let written = copy::close(self.program, scope, result);
+        let written = scope.close(self.program, result);
         self.program.replace_body(copy, written);
         Some(copy)
     }
@@ -414,6 +414,5 @@ fn built(program: &mut Program, shape: &Shape, next: &mut usize, scope: &mut Sco
             }
         })
         .collect();
-    let fields = program.terms.store_atoms(fields);
-    copy::push(program, scope, Expr::Con(shape.ctor, fields))
+    scope.con(program, shape.ctor, fields)
 }

@@ -283,13 +283,14 @@ impl Walk {
         // `arity` is the position, `arity + 1` its predecessor and `arity + 2`
         // the suffix of the list from there.
         let mut scope = Scope::at(arity + 2);
-        let dropped = program
-            .terms
-            .store_atoms([Atom::at(reading.list), Atom::at(arity + 1)]);
-        let suffix = copy::push(program, &mut scope, Expr::Call(reading.drop, dropped));
+        let suffix = scope.call(
+            program,
+            reading.drop,
+            [Atom::at(reading.list), Atom::at(arity + 1)],
+        );
         let taken = self.taken(program, reading, arity);
-        let taken = copy::push(program, &mut scope, Expr::Match(suffix, taken));
-        let past = copy::close(program, scope, taken);
+        let taken = scope.push(program, Expr::Match(suffix, taken));
+        let past = scope.close(program, taken);
         let empty = self.empty_at(program, arity, arity + 1);
         let counted = by_tag(program, [(zero, empty), (succ, past)]);
         let tail = program.terms.push(Expr::Match(Atom::at(arity), counted));

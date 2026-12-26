@@ -447,8 +447,8 @@ impl Short {
                     copy::body(program, arm.body, locals, level, None)
                 } else {
                     let mut scope = Scope::at(level);
-                    let result = copy::push(program, &mut scope, Expr::Call(called, args));
-                    copy::close(program, scope, result)
+                    let result = scope.push(program, Expr::Call(called, args));
+                    scope.close(program, result)
                 };
                 Arm { body, ..arm }
             })

@@ -257,7 +257,7 @@ impl Lifter {
             .body()
             .expect("a helper copied has a body");
         let result = copy::into(program, body, locals, &mut scope, None);
-        let whole = copy::close(program, scope, result);
+        let whole = scope.close(program, result);
         program.replace_body(copy, whole);
         let lifted = self.function(program, copy, Some(&fresh), depth + 1)?;
         program.replace_body(copy, lifted);
@@ -532,7 +532,7 @@ fn chain_body(program: &mut Program, chain: &[(usize, ExprId)]) -> Body {
     for &(level, expr) in chain {
         locals[level] = copy::expr(program, expr, &locals, &mut scope, None);
     }
-    copy::close(program, scope, locals[last])
+    scope.close(program, locals[last])
 }
 
 /// Returns a key that is equal for bodies with the same structure, so that they

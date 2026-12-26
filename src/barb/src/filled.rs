@@ -298,7 +298,7 @@ impl Filling<'_> {
                 self.changed = true;
                 self.written.truncate(outer);
                 let result = self.fill(&read, locals, &mut scope);
-                return copy::close(self.program, scope, result);
+                return scope.close(self.program, result);
             }
             let value = self.expr(binding, locals, &mut scope);
             locals.push(value);
@@ -306,7 +306,7 @@ impl Filling<'_> {
         }
         let result = self.expr(body.tail, locals, &mut scope);
         self.written.truncate(outer);
-        copy::close(self.program, scope, result)
+        scope.close(self.program, result)
     }
 
     fn expr(&mut self, expr: ExprId, locals: &mut Vec<Atom>, scope: &mut Scope) -> Atom {
@@ -324,7 +324,7 @@ impl Filling<'_> {
             self.written.truncate(outer);
         }
         let arms = self.program.terms.store_arms(&rebuilt);
-        copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
+        scope.push(self.program, Expr::Match(locals[on.0.index()], arms))
     }
 
     /// Returns the read in `last` if it starts with an empty list and a join in
@@ -350,23 +350,18 @@ impl Filling<'_> {
         })
     }
 
-    fn call(&mut self, callee: FnId, args: &[Atom], scope: &mut Scope) -> Atom {
-        let args = self.program.terms.store_atoms(args.iter().copied());
-        copy::push(self.program, scope, Expr::Call(callee, args))
-    }
-
     fn fill(&mut self, read: &Read, locals: &[Atom], scope: &mut Scope) -> Atom {
         let &[.., list, count] = self.program.params(read.routine) else {
             unreachable!("a routine that fills a list takes it and a count");
         };
         let slices = Slices::of(self.program, list, count);
         let before = locals[read.before.0.index()];
-        let size = self.call(slices.length, &[before], scope);
+        let size = scope.call(self.program, slices.length, [before]);
         let mut args: Vec<_> = read.arguments.iter().map(|a| locals[a.0.index()]).collect();
         args[read.filled] = before;
         let place = self.program.terms.place(read.call);
         let outer = self.program.terms.write_at(place);
-        let result = self.call(read.routine, &args, scope);
+        let result = scope.call(self.program, read.routine, args);
         self.program.terms.resume(outer);
 
         let arm = self.sliced(
@@ -381,7 +376,7 @@ impl Filling<'_> {
             scope.level(),
         );
         let arms = self.program.terms.store_arms(&[arm]);
-        copy::push(self.program, scope, Expr::Match(result, arms))
+        scope.push(self.program, Expr::Match(result, arms))
     }
 
     /// Writes the arm of `read` for a result that now starts with the list
@@ -400,8 +395,8 @@ impl Filling<'_> {
     ) -> Arm {
         let [all, number] = [0, 1].map(|at| Atom::at(level + at));
         let mut scope = Scope::at(level + 2);
-        let kept = self.call(slices.take, &[all, size], &mut scope);
-        let chunk = self.call(slices.drop, &[all, size], &mut scope);
+        let kept = scope.call(self.program, slices.take, [all, size]);
+        let chunk = scope.call(self.program, slices.drop, [all, size]);
         let mut inner: Vec<_> = locals
             .iter()
             .map(|&local| if local == before { kept } else { local })
@@ -421,7 +416,7 @@ impl Filling<'_> {
         let value = copy::into(self.program, body, inner, &mut scope, Some(&mut join));
         Arm {
             ctor: read.arm.ctor,
-            body: copy::close(self.program, scope, value),
+            body: scope.close(self.program, value),
         }
     }
 }

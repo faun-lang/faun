@@ -480,7 +480,7 @@ impl Taking<'_> {
             locals.push(value);
         }
         let result = self.expr(body.tail, locals, &mut scope);
-        copy::close(self.program, scope, result)
+        scope.close(self.program, result)
     }
 
     fn expr(&mut self, id: ExprId, locals: &mut Vec<Atom>, scope: &mut Scope) -> Atom {
@@ -494,7 +494,7 @@ impl Taking<'_> {
         let local = match self.program.expr(id) {
             Expr::Match(on, arms) => {
                 let arms = self.arms(arms, locals, scope.level());
-                copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
+                scope.push(self.program, Expr::Match(locals[on.0.index()], arms))
             }
             Expr::Call(replace, args) if self.kept.contains_key(&id) => {
                 let args = self.program.atoms(args);
@@ -503,7 +503,7 @@ impl Taking<'_> {
                     locals[args[1].0.index()],
                     locals[args[2].0.index()],
                 ];
-                self.call(replace, args, scope)
+                scope.call(self.program, replace, args)
             }
             _ => copy::expr(self.program, id, locals, scope, None),
         };
@@ -527,16 +527,16 @@ impl Taking<'_> {
         let index = take.index.map_or_else(
             || {
                 let zero = zero(self.program, self.program.params(take.replace)[1]);
-                copy::push(self.program, scope, zero)
+                scope.push(self.program, zero)
             },
             |index| locals[index.0.index()],
         );
         let element = self.program.params(take.replace)[2];
         let left = self.left(take, &take.opened, element, locals, scope);
-        self.call(
+        scope.call(
+            self.program,
             take.replace,
             [locals[take.list.0.index()], index, left],
-            scope,
         )
     }
 
@@ -554,7 +554,7 @@ impl Taking<'_> {
         let Some((&Opened { ctor, level, at }, inner)) = opened.split_first() else {
             let filler = self.fillers.of(self.program, ty);
             let filler = Expr::Static(filler.expect("only parts with a filler are taken out"));
-            return copy::push(self.program, scope, filler);
+            return scope.push(self.program, filler);
         };
         let fields: Vec<_> = self.program.fields(ctor).to_vec();
         let fields: Vec<_> = (0..)
@@ -570,17 +570,11 @@ impl Taking<'_> {
                     .then(|| self.fillers.of(self.program, ty));
                 filler.flatten().map_or_else(
                     || locals[old.0.index()],
-                    |filler| copy::push(self.program, scope, Expr::Static(filler)),
+                    |filler| scope.push(self.program, Expr::Static(filler)),
                 )
             })
             .collect();
-        let fields = self.program.terms.store_atoms(fields);
-        copy::push(self.program, scope, Expr::Con(ctor, fields))
-    }
-
-    fn call(&mut self, callee: FnId, args: [Atom; 3], scope: &mut Scope) -> Atom {
-        let args = self.program.terms.store_atoms(args);
-        copy::push(self.program, scope, Expr::Call(callee, args))
+        scope.con(self.program, ctor, fields)
     }
 }
 

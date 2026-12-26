@@ -259,7 +259,7 @@ impl Seeding<'_> {
         }
         self.written.truncate(base);
         let result = locals.pop().expect("the tail");
-        copy::close(self.program, scope, result)
+        scope.close(self.program, result)
     }
 
     fn expr(
@@ -287,7 +287,7 @@ impl Seeding<'_> {
             self.written.truncate(outer);
         }
         let arms = self.program.terms.store_arms(&rebuilt);
-        copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
+        scope.push(self.program, Expr::Match(locals[on.0.index()], arms))
     }
 
     // Moves a join after a match into one of its arms. The arm is then planned
@@ -351,12 +351,10 @@ impl Seeding<'_> {
                 } else {
                     [element, args[seed]]
                 };
-                let fields = self.program.terms.store_atoms(fields);
-                copy::push(self.program, scope, Expr::Con(shape.push, fields))
+                scope.con(self.program, shape.push, fields)
             }
         };
-        let args = self.program.terms.store_atoms(args);
-        copy::push(self.program, scope, Expr::Call(callee, args))
+        scope.call(self.program, callee, args)
     }
 
     /// Finds the builder calls that can get a seed, and the joins and pushes

@@ -7,7 +7,7 @@
 
 use super::places::PlaceId;
 use super::terms::TermArena;
-use super::{Atom, Body, Expr, ExprId, Local, Program};
+use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program};
 
 /// Bindings under construction. The first binding gets local `base`.
 pub(super) struct Scope {
@@ -45,6 +45,34 @@ impl Scope {
 
     pub(super) fn pop(&mut self) -> Option<ExprId> {
         self.bindings.pop()
+    }
+
+    pub(super) fn push(&mut self, program: &mut Program, expr: Expr) -> Atom {
+        self.bind(program.terms.push(expr))
+    }
+
+    pub(super) fn call(
+        &mut self,
+        program: &mut Program,
+        callee: FnId,
+        args: impl IntoIterator<Item = Atom>,
+    ) -> Atom {
+        let args = program.terms.store_atoms(args);
+        self.push(program, Expr::Call(callee, args))
+    }
+
+    pub(super) fn con(
+        &mut self,
+        program: &mut Program,
+        ctor: CtorId,
+        fields: impl IntoIterator<Item = Atom>,
+    ) -> Atom {
+        let fields = program.terms.store_atoms(fields);
+        self.push(program, Expr::Con(ctor, fields))
+    }
+
+    pub(super) fn close(self, program: &mut Program, result: Atom) -> Body {
+        self.finish(&mut program.terms, Expr::Atom(result), None)
     }
 
     /// Turn `y = f(x); y` into `f(x)`, keeping the binding's source location.
@@ -100,7 +128,7 @@ pub(super) fn body(
 ) -> Body {
     let mut scope = Scope::at(level);
     let result = onto(program, body, &mut locals, &mut scope, edit);
-    close(program, scope, result)
+    scope.close(program, result)
 }
 
 /// Copies the bindings of `body` into `scope` and returns the atom for its
@@ -165,12 +193,12 @@ fn nested(
             let edit = edit.as_deref_mut();
             onto(program, arm.body, locals, &mut inner, edit)
         });
-        arm.body = close(program, inner, result);
+        arm.body = inner.close(program, result);
     }
     let arms = program.terms.store_arms(&rebuilt);
     let copied = Expr::Match(locals[on.0.index()], arms);
     let copied = edit.map_or(copied, |edit| edit(program, scope, id, copied));
-    let local = push(program, scope, copied);
+    let local = scope.push(program, copied);
     program.terms.resume(outer);
     local
 }
@@ -192,16 +220,7 @@ fn flat(
     };
     let outer = program.terms.write_at(program.terms.place(id));
     let copied = edit.map_or(copied, |edit| edit(program, scope, id, copied));
-    let local = push(program, scope, copied);
+    let local = scope.push(program, copied);
     program.terms.resume(outer);
     local
-}
-
-/// Adds an expression as the next binding and returns its local.
-pub(super) fn push(program: &mut Program, scope: &mut Scope, expr: Expr) -> Atom {
-    scope.bind(program.terms.push(expr))
-}
-
-pub(super) fn close(program: &mut Program, scope: Scope, result: Atom) -> Body {
-    scope.finish(&mut program.terms, Expr::Atom(result), None)
 }

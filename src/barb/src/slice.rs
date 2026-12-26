@@ -422,7 +422,7 @@ impl Counted {
             locals.push(value);
         }
         let result = locals.pop().expect("the tail");
-        copy::close(program, scope, result)
+        scope.close(program, result)
     }
 
     fn counter(&self, program: &Program, walk: &Walk) -> Atom {
@@ -449,12 +449,12 @@ impl Counted {
                 return taken;
             }
             let run = self.run(program, start, taken);
-            return copy::push(program, scope, run);
+            return scope.push(program, run);
         }
         if let Expr::Match(on, arms) = program.expr(expr) {
             let on = if matches!(walk.changes.get(&expr), Some(Change::Emptiness)) {
                 let run = self.run(program, start, taken);
-                copy::push(program, scope, run)
+                scope.push(program, run)
             } else {
                 locals[on.0.index()]
             };
@@ -542,7 +542,7 @@ impl Counted {
             });
         }
         let arms = program.terms.store_arms(&copied);
-        copy::push(program, scope, Expr::Match(matched.on, arms))
+        scope.push(program, Expr::Match(matched.on, arms))
     }
 
     /// Returns a call of the new walk that starts a run at the source in
@@ -554,13 +554,12 @@ impl Counted {
         walk: &Walk,
         mut args: Vec<Atom>,
     ) -> Expr {
-        let none = program.terms.store_atoms([]);
-        let zero = copy::push(program, scope, Expr::Con(self.zero, none));
+        let zero = scope.con(program, self.zero, []);
         if self.single {
             let start = args[walk.source];
             args[walk.accumulator] = zero;
             let call = Expr::Call(self.function, program.terms.store_atoms(args));
-            let taken = copy::push(program, scope, call);
+            let taken = scope.push(program, call);
             return self.run(program, start, taken);
         }
         args[walk.accumulator] = args[walk.source];

@@ -128,7 +128,7 @@ impl Fusion<'_> {
             let mut scope = Scope::at(arity);
             let mut locals = (0..arity).map(Atom::at).collect();
             let result = returns.rewrite(self.program, body, &mut locals, &mut scope);
-            let body = copy::close(self.program, scope, result);
+            let body = scope.close(self.program, result);
             self.program.replace_body(id, body);
         }
     }
@@ -359,8 +359,7 @@ impl CountingFold {
                 return expr;
             }
             let fields = [fewer, args[self.state]].into_iter();
-            let fields = p.terms.store_atoms(fields);
-            args[self.state] = copy::push(p, scope, Expr::Con(self.ctor, fields));
+            args[self.state] = scope.con(p, self.ctor, fields);
             Expr::Call(self.id, p.terms.store_atoms(args))
         };
         copy::body(p, step.item, locals, arity + 5, Some(&mut edit))
@@ -378,7 +377,7 @@ impl CountingFold {
         let fields = p.terms.store_atoms([count, args[self.state]]);
         let mut args = args.to_vec();
         args[0] = list;
-        args[self.state] = copy::push(p, scope, Expr::Con(self.ctor, fields));
+        args[self.state] = scope.push(p, Expr::Con(self.ctor, fields));
         let callee = self.id;
         let folded = OriginalCall { callee, args }.emit(p, scope);
         projection(p, scope.level(), folded, self.ctor, 1)
@@ -503,10 +502,10 @@ impl Returns {
             let result = copy::within_arm(locals, scope.level(), fields, |locals| {
                 self.rewrite(p, arm.body, locals, &mut inner)
             });
-            arm.body = copy::close(p, inner, result);
+            arm.body = inner.close(p, result);
         }
         let arms = p.terms.store_arms(&rebuilt);
-        let result = copy::push(p, scope, Expr::Match(locals[on.0.index()], arms));
+        let result = scope.push(p, Expr::Match(locals[on.0.index()], arms));
         p.terms.resume(place);
         result
     }

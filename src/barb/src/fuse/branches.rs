@@ -488,7 +488,7 @@ impl Read {
     ) -> Atom {
         let mut locals = vec![super::UNREAD];
         for &c in &self.args {
-            locals.push(copy::push(p, scope, Expr::Static(c)));
+            locals.push(scope.push(p, Expr::Static(c)));
         }
         let c = match term {
             Expr::Con(c, args) => {
@@ -499,9 +499,8 @@ impl Read {
                 p.constant(v).constructor()
             }
             _ => {
-                locals[0] = copy::push(p, scope, term);
-                let args = p.terms.store_atoms(locals);
-                return copy::push(p, scope, Expr::Call(self.id, args));
+                locals[0] = scope.push(p, term);
+                return scope.call(p, self.id, locals);
             }
         };
         let body = p.arms(arms).iter().find(|a| a.ctor == c).unwrap().body;

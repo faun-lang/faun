@@ -197,8 +197,8 @@ fn dispatch(split: &mut Program, walk: &Walk) -> FunctionBody {
     let tests: Vec<&Test> = walk.tests.iter().collect();
     let mut scope = Scope::at(arity);
     let result = build_dispatch(split, &mut scope, walk, &tests, &params);
-    let result = copy::push(split, &mut scope, result);
-    FunctionBody::new(walk.dispatch, copy::close(split, scope, result))
+    let result = scope.push(split, result);
+    FunctionBody::new(walk.dispatch, scope.close(split, result))
 }
 
 struct Walk {
@@ -265,14 +265,13 @@ fn build_dispatch(
     let Some((test, rest)) = tests.split_first() else {
         return Expr::Call(walk.copy, operands);
     };
-    let bound = copy::push(program, scope, Expr::Static(test.bound));
+    let bound = scope.push(program, Expr::Static(test.bound));
     let Comparison { callee, yes, no } = test.less;
-    let compared = program.terms.store_atoms([args[test.at], bound]);
-    let below = copy::push(program, scope, Expr::Call(callee, compared));
+    let below = scope.call(program, callee, [args[test.at], bound]);
     let mut inner = Scope::at(scope.level());
     let result = build_dispatch(program, &mut inner, walk, rest, args);
-    let result = copy::push(program, &mut inner, result);
-    let yes_body = copy::close(program, inner, result);
+    let result = inner.push(program, result);
+    let yes_body = inner.close(program, result);
     let tail = match walk.fails {
         Some(fail) => {
             let none = program.terms.store_atoms([]);

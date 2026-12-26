@@ -71,7 +71,7 @@ impl Countdown {
         let ty = p.params(id)[self.count];
         for i in (0..self.times).rev() {
             let n = p.intern_natural(ty, &i.into()).unwrap();
-            args.push(copy::push(p, scope, Expr::Static(n)));
+            args.push(scope.push(p, Expr::Static(n)));
             for e in p.bindings(self.step.bindings).to_vec() {
                 args.push(copy::expr(p, e, &args, scope, None));
             }

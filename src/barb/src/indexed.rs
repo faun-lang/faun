@@ -626,8 +626,7 @@ impl Indexed<'_> {
                 let add = add
                     .filter(|&add| program.params(add) == [params[at], nat])
                     .expect("a step is a recognized sum");
-                let operands = program.terms.store_atoms([element, position]);
-                copy::push(program, &mut scope, Expr::Call(add, operands))
+                scope.call(program, add, [element, position])
             } else {
                 element
             };
@@ -647,7 +646,7 @@ impl Indexed<'_> {
             }
         };
         let result = copy::into(program, step, locals, &mut scope, Some(&mut edit));
-        let body = copy::close(program, scope, result);
+        let body = scope.close(program, result);
         program.replace_body(id, body);
         let element = Element { id };
         self.elements.insert(producer, element);

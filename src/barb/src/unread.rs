@@ -86,7 +86,7 @@ fn without_unread_values(program: &mut Program, id: FnId, body: Body) -> Body {
         });
     }
     let result = copy::expr(program, body.tail, &locals, &mut scope, None);
-    copy::close(program, scope, result)
+    scope.close(program, result)
 }
 
 /// What a call from `within` hands `callee` in place of `args`.

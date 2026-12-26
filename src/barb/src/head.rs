@@ -425,7 +425,7 @@ impl Rewrite<'_> {
         };
         let mut scope = Scope::at(params.len() + head.kept.len());
         let result = head.body(program, body, &mut params, &mut scope);
-        FunctionBody::new(id, copy::close(program, scope, result))
+        FunctionBody::new(id, scope.close(program, result))
     }
 }
 
@@ -482,7 +482,7 @@ impl Head<'_> {
             return self.read(program, body.tail, locals, scope);
         };
         let arms = self.arms(program, arms, locals, scope.level());
-        copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
+        scope.push(program, Expr::Match(locals[on.0.index()], arms))
     }
 
     fn arms(
@@ -499,7 +499,7 @@ impl Head<'_> {
             let result = copy::within_arm(locals, level, fields, |locals| {
                 self.body(program, arm.body, locals, &mut scope)
             });
-            arm.body = copy::close(program, scope, result);
+            arm.body = scope.close(program, result);
         }
         program.terms.store_arms(&rebuilt)
     }
@@ -514,8 +514,7 @@ impl Head<'_> {
             Expr::Call(callee, args) if callee == self.reading.producer => {
                 let mut args = read(program, args);
                 args.extend(&self.kept);
-                let args = program.terms.store_atoms(args);
-                return copy::push(program, scope, Expr::Call(self.copy, args));
+                return scope.call(program, self.copy, args);
             }
             // Nothing reads past the first element, so the rest can be empty.
             Expr::Con(push, fields)
@@ -524,8 +523,7 @@ impl Head<'_> {
                 let list = sequence(program, program.ctor(push).owner).expect("a joined list");
                 let mut fields = read(program, fields);
                 fields[list.recursive] = self.empty(program, scope);
-                let fields = program.terms.store_atoms(fields);
-                return copy::push(program, scope, Expr::Con(push, fields));
+                return scope.con(program, push, fields);
             }
             _ => {}
         }
@@ -558,14 +556,12 @@ impl Head<'_> {
         for (at, arg) in placed {
             args.insert(at, arg);
         }
-        let args = program.terms.store_atoms(args);
-        copy::push(program, scope, Expr::Call(walker.walk, args))
+        scope.call(program, walker.walk, args)
     }
 
     /// Builds the reader's result for an empty list.
     fn empty(&self, program: &mut Program, scope: &mut Scope) -> Atom {
-        let none = program.terms.store_atoms([]);
-        copy::push(program, scope, Expr::Con(self.reading.nothing, none))
+        scope.con(program, self.reading.nothing, [])
     }
 
     /// Returns the first result, or the second if the first is empty.
@@ -587,10 +583,10 @@ impl Head<'_> {
             let level = scope.level() + program.fields(ctor).len();
             arms.push(Arm {
                 ctor,
-                body: copy::close(program, Scope::at(level), result),
+                body: Scope::at(level).close(program, result),
             });
         }
         let arms = program.terms.store_arms(&arms);
-        copy::push(program, scope, Expr::Match(first, arms))
+        scope.push(program, Expr::Match(first, arms))
     }
 }

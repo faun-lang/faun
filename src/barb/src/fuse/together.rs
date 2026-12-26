@@ -36,7 +36,7 @@ struct Site {
 impl Fusion<'_> {
     pub(super) fn close(&mut self, scope: Scope, result: Atom) -> Body {
         let base = scope.base();
-        let body = copy::close(self.program, scope, result);
+        let body = scope.close(self.program, result);
         if self.runs.is_some() {
             return body;
         }
@@ -79,7 +79,7 @@ impl Fusion<'_> {
         for (i, expr) in bindings.into_iter().enumerate() {
             if i == site.run_at {
                 for &(at, value) in &site.seeds {
-                    locals[at] = copy::push(self.program, &mut scope, Expr::Static(value));
+                    locals[at] = scope.push(self.program, Expr::Static(value));
                 }
                 let value = self.run_folds(site, &locals, &mut scope);
                 let ctor = self
@@ -97,7 +97,7 @@ impl Fusion<'_> {
                     copy::expr(self.program, expr, &locals[..base + i], &mut scope, None);
             }
         }
-        copy::close(self.program, scope, locals[tail])
+        scope.close(self.program, locals[tail])
     }
 
     fn run_folds(&mut self, site: &Site, locals: &[Atom], scope: &mut Scope) -> Atom {
@@ -113,7 +113,7 @@ impl Fusion<'_> {
                 let zero = self.program.intern_number(ty, 0).expect("a natural");
                 reader
                     .args
-                    .push(copy::push(self.program, scope, Expr::Static(zero)));
+                    .push(scope.push(self.program, Expr::Static(zero)));
             } else {
                 reader.args.extend(
                     self.program.atoms(next.args)[1..]
@@ -318,7 +318,7 @@ pub(super) fn field(
     i: usize,
 ) -> Atom {
     let expr = projection(p, scope.level(), value, ctor, i);
-    copy::push(p, scope, expr)
+    scope.push(p, expr)
 }
 
 struct Step {
@@ -349,9 +349,8 @@ fn define(
         })
         .collect();
     let ctor = p.ctor_at(result, 0);
-    let fields = p.terms.store_atoms(values);
-    let value = copy::push(p, &mut scope, Expr::Con(ctor, fields));
-    let empty = copy::close(p, scope, value);
+    let value = scope.con(p, ctor, values);
+    let empty = scope.close(p, value);
     let item = item(p, id, arity, steps);
     let arms = p.terms.store_arms(&[
         Arm {
@@ -393,7 +392,7 @@ fn item(p: &mut Program, id: FnId, arity: usize, steps: &[Step]) -> Body {
     let mut locals = last.locals();
     locals.extend(fields);
     let value = copy::into(p, fold.step.item, locals, &mut scope, Some(&mut advance));
-    copy::close(p, scope, value)
+    scope.close(p, value)
 }
 
 impl Step {
@@ -409,8 +408,7 @@ impl Step {
             else {
                 unreachable!()
             };
-            let n = p.terms.store_atoms([Atom::at(self.params.start)]);
-            next.push(copy::push(p, scope, Expr::Con(push, n)));
+            next.push(scope.con(p, push, [Atom::at(self.params.start)]));
             return;
         };
         let mut locals = self.locals();

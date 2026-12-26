@@ -3,7 +3,7 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{constructors, has_no_values, only, provided, stored};
-use crate::copy::{self, Scope};
+use crate::copy::Scope;
 use crate::{Arm, Atom, Body, CtorId, Expr, FnId, Program, TypeId};
 use crate::{TypeShape, type_shape};
 
@@ -88,15 +88,15 @@ impl Keys {
         for (at, &field) in fields.iter().enumerate().rev() {
             let callee = self.of(program, field);
             let args = stored(program, &[Atom::at(2 + at), key]);
-            key = copy::push(program, &mut scope, Expr::Call(callee, args));
+            key = scope.push(program, Expr::Call(callee, args));
         }
         if let Some(tag) = tag {
             let tag = program.intern_number(self.number, tag).expect("a number");
-            let tag = copy::push(program, &mut scope, Expr::Static(tag));
+            let tag = scope.push(program, Expr::Static(tag));
             let args = stored(program, &[tag, key]);
-            key = copy::push(program, &mut scope, Expr::Con(self.link, args));
+            key = scope.push(program, Expr::Con(self.link, args));
         }
-        copy::close(program, scope, key)
+        scope.close(program, key)
     }
 
     /// The function that writes the key of a type.

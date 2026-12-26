@@ -657,8 +657,7 @@ impl Rewriting<'_> {
         let whole = param(self.walk.walked);
         let index = param(self.walk.acc);
         let mut scope = Scope::at(arity);
-        let args = program.terms.store_atoms([index]);
-        let next = copy::push(program, &mut scope, Expr::Con(self.ops.succ, args));
+        let next = scope.con(program, self.ops.succ, [index]);
         self.replace(
             program,
             scope,
@@ -679,8 +678,7 @@ impl Rewriting<'_> {
         let RewrittenOperands {
             whole, replaced, ..
         } = operands;
-        let args = program.terms.store_atoms([whole, replaced]);
-        let from = copy::push(program, &mut scope, Expr::Call(self.ops.drop, args));
+        let from = scope.call(program, self.ops.drop, [whole, replaced]);
         let mut inner = self.locals.clone();
         let level = scope.level();
         inner.extend((0..2).map(|at| Atom::at(level + at)));
@@ -705,8 +703,8 @@ impl Rewriting<'_> {
             },
         ];
         let arms = program.terms.store_arms(&arms);
-        let result = copy::push(program, &mut scope, Expr::Match(from, arms));
-        copy::close(program, scope, result)
+        let result = scope.push(program, Expr::Match(from, arms));
+        scope.close(program, result)
     }
 }
 
@@ -745,8 +743,11 @@ fn rewritten(
     } else {
         whole
     };
-    let args = program.terms.store_atoms([onto, replaced, going[walk.acc]]);
-    let written = copy::push(program, scope, Expr::Call(rewriting.ops.replace, args));
+    let written = scope.call(
+        program,
+        rewriting.ops.replace,
+        [onto, replaced, going[walk.acc]],
+    );
     going[walk.walked] = written;
     going[walk.acc] = next;
     Expr::Call(rewriting.placed, program.terms.store_atoms(going))

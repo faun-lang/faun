@@ -351,12 +351,12 @@ fn bind_constants(program: &mut Program, body: Body, key: &Key) -> Body {
         .map(|(at, value)| {
             value.map_or_else(
                 || Atom::at(at),
-                |value| copy::push(program, &mut scope, Expr::Static(value)),
+                |value| scope.push(program, Expr::Static(value)),
             )
         })
         .collect();
     let result = copy::into(program, body, locals, &mut scope, None);
-    copy::close(program, scope, result)
+    scope.close(program, result)
 }
 
 /// Redirects the calls of `from` in `body` to `to`. No other definition may

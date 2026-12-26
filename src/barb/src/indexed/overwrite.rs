@@ -160,10 +160,8 @@ impl Map {
         let n = p.params(id).len();
         let args: Vec<_> = (0..n).map(Atom::at).collect();
         let mut s = Scope::at(n);
-        let input = p.terms.store_atoms([args[self.list]]);
-        let len = copy::push(p, &mut s, Expr::Call(ops.length, input));
-        let pair = p.terms.store_atoms([len, args[self.count]]);
-        let fits = copy::push(p, &mut s, Expr::Call(self.equal.callee, pair));
+        let len = s.call(p, ops.length, [args[self.list]]);
+        let fits = s.call(p, self.equal.callee, [len, args[self.count]]);
         let mut arms = [self.equal.yes, self.equal.no].map(|ctor| {
             let mut xs = args.clone();
             let callee = if ctor == self.equal.yes {
@@ -181,8 +179,8 @@ impl Map {
         });
         arms.sort_by_key(|a| p.tag(a.ctor));
         let arms = p.terms.store_arms(&arms);
-        let result = copy::push(p, &mut s, Expr::Match(fits, arms));
-        let body = copy::close(p, s, result);
+        let result = s.push(p, Expr::Match(fits, arms));
+        let body = s.close(p, result);
         p.replace_body(entry, body);
         let body = self.placed(p, id, inner, &ops);
         p.replace_body(inner, body);

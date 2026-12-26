@@ -141,8 +141,8 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
             Ok(constant) => {
                 let value = program.intern_owned(&constant);
                 let mut scope = Scope::at(0);
-                let result = copy::push(program, &mut scope, Expr::Static(value));
-                let body = copy::close(program, scope, result);
+                let result = scope.push(program, Expr::Static(value));
+                let body = scope.close(program, result);
                 program.replace_body(id, body);
             }
             Err(_) => left.push(id),
@@ -290,7 +290,7 @@ impl Hoist<'_> {
                     .map(|&needed| values[needed].expect("a constant after what it needs"));
                 let args = program.terms.store_atoms(args);
                 let call = Expr::Call(self.hoisted[place], args);
-                values[place] = Some(copy::push(program, &mut scope, call));
+                values[place] = Some(scope.push(program, call));
             }
         } else {
             for (at, &place) in self.needs[id.index()].iter().enumerate() {
@@ -302,7 +302,7 @@ impl Hoist<'_> {
             self.call(program, &values, expr)
         };
         let result = copy::into(program, body, locals, &mut scope, Some(&mut edit));
-        copy::close(program, scope, result)
+        scope.close(program, result)
     }
 
     /// Rewrites a call. A call of a constant becomes a read of its value, and a

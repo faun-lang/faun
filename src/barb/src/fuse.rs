@@ -138,8 +138,7 @@ impl OriginalCall {
     }
 
     fn emit(self, program: &mut Program, scope: &mut Scope) -> Atom {
-        let args = program.terms.store_atoms(self.args);
-        copy::push(program, scope, Expr::Call(self.callee, args))
+        scope.call(program, self.callee, self.args)
     }
 }
 
@@ -727,10 +726,6 @@ impl Fusion<'_> {
         self.step_body(pair, p_step.body, locals, arity + fields, consumer)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "each way a producer's step ends is one arm of the match on its tail"
-    )]
     fn step_body(
         &mut self,
         pair: &Pair,
@@ -766,11 +761,7 @@ impl Fusion<'_> {
                         self.step_body(pair, arm.body, inner, scope.level() + fields, consumer);
                 }
                 let arms = self.program.terms.store_arms(&rebuilt);
-                copy::push(
-                    self.program,
-                    &mut scope,
-                    Expr::Match(locals[on.0.index()], arms),
-                )
+                scope.push(self.program, Expr::Match(locals[on.0.index()], arms))
             }
             Expr::Atom(_) => {
                 let locals = pair.c_locals.clone();
@@ -780,7 +771,7 @@ impl Fusion<'_> {
                 "a producer step must end in matches leading to a recursive call or a result"
             ),
         };
-        copy::close(self.program, scope, result)
+        scope.close(self.program, result)
     }
 
     fn skipping(
@@ -793,8 +784,7 @@ impl Fusion<'_> {
         let mut going = Vec::with_capacity(pair.arity);
         going.extend(but(again, pair.acc).map(|atom| locals[atom.0.index()]));
         going.extend(but(&pair.c_locals, pair.taken));
-        let args = self.program.terms.store_atoms(going);
-        copy::push(self.program, scope, Expr::Call(pair.id, args))
+        scope.call(self.program, pair.id, going)
     }
 
     #[expect(
@@ -866,7 +856,7 @@ impl Fusion<'_> {
             &mut scope,
             Some(&mut redirect),
         );
-        copy::close(self.program, scope, result)
+        scope.close(self.program, result)
     }
 
     fn prepended(
@@ -907,8 +897,7 @@ impl Fusion<'_> {
         }
         let at = if list < acc { list } else { list - 1 };
         let check = self.as_length(walks);
-        let args = self.program.terms.store_atoms([mapped[at]]);
-        mapped[at] = copy::push(self.program, scope, Expr::Call(check, args));
+        mapped[at] = scope.call(self.program, check, [mapped[at]]);
     }
 
     fn as_length(&mut self, ty: TypeId) -> FnId {
@@ -1151,11 +1140,7 @@ impl Fusion<'_> {
                     arm.body = self.close(arm_scope, result.atom);
                 }
                 let arms = self.program.terms.store_arms(&rebuilt);
-                let value = copy::push(
-                    self.program,
-                    scope,
-                    Expr::Match(locals.atoms[on.0.index()], arms),
-                );
+                let value = scope.push(self.program, Expr::Match(locals.atoms[on.0.index()], arms));
                 TypedAtom {
                     atom: value,
                     ty: result_type.expect("a match has an arm"),
@@ -1265,14 +1250,13 @@ impl Fusion<'_> {
                 _ => {
                     let mut args = reader.args.clone();
                     args[taken] = copy::expr(self.program, tail, &inner, &mut nest, None);
-                    let args = self.program.terms.store_atoms(args);
-                    copy::push(self.program, &mut nest, Expr::Call(reader.callee, args))
+                    nest.call(self.program, reader.callee, args)
                 }
             };
-            arm.body = copy::close(self.program, nest, result);
+            arm.body = nest.close(self.program, result);
         }
         let arms = self.program.terms.store_arms(&rebuilt);
-        copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
+        scope.push(self.program, Expr::Match(locals[on.0.index()], arms))
     }
 
     /// Moves the match `id` into a new function, so that it can be fused like
@@ -1306,7 +1290,7 @@ impl Fusion<'_> {
         self.reading.push(self.within);
         let mut inner = Scope::at(params.len());
         let result = copy::expr(self.program, id, &map, &mut inner, None);
-        let body = copy::close(self.program, inner, result);
+        let body = inner.close(self.program, result);
         self.program.replace_body(reader, body);
         OriginalCall {
             callee: reader,

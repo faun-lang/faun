@@ -157,16 +157,13 @@ fn copied(program: &mut Program, unpacking: &Unpacked, every: &[Unpacked]) -> su
         let taken: Vec<Atom> = (next..next + width).map(Atom::at).collect();
         next += width;
         locals.push(match product {
-            Some(ctor) => {
-                let taken = program.terms.store_atoms(taken);
-                copy::push(program, &mut scope, Expr::Con(*ctor, taken))
-            }
+            Some(ctor) => scope.con(program, *ctor, taken),
             None => taken[0],
         });
     }
     let mut edit = redirect(every);
     let tail = copy::into(program, body, locals, &mut scope, Some(&mut edit));
-    copy::close(program, scope, tail)
+    scope.close(program, tail)
 }
 
 /// Returns an edit that changes each call of an unpacked definition to call its

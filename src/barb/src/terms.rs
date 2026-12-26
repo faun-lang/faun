@@ -121,14 +121,10 @@ impl TermArena {
 
     /// Stores arguments from an iterator, which saves collecting them first. If
     /// the iterator panics, the entries that it added stay in the arena.
-    pub(super) fn store_atoms(
-        &mut self,
-        atoms: impl IntoIterator<Item = Atom, IntoIter: ExactSizeIterator>,
-    ) -> Range {
-        let atoms = atoms.into_iter();
-        let range = Range::of(self.atoms.len(), atoms.len());
+    pub(super) fn store_atoms(&mut self, atoms: impl IntoIterator<Item = Atom>) -> Range {
+        let start = self.atoms.len();
         self.atoms.extend(atoms);
-        range
+        Range::of(start, self.atoms.len() - start)
     }
 
     /// Append a renamed copy without allocating a temporary argument list.
