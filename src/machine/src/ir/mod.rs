@@ -111,6 +111,7 @@ mod packing;
 mod pretty;
 mod program;
 mod prune;
+mod recurrence;
 mod region;
 mod reserved;
 mod residue;
@@ -269,6 +270,8 @@ mod optimize_tests;
 mod ownership_tests;
 #[cfg(test)]
 mod pretty_tests;
+#[cfg(test)]
+mod recurrence_tests;
 #[cfg(test)]
 mod representation_tests;
 #[cfg(test)]
