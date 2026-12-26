@@ -123,18 +123,6 @@ struct Term {
     up: u16,
 }
 
-fn nested(op: &Op) -> Vec<RegionId> {
-    match *op {
-        Op::If {
-            then_region,
-            else_region,
-            ..
-        } => vec![then_region, else_region],
-        Op::Loop { body, .. } => vec![body],
-        _ => Vec::new(),
-    }
-}
-
 fn byte_reads(program: &Program, ops: &[(&Op, &[ValueId])], address: ValueId) -> Option<Vec<u8>> {
     let mut offsets = Vec::new();
     let mut reached = |width: Width, offset: Offset| {
@@ -584,18 +572,9 @@ fn is_written_in(program: &Program, region: RegionId, value: ValueId) -> bool {
 
 fn op_reads(program: &Program, op: &Op, value: ValueId) -> bool {
     program.operands(op).any(|read| read == value)
-        || match *op {
-            Op::If {
-                then_region,
-                else_region,
-                ..
-            } => {
-                region_reads(program, then_region, value)
-                    || region_reads(program, else_region, value)
-            }
-            Op::Loop { body, .. } => region_reads(program, body, value),
-            _ => false,
-        }
+        || op
+            .regions()
+            .any(|child| region_reads(program, child, value))
 }
 
 /// The innermost step's index is past the last instruction, since the
@@ -2014,7 +1993,7 @@ impl Lowering<'_> {
         }
         let mut inner = Vec::new();
         for (op, results) in program.walk(region) {
-            inner.extend(nested(op));
+            inner.extend(op.regions());
             if results
                 .first()
                 .is_some_and(|result| self.unbuilt[result.index()])

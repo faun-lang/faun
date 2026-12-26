@@ -746,7 +746,7 @@ pub(super) enum Reads<'a> {
 
 impl Op {
     /// The regions held directly by this operation, then arm before else arm.
-    pub(super) fn regions(&self) -> impl Iterator<Item = RegionId> + use<> {
+    pub fn regions(&self) -> impl Iterator<Item = RegionId> + use<> {
         let held = match *self {
             Self::If {
                 then_region,
