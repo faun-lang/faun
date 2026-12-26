@@ -5,7 +5,7 @@
 //! terms, so the analysis stays small.
 
 use super::recognised::Recognised;
-use super::{Atom, ConstantView, Expr, ExprId, FnId, Local, Operation, Program};
+use super::{Atom, ConstantView, Expr, ExprId, FnId, Operation, Program};
 
 use std::fmt;
 
@@ -102,7 +102,7 @@ pub(super) fn analyze(program: &Program, recognised: &Recognised) -> Vec<Option<
             continue;
         };
         let mut scope = (0..program.params(id).len())
-            .map(|at| Affine::atom(Atom(Local::at(at))))
+            .map(|at| Affine::atom(Atom::at(at)))
             .collect();
         analysis.body(body, &mut scope);
     }
@@ -132,7 +132,7 @@ impl Analysis<'_> {
     fn body(&mut self, body: super::Body, scope: &mut Vec<Affine>) {
         for &binding in self.program.bindings(body.bindings) {
             let stored = self.expr(binding, scope);
-            let local = Atom(Local::at(scope.len()));
+            let local = Atom::at(scope.len());
             scope.push(stored.unwrap_or_else(|| Affine::atom(local)));
         }
         self.expr(body.tail, scope);
@@ -150,9 +150,7 @@ impl Analysis<'_> {
                 for arm in self.program.arms(arms) {
                     let outside = scope.len();
                     let fields = self.program.fields(arm.ctor).len();
-                    scope.extend(
-                        (outside..outside + fields).map(|at| Affine::atom(Atom(Local::at(at)))),
-                    );
+                    scope.extend((outside..outside + fields).map(|at| Affine::atom(Atom::at(at))));
                     self.body(arm.body, scope);
                     scope.truncate(outside);
                 }

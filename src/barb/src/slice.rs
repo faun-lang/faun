@@ -26,7 +26,7 @@ use super::recognised::Recognised;
 use super::scoped::{self, Callers, Origin, is_empty};
 use super::sequence::{self, SequenceConstructors};
 use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation, TypeId,
+    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId,
     TypeShape,
 };
 
@@ -404,7 +404,7 @@ impl Counted {
     fn walk_body(&self, program: &mut Program, walk: &Walk) -> Body {
         let arity = program.params(walk.id).len();
         let body = program.function(walk.id).body().expect("a walk has a body");
-        let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let mut locals = (0..arity).map(Atom::at).collect();
         self.body(
             program,
             walk,
@@ -440,7 +440,7 @@ impl Counted {
         } else {
             program.params(walk.id).len()
         };
-        Atom(Local::at(at))
+        Atom::at(at)
     }
 
     fn expr(
@@ -451,7 +451,7 @@ impl Counted {
         locals: &mut Vec<Atom>,
         scope: &mut Scope,
     ) -> Atom {
-        let start = Atom(Local::at(walk.accumulator));
+        let start = Atom::at(walk.accumulator);
         let taken = self.counter(program, walk);
         if matches!(walk.changes.get(&expr), Some(Change::Run)) {
             if self.single {
@@ -505,7 +505,7 @@ impl Counted {
             .function(caller)
             .body()
             .expect("a caller has a body");
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..arity).map(Atom::at).collect();
         let mut splits = HashSet::default();
         if walk.order == Order::Forward {
             scoped::visit(

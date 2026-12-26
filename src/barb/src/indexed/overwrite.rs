@@ -7,7 +7,7 @@
 //! original loop runs.
 
 use super::{
-    Arm, Atom, Body, Comparison, ConstantView, Expr, ExprId, FnId, Indexed, Local, Program, Scope,
+    Arm, Atom, Body, Comparison, ConstantView, Expr, ExprId, FnId, Indexed, Program, Scope,
     SequenceOperation, TypeShape, copy, countdown, scoped, type_shape, walk,
 };
 use crate::inplace::Operations;
@@ -158,7 +158,7 @@ impl Map {
         });
         let entry = p.declare_variant(id, "destination", |_| {});
         let n = p.params(id).len();
-        let args: Vec<_> = (0..n).map(|i| Atom(Local::at(i))).collect();
+        let args: Vec<_> = (0..n).map(Atom::at).collect();
         let mut s = Scope::at(n);
         let input = p.terms.store_atoms(std::iter::once(args[self.list]));
         let len = copy::push(p, &mut s, Expr::Call(ops.length, input));
@@ -191,7 +191,7 @@ impl Map {
 
     fn placed(&self, p: &mut Program, id: FnId, inner: FnId, ops: &Operations) -> Body {
         let (replace, drop) = (ops.replace, ops.drop);
-        let param = |i| Atom(Local::at(i - usize::from(i > self.acc)));
+        let param = |i| Atom::at(i - usize::from(i > self.acc));
         let n = p.params(id).len();
         let mut locals: Vec<_> = (0..n).map(param).collect();
         locals[self.acc] = param(self.list);
@@ -258,7 +258,7 @@ fn conditional(
         let tail = if i == keep {
             p.terms.push(Expr::Atom(list))
         } else {
-            let value = Atom(Local::at(level + p.fields(arm.ctor).len() + bindings.len()));
+            let value = Atom::at(level + p.fields(arm.ctor).len() + bindings.len());
             bindings.push(body.tail);
             let args = p.terms.store_atoms([list, index, value].into_iter());
             p.terms.push(Expr::Call(replace, args))
@@ -297,7 +297,7 @@ fn lookup(p: &Program, spine: &[Option<ExprId>], level: usize, e: ExprId) -> Opt
     let Expr::Con(hit, args) = p.expr(cons.body.tail) else {
         return None;
     };
-    if p.atoms(args) != [Atom(Local::at(at + 1 - recursive))] || !cons.body.bindings.is_empty() {
+    if p.atoms(args) != [Atom::at(at + 1 - recursive)] || !cons.body.bindings.is_empty() {
         return None;
     }
     let [bad, good] = walk::split_arms(p, arms, p.constant(miss).constructor(), hit)?;

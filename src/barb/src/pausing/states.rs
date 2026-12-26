@@ -6,7 +6,7 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::sites::{At, Site, Sites};
-use super::{Routines, constructors, has_no_values, local, only, stored};
+use super::{Routines, constructors, has_no_values, only, stored};
 use crate::constructor;
 use crate::copy::{self, Scope};
 use crate::walk;
@@ -35,7 +35,7 @@ struct States<'a> {
 
 /// The value given to what follows it, in the function that gives it.
 fn given() -> Atom {
-    local(1)
+    Atom::at(1)
 }
 
 /// What a copy is of: the function, the node of what its result is given to, and what a
@@ -76,7 +76,7 @@ pub(super) fn write(program: &mut Program, routines: &Routines, sites: Sites) {
         states.define_give(program, after);
     }
     // Resuming a task gives it the answer.
-    let args = stored(program, &[local(0), local(1)]);
+    let args = stored(program, &[Atom::at(0), Atom::at(1)]);
     let give = states.next(routines.pause.index()).give;
     let body = only(program, Expr::Call(give, args));
     program.replace_body(routines.resume, body);
@@ -191,11 +191,11 @@ impl States<'_> {
     fn define_copy(&self, program: &mut Program, id: FnId) {
         let body = program.function(id).body().expect("a waiting body");
         let arity = program.params(id).len();
-        let locals: Vec<Atom> = (0..arity).map(local).collect();
+        let locals: Vec<Atom> = (0..arity).map(Atom::at).collect();
         let copy = self.copies.get(&id).copied();
         let mut scope = Scope::at(arity + usize::from(copy.is_some()));
         let next = if copy.is_some() {
-            local(arity)
+            Atom::at(arity)
         } else {
             let end = self.next(id.index()).end.expect("a runner's end");
             copy::push(program, &mut scope, Expr::Con(end, Range::EMPTY))
@@ -230,7 +230,7 @@ impl States<'_> {
             arms.push(Arm { ctor, body });
         }
         let arms = program.terms.store_arms(&arms);
-        let body = only(program, Expr::Match(local(0), arms));
+        let body = only(program, Expr::Match(Atom::at(0), arms));
         program.replace_body(after.give, body);
     }
 
@@ -238,9 +238,9 @@ impl States<'_> {
     fn rest(&self, program: &mut Program, site: &Site) -> Body {
         let next = 2 + site.live.len();
         let mut scope = Scope::at(next + 1);
-        let mut locals = vec![local(0); site.locals.types.len()];
+        let mut locals = vec![Atom::at(0); site.locals.types.len()];
         for (at, &level) in site.live.iter().enumerate() {
-            locals[level] = local(2 + at);
+            locals[level] = Atom::at(2 + at);
         }
         let read: Vec<usize> = walk::within(program, site.rest)
             .flat_map(|id| walk::operands(program, id).collect::<Vec<_>>())
@@ -259,7 +259,14 @@ impl States<'_> {
             node: site.outer,
             absent: site.alone,
         };
-        let result = self.body(program, source, site.rest, locals, &mut scope, local(next));
+        let result = self.body(
+            program,
+            source,
+            site.rest,
+            locals,
+            &mut scope,
+            Atom::at(next),
+        );
         copy::close(program, scope, result)
     }
 
@@ -355,7 +362,7 @@ impl States<'_> {
         next: Atom,
     ) -> Body {
         let fields = program.fields(arm.ctor).len();
-        locals.extend((0..fields).map(|at| local(level + at)));
+        locals.extend((0..fields).map(|at| Atom::at(level + at)));
         let mut scope = Scope::at(level + fields);
         let result = self.body(program, source, arm.body, locals, &mut scope, next);
         copy::close(program, scope, result)
@@ -389,7 +396,7 @@ impl States<'_> {
 /// `never(answer)`, which nothing calls as the program runs and which calls itself.
 fn declare_never(program: &mut Program, answer: TypeId, step: TypeId) -> FnId {
     let id = program.declare("never", &[answer], step);
-    let args = stored(program, &[local(0)]);
+    let args = stored(program, &[Atom::at(0)]);
     let body = only(program, Expr::Call(id, args));
     program.replace_body(id, body);
     id

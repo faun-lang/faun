@@ -48,9 +48,7 @@ use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::target::Recursions;
-use super::{
-    Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, Range, TypeId, TypeShape, type_shape,
-};
+use super::{Arm, Atom, Body, Expr, ExprId, FnId, Program, Range, TypeId, TypeShape, type_shape};
 
 /// The most a short arm may cost, as [`super::inline::cost`] counts.
 const MOST_ARM: usize = 24;
@@ -400,7 +398,7 @@ impl Unfolded {
     fn body(&self, program: &mut Program, within: FnId, levels: usize) -> Body {
         let body = program.function(within).body().expect("a body with calls");
         let params = program.params(within).len();
-        let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..params).map(Atom::at).collect();
         let mut edit = |program: &mut Program, scope: &mut Scope, id: ExprId, expr: Expr| {
             self.at_call(program, scope, id, expr, levels)
         };
@@ -447,7 +445,7 @@ impl Short {
                 let level = scope.level + fields;
                 let body = if short {
                     let mut locals = locals.clone();
-                    locals.extend((scope.level..level).map(|at| Atom(Local::at(at))));
+                    locals.extend((scope.level..level).map(Atom::at));
                     copy::body(program, arm.body, locals, level, None)
                 } else {
                     let mut scope = Scope::at(level);

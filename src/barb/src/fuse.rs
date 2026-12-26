@@ -235,7 +235,7 @@ impl Fusion<'_> {
             return None;
         }
         let types = self.program.params(id).to_vec();
-        let locals = (0..types.len()).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..types.len()).map(Atom::at).collect();
         self.within = id;
         Some(self.rewrite_body(body, locals, types))
     }
@@ -705,9 +705,9 @@ impl Fusion<'_> {
         let placed = |count: usize, skip: usize, from: usize| -> Vec<Atom> {
             (0..count)
                 .map(|at| match at.cmp(&skip) {
-                    std::cmp::Ordering::Less => Atom(Local::at(from + at)),
+                    std::cmp::Ordering::Less => Atom::at(from + at),
                     std::cmp::Ordering::Equal => UNREAD,
-                    std::cmp::Ordering::Greater => Atom(Local::at(from + at - 1)),
+                    std::cmp::Ordering::Greater => Atom::at(from + at - 1),
                 })
                 .collect()
         };
@@ -733,7 +733,7 @@ impl Fusion<'_> {
         let arity = pair.arity;
         let fields = self.program.fields(p_step.ctor).len();
         let mut locals = pair.p_locals.clone();
-        locals.extend((0..fields).map(|at| Atom(Local::at(arity + at))));
+        locals.extend((0..fields).map(|at| Atom::at(arity + at)));
         self.step_body(pair, p_step.body, locals, arity + fields, consumer)
     }
 
@@ -771,7 +771,7 @@ impl Fusion<'_> {
                 for arm in self.program.arms(arms).to_vec() {
                     let fields = self.program.fields(arm.ctor).len();
                     let mut inner = locals.clone();
-                    inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
+                    inner.extend((0..fields).map(|at| Atom::at(scope.level + at)));
                     let body =
                         self.step_body(pair, arm.body, inner, scope.level + fields, consumer);
                     rebuilt.push(Arm {
@@ -1164,7 +1164,7 @@ impl Fusion<'_> {
                     let mut inner = locals.clone();
                     inner
                         .atoms
-                        .extend((0..fields.len()).map(|at| Atom(Local::at(scope.level + at))));
+                        .extend((0..fields.len()).map(|at| Atom::at(scope.level + at)));
                     inner.types.extend_from_slice(fields);
                     let mut arm_scope = Scope::at(scope.level + fields.len());
                     let result = self.rewrite_into(arm.body, inner, &mut arm_scope);
@@ -1271,7 +1271,7 @@ impl Fusion<'_> {
         for arm in self.program.arms(arms).to_vec() {
             let fields = self.program.fields(arm.ctor).len();
             let mut inner = locals.to_vec();
-            inner.extend((0..fields).map(|i| Atom(Local::at(scope.level + i))));
+            inner.extend((0..fields).map(|i| Atom::at(scope.level + i)));
             let base = inner.len();
             let mut nest = Scope::at(scope.level + fields);
             for binding in self.program.bindings(arm.body.bindings).to_vec() {
@@ -1321,7 +1321,7 @@ impl Fusion<'_> {
         read.dedup();
         let mut map = vec![UNREAD; types.len()];
         for (at, &level) in read.iter().enumerate() {
-            map[level] = Atom(Local::at(at));
+            map[level] = Atom::at(at);
         }
         let params: Vec<_> = read.iter().map(|&level| types[level]).collect();
         let name = format!(
@@ -1339,10 +1339,7 @@ impl Fusion<'_> {
         self.program.replace_body(reader, body);
         OriginalCall {
             callee: reader,
-            args: read
-                .into_iter()
-                .map(|level| Atom(Local::at(level)))
-                .collect(),
+            args: read.into_iter().map(Atom::at).collect(),
         }
     }
 

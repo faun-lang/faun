@@ -22,8 +22,8 @@
 
 use super::together::{field, projection};
 use super::{
-    Arm, Atom, Body, ConsumerStep, Expr, ExprId, FnId, Fusion, HashMap, Local, Program, REST,
-    Scope, SequenceOperation, UNREAD, but, copy, walk,
+    Arm, Atom, Body, ConsumerStep, Expr, ExprId, FnId, Fusion, HashMap, Program, REST, Scope,
+    SequenceOperation, UNREAD, but, copy, walk,
 };
 use crate::{CtorId, Range, TypeId};
 
@@ -102,10 +102,6 @@ fn provided(program: &Program, id: FnId, name: &str) -> bool {
     provider.is_some_and(|provider| program.name(provider) == name)
 }
 
-fn local(level: usize) -> Atom {
-    Atom(Local::at(level))
-}
-
 impl Carrying<'_> {
     fn rewritten(&mut self, id: FnId) -> Option<Body> {
         let program = &*self.fusion.program;
@@ -120,7 +116,7 @@ impl Carrying<'_> {
         }
         let arity = self.fusion.program.params(id).len();
         let locals = Locals {
-            atoms: (0..arity).map(local).collect(),
+            atoms: (0..arity).map(Atom::at).collect(),
             written: vec![None; arity],
         };
         self.body(body, locals, arity)
@@ -211,7 +207,8 @@ impl Carrying<'_> {
             return None;
         };
         let (&first, states) = program.atoms(args).split_first()?;
-        if first != local(list) || !states.iter().all(|&at| known(program, at, level, &written)) {
+        if first != Atom::at(list) || !states.iter().all(|&at| known(program, at, level, &written))
+        {
             return None;
         }
         let states = states.to_vec();
@@ -254,7 +251,7 @@ impl Carrying<'_> {
         let program = &*self.fusion.program;
         let measures = |&expr: &ExprId| {
             matches!(program.expr(expr), Expr::Call(callee, args)
-                if self.fusion.length(callee) && *program.atoms(args) == [local(level)])
+                if self.fusion.length(callee) && *program.atoms(args) == [Atom::at(level)])
         };
         let within = || walk::nested(program, exprs.iter().copied());
         let sizes: Vec<_> = within().filter(measures).collect();
@@ -263,7 +260,7 @@ impl Carrying<'_> {
             return None;
         }
         for &expr in exprs {
-            if walk::operands(program, expr).any(|atom| atom == local(level)) {
+            if walk::operands(program, expr).any(|atom| atom == Atom::at(level)) {
                 return (!measures(&expr)).then_some((expr, sizes));
             }
             let nested = walk::reads(program, walk::nested(program, [expr]), level);
@@ -437,7 +434,7 @@ impl Carrying<'_> {
         params.extend_from_slice(&program.params(fold)[1..]);
         let [builds, folds] = [build, fold].map(|id| program.name(program.function(id).name));
         let id = program.declare(&format!("{builds}+{folds}"), &params, result);
-        let mut locals: Vec<_> = (0..kept).map(local).collect();
+        let mut locals: Vec<_> = (0..kept).map(Atom::at).collect();
         locals.insert(read.list, UNREAD);
         let writing = Writing {
             read,
@@ -446,7 +443,7 @@ impl Carrying<'_> {
             step,
             id,
             result,
-            states: (kept..params.len()).map(local).collect(),
+            states: (kept..params.len()).map(Atom::at).collect(),
         };
         let body = program.function(build).body().expect("a loop's body");
         let mut edit = |program: &mut Program, scope: &mut Scope, at, expr| {
@@ -615,7 +612,7 @@ impl Locals {
         let mut inner = self.clone();
         let fields = program.fields(arm.ctor).len();
         for at in 0..fields {
-            inner.push(local(level + at), None);
+            inner.push(Atom::at(level + at), None);
         }
         (inner, level + fields)
     }
@@ -705,7 +702,7 @@ impl Building<'_> {
     /// contains the list with one more element.
     fn body(&mut self, body: Body, mut level: usize, mut longer: Option<usize>) -> bool {
         let program = &*self.fusion.program;
-        let list = local(self.list);
+        let list = Atom::at(self.list);
         for &expr in program.bindings(body.bindings) {
             if self.append.is_none()
                 && let Expr::Call(callee, args) = program.expr(expr)
@@ -726,7 +723,7 @@ impl Building<'_> {
 
     fn tail(&mut self, tail: ExprId, level: usize, longer: Option<usize>) -> bool {
         let program = &*self.fusion.program;
-        let list = local(self.list);
+        let list = Atom::at(self.list);
         let is_list = |atom: Atom| atom == list || Some(atom.0.index()) == longer;
         match program.expr(tail) {
             Expr::Match(on, arms) => {
@@ -762,6 +759,6 @@ impl Building<'_> {
         let program = &*self.fusion.program;
         matches!(program.expr(expr), Expr::Call(callee, _) if callee == self.id)
             || walk::operands(program, expr)
-                .any(|atom| atom == local(self.list) || Some(atom.0.index()) == longer)
+                .any(|atom| atom == Atom::at(self.list) || Some(atom.0.index()) == longer)
     }
 }

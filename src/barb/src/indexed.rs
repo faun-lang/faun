@@ -22,8 +22,8 @@ use super::scoped;
 use super::sequence::SequenceConstructors;
 use super::split::{RecursiveArgument, self_calls};
 use super::{
-    Arm, Atom, Body, ConstantView, Expr, ExprId, FnId, Local, Operation, Program,
-    SequenceOperation, TypeShape, type_shape, walk,
+    Arm, Atom, Body, ConstantView, Expr, ExprId, FnId, Operation, Program, SequenceOperation,
+    TypeShape, type_shape, walk,
 };
 
 pub(crate) fn positions(program: &mut Program) {
@@ -299,7 +299,7 @@ impl Indexed<'_> {
                 .iter()
                 .find_map(|&expr| match self.program.expr(expr) {
                     Expr::Call(callee, args)
-                        if self.program.atoms(args).contains(&Atom(Local::at(level))) =>
+                        if self.program.atoms(args).contains(&Atom::at(level)) =>
                     {
                         Some((expr, callee, args))
                     }
@@ -387,7 +387,7 @@ impl Indexed<'_> {
             return None;
         };
         let args = program.atoms(args);
-        if again != id || args[count] != Atom(Local::at(arity)) {
+        if again != id || args[count] != Atom::at(arity) {
             return None;
         }
         let appended = walk::bound(program, body, base, args[acc].0.index())?;
@@ -395,13 +395,13 @@ impl Indexed<'_> {
             return None;
         };
         if self.recognised.sequence(append) != Some(SequenceOperation::Append)
-            || program.atoms(onto)[0] != Atom(Local::at(acc))
+            || program.atoms(onto)[0] != Atom::at(acc)
         {
             return None;
         }
         let mut up = vec![false; arity];
         for (at, &arg) in args.iter().enumerate() {
-            if at == count || at == acc || arg == Atom(Local::at(at)) {
+            if at == count || at == acc || arg == Atom::at(at) {
                 continue;
             }
             if !self.one_more(body, base, arg, at) {
@@ -419,7 +419,7 @@ impl Indexed<'_> {
     }
 
     fn one_more(&self, body: Body, base: usize, arg: Atom, at: usize) -> bool {
-        self.offset(body, base, arg, Atom(Local::at(at))) == Some(1)
+        self.offset(body, base, arg, Atom::at(at)) == Some(1)
     }
 
     fn offset(&self, body: Body, base: usize, arg: Atom, start: Atom) -> Option<u64> {
@@ -483,9 +483,7 @@ impl Indexed<'_> {
             recursion,
         } = self.list_reads(id, body, list)?;
         let forwards_list = walk::within(program, body).all(|expr| match program.expr(expr) {
-            Expr::Call(callee, args) if callee == id => {
-                program.atoms(args)[list] == Atom(Local::at(list))
-            }
+            Expr::Call(callee, args) if callee == id => program.atoms(args)[list] == Atom::at(list),
             _ => true,
         });
         if !forwards_list || drops.len() > 1 {
@@ -636,11 +634,11 @@ impl Indexed<'_> {
         let name = format!("{}.at", program.name(program.function(producer).name));
         let id = program.declare(&name, &types, element);
         let step = shape.step;
-        let position = Atom(Local::at(kept.len()));
+        let position = Atom::at(kept.len());
         let mut scope = Scope::at(kept.len() + 1);
         let mut locals = vec![UNREAD; params.len() + 1];
         for (place, &at) in kept.iter().enumerate() {
-            let element = Atom(Local::at(place));
+            let element = Atom::at(place);
             locals[at] = if shape.up[at] {
                 let add = add
                     .filter(|&add| program.params(add) == [params[at], nat])
@@ -658,7 +656,7 @@ impl Indexed<'_> {
                 pushed.expect("the recursive step must append an element before calling itself"),
             ),
             Expr::Call(_, args) if program.atoms(args).first() == Some(&UNREAD) => {
-                pushed = Some(Atom(Local::at(scope.level)));
+                pushed = Some(Atom::at(scope.level));
                 Expr::Atom(program.atoms(args)[1])
             }
             Expr::Call(..) | Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) | Expr::Match(..) => {
@@ -713,7 +711,7 @@ impl Indexed<'_> {
         );
         let id = program.declare(&name, &types, program.function(site.reader).result);
         self.copies.insert(key, id);
-        let all: Vec<Atom> = (0..types.len()).map(|at| Atom(Local::at(at))).collect();
+        let all: Vec<Atom> = (0..types.len()).map(Atom::at).collect();
         let producer_inputs = all[site.list..site.list + made_types.len()].to_vec();
         let mut locals = all[..site.list].to_vec();
         locals.push(UNREAD);

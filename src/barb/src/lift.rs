@@ -13,7 +13,7 @@ use super::pure::Pure;
 use std::collections::HashMap;
 
 use super::copy::{self, Scope};
-use super::{Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId};
+use super::{Atom, Body, Expr, ExprId, FnId, Program, TypeId};
 
 const TRIES: usize = 64;
 
@@ -101,7 +101,7 @@ impl Lifter {
         };
         let params = program.params(id).len();
         let body = program.function(id).body()?;
-        let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..params).map(Atom::at).collect();
         Some(copy::body(program, body, locals, params, Some(&mut edit)))
     }
 
@@ -244,9 +244,9 @@ impl Lifter {
         let result = program.function(callee).result;
         let copy = program.declare(&name, &types, result);
         let mut scope = Scope::at(open.len());
-        let mut locals = vec![Atom(Local::at(0)); params.len()];
+        let mut locals = vec![Atom::at(0); params.len()];
         for (place, &at) in open.iter().enumerate() {
-            locals[at] = Atom(Local::at(place));
+            locals[at] = Atom::at(place);
         }
         for &(param, body) in closed {
             locals[param] = copy::into(program, body, Vec::new(), &mut scope, None);
@@ -528,7 +528,7 @@ fn chain(program: &mut Program, root: &Root) -> (Body, TypeId) {
 fn chain_body(program: &mut Program, chain: &[(usize, ExprId)]) -> Body {
     let last = chain.last().map_or(0, |&(level, _)| level);
     let mut scope = Scope::at(0);
-    let mut locals = vec![Atom(Local::at(0)); last + 1];
+    let mut locals = vec![Atom::at(0); last + 1];
     for &(level, expr) in chain {
         locals[level] = copy::expr(program, expr, &locals, &mut scope, None);
     }

@@ -33,9 +33,7 @@ use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::sequence::{SequenceConstructors, sequence};
 use super::walk;
-use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation,
-};
+use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation};
 
 pub(crate) fn heads(program: &mut Program) {
     let recognised = program.recognised();
@@ -78,7 +76,7 @@ pub(crate) fn heads(program: &mut Program) {
 }
 
 fn params(count: usize) -> Vec<Atom> {
-    (0..count).map(|at| Atom(Local::at(at))).collect()
+    (0..count).map(Atom::at).collect()
 }
 
 /// A definition that returns a list, and the reader of that list.
@@ -469,7 +467,7 @@ impl Head<'_> {
             })
             .collect();
         for (level, &binding) in (base..).zip(&exprs[..exprs.len() - 1]) {
-            let value = if read_here.contains(&Atom(Local::at(level))) {
+            let value = if read_here.contains(&Atom::at(level)) {
                 self.read(program, binding, locals, scope)
             } else {
                 self.copied(program, binding, locals, scope)

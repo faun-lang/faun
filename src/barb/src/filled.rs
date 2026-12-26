@@ -21,7 +21,7 @@ use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::sequence;
-use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId};
+use super::{Arm, Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation, TypeId};
 
 pub(crate) fn filled(program: &mut Program) {
     let recognised = program.recognised();
@@ -39,7 +39,7 @@ pub(crate) fn filled(program: &mut Program) {
                 written: vec![None; arity],
                 changed: false,
             };
-            let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+            let mut locals = (0..arity).map(Atom::at).collect();
             let rewritten = filling.body(body, &mut locals, arity);
             if !filling.changed {
                 break;
@@ -408,7 +408,7 @@ impl Filling<'_> {
         locals: &[Atom],
         level: usize,
     ) -> Arm {
-        let [all, number] = [0, 1].map(|at| Atom(Local::at(level + at)));
+        let [all, number] = [0, 1].map(|at| Atom::at(level + at));
         let mut scope = Scope::at(level + 2);
         let kept = self.call(slices.take, &[all, size], &mut scope);
         let chunk = self.call(slices.drop, &[all, size], &mut scope);

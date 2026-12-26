@@ -15,7 +15,7 @@
 //! destructure.
 
 use super::copy::{self, Scope};
-use super::{Arm, Atom, CtorId, Expr, FnId, Local, Program, TypeId, TypeShape, type_shape};
+use super::{Arm, Atom, CtorId, Expr, FnId, Program, TypeId, TypeShape, type_shape};
 
 pub(crate) fn products(program: &mut Program) {
     let entry = program.entry();
@@ -69,7 +69,7 @@ fn redirect_callers(program: &mut Program, unpacked: &[Unpacked]) {
             .body()
             .expect("a caller has a body");
         let arity = program.params(caller).len();
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..arity).map(Atom::at).collect();
         let mut edit = redirect(unpacked);
         let body = copy::body(program, body, locals, arity, Some(&mut edit));
         program.replace_body(caller, body);
@@ -154,7 +154,7 @@ fn copied(program: &mut Program, unpacking: &Unpacked, every: &[Unpacked]) -> su
     let mut locals = Vec::new();
     for product in &unpacking.products {
         let width = product.map_or(1, |ctor| program.fields(ctor).len());
-        let taken: Vec<Atom> = (next..next + width).map(|at| Atom(Local::at(at))).collect();
+        let taken: Vec<Atom> = (next..next + width).map(Atom::at).collect();
         next += width;
         locals.push(match product {
             Some(ctor) => {
@@ -226,7 +226,7 @@ fn forwarded(
     };
     let ctor = products[at].expect("a product");
     let width = program.fields(ctor).len();
-    let taken = (level..level + width).map(|at| Atom(Local::at(at)));
+    let taken = (level..level + width).map(Atom::at);
     let mut inner: Vec<Atom> = args[..at].to_vec();
     inner.extend(taken);
     inner.extend_from_slice(&args[at + 1..]);

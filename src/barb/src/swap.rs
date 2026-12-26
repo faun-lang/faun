@@ -30,9 +30,7 @@
 use super::inplace::Operations;
 use super::sequence::{SequenceConstructors, sequence};
 use super::walk::{split_arms, top_match};
-use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, TypeId, TypeShape, type_shape,
-};
+use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, TypeId, TypeShape, type_shape};
 
 pub(crate) fn swaps(program: &mut Program) {
     let found: Vec<_> = (0..program.functions().len())
@@ -139,7 +137,7 @@ impl Swap {
         let swaps = matches!(
             program.expr(again),
             Expr::Call(callee, args)
-                if callee == id && program.atoms(args) == [tail, 5, value].map(local)
+                if callee == id && program.atoms(args) == [tail, 5, value].map(Atom::at)
         );
         let Expr::Match(subject, arms) = program.expr(arm.body.tail) else {
             return false;
@@ -149,7 +147,7 @@ impl Swap {
         };
         let (found, rest) = (8 - self.rest, 7 + self.rest);
         swaps
-            && subject == local(6)
+            && subject == Atom::at(6)
             && self.pairs(program, apart, 9, found, |pushed| {
                 self.pushes(program, pushed, head, rest)
             })
@@ -208,10 +206,6 @@ impl Swap {
     }
 }
 
-fn local(at: usize) -> Atom {
-    Atom(Local::at(at))
-}
-
 /// Returns whether `expr` constructs `ctor` from the locals `first` and `list`,
 /// with `list` as field `place`.
 fn builds(
@@ -222,7 +216,7 @@ fn builds(
     first: usize,
     list: usize,
 ) -> bool {
-    let mut expected = [first, list].map(local);
+    let mut expected = [first, list].map(Atom::at);
     if place == 0 {
         expected.reverse();
     }

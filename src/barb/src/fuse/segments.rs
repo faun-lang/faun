@@ -10,8 +10,8 @@
 //! must pass on all its other arguments unchanged.
 
 use super::{
-    Arm, Atom, Body, Deferred, Expr, ExprId, FnId, Fusion, Local, OriginalCall, Pair, Producer,
-    Scope, but, copy, walk, walked,
+    Arm, Atom, Body, Deferred, Expr, ExprId, FnId, Fusion, OriginalCall, Pair, Producer, Scope,
+    but, copy, walk, walked,
 };
 use crate::Range;
 
@@ -45,10 +45,6 @@ enum Join {
     Reversed(FnId),
     /// The segment is joined after the accumulator.
     Concatenated,
-}
-
-fn local(i: usize) -> Atom {
-    Atom(Local::at(i))
 }
 
 impl Fusion<'_> {
@@ -123,14 +119,14 @@ impl Fusion<'_> {
         let result = base + prefix.len();
         if f != id
             || inner == id
-            || p.atoms(next)[acc] != local(result)
+            || p.atoms(next)[acc] != Atom::at(result)
             || self.reads(body, acc) != 1
             || self.reads_after(body, base, result) != 1
         {
             return None;
         }
         let producer = self.appending(inner)?;
-        (self.program.atoms(args)[producer.acc] == local(acc)).then_some(Segment::Built {
+        (self.program.atoms(args)[producer.acc] == Atom::at(acc)).then_some(Segment::Built {
             inner,
             args,
             producer,
@@ -185,7 +181,7 @@ impl Fusion<'_> {
             return None;
         };
         let output = crate::sequence::sequence(p, p.function(id).result)?;
-        if acc >= arity || onto != local(arity) || p.constructor_of(nil) != Some(output.empty) {
+        if acc >= arity || onto != Atom::at(arity) || p.constructor_of(nil) != Some(output.empty) {
             return None;
         }
         Some((Some(reverse), acc))
@@ -205,7 +201,7 @@ impl Fusion<'_> {
         let segment = base + prefix.len();
         if f != id
             || !self.joins(*joining, join, acc, segment)
-            || p.atoms(again)[acc] != local(segment + 1)
+            || p.atoms(again)[acc] != Atom::at(segment + 1)
             || self.reads(body, acc) != 1
             || self.reads_after(body, base, segment) != 1
             || self.reads_after(body, base, segment + 1) != 1
@@ -255,7 +251,7 @@ impl Fusion<'_> {
         (again == id
             && segment.0.index() != acc
             && self.joins(joining, join, acc, segment.0.index())
-            && p.atoms(next)[acc] == local(joined)
+            && p.atoms(next)[acc] == Atom::at(joined)
             && self.reads(body, acc) == 1
             && self.reads_after(body, base, joined) == 1)
             .then_some(Segment::Held(*segment))
@@ -271,7 +267,7 @@ impl Fusion<'_> {
             Join::Reversed(reverse) => (joins == reverse, [segment, acc]),
             Join::Concatenated => (self.concatenates(joins), [acc, segment]),
         };
-        joins && self.program.atoms(operands) == expected.map(local)
+        joins && self.program.atoms(operands) == expected.map(Atom::at)
     }
 
     pub(super) fn reads_segments(
@@ -296,7 +292,7 @@ impl Fusion<'_> {
             .iter()
             .chain([&body.tail])
             .find_map(|&e| match p.expr(e) {
-                Expr::Call(f, args) if p.atoms(args).first() == Some(&local(level)) => Some(f),
+                Expr::Call(f, args) if p.atoms(args).first() == Some(&Atom::at(level)) => Some(f),
                 _ => None,
             });
         reader.is_some_and(|id| self.fold_state(id).is_some())
@@ -324,7 +320,7 @@ impl Fusion<'_> {
             p.atoms(args)
                 .iter()
                 .enumerate()
-                .all(|(i, &a)| i == 0 || i == state || a == local(i))
+                .all(|(i, &a)| i == 0 || i == state || a == Atom::at(i))
         })
         .then_some(state)
     }
@@ -355,7 +351,7 @@ impl Fusion<'_> {
         let fields = self.program.fields(s.step.ctor).len();
         let mut scope = Scope::at(pair.arity + fields);
         let mut locals = pair.p_locals.clone();
-        locals.extend((pair.arity..scope.level).map(local));
+        locals.extend((pair.arity..scope.level).map(Atom::at));
         let bindings = self.program.bindings(body.bindings).to_vec();
         for &e in &bindings[..s.prefix] {
             locals.push(copy::expr(self.program, e, &locals, &mut scope, None));

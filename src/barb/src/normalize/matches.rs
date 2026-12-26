@@ -2,7 +2,7 @@
 
 use crate::Operation::{Equals, LessThan};
 use crate::rules::{self, Step::Done};
-use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, Local, Program, Range, walk};
+use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, Program, Range, walk};
 
 use super::locals::Locals;
 use super::{BinaryCall, MatchStep, Matching, Rewrite, Scope, rebuilt};
@@ -229,7 +229,7 @@ impl Rewrite<'_> {
             let arm = self.program.terms.arm(at);
             let fields = self.program.fields(arm.ctor).len();
             let outer = locals.mark();
-            locals.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
+            locals.extend((0..fields).map(|at| Atom::at(scope.level + at)));
             self.written.truncate(scope.level);
             let body = self.body_with(scope.level + fields, |rewrite, arm_scope| {
                 for at in arm.body.bindings.range() {
@@ -368,7 +368,7 @@ impl Rewrite<'_> {
             // they map to themselves. They are the ones below that match's
             // level.
             let mut locals = Locals::themselves(level);
-            locals.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
+            locals.extend((0..fields).map(|at| Atom::at(scope.level + at)));
             self.written.truncate(scope.level);
             let body = self.body_with(scope.level + fields, |rewrite, arm_scope| {
                 for at in arm.body.bindings.range() {
@@ -415,7 +415,7 @@ impl Rewrite<'_> {
         };
         // Moving the match past a write to a list would keep a slice of that
         // list in use, and the write would then have to copy the buffer.
-        if (level + 1..scope.level).any(|at| self.writes_sequence(Atom(Local::at(at)))) {
+        if (level + 1..scope.level).any(|at| self.writes_sequence(Atom::at(at))) {
             return None;
         }
         let outer = self.program.arms(site.arms).to_vec();
@@ -617,7 +617,7 @@ impl Rewrite<'_> {
         for arm in self.program.arms(arms).to_vec() {
             let fields = self.program.fields(arm.ctor).len();
             let before = locals.mark();
-            locals.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
+            locals.extend((0..fields).map(|at| Atom::at(scope.level + at)));
             self.written.truncate(scope.level);
             let body = self.body_with(scope.level + fields, |rewrite, arm_scope| {
                 rewrite.built_into(arm.body, locals, outer, site, arm_scope)
@@ -935,7 +935,7 @@ impl Rewrite<'_> {
             let fields = self.program.fields(arm.ctor).len();
             let shared = self.shared_fields(scrutinee, arm.ctor, fields);
             let taken: Vec<_> = (0..fields)
-                .map(|at| shared[at].unwrap_or_else(|| Atom(Local::at(scope.level + at))))
+                .map(|at| shared[at].unwrap_or_else(|| Atom::at(scope.level + at)))
                 .collect();
             let outer = locals.mark();
             locals.extend(taken.iter().copied());

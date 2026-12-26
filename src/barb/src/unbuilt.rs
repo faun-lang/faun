@@ -9,7 +9,7 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
-use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, TypeId};
+use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Program, TypeId};
 
 const COPIES: usize = 8;
 /// The limit on the size of a copy times the number of constructions that it
@@ -327,7 +327,7 @@ impl Unbuilt<'_> {
                 built(self.program, shape, &mut taken, &mut scope)
             } else {
                 taken += 1;
-                Atom(Local::at(taken - 1))
+                Atom::at(taken - 1)
             };
             locals.push(local);
         }
@@ -410,7 +410,7 @@ fn built(program: &mut Program, shape: &Shape, next: &mut usize, scope: &mut Sco
                 built(program, inner, next, scope)
             } else {
                 *next += 1;
-                Atom(Local::at(*next - 1))
+                Atom::at(*next - 1)
             }
         })
         .collect();

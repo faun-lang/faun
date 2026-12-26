@@ -6,8 +6,7 @@
 //! a range, if the fold never uses it.
 
 use crate::{
-    Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, arithmetic, recognised::Recognised,
-    walk,
+    Atom, Body, Expr, ExprId, FnId, Operation, Program, arithmetic, recognised::Recognised, walk,
 };
 
 pub(super) fn reduce(p: &mut Program) {
@@ -55,7 +54,7 @@ impl Sum {
             };
             Some(Expr::Call(
                 f,
-                terms.store_atoms(args.into_iter().map(|i| Atom(Local::at(i)))),
+                terms.store_atoms(args.into_iter().map(Atom::at)),
             ))
         });
         p.replace_body(id, result);

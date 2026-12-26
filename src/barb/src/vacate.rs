@@ -41,7 +41,7 @@ use super::scoped::{self, Origin};
 use super::sequence::sequence;
 use super::walk::{nested, operands, reads};
 use super::{
-    Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation,
+    Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation,
     TypeId, TypeShape, type_shape,
 };
 
@@ -74,7 +74,7 @@ pub(crate) fn vacate(program: &mut Program) {
                 takes,
                 kept: HashMap::default(),
             };
-            let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+            let mut locals = (0..arity).map(Atom::at).collect();
             bodies.push(FunctionBody::new(id, taking.body(body, &mut locals, arity)));
         }
     }
@@ -270,7 +270,7 @@ impl<'a> Finder<'a> {
             });
             return Some(reading);
         };
-        let after = Atom(Local::at(part.0.index() - at + list.recursive));
+        let after = Atom::at(part.0.index() - at + list.recursive);
         Some(self.read(matched, on, part, Some(after)))
     }
 
@@ -396,7 +396,7 @@ impl<'a> Finder<'a> {
             .collect();
         let fields = opened.iter().flat_map(|opened| {
             let fields = program.fields(opened.ctor).len();
-            (0..fields).map(|at| Atom(Local::at(opened.level + at)))
+            (0..fields).map(|at| Atom::at(opened.level + at))
         });
         fields.filter(|field| used.contains(field)).collect()
     }
@@ -571,7 +571,7 @@ impl Taking<'_> {
         let fields: Vec<_> = (0..)
             .zip(fields)
             .map(|(field, ty)| {
-                let old = Atom(Local::at(level + field));
+                let old = Atom::at(level + field);
                 if field == at {
                     return self.left(take, inner, ty, locals, scope);
                 }

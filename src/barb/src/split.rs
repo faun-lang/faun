@@ -10,8 +10,8 @@ use super::program::FunctionBody;
 use super::recognised::{Comparison, Recognised};
 use super::scoped::{self, Origin};
 use super::{
-    Arm, Atom, Body, ConstId, ConstantView, Expr, ExprId, FnId, Intrinsic, Local, Operation,
-    Program, Range, SequenceOperation, TypeShape, type_shape, walk,
+    Arm, Atom, Body, ConstId, ConstantView, Expr, ExprId, FnId, Intrinsic, Operation, Program,
+    Range, SequenceOperation, TypeShape, type_shape, walk,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +130,7 @@ fn redirect_calls(
         }
         let arity = split.params(id).len();
         let known = known_arguments(split, FunctionBody::new(id, body));
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..arity).map(Atom::at).collect();
         let mut edit = |program: &mut Program, scope: &mut Scope, from: ExprId, expr: Expr| {
             let Expr::Call(callee, args) = expr else {
                 return expr;
@@ -179,7 +179,7 @@ fn redirected(
 
 fn copied(split: &mut Program, walk: &Walk) -> FunctionBody {
     let arity = split.params(walk.id).len();
-    let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+    let locals = (0..arity).map(Atom::at).collect();
     let mut edit = |_: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
         Expr::Call(callee, args) if callee == walk.id => Expr::Call(walk.copy, args),
         Expr::Call(..) | Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) | Expr::Match(..) => expr,
@@ -193,7 +193,7 @@ fn copied(split: &mut Program, walk: &Walk) -> FunctionBody {
 
 fn dispatch(split: &mut Program, walk: &Walk) -> FunctionBody {
     let arity = split.params(walk.id).len();
-    let params: Vec<Atom> = (0..arity).map(|at| Atom(Local::at(at))).collect();
+    let params: Vec<Atom> = (0..arity).map(Atom::at).collect();
     let tests: Vec<&Test> = walk.tests.iter().collect();
     let mut scope = Scope::at(arity);
     let result = build_dispatch(split, &mut scope, walk, &tests, &params);

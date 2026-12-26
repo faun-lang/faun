@@ -1,12 +1,12 @@
 //! Expose reads in small constant countdowns. The caller keeps the
 //! expansion only if the tree disappears.
 
-use super::{Atom, Binding, Body, Expr, ExprId, FnId, HashMap, Local, Program, copy, walk};
+use super::{Atom, Binding, Body, Expr, ExprId, FnId, HashMap, Program, copy, walk};
 use crate::{ConstantView, arithmetic, inline};
 
 pub(super) fn expand(p: &mut Program, id: FnId, body: Body, mut loops: HashMap<ExprId, Countdown>) {
     let base = p.params(id).len();
-    let locals = (0..base).map(|i| Atom(Local::at(i))).collect();
+    let locals = (0..base).map(Atom::at).collect();
     let result = copy::body(
         p,
         body,

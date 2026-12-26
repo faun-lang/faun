@@ -24,7 +24,7 @@
 use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
-use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation};
+use super::{Arm, Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
 
 /// Rewrites calls that build a list from an empty seed to start from the list
 /// or element that the result is put after.
@@ -53,7 +53,7 @@ pub(crate) fn seed(program: &mut Program) {
             written: vec![None; arity],
             changed: false,
         };
-        let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let mut locals = (0..arity).map(Atom::at).collect();
         let rewritten = seeding.body(body, &mut locals, arity);
         if seeding.changed {
             bodies.push(FunctionBody::new(id, rewritten));
@@ -299,7 +299,7 @@ impl Seeding<'_> {
     // without one keeps the join.
     fn join_arm(&mut self, body: Body, join: FnId, prefix: Atom) -> Body {
         let mut bindings = self.program.bindings(body.bindings).to_vec();
-        let result = Atom(Local::at(self.written.len() + bindings.len()));
+        let result = Atom::at(self.written.len() + bindings.len());
         bindings.push(body.tail);
         let args = self.program.terms.store_atoms([prefix, result].into_iter());
         let tail = self.program.terms.push(Expr::Call(join, args));

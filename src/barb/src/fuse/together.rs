@@ -6,8 +6,8 @@
 
 use super::Producer;
 use super::{
-    Arm, Atom, Body, Consumer, Expr, FnId, Fusion, Local, OriginalCall, Program, Scope,
-    SequenceOperation, TypeShape, UNREAD, copy, walk,
+    Arm, Atom, Body, Consumer, Expr, FnId, Fusion, OriginalCall, Program, Scope, SequenceOperation,
+    TypeShape, UNREAD, copy, walk,
 };
 use crate::{CtorId, Range};
 
@@ -31,10 +31,6 @@ struct Site {
     group: FnId,
     run_at: usize,
     seeds: Vec<(usize, crate::ConstId)>,
-}
-
-fn local(i: usize) -> Atom {
-    Atom(Local::at(i))
 }
 
 impl Fusion<'_> {
@@ -72,7 +68,7 @@ impl Fusion<'_> {
 
     fn replace_reads(&mut self, body: Body, base: usize, reads: &[usize], site: &Site) -> Body {
         let mut scope = Scope::at(base);
-        let mut locals: Vec<_> = (0..base).map(local).collect();
+        let mut locals: Vec<_> = (0..base).map(Atom::at).collect();
         let mut bindings = self.program.bindings(body.bindings).to_vec();
         let tail = base + bindings.len();
         bindings.push(body.tail);
@@ -183,9 +179,9 @@ impl Fusion<'_> {
         let mut effects = false;
         let exprs = p.expressions(body);
         for (i, expr) in exprs.enumerate().skip(at + 1) {
-            let previous = |x: Atom| readers.iter().any(|r| x == local(base + r.at));
+            let previous = |x: Atom| readers.iter().any(|r| x == Atom::at(base + r.at));
             if let Expr::Call(id, args) = p.expr(expr)
-                && p.atoms(args).first() == Some(&local(level))
+                && p.atoms(args).first() == Some(&Atom::at(level))
             {
                 if p.atoms(args).iter().copied().any(previous) {
                     return None;
@@ -296,7 +292,7 @@ impl Fusion<'_> {
 fn exhaustive(p: &Program, body: Body, id: FnId, rest: usize) -> bool {
     match p.expr(body.tail) {
         Expr::Match(_, arms) => p.arms(arms).iter().all(|a| exhaustive(p, a.body, id, rest)),
-        Expr::Call(f, args) => f == id && p.atoms(args)[0] == local(rest),
+        Expr::Call(f, args) => f == id && p.atoms(args)[0] == Atom::at(rest),
         _ => false,
     }
 }
@@ -308,7 +304,7 @@ pub(super) fn projection(
     ctor: CtorId,
     i: usize,
 ) -> Expr {
-    let tail = p.terms.push(Expr::Atom(local(level + i)));
+    let tail = p.terms.push(Expr::Atom(Atom::at(level + i)));
     let body = p.terms.store_body(&[], tail);
     let arms = p.terms.store_arms(&[Arm { ctor, body }]);
     Expr::Match(value, arms)
@@ -347,7 +343,7 @@ fn define(
         .iter()
         .map(|step| {
             step.fold.map_or_else(
-                || local(step.params.start),
+                || Atom::at(step.params.start),
                 |fold| copy::into(p, fold.step.empty, step.locals(), &mut scope, None),
             )
         })
@@ -367,7 +363,7 @@ fn define(
             body: item,
         },
     ]);
-    let tail = p.terms.push(Expr::Match(local(0), arms));
+    let tail = p.terms.push(Expr::Match(Atom::at(0), arms));
     let body = p.terms.store_body(&[], tail);
     p.replace_body(id, body);
     id
@@ -375,7 +371,7 @@ fn define(
 
 fn item(p: &mut Program, id: FnId, arity: usize, steps: &[Step]) -> Body {
     let mut scope = Scope::at(arity + 2);
-    let fields = [local(arity), local(arity + 1)];
+    let fields = [Atom::at(arity), Atom::at(arity + 1)];
     let (last, prefix) = steps.split_last().expect("at least two readers");
     let fold = last.fold.expect("the last reader is a fold");
     let rest = fields[fold.step.recursive];
@@ -402,8 +398,8 @@ fn item(p: &mut Program, id: FnId, arity: usize, steps: &[Step]) -> Body {
 
 impl Step {
     fn locals(&self) -> Vec<Atom> {
-        std::iter::once(local(0))
-            .chain(self.params.clone().map(local))
+        std::iter::once(Atom::at(0))
+            .chain(self.params.clone().map(Atom::at))
             .collect()
     }
 
@@ -415,7 +411,7 @@ impl Step {
             };
             let n = p
                 .terms
-                .store_atoms(std::iter::once(local(self.params.start)));
+                .store_atoms(std::iter::once(Atom::at(self.params.start)));
             next.push(copy::push(p, scope, Expr::Con(push, n)));
             return;
         };

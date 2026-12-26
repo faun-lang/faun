@@ -43,7 +43,7 @@ use super::program::FunctionBody;
 use rustc_hash::FxHashSet as HashSet;
 
 use super::copy::{self, Scope};
-use super::{Atom, Body, ConstId, Expr, ExprId, FnId, Local, Program};
+use super::{Atom, Body, ConstId, Expr, ExprId, FnId, Program};
 
 const COPIES: usize = 4;
 /// The size of the largest definition that is copied, as `inline::cost`
@@ -350,7 +350,7 @@ fn bind_constants(program: &mut Program, body: Body, key: &Key) -> Body {
         .enumerate()
         .map(|(at, value)| {
             value.map_or_else(
-                || Atom(Local::at(at)),
+                || Atom::at(at),
                 |value| copy::push(program, &mut scope, Expr::Static(value)),
             )
         })

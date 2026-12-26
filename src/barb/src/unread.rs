@@ -35,7 +35,7 @@
 use super::copy::{self, Scope, UNREAD};
 use super::inert::Inert;
 use super::program::FunctionBody;
-use super::{Atom, Body, Expr, ExprId, FnId, Local, Program};
+use super::{Atom, Body, Expr, ExprId, FnId, Program};
 
 /// Hand each parameter nothing reads its caller's own in place of the value
 /// evaluated for it.
@@ -51,7 +51,7 @@ pub(crate) fn unread(program: &mut Program) {
             continue;
         }
         let params = program.params(id).len();
-        let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..params).map(Atom::at).collect();
         let mut edit = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
             Expr::Call(callee, args) => {
                 let rewritten = rewrite_arguments(program, &read, id, callee, program.atoms(args));
@@ -77,7 +77,7 @@ fn without_unread_values(program: &mut Program, id: FnId, body: Body) -> Body {
     };
     let kept: Vec<_> = (0..bindings.len()).map(|at| !unread(at)).collect();
     let mut scope = Scope::at(arity);
-    let mut locals: Vec<_> = (0..arity).map(|at| Atom(Local::at(at))).collect();
+    let mut locals: Vec<_> = (0..arity).map(Atom::at).collect();
     for (binding, kept) in bindings.into_iter().zip(kept) {
         locals.push(if kept {
             copy::expr(program, binding, &locals, &mut scope, None)
@@ -128,14 +128,14 @@ fn replacement(
         return None;
     }
     if callee == within {
-        return Some(Atom(Local::at(at)));
+        return Some(Atom::at(at));
     }
     let ty = program.params(callee)[at];
     program
         .params(within)
         .iter()
         .position(|&own| own == ty)
-        .map(|own| Atom(Local::at(own)))
+        .map(Atom::at)
 }
 
 /// Which parameters of each definition are read, by definition.

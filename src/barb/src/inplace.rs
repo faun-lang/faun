@@ -11,7 +11,7 @@ use super::copy::{self, Scope};
 use super::recognised::Recognised;
 use super::sequence::{self, SequenceConstructors};
 use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation, TypeId,
+    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, SequenceOperation, TypeId,
     TypeShape,
 };
 
@@ -576,7 +576,7 @@ fn placed(
     let placed = program.declare_variant(id, "place", |params| {
         params[walk.acc] = parameter("index".to_owned(), ops.count);
     });
-    let param = |at: usize| Atom(Local::at(at));
+    let param = |at: usize| Atom::at(at);
     let mut locals: Vec<_> = (0..arity).map(param).collect();
     locals[walk.acc] = param(walk.walked);
     let rewriting = Rewriting {
@@ -657,7 +657,7 @@ impl Rewriting<'_> {
     }
 
     fn step(&self, program: &mut Program, arity: usize) -> Body {
-        let param = |at: usize| Atom(Local::at(at));
+        let param = |at: usize| Atom::at(at);
         let whole = param(self.walk.walked);
         let index = param(self.walk.acc);
         let mut scope = Scope::at(arity);
@@ -687,7 +687,7 @@ impl Rewriting<'_> {
         let from = copy::push(program, &mut scope, Expr::Call(self.ops.drop, args));
         let mut inner = self.locals.clone();
         let level = scope.level;
-        inner.extend((0..2).map(|at| Atom(Local::at(level + at))));
+        inner.extend((0..2).map(|at| Atom::at(level + at)));
         let mut edit = |program: &mut Program, scope: &mut Scope, source: ExprId, expr: Expr| {
             rewritten(program, scope, self, source, expr, operands)
         };

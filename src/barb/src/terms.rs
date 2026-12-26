@@ -195,10 +195,10 @@ impl TermArena {
 
 #[test]
 fn editing_one_arm_preserves_shared_terms_and_unrelated_ids() {
-    use super::{CtorId, Local};
+    use super::CtorId;
 
     let mut terms = TermArena::default();
-    let on = Atom(Local::at(0));
+    let on = Atom::at(0);
     let same = terms.push(Expr::Atom(on));
     let old = terms.push(Expr::Atom(on));
     let left = terms.store_body(&[same, old, old], same);
@@ -220,7 +220,7 @@ fn editing_one_arm_preserves_shared_terms_and_unrelated_ids() {
     assert_eq!(terms.exprs_count(), before);
 
     let new = terms.rewrite(body, &mut |_, id| {
-        (id == old).then_some(Expr::Atom(Atom(Local::at(1))))
+        (id == old).then_some(Expr::Atom(Atom::at(1)))
     });
     assert_eq!(new.bindings, body.bindings);
     let Expr::Match(_, changed) = terms.expr(new.tail) else {

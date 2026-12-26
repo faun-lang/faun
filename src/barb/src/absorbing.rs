@@ -17,7 +17,7 @@ use super::program::FunctionBody;
 use super::pure::Pure;
 use super::walk;
 use super::walk::top_match;
-use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range};
+use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range};
 
 pub(super) fn stop(program: &mut Program) {
     let recognised = program.recognised();
@@ -57,7 +57,7 @@ fn shorten(program: &mut Program, pure: &Pure, id: FnId) -> Option<Body> {
     let arms = program.terms.store_arms(&arms);
     let tail = program
         .terms
-        .push(Expr::Match(Atom(Local::at(input.subject)), arms));
+        .push(Expr::Match(Atom::at(input.subject), arms));
     Some(program.terms.store_body(&[], tail))
 }
 
@@ -177,7 +177,7 @@ fn regrouped(program: &mut Program, step: Body, level: usize) -> Option<Body> {
     bindings.push(program.terms.push(Expr::Match(outer_on, arms)));
     let tail = recalled(program, step.tail, |_, a| match a.0.index() {
         read if read == at => None,
-        read if read == at + 1 => Some(Atom(Local::at(at))),
+        read if read == at + 1 => Some(Atom::at(at)),
         _ => Some(a),
     })?;
     Some(program.terms.store_body(&bindings, tail))
@@ -259,7 +259,7 @@ fn settled(
     let (settled, ctors) = absorbed(program, pure, id, update, work, state, level)?;
     let next = level + work.len();
     let tail = recalled(program, step.tail, |i, a| match a.0.index() {
-        _ if i == state.0.index() => (a.0.index() == next).then(|| Atom(Local::at(level))),
+        _ if i == state.0.index() => (a.0.index() == next).then(|| Atom::at(level)),
         read if read >= level => None,
         _ => Some(a),
     })?;
@@ -360,7 +360,7 @@ fn shifted(program: &mut Program, expr: ExprId, level: usize, by: usize) -> Expr
         if a.0.index() < level {
             a
         } else {
-            Atom(Local::at(a.0.index() + by))
+            Atom::at(a.0.index() + by)
         }
     };
     let copied = match program.expr(expr) {
@@ -449,7 +449,7 @@ impl Call {
     // specialization can remove the test at the start of the next iteration.
     fn decide(&self, program: &mut Program, state: Atom, body: Body, choices: &[Arm]) -> Body {
         let mut bindings = program.bindings(body.bindings).to_vec();
-        let next = Atom(Local::at(self.level + bindings.len()));
+        let next = Atom::at(self.level + bindings.len());
         bindings.push(body.tail);
         let again = self.recur(program, state);
         let result = program.terms.push(Expr::Atom(next));
@@ -501,9 +501,7 @@ impl Call {
             return;
         }
         let mut bindings = program.bindings(arm.body.bindings).to_vec();
-        let next = Atom(Local::at(
-            base + program.fields(arm.ctor).len() + bindings.len(),
-        ));
+        let next = Atom::at(base + program.fields(arm.ctor).len() + bindings.len());
         bindings.push(arm.body.tail);
         let tail = self.recur(program, next);
         arm.body = program.terms.store_body(&bindings, tail);

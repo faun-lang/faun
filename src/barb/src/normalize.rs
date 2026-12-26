@@ -25,8 +25,7 @@ use super::inline::{InlineLimits, Inlining};
 use super::recognised::Recognised;
 use super::rules::{self, Step::Again, Step::Done};
 use super::{
-    Arm, Atom, Body, Expr, ExprId, FnId, Intrinsic, Local, Operation, Program, Range,
-    SequenceOperation,
+    Arm, Atom, Body, Expr, ExprId, FnId, Intrinsic, Operation, Program, Range, SequenceOperation,
 };
 
 /// The longest shape of a match worth looking up.
@@ -679,9 +678,7 @@ impl Rewrite<'_> {
         scope: &Scope,
     ) -> Body {
         let fields = self.program.fields(arm.ctor).len();
-        let taken: Vec<_> = (0..fields)
-            .map(|at| Atom(Local::at(scope.level + at)))
-            .collect();
+        let taken: Vec<_> = (0..fields).map(|at| Atom::at(scope.level + at)).collect();
         self.written.truncate(scope.level);
         self.known_as(scrutinee, arm.ctor, &taken, |rewrite| {
             rewrite.body_with(scope.level + fields, |rewrite, arm_scope| {
@@ -1604,7 +1601,7 @@ impl Rewrite<'_> {
     }
 
     fn bind(&mut self, binding: ExprId, scope: &mut Scope) -> Atom {
-        let value = Atom(Local::at(scope.level));
+        let value = Atom::at(scope.level);
         self.written.truncate(scope.level);
         self.written.push(Some(binding));
         scope.level += 1;

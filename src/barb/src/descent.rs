@@ -33,7 +33,7 @@ use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::walk::{calls, split_arms, top_match};
-use super::{Atom, Body, CtorId, Expr, FnId, Local, Operation, Program, TypeId, TypeShape};
+use super::{Atom, Body, CtorId, Expr, FnId, Operation, Program, TypeId, TypeShape};
 
 pub(crate) fn descend(program: &mut Program) {
     let recognised = program.recognised();
@@ -140,7 +140,7 @@ fn monus(program: &mut Program, recognised: &Recognised, number: TypeId) -> FnId
 fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> Body {
     let arity = program.params(id).len();
     let mut scope = Scope::at(arity);
-    let param = |at: usize| Atom(Local::at(at));
+    let param = |at: usize| Atom::at(at);
     let (a, b) = (param(found.first), param(found.second));
     let args = program.terms.store_atoms([a, b].into_iter());
     let less = copy::push(program, &mut scope, Expr::Call(monus, args));
@@ -159,7 +159,7 @@ fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> B
         .map(|&ctor| {
             let body = if ctor == found.step {
                 let mut inner = locals.clone();
-                inner.push(Atom(Local::at(scope.level)));
+                inner.push(Atom::at(scope.level));
                 copy::body(program, found.second_empty, inner, scope.level + 1, None)
             } else {
                 copy::body(

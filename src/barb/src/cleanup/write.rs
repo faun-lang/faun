@@ -65,7 +65,7 @@ impl<'a> Writer<'a> {
     }
 
     pub(super) fn definition(&mut self, plan: PlannedBody, arity: usize) -> Body {
-        let parameters = (0..arity).map(|at| Some(Atom(Local::at(at)))).collect();
+        let parameters = (0..arity).map(|at| Some(Atom::at(at))).collect();
         self.body(plan, &mut Renamed(parameters), Local::at(arity))
     }
 

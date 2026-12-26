@@ -44,7 +44,7 @@ use std::collections::BTreeSet;
 use super::budget::{Budget, FoldLimits};
 use super::copy::{self, Scope};
 use super::evaluate::Evaluator;
-use super::{Atom, Expr, ExprId, FnId, Local, Program};
+use super::{Atom, Expr, ExprId, FnId, Program};
 
 /// Lifts closed computations into constants. Then folds each constant the entry
 /// reaches, leaves it to be inlined, or evaluates it in the entry and passes it
@@ -279,7 +279,7 @@ impl Hoist<'_> {
             .body()
             .expect("a rewritten definition has a body");
         let params = self.original[id.index()];
-        let locals: Vec<Atom> = (0..params).map(|at| Atom(Local::at(at))).collect();
+        let locals: Vec<Atom> = (0..params).map(Atom::at).collect();
         let mut values: Vec<Option<Atom>> = vec![None; self.hoisted.len()];
         let mut scope;
         if id == entry {
@@ -294,7 +294,7 @@ impl Hoist<'_> {
             }
         } else {
             for (at, &place) in self.needs[id.index()].iter().enumerate() {
-                values[place] = Some(Atom(Local::at(params + at)));
+                values[place] = Some(Atom::at(params + at));
             }
             scope = Scope::at(params + self.needs[id.index()].len());
         }

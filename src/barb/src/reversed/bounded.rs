@@ -6,14 +6,14 @@
 //! longest length, the producer keeps running but drops its elements, so its
 //! effects still happen. Readers with the same longest length share the copies.
 use super::{Change, Origin, Walk, scoped};
-use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, copy, walk};
+use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Program, TypeId, copy, walk};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// The size limit for one set of copies of a producer.
 const WRITTEN: usize = 2304;
 
 fn at(i: usize) -> Atom {
-    Atom(Local::at(i))
+    Atom::at(i)
 }
 
 /// A match on the result of the walk that reads at most a few elements.

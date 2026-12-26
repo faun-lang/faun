@@ -5,8 +5,7 @@
 use super::Assumed;
 use super::recognised::Recognised;
 use super::{
-    Arm, Atom, Body, Bounds, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, copy,
-    walk,
+    Arm, Atom, Body, Bounds, ConstantView, Expr, ExprId, FnId, Operation, Program, copy, walk,
 };
 use rustc_hash::FxHashMap as HashMap;
 
@@ -492,7 +491,7 @@ fn candidates(p: &Program, recognised: &Recognised) -> Option<(HashMap<FnId, Gua
 
 fn expand(p: &mut Program, id: FnId, body: Body, sites: &HashMap<ExprId, Arm>) -> Body {
     let n = p.params(id).len();
-    let locals = (0..n).map(|i| Atom(Local::at(i))).collect();
+    let locals = (0..n).map(Atom::at).collect();
     copy::body(
         p,
         body,

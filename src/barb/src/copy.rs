@@ -35,7 +35,7 @@ pub(super) fn within_arm<T>(
     write: impl FnOnce(&mut Vec<Atom>) -> T,
 ) -> T {
     let outer = locals.len();
-    locals.extend((0..fields).map(|at| Atom(Local::at(level + at))));
+    locals.extend((0..fields).map(|at| Atom::at(level + at)));
     let written = write(locals);
     locals.truncate(outer);
     written
@@ -168,7 +168,7 @@ fn flat(
 pub(super) fn push(program: &mut Program, scope: &mut Scope, expr: Expr) -> Atom {
     let id = program.terms.push(expr);
     scope.bindings.push(id);
-    let local = Atom(Local::at(scope.level));
+    let local = Atom::at(scope.level);
     scope.level += 1;
     local
 }

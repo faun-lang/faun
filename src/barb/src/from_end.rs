@@ -25,8 +25,8 @@ use super::scoped::{self, Origin, is_empty};
 use super::sequence;
 use super::walk::{self, TopMatch, split_arms, top_match};
 use super::{
-    Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId, TypeShape,
-    parameter, type_shape,
+    Arm, Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation, TypeId, TypeShape, parameter,
+    type_shape,
 };
 
 /// Rewrites each call that passes a list reversed onto an empty one, if nothing
@@ -101,7 +101,7 @@ impl Rewrites {
             Expr::Call(from_end, program.terms.store_atoms(args.into_iter()))
         };
         let arity = program.params(id).len();
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let locals = (0..arity).map(Atom::at).collect();
         copy::body(program, body, locals, arity, Some(&mut edit))
     }
 }
@@ -218,10 +218,6 @@ struct Reading {
     walk: FnId,
 }
 
-fn param(at: usize) -> Atom {
-    Atom(Local::at(at))
-}
-
 /// Stores two arms in the order of their constructors' tags.
 fn by_tag(program: &mut Program, arms: [(super::CtorId, Body); 2]) -> super::Range {
     let mut arms = arms.map(|(ctor, body)| Arm { ctor, body });
@@ -261,7 +257,7 @@ impl Walk {
             Expr::Call(callee, args) if callee == walk => {
                 calls += 1;
                 let args = program.atoms(args);
-                args[list] == Atom(Local::at(rest))
+                args[list] == Atom::at(rest)
                     && args.iter().filter(|arg| arg.0.index() == rest).count() == 1
             }
             _ => true,
@@ -293,14 +289,14 @@ impl Walk {
         let mut scope = Scope::at(arity + 2);
         let dropped = program
             .terms
-            .store_atoms([param(reading.list), param(arity + 1)].into_iter());
+            .store_atoms([Atom::at(reading.list), Atom::at(arity + 1)].into_iter());
         let suffix = copy::push(program, &mut scope, Expr::Call(reading.drop, dropped));
         let taken = self.taken(program, reading, arity);
         let taken = copy::push(program, &mut scope, Expr::Match(suffix, taken));
         let past = copy::close(program, scope, taken);
         let empty = self.empty_at(program, arity, arity + 1);
         let counted = by_tag(program, [(zero, empty), (succ, past)]);
-        let tail = program.terms.push(Expr::Match(param(arity), counted));
+        let tail = program.terms.push(Expr::Match(Atom::at(arity), counted));
         Some(program.terms.store_body(&[], tail))
     }
 
@@ -316,12 +312,12 @@ impl Walk {
         } = reading;
         let fields = program.fields(self.step.ctor).len();
         let locals = (0..arity).chain((0..fields).map(|field| arity + 3 + field));
-        let locals = locals.map(param).collect();
+        let locals = locals.map(Atom::at).collect();
         let mut again = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
             Expr::Call(callee, args) if callee == walk => {
                 let mut args = program.atoms(args).to_vec();
-                args[list] = param(list);
-                args.push(param(arity + 1));
+                args[list] = Atom::at(list);
+                args.push(Atom::at(arity + 1));
                 Expr::Call(from_end, program.terms.store_atoms(args.into_iter()))
             }
             _ => expr,
@@ -339,7 +335,7 @@ impl Walk {
 
     /// Copies the empty arm to a place where the next free local is `level`.
     fn empty_at(&self, program: &mut Program, arity: usize, level: usize) -> Body {
-        let params = (0..arity).map(param).collect();
+        let params = (0..arity).map(Atom::at).collect();
         copy::body(program, self.empty.body, params, level, None)
     }
 }

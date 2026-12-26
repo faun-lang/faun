@@ -37,6 +37,13 @@ impl Local {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Atom(pub Local);
 
+impl Atom {
+    /// Refer to the local bound at this level.
+    pub(super) fn at(level: usize) -> Self {
+        Self(Local::at(level))
+    }
+}
+
 /// A term.
 ///
 /// Binders are implicit. Locals are de Bruijn levels: a function's parameters

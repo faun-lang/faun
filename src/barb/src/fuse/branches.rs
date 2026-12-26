@@ -9,7 +9,7 @@ mod countdown;
 mod private;
 
 use super::together::projection;
-use super::{Atom, Body, Expr, ExprId, FnId, HashMap, Local, Program, Recognised, copy, walk};
+use super::{Atom, Body, Expr, ExprId, FnId, HashMap, Program, Recognised, copy, walk};
 use crate::{ConstId, CtorId, InlineLimits, Range, TreeRole, inline, normalize, tree};
 
 pub(crate) fn fuse(p: &mut Program) {
@@ -184,7 +184,7 @@ impl Scan {
                     && builds[build.index()]
                     && start != body.tail
                 {
-                    let value = Atom(Local::at(scope.len()));
+                    let value = Atom::at(scope.len());
                     scan.sites.push(Some(Site {
                         caller,
                         start,
@@ -318,7 +318,7 @@ fn nodes(
             if p.atoms(args).iter().any(|a| children.contains(a)) {
                 return None;
             }
-            children.push(Atom(Local::at(base + i)));
+            children.push(Atom::at(base + i));
         } else if walk::nested(p, [binding]).any(|e| {
             matches!(p.expr(e), Expr::Call(f, _) if f == id)
                 || walk::operands(p, e).any(|a| children.contains(&a))
@@ -455,7 +455,7 @@ fn make(
     );
     let worker = p.declare(&name, &params, result);
     let body = p.function(build).body().unwrap();
-    let locals = (0..params.len()).map(|i| Atom(Local::at(i))).collect();
+    let locals = (0..params.len()).map(Atom::at).collect();
     let result = copy::body(
         p,
         body,

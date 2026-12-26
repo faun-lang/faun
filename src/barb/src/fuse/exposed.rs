@@ -20,8 +20,8 @@
 
 use super::together::projection;
 use super::{
-    Arm, Atom, Body, ConsumerStep, Expr, ExprId, FnId, Fusion, HashMap, Local, OriginalCall,
-    Program, Scope, SequenceOperation, TypeShape, UNREAD, copy, walk,
+    Arm, Atom, Body, ConsumerStep, Expr, ExprId, FnId, Fusion, HashMap, OriginalCall, Program,
+    Scope, SequenceOperation, TypeShape, UNREAD, copy, walk,
 };
 use crate::{CtorId, TypeId};
 
@@ -37,10 +37,6 @@ struct Returns {
 
 /// The copy made for each walk and field, or `None` if there can't be one.
 type Fields = HashMap<(FnId, usize), Option<FnId>>;
-
-fn local(i: usize) -> Atom {
-    Atom(Local::at(i))
-}
 
 impl Fusion<'_> {
     pub(super) fn expose(&mut self) {
@@ -130,7 +126,7 @@ impl Fusion<'_> {
         }
         if !returns.calls.is_empty() {
             let mut scope = Scope::at(arity);
-            let mut locals = (0..arity).map(local).collect();
+            let mut locals = (0..arity).map(Atom::at).collect();
             let result = returns.rewrite(self.program, body, &mut locals, &mut scope);
             let body = copy::close(self.program, scope, result);
             self.program.replace_body(id, body);
@@ -226,7 +222,9 @@ impl Fusion<'_> {
             .iter()
             .chain([&body.tail])
             .find_map(|&e| match p.expr(e) {
-                Expr::Call(f, args) if p.atoms(args).first() == Some(&local(level)) => Some((e, f)),
+                Expr::Call(f, args) if p.atoms(args).first() == Some(&Atom::at(level)) => {
+                    Some((e, f))
+                }
                 _ => None,
             })?;
         let producer = self
@@ -265,21 +263,21 @@ impl Fusion<'_> {
         let counting = CountingFold { id, state, ctor };
         let some_left = counting.advance(p, fold, step, params.len());
         let rest = params.len() + step.recursive;
-        let again = (0..params.len()).map(|at| local(if at == 0 { rest } else { at }));
+        let again = (0..params.len()).map(|at| Atom::at(if at == 0 { rest } else { at }));
         let again = p.terms.store_atoms(again);
         let none_left = Body {
             bindings: crate::Range::EMPTY,
             tail: p.terms.push(Expr::Call(id, again)),
         };
         // The pair's fields come after the two fields of the list.
-        let left = local(params.len() + 2);
+        let left = Atom::at(params.len() + 2);
         let item = matching(p, left, &[(empty, none_left), (push, some_left)]);
-        let item = matching(p, local(state), &[(ctor, item)]);
+        let item = matching(p, Atom::at(state), &[(ctor, item)]);
         let ended = Body {
             bindings: crate::Range::EMPTY,
-            tail: p.terms.push(Expr::Atom(local(state))),
+            tail: p.terms.push(Expr::Atom(Atom::at(state))),
         };
-        let body = matching(p, local(0), &[(list.empty, ended), (list.push, item)]);
+        let body = matching(p, Atom::at(0), &[(list.empty, ended), (list.push, item)]);
         p.replace_body(id, body);
         self.pure.insert(id);
         Some(counting)
@@ -316,7 +314,7 @@ fn count_takes(
         let none = p.terms.store_atoms(std::iter::empty());
         Expr::Con(list.expect("a list to take from").empty, none)
     };
-    let locals = (0..arity).map(local).collect();
+    let locals = (0..arity).map(Atom::at).collect();
     copy::body(p, body, locals, arity, Some(&mut edit))
 }
 
@@ -353,15 +351,15 @@ impl CountingFold {
     fn advance(&self, p: &mut Program, fold: FnId, step: ConsumerStep, arity: usize) -> Body {
         // The levels after the parameters are the two fields of the list, the
         // two fields of the pair, and the count minus one.
-        let [before, fewer] = [3, 4].map(|at| local(arity + at));
-        let mut locals: Vec<_> = (0..arity + 2).map(local).collect();
+        let [before, fewer] = [3, 4].map(|at| Atom::at(arity + at));
+        let mut locals: Vec<_> = (0..arity + 2).map(Atom::at).collect();
         locals[self.state] = before;
         let mut edit = |p: &mut Program, scope: &mut Scope, _, expr| {
             let Expr::Call(f, args) = expr else {
                 return expr;
             };
             let mut args = p.atoms(args).to_vec();
-            if f != fold || args[0] != local(arity + step.recursive) {
+            if f != fold || args[0] != Atom::at(arity + step.recursive) {
                 return expr;
             }
             let fields = [fewer, args[self.state]].into_iter();

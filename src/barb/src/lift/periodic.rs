@@ -8,7 +8,7 @@
 use crate::pure::Pure;
 use crate::recognised::{Meaning, Recognised};
 use crate::{
-    Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, TypeId, copy, flow, parameter,
+    Atom, Body, Expr, ExprId, FnId, Operation, Program, TypeId, copy, flow, parameter,
     scoped::{self, Origin},
     walk,
 };
@@ -163,7 +163,7 @@ impl Window {
     fn copy(&self, p: &mut Program, body: Body, next: FnId, saved: usize, n: usize) -> Body {
         let full = saved == self.period;
 
-        let local = |i| Atom(Local::at(i));
+        let local = Atom::at;
         let mut value = None;
         let mut edit = |p: &mut Program, scope: &mut copy::Scope, e, expr| {
             if e == self.call {

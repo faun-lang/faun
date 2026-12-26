@@ -36,7 +36,7 @@ use rustc_hash::FxHashMap as HashMap;
 use super::copy::{self, Scope};
 use super::recognised::Recognised;
 use super::sequence;
-use super::{Arm, Atom, Body, CtorId, Expr, FnId, Local, Program, TypeId};
+use super::{Arm, Atom, Body, CtorId, Expr, FnId, Program, TypeId};
 use super::{TypeShape, type_shape};
 
 /// Rewrites every walk that builds a list after its recursive call returns, so
@@ -326,10 +326,10 @@ impl Writer<'_> {
             id,
             forward,
             helpers,
-            built: Atom(Local::at(arity)),
+            built: Atom::at(arity),
         };
         let body = self.program.function(id).body().expect("a walk has a body");
-        let mut locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let mut locals = (0..arity).map(Atom::at).collect();
         let mut scope = Scope::at(arity + 1);
         let result = self.write(&rewriting, body, &mut locals, &mut scope, arity);
         let written = copy::close(self.program, scope, result);
@@ -338,10 +338,7 @@ impl Writer<'_> {
         let mut scope = Scope::at(arity);
         let none = self.program.terms.store_atoms(std::iter::empty());
         let nothing = copy::push(self.program, &mut scope, Expr::Con(walk.empty, none));
-        let args = (0..arity)
-            .map(|at| Atom(Local::at(at)))
-            .chain([nothing])
-            .collect();
+        let args = (0..arity).map(Atom::at).chain([nothing]).collect();
         let result = self.call(&mut scope, forward, args);
         copy::close(self.program, scope, result)
     }
@@ -457,9 +454,7 @@ impl Writer<'_> {
             Place::Whole => self.call(scope, prepend, vec![built, result]),
             Place::Field { ctor, field } => {
                 let fields = self.program.fields(ctor).len();
-                let taken: Vec<Atom> = (0..fields)
-                    .map(|at| Atom(Local::at(scope.level + at)))
-                    .collect();
+                let taken: Vec<Atom> = (0..fields).map(|at| Atom::at(scope.level + at)).collect();
                 let mut inner = Scope::at(scope.level + fields);
                 let joined = self.call(&mut inner, prepend, vec![built, taken[field]]);
                 let mut rebuilt = taken;

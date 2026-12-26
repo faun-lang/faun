@@ -1,7 +1,7 @@
 //! Writes the function of a [`Definition`].
 
 use super::super::recognised::{Meaning, Recognised};
-use super::super::{Atom, Builder, FnId, Local, Program, SequenceOperation, TypeId};
+use super::super::{Atom, Builder, FnId, Program, SequenceOperation, TypeId};
 use super::definition::{Definition, Term};
 use super::{APPEND, Count, Scope, Types};
 
@@ -127,7 +127,7 @@ impl Writer {
                 self.call(b, helper, args, scope)
             }
             Term::OnList { empty, push } => {
-                b.match_(Atom(Local::at(0)), self.types.list_type, |b, ctor, _| {
+                b.match_(Atom::at(0), self.types.list_type, |b, ctor, _| {
                     if ctor == list.empty {
                         self.term(b, empty, scope.in_empty())
                     } else {
@@ -137,7 +137,7 @@ impl Writer {
             }
             Term::OnCount { zero, succ } => {
                 let count = self.types.count.expect("the operation is given a count");
-                b.match_(Atom(Local::at(1)), count.ty, |b, ctor, _| {
+                b.match_(Atom::at(1), count.ty, |b, ctor, _| {
                     if ctor == count.zero {
                         self.term(b, zero, scope)
                     } else {

@@ -14,7 +14,7 @@ pub(super) use definition::{APPEND, DROP, PREPEND, REPLACE, TAKE};
 pub(super) use write::{find_or_write, find_or_write_length, write_appends};
 
 use super::recognised::Recognised;
-use super::{Atom, CtorId, FnId, Local, Program, SequenceOperation, TypeId, TypeShape, type_shape};
+use super::{Atom, CtorId, FnId, Program, SequenceOperation, TypeId, TypeShape, type_shape};
 use definition::{Definition, Kind, Term};
 
 /// The list operation that `id` computes. `arithmetic` has the functions that
@@ -170,6 +170,6 @@ impl Scope {
             Term::Fewer => self.fewer?,
             _ => return None,
         };
-        Some(Atom(Local::at(at)))
+        Some(Atom::at(at))
     }
 }
