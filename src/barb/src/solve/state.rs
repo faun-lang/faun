@@ -12,7 +12,7 @@ use super::{Thresholds, settle};
 
 /// Slots in a pack follow binding order. Sibling arms can reuse the
 /// slots they release, but cannot change the places of enclosing values.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Scope {
     places: Vec<Option<PackPosition>>,
     members: Vec<Vec<usize>>,
@@ -20,6 +20,9 @@ pub(super) struct Scope {
 
 impl Scope {
     pub(super) fn new(layout: &Layout, params: usize) -> Self {
+        if layout.sizes.is_empty() {
+            return Self::default();
+        }
         let mut scope = Self {
             places: Vec::with_capacity(params),
             members: layout
@@ -43,13 +46,16 @@ impl Scope {
     }
 
     pub(super) fn truncate(&mut self, level: usize) {
+        if self.members.is_empty() {
+            return;
+        }
         for position in self.places.drain(level..).rev().flatten() {
             self.members[position.pack].pop();
         }
     }
 
     pub(super) fn place(&self, level: usize) -> Option<PackPosition> {
-        self.places[level]
+        self.places.get(level).copied().flatten()
     }
 
     pub(super) fn members(&self, pack: usize) -> &[usize] {

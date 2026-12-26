@@ -418,7 +418,9 @@ impl FunctionWalk<'_> {
             self.defined.push(None);
         } else {
             self.define(level, term);
-            self.relate(level, term);
+            if place.is_some() || matches!(term.kind, Kind::Match { .. }) {
+                self.relate(level, term);
+            }
         }
         self.record(term.expr, self.state.values[level]);
         self.checked_length(term, level)
@@ -504,6 +506,9 @@ impl FunctionWalk<'_> {
 
     fn push(&mut self, stored: Bounds, place: Option<PackPosition>) {
         self.state.values.push(stored);
+        if self.state.packs.is_empty() {
+            return;
+        }
         self.scope.push(place);
         self.state.fresh.push(true);
         if let Some(PackPosition { pack, slot: at }) = place {
@@ -533,8 +538,10 @@ impl FunctionWalk<'_> {
         if x == y {
             return bound >= 0;
         }
-        self.state.fresh[x] = false;
-        self.state.fresh[y] = false;
+        if !self.state.packs.is_empty() {
+            self.state.fresh[x] = false;
+            self.state.fresh[y] = false;
+        }
         let (first, second) = (self.state.values[x], self.state.values[y]);
         if first.is_nothing() || second.is_nothing() {
             return false;
@@ -2089,6 +2096,9 @@ impl FunctionWalk<'_> {
     }
 
     fn bind_fields(&mut self, on: Var, arm: &Arm, whole: Bounds, rest: Bounds) {
+        if arm.fields.is_empty() {
+            return;
+        }
         let record = self.record_of(on);
         let first = self.state.values.len();
         let built = record.as_ref().and_then(|record| record.fields(arm.ctor));
@@ -2116,7 +2126,7 @@ impl FunctionWalk<'_> {
             .fields
             .iter()
             .all(|binding| matches!(binding.field, Field::Slot { .. }));
-        if slots && !arm.fields.is_empty() {
+        if slots {
             let fields = (first..first + arm.fields.len()).collect();
             self.destructured.push(Destructured {
                 scrutinee: on,
