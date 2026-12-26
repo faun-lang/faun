@@ -32,7 +32,7 @@ impl Specializer<'_> {
             let patterns = self.tested_parts(site, &row, types, &mut row_tests)?;
             rows.push(ParameterRow {
                 patterns,
-                guard: self.joined(site.module, site.span, row_tests.tests, guard.cloned()),
+                guard: self.joined(site, row_tests.tests, guard.cloned()),
             });
         }
         self.test_locals = next;

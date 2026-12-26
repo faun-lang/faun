@@ -656,7 +656,11 @@ impl Specializer<'_> {
         for written in literals {
             if self.package.contains(&written.module) {
                 let ty = Type::named(written.ty, Vec::new());
-                self.literal(written.module, written.span, &written.numeral, ty)?;
+                self.literal(
+                    ModuleSite::new(written.module, written.span),
+                    &written.numeral,
+                    ty,
+                )?;
             }
         }
         Ok(())

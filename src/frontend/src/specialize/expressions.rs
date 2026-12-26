@@ -68,18 +68,17 @@ impl Specializer<'_> {
         ty: Type,
         row: &mut PatternTests<'_>,
     ) -> Result<Pattern, PassError> {
-        let ModuleSite { module, span } = site;
         // Use the type's `compare` to test each written endpoint.
         if let t::Pattern::Range(start, end) = pattern {
             let local = row.fresh();
             let subject = Expr::local(site, ty, local);
             if let Some(start) = start {
-                let low = self.natural_numeral(module, span, start.clone(), ty)?;
+                let low = self.natural_numeral(site, start.clone(), ty)?;
                 row.tests
                     .push(self.at_most(site, low, subject.clone(), ty)?);
             }
             if let Some(end) = end {
-                let high = self.natural_numeral(module, span, end.clone(), ty)?;
+                let high = self.natural_numeral(site, end.clone(), ty)?;
                 row.tests.push(self.at_most(site, subject, high, ty)?);
             }
             return Ok(Pattern::Bind(local));
@@ -124,7 +123,7 @@ impl Specializer<'_> {
         };
         if let Some((literal, equals)) = literal {
             let local = row.fresh();
-            let value = self.literal(module, span, &literal, ty)?;
+            let value = self.literal(site, &literal, ty)?;
             let subject = Expr::local(site, ty, local);
             let bool_ty = Type::named(self.prelude.bool_, Vec::new());
             let key = self
@@ -232,24 +231,22 @@ impl Specializer<'_> {
         numeral: IntegerLiteral,
         ty: Type,
     ) -> Result<LiteralExpr, PassError> {
-        let ModuleSite { module, span } = site;
         let kind = NumeralType::Word(word);
         if numeral.notation == Notation::Character {
             crate::blessed::character(&numeral.magnitude, kind, self.prelude)
-                .map_err(|failure| failure.at(module, span))?;
+                .map_err(|failure| failure.at(site.module, site.span))?;
         }
         let LiteralExpr::Narrowed {
             from_nat,
             written,
             notation,
         } = crate::blessed::numeral(numeral, kind, self.prelude)
-            .map_err(|failure| failure.at(module, span))?
+            .map_err(|failure| failure.at(site.module, site.span))?
         else {
             return Err(defect("a word numeral is not narrowed").at(site));
         };
         self.narrowed(
-            module,
-            span,
+            site,
             Conversion {
                 from_nat,
                 written: &written,
@@ -261,8 +258,7 @@ impl Specializer<'_> {
 
     pub(super) fn joined(
         &self,
-        module: ModuleId,
-        span: crate::ast::Span,
+        site: ModuleSite,
         tests: Vec<Expr>,
         guard: Option<Expr>,
     ) -> Option<Expr> {
@@ -271,7 +267,7 @@ impl Specializer<'_> {
         let mut joined = conditions.next()?;
         for condition in conditions {
             let both = ExprKind::Connective(Connective::And, Box::new(joined), Box::new(condition));
-            joined = Expr::new(ModuleSite::new(module, span), bool_ty, both);
+            joined = Expr::new(site, bool_ty, both);
         }
         Some(joined)
     }
@@ -303,7 +299,7 @@ impl Specializer<'_> {
         substitution: &HashMap<TypeVariable, Type>,
     ) -> Result<Expr, StepError> {
         let ty = self.site_type(&expression.ty, substitution)?;
-        let span = expression.span;
+        let site = ModuleSite::new(module, expression.span);
         let each = |this: &mut Self, arguments: &[t::Expr]| {
             arguments
                 .iter()
@@ -327,7 +323,7 @@ impl Specializer<'_> {
                     signature: ty.into_signature()?,
                     instance: Instance::Written,
                 };
-                self.request_from(key.clone(), ModuleSite::new(module, span))?;
+                self.request_from(key.clone(), site)?;
                 ExprKind::Function(key, Callable)
             }
             t::ExprKind::Constructor(name) => {
@@ -344,8 +340,8 @@ impl Specializer<'_> {
                     .map(|rest| self.expr(module, rest, substitution).map(Box::new))
                     .transpose()?,
             ),
-            t::ExprKind::Literal(literal) => return Ok(self.literal(module, span, literal, ty)?),
-            t::ExprKind::Numeral(numeral) => return Ok(self.numeral(module, span, numeral, ty)?),
+            t::ExprKind::Literal(literal) => return Ok(self.literal(site, literal, ty)?),
+            t::ExprKind::Numeral(numeral) => return Ok(self.numeral(site, numeral, ty)?),
             t::ExprKind::Record(entries) => ExprKind::Record(fields(self, entries)?),
             t::ExprKind::Update(base, entries) => ExprKind::Update(
                 Box::new(self.expr(module, base, substitution)?),
@@ -358,7 +354,7 @@ impl Specializer<'_> {
             t::ExprKind::Call(head, arguments) => {
                 let arguments = each(self, arguments)?;
                 if let t::ExprKind::Function(name) = head.kind {
-                    self.direct_call(module, head.span, name, arguments, ty)?
+                    self.direct_call(ModuleSite::new(module, head.span), name, arguments, ty)?
                 } else {
                     let head = self.expr(module, head, substitution)?;
                     match head.kind {
@@ -398,7 +394,7 @@ impl Specializer<'_> {
                 self.exact(expression.site, ty)?;
                 let name = self.target_name(target, substitution)?;
                 let arguments = each(self, arguments)?;
-                self.method_call(module, span, ty, name, arguments)?
+                self.method_call(site, ty, name, arguments)?
             }
             // Only the operators of `Bool` short-circuit. At another type, this
             // is an ordinary call.
@@ -417,7 +413,7 @@ impl Specializer<'_> {
                     Some(connective) => {
                         ExprKind::Connective(connective, Box::new(left), Box::new(right))
                     }
-                    None => self.method_call(module, span, ty, name, vec![left, right])?,
+                    None => self.method_call(site, ty, name, vec![left, right])?,
                 }
             }
             // A `Str` in an interpolation is used as it is. Any other value is
@@ -437,7 +433,7 @@ impl Specializer<'_> {
                     module,
                     span: *string,
                     ty,
-                    kind: self.method_call(module, span, ty, name, vec![value])?,
+                    kind: self.method_call(site, ty, name, vec![value])?,
                 });
             }
             t::ExprKind::Project(receiver, field) => {
@@ -445,12 +441,11 @@ impl Specializer<'_> {
             }
             t::ExprKind::Is(value, pattern) => {
                 let value = self.expr(module, value, substitution)?;
-                let site = ModuleSite::new(module, span);
                 let rows = self.guarded_rows(site, pattern, value.ty, None)?;
                 ExprKind::Is(Box::new(value), rows)
             }
             t::ExprKind::Match(value, arms) => {
-                self.matched(module, span, value, arms, substitution, None)?
+                self.matched(site, value, arms, substitution, None)?
             }
             t::ExprKind::If(condition, yes, no) => ExprKind::If(
                 Box::new(self.expr(module, condition, substitution)?),
@@ -464,20 +459,20 @@ impl Specializer<'_> {
                 ExprKind::Return(Box::new(self.returned(module, value, substitution)?))
             }
         };
-        Ok(Expr::new(ModuleSite::new(module, span), ty, kind))
+        Ok(Expr::new(site, ty, kind))
     }
 
     /// Specializes a match. If `target` is given, each arm's value is widened
     /// to it.
     pub(super) fn matched(
         &mut self,
-        module: ModuleId,
-        span: crate::ast::Span,
+        site: ModuleSite,
         value: &t::Expr,
         arms: &[t::Arm],
         substitution: &HashMap<TypeVariable, Type>,
         target: Option<Type>,
     ) -> Result<ExprKind, StepError> {
+        let module = site.module;
         let value = self.expr(module, value, substitution)?;
         let mut specialized = Vec::with_capacity(arms.len());
         for arm in arms {
@@ -486,7 +481,6 @@ impl Specializer<'_> {
                 .as_ref()
                 .map(|guard| self.expr(module, guard, substitution))
                 .transpose()?;
-            let site = ModuleSite::new(module, span);
             let rows = self.guarded_rows(site, &arm.pattern, value.ty, guard.as_ref())?;
             let body = match target {
                 Some(target) => self.widened(module, &arm.body, substitution, target)?,

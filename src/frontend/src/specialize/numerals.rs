@@ -1,8 +1,8 @@
 use super::{
     BigUint, Conversion, Defect, Expr, ExprKind, FunctionKey, HashMap, Instance, IntegerLiteral,
-    LiteralExpr, LocateDefect, ModuleId, ModuleSite, Narrowed, Notation, NumeralType, PassError,
-    Signature, Specializer, Symbol, Type, TypeKind, View, defect, match_signature, match_type,
-    scheme_result, substitute_type, t,
+    LiteralExpr, LocateDefect, ModuleSite, Narrowed, Notation, NumeralType, PassError, Signature,
+    Specializer, Symbol, Type, TypeKind, View, defect, match_signature, match_type, scheme_result,
+    substitute_type, t,
 };
 use faun_diagnostics::literals::{LiteralElaborationError, NumeralForm, not_numeric};
 use faun_diagnostics::numerals::because_of_call;
@@ -12,8 +12,7 @@ impl<'a> Specializer<'a> {
     /// has in this specialization. Checking has already built the others.
     pub(super) fn numeral(
         &mut self,
-        module: ModuleId,
-        span: crate::ast::Span,
+        site: ModuleSite,
         numeral: &t::Numeral,
         ty: Type,
     ) -> Result<Expr, PassError> {
@@ -24,16 +23,13 @@ impl<'a> Specializer<'a> {
                 }
                 _ => None,
             }
-            .ok_or_else(|| {
-                self.not_numeric(ty, NumeralForm::Decimal, ModuleSite::new(module, span))
-            })?;
+            .ok_or_else(|| self.not_numeric(ty, NumeralForm::Decimal, site))?;
             let literal =
                 crate::blessed::decimal(numeral.magnitude.clone(), scale, numeral.sign, float);
-            return self.literal(module, span, &literal, ty);
+            return self.literal(site, &literal, ty);
         }
         self.natural_numeral(
-            module,
-            span,
+            site,
             IntegerLiteral {
                 magnitude: numeral.magnitude.clone(),
                 sign: numeral.sign,
@@ -47,21 +43,20 @@ impl<'a> Specializer<'a> {
     /// a character. It is an error if a numeral can't have that type.
     pub(super) fn natural_numeral(
         &mut self,
-        module: ModuleId,
-        span: crate::ast::Span,
+        site: ModuleSite,
         numeral: IntegerLiteral,
         ty: Type,
     ) -> Result<Expr, PassError> {
-        let kind = self.numeral_type(ty).ok_or_else(|| {
-            self.not_numeric(ty, NumeralForm::Whole, ModuleSite::new(module, span))
-        })?;
+        let kind = self
+            .numeral_type(ty)
+            .ok_or_else(|| self.not_numeric(ty, NumeralForm::Whole, site))?;
         if numeral.notation == Notation::Character {
             crate::blessed::character(&numeral.magnitude, kind, self.prelude)
-                .map_err(|failure| failure.at(module, span))?;
+                .map_err(|failure| failure.at(site.module, site.span))?;
         }
         let literal = crate::blessed::numeral(numeral, kind, self.prelude)
-            .map_err(|failure| failure.at(module, span))?;
-        self.literal(module, span, &literal, ty)
+            .map_err(|failure| failure.at(site.module, site.span))?;
+        self.literal(site, &literal, ty)
     }
 
     pub(super) fn numeral_type(&self, ty: Type) -> Option<NumeralType<'a>> {
@@ -162,12 +157,10 @@ impl<'a> Specializer<'a> {
 
     pub(super) fn literal(
         &mut self,
-        module: ModuleId,
-        span: crate::ast::Span,
+        site: ModuleSite,
         literal: &LiteralExpr,
         expected: Type,
     ) -> Result<Expr, PassError> {
-        let site = ModuleSite::new(module, span);
         let kind = match literal {
             LiteralExpr::Narrowed {
                 from_nat,
@@ -175,8 +168,7 @@ impl<'a> Specializer<'a> {
                 notation,
             } => {
                 let value = self.narrowed(
-                    module,
-                    span,
+                    site,
                     Conversion {
                         from_nat: *from_nat,
                         written,
@@ -184,7 +176,7 @@ impl<'a> Specializer<'a> {
                     },
                     expected,
                 )?;
-                return self.literal(module, span, &value, expected);
+                return self.literal(site, &value, expected);
             }
             LiteralExpr::Natural(magnitude) => ExprKind::Natural(magnitude.clone()),
             LiteralExpr::Bytes(bytes) => ExprKind::Bytes(bytes.clone()),
@@ -203,7 +195,7 @@ impl<'a> Specializer<'a> {
                     fields
                         .iter()
                         .zip(field_types)
-                        .map(|(field, ty)| self.literal(module, span, field, ty))
+                        .map(|(field, ty)| self.literal(site, field, ty))
                         .collect::<Result<_, _>>()?,
                 )
             }
@@ -229,20 +221,19 @@ impl<'a> Specializer<'a> {
                 let arguments = arguments
                     .iter()
                     .zip(&key.signature.parameters)
-                    .map(|(argument, ty)| self.literal(module, span, argument, *ty))
+                    .map(|(argument, ty)| self.literal(site, argument, *ty))
                     .collect::<Result<_, _>>()?;
                 ExprKind::DirectCall(key, arguments)
             }
         };
-        Ok(Expr::new(ModuleSite::new(module, span), expected, kind))
+        Ok(Expr::new(site, expected, kind))
     }
 
     /// Returns a literal for the value in the `Ok` that `from_nat` returns for
     /// the number `written`. It is an error if `from_nat` returns an `Error`.
     pub(super) fn narrowed(
         &self,
-        module: ModuleId,
-        span: crate::ast::Span,
+        site: ModuleSite,
         Conversion {
             from_nat,
             written,
@@ -250,7 +241,6 @@ impl<'a> Specializer<'a> {
         }: Conversion<'_>,
         expected: Type,
     ) -> Result<LiteralExpr, PassError> {
-        let site = ModuleSite::new(module, span);
         match self.converted(site, from_nat, written, expected)? {
             Narrowed::Value(value) => Ok(value),
             Narrowed::Rejected(result) => {
@@ -264,7 +254,7 @@ impl<'a> Specializer<'a> {
                     name: self.type_name(expected),
                     result,
                 };
-                Err(failure.at(module, span))
+                Err(failure.at(site.module, site.span))
             }
         }
     }

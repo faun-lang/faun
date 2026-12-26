@@ -301,7 +301,6 @@ impl Specializer<'_> {
     /// row, even in a row of one tag. A map can be returned at a wider row,
     /// which converts its keys but keeps its index.
     fn tag_fed(&mut self, label: Symbol, at: ModuleSite, hasher: Expr) -> Result<Expr, PassError> {
-        let ModuleSite { module, span } = at;
         let ty = hasher.ty;
         let (write_u64, u64_) = self
             .prelude
@@ -315,18 +314,14 @@ impl Specializer<'_> {
             sign: Sign::Nonnegative,
             notation: Notation::Numeric,
         };
-        let numeral = self.natural_numeral(module, span, numeral, word)?;
+        let numeral = self.natural_numeral(at, numeral, word)?;
         self.component(write_u64, at, ty, &[word], ty, vec![hasher, numeral])
     }
 
-    fn text(
-        &mut self,
-        ModuleSite { module, span }: ModuleSite,
-        text: &str,
-    ) -> Result<Expr, PassError> {
+    fn text(&mut self, site: ModuleSite, text: &str) -> Result<Expr, PassError> {
         let literal = crate::blessed::string(text.as_bytes(), self.prelude);
         let str_ = Type::named(self.prelude.str_, Vec::new());
-        self.literal(module, span, &literal, str_)
+        self.literal(site, &literal, str_)
     }
 
     /// Calls the `member` of the type `component` with `arguments`. `others`

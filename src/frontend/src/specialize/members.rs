@@ -1,7 +1,7 @@
 use super::{
     Defect, Equations, Expr, ExprKind, FunctionKey, HashMap, InferredBound, Instance, LocateDefect,
-    ModuleId, ModuleSite, PassError, SchemeInstance, Signature, Specializer, Symbol, Ty, Type,
-    TypeKind, TypeVariable, View, defect, substitute_type, t,
+    ModuleSite, PassError, SchemeInstance, Signature, Specializer, Symbol, Ty, Type, TypeKind,
+    TypeVariable, View, defect, substitute_type, t,
 };
 use crate::check::Reach;
 
@@ -73,13 +73,11 @@ impl Specializer<'_> {
     /// `ty`. The first of `arguments` is the receiver.
     pub(super) fn method_call(
         &mut self,
-        module: ModuleId,
-        span: crate::ast::Span,
+        site: ModuleSite,
         ty: Type,
         name: Symbol,
         arguments: Vec<Expr>,
     ) -> Result<ExprKind, PassError> {
-        let site = ModuleSite::new(module, span);
         let key = if let Some((receiver, rest)) = arguments.split_first() {
             let types: Vec<_> = rest.iter().map(|arg| arg.ty).collect();
             self.method_key(name, receiver.ty, &types, ty)
