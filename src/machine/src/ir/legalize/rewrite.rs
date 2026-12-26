@@ -2645,11 +2645,7 @@ impl Pass<'_> {
                         // values. Valid IR may initialize a wider carried slot
                         // from a narrower scalar, so preserve the declared slot.
                         let class = representation(self.source.class(parameter));
-                        if b.class(value) == class {
-                            value
-                        } else {
-                            b.convert(class, value)
-                        }
+                        b.convert(class, value)
                     })
                     .collect();
                 self.carry_root_heads(initial_roots, body);

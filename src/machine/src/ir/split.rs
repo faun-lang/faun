@@ -839,7 +839,7 @@ impl Split {
         let word = match &self.wide[right.index()] {
             None => {
                 let d = rebuild.value(right);
-                if b.class(d) == W { d } else { b.convert(W, d) }
+                b.convert(W, d)
             }
             Some(words) if self.from_word[right.index()] => words[0],
             Some(_) => return Divisor::Wide,

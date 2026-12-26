@@ -190,8 +190,7 @@ impl Pass for Rotate {
             // If the step may leave, only rewrite the loop when the first test
             // is known, so that nothing is written twice.
             Some((shape, test)) if test == EntryTest::Proven || !shape.leaves => {
-                let initial = rebuild.args(initial);
-                let fresh = self.rotated(rebuild, b, &shape, &initial, test, results);
+                let fresh = self.rotated(rebuild, b, &shape, initial, test, results);
                 rebuild.stand(results, &fresh);
             }
             _ => rebuild.copy(b, op, results, self),
@@ -321,11 +320,11 @@ impl Rotate {
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
         shape: &Shape,
-        initial: &[ValueId],
+        initial: super::Range,
         test: EntryTest,
         results: &[ValueId],
     ) -> Vec<ValueId> {
-        let initial = at_classes(rebuild.source(), b, initial, &shape.params);
+        let initial = rebuild.args_as(b, initial, &shape.params);
         if test == EntryTest::Proven {
             let classes = rebuild.classes(results);
             return self.going_round(rebuild, b, shape, &initial, &classes);
@@ -390,28 +389,6 @@ impl Rotate {
             self.rotating.pop();
         })
     }
-}
-
-/// Converts each value to the class of the parameter it starts. The loop keeps
-/// its parameters' classes even if the new starting values have narrower ones.
-fn at_classes(
-    source: &Program,
-    b: &mut Builder,
-    values: &[ValueId],
-    params: &[ValueId],
-) -> Vec<ValueId> {
-    values
-        .iter()
-        .zip(params)
-        .map(|(&value, &param)| {
-            let class = source.class(param);
-            if b.class(value) == class {
-                value
-            } else {
-                b.convert(class, value)
-            }
-        })
-        .collect()
 }
 
 /// Splits `body` into its parts, or returns `None` if it doesn't have the right

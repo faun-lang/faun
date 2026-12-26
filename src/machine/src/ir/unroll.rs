@@ -476,14 +476,14 @@ impl Written<'_> {
         match terminator.exit {
             Exit::Yield => {
                 let rest = rest.expect("a branch that is yielded to");
-                let values = fitted(self.rebuild, b, terminator, rest.results);
+                let values = self.rebuild.args_as(b, terminator.values, rest.results);
                 self.rebuild.stand(rest.results, &values);
                 self.walk(b, rest.region, rest.from, rest.outer, round)
             }
             Exit::Continue => {
                 let source = self.rebuild.source();
                 let params = source.params(self.body);
-                let passed = fitted(self.rebuild, b, terminator, params);
+                let passed = self.rebuild.args_as(b, terminator.values, params);
                 // Another arm of this round may be written after the next
                 // round, so the old values have to mean this round's again.
                 let before: Vec<_> = self
@@ -497,7 +497,7 @@ impl Written<'_> {
                 }
                 answers
             }
-            Exit::Break => Some(fitted(self.rebuild, b, terminator, self.results)),
+            Exit::Break => Some(self.rebuild.args_as(b, terminator.values, self.results)),
             Exit::Return | Exit::TailCall(_) => {
                 self.rebuild.exit(b, terminator);
                 None
@@ -513,29 +513,6 @@ struct Round<'a> {
     pass: &'a mut Unroll,
 }
 
-/// Converts the values of `terminator` to the classes of the old values in
-/// `as_old`, which they replace.
-fn fitted(
-    rebuild: &Rebuild<'_>,
-    b: &mut Builder,
-    terminator: Terminator,
-    as_old: &[ValueId],
-) -> Vec<ValueId> {
-    rebuild
-        .args(terminator.values)
-        .into_iter()
-        .zip(as_old)
-        .map(|(value, &old)| {
-            let class = rebuild.source().class(old);
-            if b.class(value) == class {
-                value
-            } else {
-                b.convert(class, value)
-            }
-        })
-        .collect()
-}
-
 impl Pass for Unroll {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         let Op::Loop { initial, body } = op else {
@@ -546,19 +523,7 @@ impl Pass for Unroll {
         };
         let source = rebuild.source();
         let params = source.params(body);
-        let passed: Vec<ValueId> = rebuild
-            .args(initial)
-            .into_iter()
-            .zip(params)
-            .map(|(value, &param)| {
-                let class = source.class(param);
-                if b.class(value) == class {
-                    value
-                } else {
-                    b.convert(class, value)
-                }
-            })
-            .collect();
+        let passed = rebuild.started(b, initial, body);
         let mut named = params.to_vec();
         named.extend(source.walk_within(body).flat_map(|(_, results)| results));
         let written = Written {

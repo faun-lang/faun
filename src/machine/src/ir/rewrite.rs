@@ -286,10 +286,15 @@ impl<'a> Rebuild<'a> {
     /// The initial values viewed as the loop parameters. A pass that reads a
     /// parameter before the loop must use its class even if it starts narrower.
     pub(super) fn started(&self, b: &mut Builder, initial: Range, body: RegionId) -> Vec<ValueId> {
+        self.args_as(b, initial, self.source.params(body))
+    }
+
+    /// Passes arguments at the classes of the original values they replace.
+    pub(super) fn args_as(&self, b: &mut Builder, args: Range, values: &[ValueId]) -> Vec<ValueId> {
         self.source
-            .values(initial)
+            .values(args)
             .iter()
-            .zip(self.source.params(body))
+            .zip(values)
             .map(|(&arg, &param)| b.convert(self.source.class(param), self.value(arg)))
             .collect()
     }

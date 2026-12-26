@@ -450,11 +450,7 @@ impl Lowering<'_> {
                     b.fail_if(past, fail);
                 }
                 let class = self.width(expr);
-                return ReturnValue::Value(LoweredValue::One(if b.class(number) == class {
-                    number
-                } else {
-                    b.convert(class, number)
-                }));
+                return ReturnValue::Value(LoweredValue::One(b.convert(class, number)));
             }
             &(Callee::TooLong(fail) | Callee::NeverCalled(fail)) => {
                 b.call(fail, &[]);

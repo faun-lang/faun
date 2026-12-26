@@ -537,11 +537,7 @@ impl Simplify<'_> {
             };
             b.binary_at(class, Binary::Add, rest, index)
         });
-        let base = if b.class(base) == Class::Address {
-            base
-        } else {
-            b.convert(Class::Address, base)
-        };
+        let base = b.convert(Class::Address, base);
         Some(EffectiveAddress {
             address: base,
             offset: Offset::Bytes(at),
@@ -1343,12 +1339,6 @@ fn narrow(b: &mut Builder, op: Binary, p: ValueId, q: ValueId) -> Option<ValueId
         return None;
     }
     let bounded = Class::Bounded(Bounds::new(0, Some(most)));
-    let [p, q] = [p, q].map(|value| {
-        if b.class(value) == bounded {
-            value
-        } else {
-            b.convert(bounded, value)
-        }
-    });
+    let [p, q] = [p, q].map(|value| b.convert(bounded, value));
     Some(b.binary_at(bounded, op, p, q))
 }

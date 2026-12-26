@@ -1135,19 +1135,7 @@ impl FrameCalls {
         let params = source.params(body);
         // A loop's values keep the classes that the loop was written with, even
         // if the new initial values have narrower ones.
-        let initial: Vec<_> = rebuild
-            .args(initial)
-            .into_iter()
-            .zip(params)
-            .map(|(value, &param)| {
-                let class = source.class(param);
-                if b.class(value) == class {
-                    value
-                } else {
-                    b.convert(class, value)
-                }
-            })
-            .collect();
+        let initial = rebuild.started(b, initial, body);
         let homes = self.homes(source, &initial, body);
         for (m, home) in homes.state.iter().enumerate() {
             if let &Some((block, word)) = home {

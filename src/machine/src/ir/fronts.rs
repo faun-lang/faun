@@ -168,14 +168,6 @@ impl rewrite::Pass for Fronts {
     }
 }
 
-fn word(b: &mut Builder, value: ValueId) -> ValueId {
-    if b.class(value) == Class::Word {
-        value
-    } else {
-        b.convert(Class::Word, value)
-    }
-}
-
 /// Emits the join of a front and the part after it. It tests whether the
 /// positions allow an update in place, and otherwise builds the front and joins
 /// it as before.
@@ -192,9 +184,9 @@ fn written(
     let v = |old: ValueId| rebuild.value(old);
     let buffer = v(operands[0]);
     let fields: Vec<ValueId> = operands[3..].iter().map(|&old| v(old)).collect();
-    let [start, len] = [operands[1], operands[2]].map(|old| word(b, v(old)));
-    let built = word(b, v(joined[2]));
-    let [after, rest] = [joined[4], joined[5]].map(|old| word(b, v(old)));
+    let [start, len] = [operands[1], operands[2]].map(|old| b.convert(Class::Word, v(old)));
+    let built = b.convert(Class::Word, v(joined[2]));
+    let [after, rest] = [joined[4], joined[5]].map(|old| b.convert(Class::Word, v(old)));
     let one = b.constant(Class::Word, 1);
     let lies = lies(b, start, len, after, built);
     let insertion = Insertion {
