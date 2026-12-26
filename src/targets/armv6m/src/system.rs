@@ -2,34 +2,37 @@
 //! program calls it.
 //!
 //! [`ROUTINES`] is the only list of them. The compiler checks a program's
-//! routines against it, and code generation takes each routine's body from it.
-
-#![allow(
-    clippy::redundant_closure_for_method_calls,
-    reason = "a method of `Site` does not take every lifetime, as a `Body` must"
-)]
+//! routines against it, and code generation takes each routine's operation from it.
 
 use crate::assembler::Literal;
-use crate::select::Body;
+use crate::select::Operation;
 use faun_machine::ir::Width;
 
-pub(crate) const ROUTINES: &[(&str, Body)] = &[
+const fn load(width: Width) -> Operation {
+    Operation::Load { width, offset: 0 }
+}
+
+const fn store(width: Width) -> Operation {
+    Operation::Store { width, offset: 0 }
+}
+
+pub(crate) const ROUTINES: &[(&str, Operation)] = &[
     // Each of these accesses a device register once, at exactly this width.
-    ("peek8!", |site| site.load(Width::Byte)),
-    ("peek16!", |site| site.load(Width::Bits16)),
-    ("peek32!", |site| site.load(Width::Word)),
-    ("poke8!", |site| site.store(Width::Byte)),
-    ("poke16!", |site| site.store(Width::Bits16)),
-    ("poke32!", |site| site.store(Width::Word)),
+    ("peek8!", load(Width::Byte)),
+    ("peek16!", load(Width::Bits16)),
+    ("peek32!", load(Width::Word)),
+    ("poke8!", store(Width::Byte)),
+    ("poke16!", store(Width::Bits16)),
+    ("poke32!", store(Width::Word)),
     // The heap is above the globals, at an address that the image chooses.
-    ("heap_start", |site| site.literal(Literal::HeapStart)),
-    ("heap_bytes", |site| site.literal(Literal::HeapBytes)),
+    ("heap_start", Operation::Constant(Literal::HeapStart)),
+    ("heap_bytes", Operation::Constant(Literal::HeapBytes)),
     // Returns once an interrupt is pending. Interrupts are masked when the
     // program starts, so no handler runs. The program reads the device to find
     // out what happened.
-    ("wait_interrupt!", |site| site.wait_for_interrupt()),
+    ("wait_interrupt!", Operation::WaitForInterrupt),
     // The image's stop code expects the status in the register that this uses.
-    ("exit!", |site| site.exit()),
+    ("exit!", Operation::Exit),
 ];
 
 #[cfg(test)]

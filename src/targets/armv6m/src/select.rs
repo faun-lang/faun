@@ -89,7 +89,9 @@ pub(crate) enum Operation {
     StoreIncoming(u32),
     LoadOutgoing(u32),
     StoreOutgoing(u32),
+    /// Returns once an interrupt is pending.
     WaitForInterrupt,
+    /// Ends the program at [`crate::Generated::stop`] with its operand as status.
     Exit,
 }
 
@@ -166,59 +168,6 @@ struct Comparison {
     relation: Relation,
     left: ValueId,
     right: ValueId,
-}
-
-/// What performs a system routine where a program calls it.
-pub(crate) type Body = fn(&mut Site<'_, '_>);
-
-/// A call of a system routine, which its [`Body`] performs with the
-/// operations here, each on the call's operands and result.
-pub(crate) struct Site<'s, 'a> {
-    selector: &'s mut Selector<'a>,
-    block: BlockId,
-    result: Option<ValueId>,
-    operands: &'s [ValueId],
-}
-
-impl std::fmt::Debug for Site<'_, '_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Site")
-            .field("result", &self.result)
-            .field("operands", &self.operands)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Site<'_, '_> {
-    /// The result is what is at the address the first operand gives.
-    pub(crate) fn load(&mut self, width: Width) {
-        self.perform(Operation::Load { width, offset: 0 });
-    }
-
-    /// Writes the second operand at the address the first gives.
-    pub(crate) fn store(&mut self, width: Width) {
-        self.perform(Operation::Store { width, offset: 0 });
-    }
-
-    pub(crate) fn literal(&mut self, literal: Literal) {
-        self.perform(Operation::Constant(literal));
-    }
-
-    /// Returns once an interrupt is pending.
-    pub(crate) fn wait_for_interrupt(&mut self) {
-        self.perform(Operation::WaitForInterrupt);
-    }
-
-    /// Ends the program with the first operand as its status, where the
-    /// target binds [`crate::Generated::stop`].
-    pub(crate) fn exit(&mut self) {
-        self.perform(Operation::Exit);
-    }
-
-    fn perform(&mut self, operation: Operation) {
-        self.selector
-            .emit(self.block, operation, self.result, self.operands);
-    }
 }
 
 struct Selector<'a> {
@@ -679,14 +628,9 @@ impl Selector<'_> {
     ) {
         if let Some(symbol) = self.source.function(function).external() {
             let name = self.source.name(symbol);
-            let body = faun_machine::targets::find_routine(system::ROUTINES, name)
+            let operation = faun_machine::targets::find_routine(system::ROUTINES, name)
                 .expect("acceptance rejects any other routine");
-            body(&mut Site {
-                selector: self,
-                block,
-                result: results.first().copied(),
-                operands: args,
-            });
+            self.emit(block, operation, results.first().copied(), args);
             return;
         }
         let (registers, stacked) = args.split_at(args.len().min(CALL_REGISTERS.len()));
