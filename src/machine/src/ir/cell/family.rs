@@ -21,7 +21,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::{Class, FunctionId, Op, Program, ShapeId, TypeId, ValueId};
+use super::super::{
+    BufferInsertion, BufferReplacement, Class, FunctionId, Op, Program, ShapeId, TypeId, ValueId,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::ir) struct Family(usize);
@@ -202,13 +204,7 @@ impl<'a> Types<'a> {
         let p = self.p;
         match op {
             Op::Cell { tag, fields, shape } => {
-                let class = p.class(results[0]);
-                if counted && !fields.is_empty() {
-                    for ty in self.members(class) {
-                        self.held[ty.index()].built.insert(Built { tag, shape });
-                    }
-                }
-                self.leaves(class, shape, p.values(fields));
+                self.cell(p.class(results[0]), tag, shape, p.values(fields), counted);
             }
             Op::CellField { cell, index, shape }
             | Op::BufferField {
@@ -218,9 +214,13 @@ impl<'a> Types<'a> {
                 ..
             } => self.child(p.class(cell), (shape, index), p.class(results[0])),
             Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
-                self.write(p.values(operands), 3, shape);
+                let write = BufferInsertion::read(p.values(operands));
+                self.write(write.slice.buffer, write.fields, shape);
             }
-            Op::BufferReplace { operands, shape } => self.write(p.values(operands), 4, shape),
+            Op::BufferReplace { operands, shape } => {
+                let write = BufferReplacement::read(p.values(operands));
+                self.write(write.slice.buffer, write.fields, shape);
+            }
             Op::BufferRoom { shape, .. } | Op::BufferRepeat { shape, .. } => {
                 self.store(p.class(results[0]), shape);
             }
@@ -241,6 +241,15 @@ impl<'a> Types<'a> {
         }
     }
 
+    fn cell(&mut self, class: Class, tag: u32, shape: ShapeId, fields: &[ValueId], counted: bool) {
+        if counted && !fields.is_empty() {
+            for ty in self.members(class) {
+                self.held[ty.index()].built.insert(Built { tag, shape });
+            }
+        }
+        self.leaves(class, shape, fields);
+    }
+
     fn concat(&mut self, parts: &[ValueId], result: ValueId, shape: ShapeId) {
         self.store(self.p.class(result), shape);
         for part in parts.as_chunks::<3>().0 {
@@ -251,12 +260,10 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// Records a write to a buffer. The leaves of the element follow the first
-    /// `skip` operands.
-    fn write(&mut self, operands: &[ValueId], skip: usize, shape: ShapeId) {
-        let class = self.p.class(operands[0]);
+    fn write(&mut self, buffer: ValueId, fields: &[ValueId], shape: ShapeId) {
+        let class = self.p.class(buffer);
         self.store(class, shape);
-        self.leaves(class, shape, &operands[skip..]);
+        self.leaves(class, shape, fields);
     }
 
     /// Records that objects of `parent` with this shape hold `values`.

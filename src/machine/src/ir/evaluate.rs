@@ -3,8 +3,9 @@
 
 use super::natural::Run;
 use super::{
-    Binary, Class, Definition, Direction, Exit, FunctionId, Offset, Op, Origin, Program, Range,
-    RegionId, Relation, Returns, Terminator, ValueId, Width,
+    Binary, BufferInsertion, BufferReplacement, BufferSlice, Class, Definition, Direction, Exit,
+    FunctionId, Offset, Op, Origin, Program, Range, RegionId, Relation, Returns, Terminator,
+    ValueId, Width,
 };
 use crate::platform::memory::MemoryRoutine;
 use num_bigint::BigUint;
@@ -1117,7 +1118,7 @@ impl<H: Host> Machine<'_, H> {
                 .ok_or_else(|| invalid("decimal length"))?;
             elements.extend_from_slice(self.elements_count(part[0], part[1], count)?);
         } else {
-            elements.extend_from_slice(self.elements(Sequence::read(part))?);
+            elements.extend_from_slice(self.elements(BufferSlice::read(part))?);
         }
         Ok(())
     }
@@ -1177,51 +1178,45 @@ impl<H: Host> Machine<'_, H> {
             }
             Op::BufferDifference { operands, .. } => {
                 let o = self.ids(operands)?.to_vec();
-                let left = self.elements(Sequence::read(&o))?;
-                let right = self.elements(Sequence::read(&o[3..]))?;
+                let left = self.elements(BufferSlice::read(&o))?;
+                let right = self.elements(BufferSlice::read(&o[3..]))?;
                 let same = left.iter().zip(right).take_while(|(l, r)| l == r).count();
                 Number::from(same)
             }
             Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => {
                 return self.bind(results, &[]);
             }
-            Op::BufferPush { operands, .. } => {
-                let operands = self.ids(operands)?.to_vec();
-                let (sequence, fields) = operands.split_at(3);
-                let first = fields
+            Op::BufferPush { operands, .. } | Op::BufferAppend { operands, .. } => {
+                let BufferInsertion { slice, fields } = BufferInsertion::read(self.ids(operands)?);
+                let element = fields
                     .iter()
                     .map(|&id| self.value(id))
                     .collect::<Result<Vec<_>, _>>()?;
-                let rest = self.elements(Sequence::read(sequence))?;
+                let rest = self.elements(slice)?;
                 let mut elements = Vec::with_capacity(rest.len() + 1);
-                elements.push(first);
-                elements.extend_from_slice(rest);
-                self.buffers.push(elements);
-                let sequence = [Number::from(self.buffers.len()), Number::ZERO];
-                return self.bind(results, &sequence);
-            }
-            Op::BufferAppend { operands, .. } => {
-                let operands = self.ids(operands)?.to_vec();
-                let (sequence, fields) = operands.split_at(3);
-                let last = fields
-                    .iter()
-                    .map(|&id| self.value(id))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut elements = self.elements(Sequence::read(sequence))?.to_vec();
-                elements.push(last);
+                if matches!(op, Op::BufferPush { .. }) {
+                    elements.push(element);
+                    elements.extend_from_slice(rest);
+                } else {
+                    elements.extend_from_slice(rest);
+                    elements.push(element);
+                }
                 self.buffers.push(elements);
                 let sequence = [Number::from(self.buffers.len()), Number::ZERO];
                 return self.bind(results, &sequence);
             }
             Op::BufferReplace { operands, .. } => {
-                let operands = self.ids(operands)?.to_vec();
-                let (sequence, fields) = operands.split_at(4);
+                let BufferReplacement {
+                    slice,
+                    index,
+                    fields,
+                } = BufferReplacement::read(self.ids(operands)?);
                 let written = fields
                     .iter()
                     .map(|&id| self.value(id))
                     .collect::<Result<Vec<_>, _>>()?;
-                let index = self.value(sequence[3])?;
-                let mut elements = self.elements(Sequence::read(sequence))?.to_vec();
+                let index = self.value(index)?;
+                let mut elements = self.elements(slice)?.to_vec();
                 let slot = index
                     .index()
                     .and_then(|index| elements.get_mut(index))
@@ -1233,7 +1228,7 @@ impl<H: Host> Machine<'_, H> {
             }
             Op::BufferMove { operands, .. } => {
                 let operands = self.ids(operands)?.to_vec();
-                let mut elements = self.elements(Sequence::read(&operands))?.to_vec();
+                let mut elements = self.elements(BufferSlice::read(&operands))?.to_vec();
                 let counts = [3, 4, 5].map(|at| {
                     self.value(operands[at])
                         .ok()
@@ -1255,14 +1250,14 @@ impl<H: Host> Machine<'_, H> {
             }
             Op::BufferReserve { operands, .. } => {
                 let operands = self.ids(operands)?.to_vec();
-                let elements = self.elements(Sequence::read(&operands))?.to_vec();
+                let elements = self.elements(BufferSlice::read(&operands))?.to_vec();
                 self.buffers.push(elements);
                 let sequence = [Number::from(self.buffers.len()), Number::ZERO];
                 return self.bind(results, &sequence);
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = self.ids(operands)?.to_vec();
-                let [first, then] = [0, 3].map(|at| Sequence::read(&operands[at..]));
+                let [first, then] = [0, 3].map(|at| BufferSlice::read(&operands[at..]));
                 let (first, then) = if matches!(op, Op::BufferPrepend { .. }) {
                     (then, first)
                 } else {
@@ -1387,7 +1382,10 @@ impl<H: Host> Machine<'_, H> {
         self.bind(results, std::slice::from_ref(&value))
     }
 
-    fn elements(&self, Sequence { buffer, start, len }: Sequence) -> Result<&[Vec<Number>], Error> {
+    fn elements(
+        &self,
+        BufferSlice { buffer, start, len }: BufferSlice,
+    ) -> Result<&[Vec<Number>], Error> {
         let len = self
             .value(len)?
             .index()
@@ -1661,22 +1659,6 @@ impl<H: Host> Machine<'_, H> {
             .iter()
             .rev()
             .fold(0, |sum, &byte| (sum << 8) | u128::from(byte)))
-    }
-}
-
-struct Sequence {
-    buffer: ValueId,
-    start: ValueId,
-    len: ValueId,
-}
-
-impl Sequence {
-    const fn read(values: &[ValueId]) -> Self {
-        Self {
-            buffer: values[0],
-            start: values[1],
-            len: values[2],
-        }
     }
 }
 

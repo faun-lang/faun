@@ -18,7 +18,9 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{Class, Holds, Op, Program, ShapeId, TypeId, ValueId};
+use super::{
+    BufferInsertion, BufferReplacement, Class, Holds, Op, Program, ShapeId, TypeId, ValueId,
+};
 
 /// Checks the classes, shapes and slot types of `program`, and the objects
 /// that it builds.
@@ -130,18 +132,22 @@ struct Built {
 
 impl Built {
     fn op(&mut self, p: &Program, op: Op, results: &[ValueId]) -> Result<(), String> {
-        let (object, tag, shape, values) = match op {
-            Op::Cell { tag, fields, shape } => (results[0], Some(tag), shape, p.values(fields)),
-            Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
-                (results[0], None, shape, &p.values(operands)[3..])
-            }
-            Op::BufferReplace { operands, shape } => {
-                (results[0], None, shape, &p.values(operands)[4..])
-            }
+        let (tag, shape, values) = match op {
+            Op::Cell { tag, fields, shape } => (Some(tag), shape, p.values(fields)),
+            Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => (
+                None,
+                shape,
+                BufferInsertion::read(p.values(operands)).fields,
+            ),
+            Op::BufferReplace { operands, shape } => (
+                None,
+                shape,
+                BufferReplacement::read(p.values(operands)).fields,
+            ),
             _ => return Ok(()),
         };
         let ty = p
-            .class(object)
+            .class(results[0])
             .object_type()
             .expect("validation found a cell or a buffer here");
         if tag.is_some() && !p.type_(ty).members.is_empty() {

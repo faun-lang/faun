@@ -182,10 +182,10 @@ pub(crate) use lower::lower_reporting;
 pub(crate) use lower::{built, lower_built};
 pub use merge_ifs::merge_ifs;
 pub use model::{
-    At, Binary, BufferMove, BufferPosition, BufferSlice, Class, ConcatFormat, DataId, Definition,
-    Direction, Exit, Function, FunctionId, Holds, Known, KnownId, KnownLeaf, KnownLeaves, Line,
-    Offset, Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span, Termination,
-    Terminator, Type, TypeId, ValueId, Width, WordWidth,
+    At, Binary, BufferInsertion, BufferMove, BufferPosition, BufferReplacement, BufferSlice, Class,
+    ConcatFormat, DataId, Definition, Direction, Exit, Function, FunctionId, Holds, Known, KnownId,
+    KnownLeaf, KnownLeaves, Line, Offset, Op, Origin, Range, Region, RegionId, Relation, Returns,
+    ShapeId, Span, Termination, Terminator, Type, TypeId, ValueId, Width, WordWidth,
 };
 pub use optimize::optimize;
 pub(crate) use optimize::{
