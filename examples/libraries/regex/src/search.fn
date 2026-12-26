@@ -90,7 +90,7 @@ prefix(Class(set)) -> set.to_list() is (
 )
 prefix(Concat(a, b)) -> (
   first = prefix(a)
-  if !first.whole return first
+  first.whole else return first
   rest = prefix(b)
   {bytes: first.bytes.concat(rest.bytes), whole: rest.whole}
 )
@@ -206,7 +206,7 @@ begins_with([byte, *bytes], [==byte, *prefix]) -> begins_with(bytes, prefix)
 begins_with(_, _) -> False
 
 pair_index : (List(U8), U8, U8, Nat) -> Result(Nat, [Missing])
-pair_index([a, b, *_], first, second, at) if a == first & b == second then Ok(at)
+pair_index([a, b, *], first, second, at) if a == first & b == second then Ok(at)
 pair_index([_, *rest], first, second, at) -> pair_index(rest, first, second, at + 1)
 pair_index([], _, _, _) -> Error(Missing)
 

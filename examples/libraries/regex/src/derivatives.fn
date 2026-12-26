@@ -231,7 +231,7 @@ derive_shape(patterns, Concat(a, b), reading) -> (
   skips = nullable(patterns, a, reading.around)
   (patterns, first) = derive(patterns, a, reading)
   (patterns, onward) = concat(patterns, first, b)
-  if !skips return (patterns, onward)
+  skips else return (patterns, onward)
   (patterns, second) = derive(patterns, b, reading)
   or(patterns, [onward, second])
 )
