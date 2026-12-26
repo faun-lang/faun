@@ -6,25 +6,6 @@ use faun_machine::ir::{
 };
 use faun_regalloc::FrameSlot;
 
-pub(super) const XMMS: [Reg; 16] = [
-    Reg::Xmm0,
-    Reg::Xmm1,
-    Reg::Xmm2,
-    Reg::Xmm3,
-    Reg::Xmm4,
-    Reg::Xmm5,
-    Reg::Xmm6,
-    Reg::Xmm7,
-    Reg::Xmm8,
-    Reg::Xmm9,
-    Reg::Xmm10,
-    Reg::Xmm11,
-    Reg::Xmm12,
-    Reg::Xmm13,
-    Reg::Xmm14,
-    Reg::Xmm15,
-];
-
 fn equal_pattern(b: &mut Builder, value: ValueId, expected: u64, format: Format) -> ValueId {
     let value = b.convert(Class::Word, value);
     let (exponent, fraction) = match format {
@@ -713,7 +694,7 @@ fn register_copies_preserve_bits_and_zero_extend() {
     let slots = 16 * 15 * 5;
     b.open_frame(slots);
     let mut expected = Vec::new();
-    for (at, fp) in XMMS.into_iter().enumerate() {
+    for (at, fp) in Reg::VECTORS.into_iter().enumerate() {
         for gp in gprs {
             let pattern =
                 0xFFF8_1234_8000_0000 | u64::from(u8::from(fp)) << 8 | u64::from(u8::from(gp));
@@ -726,8 +707,8 @@ fn register_copies_preserve_bits_and_zero_extend() {
             b.load_slot(fp, FrameSlot::at(slot + 1));
             b.mov_reg(gp, fp, RegisterWidth::Low32);
             b.store_slot(gp, FrameSlot::at(slot + 2));
-            b.mov_reg(XMMS[(at + 1) % 16], fp, RegisterWidth::Low32);
-            b.store_slot(XMMS[(at + 1) % 16], FrameSlot::at(slot + 3));
+            b.mov_reg(Reg::VECTORS[(at + 1) % 16], fp, RegisterWidth::Low32);
+            b.store_slot(Reg::VECTORS[(at + 1) % 16], FrameSlot::at(slot + 3));
             b.mov_imm64(gp, pattern);
             b.mov_reg(fp, gp, RegisterWidth::Low32);
             b.store_slot(fp, FrameSlot::at(slot + 4));
@@ -755,8 +736,8 @@ fn binary32_sqrt_clears_destination_keeps_source() {
     b.open_frame(16 * 16 * 2);
     let mut slot = 0;
     let mut expected = Vec::new();
-    for dst in XMMS {
-        for src in XMMS {
+    for dst in Reg::VECTORS {
+        for src in Reg::VECTORS {
             b.mov_imm64(Reg::Rax, u64::MAX);
             b.mov_reg(dst, Reg::Rax, RegisterWidth::Word);
             b.mov_imm32(Reg::Rax, 9.0f32.to_bits());
@@ -830,7 +811,7 @@ fn xmm_memory_and_narrowing_keep_widths() {
     b.open_frame(16 * 4);
     b.mov_reg(Reg::R12, Reg::Rsp, RegisterWidth::Word);
     let mut expected = Vec::new();
-    for (at, fp) in XMMS.into_iter().enumerate() {
+    for (at, fp) in Reg::VECTORS.into_iter().enumerate() {
         let slot = u32::try_from(at).unwrap() * 4;
         let displacement = i32::try_from(slot * 8).unwrap();
         b.mov_imm64(Reg::Rax, 0xFEED_C0DE_4110_0000);

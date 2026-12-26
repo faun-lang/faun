@@ -114,19 +114,6 @@ impl ChunkReads {
     }
 }
 
-const VECTORS: [Reg; 10] = [
-    Reg::Xmm0,
-    Reg::Xmm1,
-    Reg::Xmm2,
-    Reg::Xmm3,
-    Reg::Xmm4,
-    Reg::Xmm5,
-    Reg::Xmm6,
-    Reg::Xmm7,
-    Reg::Xmm8,
-    Reg::Xmm9,
-];
-
 /// Operations selected only on x86-64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Extra {
@@ -357,11 +344,13 @@ impl Described for Opcode {
             Self::Target(Extra::ByteMap(lanes)) => lanes.written,
             Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
             Self::Block => RegSet::of(&BLOCK_CLOBBERS),
-            Self::Call | Self::Target(Extra::Raw(Raw::Call)) => RegSet::of(&CALL_CLOBBERS),
+            Self::Call | Self::Target(Extra::Raw(Raw::Call)) => RegSet::of(&CALL_GPRS).union(XMMS),
             Self::Target(Extra::Raw(
                 Raw::SystemCall(_) | Raw::Exit | Raw::Child | Raw::Clone | Raw::EndThread,
             )) => RegSet::of(&KERNEL_CLOBBERS),
-            Self::Target(Extra::Raw(Raw::Import { .. })) => RegSet::of(&WINDOWS_CLOBBERS),
+            Self::Target(Extra::Raw(Raw::Import { .. })) => {
+                RegSet::of(&WINDOWS_GPRS).union(RegSet::of(&Reg::VECTORS[..6]))
+            }
             _ => RegSet::EMPTY,
         }
     }
@@ -390,8 +379,8 @@ impl Described for Opcode {
     }
 }
 
-/// What a call following the C calling convention may overwrite.
-pub(crate) const CALL_CLOBBERS: [Reg; 25] = [
+/// General registers a call following the C calling convention may overwrite.
+const CALL_GPRS: [Reg; 9] = [
     Reg::Rax,
     Reg::Rcx,
     Reg::Rdx,
@@ -401,30 +390,14 @@ pub(crate) const CALL_CLOBBERS: [Reg; 25] = [
     Reg::R9,
     Reg::R10,
     Reg::R11,
-    Reg::Xmm0,
-    Reg::Xmm1,
-    Reg::Xmm2,
-    Reg::Xmm3,
-    Reg::Xmm4,
-    Reg::Xmm5,
-    Reg::Xmm6,
-    Reg::Xmm7,
-    Reg::Xmm8,
-    Reg::Xmm9,
-    Reg::Xmm10,
-    Reg::Xmm11,
-    Reg::Xmm12,
-    Reg::Xmm13,
-    Reg::Xmm14,
-    Reg::Xmm15,
 ];
 
 /// What Linux's `syscall` overwrites: `rax` with its result, and `rcx` and
 /// `r11`.
 const KERNEL_CLOBBERS: [Reg; 3] = [Reg::Rax, Reg::Rcx, Reg::R11];
 
-/// What a function of Windows may overwrite.
-const WINDOWS_CLOBBERS: [Reg; 13] = [
+/// General registers a function of Windows may overwrite.
+const WINDOWS_GPRS: [Reg; 7] = [
     Reg::Rax,
     Reg::Rcx,
     Reg::Rdx,
@@ -432,12 +405,6 @@ const WINDOWS_CLOBBERS: [Reg; 13] = [
     Reg::R9,
     Reg::R10,
     Reg::R11,
-    Reg::Xmm0,
-    Reg::Xmm1,
-    Reg::Xmm2,
-    Reg::Xmm3,
-    Reg::Xmm4,
-    Reg::Xmm5,
 ];
 
 /// Where Linux's `syscall` reads its operands.

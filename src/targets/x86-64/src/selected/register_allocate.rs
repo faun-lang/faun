@@ -20,7 +20,7 @@ type Allocation = registers::Allocation<Reg>;
 
 /// Nothing outside the program calls into it, so no register needs
 /// preserving for a caller. `r11` and `rsp` have their own jobs.
-const ALLOCATABLE_REGISTERS: [Reg; 30] = [
+const ALLOCATABLE_GPRS: [Reg; 14] = [
     Reg::Rax,
     Reg::Rcx,
     Reg::Rdx,
@@ -35,22 +35,6 @@ const ALLOCATABLE_REGISTERS: [Reg; 30] = [
     Reg::R14,
     Reg::R15,
     Reg::Rbp,
-    Reg::Xmm0,
-    Reg::Xmm1,
-    Reg::Xmm2,
-    Reg::Xmm3,
-    Reg::Xmm4,
-    Reg::Xmm5,
-    Reg::Xmm6,
-    Reg::Xmm7,
-    Reg::Xmm8,
-    Reg::Xmm9,
-    Reg::Xmm10,
-    Reg::Xmm11,
-    Reg::Xmm12,
-    Reg::Xmm13,
-    Reg::Xmm14,
-    Reg::Xmm15,
 ];
 
 pub(super) fn allocate(
@@ -110,8 +94,9 @@ fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
         block_param_specs: selected.block_param_specs.clone(),
         blocks: selected.blocks.clone(),
         functions,
-        registers: ALLOCATABLE_REGISTERS
+        registers: ALLOCATABLE_GPRS
             .into_iter()
+            .chain(Reg::VECTORS)
             .filter(|&reg| !(frame_pointers == FramePointers::Kept && reg == Reg::Rbp))
             .collect(),
         copy_scratch: COPY_SCRATCH,

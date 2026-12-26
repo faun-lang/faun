@@ -4,8 +4,9 @@
 use faun_machine::ir::Binary;
 use faun_machine::ir::byte_lanes::{Chunk, Goal, Run, Step, Taken};
 
-use super::VECTORS;
 use crate::machine::{Packed, Reg, Words};
+
+const VECTORS: &[Reg] = Reg::VECTORS.split_at(10).0;
 
 /// Holds zero in a batch that widens bytes. A batch of floats uses the register
 /// to clear lanes that aren't positive.
@@ -72,7 +73,7 @@ const fn reads_none(step: Step) -> bool {
 /// A float that is the same in every lane gets a register of its own if
 /// possible. A loop can then set that register once, before its first round.
 pub(in crate::selected) fn registers(chunk: &Chunk, stored: usize) -> Option<Vec<Reg>> {
-    let assigned = |steady| assigned(&chunk.steps, &[stored], &VECTORS, steady);
+    let assigned = |steady| assigned(&chunk.steps, &[stored], VECTORS, steady);
     let floats = |step: &Step| matches!(step, Step::Broadcast(_));
     let steady = chunk.format.and_then(|_| assigned(floats));
     steady.or_else(|| assigned(|_| false))
@@ -113,26 +114,6 @@ pub(in crate::selected) struct Totaling {
     pub(in crate::selected) scratch: Reg,
 }
 
-/// Every vector register. A batch takes the ones at the start first.
-const ALL: [Reg; 16] = [
-    Reg::Xmm0,
-    Reg::Xmm1,
-    Reg::Xmm2,
-    Reg::Xmm3,
-    Reg::Xmm4,
-    Reg::Xmm5,
-    Reg::Xmm6,
-    Reg::Xmm7,
-    Reg::Xmm8,
-    Reg::Xmm9,
-    Reg::Xmm10,
-    Reg::Xmm11,
-    Reg::Xmm12,
-    Reg::Xmm13,
-    Reg::Xmm14,
-    Reg::Xmm15,
-];
-
 /// Returns whether `step` gives the same result in every batch.
 pub(in crate::selected) const fn is_steady(step: &Step) -> bool {
     matches!(step, Step::Broadcast(_) | Step::Constant(_))
@@ -141,7 +122,7 @@ pub(in crate::selected) const fn is_steady(step: &Step) -> bool {
 impl Totaling {
     /// Chooses the registers for `run`, if there are enough.
     pub(in crate::selected) fn of(chunk: &Chunk, run: &Run) -> Option<Self> {
-        let mut free = ALL.iter().rev().copied();
+        let mut free = Reg::VECTORS.iter().rev().copied();
         let mut take = || free.next().expect("more registers than a run may take");
         if run.totals.len() > 4 {
             return None;
@@ -155,7 +136,7 @@ impl Totaling {
             .collect();
         let left = free.len();
         let wanted: Vec<_> = run.totals.iter().map(|total| total.step).collect();
-        let steps = assigned(&chunk.steps, &wanted, &ALL[..left], is_steady)?;
+        let steps = assigned(&chunk.steps, &wanted, &Reg::VECTORS[..left], is_steady)?;
         Some(Self {
             steps,
             totals,
@@ -285,7 +266,7 @@ mod tests {
     #[test]
     fn no_other_step_writes_the_register_of_a_steady_number() {
         let steps = scaled_sum(4, 2);
-        let regs = assigned(&steps, &[steps.len() - 1], &VECTORS, is_steady).unwrap();
+        let regs = assigned(&steps, &[steps.len() - 1], VECTORS, is_steady).unwrap();
         for (at, step) in steps.iter().enumerate() {
             if matches!(step, Step::Broadcast(_)) {
                 let writers = regs.iter().filter(|&&reg| reg == regs[at]);
@@ -297,7 +278,7 @@ mod tests {
     #[test]
     fn shares_registers_where_steady_numbers_would_need_too_many() {
         let steps = scaled_sum(2, VECTORS.len());
-        let assigned = |steady| assigned(&steps, &[steps.len() - 1], &VECTORS, steady);
+        let assigned = |steady| assigned(&steps, &[steps.len() - 1], VECTORS, steady);
         assert!(assigned(is_steady).is_none());
         assert!(assigned(|_| false).is_some());
     }
