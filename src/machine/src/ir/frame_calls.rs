@@ -205,15 +205,7 @@ fn repeated(source: &Program) -> Vec<bool> {
             }
         }
         let recursive = callees[id.index()].contains(&id)
-            || source
-                .regions(body, Within::Function)
-                .into_iter()
-                .any(|region| {
-                    matches!(
-                        source.region(region).terminator,
-                        Some(Terminator { exit: Exit::TailCall(callee), .. }) if callee == id
-                    )
-                });
+            || source.tail_calls_within(body).any(|callee| callee == id);
         if recursive {
             for &callee in &callees[id.index()] {
                 repeated[callee.index()] = true;
