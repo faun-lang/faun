@@ -650,8 +650,7 @@ fn returned_rests(ty: Ty) -> Vec<u32> {
 
 pub(super) fn contains(ty: impl Into<Ty>, variable: u32) -> bool {
     let ty = ty.into();
-    ty.flexible()
-        && (ty == Ty::var(variable) || ty.parts().into_iter().any(|ty| contains(ty, variable)))
+    ty.flexible() && (ty == Ty::var(variable) || ty.any_part(|ty| contains(ty, variable)))
 }
 
 pub(super) fn substitute(ty: impl Into<Ty>, replacements: &HashMap<u32, Ty>) -> Ty {
@@ -745,11 +744,7 @@ impl TyEmbedding {
         if let Some(&found) = self.known.get(&(small, large)) {
             return found;
         }
-        let found = self.couples(small, large)
-            || large
-                .parts()
-                .into_iter()
-                .any(|part| self.embeds(small, part));
+        let found = self.couples(small, large) || large.any_part(|part| self.embeds(small, part));
         self.known.insert((small, large), found);
         found
     }

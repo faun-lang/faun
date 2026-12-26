@@ -423,7 +423,7 @@ impl Checker<'_> {
     fn stored_function(&self, function_inputs: usize) -> Result<(), PassError> {
         for inputs in &self.work.function_inputs[function_inputs..] {
             let resolved = self.env.infer.resolve(inputs.ty);
-            if matches!(resolved.view(), View::Function(..)) || !contains_function(&resolved) {
+            if matches!(resolved.view(), View::Function(..)) || !contains_function(resolved) {
                 continue;
             }
             let has_function_input = inputs
@@ -709,8 +709,8 @@ mod numerals;
 mod tags;
 
 /// Returns whether `ty` is a function or contains one.
-fn contains_function(ty: &Ty) -> bool {
-    matches!(ty.view(), View::Function(..)) || ty.parts().iter().any(contains_function)
+fn contains_function(ty: Ty) -> bool {
+    matches!(ty.view(), View::Function(..)) || ty.any_part(contains_function)
 }
 
 /// Returns where the argument at `at` is written. Index 0 is the receiver, for

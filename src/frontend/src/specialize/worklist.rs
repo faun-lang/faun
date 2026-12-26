@@ -363,7 +363,8 @@ impl<'a> Specializer<'a> {
 /// Returns whether a signature wrote part of `ty`. Only written types have
 /// rigid variables.
 fn is_signed(ty: Ty) -> bool {
-    ty.as_variable().is_some_and(|variable| variable.rigid) || ty.parts().into_iter().any(is_signed)
+    ty.has_variables()
+        && (ty.as_variable().is_some_and(|variable| variable.rigid) || ty.any_part(is_signed))
 }
 
 #[cfg(test)]

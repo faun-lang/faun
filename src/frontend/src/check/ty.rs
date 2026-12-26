@@ -279,6 +279,13 @@ impl Ty {
         }
     }
 
+    /// Test immediate children without allocating a list of parts.
+    pub(crate) fn any_part(self, mut test: impl FnMut(Self) -> bool) -> bool {
+        let mut found = false;
+        self.for_each_part(|part| found = found || test(part));
+        found
+    }
+
     /// Rebuild one layer in field order. Row tails are separate because a
     /// pass may open or close a row independently of rewriting its fields.
     pub(super) fn map_fields(
