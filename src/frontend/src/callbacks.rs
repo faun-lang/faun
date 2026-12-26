@@ -24,8 +24,8 @@ use crate::diagnostic::{ModuleSite, PassError, defect};
 use crate::first_order as d;
 use crate::hir::{LocalId, SiteId};
 use crate::specialize::{
-    Body, Clause, Definition, Expr, ExprKind, Function, FunctionKey, Instance, ParameterRow,
-    Pattern, Program, Signature, Type, TypeKind,
+    Body, Clause, Definition, Expr, ExprKind, Function, FunctionKey, GuardedPattern, Instance,
+    ParameterRow, Pattern, Program, Signature, Type, TypeKind,
 };
 use faun_diagnostics::functions::endless_lambdas;
 
@@ -451,11 +451,7 @@ impl<'a> Callbacks<'a> {
                 // Callbacks are called directly now, so no parameter is an
                 // effect.
                 effects: Vec::new(),
-                guard: clause
-                    .guard
-                    .as_ref()
-                    .map(|guard| self.expr(&mut frame, guard))
-                    .transpose()?,
+                guard: self.guard(&mut frame, clause.guard.as_ref())?,
                 body: self.body(&mut frame, &clause.body)?,
             });
         }
@@ -505,14 +501,11 @@ impl<'a> Callbacks<'a> {
                     "a lambda's function parameter has no callback",
                 )?;
             }
-            let guard = row.guard.as_ref();
             clauses.push(d::Clause {
                 patterns: bound.patterns,
                 parameters_span: site.span,
                 effects: Vec::new(),
-                guard: guard
-                    .map(|guard| self.expr(&mut frame, guard))
-                    .transpose()?,
+                guard: self.guard(&mut frame, row.guard.as_ref())?,
                 body: d::Body {
                     bindings: Vec::new(),
                     result: self.expr(&mut frame, body)?,
@@ -546,6 +539,29 @@ impl<'a> Callbacks<'a> {
 
     fn exprs(&mut self, frame: &mut Frame, list: &[Expr]) -> Result<Vec<d::Expr>, PassError> {
         list.iter().map(|each| self.expr(frame, each)).collect()
+    }
+
+    fn guard(
+        &mut self,
+        frame: &mut Frame,
+        guard: Option<&Expr>,
+    ) -> Result<Option<d::Expr>, PassError> {
+        guard.map(|guard| self.expr(frame, guard)).transpose()
+    }
+
+    fn guarded(
+        &mut self,
+        frame: &mut Frame,
+        rows: &[GuardedPattern],
+    ) -> Result<Vec<d::GuardedPattern>, PassError> {
+        rows.iter()
+            .map(|row| {
+                Ok(d::GuardedPattern {
+                    pattern: row.pattern.clone(),
+                    guard: self.guard(frame, row.guard.as_ref())?,
+                })
+            })
+            .collect()
     }
 
     fn expr(&mut self, frame: &mut Frame, expression: &Expr) -> Result<d::Expr, PassError> {
@@ -591,18 +607,7 @@ impl<'a> Callbacks<'a> {
             ExprKind::Return(value) => d::ExprKind::Return(Box::new(self.expr(frame, value)?)),
             ExprKind::Is(value, rows) => d::ExprKind::Is(
                 Box::new(self.expr(frame, value)?),
-                rows.iter()
-                    .map(|crate::specialize::GuardedPattern { pattern, guard }| {
-                        let guard = guard
-                            .as_ref()
-                            .map(|guard| self.expr(frame, guard))
-                            .transpose()?;
-                        Ok(d::GuardedPattern {
-                            pattern: pattern.clone(),
-                            guard,
-                        })
-                    })
-                    .collect::<Result<_, PassError>>()?,
+                self.guarded(frame, rows)?,
             ),
             ExprKind::Connective(connective, left, right) => d::ExprKind::Connective(
                 *connective,
@@ -618,22 +623,8 @@ impl<'a> Callbacks<'a> {
                 Box::new(self.expr(frame, value)?),
                 arms.iter()
                     .map(|arm| {
-                        let rows = arm
-                            .rows
-                            .iter()
-                            .map(|crate::specialize::GuardedPattern { pattern, guard }| {
-                                let guard = guard
-                                    .as_ref()
-                                    .map(|guard| self.expr(frame, guard))
-                                    .transpose()?;
-                                Ok(d::GuardedPattern {
-                                    pattern: pattern.clone(),
-                                    guard,
-                                })
-                            })
-                            .collect::<Result<_, PassError>>()?;
                         Ok(d::Arm {
-                            rows,
+                            rows: self.guarded(frame, &arm.rows)?,
                             body: self.expr(frame, &arm.body)?,
                         })
                     })
