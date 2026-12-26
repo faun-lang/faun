@@ -53,7 +53,7 @@ pub(super) fn choose<R: Register>(input: Input<'_, R>, scanned: &Scanned<R>) -> 
         (spills.chunk_by(|left, right| left.value == right.value))
             .filter(|spills| is_worth_writing_ahead(input, spills))
     };
-    let mut candidates = vec![Vec::new(); code.function_count()];
+    let mut candidates = vec![Vec::new(); flow.functions.len()];
     for spills in spills() {
         let value = spills[0].value;
         candidates[code.blocks[flow.definition(value)].owner.index()].push(value);

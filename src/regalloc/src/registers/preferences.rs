@@ -152,12 +152,9 @@ pub(super) fn find_hazards<R: Register>(
     function: FunctionId,
     hazards: &mut [RegSet],
 ) -> RegSet {
-    let Input {
-        code,
-        liveness: live,
-        flow,
-    } = input;
-    let blocks = &flow.functions[function.index()];
+    let code = input.code;
+    let live = input.liveness;
+    let blocks = &input.flow.functions[function.index()];
     let mut links = passed_on(code, live, blocks);
     let mut written = RegSet::EMPTY;
     for &id in blocks.iter().rev() {

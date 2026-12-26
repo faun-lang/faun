@@ -919,6 +919,22 @@ fn value_waits_in_a_register_its_callee_never_writes() {
     }
 }
 
+/// The second function runs out of registers and the first spills
+/// across the call. The callee is allocated first but emitted last.
+#[test]
+fn spill_moves_follow_layout_when_the_callee_comes_last() {
+    let (live, allocation) = allocate(&call_of_another(3, false)).unwrap();
+    let moves = allocation.transitions();
+    assert!(moves.is_sorted_by_key(|item| item.at.index()));
+    for block in &live.blocks {
+        assert!(
+            moves
+                .iter()
+                .any(|item| live.block_at(item.at) == block.block)
+        );
+    }
+}
+
 /// `v0` and `v1` are live across two branches in a row. One arm of each
 /// contains a call, in blocks 1 and 4. With `crowded`, block 4 defines and
 /// reads `v2` instead of calling.
@@ -1261,7 +1277,7 @@ fn exit_before_loop_allocated_after_predecessor() {
     let code = exit_laid_out_first();
     let flow = Flow::new(&code);
     let order = allocation_order(&code, &flow, &[false; 4]);
-    assert_eq!(order[0].blocks, [0, 2, 3, 1].map(BlockId::at));
+    assert_eq!(order[0], [0, 2, 3, 1].map(BlockId::at));
     let Recorded { allocation, .. } = allocate_recording(&code).unwrap();
     let out = allocation
         .edge_moves
@@ -1328,17 +1344,9 @@ fn join_allocated_after_frequent_predecessor() {
         let code = rare_arm_first(shape);
         let flow = Flow::new(&code);
         let order = allocation_order(&code, &flow, &code.deferred);
-        assert_eq!(
-            order[0].blocks,
-            [0, 1, 2, 4, 3, 5].map(BlockId::at),
-            "{shape:?}"
-        );
+        assert_eq!(order[0], [0, 1, 2, 4, 3, 5].map(BlockId::at), "{shape:?}");
         let order = allocation_order(&code, &flow, &[false; 6]);
-        assert_eq!(
-            order[0].blocks,
-            [0, 1, 2, 3, 4, 5].map(BlockId::at),
-            "{shape:?}"
-        );
+        assert_eq!(order[0], [0, 1, 2, 3, 4, 5].map(BlockId::at), "{shape:?}");
         allocate_recording(&code).unwrap();
     }
 }

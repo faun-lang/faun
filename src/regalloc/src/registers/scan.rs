@@ -87,13 +87,14 @@ impl<R> Shift<R> {
 pub(super) fn scan<R: Register>(input: Input<'_, R>) -> Result<Scanned<R>, String> {
     let mut walk = Walk::new(input);
     let mut reading = Reading::default();
-    for order in allocation_order(input.code, input.flow, &walk.wishes.heavy) {
-        let written = walk.enter_function(order.function);
-        for block in order.blocks {
+    let order = allocation_order(input.code, input.flow, &walk.wishes.heavy);
+    for &function in input.flow.groups.iter().flatten() {
+        let written = walk.enter_function(function);
+        for &block in &order[function.index()] {
             walk.allocate_block(&input.liveness.blocks[block.index()], &mut reading)?;
         }
         walk.called
-            .finish(order.function, written.union(walk.placement.written()));
+            .finish(function, written.union(walk.placement.written()));
     }
     Ok(walk.finish())
 }
@@ -192,7 +193,7 @@ impl<'a, R: Register> Walk<'a, R> {
                 shifts: Vec::new(),
                 runs: vec![Range::EMPTY; code.blocks.len()],
                 occupied: vec![RegSet::EMPTY; liveness.points()],
-                spilled: vec![Vec::new(); code.function_count()],
+                spilled: vec![Vec::new(); flow.functions.len()],
                 clobbers: Clobbers::default(),
             },
             has_spilled: vec![false; code.values],

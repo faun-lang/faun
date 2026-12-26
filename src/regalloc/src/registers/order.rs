@@ -13,60 +13,25 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
 
-use super::{BlockId, Code, Flow, Terminator};
-use crate::{FunctionId, Register};
+use super::{BlockId, Code, Flow};
+use crate::Register;
 
-/// The blocks of a function, in the order to allocate them.
-pub(super) struct FunctionOrder {
-    pub(super) function: FunctionId,
-    pub(super) blocks: Vec<BlockId>,
-}
-
-/// A block is `heavy` if it rarely runs, or contains a call that overwrites
-/// most registers.
+/// The allocation order of each function's blocks. A block is `heavy` if
+/// it rarely runs or contains a call that overwrites most registers.
 pub(super) fn allocation_order<R: Register>(
     code: &Code<R>,
     flow: &Flow,
     heavy: &[bool],
-) -> Vec<FunctionOrder> {
-    let mut functions: Vec<_> = (0..flow.functions.len())
-        .map(|at| FunctionOrder {
-            function: FunctionId::at(at),
-            blocks: Vec::with_capacity(flow.functions[at].len()),
-        })
+) -> Vec<Vec<BlockId>> {
+    let mut functions: Vec<_> = flow
+        .functions
+        .iter()
+        .map(|blocks| Vec::with_capacity(blocks.len()))
         .collect();
-    for block in Ordering::new(flow, heavy).run() {
-        functions[code.blocks[block].owner.index()]
-            .blocks
-            .push(block);
-    }
-    let rank = callees_first(code, flow);
-    functions.sort_by_key(|order| rank[order.function.index()]);
+    Ordering::new(flow, heavy).run(|block| {
+        functions[code.blocks[block].owner.index()].push(block);
+    });
     functions
-}
-
-/// The position of each function in an order that puts callees before
-/// callers. Functions that call each other are next to each other, in any
-/// order.
-fn callees_first<R: Register>(code: &Code<R>, flow: &Flow) -> Vec<usize> {
-    let calls: Vec<Vec<FunctionId>> = (flow.functions.iter())
-        .map(|blocks| blocks.iter().flat_map(|&id| called_in(code, id)).collect())
-        .collect();
-    let mut rank = vec![0; calls.len()];
-    for (at, function) in barb::rounds(&calls).into_iter().flatten().enumerate() {
-        rank[function.index()] = at;
-    }
-    rank
-}
-
-fn called_in<R: Register>(code: &Code<R>, block: BlockId) -> impl Iterator<Item = FunctionId> {
-    let becomes = match code.blocks[block].terminator {
-        Terminator::Return { becomes, .. } => becomes,
-        _ => None,
-    };
-    (code.instructions_in(block).iter())
-        .filter_map(|&at| code.instructions[at].calls)
-        .chain(becomes)
 }
 
 struct Ordering<'a> {
@@ -82,7 +47,7 @@ struct Ordering<'a> {
     /// Blocks that no longer wait, because nothing else could be allocated
     /// next.
     released: Vec<bool>,
-    order: Vec<BlockId>,
+    ready: BinaryHeap<Reverse<BlockId>>,
 }
 
 impl<'a> Ordering<'a> {
@@ -95,32 +60,28 @@ impl<'a> Ordering<'a> {
             waiting: vec![Vec::new(); count],
             held: BTreeSet::new(),
             released: vec![false; count],
-            order: Vec::with_capacity(count),
+            ready: BinaryHeap::new(),
         }
     }
 
-    fn run(mut self) -> Vec<BlockId> {
+    fn run(mut self, mut emit: impl FnMut(BlockId)) {
         let blocks = (0..self.done.len()).map(BlockId::at);
         for block in blocks.clone() {
-            self.take(block);
+            self.take(block, &mut emit);
         }
         while let Some(block) = self.held.pop_first() {
             self.released[block.index()] = true;
-            self.take(block);
+            self.take(block, &mut emit);
         }
         // The remaining blocks are unreachable.
-        let Self {
-            mut order, done, ..
-        } = self;
-        order.extend(blocks.filter(|block| !done[block.index()]));
-        order
+        blocks.filter(|block| !self.is_done(*block)).for_each(emit);
     }
 
     /// Adds `start` to the order if it has nothing to wait for, and then the
     /// blocks that were waiting for it.
-    fn take(&mut self, start: BlockId) {
-        let mut ready = BinaryHeap::from([Reverse(start)]);
-        while let Some(Reverse(block)) = ready.pop() {
+    fn take(&mut self, start: BlockId, emit: &mut impl FnMut(BlockId)) {
+        self.ready.push(Reverse(start));
+        while let Some(Reverse(block)) = self.ready.pop() {
             if self.is_done(block) {
                 continue;
             }
@@ -136,9 +97,9 @@ impl<'a> Ordering<'a> {
             }
             self.done[block.index()] = true;
             self.held.remove(&block);
-            self.order.push(block);
+            emit(block);
             let waited = std::mem::take(&mut self.waiting[block.index()]);
-            ready.extend(waited.into_iter().map(Reverse));
+            self.ready.extend(waited.into_iter().map(Reverse));
         }
     }
 

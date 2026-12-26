@@ -3,8 +3,8 @@
 use barb::index::Range;
 
 use super::code::Edge;
-use super::{BlockId, Code, VReg, successors};
-use crate::Register;
+use super::{BlockId, Code, Terminator, VReg, successors};
+use crate::{FunctionId, Register};
 
 pub(super) struct Flow {
     /// The block that defines each value.
@@ -16,6 +16,9 @@ pub(super) struct Flow {
     pub(super) loops: Loops,
     /// The blocks of each function, in order.
     pub(super) functions: Vec<Vec<BlockId>>,
+    /// Callees before callers. Functions that call each other are in
+    /// one group, in declaration order.
+    pub(super) groups: Vec<Vec<FunctionId>>,
     /// The entry blocks of each function.
     pub(super) entries: Vec<Vec<BlockId>>,
 }
@@ -23,13 +26,41 @@ pub(super) struct Flow {
 impl Flow {
     pub(super) fn new<R: Register>(code: &Code<R>) -> Self {
         let DepthFirst { back, finished } = depth_first(code);
+        let count = code.function_count();
+        let mut functions = vec![Vec::new(); count];
+        let mut calls = vec![Vec::new(); count];
+        let mut definitions = vec![None; code.values];
+        for (id, block) in code.blocks.iter_enumerated() {
+            let owner = block.owner.index();
+            functions[owner].push(id);
+            for &param in code.params(id) {
+                definitions[param.index()] = Some(id);
+            }
+            for &instruction in code.instructions_in(id) {
+                let inst = &code.instructions[instruction];
+                if let Some(result) = inst.result {
+                    definitions[result.index()] = Some(id);
+                }
+                if let Some(callee) = inst.calls {
+                    calls[owner].push(callee);
+                }
+            }
+            if let Terminator::Return {
+                becomes: Some(next),
+                ..
+            } = block.terminator
+            {
+                calls[owner].push(next);
+            }
+        }
         let incoming = predecessors(code, &back);
         Self {
-            definitions: definition_blocks(code),
+            definitions,
             finished,
             loops: Loops::new(code, &incoming, &back),
-            functions: function_blocks(code),
-            entries: function_entries(code),
+            functions,
+            groups: barb::rounds(&calls),
+            entries: function_entries(code, count),
             incoming,
         }
     }
@@ -129,21 +160,6 @@ pub(super) struct Predecessor {
     pub(super) closes_loop: bool,
 }
 
-fn definition_blocks<R: Register>(code: &Code<R>) -> Vec<Option<BlockId>> {
-    let mut definitions = vec![None; code.values];
-    for id in code.blocks.ids() {
-        for &param in code.params(id) {
-            definitions[param.index()] = Some(id);
-        }
-        for &instruction in code.instructions_in(id) {
-            if let Some(result) = code.instructions[instruction].result {
-                definitions[result.index()] = Some(id);
-            }
-        }
-    }
-    definitions
-}
-
 fn predecessors<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<Predecessor>> {
     let mut found = vec![Vec::new(); code.blocks.len()];
     for (from, block) in code.blocks.iter_enumerated() {
@@ -159,16 +175,8 @@ fn predecessors<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<Pred
     found
 }
 
-fn function_blocks<R: Register>(code: &Code<R>) -> Vec<Vec<BlockId>> {
-    let mut blocks = vec![Vec::new(); code.function_count()];
-    for (id, block) in code.blocks.iter_enumerated() {
-        blocks[block.owner.index()].push(id);
-    }
-    blocks
-}
-
-fn function_entries<R: Register>(code: &Code<R>) -> Vec<Vec<BlockId>> {
-    let mut entries = vec![Vec::new(); code.function_count()];
+fn function_entries<R: Register>(code: &Code<R>, count: usize) -> Vec<Vec<BlockId>> {
+    let mut entries = vec![Vec::new(); count];
     for function in &code.functions {
         entries[function.source.index()].push(function.entry);
     }
