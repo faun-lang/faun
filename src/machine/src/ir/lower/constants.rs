@@ -1,8 +1,8 @@
 use super::{
     BTreeMap, BufferSlice, Callee, Carried, Class, Fact, Formed, Known, Locals, LoweredValue,
-    Lowering, Rc, ReturnValue, Storage, ValueId, byte_shaped, known_object, peeled, tagged, width,
+    Lowering, Rc, ReturnValue, Storage, ValueId, byte_shaped, known_object, tagged, width,
 };
-use crate::ir::{Builder, KnownLeaf, KnownLeaves};
+use crate::ir::{Builder, KnownId, KnownLeaf, KnownLeaves, ListForm};
 
 pub(super) struct BindingValue {
     pub(super) fact: Option<Fact>,
@@ -20,9 +20,35 @@ struct SequenceShape {
     recursive: usize,
 }
 
-struct KnownElements {
-    leaves: Vec<KnownLeaf>,
-    count: usize,
+/// A sequence has one nonrecursive field per step. Decode the spine once,
+/// even if an element turns out to require runtime construction.
+struct Sequence<'a> {
+    ty: crate::ir::TypeId,
+    push: barb::CtorId,
+    element: usize,
+    elements: Elements<'a>,
+}
+
+enum Elements<'a> {
+    Bytes(Vec<u8>),
+    Fields(Vec<Vec<barb::Constant<'a>>>),
+}
+
+impl Sequence<'_> {
+    const fn len(&self) -> usize {
+        match &self.elements {
+            Elements::Bytes(bytes) => bytes.len(),
+            Elements::Fields(fields) => fields.len(),
+        }
+    }
+}
+
+fn known_list(form: ListForm, buffer: KnownId, count: u32) -> Rc<[KnownLeaf]> {
+    form.pack(
+        KnownLeaf::Object(buffer),
+        KnownLeaf::Number(0),
+        KnownLeaf::Number(u64::from(count)),
+    )
 }
 
 impl Lowering<'_> {
@@ -257,11 +283,7 @@ impl Lowering<'_> {
                 leaves: KnownLeaves::new(Vec::new()),
             });
             let form = b.buffer_form(self.buffer(owner));
-            let empty = form.pack(
-                KnownLeaf::Object(none),
-                KnownLeaf::Number(0),
-                KnownLeaf::Number(0),
-            );
+            let empty = known_list(form, none, 0);
             return Some(Rc::new(Formed::Leaves(empty)));
         }
         let rest = Self::formed_of(atoms[recursive], statics)?;
@@ -276,14 +298,14 @@ impl Lowering<'_> {
         Some(Rc::new(Formed::Pushed { element, rest, len }))
     }
 
-    fn formed_len(&self, formed: &Formed, form: crate::ir::ListForm) -> Option<u64> {
+    fn formed_len(&self, formed: &Formed, form: ListForm) -> Option<u64> {
         match formed {
             Formed::Constant(value) => {
                 let value = barb::single_field_constant(self.barb, self.barb.constant(*value));
                 let barb::ConstantView::Spine(spine) = value.view() else {
                     return None;
                 };
-                u64::try_from(spine.elements().len()).ok()
+                u64::try_from(spine.length()).ok()
             }
             Formed::Leaves(leaves)
                 if leaves.len()
@@ -308,14 +330,9 @@ impl Lowering<'_> {
         match formed {
             Formed::Constant(value) => {
                 let value = self.barb.constant(*value);
-                match carried {
-                    Carried::One(class) => Some(vec![self.known_value(b, class, value)?]),
-                    Carried::Flat(_) => {
-                        let mut out = Vec::new();
-                        self.known_leaves(b, value, &mut out)?;
-                        Some(out)
-                    }
-                }
+                let mut out = Vec::new();
+                self.known_field(b, carried, value, &mut out)?;
+                Some(out)
             }
             Formed::Leaves(leaves) => Some(leaves.to_vec()),
             Formed::Pushed { .. } => self.formed_pushed(b, formed, carried),
@@ -353,14 +370,7 @@ impl Lowering<'_> {
             count,
             leaves: KnownLeaves::new(leaves),
         });
-        Some(
-            form.pack(
-                KnownLeaf::Object(id),
-                KnownLeaf::Number(0),
-                KnownLeaf::Number(u64::from(count)),
-            )
-            .to_vec(),
-        )
+        Some(known_list(form, id, count).to_vec())
     }
 
     fn lower_formed_value(
@@ -372,10 +382,10 @@ impl Lowering<'_> {
         let owner = self.owner(expr).expect("a formed value has a type");
         let carried = self.carried(owner, self.facts.expression_bounds(expr));
         let leaves = self.formed_leaves(b, formed, carried)?;
-        let classes = self.classes(&carried).to_vec();
+        let classes = self.classes(&carried);
         let values: Vec<ValueId> = leaves
             .iter()
-            .zip(&classes)
+            .zip(classes)
             .map(|(leaf, &class)| match leaf {
                 KnownLeaf::Number(n) => b.constant(class, *n),
                 KnownLeaf::Natural(magnitude) => {
@@ -685,7 +695,7 @@ impl Lowering<'_> {
         b: &mut Builder,
         owner: barb::TypeId,
         spine: barb::SpineView<'_>,
-    ) -> Option<crate::ir::KnownId> {
+    ) -> Option<KnownId> {
         let barb::TypeShape::Spine {
             empty,
             push,
@@ -723,7 +733,7 @@ impl Lowering<'_> {
         b: &mut Builder,
         SequenceShape { push, recursive }: SequenceShape,
         fields: &[barb::Constant<'_>],
-        rest: crate::ir::KnownId,
+        rest: KnownId,
     ) -> Option<Vec<KnownLeaf>> {
         let mut leaves = Vec::new();
         for at in 0..=fields.len() {
@@ -732,10 +742,8 @@ impl Lowering<'_> {
                 continue;
             }
             let field = fields[at - usize::from(at > recursive)];
-            match self.field_carried(push, at) {
-                Some(Carried::One(class)) => leaves.push(self.known_value(b, class, field)?),
-                Some(Carried::Flat(_)) => self.known_leaves(b, field, &mut leaves)?,
-                None => {}
+            if let Some(carried) = self.field_carried(push, at) {
+                self.known_field(b, carried, field, &mut leaves)?;
             }
         }
         Some(leaves)
@@ -796,11 +804,7 @@ impl Lowering<'_> {
     }
 
     /// Static layout requires every field to fit its target layout.
-    fn known_cell(
-        &self,
-        b: &mut Builder,
-        ctor: barb::ConstructorView<'_>,
-    ) -> Option<crate::ir::KnownId> {
+    fn known_cell(&self, b: &mut Builder, ctor: barb::ConstructorView<'_>) -> Option<KnownId> {
         if self.stores_text(ctor.constructor()) {
             return None;
         }
@@ -839,6 +843,20 @@ impl Lowering<'_> {
         })
     }
 
+    fn known_field(
+        &self,
+        b: &mut Builder,
+        carried: Carried,
+        value: barb::Constant<'_>,
+        out: &mut Vec<KnownLeaf>,
+    ) -> Option<()> {
+        match carried {
+            Carried::One(class) => out.push(self.known_value(b, class, value)?),
+            Carried::Flat(_) => self.known_leaves(b, value, out)?,
+        }
+        Some(())
+    }
+
     fn known_fields(
         &self,
         b: &mut Builder,
@@ -847,10 +865,8 @@ impl Lowering<'_> {
     ) -> Option<()> {
         let values = ctor.fields();
         for (carried, value) in self.fields_carried(ctor.constructor()).zip(values) {
-            match carried {
-                Some(Carried::One(class)) => out.push(self.known_value(b, class, value)?),
-                Some(Carried::Flat(_)) => self.known_leaves(b, value, out)?,
-                None => {}
+            if let Some(carried) = carried {
+                self.known_field(b, carried, value, out)?;
             }
         }
         Some(())
@@ -864,7 +880,13 @@ impl Lowering<'_> {
     ) -> Option<()> {
         let storage = self.carries[value.owner().index()];
         if matches!(storage, Storage::Seq(_)) {
-            out.extend(self.known_sequence(b, value)?.iter().cloned());
+            let sequence = self.constant_sequence(value);
+            let (buffer, count) = self.known_sequence(b, &sequence)?;
+            out.extend(
+                known_list(b.buffer_form(sequence.ty), buffer, count)
+                    .iter()
+                    .cloned(),
+            );
             return Some(());
         }
         let value = barb::single_field_constant(self.barb, value);
@@ -918,150 +940,91 @@ impl Lowering<'_> {
         Some(out)
     }
 
-    fn known_sequence(
-        &self,
-        b: &mut Builder,
-        value: barb::Constant<'_>,
-    ) -> Option<Rc<[KnownLeaf]>> {
-        let owner = peeled(self.barb, value.owner()).expect("a sequence is not cyclic");
+    fn constant_sequence<'a>(&'a self, value: barb::Constant<'a>) -> Sequence<'a> {
+        let value = barb::single_field_constant(self.barb, value);
         let barb::TypeShape::Sequence {
             push, recursive, ..
-        } = barb::type_shape(self.barb, owner)
+        } = barb::type_shape(self.barb, value.owner())
         else {
             unreachable!("a sequence constant has a sequence type");
         };
-        let value = barb::single_field_constant(self.barb, value);
         let barb::ConstantView::Spine(spine) = value.view() else {
             unreachable!("a sequence constant is a spine");
         };
-        let element = usize::from(recursive == 0);
-        if self.stores_field(push, element) && !spine.elements().is_empty() {
+        let elements = spine
+            .to_bytes()
+            .map_or_else(|| Elements::Fields(spine.elements()), Elements::Bytes);
+        Sequence {
+            ty: self.buffer(value.owner()),
+            push,
+            element: usize::from(recursive == 0),
+            elements,
+        }
+    }
+
+    fn known_sequence(&self, b: &mut Builder, sequence: &Sequence<'_>) -> Option<(KnownId, u32)> {
+        let Sequence { push, element, .. } = *sequence;
+        if sequence.len() != 0 && self.stores_field(push, element) {
             return None;
         }
         let shape = self.element_shape(b, push, element);
-        let KnownElements { leaves, count } =
-            self.known_elements(b, spine, SequenceShape { push, recursive })?;
-        let count = u32::try_from(count).ok()?;
+        let mut leaves = Vec::new();
+        if let Some(carried) = self.field_carried(push, element) {
+            match &sequence.elements {
+                Elements::Bytes(bytes) => {
+                    let Carried::One(class) = carried else {
+                        unreachable!("a byte is not a product");
+                    };
+                    if class.is_object() {
+                        return None;
+                    }
+                    leaves.extend(bytes.iter().map(|&byte| KnownLeaf::Number(u64::from(byte))));
+                }
+                Elements::Fields(elements) => {
+                    for fields in elements {
+                        self.known_field(b, carried, fields[0], &mut leaves)?;
+                    }
+                }
+            }
+        }
+        let count = u32::try_from(sequence.len()).ok()?;
         let buffer = b.known_object(crate::ir::Known {
             tag: None,
             shape,
             count,
             leaves: KnownLeaves::new(leaves),
         });
-        let form = b.buffer_form(self.buffer(owner));
-        Some(form.pack(
-            KnownLeaf::Object(buffer),
-            KnownLeaf::Number(0),
-            KnownLeaf::Number(u64::from(count)),
-        ))
+        Some((buffer, count))
     }
 
-    fn known_elements(
-        &self,
-        b: &mut Builder,
-        spine: barb::SpineView<'_>,
-        SequenceShape { push, recursive }: SequenceShape,
-    ) -> Option<KnownElements> {
-        let element = usize::from(recursive == 0);
-        let mut leaves = Vec::new();
-        let count = if let Some(bytes) = spine.to_bytes() {
-            if let Some(carried) = self.field_carried(push, element) {
-                let Carried::One(class) = carried else {
-                    unreachable!("a byte is not a product");
-                };
-                if class.is_object() {
-                    return None;
-                }
-                leaves.extend(bytes.iter().map(|&byte| KnownLeaf::Number(u64::from(byte))));
-            }
-            bytes.len()
-        } else {
-            let elements = spine.elements();
-            for fields in &elements {
-                for (at, &field) in fields.iter().enumerate() {
-                    let at = if at >= recursive { at + 1 } else { at };
-                    match self.field_carried(push, at) {
-                        Some(Carried::One(class)) => {
-                            leaves.push(self.known_value(b, class, field)?);
-                        }
-                        Some(Carried::Flat(_)) => self.known_leaves(b, field, &mut leaves)?,
-                        None => {}
-                    }
-                }
-            }
-            elements.len()
-        };
-        Some(KnownElements { leaves, count })
-    }
-
-    /// Push elements from the end because the sequence grows at the front.
     fn static_sequence(&self, b: &mut Builder, value: barb::Constant<'_>) -> Rc<[ValueId]> {
-        let owner = peeled(self.barb, value.owner()).expect("a sequence is not cyclic");
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, owner)
-        else {
-            unreachable!("a sequence constant has a sequence type");
-        };
-        let value = barb::single_field_constant(self.barb, value);
-        let bytes = match value.view() {
-            barb::ConstantView::Spine(spine) if spine.length() == 0u8.into() => Some(Vec::new()),
-            barb::ConstantView::Spine(spine) => spine.to_bytes(),
-            _ => None,
-        };
-        let Some(bytes) = bytes else {
-            let barb::ConstantView::Spine(spine) = value.view() else {
-                unreachable!("a sequence constant is a spine");
-            };
-            return self.static_elements(b, value, spine, SequenceShape { push, recursive });
-        };
-        if bytes.is_empty() {
-            let shape = self.element_shape(b, push, usize::from(recursive == 0));
+        let sequence = self.constant_sequence(value);
+        let Sequence {
+            ty, push, element, ..
+        } = sequence;
+        if sequence.len() == 0 {
+            let shape = self.element_shape(b, push, element);
             let none = b.constant(Class::Word, 0);
-            let buffer = b.buffer_empty(self.buffer(value.owner()), shape);
+            let buffer = b.buffer_empty(ty, shape);
             return b.list_form(buffer).pack(buffer, none, none);
         }
-        let known = self.lower_known_sequence(b, value);
-        known.expect("a nonempty constant byte sequence must have a static layout")
-    }
-
-    fn lower_known_sequence(
-        &self,
-        b: &mut Builder,
-        value: barb::Constant<'_>,
-    ) -> Option<Rc<[ValueId]>> {
-        let ty = self.buffer(value.owner());
-        let form = b.buffer_form(ty);
-        let known = self.known_sequence(b, value)?;
-        let (&KnownLeaf::Object(buffer), &KnownLeaf::Number(len)) =
-            (form.buffer(&known), form.length(&known))
-        else {
-            unreachable!("a known sequence has a constant buffer and length");
-        };
-        let buffer = b.push_known(buffer, Class::Buffer(ty));
-        let start = b.constant(Class::Word, 0);
-        Some(form.pack(buffer, start, b.constant(Class::Word, len)))
-    }
-
-    /// This path handles known elements that still need runtime construction.
-    fn static_elements(
-        &self,
-        b: &mut Builder,
-        value: barb::Constant<'_>,
-        spine: barb::SpineView<'_>,
-        sequence: SequenceShape,
-    ) -> Rc<[ValueId]> {
-        let elements = spine.elements();
-        let shape = self.element_shape(b, sequence.push, usize::from(sequence.recursive == 0));
-        let len = u64::try_from(elements.len()).expect("a length fits 64 bits");
-        if let Some(sequence) = self.lower_known_sequence(b, value) {
-            return sequence;
+        if let Some((buffer, count)) = self.known_sequence(b, &sequence) {
+            let form = b.buffer_form(ty);
+            let buffer = b.push_known(buffer, Class::Buffer(ty));
+            let start = b.constant(Class::Word, 0);
+            return form.pack(buffer, start, b.constant(Class::Word, u64::from(count)));
         }
+        let Elements::Fields(elements) = sequence.elements else {
+            unreachable!("a nonempty constant byte sequence must have a static layout");
+        };
         // Build each element just before its push to limit liveness.
-        let mut buffer = b.buffer_empty(self.buffer(value.owner()), shape);
+        let shape = self.element_shape(b, push, element);
+        let mut buffer = b.buffer_empty(ty, shape);
         let mut first = b.constant(Class::Word, 0);
+        let len = u64::try_from(elements.len()).expect("a length fits 64 bits");
         for (len, fields) in elements.iter().rev().enumerate() {
-            let values = self.static_element(b, fields, sequence);
+            let mut values = Vec::new();
+            self.stored_constant(b, push, element, fields[0], &mut values);
             let len = b.constant(
                 Class::Word,
                 u64::try_from(len).expect("a length fits 64 bits"),
@@ -1070,20 +1033,6 @@ impl Lowering<'_> {
         }
         b.list_form(buffer)
             .pack(buffer, first, b.constant(Class::Word, len))
-    }
-
-    fn static_element(
-        &self,
-        b: &mut Builder,
-        fields: &[barb::Constant<'_>],
-        SequenceShape { push, recursive }: SequenceShape,
-    ) -> Vec<ValueId> {
-        let mut values = Vec::new();
-        for (at, &field) in fields.iter().enumerate() {
-            let at = if at >= recursive { at + 1 } else { at };
-            self.stored_constant(b, push, at, field, &mut values);
-        }
-        values
     }
 
     fn stored_constant(
