@@ -1,20 +1,18 @@
 # The host API
 
 A program reaches the machine only through its host. This note gives the reasons
-for the shape of each contract, and the plans for new ones. The code is in
+for the shape of each contract, and possible extensions. The code is in
 [`library/targets`](../../library/targets).
 
 ## Choosing a contract
 
-1. Write down the cheapest primitive on each family of targets: Linux system
-   calls, macOS, Windows's libraries, WASI, a browser, and a board or the 6502.
-2. Promise only what all of them guarantee. A target that would need a loop, a
-   thread or a shadow structure to do it omits the contract.
-3. Keep the host simple and add the stronger guarantees in Faun. A host's write
-   may be partial, for example, and one loop in Faun writes the rest.
-4. Split a capability if someone might want to grant only half of it. Reading a
-   clock and drawing random bytes are separate for this reason.
-5. Say which behaviour is not portable, such as case in file names.
+- A target omits a contract if it would need a loop, a thread or a shadow
+  structure to provide it.
+- Keep the host simple and add the stronger guarantees in Faun. A host's write
+  may be partial, for example, and one loop in Faun writes the rest.
+- Split a capability if someone might want to grant only half of it. Reading a
+  clock and drawing random bytes are separate for this reason.
+- Say which behaviour is not portable, such as case in file names.
 
 These rules apply to every contract:
 
@@ -299,7 +297,7 @@ The NES has a picture and a controller, and the board has pins and a timer.
   picture in the time the hardware allows.
 - Waiting for a frame blocks, so a game is one effect that calls itself last.
 
-## Decided for what comes next
+## Possible extensions
 
 - **Files:** every target with files will have directories. There will be no
   working directory, absolute paths, `mmap` or locks.
@@ -322,9 +320,6 @@ The NES has a picture and a controller, and the board has pins and a timer.
   libraries.
 - **C libraries:** a target wraps them and copies data at the edge. Pointers,
   layouts and callbacks do not reach a program.
-
-Directories come first, then resolving names, then other programs, and then what
-needs C symbols.
 
 ## Starting programs on macOS and Windows
 

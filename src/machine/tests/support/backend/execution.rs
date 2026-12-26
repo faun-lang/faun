@@ -423,7 +423,7 @@ fn reserves_buffers_for_runtime_lists() {
     let program = read(LIST).expect("a program building a list");
     let prepared = prepare(&TARGET, &program).expect("every target must support this test program");
     assert!(
-        prepared.render().contains("seq.reserve"),
+        prepared.render().contains("call seq.room."),
         "{}",
         prepared.render()
     );

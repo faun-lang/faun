@@ -2,10 +2,8 @@
 
 To learn the language, read [the tutorial](https://faun-lang.org/tutorial/).
 [The specification](https://faun-lang.org/spec/) states its rules exactly.
-Start with [the architecture](architecture.md) to work on the compiler. Each
-topic has one note, which says what is true today and why. A change to a rule
-of the language changes the specification too, which is in
-[faun-lang.org](https://github.com/faun-lang/faun-lang.org/blob/main/content/spec.md).
+Start with [the architecture](architecture.md) to work on the compiler.
+The specification lives in [faun-lang.org](https://github.com/faun-lang/faun-lang.org/blob/main/content/spec.md).
 
 | The language                           | Owns                                                    |
 | -------------------------------------- | ------------------------------------------------------- |
@@ -18,7 +16,8 @@ of the language changes the specification too, which is in
 | [Patterns](language/patterns.md)       | patterns, conditions, blocks, coverage, binding         |
 | [Modules](language/modules.md)         | imports, exports, packages, `expect`                    |
 | [Effects](language/effects.md)         | `!`, `Host`, resources, `dbg`                           |
-| [Host API](language/host.md)           | why each host contract has its shape, and what is next  |
+| [Tasks](tasks.md)                      | concurrent tasks, threads and channels                 |
+| [Host API](language/host.md)           | host capabilities by target and possible extensions    |
 | [Syntax](../src/syntax/README.md)      | commas, lines and what keeps the grammar small          |
 | [Known warts](language/warts.md)       | what surprises, and has no good answer yet              |
 
@@ -30,7 +29,7 @@ of the language changes the specification too, which is in
 | [Ranges](ranges.md)                   | how a number is proved small, and how floats run      |
 | [Memory](memory.md)                   | layouts, reference counts, writing in place, the heap |
 | [Targets](targets.md)                 | adding one, and what its Faun package holds           |
-| [Optimizing](optimizing.md)           | choosing an optimization, and what has been tried     |
+| [Optimizing](optimizing.md)           | measuring changes and past experiments                |
 | [Diagnostics](diagnostics.md)         | how an error or a warning is worded                   |
 | [Fuzzing](../src/fuzz/README.md)      | finding miscompiles                                   |
 
@@ -56,22 +55,10 @@ of the language changes the specification too, which is in
 | wildcard imports, import cycles                | the names, or a third module                       | [modules](language/modules.md)                                    |
 | layouts, intrinsics, inline assembly           | nothing: the compiler chooses                      | [architecture](architecture.md#why-this-shape)                    |
 
-Still undecided: calling C, concurrency
-([effects](language/effects.md#open-questions)) and sizes in types
-([types](language/types.md#why-no-dependent-types)).
+Calling C ([effects](language/effects.md#open-questions)) and sizes in types
+([types](language/types.md#why-no-dependent-types)) are open questions.
 
-## Keeping the notes
+## Testing examples
 
-- Explain each topic in one note, and link to it from the others.
-- Explain why a rule exists. The [grammar](../src/syntax/src/grammar.ebnf),
-  the rejected programs in `src/cli/tests/refused/`, and the
-  [standard library](../library) with its `expect`s say exactly what is
-  accepted, and are tested. Where a note disagrees with them, it is wrong.
-- Mention few names from the code and few measurements, because both go out of
-  date. Keep a number if a decision was based on it.
-- Describe Faun as it is today. Git has the history, and plans go under
-  `## Open questions`.
-- When you change a rule, give the reason, the cost and the alternatives you
-  tried in its note.
-- A fenced ` ```ruby ` block is run by `cargo test -p faun --test docs`.
-  Mark a fragment ` ```ruby ignore `.
+`cargo test -p faun --test docs` runs fenced ` ```ruby ` blocks.
+The test skips fragments marked ` ```ruby ignore `.
