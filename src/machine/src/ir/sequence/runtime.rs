@@ -128,8 +128,11 @@ impl Runtime {
     /// elements wider than a slice, too many fields would have to stay
     /// live across the branches and the possible release of a stale slot.
     pub(super) fn inline_push(self, element: Element<'_>) -> bool {
+        // Layouts with the same stride and claims share a routine, even
+        // when the scalar fields are packed into different units.
+        let slice_bytes = 3 * u64::from(self.word_bits() / 8);
         element.claims().next().is_none()
-            || (self.inline_small && element.packed.units.len() <= 3 && !naturals_only(element))
+            || (self.inline_small && element.packed.size <= slice_bytes && !naturals_only(element))
     }
 
     // Returns whether `seq.after` can move a sequence to the front of its own

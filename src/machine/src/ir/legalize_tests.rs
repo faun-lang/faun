@@ -2894,10 +2894,8 @@ fn pushing_into_a_private_prefix_releases_only_a_stale_slot() {
             validate(&program).unwrap();
             let evaluation = run(&program, main, &[], 64);
             assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(2u8)]);
-            assert_eq!(
-                calls_to(&program, &evaluation, "seq.reserve"),
-                u64::from(!inline_small)
-            );
+            let reserves = calls_to(&program, &evaluation, "seq.reserve");
+            assert_eq!(reserves, u64::from(!inline_small));
             assert_eq!(
                 calls_to(&program, &evaluation, "seq.stale"),
                 u64::from(shortened)
