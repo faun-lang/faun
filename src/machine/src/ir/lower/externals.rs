@@ -320,18 +320,20 @@ pub(super) fn byte_element(
     carries: &[Storage],
     id: barb::TypeId,
 ) -> Class {
-    peeled(program, id)
-        .and_then(|id| match barb::type_shape(program, id) {
-            barb::TypeShape::Sequence {
-                push, recursive, ..
-            } => field_carried(program, facts, carries, push, usize::from(recursive == 0)),
-            _ => None,
-        })
-        .and_then(|carried| match carried {
-            Carried::One(class) => Some(class),
-            Carried::Flat(_) => None,
-        })
-        .unwrap_or(Class::fixed(8))
+    stored_number(program, facts, carries, id).unwrap_or(Class::fixed(8))
+}
+
+fn stored_number(
+    program: &barb::Program,
+    facts: &barb::Facts,
+    carries: &[Storage],
+    id: barb::TypeId,
+) -> Option<Class> {
+    let (push, at) = super::element_field(program, peeled(program, id)?)?;
+    match field_carried(program, facts, carries, push, at)? {
+        Carried::One(class) => Some(class),
+        Carried::Flat(_) => None,
+    }
 }
 
 /// Returns whether the type is a sequence of byte strings.
@@ -370,17 +372,7 @@ pub(in crate::ir) fn byte_stored(
     carries: &[Storage],
     id: barb::TypeId,
 ) -> bool {
-    let Some(id) = peeled(program, id) else {
-        return false;
-    };
-    let barb::TypeShape::Sequence {
-        push, recursive, ..
-    } = barb::type_shape(program, id)
-    else {
-        return false;
-    };
-    matches!(
-        field_carried(program, facts, carries, push, 1 - recursive),
-        Some(Carried::One(byte)) if byte.width().is_some_and(|bits| (1..=8).contains(&bits))
-    )
+    stored_number(program, facts, carries, id)
+        .and_then(Class::width)
+        .is_some_and(|bits| (1..=8).contains(&bits))
 }

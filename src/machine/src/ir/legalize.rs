@@ -127,13 +127,15 @@ fn legalize_objects(
     let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep)?;
     let runs = sweep.map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
     let planned = cells.lay_out(source, &mut output, config.word_bits, runs)?;
-    let prepared = Preparation {
+    let mut pass = prepare_pass(
+        source,
+        &mut output,
+        library,
+        planned,
         maps,
         config,
         divisors,
-        planned,
-    };
-    let mut pass = prepare_pass(source, &mut output, library, prepared)?;
+    )?;
     if let Some(report) = report.as_deref_mut() {
         report.note_unshared(source, &pass.unique);
     }
@@ -148,31 +150,27 @@ fn legalize_objects(
     Ok(output)
 }
 
-struct Preparation {
-    maps: Maps,
-    config: Config,
-    divisors: BTreeMap<ValueId, Word>,
-    planned: Planned,
+struct Planned {
+    shapes: Shapes,
+    plan: Plan,
+    owned: OwnedParameters,
+    families: cell::Families,
 }
 
-/// Lay out the managed shapes and build the ownership and region plans
-/// before rewriting any function bodies.
+/// Build the ownership and region plans before rewriting any function bodies.
 fn prepare_pass<'a>(
     source: &'a Program,
     output: &mut Program,
     library: Library,
-    Preparation {
-        maps,
-        config,
-        divisors,
-        planned:
-            Planned {
-                shapes,
-                plan,
-                owned,
-                families,
-            },
-    }: Preparation,
+    Planned {
+        shapes,
+        plan,
+        owned,
+        families,
+    }: Planned,
+    maps: Maps,
+    config: Config,
+    divisors: BTreeMap<ValueId, Word>,
 ) -> Result<Pass<'a>, String> {
     let storage = shapes.cells(&families);
     let ManagedRuntime { cells, sequences } =
@@ -457,7 +455,6 @@ fn empties(
 }
 
 impl CellPlan {
-    /// The shapes laid out in `output`, with the plan they follow.
     fn lay_out(
         self,
         source: &Program,
@@ -475,14 +472,31 @@ impl CellPlan {
             ..
         } = self;
         plan.assert_uncounted(source);
-        let laid = Laid {
+        let header = tags.header;
+        // What any object holds lies past a header of six words at most,
+        // and what a target reaches from an address is an `i32` away.
+        let most_header = 6 * u64::from(word_bits / 8);
+        if packed
+            .iter()
+            .any(|packed| i32::try_from(packed.size + most_header).is_err())
+        {
+            return Err("an object's fields do not fit the target".into());
+        }
+        let empties = empties(source, output, &packed, word_bits);
+        let bare = bare(source, output, header);
+        let statics = super::statics::Statics::lay_out(source, output, &packed, header)?;
+        let shapes = Shapes {
+            word_bytes: u64::from(word_bits / 8),
             packed,
-            header: tags.header,
+            header,
             codes,
             runs,
+            empties,
+            bare,
+            statics,
         };
         Ok(Planned {
-            shapes: Shapes::of(source, output, word_bits, laid)?,
+            shapes,
             plan,
             owned,
             families,
@@ -525,21 +539,6 @@ impl CellPlan {
     }
 }
 
-struct Planned {
-    shapes: Shapes,
-    plan: Plan,
-    owned: OwnedParameters,
-    families: cell::Families,
-}
-
-/// What lays out a program's shapes.
-struct Laid {
-    packed: Vec<Packed>,
-    header: cell::Header,
-    codes: cell::Codes,
-    runs: Option<cell::Runs>,
-}
-
 /// Every shape a program holds laid out.
 struct Shapes {
     word_bytes: u64,
@@ -560,41 +559,6 @@ struct Shapes {
 }
 
 impl Shapes {
-    fn of(
-        source: &Program,
-        output: &mut Program,
-        word_bits: u16,
-        Laid {
-            packed,
-            header,
-            codes,
-            runs,
-        }: Laid,
-    ) -> Result<Self, String> {
-        // What any object holds lies past a header of six words at most,
-        // and what a target reaches from an address is an `i32` away.
-        let most_header = 6 * u64::from(word_bits / 8);
-        if packed
-            .iter()
-            .any(|packed| i32::try_from(packed.size + most_header).is_err())
-        {
-            return Err("an object's fields do not fit the target".into());
-        }
-        let empties = empties(source, output, &packed, word_bits);
-        let bare = bare(source, output, header);
-        let statics = super::statics::Statics::lay_out(source, output, &packed, header)?;
-        Ok(Self {
-            word_bytes: u64::from(word_bits / 8),
-            packed,
-            header,
-            codes,
-            runs,
-            empties,
-            bare,
-            statics,
-        })
-    }
-
     /// What the program's cells are, for writing their release routines.
     fn cells<'a>(&'a self, families: &'a cell::Families) -> cell::Cells<'a> {
         cell::Cells {
@@ -684,33 +648,7 @@ fn check_classes(source: &Program) -> Result<(), String> {
     Ok(())
 }
 
-struct ConstantFactor {
-    other: ValueId,
-    factor: u64,
-}
-
-/// The helper a natural operation calls: one dividing by a word where the
-/// divisor is known to be one.
-/// The factor of a product known before the program runs, and the other,
-/// where one of the two is a word-sized constant.
-fn constant_factor(
-    divisors: &BTreeMap<ValueId, Word>,
-    left: ValueId,
-    right: ValueId,
-) -> Option<ConstantFactor> {
-    match (divisors.get(&left), divisors.get(&right)) {
-        (_, Some(&Word::Constant(factor))) => Some(ConstantFactor {
-            other: left,
-            factor,
-        }),
-        (Some(&Word::Constant(factor)), _) => Some(ConstantFactor {
-            other: right,
-            factor,
-        }),
-        _ => None,
-    }
-}
-
+/// Division and remainder use a smaller helper for a word-sized divisor.
 fn helper_for(op: Binary, right: ValueId, divisors: &BTreeMap<ValueId, Word>) -> Helper {
     match op {
         Binary::Div if divisors.contains_key(&right) => Helper::DivWord,

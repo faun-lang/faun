@@ -103,13 +103,14 @@ pub(crate) fn lower_reporting(
     );
     let demand = demand.with_bounded_fields(&stored)?;
     let (mut machine, main) = entry_program(program, &demand, routines)?;
-    let entry_ids = FunctionIds {
-        source: entry,
-        machine: main,
-    };
-    let callees = declare(&demand, routines, &mut machine, entry_ids)?;
-    attach_contracts(optimized, &callees, &mut machine, stored.has_bounded());
-    attach_places(&demand, &callees, &mut machine);
+    let callees = declare(&demand, &mut machine, main)?;
+    annotate_functions(
+        optimized,
+        &demand,
+        &callees,
+        &mut machine,
+        stored.has_bounded(),
+    );
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
         describe_functions(optimized, &callees, &machine, report);
@@ -120,27 +121,29 @@ pub(crate) fn lower_reporting(
     let unread = barb::FloatRanges::default();
     let splits = splits(optimized, &callees).unwrap_or(&unread);
     let lowering = lowering(demand, splits, routines, callees, &mut machine, &stored);
-    for (id, callee) in program.function_ids().zip(&lowering.callees) {
-        if callee.lowered_body().is_some() && program.function(id).body().is_some() {
-            lowering.function(&mut machine, id)?;
+    for ids in lowered_functions(program, &lowering.callees) {
+        if let Some(body) = program.function(ids.source).body() {
+            lowering.function(&mut machine, ids, body)?;
         }
     }
     validate_between_passes(&machine)?;
     Ok(constant_calls::replace_constant_calls(&machine))
 }
 
-fn attach_contracts(
+fn annotate_functions(
     optimized: &barb::Optimized,
+    demand: &Demand,
     callees: &[Callee],
     machine: &mut Program,
     bounded_text: bool,
 ) {
     let program = optimized.program();
     let facts = optimized.facts();
-    for (source, callee) in program.function_ids().zip(callees) {
-        let Some(id) = callee.lowered_body() else {
-            continue;
-        };
+    for FunctionIds {
+        source,
+        machine: id,
+    } in lowered_functions(program, callees)
+    {
         let function = &mut machine.functions[id];
         function.tree_role = Some(facts.tree_role(source));
         function.contract.prepends_decimal = facts.prepends_decimal(program, source);
@@ -155,17 +158,17 @@ fn attach_contracts(
                 super::Effects::MayHang
             };
         }
-    }
-}
-
-/// Records the source position of each function and of its parameters.
-fn attach_places(demand: &Demand<'_>, callees: &[Callee], machine: &mut Program) {
-    let program = demand.program;
-    for (source, callee) in program.function_ids().zip(callees) {
-        if let (Some(id), Some(place)) = (callee.lowered_body(), program.written(source)) {
+        if let Some(place) = program.written(source) {
             machine.note_written(id, place);
-            let parameters = demand.named_params(source).into_iter();
-            let written = parameters.map(|named| program.source_parameter(source, named.source));
+            let written = demand
+                .parameters(source)
+                .enumerate()
+                .flat_map(|(index, layout)| {
+                    std::iter::repeat_n(
+                        program.source_parameter(source, index),
+                        layout.map_or(0, |value| classes(&demand.leaves, &value).len()),
+                    )
+                });
             machine.note_parameters(id, written);
         }
     }
@@ -306,14 +309,27 @@ pub(crate) fn built(program: &barb::Program, routines: &Routines) -> barb::Optim
 struct NamedParameter {
     name: String,
     class: Class,
-    /// Its index among the function's Barb parameters.
-    source: usize,
 }
 
 #[derive(Clone, Copy)]
 struct FunctionIds {
     source: barb::FnId,
     machine: FunctionId,
+}
+
+fn lowered_functions<'a>(
+    program: &barb::Program,
+    callees: &'a [Callee],
+) -> impl Iterator<Item = FunctionIds> + 'a {
+    program
+        .function_ids()
+        .zip(callees)
+        .filter_map(|(source, callee)| {
+            Some(FunctionIds {
+                source,
+                machine: callee.lowered_body()?,
+            })
+        })
 }
 
 fn borrow_parameters(params: &[NamedParameter]) -> Vec<(&str, Class)> {
@@ -461,39 +477,31 @@ fn describe_host_arguments(arguments: &[HostArgument]) -> String {
 )]
 fn declare(
     demand: &Demand<'_>,
-    routines: &Routines,
     machine: &mut Program,
-    FunctionIds {
-        source: entry,
-        machine: main,
-    }: FunctionIds,
+    main: FunctionId,
 ) -> Result<Vec<Callee>, String> {
+    let entry = demand.program.entry();
+    let routines = demand.routines;
     let (program, facts) = (demand.program, demand.facts);
-    let mut callees = Vec::with_capacity(program.functions().len());
     let mut too_long = None;
     let mut never = None;
     let mut available = None;
     let written = written_where_called(demand, entry);
-    for (id, reached) in program.function_ids().zip(&demand.reached) {
+    let declare_one = |id: barb::FnId| {
         if id == entry {
-            callees.push(Callee::Function(main));
-            continue;
+            return Ok(Callee::Function(main));
         }
-        if !reached {
-            callees.push(Callee::Unreachable);
-            continue;
+        if !demand.reached[id.index()] {
+            return Ok(Callee::Unreachable);
         }
         if let Some(operation) = facts.operation(id) {
-            callees.push(Callee::Instruction(operation));
-            continue;
+            return Ok(Callee::Instruction(operation));
         }
         if let Some(rotation) = facts.rotation(id) {
-            callees.push(Callee::Rotation(rotation));
-            continue;
+            return Ok(Callee::Rotation(rotation));
         }
         if let Some(conversion) = facts.tag_conversion(id) {
-            callees.push(Callee::Tags(conversion));
-            continue;
+            return Ok(Callee::Tags(conversion));
         }
         if let Some(float) = float_here(facts, routines, id) {
             let callee = routines
@@ -502,8 +510,7 @@ fn declare(
                 .map_or(Callee::Float(float), |routine| {
                     Callee::WideFloat(declare_inert(routine, machine))
                 });
-            callees.push(callee);
-            continue;
+            return Ok(callee);
         }
         if let Some(count) = facts.bit_count(id) {
             let method = if routines.counts().has(count.count) {
@@ -511,31 +518,31 @@ fn declare(
             } else {
                 CountMethod::Software
             };
-            callees.push(Callee::Count(
+            return Ok(Callee::Count(
                 count,
                 CountPlan {
                     word: routines.word(),
                     method,
                 },
             ));
-            continue;
         }
         if let Some(operation) = facts.sequence_operation(id) {
-            callees.push(Callee::Sequence(operation));
-            continue;
+            return Ok(Callee::Sequence(operation));
         }
         let function = program.function(id);
         let name = program.name(function.name);
-        let returns = demand.signature(id).returns;
-        let named = demand.named_params(id);
-        let named = borrow_parameters(&named);
+        let returns = demand.results(id);
         if written[id.index()] {
-            let demand::Signature { params, returns } = demand.signature(id);
-            callees.push(Callee::Inline { params, returns });
-            continue;
+            let mut params = Vec::new();
+            for layout in demand.parameters(id).flatten() {
+                params.extend_from_slice(classes(&demand.leaves, &layout));
+            }
+            return Ok(Callee::Inline { params, returns });
         }
-        callees.push(match function.definition {
+        Ok(match function.definition {
             barb::Definition::Body(_) => {
+                let named = demand.named_params(id);
+                let named = borrow_parameters(&named);
                 let lowered = if uninhabited(program, function.result) {
                     machine.declare_never_named(name, &named)
                 } else {
@@ -545,11 +552,10 @@ fn declare(
                     .truncation(id)
                     .filter(|format| routines.truncates() && format.bits() <= routines.word())
                 {
-                    callees.push(Callee::Truncation {
+                    return Ok(Callee::Truncation {
                         format,
                         fallback: lowered,
                     });
-                    continue;
                 }
                 float_detected(facts, routines, id).map_or(Callee::Function(lowered), |float| {
                     let available =
@@ -587,21 +593,19 @@ fn declare(
             barb::Definition::External { symbol, .. } => {
                 if let Some(intrinsic) = program.intrinsic(id) {
                     let mut fail = || *too_long.get_or_insert_with(|| out_of_room(machine));
-                    callees.push(match intrinsic {
+                    return Ok(match intrinsic {
                         barb::Intrinsic::TooLong => Callee::TooLong(fail()),
                         barb::Intrinsic::AsLength => {
                             Callee::AsLength(routines.length().high.map(|most| (most, fail())))
                         }
                     });
-                    continue;
                 }
                 let outside = program.name(symbol);
                 let required = contract(program, routines, id)?;
                 // No reachable call gives bounds for this routine's parameters.
                 if !facts.is_called(id) {
-                    let fail = *never.get_or_insert_with(|| never_called(machine));
-                    callees.push(Callee::NeverCalled(fail));
-                    continue;
+                    let fail = *never.get_or_insert_with(|| exit_with(machine, "never.called", 70));
+                    return Ok(Callee::NeverCalled(fail));
                 }
                 let host_args = demand.host_arguments(id, &required)?;
                 provided(&required, &host_args, &returns, machine.word()).map_err(|error| {
@@ -635,30 +639,22 @@ fn declare(
                     routine: required,
                 }
             }
-        });
-    }
-    Ok(callees)
+        })
+    };
+    program.function_ids().map(declare_one).collect()
 }
 
 /// Declares a function that exits with status 2, as an allocation that is too
 /// large does.
 pub(super) fn out_of_room(machine: &mut Program) -> FunctionId {
-    let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
-    let fail = machine.declare_never("seq.too_long", &[]);
-    machine.define(fail, |b, _| {
-        let status = b.constant(Class::Word, 2);
-        b.call(exit, &[status]);
-    });
-    fail
+    exit_with(machine, "seq.too_long", 2)
 }
 
-/// Declares a function that exits with status 70. It only runs if the
-/// reachability analysis is wrong.
-fn never_called(machine: &mut Program) -> FunctionId {
+fn exit_with(machine: &mut Program, name: &str, status: u64) -> FunctionId {
     let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
-    let fail = machine.declare_never("never.called", &[]);
+    let fail = machine.declare_never(name, &[]);
     machine.define(fail, |b, _| {
-        let status = b.constant(Class::Word, 70);
+        let status = b.constant(Class::Word, status);
         b.call(exit, &[status]);
     });
     fail
@@ -687,19 +683,32 @@ fn below(b: &super::Builder, index: ValueId, len: ValueId) -> bool {
     matches!((most, least), (Some(most), Some(least)) if most < least)
 }
 
+/// Keep source positions even for erased and unused arguments. Intrinsics
+/// need argument shapes, but may have no inferred parameter bounds.
+fn parameter_layouts<'a>(
+    program: &'a barb::Program,
+    carries: &'a [Storage],
+    takes: &'a [bool],
+    id: barb::FnId,
+    bounds: impl Iterator<Item = barb::Bounds> + 'a,
+) -> impl Iterator<Item = Option<Carried>> + 'a {
+    program
+        .params(id)
+        .iter()
+        .zip(takes)
+        .zip(bounds)
+        .map(|((&ty, &used), bounds)| {
+            if used {
+                carries[ty.index()].representation(bounds)
+            } else {
+                None
+            }
+        })
+}
+
 impl Storage {
     fn carried(self) -> bool {
-        match self {
-            Self::Scalar
-            | Self::Exact
-            | Self::Cell(_)
-            | Self::Flat(_)
-            | Self::Seq(_)
-            | Self::Tagged(_)
-            | Self::Signed(_) => true,
-            Self::Erased => false,
-            Self::Undemanded => panic!("a lowered type must have been demanded"),
-        }
+        self.representation(barb::Bounds::ANY).is_some()
     }
 
     fn representation(self, bounds: barb::Bounds) -> Option<Carried> {
@@ -798,6 +807,17 @@ fn width(bounds: barb::Bounds) -> Class {
     } else {
         Class::Natural
     }
+}
+
+/// The non-recursive field of a sequence's push constructor.
+fn element_field(program: &barb::Program, id: barb::TypeId) -> Option<(barb::CtorId, usize)> {
+    let barb::TypeShape::Sequence {
+        push, recursive, ..
+    } = barb::type_shape(program, id)
+    else {
+        return None;
+    };
+    Some((push, 1 - recursive))
 }
 
 fn uninhabited(program: &barb::Program, id: barb::TypeId) -> bool {
@@ -1235,13 +1255,9 @@ impl Lowering<'_> {
 
     fn sequence_shape(&self, b: &mut super::Builder, ty: barb::TypeId) -> ShapeId {
         let owner = peeled(self.barb, ty).expect("a sequence is not cyclic");
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, owner)
-        else {
-            unreachable!("a sequence operation is of a sequence");
-        };
-        self.element_shape(b, push, usize::from(recursive == 0))
+        let (push, element) =
+            element_field(self.barb, owner).expect("a sequence operation is of a sequence");
+        self.element_shape(b, push, element)
     }
 
     fn fields_carried(&self, ctor: barb::CtorId) -> impl Iterator<Item = Option<Carried>> + '_ {
@@ -1252,24 +1268,18 @@ impl Lowering<'_> {
         width(self.facts.expression_bounds(id))
     }
 
-    fn function(&self, machine: &mut Program, id: barb::FnId) -> Result<(), String> {
-        let body = self
-            .barb
-            .function(id)
-            .body()
-            .expect("a function with a body");
-        let Some(into) = self.callees[id.index()].lowered_body() else {
-            unreachable!("only machine functions have bodies to lower");
-        };
+    fn function(
+        &self,
+        machine: &mut Program,
+        ids: FunctionIds,
+        body: barb::Body,
+    ) -> Result<(), String> {
+        let id = ids.source;
         let destination = self.return_destination(id);
         if let Some(plan) = self.loop_plan(id, body) {
-            let ids = FunctionIds {
-                source: id,
-                machine: into,
-            };
             self.looped(machine, ids, plan, &destination)?;
         } else {
-            machine.try_define(into, |b, params| {
+            machine.try_define(ids.machine, |b, params| {
                 let result = self.lower_function_result(b, id, body, params);
                 returned(b, result, &destination)
             })?;
@@ -1311,32 +1321,31 @@ impl Lowering<'_> {
         ReturnTo::Function(carried.map_or_else(Vec::new, |carried| self.classes(&carried).to_vec()))
     }
 
-    /// Maps the source parameters to the machine parameters, which are in the
-    /// same order. An erased or unused parameter has none, and a flat product
-    /// has one for each leaf.
+    fn parameter_layouts(&self, id: barb::FnId) -> impl Iterator<Item = Option<Carried>> {
+        parameter_layouts(
+            self.barb,
+            &self.carries,
+            &self.takes[id.index()],
+            id,
+            self.facts.parameter_bounds(id).iter().copied(),
+        )
+    }
+
     fn parameters(
         &self,
         b: &mut super::Builder,
         id: barb::FnId,
         params: &[ValueId],
     ) -> Vec<Option<LoweredValue>> {
-        let mut taken = params.iter().copied();
+        let mut remaining = params;
         let mut locals: Vec<_> = self
-            .barb
-            .params(id)
-            .iter()
+            .parameter_layouts(id)
             .zip(self.facts.parameter_bounds(id))
-            .zip(&self.takes[id.index()])
-            .map(|((ty, bounds), used)| {
-                (*used && self.carries[ty.index()].carried()).then(|| {
-                    let carried = self.carried(*ty, *bounds);
-                    let values: Vec<_> = self
-                        .classes(&carried)
-                        .iter()
-                        .map(|_| taken.next().expect("a parameter"))
-                        .collect();
-                    self.known_length(b, LoweredValue::of(carried, &values), *bounds)
-                })
+            .map(|(layout, &bounds)| {
+                let layout = layout?;
+                let (values, rest) = remaining.split_at(self.classes(&layout).len());
+                remaining = rest;
+                Some(self.known_length(b, LoweredValue::of(layout, values), bounds))
             })
             .collect();
         self.skip_misses(b, id, &mut locals);
@@ -1481,13 +1490,9 @@ impl Lowering<'_> {
 
     fn element_classes(&self, ty: barb::TypeId) -> Vec<Class> {
         let owner = peeled(self.barb, ty).expect("a sequence is not cyclic");
-        let barb::TypeShape::Sequence {
-            push, recursive, ..
-        } = barb::type_shape(self.barb, owner)
-        else {
+        let Some((push, element)) = element_field(self.barb, owner) else {
             return Vec::new();
         };
-        let element = usize::from(recursive == 0);
         let Some(carried) = self.field_carried(push, element) else {
             return Vec::new();
         };

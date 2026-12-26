@@ -1,8 +1,8 @@
 use super::{
     Binary, Builder, CellForm, CellLibrary, Chunks, Class, Exit, Helper, Inline, Known, Library,
     Offset, Op, Packed, Plan, Program, RegionId, SequenceLibrary, ShapeId, Shapes, Terminator,
-    Unit, ValueId, Width, Word, always_small, constant_factor, helper_for, managed, natural,
-    region, representation, sequence, word,
+    Unit, ValueId, Width, Word, always_small, helper_for, managed, natural, region, representation,
+    sequence, word,
 };
 use crate::ir::cell::{Built, CodeTag, Families, Family};
 use crate::ir::data_layout::{Chosen, StorageSite as Storage};
@@ -35,10 +35,6 @@ struct Piece<'a> {
 /// Slices appended to one list, one after another.
 struct PieceRun<'a> {
     pieces: Vec<Piece<'a>>,
-    /// The length before each piece but the first.
-    sums: Vec<ValueId>,
-    /// Which operations are the literals laid out between the appends.
-    known: Vec<usize>,
     /// How many operations the run takes up.
     ops: usize,
 }
@@ -76,11 +72,41 @@ impl Payload {
     const fn new(object: ValueId, offset: u64) -> Self {
         Self { object, offset }
     }
-}
 
-struct PackedField<'a> {
-    layout: &'a Packed,
-    index: u32,
+    /// Read a field as its source class. Claims for managed fields are
+    /// separate instructions.
+    fn load(self, b: &mut Builder, packed: &Packed, index: u32, class: Class) -> ValueId {
+        let Self { object, offset: at } = self;
+        let index = usize::try_from(index).expect("checked leaf index");
+        if let Some(value) = packed.read_stored(b, object, at, index) {
+            return value;
+        }
+        if packed.whole_child && index == 2 {
+            let offset = i32::try_from(at + packed.leaves[0].offset).expect("checked offset");
+            let child = b.load(Width::Word, object, Offset::Bytes(offset));
+            let child = b.convert(Class::Address, child);
+            return b.load(Width::Word, child, Offset::Words(sequence::HIGH));
+        }
+        let leaf = packed.leaves[index];
+        let represented = representation(class);
+        let Some(width) = leaf.width else {
+            // What takes no room can only be zero.
+            return b.constant(represented, 0);
+        };
+        let offset = i32::try_from(at + leaf.offset).expect("checked object layout");
+        // A leaf a load reads whole holds what was written there, which was
+        // of its class: read as that, nothing is taken off it.
+        if leaf.shift == 0 && leaf.mask.is_none() && matches!(represented, Class::Bounded(_)) {
+            return b.load_as(width, object, Offset::Bytes(offset), represented);
+        }
+        let value = b.load(width, object, Offset::Bytes(offset));
+        let value = leaf.unpacked(b, value);
+        if represented == Class::Word {
+            value
+        } else {
+            b.convert(represented, value)
+        }
+    }
 }
 
 /// What earlier instructions of a region left for later ones.
@@ -362,31 +388,22 @@ impl Pass<'_> {
         let shape = constructor.built.shape;
         let packed = self.shapes.packed(shape);
         let copy = self.new_cell(b, constructor);
-        let (from, to) = (
-            Payload::new(object, self.fields_at()),
-            Payload::new(copy, self.fields_at()),
-        );
+        let to = Payload::new(copy, self.fields_at());
         for unit in &packed.units {
             let class = match unit.width {
                 Width::Bits64 => Class::fixed(64),
                 _ => Class::Word,
             };
-            let at = |payload: Payload| {
-                let bytes = i32::try_from(payload.offset + unit.offset);
-                Offset::Bytes(bytes.expect("checked object layout"))
-            };
-            let held = b.load_as(unit.width, from.object, at(from), class);
-            b.store(unit.width, to.object, at(to), held);
+            let bytes = i32::try_from(to.offset + unit.offset).expect("checked object layout");
+            let at = Offset::Bytes(bytes);
+            let held = b.load_as(unit.width, object, at, class);
+            b.store(unit.width, copy, at, held);
         }
         let claims = self.cell_library().claims;
         for (index, &class) in self.source.shaped(shape).iter().enumerate() {
             if managed(class) {
                 let index = u32::try_from(index).expect("checked leaf index");
-                let field = PackedField {
-                    layout: packed,
-                    index,
-                };
-                let value = Self::load_leaf_as(b, class, to, field);
+                let value = to.load(b, packed, index, class);
                 claims.retain(b, super::super::packing::kind(class), value, None);
             }
         }
@@ -415,6 +432,12 @@ impl Pass<'_> {
     fn slice(&self, b: &mut Builder, slice: BufferSlice) -> BufferSlice {
         let [start, len] = [slice.start, slice.len].map(|id| word(b, self.value(id)));
         BufferSlice::new(self.value(slice.buffer), start, len)
+    }
+
+    fn bind(&self, old: &[ValueId], fresh: &[ValueId]) {
+        for (&old, &new) in old.iter().zip(fresh) {
+            self.mapped(old, new);
+        }
     }
 
     fn mapped(&self, old: ValueId, new: ValueId) {
@@ -659,8 +682,7 @@ impl Pass<'_> {
                 self.new_cell(b, constructor)
             }
         };
-        let fields = self.fields_at();
-        Self::store_leaves(b, Payload::new(object, fields), packed, claimed);
+        packed.write(b, object, self.fields_at(), claimed);
         self.tagged(b, object, constructor)
     }
 
@@ -776,12 +798,7 @@ impl Pass<'_> {
         let bytes = b.constant(Class::Word, size);
         let chunks = self.chunks.expect("region constructor");
         let object = b.call_one(chunks.allocate, &[bytes]);
-        Self::store_leaves(
-            b,
-            Payload::new(object, chunks.payload_offset),
-            packed,
-            fields,
-        );
+        packed.write(b, object, chunks.payload_offset, fields);
         object
     }
 
@@ -799,12 +816,6 @@ impl Pass<'_> {
         self.shapes.header.fields()
     }
 
-    /// Store each leaf of `packed` from `values`, the first `at` bytes past
-    /// `object`.
-    fn store_leaves(b: &mut Builder, payload: Payload, packed: &Packed, values: &[ValueId]) {
-        packed.write(b, payload.object, payload.offset, values);
-    }
-
     fn store_units<'u>(
         b: &mut Builder,
         Payload { object, offset: at }: Payload,
@@ -818,63 +829,6 @@ impl Pass<'_> {
         }
     }
 
-    /// Load leaf `index` of `packed`, the first `at` bytes past `object`,
-    /// as `old_result` is read. A caller-rooted cell field may be borrowed.
-    fn load_leaf(
-        &self,
-        b: &mut Builder,
-        old_result: ValueId,
-        payload: Payload,
-        field: PackedField<'_>,
-    ) -> ValueId {
-        Self::load_leaf_as(b, self.source.class(old_result), payload, field)
-    }
-
-    /// The leaf `index` of `packed`, `at` bytes past `object`, read as
-    /// `class`.
-    fn load_leaf_as(
-        b: &mut Builder,
-        class: Class,
-        Payload { object, offset: at }: Payload,
-        PackedField {
-            layout: packed,
-            index,
-        }: PackedField<'_>,
-    ) -> ValueId {
-        let index = usize::try_from(index).expect("checked leaf index");
-        if let Some(value) = packed.read_stored(b, object, at, index) {
-            return value;
-        }
-        if packed.whole_child && index == 2 {
-            let offset = i32::try_from(at + packed.leaves[0].offset).expect("checked offset");
-            let child = b.load(Width::Word, object, Offset::Bytes(offset));
-            let child = b.convert(Class::Address, child);
-            return b.load(Width::Word, child, Offset::Words(sequence::HIGH));
-        }
-        let leaf = packed.leaves[index];
-        let represented = representation(class);
-        let Some(width) = leaf.width else {
-            // What takes no room can only be zero.
-            return b.constant(represented, 0);
-        };
-        let offset = i32::try_from(at + leaf.offset).expect("checked object layout");
-        // A leaf a load reads whole holds what was written there, which was
-        // of its class: read as that, nothing is taken off it.
-        if leaf.shift == 0 && leaf.mask.is_none() && matches!(represented, Class::Bounded(_)) {
-            return b.load_as(width, object, Offset::Bytes(offset), represented);
-        }
-        let value = b.load(width, object, Offset::Bytes(offset));
-        let value = leaf.unpacked(b, value);
-        let value = if represented == Class::Word {
-            value
-        } else {
-            b.convert(represented, value)
-        };
-        // The claim a managed field's value holds is its own instruction.
-        let _ = class;
-        value
-    }
-
     /// Insert at either end, using a reservation if this is a counted
     /// write, starting one for a batch, or growing the buffer on demand.
     fn insert(
@@ -884,7 +838,7 @@ impl Pass<'_> {
         operands: crate::ir::Range,
         shape: ShapeId,
         result: ValueId,
-    ) -> Vec<ValueId> {
+    ) -> [ValueId; 2] {
         let BufferInsertion { slice, fields } = BufferInsertion::read(self.source.values(operands));
         let root = slice.buffer;
         let mut sequence = self.slice(b, slice);
@@ -924,7 +878,7 @@ impl Pass<'_> {
         unique: bool,
         element: sequence::Element<'_>,
         claimed: &[ValueId],
-    ) -> Vec<ValueId> {
+    ) -> [ValueId; 2] {
         let sequences = self.sequence_library();
         let packed = element.packed;
         match end {
@@ -934,7 +888,7 @@ impl Pass<'_> {
                     .form
                     .read(b, room, packed, front, self.shapes.header.word_bits());
                 element.form.write(b, at, packed, claimed);
-                vec![room, front]
+                [room, front]
             }
             End::Back => {
                 let [room, start, at] = if unique {
@@ -942,8 +896,8 @@ impl Pass<'_> {
                 } else {
                     sequences.after(b, element, sequence)
                 };
-                Self::store_leaves(b, Payload::new(at, 0), packed, claimed);
-                vec![room, start]
+                packed.write(b, at, 0, claimed);
+                [room, start]
             }
         }
     }
@@ -997,9 +951,8 @@ impl Pass<'_> {
         if self.unique.cleared.contains(&result) {
             return [owned, front];
         }
-        let payload = Payload::new(element, 0);
         if packed.has_stored() || kept.is_empty() {
-            Self::store_leaves(b, payload, packed, &claimed);
+            packed.write(b, element, 0, &claimed);
             return [owned, front];
         }
         self.store_kept(b, element, shape, kept, &claimed);
@@ -1286,7 +1239,7 @@ impl Pass<'_> {
         end: End,
         (shape, form): (ShapeId, super::ListForm),
         claimed: &[ValueId],
-    ) -> Vec<ValueId> {
+    ) -> [ValueId; 2] {
         let packed = self.shapes.packed(shape);
         self.record(b, Storage::ReservedWrite);
         let (front, at) = match end {
@@ -1299,7 +1252,7 @@ impl Pass<'_> {
         };
         let element = form.read(b, buffer, packed, at, self.shapes.header.word_bits());
         form.write(b, element, packed, claimed);
-        vec![buffer, front]
+        [buffer, front]
     }
 
     /// A fresh buffer of `count` copies of an element, as one fill: of a
@@ -1409,15 +1362,7 @@ impl Pass<'_> {
             let element = form.read(b, buffer, packed, start, self.shapes.header.word_bits());
             Payload::new(element, 0)
         };
-        self.load_leaf(
-            b,
-            old_result,
-            payload,
-            PackedField {
-                layout: packed,
-                index,
-            },
-        )
+        payload.load(b, packed, index, self.source.class(old_result))
     }
 
     fn cell_field(
@@ -1435,15 +1380,7 @@ impl Pass<'_> {
         } else {
             self.payload(b, cell)
         };
-        self.load_leaf(
-            b,
-            old_result,
-            payload,
-            PackedField {
-                layout: packed,
-                index,
-            },
-        )
+        payload.load(b, packed, index, self.source.class(old_result))
     }
 
     /// Walk one region, writing each instruction for the target, a claim
@@ -1498,18 +1435,13 @@ impl Pass<'_> {
                 return;
             }
         }
-        let fresh = self.op(b, *op, results);
-        for (&old, new) in results.iter().zip(fresh) {
-            self.mapped(old, new);
-        }
+        self.op(b, *op, results);
     }
 
     fn enter(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
         let old = self.source.region(region);
         b.ends(old.termination);
-        for (&old, &new) in self.source.values(old.params).iter().zip(params) {
-            self.mapped(old, new);
-        }
+        self.bind(self.source.values(old.params), params);
         self.free_unused(b, region);
     }
 
@@ -1543,11 +1475,9 @@ impl Pass<'_> {
             .iter()
             .find_map(|(op, results)| self.source.written_at(**op, results));
         b.in_place_of(place, |b| {
-            for &at in &run.known {
-                let (op, results) = ops[at];
-                let fresh = self.op(b, *op, results);
-                for (&old, new) in results.iter().zip(fresh) {
-                    self.mapped(old, new);
+            for &(op, results) in &ops[..run.ops] {
+                if matches!(op, Op::Known(_) | Op::Constant { .. }) {
+                    self.op(b, *op, results);
                 }
             }
             self.record_change(b, Storage::Join, run.pieces[0].values[0]);
@@ -1566,17 +1496,13 @@ impl Pass<'_> {
         }
         let mut run = PieceRun {
             pieces: vec![first],
-            sums: Vec::new(),
-            known: Vec::new(),
             ops: at,
         };
-        while let Some((piece, sum, known)) = self.next_piece(ops, &mut at, run.pieces.last()?)
+        while let Some(piece) = self.next_piece(ops, &mut at, run.pieces.last()?)
             && piece.values[3] != list
             && self.can_place(list, &piece)
         {
             run.pieces.push(piece);
-            run.sums.push(sum);
-            run.known.extend(known);
             run.ops = at;
         }
         // Two slices alone are joined by the routine, which is less code.
@@ -1584,18 +1510,16 @@ impl Pass<'_> {
         (run.pieces.len() > 1 && run.pieces.iter().take(2).any(is_short)).then_some(run)
     }
 
-    /// The append to what `last` made that `ops` has next, the sum that is
-    /// the length it appends at, and where the literals between are.
+    /// Skip literals and check the next append starts at the sum of the
+    /// lengths in the previous one.
     fn next_piece<'a>(
         &'a self,
         ops: &[(&Op, &'a [ValueId])],
         at: &mut usize,
         last: &Piece,
-    ) -> Option<(Piece<'a>, ValueId, Vec<usize>)> {
-        let mut known = Vec::new();
-        let mut skip = |at: &mut usize| {
+    ) -> Option<Piece<'a>> {
+        let skip = |at: &mut usize| {
             while let Some((Op::Known(_) | Op::Constant { .. }, _)) = ops.get(*at) {
-                known.push(*at);
                 *at += 1;
             }
         };
@@ -1622,7 +1546,7 @@ impl Pass<'_> {
             && piece.values[..2] == *last.results
             && piece.shape == last.shape
             && last.results.iter().all(|v| uses[v.index()] == 1);
-        follows.then_some((piece, sum, known))
+        follows.then_some(piece)
     }
 
     fn piece<'a>(&'a self, ops: &[(&Op, &'a [ValueId])], at: &mut usize) -> Option<Piece<'a>> {
@@ -1691,16 +1615,14 @@ impl Pass<'_> {
             .map(|piece| self.slice(b, BufferSlice::read(&piece.values[3..])))
             .collect();
         let mut length = base.len;
-        for (part, &sum) in parts.iter().zip(&run.sums) {
+        for (part, next) in parts.iter().zip(&run.pieces[1..]) {
             length = b.binary(Binary::Add, length, part.len);
-            self.mapped(sum, length);
+            self.mapped(next.values[2], length);
         }
         let element = self.element(first.values[0], first.shape);
         let out = s.place(b, element, base, &parts, End::Back);
         let last = &run.pieces[run.pieces.len() - 1];
-        for (&old, new) in last.results.iter().zip(out) {
-            self.mapped(old, new);
-        }
+        self.bind(last.results, &out);
         for piece in &run.pieces {
             let value = piece.values[3];
             if !piece.borrowed
@@ -2161,15 +2083,7 @@ impl Pass<'_> {
                     self.retained(b, class, again);
                 }
             } else {
-                let value = Self::load_leaf_as(
-                    b,
-                    class,
-                    payload,
-                    PackedField {
-                        layout: packed,
-                        index,
-                    },
-                );
+                let value = payload.load(b, packed, index, class);
                 let family = self.families.of_value(cell);
                 let child = self.families.child(family, shape, index);
                 self.release(b, class, value, (child, self.family_code(child)));
@@ -2270,6 +2184,85 @@ impl Pass<'_> {
         places.iter().map(head).collect()
     }
 
+    fn as_natural(&self, b: &mut Builder, old: ValueId) -> ValueId {
+        let value = self.value(old);
+        let class = self.source.class(old);
+        if class == Class::Natural {
+            return value;
+        }
+        let number = word(b, value);
+        if always_small(class, self.word_bits()) {
+            Library::small_word(b, number)
+        } else {
+            self.library
+                .promoted(b, self.library.require(Helper::FromWord), number)
+        }
+    }
+
+    fn natural_binary(
+        &self,
+        b: &mut Builder,
+        op: Binary,
+        left: ValueId,
+        right: ValueId,
+    ) -> ValueId {
+        let library = &self.library;
+        let a = self.value(left);
+        let function = || library.require(helper_for(op, right, &self.divisors));
+        match op {
+            Binary::Add => library.inline(b, Inline::Add, a, self.value(right)),
+            Binary::Sub | Binary::Monus => library.inline(b, Inline::Monus, a, self.value(right)),
+            Binary::Mul => {
+                let other = self.value(right);
+                for (factor, value) in [(right, a), (left, other)] {
+                    if let Some(&Word::Constant(n)) = self.divisors.get(&factor) {
+                        return library.scaled(b, a, other, value, n);
+                    }
+                }
+                library.product(b, a, other)
+            }
+            Binary::ShiftUp | Binary::ShiftDown => {
+                let by = self.as_natural(b, right);
+                let moved = b.call_one(function(), &[a, by]);
+                // Only the distance promoted for this call belongs to it.
+                let class = self.source.class(right);
+                if class != Class::Natural && !always_small(class, self.word_bits()) {
+                    library.release_value(b, by);
+                }
+                moved
+            }
+            Binary::Div | Binary::Mod if let Some(&known) = self.divisors.get(&right) => {
+                let divisor = match known {
+                    Word::Scalar(value) => word(b, self.value(value)),
+                    Word::Constant(value) => b.constant(Class::Word, value),
+                };
+                let small = self.remainder_class(op, known);
+                library.by_word(b, op, function(), a, divisor, small)
+            }
+            _ => b.call_one(function(), &[a, self.value(right)]),
+        }
+    }
+
+    /// A remainder below a nonzero divisor always fits an immediate if
+    /// the divisor is at most half a word.
+    fn remainder_class(&self, op: Binary, divisor: Word) -> Option<Class> {
+        if op != Binary::Mod {
+            return None;
+        }
+        let bound = match divisor {
+            Word::Constant(n) => n,
+            Word::Scalar(value) => {
+                let facts = self.source.class(value).facts()?;
+                if facts.low == 0 {
+                    return None;
+                }
+                facts.high?
+            }
+        };
+        let most = bound.checked_sub(1)?;
+        (most < self.library.half).then(|| Class::Bounded(barb::Bounds::new(0, Some(most))))
+    }
+
     /// What converting `value` to the class of `result` legalizes to.
     fn converted(&self, b: &mut Builder, value: ValueId, result: ValueId) -> ValueId {
         let class = self.source.class(result);
@@ -2287,19 +2280,8 @@ impl Pass<'_> {
                 b.fit_word(class, number)
             }
             _ if self.source.fitted.contains(&result) => b.fit_word(class, self.value(value)),
-            (Class::Natural, Class::Natural) | (Class::Cell(_), Class::Cell(_)) => {
-                self.value(value)
-            }
-            // A number narrower than half a word is an immediate.
-            (from, Class::Natural) if always_small(from, self.word_bits()) => {
-                let number = word(b, self.value(value));
-                Library::small_word(b, number)
-            }
-            (_, Class::Natural) => {
-                let number = word(b, self.value(value));
-                let from = self.library.require(Helper::FromWord);
-                self.library.promoted(b, from, number)
-            }
+            (Class::Cell(_), Class::Cell(_)) => self.value(value),
+            (_, Class::Natural) => self.as_natural(b, value),
             (Class::Natural, _) => {
                 let helper = self.library.require(Helper::ToWord);
                 let word = self.library.narrowed(b, helper, self.value(value));
@@ -2317,8 +2299,9 @@ impl Pass<'_> {
         clippy::too_many_lines,
         reason = "exhaustive operation dispatch keeps scalar cloning beside each representation rewrite"
     )]
-    pub(super) fn op(&self, b: &mut Builder, op: Op, results: &[ValueId]) -> Vec<ValueId> {
+    fn op(&self, b: &mut Builder, op: Op, results: &[ValueId]) {
         let v = |old| self.value(old);
+        let bind = |fresh: &[ValueId]| self.bind(results, fresh);
         let result_class = || self.source.class(results[0]);
         let one = match op {
             Op::Constant { .. } | Op::NaturalConstant(_) if result_class() == Class::Natural => {
@@ -2408,26 +2391,26 @@ impl Pass<'_> {
                 self.difference(b, runs, count, shape)
             }
             // What it holds is released after it, as after any last use.
-            Op::Keep { .. } => return Vec::new(),
+            Op::Keep { .. } => return,
             Op::Claim { value } => {
                 self.retained(b, self.source.class(value), value);
-                return Vec::new();
+                return;
             }
             Op::Release { value } => {
                 if self.reserved.transferred.take() != Some(value) {
                     self.release_value(b, value);
                 }
-                return Vec::new();
+                return;
             }
             Op::BufferPush { operands, shape } => {
-                return self.insert(b, End::Front, operands, shape, results[0]);
+                return bind(&self.insert(b, End::Front, operands, shape, results[0]));
             }
             Op::BufferAppend { operands, shape } => {
-                return self.insert(b, End::Back, operands, shape, results[0]);
+                return bind(&self.insert(b, End::Back, operands, shape, results[0]));
             }
             Op::BufferReplace { operands, shape } => {
                 let write = BufferReplacement::read(self.source.values(operands));
-                return self.replace(b, write, shape, results[0]).to_vec();
+                return bind(&self.replace(b, write, shape, results[0]));
             }
             Op::BufferMove { operands, shape } => {
                 let operands = self.source.values(operands);
@@ -2435,10 +2418,12 @@ impl Pass<'_> {
                 let sequence = self.slice(b, BufferSlice::read(operands));
                 let [from, count, to] = [3, 4, 5].map(|at| word(b, v(operands[at])));
                 let element = self.element(operands[0], shape);
-                return self
-                    .sequence_library()
-                    .move_within(b, element, sequence, BufferMove::new(from, count, to))
-                    .to_vec();
+                return bind(&self.sequence_library().move_within(
+                    b,
+                    element,
+                    sequence,
+                    BufferMove::new(from, count, to),
+                ));
             }
             Op::BufferReserve { operands, shape } => {
                 let operands = self.source.values(operands);
@@ -2446,9 +2431,7 @@ impl Pass<'_> {
                 let sequence = self.slice(b, BufferSlice::read(operands));
                 let count = word(b, v(operands[3]));
                 let element = self.element(operands[0], shape);
-                return self
-                    .reserve(b, operands[0], element, sequence, count, End::Back)
-                    .to_vec();
+                return bind(&self.reserve(b, operands[0], element, sequence, count, End::Back));
             }
             Op::BufferPrepend { operands, shape } | Op::BufferExtend { operands, shape } => {
                 let operands = self.source.values(operands);
@@ -2464,7 +2447,7 @@ impl Pass<'_> {
                 } else {
                     sequences.prepend(b, element, first, then)
                 };
-                return joined.to_vec();
+                return bind(&joined);
             }
             Op::BufferConcat {
                 operands,
@@ -2473,7 +2456,7 @@ impl Pass<'_> {
                 ..
             } => {
                 self.record(b, Storage::Concat);
-                return vec![self.concat(b, operands, shape, format.dynamic(), results[0])];
+                self.concat(b, operands, shape, format.dynamic(), results[0])
             }
             Op::BufferField {
                 buffer,
@@ -2487,75 +2470,9 @@ impl Pass<'_> {
                 shape,
                 index,
             ),
-            Op::Binary { op, left, right } if self.source.class(left) == Class::Natural => match op
-            {
-                Binary::Add => self.library.inline(b, Inline::Add, v(left), v(right)),
-                Binary::Sub | Binary::Monus => {
-                    self.library.inline(b, Inline::Monus, v(left), v(right))
-                }
-                Binary::Mul if let Some(scaled) = constant_factor(&self.divisors, left, right) => {
-                    self.library
-                        .scaled(b, v(left), v(right), v(scaled.other), scaled.factor)
-                }
-                Binary::Mul => self.library.product(b, v(left), v(right)),
-                Binary::ShiftUp | Binary::ShiftDown => {
-                    let function = self.library.require(helper_for(op, right, &self.divisors));
-                    // A distance read as a natural here is this call's own,
-                    // and let go after it.
-                    let (by, own) = match self.source.class(right) {
-                        Class::Natural => (v(right), false),
-                        class if always_small(class, self.word_bits()) => {
-                            let number = word(b, v(right));
-                            (Library::small_word(b, number), false)
-                        }
-                        _ => {
-                            let from = self.library.require(Helper::FromWord);
-                            let number = word(b, v(right));
-                            (self.library.promoted(b, from, number), true)
-                        }
-                    };
-                    let moved = b.call_one(function, &[v(left), by]);
-                    if own {
-                        self.library.release_value(b, by);
-                    }
-                    moved
-                }
-                _ => {
-                    let function = self.library.require(helper_for(op, right, &self.divisors));
-                    let divisor = match self.divisors.get(&right) {
-                        Some(&Word::Scalar(value)) if matches!(op, Binary::Div | Binary::Mod) => {
-                            word(b, v(value))
-                        }
-                        Some(&Word::Constant(value)) if matches!(op, Binary::Div | Binary::Mod) => {
-                            b.constant(Class::Word, value)
-                        }
-                        _ => v(right),
-                    };
-                    if matches!(op, Binary::Div | Binary::Mod) && self.divisors.contains_key(&right)
-                    {
-                        // A remainder is below a divisor that is not
-                        // zero: where every divisor is no more than half
-                        // a word, it is an immediate.
-                        let most = match self.divisors[&right] {
-                            Word::Constant(value) => value.checked_sub(1),
-                            Word::Scalar(value) => self
-                                .source
-                                .class(value)
-                                .facts()
-                                .filter(|facts| facts.low > 0)
-                                .and_then(|facts| facts.high)
-                                .map(|high| high - 1),
-                        };
-                        let small = most
-                            .filter(|&most| op == Binary::Mod && most < self.library.half)
-                            .map(|most| Class::Bounded(barb::Bounds::new(0, Some(most))));
-                        self.library
-                            .by_word(b, op, function, v(left), divisor, small)
-                    } else {
-                        b.call_one(function, &[v(left), divisor])
-                    }
-                }
-            },
+            Op::Binary { op, left, right } if self.source.class(left) == Class::Natural => {
+                self.natural_binary(b, op, left, right)
+            }
             Op::Binary { op, left, right } => b.binary_at(result_class(), op, v(left), v(right)),
             Op::Float { float, operands } => {
                 let operands = self.values(self.source.values(operands));
@@ -2570,7 +2487,7 @@ impl Pass<'_> {
                 let operands = self.values(self.source.values(operands));
                 match b.block(block, &operands) {
                     Some(index) => index,
-                    None => return Vec::new(),
+                    None => return,
                 }
             }
             // A shift is never over a natural, so there is no helper for it
@@ -2610,7 +2527,7 @@ impl Pass<'_> {
                 value,
             } => {
                 b.store(width, v(address), offset, v(value));
-                return Vec::new();
+                return;
             }
             Op::Call {
                 function,
@@ -2621,16 +2538,17 @@ impl Pass<'_> {
                     && self.byte_borrows.contains(*result)
                 {
                     let data = v(self.source.values(operands)[0]);
-                    return vec![super::super::data_layout::ByteView::slice_base(b, data)];
+                    super::super::data_layout::ByteView::slice_base(b, data)
+                } else {
+                    return bind(&self.call(b, function, self.source.values(operands), results));
                 }
-                return self.call(b, function, self.source.values(operands), results);
             }
             Op::If {
                 condition,
                 then_region,
                 else_region,
             } => {
-                return self.branch(b, condition, [then_region, else_region], results);
+                return bind(&self.branch(b, condition, [then_region, else_region], results));
             }
             Op::Loop { initial, body } => {
                 let initial_roots = initial;
@@ -2652,11 +2570,11 @@ impl Pass<'_> {
                 let roots = self.source.values(initial_roots);
                 let initial = self.owned_on_entry(roots, b, body, initial);
                 let initial = self.reserved_on_entry(roots, b, body, initial);
-                return b.loop_(&initial, &self.classes(results), |b, params| {
+                return bind(&b.loop_(&initial, &self.classes(results), |b, params| {
                     self.region(b, body, params);
-                });
+                }));
             }
         };
-        vec![one]
+        self.mapped(results[0], one);
     }
 }
