@@ -82,30 +82,12 @@ impl Specializer<'_> {
                 kind: ExprKind::Local(local),
             };
             if let Some(start) = start {
-                let low = self.natural_numeral(
-                    module,
-                    span,
-                    IntegerLiteral {
-                        magnitude: start.magnitude.clone(),
-                        sign: start.sign,
-                        notation: start.notation,
-                    },
-                    ty,
-                )?;
+                let low = self.natural_numeral(module, span, start.clone(), ty)?;
                 row.tests
                     .push(self.at_most(site, low, subject.clone(), ty)?);
             }
             if let Some(end) = end {
-                let high = self.natural_numeral(
-                    module,
-                    span,
-                    IntegerLiteral {
-                        magnitude: end.magnitude.clone(),
-                        sign: end.sign,
-                        notation: end.notation,
-                    },
-                    ty,
-                )?;
+                let high = self.natural_numeral(module, span, end.clone(), ty)?;
                 row.tests.push(self.at_most(site, subject, high, ty)?);
             }
             return Ok(Pattern::Bind(local));

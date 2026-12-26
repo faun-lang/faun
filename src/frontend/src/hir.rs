@@ -4,6 +4,7 @@
 //! within its clause. The identity of a site doesn't depend on its span, which
 //! is for errors.
 
+pub use crate::literal::Bound;
 use crate::literal::{Notation, Sign};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
@@ -318,13 +319,6 @@ impl Sites {
             kind,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Bound {
-    pub magnitude: BigUint,
-    pub sign: Sign,
-    pub notation: Notation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

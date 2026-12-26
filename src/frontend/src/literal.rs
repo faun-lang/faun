@@ -44,8 +44,11 @@ impl From<bool> for Notation {
     }
 }
 
-pub(crate) struct IntegerLiteral {
-    pub(crate) magnitude: num_bigint::BigUint,
-    pub(crate) sign: Sign,
-    pub(crate) notation: Notation,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bound {
+    pub magnitude: num_bigint::BigUint,
+    pub sign: Sign,
+    pub notation: Notation,
 }
+
+pub(crate) use Bound as IntegerLiteral;
