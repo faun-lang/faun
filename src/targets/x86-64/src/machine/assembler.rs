@@ -12,8 +12,8 @@ use faun_machine::targets::code::Code;
 use super::contents::{Contents, Known};
 use super::{
     Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, Constants, FloatTest,
-    FrameSlot, IndexedAddress, Inst, Label, Lanes, Memory, MemoryWidth, Packed, Reg, RegisterWidth,
-    ScanDirection, ShiftDirection, StringMove,
+    FrameSlot, Inst, Label, Lanes, Memory, MemoryWidth, Packed, Reg, RegisterWidth, ScanDirection,
+    ShiftDirection, StringMove,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -213,75 +213,21 @@ impl Assembler {
         self.push(Inst::MoveImmediate64 { dst, value });
     }
 
-    pub(crate) fn load_indexed(
-        &mut self,
-        width: MemoryWidth,
-        dst: Reg,
-        address: IndexedAddress,
-        displacement: i32,
-    ) {
-        let IndexedAddress { base, index, scale } = address;
-        self.push(Inst::LoadIndexed {
-            width,
-            dst,
-            base,
-            index,
-            scale,
-            displacement,
-        });
+    pub(crate) fn load(&mut self, width: MemoryWidth, dst: Reg, from: impl Into<Memory>) {
+        let from = from.into();
+        self.push(Inst::Load { width, dst, from });
     }
 
-    pub(crate) fn load(&mut self, width: MemoryWidth, dst: Reg, base: Reg, displacement: i32) {
-        self.push(Inst::Load {
-            width,
-            dst,
-            base,
-            displacement,
-        });
+    pub(crate) fn store(&mut self, width: MemoryWidth, src: Reg, to: impl Into<Memory>) {
+        let to = to.into();
+        self.push(Inst::Store { width, src, to });
     }
 
-    pub(crate) fn store_indexed(
-        &mut self,
-        width: MemoryWidth,
-        src: Reg,
-        address: IndexedAddress,
-        displacement: i32,
-    ) {
-        let IndexedAddress { base, index, scale } = address;
-        self.push(Inst::StoreIndexed {
-            width,
-            src,
-            base,
-            index,
-            scale,
-            displacement,
-        });
-    }
-
-    pub(crate) fn store_immediate(
-        &mut self,
-        width: MemoryWidth,
-        address: Address,
-        displacement: i32,
-        immediate: i32,
-    ) {
-        let Address { base, index, scale } = address;
+    pub(crate) fn store_immediate(&mut self, width: MemoryWidth, to: Address, immediate: i32) {
         self.push(Inst::StoreImmediate {
             width,
-            base,
-            index,
-            scale,
-            displacement,
+            to,
             immediate,
-        });
-    }
-
-    pub(crate) fn store(&mut self, width: MemoryWidth, src: Reg, base: Reg, displacement: i32) {
-        self.push(Inst::Store {
-            width,
-            src,
-            base,
-            displacement,
         });
     }
 
@@ -420,31 +366,18 @@ impl Assembler {
         float: barb::float::Float,
         dst: Reg,
         left: Reg,
-        address: Address,
-        displacement: i32,
+        from: Address,
     ) {
         self.push(Inst::FloatLoad {
             float,
             dst,
             left,
-            address,
-            displacement,
+            from,
         });
     }
 
-    pub(crate) fn float_compare_load(
-        &mut self,
-        left: Reg,
-        address: Address,
-        displacement: i32,
-        bits: u16,
-    ) {
-        self.push(Inst::FloatCompareLoad {
-            left,
-            address,
-            displacement,
-            bits,
-        });
+    pub(crate) fn float_compare_load(&mut self, left: Reg, from: Address, bits: u16) {
+        self.push(Inst::FloatCompareLoad { left, from, bits });
     }
 
     pub(crate) fn float_with_constant(
@@ -522,11 +455,11 @@ impl Assembler {
     }
 
     pub(crate) fn load_slot(&mut self, dst: Reg, slot: FrameSlot) {
-        self.push(Inst::LoadFrame { dst, slot });
+        self.load(MemoryWidth::Word, dst, slot);
     }
 
     pub(crate) fn store_slot(&mut self, src: Reg, slot: FrameSlot) {
-        self.push(Inst::StoreFrame { src, slot });
+        self.store(MemoryWidth::Word, src, slot);
     }
 
     pub(crate) fn open_frame(&mut self, slots: u32) {
@@ -550,47 +483,19 @@ impl Assembler {
         });
     }
 
-    /// Writes `dst = base + index + plus` without changing the flags.
-    pub(crate) fn add3(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32) {
-        let (base, index) = match index {
-            // `rsp` cannot be an index, so it must be the base.
-            Some(Reg::Rsp) => (Reg::Rsp, Some(base)),
-            // An address with `rbp` or `r13` as its base always has a
-            // displacement, even of zero. With the other register as its base
-            // it is shorter.
-            Some(other) if base != Reg::Rsp && plus == 0 && base.low() == 5 && other.low() != 5 => {
-                (other, Some(base))
-            }
-            _ => (base, index),
-        };
-        self.push(Inst::Add3 {
+    /// Sets `dst` to the 64-bit sum without changing the flags.
+    pub(crate) fn lea(&mut self, dst: Reg, sum: Address) {
+        self.push(Inst::Lea {
             dst,
-            base,
-            index,
-            plus,
+            sum: sum.shortest(),
             width: RegisterWidth::Word,
         });
     }
 
-    pub(crate) fn scaled_add(
-        &mut self,
-        dst: Reg,
-        address: IndexedAddress,
-        plus: i32,
-        width: RegisterWidth,
-    ) {
-        self.push(Inst::ScaledAdd {
-            dst,
-            address,
-            plus,
-            width,
-        });
-    }
-
-    /// Writes `dst = base + index + plus` for numbers of `bits`. For 32 or
-    /// fewer, this clears the high half of `dst`, as `add` does.
-    pub(crate) fn sum(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32, bits: u16) {
-        self.add3(dst, base, index, plus);
+    /// Sets `dst` to the sum of numbers of `bits`, without changing the flags.
+    /// For 32 or fewer, this clears the high half of `dst`, as `add` does.
+    pub(crate) fn sum(&mut self, dst: Reg, sum: Address, bits: u16) {
+        self.lea(dst, sum);
         if bits <= 32 {
             self.narrow(dst, 32);
         }
@@ -630,7 +535,7 @@ impl Assembler {
         }
         self.load_thread(dst, 0);
         if offset != 0 {
-            self.add3(dst, dst, None, offset);
+            self.lea(dst, Address::at(dst, offset));
         }
         self.contents.set(dst, Some(known));
     }
@@ -683,18 +588,35 @@ mod tests {
         let program = builder.finish().unwrap();
         assert_eq!(
             program.instructions(),
-            &[Inst::LoadFrame {
+            &[Inst::Load {
+                width: MemoryWidth::Word,
                 dst: Reg::Rax,
-                slot
+                from: Memory::Frame(slot),
             }]
         );
     }
 
     #[test]
     fn rejects_unencodable_frame_slot() {
-        let mut builder = Assembler::default();
-        builder.load_slot(Reg::Rax, FrameSlot::at(u32::MAX));
-        let error = builder.finish().unwrap_err();
-        assert!(error.contains("past the 4 GiB frame limit"), "{error}");
+        // The offset of the last slot is the largest multiple of eight that
+        // is positive as a signed 32-bit number.
+        let last = 0x7FFF_FFF8 / 8;
+        let load = |slot| {
+            let mut builder = Assembler::default();
+            builder.load_slot(Reg::Rax, FrameSlot::at(slot));
+            builder.finish()
+        };
+        assert!(load(last).is_ok());
+        let error = load(last + 1).unwrap_err();
+        assert!(error.contains("past the 2 GiB frame limit"), "{error}");
+
+        let open = |slots| {
+            let mut builder = Assembler::default();
+            builder.open_frame(slots);
+            builder.finish()
+        };
+        assert!(open(last).is_ok());
+        let error = open(last + 1).unwrap_err();
+        assert!(error.contains("a frame over 2 GiB"), "{error}");
     }
 }

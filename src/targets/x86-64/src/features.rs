@@ -4,7 +4,7 @@
 use faun_machine::ir::DataId;
 
 use crate::machine::Assembler;
-use crate::machine::{Alu, Condition, MemoryWidth, Reg};
+use crate::machine::{Address, Alu, Condition, MemoryWidth, Reg};
 
 /// A microarchitecture level of the x86-64 psABI.
 ///
@@ -90,6 +90,6 @@ pub(crate) fn detect_fma(asm: &mut Assembler, slot: DataId) {
     asm.jump_if(Condition::NotEqual, done);
     asm.load_data_address(Reg::Rcx, slot);
     asm.mov_imm32(Reg::Rax, 1);
-    asm.store(MemoryWidth::Byte, Reg::Rax, Reg::Rcx, 0);
+    asm.store(MemoryWidth::Byte, Reg::Rax, Address::at(Reg::Rcx, 0));
     asm.bind(done);
 }

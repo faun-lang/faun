@@ -14,7 +14,7 @@
 
 use crate::linux::system::SYS_EXIT;
 use crate::machine::Assembler;
-use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth};
+use crate::machine::{Address, Alu, Condition, MemoryWidth, Reg, RegisterWidth};
 use crate::system::Builder;
 use faun_machine::ir::Width;
 use faun_regalloc::registers::VReg;
@@ -264,7 +264,7 @@ pub(crate) fn make_child_calls(asm: &mut Assembler) {
             .step_by(8)
             .zip([Reg::Rax, Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::R10, Reg::R9])
     {
-        asm.load(MemoryWidth::Word, register, Reg::R8, offset);
+        asm.load(MemoryWidth::Word, register, Address::at(Reg::R8, offset));
     }
     asm.alu_immediate(Alu::Add, Reg::R8, 48, 64);
     asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
@@ -274,7 +274,7 @@ pub(crate) fn make_child_calls(asm: &mut Assembler) {
     asm.jump_if(Condition::NotSign, next);
     asm.alu(Alu::Test, Reg::R9, Reg::R9, 64);
     asm.jump_if(Condition::Equal, next);
-    asm.store(MemoryWidth::Word, Reg::Rax, Reg::R9, 0);
+    asm.store(MemoryWidth::Word, Reg::Rax, Address::at(Reg::R9, 0));
     asm.mov_reg(Reg::Rdi, Reg::Rax, RegisterWidth::Word);
     asm.materialize(Reg::Rax, SYS_EXIT);
     asm.syscall();

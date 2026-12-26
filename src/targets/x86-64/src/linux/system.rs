@@ -11,7 +11,7 @@
 
 use crate::linux::{child, start, threads, vdso};
 use crate::machine::Assembler;
-use crate::machine::{MemoryWidth, Reg};
+use crate::machine::{Address, MemoryWidth, Reg};
 use crate::system::{Builder, FMA, ProgramUses, Raw, Routines, Selection, System};
 use faun_machine::ir::{DataId, Program, Width};
 use faun_regalloc::registers::VReg;
@@ -133,7 +133,7 @@ impl System for Linux {
         }
         if let Some(slot) = self.arguments {
             asm.load_data_address(Reg::Rax, slot);
-            asm.store(MemoryWidth::Word, Reg::Rsp, Reg::Rax, 0);
+            asm.store(MemoryWidth::Word, Reg::Rsp, Address::at(Reg::Rax, 0));
         }
         if let Some(slot) = self.vdso {
             vdso::find_vdso_clock(asm, slot);

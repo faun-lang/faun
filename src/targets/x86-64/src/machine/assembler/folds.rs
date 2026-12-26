@@ -25,7 +25,7 @@ use faun_regalloc::RegSet;
 
 use super::Assembler;
 use crate::machine::{
-    Address, Against, Alu, Condition, Inst, Label, Memory, MemoryWidth, Narrowing, Reg,
+    Address, Against, Alu, Condition, Index, Inst, Label, Memory, MemoryWidth, Narrowing, Reg,
     RegisterWidth, ShiftDirection,
 };
 
@@ -61,7 +61,7 @@ impl Assembler {
         let Some(plus) = self.take_constant(src, bits) else {
             return false;
         };
-        self.sum(dst, base, None, plus, bits);
+        self.sum(dst, Address::at(base, plus), bits);
         true
     }
 
@@ -74,21 +74,22 @@ impl Assembler {
             return false;
         };
         let src = self.take_copied(dst).unwrap_or(dst);
-        self.push(match immediate {
-            3 | 5 | 9 => Inst::Scale {
-                dst,
-                src,
-                times: u8::try_from(immediate).expect("a small multiplier"),
-                plus: 0,
-                bits,
-            },
-            _ => Inst::MultiplyImmediate {
+        // `src * 5` is `src + src * 4`.
+        let scale = match immediate {
+            3 => Some(1),
+            5 => Some(2),
+            9 => Some(3),
+            _ => None,
+        };
+        match scale {
+            Some(scale) => self.sum(dst, Address::at(src, 0).indexed(src, scale), bits),
+            None => self.push(Inst::MultiplyImmediate {
                 dst,
                 src,
                 immediate,
                 bits,
-            },
-        });
+            }),
+        }
         true
     }
 
@@ -97,10 +98,9 @@ impl Assembler {
         &mut self,
         width: MemoryWidth,
         src: Reg,
-        address: Address,
-        displacement: i32,
+        to: Address,
     ) -> bool {
-        if address.registers().contains(src) {
+        if to.registers().contains(src) {
             return false;
         }
         let bits = match width {
@@ -110,7 +110,7 @@ impl Assembler {
         let Some(immediate) = self.take_constant(src, bits) else {
             return false;
         };
-        self.store_immediate(width, address, displacement, immediate);
+        self.store_immediate(width, to, immediate);
         true
     }
 
@@ -189,17 +189,22 @@ impl Assembler {
     /// Adds a constant to the product that the last instruction wrote to
     /// `dst`, if that instruction can also add.
     fn add_to_scale(&mut self, dst: Reg, constant: i32, bits: u16) -> bool {
-        if let Some(Inst::Scale {
+        if let Some(Inst::Lea {
             dst: product,
-            plus,
-            bits: scaled,
-            ..
+            sum:
+                Address {
+                    base,
+                    index: Some(Index { reg, scale: 1.. }),
+                    displacement,
+                },
+            width,
         }) = self.last_mut()
             && *product == dst
-            && *scaled == bits
-            && let Some(sum) = plus.checked_add(constant)
+            && base == reg
+            && *width == RegisterWidth::of(bits)
+            && let Some(sum) = displacement.checked_add(constant)
         {
-            *plus = sum;
+            *displacement = sum;
             return true;
         }
         false
@@ -209,10 +214,10 @@ impl Assembler {
 /// Loads.
 impl Assembler {
     /// Removes the load that wrote a float of `bits` to `loaded`, and returns
-    /// the address and displacement it read.
-    pub(crate) fn fold_float_load(&mut self, loaded: Reg, bits: u16) -> Option<(Address, i32)> {
+    /// the address it read.
+    pub(crate) fn fold_float_load(&mut self, loaded: Reg, bits: u16) -> Option<Address> {
         let load = Load::find(loaded, self.code.since_label())?;
-        let Memory::At(address, displacement) = load.memory else {
+        let Memory::At(address) = load.memory else {
             return None;
         };
         let holds_float = match load.width {
@@ -224,7 +229,7 @@ impl Assembler {
             return None;
         }
         self.remove(load.at);
-        Some((address, displacement))
+        Some(address)
     }
 
     /// Compares a number in memory with `against`, if a load wrote the number
@@ -290,7 +295,7 @@ impl Assembler {
                     *bits = 32;
                     return;
                 }
-                Some(Inst::Add3 { dst, width, .. }) if *dst == target => {
+                Some(Inst::Lea { dst, width, .. }) if *dst == target => {
                     *width = RegisterWidth::Low32;
                     return;
                 }
@@ -323,7 +328,7 @@ impl Assembler {
             && by == 1
             && let Some(src) = self.take_copied(dst)
         {
-            self.sum(dst, src, Some(src), 0, bits);
+            self.sum(dst, Address::at(src, 0).indexed(src, 0), bits);
             return;
         }
         self.push(Inst::Shift {
@@ -358,7 +363,7 @@ impl Assembler {
         {
             self.remove_last();
             self.remove_last();
-            self.add3(dst, src, None, plus);
+            self.lea(dst, Address::at(src, plus));
         }
     }
 
@@ -596,39 +601,10 @@ impl Load {
 /// Returns what a load into `loaded` read, or `None` for any other
 /// instruction.
 fn memory_loaded(inst: &Inst, loaded: Reg) -> Option<(MemoryWidth, Memory)> {
-    let (dst, width, memory) = match *inst {
-        Inst::LoadFrame { dst, slot } => (dst, MemoryWidth::Word, Memory::Frame(slot)),
-        Inst::Load {
-            width,
-            dst,
-            base,
-            displacement,
-        } => {
-            let address = Address {
-                base,
-                index: None,
-                scale: 0,
-            };
-            (dst, width, Memory::At(address, displacement))
-        }
-        Inst::LoadIndexed {
-            width,
-            dst,
-            base,
-            index,
-            scale,
-            displacement,
-        } => {
-            let address = Address {
-                base,
-                index: Some(index),
-                scale,
-            };
-            (dst, width, Memory::At(address, displacement))
-        }
-        _ => return None,
-    };
-    (dst == loaded).then_some((width, memory))
+    match *inst {
+        Inst::Load { width, dst, from } if dst == loaded => Some((width, from)),
+        _ => None,
+    }
 }
 
 /// Returns the register and the constant, if all `inst` does is add a constant
@@ -648,13 +624,16 @@ fn constant_added(inst: &Inst) -> Option<(Reg, i32)> {
             bits: 64,
         } => Some((dst, immediate.checked_neg()?)),
         Inst::Increment { dst } => Some((dst, 1)),
-        Inst::Add3 {
+        Inst::Lea {
             dst,
-            base,
-            index: None,
-            plus,
+            sum:
+                Address {
+                    base,
+                    index: None,
+                    displacement,
+                },
             width: RegisterWidth::Word,
-        } if dst == base => Some((dst, plus)),
+        } if dst == base => Some((dst, displacement)),
         _ => None,
     }
 }
@@ -689,7 +668,7 @@ fn nonzero_by_flags(insts: &[Inst], reg: Reg, tested: u16) -> Option<Condition> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::{FrameSlot, IndexedAddress};
+    use crate::machine::FrameSlot;
 
     /// The instructions that `write` leaves.
     fn written(write: impl FnOnce(&mut Assembler)) -> Vec<Inst> {
@@ -790,10 +769,11 @@ mod tests {
         assert!(!builder.fold_sum(Reg::Rax, rcx, rcx, 64));
         assert!(!builder.fold_alu_immediate(Alu::Add, rcx, rcx, 64));
         assert!(!builder.fold_multiply_immediate(rcx, rcx, 64));
-        for (base, index) in [(rcx, None), (Reg::Rax, Some(rcx))] {
-            let scale = 0;
-            let address = Address { base, index, scale };
-            assert!(!builder.fold_store_immediate(MemoryWidth::Word, rcx, address, 0));
+        for to in [
+            Address::at(rcx, 0),
+            Address::at(Reg::Rax, 0).indexed(rcx, 0),
+        ] {
+            assert!(!builder.fold_store_immediate(MemoryWidth::Word, rcx, to));
         }
         assert_eq!(builder.finish().unwrap().instructions().len(), 1);
     }
@@ -816,12 +796,7 @@ mod tests {
         let stored = |width| {
             let mut builder = Assembler::default();
             builder.mov_imm32(Reg::Rdx, u32::MAX);
-            let address = Address {
-                base: Reg::Rcx,
-                index: None,
-                scale: 0,
-            };
-            builder.fold_store_immediate(width, Reg::Rdx, address, 0)
+            builder.fold_store_immediate(width, Reg::Rdx, Address::at(Reg::Rcx, 0))
         };
         assert!(stored(MemoryWidth::Bits32));
         assert!(!stored(MemoryWidth::Word));
@@ -936,7 +911,7 @@ mod tests {
     fn narrows_a_sum_only_where_it_was_just_made() {
         let narrowed = |dst, bits, labelled: bool| {
             let mut b = Assembler::default();
-            b.add3(Reg::Rax, Reg::Rcx, Some(Reg::Rdx), 0);
+            b.lea(Reg::Rax, Address::at(Reg::Rcx, 0).indexed(Reg::Rdx, 0));
             if labelled {
                 let label = b.label();
                 b.bind(label);
@@ -985,11 +960,7 @@ mod tests {
 
     #[test]
     fn a_store_takes_the_place_of_its_constant_unless_a_jump_skips_it() {
-        let address = Address {
-            base: Reg::Rcx,
-            index: None,
-            scale: 0,
-        };
+        let address = Address::at(Reg::Rcx, 24);
         for skipped in [false, true] {
             let mut a = Assembler::default();
             let [head, store] = [a.label(), a.label()];
@@ -998,7 +969,7 @@ mod tests {
             if skipped {
                 a.bind(store);
             }
-            let folded = a.fold_store_immediate(MemoryWidth::Byte, Reg::Rdx, address, 24);
+            let folded = a.fold_store_immediate(MemoryWidth::Byte, Reg::Rdx, address);
             assert_eq!(folded, !skipped);
             assert_eq!(a.code.position(head), Some(0));
             assert_eq!(a.code.insts().len(), 1);
@@ -1146,13 +1117,7 @@ mod tests {
                 left: Reg::Xmm1,
                 right: Some(Reg::Xmm0),
             });
-            builder.push(Inst::Add3 {
-                dst: address,
-                base: Reg::Rdx,
-                index: None,
-                plus: 8,
-                width: RegisterWidth::Word,
-            });
+            builder.lea(address, Address::at(Reg::Rdx, 8));
             builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 32);
             assert_eq!(builder.drop_zero_test(Reg::Rax, 32), dropped);
         }
@@ -1219,7 +1184,7 @@ mod tests {
         assert!(matches!(
             program.instructions(),
             [
-                Inst::StoreFrame { src: Reg::R14, .. },
+                Inst::Store { src: Reg::R14, .. },
                 Inst::AluImmediate {
                     op: Alu::Subtract,
                     immediate: 1,
@@ -1227,7 +1192,7 @@ mod tests {
                 },
                 Inst::PushImmediate(1),
                 Inst::Pop { dst: Reg::R10 },
-                Inst::StoreFrame { src: Reg::R10, .. },
+                Inst::Store { src: Reg::R10, .. },
             ]
         ));
     }
@@ -1335,88 +1300,59 @@ mod tests {
     #[test]
     fn word_compare_reads_capacity_through_the_memory_operand() {
         let mut builder = Assembler::default();
-        builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 16);
-        builder.add3(Reg::Rcx, Reg::Rsi, Some(Reg::Rdx), 0);
+        builder.load(MemoryWidth::Word, Reg::Rax, Address::at(Reg::Rdi, 16));
+        builder.lea(Reg::Rcx, Address::at(Reg::Rsi, 0).indexed(Reg::Rdx, 0));
         assert!(builder.fold_compared_load(Reg::Rax, Against::Left(Reg::Rcx), 64));
         let program = builder.finish().unwrap();
-        assert!(matches!(
-            program.instructions(),
-            [
-                Inst::Add3 { dst: Reg::Rcx, .. },
-                Inst::CompareMemory {
-                    width: MemoryWidth::Word,
-                    memory: Memory::At(
-                        Address {
-                            base: Reg::Rdi,
-                            index: None,
-                            ..
-                        },
-                        16
-                    ),
-                    against: Against::Left(Reg::Rcx),
-                }
-            ]
-        ));
+        let compare = Inst::CompareMemory {
+            width: MemoryWidth::Word,
+            memory: Address::at(Reg::Rdi, 16).into(),
+            against: Against::Left(Reg::Rcx),
+        };
+        assert_eq!(program.instructions()[1..], [compare]);
     }
 
     #[test]
     fn word_compare_keeps_read_if_address_changes() {
         let mut builder = Assembler::default();
-        builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 16);
-        builder.add3(Reg::Rdi, Reg::Rsi, Some(Reg::Rdx), 0);
+        builder.load(MemoryWidth::Word, Reg::Rax, Address::at(Reg::Rdi, 16));
+        builder.lea(Reg::Rdi, Address::at(Reg::Rsi, 0).indexed(Reg::Rdx, 0));
         assert!(!builder.fold_compared_load(Reg::Rax, Against::Left(Reg::Rdi), 64));
         let program = builder.finish().unwrap();
         assert!(matches!(
             program.instructions(),
-            [Inst::Load { .. }, Inst::Add3 { .. }]
+            [Inst::Load { .. }, Inst::Lea { .. }]
         ));
     }
 
     #[test]
     fn float_reads_loaded_operands_where_they_are() {
-        let cell = IndexedAddress {
-            base: Reg::Rdi,
-            index: Reg::R9,
-            scale: 3,
-        };
+        let cell = Address::at(Reg::Rdi, 24).indexed(Reg::R9, 3);
         let mut builder = Assembler::default();
-        builder.load_indexed(MemoryWidth::Word, Reg::Xmm1, cell, 24);
-        builder.add3(Reg::R10, Reg::Rcx, None, 1);
-        builder.load(MemoryWidth::Bits32, Reg::Xmm2, Reg::Rax, 8);
-        let field = Address {
-            base: Reg::Rax,
-            index: None,
-            scale: 0,
-        };
-        assert_eq!(builder.fold_float_load(Reg::Xmm2, 32), Some((field, 8)));
+        builder.load(MemoryWidth::Word, Reg::Xmm1, cell);
+        builder.lea(Reg::R10, Address::at(Reg::Rcx, 1));
+        let field = Address::at(Reg::Rax, 8);
+        builder.load(MemoryWidth::Bits32, Reg::Xmm2, field);
+        assert_eq!(builder.fold_float_load(Reg::Xmm2, 32), Some(field));
         let mul = barb::float::Float {
             format: barb::float::Format::Binary32,
             operation: barb::float::Operation::Mul,
         };
-        builder.float_load(mul, Reg::Xmm2, Reg::Xmm0, field, 8);
+        builder.float_load(mul, Reg::Xmm2, Reg::Xmm0, field);
         // Neither the `lea` nor the multiplication changes `xmm1`, `rdi` or `r9`.
-        let cell = Address {
-            base: Reg::Rdi,
-            index: Some(Reg::R9),
-            scale: 3,
-        };
-        assert_eq!(builder.fold_float_load(Reg::Xmm1, 64), Some((cell, 24)));
+        assert_eq!(builder.fold_float_load(Reg::Xmm1, 64), Some(cell));
         let program = builder.finish().unwrap();
         assert!(matches!(
             program.instructions(),
-            [Inst::Add3 { .. }, Inst::FloatLoad { .. }]
+            [Inst::Lea { .. }, Inst::FloatLoad { .. }]
         ));
     }
 
     /// A load into `xmm1` from `rdi` indexed by `rsi`, then `between`.
     fn loaded_then(between: impl FnOnce(&mut Assembler)) -> Assembler {
-        let cell = IndexedAddress {
-            base: Reg::Rdi,
-            index: Reg::Rsi,
-            scale: 3,
-        };
+        let cell = Address::at(Reg::Rdi, 0).indexed(Reg::Rsi, 3);
         let mut builder = Assembler::default();
-        builder.load_indexed(MemoryWidth::Word, Reg::Xmm1, cell, 0);
+        builder.load(MemoryWidth::Word, Reg::Xmm1, cell);
         between(&mut builder);
         builder
     }
@@ -1424,10 +1360,10 @@ mod tests {
     #[test]
     fn float_keeps_a_load_whose_memory_or_address_may_change() {
         let kept: [fn(&mut Assembler); 5] = [
-            |b| b.store(MemoryWidth::Word, Reg::Xmm0, Reg::Rdx, 0),
+            |b| b.store(MemoryWidth::Word, Reg::Xmm0, Address::at(Reg::Rdx, 0)),
             |b| b.store_slot(Reg::Xmm0, FrameSlot::at(0)),
-            |b| b.add3(Reg::Rdi, Reg::Rdx, None, 8),
-            |b| b.load(MemoryWidth::Word, Reg::Rsi, Reg::Rdx, 0),
+            |b| b.lea(Reg::Rdi, Address::at(Reg::Rdx, 8)),
+            |b| b.load(MemoryWidth::Word, Reg::Rsi, Address::at(Reg::Rdx, 0)),
             |b| {
                 let label = b.label();
                 b.bind(label);
@@ -1438,7 +1374,7 @@ mod tests {
             assert_eq!(builder.fold_float_load(Reg::Xmm1, 64), None);
             assert!(matches!(
                 builder.code.insts()[0],
-                Inst::LoadIndexed { dst: Reg::Xmm1, .. }
+                Inst::Load { dst: Reg::Xmm1, .. }
             ));
         }
     }
@@ -1448,16 +1384,12 @@ mod tests {
         let mut builder = loaded_then(|b| {
             b.increment(Reg::Rsi);
             b.alu_immediate(Alu::Subtract, Reg::Rdi, 24, 64);
-            b.add3(Reg::Rdi, Reg::Rdi, None, 4);
+            b.lea(Reg::Rdi, Address::at(Reg::Rdi, 4));
             b.alu_immediate(Alu::Add, Reg::Rax, 1, 32);
         });
-        let cell = Address {
-            base: Reg::Rdi,
-            index: Some(Reg::Rsi),
-            scale: 3,
-        };
+        let cell = Address::at(Reg::Rdi, 12).indexed(Reg::Rsi, 3);
         // `rsi` is 1 higher, times 8, and `rdi` is 20 lower: -8 + 20 = 12.
-        assert_eq!(builder.fold_float_load(Reg::Xmm1, 64), Some((cell, 12)));
+        assert_eq!(builder.fold_float_load(Reg::Xmm1, 64), Some(cell));
         let mut narrow = loaded_then(|b| b.alu_immediate(Alu::Add, Reg::Rsi, 1, 32));
         assert_eq!(narrow.fold_float_load(Reg::Xmm1, 64), None);
         let mut far = loaded_then(|b| b.alu_immediate(Alu::Add, Reg::Rsi, i32::MAX, 64));
@@ -1471,11 +1403,11 @@ mod tests {
         let mut other = loaded_then(|_| {});
         assert_eq!(other.fold_float_load(Reg::Xmm2, 64), None);
         let mut narrow = Assembler::default();
-        narrow.load(MemoryWidth::Bits32, Reg::Xmm1, Reg::Rdi, 0);
+        narrow.load(MemoryWidth::Bits32, Reg::Xmm1, Address::at(Reg::Rdi, 0));
         assert_eq!(narrow.fold_float_load(Reg::Xmm1, 64), None);
         let mut far = loaded_then(|b| {
             for _ in 0..REACH {
-                b.add3(Reg::Rax, Reg::Rax, None, 1);
+                b.lea(Reg::Rax, Address::at(Reg::Rax, 1));
             }
         });
         assert_eq!(far.fold_float_load(Reg::Xmm1, 64), None);
@@ -1484,8 +1416,8 @@ mod tests {
     #[test]
     fn word_compare_reads_count_through_the_memory_operand() {
         let mut builder = Assembler::default();
-        builder.load(MemoryWidth::Word, Reg::Rcx, Reg::Rdi, 0);
-        builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 8);
+        builder.load(MemoryWidth::Word, Reg::Rcx, Address::at(Reg::Rdi, 0));
+        builder.load(MemoryWidth::Word, Reg::Rax, Address::at(Reg::Rdi, 8));
         builder.alu_immediate(Alu::Compare, Reg::Rax, 1, 64);
         assert!(!builder.fold_compared_immediate(Reg::Rcx));
         assert!(builder.fold_compared_immediate(Reg::Rax));
@@ -1495,7 +1427,10 @@ mod tests {
             [
                 Inst::Load { .. },
                 Inst::CompareMemory {
-                    memory: Memory::At(_, 8),
+                    memory: Memory::At(Address {
+                        displacement: 8,
+                        ..
+                    }),
                     against: Against::Immediate(1),
                     ..
                 }
@@ -1507,7 +1442,7 @@ mod tests {
     fn a_zero_test_reads_the_number_through_the_memory_operand() {
         let folded = |tested| {
             let mut builder = Assembler::default();
-            builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 8);
+            builder.load(MemoryWidth::Word, Reg::Rax, Address::at(Reg::Rdi, 8));
             builder.alu(Alu::Test, Reg::Rax, tested, 64);
             let folded = builder.fold_compared_immediate(Reg::Rax);
             (folded, builder.finish().unwrap().instructions().len())
@@ -1520,7 +1455,7 @@ mod tests {
     fn a_comparison_reads_a_narrow_number_only_against_one_as_narrow() {
         let against = |width, compared, bits| {
             let mut builder = Assembler::default();
-            builder.load(width, Reg::Rax, Reg::Rdi, 0);
+            builder.load(width, Reg::Rax, Address::at(Reg::Rdi, 0));
             builder.fold_compared_load(Reg::Rax, compared, bits)
         };
         let register = Against::Right(Reg::Rcx);
@@ -1569,8 +1504,7 @@ mod tests {
         assert!(folded(|b, dst, base| b.load(
             MemoryWidth::Word,
             dst,
-            base,
-            0
+            Address::at(base, 0)
         )));
         assert!(!folded(Assembler::load_shared));
     }
@@ -1579,24 +1513,28 @@ mod tests {
     fn a_comparison_leaves_a_load_that_something_between_reads_or_memory_changes() {
         let loaded = |between: fn(&mut Assembler)| {
             let mut builder = Assembler::default();
-            builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 0);
+            builder.load(MemoryWidth::Word, Reg::Rax, Address::at(Reg::Rdi, 0));
             between(&mut builder);
             builder.fold_compared_load(Reg::Rax, Against::Left(Reg::Rcx), 64)
         };
-        assert!(loaded(|b| b.load(MemoryWidth::Word, Reg::Rcx, Reg::Rsi, 0)));
+        assert!(loaded(|b| b.load(
+            MemoryWidth::Word,
+            Reg::Rcx,
+            Address::at(Reg::Rsi, 0)
+        )));
         assert!(!loaded(|b| b.load(
             MemoryWidth::Word,
             Reg::Rcx,
-            Reg::Rax,
-            0
+            Address::at(Reg::Rax, 0)
         )));
-        assert!(!loaded(|b| b.add3(Reg::Rcx, Reg::Rsi, Some(Reg::Rax), 0)));
-        assert!(!loaded(|b| b.add3(Reg::Rax, Reg::Rax, None, 1)));
+        assert!(!loaded(
+            |b| b.lea(Reg::Rcx, Address::at(Reg::Rsi, 0).indexed(Reg::Rax, 0))
+        ));
+        assert!(!loaded(|b| b.lea(Reg::Rax, Address::at(Reg::Rax, 1))));
         assert!(!loaded(|b| b.store(
             MemoryWidth::Word,
             Reg::Rcx,
-            Reg::Rdi,
-            0
+            Address::at(Reg::Rdi, 0)
         )));
         assert!(!loaded(|b| {
             let label = b.label();

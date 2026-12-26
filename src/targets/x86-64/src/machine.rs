@@ -4,11 +4,13 @@
 //! name real registers, but labels, frame slots and data get their addresses
 //! only when [`crate::encode`] writes the bytes.
 
+mod address;
 mod allocated;
 mod assembler;
 mod contents;
 mod effects;
 
+pub(crate) use address::{Address, Index, Memory};
 pub(crate) use allocated::{Allocated, Constants};
 pub(crate) use assembler::{Assembler, Runs};
 
@@ -223,73 +225,6 @@ pub(crate) enum StringMove {
     Fill,
 }
 
-/// The address is `base + index * 2^scale`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct IndexedAddress {
-    pub(crate) base: Reg,
-    pub(crate) index: Reg,
-    pub(crate) scale: u8,
-}
-
-/// The address is `base`, plus `index * 2^scale` when there is an index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Address {
-    pub(crate) base: Reg,
-    pub(crate) index: Option<Reg>,
-    pub(crate) scale: u8,
-}
-
-impl Address {
-    /// Returns the displacement with which this address reaches the same memory
-    /// after the constants in `added` were added to registers. After
-    /// `add rcx, 8`, `[rcx]` becomes `[rcx - 8]`.
-    fn after_adding(self, added: &[(Reg, i32)], displacement: i32) -> Option<i32> {
-        added
-            .iter()
-            .try_fold(displacement, |displacement, &(reg, by)| {
-                let based = if reg == self.base { by } else { 0 };
-                let indexed = if Some(reg) == self.index {
-                    by.checked_mul(1 << self.scale)?
-                } else {
-                    0
-                };
-                displacement.checked_sub(based)?.checked_sub(indexed)
-            })
-    }
-
-    /// `rsp` cannot be an index register.
-    fn has_valid_banks(self) -> bool {
-        !self.base.is_xmm()
-            && self
-                .index
-                .is_none_or(|index| !index.is_xmm() && index != Reg::Rsp)
-    }
-}
-
-/// What an instruction reads from memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Memory {
-    At(Address, i32),
-    Frame(FrameSlot),
-}
-
-impl Memory {
-    /// Returns how to reach the same memory after the constants in `added` were
-    /// added to registers. After `add rcx, 8`, `[rcx]` becomes `[rcx - 8]`.
-    fn after_adding(self, added: &[(Reg, i32)]) -> Option<Self> {
-        match self {
-            Self::At(address, displacement) => {
-                let displacement = address.after_adding(added, displacement)?;
-                Some(Self::At(address, displacement))
-            }
-            Self::Frame(_) => {
-                let moved = added.iter().any(|&(reg, _)| reg == Reg::Rsp);
-                (!moved).then_some(self)
-            }
-        }
-    }
-}
-
 /// The other operand of a comparison with a number in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Against {
@@ -306,21 +241,10 @@ pub(crate) use faun_machine::targets::code::Label;
 /// A slot has eight bytes.
 pub(crate) use faun_regalloc::FrameSlot;
 
-pub(crate) trait SlotOffset {
-    fn checked_offset(self) -> Option<u32>;
-
-    fn offset(self) -> u32
-    where
-        Self: Sized,
-    {
-        self.checked_offset().expect("a verified x86 frame slot")
-    }
-}
-
-impl SlotOffset for FrameSlot {
-    fn checked_offset(self) -> Option<u32> {
-        self.number().checked_mul(8)
-    }
+/// The size of `slots`, if it fits in an instruction. The processor extends
+/// the sign of a 32-bit displacement or immediate, so the limit is 2 GiB.
+pub(crate) fn frame_bytes(slots: u32) -> Option<i32> {
+    i32::try_from(slots).ok()?.checked_mul(8)
 }
 
 impl faun_regalloc::Register for Reg {
@@ -332,17 +256,17 @@ impl faun_regalloc::Register for Reg {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Packed {
     Positive(barb::float::Format),
-    Expand(faun_machine::ir::byte_lanes::Pairing, IndexedAddress, i32),
-    EvenFloats(barb::float::Format, IndexedAddress, i32),
-    LoadFloats(IndexedAddress, i32),
-    FloatMemory(barb::float::Float, IndexedAddress, i32),
+    Expand(faun_machine::ir::byte_lanes::Pairing, Address),
+    EvenFloats(barb::float::Format, Address),
+    LoadFloats(Address),
+    FloatMemory(barb::float::Float, Address),
     /// Stores `dst`.
-    StoreFloats(IndexedAddress, i32),
+    StoreFloats(Address),
     Broadcast(barb::float::Format),
     Float(barb::float::Float, Reg),
-    LoadWide(IndexedAddress, i32),
+    LoadWide(Address),
     /// Stores the low byte of each 16-bit lane of `dst`, and overwrites `dst`.
-    StoreWide(IndexedAddress, i32),
+    StoreWide(Address),
     ShiftWide(faun_machine::ir::Direction, u8),
     Zero,
     Extend,
@@ -577,44 +501,22 @@ pub(crate) enum Inst {
     Load {
         width: MemoryWidth,
         dst: Reg,
-        base: Reg,
-        displacement: i32,
+        from: Memory,
     },
     CompareMemory {
         width: MemoryWidth,
         memory: Memory,
         against: Against,
     },
-    LoadIndexed {
-        width: MemoryWidth,
-        dst: Reg,
-        base: Reg,
-        index: Reg,
-        /// The index is shifted left by this many bits, from zero to three.
-        scale: u8,
-        displacement: i32,
-    },
     Store {
         width: MemoryWidth,
         src: Reg,
-        base: Reg,
-        displacement: i32,
-    },
-    StoreIndexed {
-        width: MemoryWidth,
-        src: Reg,
-        base: Reg,
-        index: Reg,
-        scale: u8,
-        displacement: i32,
+        to: Memory,
     },
     /// For a word, the processor extends the sign of the immediate to 64 bits.
     StoreImmediate {
         width: MemoryWidth,
-        base: Reg,
-        index: Option<Reg>,
-        scale: u8,
-        displacement: i32,
+        to: Address,
         immediate: i32,
     },
     Narrow {
@@ -684,29 +586,11 @@ pub(crate) enum Inst {
         immediate: i32,
         bits: u16,
     },
-    /// `dst = src * times + plus`, as one `lea`, which leaves the flags alone.
-    /// `times` has to be three, five or nine.
-    Scale {
+    /// Sets `dst` to the sum of an [`Address`], and reads no memory. It leaves
+    /// the flags alone.
+    Lea {
         dst: Reg,
-        src: Reg,
-        times: u8,
-        plus: i32,
-        bits: u16,
-    },
-    /// `dst = base + index + plus`, as one `lea`, which leaves the flags
-    /// alone.
-    Add3 {
-        dst: Reg,
-        base: Reg,
-        index: Option<Reg>,
-        plus: i32,
-        width: RegisterWidth,
-    },
-    /// `Add3` with a scaled index.
-    ScaledAdd {
-        dst: Reg,
-        address: IndexedAddress,
-        plus: i32,
+        sum: Address,
         width: RegisterWidth,
     },
     /// Divides the number with its high half in `rdx` and its low half in
@@ -809,14 +693,12 @@ pub(crate) enum Inst {
         float: barb::float::Float,
         dst: Reg,
         left: Reg,
-        address: Address,
-        displacement: i32,
+        from: Address,
     },
     /// [`Self::FloatCompare`] of `left` with a float in memory.
     FloatCompareLoad {
         left: Reg,
-        address: Address,
-        displacement: i32,
+        from: Address,
         bits: u16,
     },
     Syscall,
@@ -850,14 +732,6 @@ pub(crate) enum Inst {
     /// `hlt`. A user program is not allowed to run it, so the kernel ends the
     /// program with `SIGSEGV`.
     Halt,
-    LoadFrame {
-        dst: Reg,
-        slot: FrameSlot,
-    },
-    StoreFrame {
-        src: Reg,
-        slot: FrameSlot,
-    },
     OpenFrame {
         slots: u32,
     },
@@ -918,22 +792,16 @@ impl Inst {
             Self::Exchange { left, right } => !left.is_xmm() && !right.is_xmm() && left != right,
             Self::Packed {
                 op:
-                    Packed::LoadWide(a, _)
-                    | Packed::StoreWide(a, _)
-                    | Packed::FloatMemory(_, a, _)
-                    | Packed::Expand(_, a, _)
-                    | Packed::EvenFloats(_, a, _)
-                    | Packed::LoadFloats(a, _)
-                    | Packed::StoreFloats(a, _),
+                    Packed::LoadWide(address)
+                    | Packed::StoreWide(address)
+                    | Packed::FloatMemory(_, address)
+                    | Packed::Expand(_, address)
+                    | Packed::EvenFloats(_, address)
+                    | Packed::LoadFloats(address)
+                    | Packed::StoreFloats(address),
                 dst,
                 src,
-            } => {
-                dst.is_xmm()
-                    && src.is_xmm()
-                    && !a.base.is_xmm()
-                    && !a.index.is_xmm()
-                    && a.index != Reg::Rsp
-            }
+            } => dst.is_xmm() && src.is_xmm() && address.has_valid_banks(),
             Self::Packed {
                 op: Packed::BroadcastWords { .. },
                 dst,
@@ -975,13 +843,13 @@ impl Inst {
                 float,
                 dst,
                 left,
-                address,
+                from,
                 ..
             } => {
                 use barb::float::Operation;
                 dst.is_xmm()
                     && left.is_xmm()
-                    && address.has_valid_banks()
+                    && from.has_valid_banks()
                     && match float.operation {
                         Operation::Add | Operation::Sub | Operation::Mul | Operation::Div => true,
                         Operation::Sqrt => left == dst,
@@ -989,11 +857,8 @@ impl Inst {
                     }
             }
             Self::FloatCompareLoad {
-                left,
-                address,
-                bits,
-                ..
-            } => left.is_xmm() && address.has_valid_banks() && matches!(bits, 32 | 64),
+                left, from, bits, ..
+            } => left.is_xmm() && from.has_valid_banks() && matches!(bits, 32 | 64),
             Self::Truncate { dst, src, bits } => {
                 !dst.is_xmm() && src.is_xmm() && matches!(bits, 32 | 64)
             }
@@ -1012,56 +877,28 @@ impl Inst {
                     && (float.operation.arity() >= 2) == right.is_some()
             }
             Self::Load {
-                width, dst, base, ..
+                width,
+                dst: reg,
+                from: memory,
+            }
+            | Self::Store {
+                width,
+                src: reg,
+                to: memory,
             } => {
-                !base.is_xmm()
-                    && (!dst.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
+                memory.has_valid_banks()
+                    && (!reg.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
             }
             Self::CompareMemory {
                 memory, against, ..
             } => {
-                (match memory {
-                    Memory::At(address, _) => address.has_valid_banks(),
-                    Memory::Frame(_) => true,
-                }) && match against {
-                    Against::Left(reg) | Against::Right(reg) => !reg.is_xmm(),
-                    Against::Immediate(_) => true,
-                }
+                memory.has_valid_banks()
+                    && match against {
+                        Against::Left(reg) | Against::Right(reg) => !reg.is_xmm(),
+                        Against::Immediate(_) => true,
+                    }
             }
-            // `rsp` cannot be an index register.
-            Self::LoadIndexed {
-                width,
-                dst,
-                base,
-                index,
-                ..
-            } => {
-                !base.is_xmm()
-                    && !index.is_xmm()
-                    && index != Reg::Rsp
-                    && (!dst.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
-            }
-            Self::Store {
-                width, src, base, ..
-            } => {
-                !base.is_xmm()
-                    && (!src.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
-            }
-            Self::StoreIndexed {
-                width,
-                src,
-                base,
-                index,
-                ..
-            } => {
-                !base.is_xmm()
-                    && !index.is_xmm()
-                    && index != Reg::Rsp
-                    && (!src.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
-            }
-            Self::StoreImmediate { base, index, .. } => {
-                !base.is_xmm() && index.is_none_or(|index| !index.is_xmm() && index != Reg::Rsp)
-            }
+            Self::StoreImmediate { to, .. } => to.has_valid_banks(),
             Self::XorSelf { dst }
             | Self::Pop { dst }
             | Self::Increment { dst }
@@ -1092,28 +929,8 @@ impl Inst {
             Self::ShiftAnywhere {
                 dst, src, count, ..
             } => !dst.is_xmm() && !src.is_xmm() && !count.is_xmm(),
-            Self::Scale { dst, src, .. } => !dst.is_xmm() && !src.is_xmm() && src != Reg::Rsp,
-            Self::ScaledAdd {
-                dst,
-                address: IndexedAddress { base, index, scale },
-                ..
-            } => {
-                !dst.is_xmm()
-                    && !base.is_xmm()
-                    && !index.is_xmm()
-                    && index != Reg::Rsp
-                    && (1..=3).contains(&scale)
-            }
-            Self::Add3 {
-                dst, base, index, ..
-            } => {
-                !dst.is_xmm()
-                    && !base.is_xmm()
-                    && index.is_none_or(|index| !index.is_xmm() && index != Reg::Rsp)
-            }
+            Self::Lea { dst, sum, .. } => !dst.is_xmm() && sum.has_valid_banks(),
             Self::Move { .. }
-            | Self::LoadFrame { .. }
-            | Self::StoreFrame { .. }
             | Self::OpenFrame { .. }
             | Self::CloseFrame { .. }
             | Self::PushImmediate(_)
@@ -1128,6 +945,31 @@ impl Inst {
             | Self::Return
             | Self::Jump { .. } => true,
         }
+    }
+}
+
+#[cfg(test)]
+impl Inst {
+    /// Whether this stores a register in the frame.
+    pub(crate) const fn is_spill(&self) -> bool {
+        matches!(
+            self,
+            Self::Store {
+                to: Memory::Frame(_),
+                ..
+            }
+        )
+    }
+
+    /// Whether this loads a register from the frame.
+    pub(crate) const fn is_reload(&self) -> bool {
+        matches!(
+            self,
+            Self::Load {
+                from: Memory::Frame(_),
+                ..
+            }
+        )
     }
 }
 

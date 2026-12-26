@@ -8,7 +8,7 @@
 //! block of the thread's own. In any other program nothing changes.
 
 use crate::machine::Assembler;
-use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth};
+use crate::machine::{Address, Alu, Condition, MemoryWidth, Reg, RegisterWidth};
 use crate::system::Builder;
 use faun_machine::ir::{DataId, Origin, Program, Width};
 use faun_regalloc::registers::VReg;
@@ -100,8 +100,8 @@ impl Threads {
     pub(super) fn start_first(&self, asm: &mut Assembler) {
         let own = i32::try_from(self.own).expect("globals within 2 GiB");
         asm.load_data_address(Reg::Rsi, self.block);
-        asm.add3(Reg::Rax, Reg::Rsi, None, -own);
-        asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsi, 0);
+        asm.lea(Reg::Rax, Address::at(Reg::Rsi, -own));
+        asm.store(MemoryWidth::Word, Reg::Rax, Address::at(Reg::Rsi, 0));
         asm.materialize(Reg::Rdi, ARCH_SET_FS);
         asm.materialize(Reg::Rax, SYS_ARCH_PRCTL);
         asm.syscall();
@@ -300,7 +300,7 @@ pub(crate) fn clone_thread(asm: &mut Assembler, entry: crate::machine::Label) {
     asm.syscall();
     asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
     asm.jump_if(Condition::NotEqual, old);
-    asm.add3(Reg::Rdi, Reg::R8, None, i32::from(SIGNAL_STACK));
+    asm.lea(Reg::Rdi, Address::at(Reg::R8, i32::from(SIGNAL_STACK)));
     asm.materialize(Reg::Rsi, 0);
     asm.materialize(Reg::Rax, SYS_SIGALTSTACK);
     asm.syscall();

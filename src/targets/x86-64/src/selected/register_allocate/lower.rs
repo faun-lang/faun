@@ -9,8 +9,8 @@ use super::{Allocation, BlockPoints, InstPoints, Liveness, Point};
 use crate::Options;
 use crate::linux::child;
 use crate::machine::{
-    Address, Against, Allocated, Alu, Assembler, Condition, FrameSlot, IndexedAddress, Label,
-    MemoryWidth, Packed, Reg, RegisterWidth, Runs, ScanDirection, ShiftDirection, Words,
+    Address, Against, Allocated, Alu, Assembler, Condition, FrameSlot, Index, Label, MemoryWidth,
+    Packed, Reg, RegisterWidth, Runs, ScanDirection, ShiftDirection, Words,
 };
 use crate::selected::{
     BlockId, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86, lanes,
@@ -377,7 +377,7 @@ impl<'a> Lowering<'a> {
 
     /// Where the load that wrote `operand` for this reader alone read it,
     /// once the reader is to read the memory itself.
-    fn fold_float_load(&mut self, operand: Operand, bits: u16) -> Option<(Address, i32)> {
+    fn fold_float_load(&mut self, operand: Operand, bits: u16) -> Option<Address> {
         if !self.is_loaded_once(operand.value) {
             return None;
         }
@@ -402,8 +402,8 @@ impl<'a> Lowering<'a> {
                 .then(|| self.fold_float_load(left, bits))
                 .flatten();
             match folded {
-                Some((address, displacement)) => {
-                    self.asm.float_load(float, dst, dst, address, displacement);
+                Some(from) => {
+                    self.asm.float_load(float, dst, dst, from);
                 }
                 None => self.asm.float(float, dst, left.reg, None),
             }
@@ -411,15 +411,13 @@ impl<'a> Lowering<'a> {
         };
         let commutes = matches!(float.operation, Operation::Add | Operation::Mul);
         let binary = commutes || matches!(float.operation, Operation::Sub | Operation::Div);
-        if binary && let Some((address, displacement)) = self.fold_float_load(right, bits) {
-            self.asm
-                .float_load(float, dst, left.reg, address, displacement);
+        if binary && let Some(from) = self.fold_float_load(right, bits) {
+            self.asm.float_load(float, dst, left.reg, from);
         } else if commutes
             && (untied || dst == right.reg)
-            && let Some((address, displacement)) = self.fold_float_load(left, bits)
+            && let Some(from) = self.fold_float_load(left, bits)
         {
-            self.asm
-                .float_load(float, dst, right.reg, address, displacement);
+            self.asm.float_load(float, dst, right.reg, from);
         } else {
             self.asm.float(float, dst, left.reg, Some(right.reg));
         }
@@ -762,16 +760,11 @@ impl<'a> Lowering<'a> {
                 let frame = self.frames[owner.index()];
                 let plus = u64::from(frame.outgoing + frame.order.words()) * 8 + offset;
                 let plus = i32::try_from(plus).map_err(|_| "x86 local is out of reach")?;
-                self.asm.add3(result()?, Reg::Rsp, None, plus);
+                self.asm.lea(result()?, Address::at(Reg::Rsp, plus));
             }
             (Opcode::Target(Extra::ScaledAdd), Immediate::Sum { scale, plus, bits }) => {
-                let address = IndexedAddress {
-                    base: reg(0)?,
-                    index: reg(1)?,
-                    scale,
-                };
-                let width = RegisterWidth::of(bits);
-                self.asm.scaled_add(result()?, address, plus, width);
+                let sum = Address::at(reg(0)?, plus).indexed(reg(1)?, scale);
+                self.asm.sum(result()?, sum, bits);
             }
             (Opcode::Add, Immediate::Bits(bits)) => {
                 let source = self.selected.operands[inst.operands.range()][1];
@@ -794,7 +787,8 @@ impl<'a> Lowering<'a> {
                 } else if dst == right {
                     self.asm.alu(Alu::Add, dst, left, bits);
                 } else {
-                    self.asm.sum(dst, left, Some(right), 0, bits);
+                    self.asm
+                        .sum(dst, Address::at(left, 0).indexed(right, 0), bits);
                 }
             }
             (Opcode::Subtract | Opcode::And | Opcode::Or | Opcode::Xor, Immediate::Bits(bits)) => {
@@ -940,10 +934,8 @@ impl<'a> Lowering<'a> {
                     };
                     if let Some(value) = self.fold_float_constant(right.value, right.reg) {
                         self.asm.float_compare_constant(reg(0)?, value, bits);
-                    } else if let Some((address, displacement)) = self.fold_float_load(right, bits)
-                    {
-                        self.asm
-                            .float_compare_load(reg(0)?, address, displacement, bits);
+                    } else if let Some(from) = self.fold_float_load(right, bits) {
+                        self.asm.float_compare_load(reg(0)?, from, bits);
                     } else {
                         self.asm.float_compare(reg(0)?, right.reg, bits);
                     }
@@ -982,22 +974,13 @@ impl<'a> Lowering<'a> {
                     scale,
                 },
             ) if self.selected.operands[inst.operands.range()].len() == 2 => {
-                self.asm.load_indexed(
-                    memory_width(width),
-                    result()?,
-                    IndexedAddress {
-                        base: reg(0)?,
-                        index: reg(1)?,
-                        scale,
-                    },
-                    displacement(offset)?,
-                );
+                let from = Address::at(reg(0)?, displacement(offset)?).indexed(reg(1)?, scale);
+                self.asm.load(memory_width(width), result()?, from);
             }
             (Opcode::Load, Immediate::Memory { width, offset, .. }) => self.asm.load(
                 memory_width(width),
                 result()?,
-                reg(0)?,
-                displacement(offset)?,
+                Address::at(reg(0)?, displacement(offset)?),
             ),
             (
                 Opcode::Store,
@@ -1009,23 +992,17 @@ impl<'a> Lowering<'a> {
             ) => {
                 // A third operand is an index, and the address is the sum.
                 let operands = &self.selected.operands[inst.operands.range()];
-                let index = if operands.len() == 3 {
-                    Some(reg(2)?)
-                } else {
-                    None
-                };
+                let mut to = Address::at(reg(0)?, displacement(offset)?);
+                if operands.len() == 3 {
+                    to = to.indexed(reg(2)?, scale);
+                }
                 self.emit_store(
                     memory_width(width),
                     Operand {
                         value: operands[1],
                         reg: reg(1)?,
                     },
-                    Address {
-                        base: reg(0)?,
-                        index,
-                        scale,
-                    },
-                    displacement(offset)?,
+                    to,
                 );
             }
             (
@@ -1200,13 +1177,15 @@ impl<'a> Lowering<'a> {
             self.asm.store(
                 MemoryWidth::Word,
                 operand,
-                Reg::Rsp,
-                WINDOWS_SHADOW + at * 8,
+                Address::at(Reg::Rsp, WINDOWS_SHADOW + at * 8),
             );
         }
         self.asm.load_data_address(Reg::Rax, self.system.imports());
-        self.asm
-            .load(MemoryWidth::Word, Reg::Rax, Reg::Rax, i32::from(slot));
+        self.asm.load(
+            MemoryWidth::Word,
+            Reg::Rax,
+            Address::at(Reg::Rax, i32::from(slot)),
+        );
         self.call_aligned();
         Ok(())
     }
@@ -1248,25 +1227,21 @@ impl<'a> Lowering<'a> {
         if !wide {
             asm.packed(Packed::Zero, zero, zero);
         }
-        let addr = |base| IndexedAddress {
-            base,
-            index: args[0],
-            scale: chunk
-                .format
-                .map_or(0, |f| if f.bits() == 64 { 3 } else { 2 }),
-        };
+        let scale = chunk
+            .format
+            .map_or(0, |f| if f.bits() == 64 { 3 } else { 2 });
+        let addr = |base| Address::at(base, disp).indexed(args[0], scale);
         let regs = lanes::registers(chunk, stored).expect("selection found registers");
-        steps(asm, chunk, &regs, &args[2..], disp, addr, |_| true);
+        steps(asm, chunk, &regs, &args[2..], addr, |_| true);
         let out = regs[stored];
         if chunk.format.is_some() {
-            let mut dest = addr(args[1]);
-            dest.scale -= u8::from(chunk.paired);
-            asm.packed(Packed::StoreFloats(dest, disp), out, out);
+            let to = Address::at(args[1], disp).indexed(args[0], scale - u8::from(chunk.paired));
+            asm.packed(Packed::StoreFloats(to), out, out);
         } else if wide {
-            asm.packed(Packed::StoreWide(addr(args[1]), disp), out, out);
+            asm.packed(Packed::StoreWide(addr(args[1])), out, out);
         } else {
             asm.packed(Packed::Pack, out, out);
-            asm.store_indexed(MemoryWidth::Word, out, addr(args[1]), disp);
+            asm.store(MemoryWidth::Word, out, addr(args[1]));
         }
         Ok(())
     }
@@ -1303,30 +1278,10 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn emit_store(
-        &mut self,
-        width: MemoryWidth,
-        value: Operand,
-        address: Address,
-        displacement: i32,
-    ) {
+    fn emit_store(&mut self, width: MemoryWidth, value: Operand, to: Address) {
         let Operand { value, reg: src } = value;
-        if self.is_unique_constant(value)
-            && self
-                .asm
-                .fold_store_immediate(width, src, address, displacement)
-        {
-            return;
-        }
-        let Address { base, index, scale } = address;
-        match index {
-            Some(index) => self.asm.store_indexed(
-                width,
-                src,
-                IndexedAddress { base, index, scale },
-                displacement,
-            ),
-            None => self.asm.store(width, src, base, displacement),
+        if !(self.is_unique_constant(value) && self.asm.fold_store_immediate(width, src, to)) {
+            self.asm.store(width, src, to);
         }
     }
 
@@ -1552,30 +1507,28 @@ const fn memory_width(width: Width) -> MemoryWidth {
     }
 }
 
-fn load_lanes(
-    asm: &mut Assembler,
-    chunk: &Chunk,
-    step: Step,
-    r: Reg,
-    addr: IndexedAddress,
-    disp: i32,
-) {
+fn load_lanes(asm: &mut Assembler, chunk: &Chunk, step: Step, r: Reg, from: Address) {
     if let Step::Expand(_, pattern) = step {
-        let mut at = addr;
-        at.scale -= 1;
-        asm.packed(Packed::Expand(pattern, at, disp), r, r);
+        // It loads half as many elements as the other steps, each twice.
+        let Index { reg, scale } = from.index.expect("lanes are read at an index");
+        let from = from.indexed(reg, scale - 1);
+        asm.packed(Packed::Expand(pattern, from), r, r);
     } else if let Some(format) = chunk.format {
-        asm.packed(Packed::LoadFloats(addr, disp), r, r);
+        asm.packed(Packed::LoadFloats(from), r, r);
         if chunk.paired {
             // Overlap the loads by one element so the high load
             // ends exactly at the last requested pixel.
             let shift = if format.bits() == 64 { 24 } else { 28 };
-            asm.packed(Packed::EvenFloats(format, addr, disp + shift), r, r);
+            let next = Address {
+                displacement: from.displacement + shift,
+                ..from
+            };
+            asm.packed(Packed::EvenFloats(format, next), r, r);
         }
     } else if chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen {
-        asm.packed(Packed::LoadWide(addr, disp), r, r);
+        asm.packed(Packed::LoadWide(from), r, r);
     } else {
-        asm.load_indexed(MemoryWidth::Word, r, addr, disp);
+        asm.load(MemoryWidth::Word, r, from);
         asm.packed(Packed::Extend, r, lanes::ZERO);
     }
 }
@@ -1588,8 +1541,7 @@ fn steps(
     chunk: &Chunk,
     regs: &[Reg],
     inputs: &[Reg],
-    disp: i32,
-    addr: impl Fn(Reg) -> IndexedAddress,
+    addr: impl Fn(Reg) -> Address,
     wanted: impl Fn(&Step) -> bool,
 ) {
     let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
@@ -1616,9 +1568,9 @@ fn steps(
                     && sum == dst
                 {
                     steps.next();
-                    asm.packed(Packed::FloatMemory(float, from, disp), dst, regs[left]);
+                    asm.packed(Packed::FloatMemory(float, from), dst, regs[left]);
                 } else {
-                    load_lanes(asm, chunk, step, dst, from, disp);
+                    load_lanes(asm, chunk, step, dst, from);
                 }
             }
             Step::Broadcast(_) => {

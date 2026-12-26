@@ -536,7 +536,7 @@ fn sum_beside_operand_is_one_instruction() {
 }
 
 fn sum_is_one_instruction(operand: faun_machine::ir::Class, sum: faun_machine::ir::Class) {
-    use crate::machine::{Alu, Inst};
+    use crate::machine::{Address, Alu, Inst};
     let program = prepare(&TARGET, &sum_then_its_operand(operand, sum)).unwrap();
     let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
@@ -551,8 +551,13 @@ fn sum_is_one_instruction(operand: faun_machine::ir::Class, sum: faun_machine::i
         .unwrap();
     let body = &body[..=end];
     assert!(
-        body.iter()
-            .any(|inst| matches!(inst, Inst::Add3 { index: Some(_), .. })),
+        body.iter().any(|inst| matches!(
+            inst,
+            Inst::Lea {
+                sum: Address { index: Some(_), .. },
+                ..
+            }
+        )),
         "{body:?}"
     );
     assert!(
@@ -626,16 +631,20 @@ fn sum_then_its_operand(
 /// The expected store is `mov [base+index+8], value`.
 #[test]
 fn store_folds_index_into_address() {
-    use crate::machine::{Inst, MemoryWidth};
+    use crate::machine::{Address, Inst, Memory, MemoryWidth};
     let program = prepare(&TARGET, &stored_at_an_index()).unwrap();
     let allocated = allocate(&program).unwrap();
     let code = allocated.instructions();
     assert!(
         code.iter().any(|inst| matches!(
             inst,
-            Inst::StoreIndexed {
+            Inst::Store {
                 width: MemoryWidth::Word,
-                displacement: 8,
+                to: Memory::At(Address {
+                    index: Some(_),
+                    displacement: 8,
+                    ..
+                }),
                 ..
             }
         )),
@@ -646,9 +655,8 @@ fn store_folds_index_into_address() {
             inst,
             Inst::StoreImmediate {
                 width: MemoryWidth::Byte,
-                index: Some(_),
+                to: Address { index: Some(_), .. },
                 immediate: 7,
-                ..
             }
         )),
         "{code:?}"
@@ -937,15 +945,18 @@ fn first_function_body(program: &faun_machine::ir::Program) -> Vec<crate::machin
 /// The expected address is `[base+index*8+8]`, with no shift and no sum.
 #[test]
 fn shifted_index_uses_address_scale() {
-    use crate::machine::Inst;
+    use crate::machine::{Address, Index, Inst, Memory};
     let program = prepare(&TARGET, &swapped_at_a_scaled_index()).unwrap();
     let body = first_function_body(&program);
     assert!(
         body.iter().any(|inst| matches!(
             inst,
-            Inst::LoadIndexed {
-                scale: 3,
-                displacement: 8,
+            Inst::Load {
+                from: Memory::At(Address {
+                    index: Some(Index { scale: 3, .. }),
+                    displacement: 8,
+                    ..
+                }),
                 ..
             }
         )),
@@ -954,9 +965,12 @@ fn shifted_index_uses_address_scale() {
     assert!(
         body.iter().any(|inst| matches!(
             inst,
-            Inst::StoreIndexed {
-                scale: 3,
-                displacement: 8,
+            Inst::Store {
+                to: Memory::At(Address {
+                    index: Some(Index { scale: 3, .. }),
+                    displacement: 8,
+                    ..
+                }),
                 ..
             }
         )),

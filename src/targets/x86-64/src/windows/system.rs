@@ -11,7 +11,7 @@
 //! functions called.
 
 use crate::machine::Assembler;
-use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
+use crate::machine::{Address, Alu, Condition, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
 use crate::system::{Builder, FMA, ProgramUses, Raw, Routines, Selection, System};
 use crate::windows::import::Import;
 use faun_machine::ir::{DataId, Program, Width};
@@ -108,7 +108,7 @@ impl Windows {
         }
         let slot = i32::from(import.slot());
         asm.load_data_address(Reg::Rax, self.slots);
-        asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rax, slot);
+        asm.load(MemoryWidth::Word, Reg::Rax, Address::at(Reg::Rax, slot));
         asm.call_register(Reg::Rax);
     }
 
@@ -123,7 +123,7 @@ impl Windows {
         self.call_import(Import::GetConsoleOutputCP, asm);
         asm.load_data_address(Reg::Rcx, self.slots);
         let slot = Self::code_page_slot();
-        asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rcx, slot);
+        asm.store(MemoryWidth::Word, Reg::Rax, Address::at(Reg::Rcx, slot));
         asm.materialize(Reg::Rcx, UTF8_CODE_PAGE);
         self.call_import(Import::SetConsoleOutputCP, asm);
     }
@@ -132,8 +132,8 @@ impl Windows {
     /// runs on that same stack, in the part `SetThreadStackGuarantee` keeps.
     fn report_stack_overflow(&mut self, asm: &mut Assembler) {
         asm.materialize(Reg::Rax, STACK_GUARANTEE);
-        asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 32);
-        asm.add3(Reg::Rcx, Reg::Rsp, None, 32);
+        asm.store(MemoryWidth::Word, Reg::Rax, Address::at(Reg::Rsp, 32));
+        asm.lea(Reg::Rcx, Address::at(Reg::Rsp, 32));
         self.call_import(Import::SetThreadStackGuarantee, asm);
         let install = asm.label();
         // The call steps over the handler, so it pushes the handler's address.
@@ -149,15 +149,23 @@ impl Windows {
     fn handle_exception(&mut self, asm: &mut Assembler) {
         let overflow = asm.label();
         let other = asm.label();
-        asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
-        asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::Rdx, 0);
+        asm.load(MemoryWidth::Word, Reg::Rdx, Address::at(Reg::Rcx, 0));
+        asm.load(MemoryWidth::Bits32, Reg::Rax, Address::at(Reg::Rdx, 0));
         asm.alu_immediate(Alu::Compare, Reg::Rax, EXCEPTION_STACK_OVERFLOW, 32);
         asm.jump_if(Condition::Equal, overflow);
         asm.alu_immediate(Alu::Compare, Reg::Rax, EXCEPTION_ACCESS_VIOLATION, 32);
         asm.jump_if(Condition::NotEqual, other);
-        asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rdx, EXCEPTION_ADDRESS);
-        asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, 8);
-        asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, CONTEXT_RSP);
+        asm.load(
+            MemoryWidth::Word,
+            Reg::Rax,
+            Address::at(Reg::Rdx, EXCEPTION_ADDRESS),
+        );
+        asm.load(MemoryWidth::Word, Reg::Rcx, Address::at(Reg::Rcx, 8));
+        asm.load(
+            MemoryWidth::Word,
+            Reg::Rcx,
+            Address::at(Reg::Rcx, CONTEXT_RSP),
+        );
         asm.alu(Alu::Subtract, Reg::Rax, Reg::Rcx, 64);
         asm.alu_immediate(Alu::Add, Reg::Rax, 8, 64);
         asm.shift(ShiftDirection::Right, Reg::Rax, STACK_FAULT_REACH_BITS, 64);
@@ -188,9 +196,9 @@ impl Windows {
         asm.mov_reg(Reg::Rdx, Reg::Rsi, RegisterWidth::Word);
         let length = STACK_OVERFLOW_MESSAGE.len() - 1;
         asm.materialize(Reg::R8, u64::try_from(length).expect("a short message"));
-        asm.add3(Reg::R9, Reg::Rsp, None, 40);
+        asm.lea(Reg::R9, Address::at(Reg::Rsp, 40));
         asm.xor_self(Reg::Rax);
-        asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 32);
+        asm.store(MemoryWidth::Word, Reg::Rax, Address::at(Reg::Rsp, 32));
         self.call_import(Import::WriteFile, asm);
         // `ExitProcess` tells every library first, for which the little stack
         // left is not enough. This ends the program at once.
@@ -211,7 +219,7 @@ impl Windows {
             let unchanged = asm.label();
             asm.load_data_address(Reg::Rcx, self.slots);
             let slot = Self::code_page_slot();
-            asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rcx, slot);
+            asm.load(MemoryWidth::Word, Reg::Rcx, Address::at(Reg::Rcx, slot));
             asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
             asm.jump_if(Condition::Equal, unchanged);
             self.call_import(Import::SetConsoleOutputCP, asm);

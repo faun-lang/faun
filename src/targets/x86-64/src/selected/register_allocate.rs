@@ -308,6 +308,7 @@ mod tests {
 
     #[test]
     fn returns_pair_in_registers() {
+        use crate::machine::Inst;
         let (mut program, main) = Program::new("main");
         let pair = program.declare("pair", &[Class::Word], &[Class::Word; 2]);
         let passed = program.declare("passed", &[Class::Word], &[Class::Word; 2]);
@@ -332,14 +333,15 @@ mod tests {
         let instructions = allocated.instructions();
         let calls = instructions
             .iter()
-            .filter(|inst| matches!(inst, crate::machine::Inst::Call { .. }))
+            .filter(|inst| matches!(inst, Inst::Call { .. }))
             .count();
         // `main` calls `passed`, and `passed` jumps to `pair`.
         assert_eq!(calls, 1);
-        assert!(!instructions.iter().any(|inst| matches!(
-            inst,
-            crate::machine::Inst::LoadFrame { .. } | crate::machine::Inst::StoreFrame { .. }
-        )));
+        assert!(
+            !instructions
+                .iter()
+                .any(|inst| inst.is_spill() || inst.is_reload())
+        );
     }
 
     fn yield_masked_step(b: &mut Builder, value: ValueId, by: u64) {
@@ -455,24 +457,19 @@ mod tests {
 
     /// Whether each store to the frame is in a block that goes on to call.
     fn stores_before_calls(program: &Program) -> Vec<bool> {
+        use crate::machine::Inst;
         let allocated = crate::selected::select_and_allocate(program).unwrap();
         let instructions = allocated.instructions();
-        let leaves_block = |inst: &crate::machine::Inst| {
-            matches!(
-                inst,
-                crate::machine::Inst::Call { .. }
-                    | crate::machine::Inst::Jump { .. }
-                    | crate::machine::Inst::Return
-            )
-        };
+        let leaves_block =
+            |inst: &Inst| matches!(inst, Inst::Call { .. } | Inst::Jump { .. } | Inst::Return);
         instructions
             .iter()
             .enumerate()
-            .filter(|(_, inst)| matches!(inst, crate::machine::Inst::StoreFrame { .. }))
+            .filter(|(_, inst)| inst.is_spill())
             .map(|(at, _)| {
                 matches!(
                     instructions[at..].iter().find(|inst| leaves_block(inst)),
-                    Some(crate::machine::Inst::Call { .. })
+                    Some(Inst::Call { .. })
                 )
             })
             .collect()
@@ -532,11 +529,12 @@ mod tests {
     /// entry suffices. A call that writes one register needs nothing saved.
     #[test]
     fn argument_survives_leaf_and_recursive_calls_in_a_register() {
-        let stored = |instructions: &[crate::machine::Inst], saved: bool| {
+        use crate::machine::{Inst, Memory};
+        let stored = |instructions: &[Inst], saved: bool| {
             instructions.iter().any(|inst| {
                 matches!(
                     inst,
-                    crate::machine::Inst::StoreFrame { src, .. }
+                    Inst::Store { src, to: Memory::Frame(_), .. }
                         if lower::CALLEE_SAVED.contains(src) == saved
                 )
             })

@@ -46,8 +46,8 @@
 //! page, so the byte before it is in the same page.
 
 use super::machine::{
-    Alu, Assembler, ByteVector, Condition, IndexedAddress, Label, Lanes, MemoryWidth, Reg,
-    RegisterWidth, ScanDirection, ShiftDirection, StringMove,
+    Address, Alu, Assembler, ByteVector, Condition, Label, Lanes, MemoryWidth, Reg, RegisterWidth,
+    ScanDirection, ShiftDirection, StringMove,
 };
 use crate::features::Level;
 use barb::{ByteRun, ByteSet};
@@ -121,17 +121,25 @@ fn short(asm: &mut Assembler, source: Source, done: Label) {
     asm.shift(ShiftDirection::Right, Reg::R10, 1, 64);
     let byte = MemoryWidth::Byte;
     if source == Source::Copied {
-        asm.load(byte, Reg::R8, Reg::Rsi, 0);
-        asm.load_indexed(byte, Reg::R9, at(Reg::Rsi, Reg::Rcx), -1);
-        asm.load_indexed(byte, Reg::R11, at(Reg::Rsi, Reg::R10), 0);
+        asm.load(byte, Reg::R8, Address::at(Reg::Rsi, 0));
+        asm.load(
+            byte,
+            Reg::R9,
+            Address::at(Reg::Rsi, -1).indexed(Reg::Rcx, 0),
+        );
+        asm.load(
+            byte,
+            Reg::R11,
+            Address::at(Reg::Rsi, 0).indexed(Reg::R10, 0),
+        );
     }
     let [first, last, middle] = match source {
         Source::Copied => [Reg::R8, Reg::R9, Reg::R11],
         Source::Filled => [Reg::R8; 3],
     };
-    asm.store(byte, first, Reg::Rdi, 0);
-    asm.store_indexed(byte, last, at(Reg::Rdi, Reg::Rcx), -1);
-    asm.store_indexed(byte, middle, at(Reg::Rdi, Reg::R10), 0);
+    asm.store(byte, first, Address::at(Reg::Rdi, 0));
+    asm.store(byte, last, Address::at(Reg::Rdi, -1).indexed(Reg::Rcx, 0));
+    asm.store(byte, middle, Address::at(Reg::Rdi, 0).indexed(Reg::R10, 0));
     asm.jump(done);
 }
 
@@ -140,14 +148,22 @@ fn short(asm: &mut Assembler, source: Source, done: Label) {
 fn ends(asm: &mut Assembler, source: Source, width: MemoryWidth, bytes: i32) {
     let (first, last) = match source {
         Source::Copied => {
-            asm.load(width, Reg::R8, Reg::Rsi, 0);
-            asm.load_indexed(width, Reg::R9, at(Reg::Rsi, Reg::Rcx), -bytes);
+            asm.load(width, Reg::R8, Address::at(Reg::Rsi, 0));
+            asm.load(
+                width,
+                Reg::R9,
+                Address::at(Reg::Rsi, -bytes).indexed(Reg::Rcx, 0),
+            );
             (Reg::R8, Reg::R9)
         }
         Source::Filled => (Reg::R8, Reg::R8),
     };
-    asm.store(width, first, Reg::Rdi, 0);
-    asm.store_indexed(width, last, at(Reg::Rdi, Reg::Rcx), -bytes);
+    asm.store(width, first, Address::at(Reg::Rdi, 0));
+    asm.store(
+        width,
+        last,
+        Address::at(Reg::Rdi, -bytes).indexed(Reg::Rcx, 0),
+    );
 }
 
 /// The vector registers for a run of more than 16 bytes. The second holds the
@@ -182,7 +198,7 @@ fn vectors(asm: &mut Assembler, source: Source) {
     };
     let [piece, last] = match source {
         Source::Copied => {
-            asm.add3(Reg::R11, Reg::Rsi, Some(Reg::Rcx), -width);
+            asm.lea(Reg::R11, Address::at(Reg::Rsi, -width).indexed(Reg::Rcx, 0));
             load(asm, RUN_VECTORS[1], Reg::R11);
             RUN_VECTORS
         }
@@ -192,7 +208,7 @@ fn vectors(asm: &mut Assembler, source: Source) {
             [dst; 2]
         }
     };
-    asm.add3(Reg::R9, Reg::Rdi, Some(Reg::Rcx), -width);
+    asm.lea(Reg::R9, Address::at(Reg::Rdi, -width).indexed(Reg::Rcx, 0));
     asm.bind(next);
     if source == Source::Copied {
         load(asm, piece, Reg::Rsi);
@@ -286,8 +302,8 @@ fn find(asm: &mut Assembler, matching: Match, lanes: Lanes) {
     }
     if matching == Match::Pair {
         asm.alu(Alu::Compare, Reg::Rax, Reg::Rsi, 64);
-        asm.add3(Reg::Rsi, Reg::Rsi, None, 1);
-        asm.add3(Reg::Rdi, Reg::Rdi, None, -1);
+        asm.lea(Reg::Rsi, Address::at(Reg::Rsi, 1));
+        asm.lea(Reg::Rdi, Address::at(Reg::Rdi, -1));
         asm.move_if(Condition::Equal, Reg::Rax, Reg::Rsi);
     }
     asm.bind(empty);
@@ -322,7 +338,7 @@ fn broadcast_key(asm: &mut Assembler, matching: Match, lanes: Lanes) {
             Reg::Rcx
         }
         Match::Above => {
-            asm.add3(Reg::Rcx, Reg::Rdx, None, 1);
+            asm.lea(Reg::Rcx, Address::at(Reg::Rdx, 1));
             Reg::Rcx
         }
     };
@@ -384,7 +400,7 @@ fn later_vectors(
     missed: Label,
 ) {
     let width = lanes.bytes();
-    asm.add3(Reg::Rcx, Reg::R8, None, width);
+    asm.lea(Reg::Rcx, Address::at(Reg::R8, width));
     asm.alu(Alu::Subtract, Reg::Rcx, Reg::Rdi, 64);
     asm.alu(Alu::Compare, Reg::Rcx, Reg::Rsi, 64);
     asm.jump_if(Condition::NotBelow, missed);
@@ -449,7 +465,7 @@ fn matches(asm: &mut Assembler, matching: Match, lanes: Lanes, base: Reg, aligne
         }
         Match::Pair => {
             let (before, start) = (Reg::Xmm3, Reg::Rax);
-            asm.add3(start, base, None, -1);
+            asm.lea(start, Address::at(base, -1));
             asm.bytes(
                 ByteVector::Load {
                     dst: before,
@@ -567,12 +583,4 @@ fn larger(asm: &mut Assembler, lanes: Lanes, loaded: Reg) -> Reg {
         lanes,
     );
     larger
-}
-
-const fn at(base: Reg, index: Reg) -> IndexedAddress {
-    IndexedAddress {
-        base,
-        index,
-        scale: 0,
-    }
 }

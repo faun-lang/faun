@@ -13,8 +13,8 @@ use faun_regalloc::{FrameSlot, RegSet};
 
 use super::floats::capture;
 use crate::machine::{
-    Address, Against, Alu, Assembler, Bitwise, ByteVector, Condition, FloatTest, IndexedAddress,
-    Inst, Joined, LaneBits, Lanes, Memory, MemoryWidth, Packed, Reg, RegisterWidth, ScanDirection,
+    Address, Against, Alu, Assembler, Bitwise, ByteVector, Condition, FloatTest, Inst, Joined,
+    LaneBits, Lanes, Memory, MemoryWidth, Packed, Reg, RegisterWidth, ScanDirection,
     ShiftDirection, StringMove, Words,
 };
 
@@ -46,11 +46,7 @@ const CONDITIONS: [Condition; 4] = [
 
 /// `r8` points to memory and `r9` is a small index in every run that has to
 /// read them.
-const ADDRESS: IndexedAddress = IndexedAddress {
-    base: Reg::R8,
-    index: Reg::R9,
-    scale: 3,
-};
+const ADDRESS: Address = Address::at(Reg::R8, 0).indexed(Reg::R9, 3);
 
 const DOUBLE: Format = Format::Binary64;
 const SINGLE: Format = Format::Binary32;
@@ -183,24 +179,14 @@ fn scalars() -> Vec<Inst> {
             immediate: 7,
             bits: 64,
         },
-        Inst::Scale {
+        Inst::Lea {
             dst,
-            src,
-            times: 5,
-            plus: 1,
-            bits: 64,
-        },
-        Inst::Add3 {
-            dst,
-            base: src,
-            index: Some(count),
-            plus: 1,
+            sum: Address::at(src, 1),
             width: word,
         },
-        Inst::ScaledAdd {
+        Inst::Lea {
             dst,
-            address: ADDRESS,
-            plus: 1,
+            sum: Address::at(src, 1).indexed(count, 2),
             width: word,
         },
         Inst::Increment { dst },
@@ -270,27 +256,13 @@ fn scalars() -> Vec<Inst> {
 }
 
 fn memory() -> Vec<Inst> {
-    let IndexedAddress { base, index, scale } = ADDRESS;
-    let displacement = 4;
-    let at = Address {
-        base,
-        index: Some(index),
-        scale,
-    };
-    let slot = FrameSlot::at(0);
+    let base = ADDRESS.base;
+    let places = [
+        Address::at(base, 4).into(),
+        ADDRESS.into(),
+        Memory::Frame(FrameSlot::at(0)),
+    ];
     let mut insts = vec![
-        Inst::LoadFrame {
-            dst: Reg::Rsi,
-            slot,
-        },
-        Inst::LoadFrame {
-            dst: Reg::Xmm4,
-            slot,
-        },
-        Inst::StoreFrame {
-            src: Reg::Rsi,
-            slot,
-        },
         Inst::LoadShared {
             dst: Reg::Rsi,
             base,
@@ -305,7 +277,7 @@ fn memory() -> Vec<Inst> {
         Against::Right(Reg::Rsi),
         Against::Immediate(5),
     ] {
-        for memory in [Memory::At(at, displacement), Memory::Frame(slot)] {
+        for memory in places {
             insts.push(Inst::CompareMemory {
                 width: MemoryWidth::Word,
                 memory,
@@ -321,56 +293,34 @@ fn memory() -> Vec<Inst> {
         (MemoryWidth::Bits32, Reg::Xmm4),
         (MemoryWidth::Word, Reg::Xmm4),
     ] {
-        insts.extend([
-            Inst::Load {
+        for place in places {
+            // A slot is a word.
+            if matches!(place, Memory::Frame(_)) && width != MemoryWidth::Word {
+                continue;
+            }
+            insts.push(Inst::Load {
                 width,
                 dst: reg,
-                base,
-                displacement,
-            },
-            Inst::LoadIndexed {
-                width,
-                dst: reg,
-                base,
-                index,
-                scale,
-                displacement,
-            },
-            Inst::Store {
+                from: place,
+            });
+            insts.push(Inst::Store {
                 width,
                 src: reg,
-                base,
-                displacement,
-            },
-            Inst::StoreIndexed {
-                width,
-                src: reg,
-                base,
-                index,
-                scale,
-                displacement,
-            },
-            Inst::StoreImmediate {
-                width,
-                base,
-                index: Some(index),
-                scale,
-                displacement,
-                immediate: 5,
-            },
-        ]);
+                to: place,
+            });
+        }
+        insts.push(Inst::StoreImmediate {
+            width,
+            to: ADDRESS,
+            immediate: 5,
+        });
     }
     insts
 }
 
 fn floats() -> Vec<Inst> {
     let (dst, left, right) = (Reg::Xmm3, Reg::Xmm5, Reg::Xmm12);
-    let address = Address {
-        base: ADDRESS.base,
-        index: None,
-        scale: 0,
-    };
-    let displacement = 8;
+    let from = Address::at(ADDRESS.base, 8);
     let mut insts = Vec::new();
     for (format, bits, value) in [
         (SINGLE, 32, u64::from(1.5f32.to_bits())),
@@ -396,8 +346,7 @@ fn floats() -> Vec<Inst> {
                     float: add,
                     dst,
                     left,
-                    address,
-                    displacement,
+                    from,
                 },
                 Inst::Float {
                     float: float(Operation::Sqrt),
@@ -430,17 +379,11 @@ fn floats() -> Vec<Inst> {
                 float: float(Operation::Sqrt),
                 dst,
                 left: dst,
-                address,
-                displacement,
+                from,
             },
             Inst::FloatCompare { left, right, bits },
             Inst::FloatCompareConstant { left, value, bits },
-            Inst::FloatCompareLoad {
-                left,
-                address,
-                displacement,
-                bits,
-            },
+            Inst::FloatCompareLoad { left, from, bits },
             Inst::LoadConstant { dst, value },
             Inst::Truncate {
                 dst: Reg::Rsi,
@@ -474,12 +417,12 @@ fn floats() -> Vec<Inst> {
 fn vectors() -> Vec<Inst> {
     let (dst, src, left) = (Reg::Xmm3, Reg::Xmm5, Reg::Xmm12);
     let mut packed = vec![
-        Packed::LoadWide(ADDRESS, 0),
-        Packed::StoreWide(ADDRESS, 0),
-        Packed::LoadFloats(ADDRESS, 0),
-        Packed::StoreFloats(ADDRESS, 0),
-        Packed::Expand(Pairing::Centers, ADDRESS, 0),
-        Packed::Expand(Pairing::Neighbors, ADDRESS, 0),
+        Packed::LoadWide(ADDRESS),
+        Packed::StoreWide(ADDRESS),
+        Packed::LoadFloats(ADDRESS),
+        Packed::StoreFloats(ADDRESS),
+        Packed::Expand(Pairing::Centers, ADDRESS),
+        Packed::Expand(Pairing::Neighbors, ADDRESS),
         Packed::ShiftWide(Direction::Up, 3),
         Packed::Shift(Direction::Down, 3),
         Packed::Zero,
@@ -514,8 +457,8 @@ fn vectors() -> Vec<Inst> {
         };
         packed.extend([
             Packed::Positive(format),
-            Packed::EvenFloats(format, ADDRESS, 0),
-            Packed::FloatMemory(float, ADDRESS, 0),
+            Packed::EvenFloats(format, ADDRESS),
+            Packed::FloatMemory(float, ADDRESS),
             Packed::Float(float, left),
             Packed::Broadcast(format),
         ]);
@@ -635,7 +578,7 @@ fn append_run(b: &mut Assembler, sample: &Sample, inst: Option<Inst>, changed: R
             Some(Start::Number(value)) => b.mov_imm64(reg, value),
             Some(Start::Pointer(bytes)) => point(b, reg, 0, bytes),
             None if reg == ADDRESS.base => point(b, reg, 0, 0),
-            None if reg == ADDRESS.index => b.mov_imm64(reg, 1),
+            None if Some(reg) == ADDRESS.index.map(|index| index.reg) => b.mov_imm64(reg, 1),
             None => b.mov_imm64(reg, number(reg, 0)),
         }
     }
@@ -672,13 +615,7 @@ fn append_run(b: &mut Assembler, sample: &Sample, inst: Option<Inst>, changed: R
 
 fn point(b: &mut Assembler, reg: Reg, slot: u32, bytes: u32) {
     let plus = i32::try_from(slot * 8 + bytes).expect("a small frame");
-    b.push(Inst::Add3 {
-        dst: reg,
-        base: Reg::Rsp,
-        index: None,
-        plus,
-        width: RegisterWidth::Word,
-    });
+    b.lea(reg, Address::at(Reg::Rsp, plus));
 }
 
 /// What one run left in its slots.
