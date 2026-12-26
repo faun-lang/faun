@@ -225,7 +225,13 @@ impl Rewrite<'_> {
                 Node::Known(c) => c.constructor(),
             };
             let arm = *p.arms(input.arms).iter().find(|a| a.ctor == ctor)?;
-            let step = partial::Step::tree(p, called, arm, input.subject)?;
+            // The rewriter selects a match on a known nullary field.
+            // Only its selected arm can add recursive calls or helpers.
+            let tag = |at: usize| match value {
+                Node::Built(_, fields) => self.tag(self.wrote(fields[at])?),
+                Node::Known(_) => None,
+            };
+            let step = partial::Step::tree(p, called, arm, input.subject, tag)?;
             calls += 1;
             if calls + pending.len() + step.children.len() > MAX_CALLS {
                 return None;

@@ -14,10 +14,6 @@ pub(crate) struct Step {
 }
 
 impl Step {
-    pub(crate) fn tree(program: &Program, walk: FnId, arm: Arm, subject: usize) -> Option<Self> {
-        Self::plan(program, walk, arm, subject, None)
-    }
-
     /// A fold may only pass its tail as the subject of a recursive call.
     /// Any other use would duplicate work or observe the wrong suffix
     /// when reading from the end of a list.
@@ -28,8 +24,19 @@ impl Step {
         subject: usize,
         tail: usize,
     ) -> Option<Self> {
-        let step = Self::plan(program, walk, arm, subject, Some(tail))?;
+        let step = Self::plan(program, walk, arm, subject, Some(tail), |_| None)?;
         (step.reads > 0 && step.reads == step.children.len()).then_some(step)
+    }
+
+    /// A tag is known only for a field built with a nullary constructor.
+    pub(crate) fn tree(
+        program: &Program,
+        walk: FnId,
+        arm: Arm,
+        subject: usize,
+        tag: impl Fn(usize) -> Option<CtorId>,
+    ) -> Option<Self> {
+        Self::plan(program, walk, arm, subject, None, tag)
     }
 
     fn plan(
@@ -38,12 +45,20 @@ impl Step {
         arm: Arm,
         subject: usize,
         tail: Option<usize>,
+        tag: impl Fn(usize) -> Option<CtorId>,
     ) -> Option<Self> {
         let params = program.params(walk).len();
         let fields = program.fields(arm.ctor).len();
+        // Bound locals, expressions and operand reads together. A call
+        // with many arguments can cost more than the rest of the body.
         let remaining = 1024usize.checked_sub(params + fields)?;
         let mut args = vec![None; params];
-        args.extend((0..fields).map(Some));
+        args.extend((0..fields).map(|index| {
+            Some(Field {
+                index,
+                tag: tag(index),
+            })
+        }));
         let mut step = Self {
             walk,
             subject,
@@ -57,11 +72,18 @@ impl Step {
     }
 }
 
-impl Domain for Step {
-    type Value = Option<usize>;
+#[derive(Clone, Copy)]
+pub(crate) struct Field {
+    index: usize,
+    tag: Option<CtorId>,
+}
 
-    fn read(&mut self, value: &Self::Value, _: &mut usize) -> Option<Self::Value> {
-        self.reads += usize::from(value.is_some() && *value == self.tail);
+impl Domain for Step {
+    type Value = Option<Field>;
+
+    fn read(&mut self, value: &Self::Value, remaining: &mut usize) -> Option<Self::Value> {
+        *remaining = remaining.checked_sub(1)?;
+        self.reads += usize::from(value.is_some_and(|f| Some(f.index) == self.tail));
         Some(*value)
     }
 
@@ -80,7 +102,7 @@ impl Domain for Step {
         _: usize,
     ) -> Option<Call<Self::Value>> {
         if called == self.walk {
-            let field = args[self.subject]?;
+            let field = args[self.subject]?.index;
             if self.tail.is_some_and(|tail| field != tail) {
                 return None;
             }
@@ -92,8 +114,11 @@ impl Domain for Step {
     }
 
     fn branch(&mut self, value: &Self::Value, _: &[Arm]) -> Option<Branch<Self::Value>> {
-        if value.is_some() && *value == self.tail {
+        if value.is_some_and(|f| Some(f.index) == self.tail) {
             return None;
+        }
+        if let Some(tag) = value.and_then(|field| field.tag) {
+            return Some(Branch::Take(tag, vec![]));
         }
         Some(Branch::Visit(None))
     }
