@@ -247,7 +247,7 @@ fn previous_list_never_read_is_dropped() {
         "tally(zeros, zeros, input.stdin.size())",
     ));
     assert_eq!(cost.printed(), "200");
-    assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
+    assert_eq!(cost.copies(), 0, "{cost:?}");
 }
 
 /// The next step reads one element of the list from before this step's change.
@@ -265,7 +265,7 @@ fn gap_previous_list_read_next_step_is_not_copied() {
         "tally(zeros, zeros, input.stdin.size(), 0)",
     ));
     assert_eq!(cost.printed(), "318");
-    assert_gap(cost.calls_to("seq.own") == 0, &cost);
+    assert_gap(cost.copies() == 0, &cost);
 }
 
 #[test]
