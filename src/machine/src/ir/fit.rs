@@ -318,7 +318,7 @@ impl rewrite::Pass for Fit {
             return false;
         }
         let values = pack(b, &rebuild.args(terminator.values), limit);
-        b.leave_as(terminator, &values);
+        b.leave_as(terminator, values);
         true
     }
 }

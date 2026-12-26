@@ -2099,7 +2099,7 @@ impl Pass<'_> {
         {
             outgoing.extend(self.yielded_heads(b, leaving, places));
         }
-        b.leave_as(terminator, &outgoing);
+        b.leave_as(terminator, outgoing);
     }
 
     /// A call of `function`, which builds or reads the tree of any root

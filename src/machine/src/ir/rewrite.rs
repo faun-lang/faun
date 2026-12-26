@@ -283,7 +283,14 @@ impl<'a> Rebuild<'a> {
     /// Returns the new values for a run of old operands.
     #[must_use]
     pub(super) fn args(&self, operands: Range) -> Vec<ValueId> {
-        self.values(self.source.values(operands))
+        self.renamed(operands).collect()
+    }
+
+    fn renamed(&self, operands: Range) -> impl Iterator<Item = ValueId> {
+        self.source
+            .values(operands)
+            .iter()
+            .map(|&old| self.value(old))
     }
 
     /// Resolves a slice of old values in the new program.
@@ -446,7 +453,7 @@ impl<'a> Rebuild<'a> {
             // The function's results may have other classes in the new program,
             // so `call` takes them from its declaration.
             Op::Call { function, args, .. } => {
-                return self.stand(results, &b.call(function, &self.args(args)));
+                return self.stand(results, b.call_from(function, self.renamed(args)));
             }
             Op::If { .. } | Op::Loop { .. } => unreachable!("a region is walked, not written"),
             _ => return self.verbatim(b, op, results),
@@ -507,7 +514,7 @@ impl<'a> Rebuild<'a> {
 
     /// Writes a terminator with its values renamed.
     pub(super) fn exit(&self, b: &mut Builder, terminator: Terminator) {
-        b.leave_as(terminator, &self.args(terminator.values));
+        b.leave_as(terminator, self.renamed(terminator.values));
     }
 }
 

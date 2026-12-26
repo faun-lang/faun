@@ -364,7 +364,7 @@ impl Pass for Plans {
         let built = add(rebuild, b, first, &pieces[1..], *shape);
         rebuild.stands_for(answers[0], built.buffer);
         rebuild.stands_for(answers[1], built.start);
-        b.leave_as(end, &rebuild.args(end.values));
+        rebuild.exit(b, end);
         true
     }
 }

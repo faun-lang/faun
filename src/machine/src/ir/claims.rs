@@ -416,7 +416,7 @@ impl Placing<'_> {
                 self.release(b, value);
             }
         }
-        b.leave_as(terminator, &self.rebuild.args(terminator.values));
+        self.rebuild.exit(b, terminator);
     }
 
     /// Whether `old`, leaving a region of scope `left` in place `at`, goes

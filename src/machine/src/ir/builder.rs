@@ -864,10 +864,23 @@ impl Builder<'_> {
     }
 
     pub fn call(&mut self, function: FunctionId, args: &[ValueId]) -> Vec<ValueId> {
+        self.call_from(function, args.iter().copied()).to_vec()
+    }
+
+    /// Rebuild a call directly in the operand pool.
+    pub(super) fn call_from(
+        &mut self,
+        function: FunctionId,
+        args: impl Iterator<Item = ValueId>,
+    ) -> &[ValueId] {
+        self.open();
         let returns = self.program.functions[function].returns.classes();
-        let args = self.program.store_operands(args);
+        let args = self.store_operands(args);
         let at = super::At(self.program.placed.writing);
-        self.push_from(Op::Call { function, args, at }, returns)
+        let results = self.program.mint_from(returns);
+        self.ops.push(Op::Call { function, args, at });
+        self.results.push(results);
+        self.program.values(results)
     }
 
     /// Check result arity before appending operands or values.
@@ -1061,18 +1074,22 @@ impl Builder<'_> {
     }
 
     fn exit(&mut self, exit: Exit, values: &[ValueId]) {
+        self.exit_with(exit, values.iter().copied());
+    }
+
+    fn exit_with(&mut self, exit: Exit, values: impl Iterator<Item = ValueId>) {
         self.open();
         self.terminator = Some(Terminator {
             exit,
-            values: self.program.store_operands(values),
+            values: self.store_operands(values),
             at: super::At(self.program.placed.writing),
         });
     }
 
     /// [`Self::leave`] in place of `left`.
-    pub(super) fn leave_as(&mut self, left: Terminator, values: &[ValueId]) {
+    pub(super) fn leave_as(&mut self, left: Terminator, values: impl IntoIterator<Item = ValueId>) {
         let outer = self.write_at(left.at.0);
-        self.leave(left.exit, values);
+        self.exit_with(left.exit, values.into_iter());
         self.resume(outer);
     }
 
@@ -1105,15 +1122,6 @@ impl Builder<'_> {
         let region = builder.finish();
 
         self.program.regions.push(region)
-    }
-
-    fn push_from(&mut self, op: Op, returns: Range) -> Vec<ValueId> {
-        self.open();
-        let results = self.program.mint_from(returns);
-        let values = self.program.values(results).to_vec();
-        self.ops.push(op);
-        self.results.push(results);
-        values
     }
 
     /// Write `op`, whose results are of `classes`.
