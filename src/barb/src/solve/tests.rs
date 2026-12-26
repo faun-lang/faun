@@ -1,6 +1,6 @@
 use super::super::CtorId;
 use super::super::numeric::{Function, Site, Statement};
-use super::{NotSettled, Solution, WIDEN, solve, solve_fields, solve_within};
+use super::{NotSettled, Scratch, Solution, WIDEN, solve, solve_fields, solve_within};
 use crate::Bounds;
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
@@ -682,7 +682,15 @@ fn reuses_duplicate_countdown_analysis() {
     climb(&program, &plan, &mut stored).unwrap();
     stored.phase = Phase::Specializing;
     let mut passed = Vec::new();
-    walk(&program, &plan, &stored, 0, Some(&mut passed)).unwrap();
+    walk(
+        &program,
+        &plan,
+        &stored,
+        0,
+        Some(&mut passed),
+        &mut Scratch::default(),
+    )
+    .unwrap();
     // Three calls of two arguments for each step, and the first call's two.
     assert_eq!(passed.len(), 16 * 6 + 2);
 }
@@ -1459,7 +1467,7 @@ fn final_arguments_follow_the_inputs_of_the_walk() {
     let plan = Plan::new(&program);
     let mut stored = Propagation::start(&program, &plan, program.terms);
     stored.phase = Phase::Narrowing;
-    walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
     stored.phase = Phase::Specializing;
     let cached = plan.final_walk(0, &stored, LastWalk::Checked).unwrap();
     let mut arguments = vec![Vec::new(); program.terms];
@@ -1482,13 +1490,13 @@ fn final_walk_rechecks_calls_that_can_specialize() {
     let plan = Plan::new(&program);
     let mut stored = Propagation::start(&program, &plan, program.terms);
     stored.phase = Phase::Narrowing;
-    let first = walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    let first = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
     assert!(first.result.found.can_specialize);
     assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
 
     // A small general result rules out the first specialization.
     stored.results[1] = Some(Bounds::at(1));
-    let last = walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    let last = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
     assert!(!last.result.found.can_specialize);
     assert!(!last.arguments.is_empty());
     assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_some());
@@ -1555,7 +1563,7 @@ fn narrowing_propagates_calls_without_scheduling_another_walk() {
     let mut stored = Propagation::start(&program, &plan, program.terms);
     stored.phase = Phase::Narrowing;
     let before = stored.grown.clone();
-    let last = walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    let last = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
     stored.learn(&plan, &last.result.found, |_| {
         panic!("narrowing queued a walk")
     });
@@ -1588,7 +1596,7 @@ fn narrowing_reuses_a_settled_walk_with_its_arguments() {
     stored.phase = Phase::Narrowing;
     let cached = plan.last_walk(0, &stored).unwrap();
     assert!(!cached.arguments.is_empty());
-    let next = walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    let next = walk_narrowing(&program, &plan, &stored, 0, &mut Scratch::default()).unwrap();
     assert!(Rc::ptr_eq(&cached, &next));
     stored.entries[0].values[1] = Some(Bounds::at(7));
     assert!(plan.last_walk(0, &stored).is_none());
@@ -1604,7 +1612,7 @@ fn narrowing_revisits_unreached_sequence_operands() {
     climb(&program, &plan, &mut stored).unwrap();
     stored.phase = Phase::Narrowing;
     assert!(plan.last_walk(1, &stored).is_none());
-    assert!(walk_narrowing(&program, &plan, &stored, 1).is_some());
+    assert!(walk_narrowing(&program, &plan, &stored, 1, &mut Scratch::default()).is_some());
 }
 
 #[test]

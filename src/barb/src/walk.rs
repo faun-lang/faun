@@ -148,40 +148,41 @@ pub(super) fn live_reads(program: &Program, body: Body, base: usize) -> Vec<usiz
     reads
 }
 
-/// Returns the matches in `body`, at any depth, that are the only reader of
-/// their subject.
-///
-/// The subject must be a binding. The fields of a construction that is never
-/// read don't count as read. `base` is the level of the first binding.
-pub(super) fn sole_readers(program: &Program, body: Body, base: usize) -> Vec<ExprId> {
-    let mut readers = Readers {
-        program,
-        locals: vec![],
-        sole: vec![],
-    };
-    readers.body(body, base);
-    readers.sole
-}
-
-struct Readers<'a> {
-    program: &'a Program,
+#[derive(Default)]
+pub(super) struct Readers {
     /// The number of reads of each local in scope, and the last match on it.
     locals: Vec<(usize, Option<ExprId>)>,
     sole: Vec<ExprId>,
 }
 
-impl Readers<'_> {
-    fn body(&mut self, body: Body, base: usize) {
-        let bindings = self.program.bindings(body.bindings);
+impl Readers {
+    /// Finds the matches in `body`, at any depth, that are the only reader of
+    /// their subject.
+    ///
+    /// The subject must be a binding. The fields of a construction that is never
+    /// read don't count as read. `base` is the level of the first binding.
+    pub(super) fn find(&mut self, program: &Program, body: Body, base: usize) {
+        self.locals.clear();
+        self.sole.clear();
+        self.body(program, body, base);
+        self.sole.sort_unstable();
+    }
+
+    pub(super) fn contains(&self, id: ExprId) -> bool {
+        self.sole.binary_search(&id).is_ok()
+    }
+
+    fn body(&mut self, program: &Program, body: Body, base: usize) {
+        let bindings = program.bindings(body.bindings);
         self.locals.resize(base, (0, None));
         for (level, &expr) in (base..).zip(bindings.iter().chain([&body.tail])) {
-            for atom in operands(self.program, expr) {
+            for atom in operands(program, expr) {
                 self.locals[atom.0.index()].0 += 1;
             }
-            if let Expr::Match(on, arms) = self.program.expr(expr) {
+            if let Expr::Match(on, arms) = program.expr(expr) {
                 self.locals[on.0.index()].1 = Some(expr);
-                for arm in self.program.arms(arms) {
-                    self.body(arm.body, level + self.program.fields(arm.ctor).len());
+                for arm in program.arms(arms) {
+                    self.body(program, arm.body, level + program.fields(arm.ctor).len());
                     self.locals.truncate(level);
                 }
             }
@@ -190,9 +191,9 @@ impl Readers<'_> {
         for at in (0..bindings.len()).rev() {
             let (reads, matched) = self.locals[base + at];
             if reads == 0
-                && let Expr::Con(_, fields) = self.program.expr(bindings[at])
+                && let Expr::Con(_, fields) = program.expr(bindings[at])
             {
-                for atom in self.program.atoms(fields) {
+                for atom in program.atoms(fields) {
                     if atom.0.index() >= base {
                         self.locals[atom.0.index()].0 -= 1;
                     }

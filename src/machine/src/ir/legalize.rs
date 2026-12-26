@@ -84,7 +84,6 @@ pub(crate) fn legalize_reporting(
     }
 
     let mut output = skeleton(source);
-    super::rewrite::reserve_body_storage(source, &mut output);
     output.runtime_cells |= has_cells;
     output.runtime_naturals |= has_naturals;
     legalize_objects(
@@ -837,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn copies_metadata_without_instruction_storage() {
+    fn copies_metadata_and_reserves_space_without_copying_instructions() {
         let p = source();
         let out = skeleton(&p);
         assert_eq!(out.layout, p.layout);
@@ -866,8 +865,10 @@ mod tests {
         );
         assert!(!p.ops.is_empty());
         assert!(!p.results.is_empty());
-        assert_eq!(out.ops.capacity(), 0);
-        assert_eq!(out.results.capacity(), 0);
+        assert!(out.ops.is_empty());
+        assert!(out.ops.capacity() >= p.ops.len());
+        assert!(out.results.is_empty());
+        assert!(out.results.capacity() >= p.results.len());
         assert!(out.regions.iter().all(|r| r.ops.is_empty()));
     }
 

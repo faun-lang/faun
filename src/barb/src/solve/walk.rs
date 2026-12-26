@@ -38,6 +38,7 @@ pub(super) fn walk(
     stored: &Propagation,
     at: usize,
     arguments: Option<&mut Vec<Argument>>,
+    scratch: &mut Scratch,
 ) -> Option<WalkResult> {
     let layout = &plan.layouts[at];
     let entry = &stored.entries[at];
@@ -67,12 +68,12 @@ pub(super) fn walk(
         }
         Evaluation::Body(body) => body,
     };
-    let count = state.values.len();
+    scratch.begin(state.values.len(), entry);
     let budget = Cell::new(SPECIALIZATION_BUDGET);
     let walk = FunctionWalk {
         id: at,
         induction: &entry.induction,
-        inducted: Vec::new(),
+        inducted: &mut scratch.inducted,
         length: numeric.length,
         numeric,
         plan,
@@ -85,15 +86,16 @@ pub(super) fn walk(
         results: &stored.results,
         fields: &stored.fields,
         found: Found::default(),
-        implied: vec![None; count],
-        records: entry.records.iter().map(Shape::record).collect(),
+        implied: &mut scratch.implied,
+        records: &mut scratch.records,
         result_record: None,
-        destructured: Vec::new(),
+        destructured: &mut scratch.destructured,
         result_bounds: &stored.result_shape,
-        defined: vec![None; count],
-        coordinates: grid::Coordinates::default(),
+        defined: &mut scratch.defined,
+        coordinates: &mut scratch.coordinates,
         result_implications: None,
-        exact: vec![None; count],
+        exact: &mut scratch.exact,
+        snapshots: &mut scratch.snapshots,
         scope,
         state,
         phase: stored.phase,
@@ -271,20 +273,78 @@ enum Continuation {
     Resume,
 }
 
-/// An arm of `on` just walked, and the state it was entered from.
-#[derive(Clone, Copy)]
-struct Left<'a> {
-    on: Var,
-    arm: &'a Arm,
-    outer: &'a State,
+/// A sweep lends the same local stacks to each definition in turn.
+/// Calls evaluated apart have their own stacks while the caller is live.
+#[derive(Default)]
+pub(super) struct Scratch {
+    /// The last bounds used for induction on each pair.
+    inducted: Vec<[Bounds; 2]>,
+    implied: Vec<Option<Rc<Implications>>>,
+    /// A record is available only when all paths construct it alike.
+    records: Vec<Option<Rc<Record>>>,
+    destructured: Vec<Destructured>,
+    defined: Vec<Option<Defined>>,
+    coordinates: grid::Coordinates,
+    exact: Vec<Option<u128>>,
+    snapshots: Snapshots,
+}
+
+#[derive(Default)]
+struct Snapshots(Vec<State>);
+
+impl Snapshots {
+    fn save(&mut self, state: &State) -> State {
+        self.0.pop().map_or_else(
+            || state.clone(),
+            |mut spare| {
+                spare.clone_from(state);
+                spare
+            },
+        )
+    }
+
+    fn resume(&mut self, state: &mut State, outer: State, surviving: Option<State>) {
+        if let Some(saved) = surviving {
+            self.recycle(outer);
+            self.restore(state, saved);
+        } else {
+            self.restore(state, outer);
+        }
+    }
+
+    fn restore(&mut self, state: &mut State, saved: State) {
+        self.recycle(std::mem::replace(state, saved));
+    }
+
+    fn recycle(&mut self, mut spare: State) {
+        // Release the shared chunks and domains so the live arm can
+        // keep updating them in place. Only the buffers are useful.
+        spare.values.truncate(0);
+        spare.packs.clear();
+        self.0.push(spare);
+    }
+}
+
+impl Scratch {
+    fn begin(&mut self, count: usize, entry: &Entry) {
+        self.inducted.clear();
+        self.implied.clear();
+        self.implied.resize(count, None);
+        self.records.clear();
+        self.records.extend(entry.records.iter().map(Shape::record));
+        self.destructured.clear();
+        self.defined.clear();
+        self.defined.resize(count, None);
+        self.coordinates.truncate(0);
+        self.exact.clear();
+        self.exact.resize(count, None);
+    }
 }
 
 struct FunctionWalk<'a> {
     id: usize,
     induction: &'a [Option<super::steps::PairBounds>],
-    /// The bounds of each pair that its induction was last read for, so that
-    /// an arm that narrows neither is not told it again.
-    inducted: Vec<[Bounds; 2]>,
+    inducted: &'a mut Vec<[Bounds; 2]>,
     length: Option<Bounds>,
     numeric: &'a Numeric,
     plan: &'a Plan,
@@ -301,16 +361,16 @@ struct FunctionWalk<'a> {
     scope: Scope,
     state: State,
     phase: Phase,
-    implied: Vec<Option<Rc<Implications>>>,
-    /// A record is available only when all paths construct it alike.
-    records: Vec<Option<Rc<Record>>>,
+    implied: &'a mut Vec<Option<Rc<Implications>>>,
+    records: &'a mut Vec<Option<Rc<Record>>>,
     result_record: Option<Rc<Record>>,
-    destructured: Vec<Destructured>,
+    destructured: &'a mut Vec<Destructured>,
     result_bounds: &'a [Shape],
-    defined: Vec<Option<Defined>>,
-    coordinates: grid::Coordinates,
+    defined: &'a mut Vec<Option<Defined>>,
+    coordinates: &'a mut grid::Coordinates,
     result_implications: Option<Rc<Implications>>,
-    exact: Vec<Option<u128>>,
+    exact: &'a mut Vec<Option<u128>>,
+    snapshots: &'a mut Snapshots,
     record_terms: bool,
     arguments: Option<&'a mut Vec<Argument>>,
 }
@@ -1331,11 +1391,12 @@ impl FunctionWalk<'_> {
         let InitialState::Reachable { state, scope } = initial else {
             return Some((Bounds::NOTHING, Some(Rc::new(Record::empty()))));
         };
-        let count = state.values.len();
+        let mut scratch = Scratch::default();
+        scratch.begin(state.values.len(), &entry);
         let walk = FunctionWalk {
             id: callee,
             induction: &entry.induction,
-            inducted: Vec::new(),
+            inducted: &mut scratch.inducted,
             length: self.length,
             numeric: self.numeric,
             plan: self.plan,
@@ -1348,15 +1409,16 @@ impl FunctionWalk<'_> {
             results: self.results,
             fields: self.fields,
             found: Found::default(),
-            implied: vec![None; count],
-            records: entry.records.iter().map(Shape::record).collect(),
+            implied: &mut scratch.implied,
+            records: &mut scratch.records,
             result_record: None,
-            destructured: Vec::new(),
+            destructured: &mut scratch.destructured,
             result_bounds: self.result_bounds,
-            defined: vec![None; count],
-            coordinates: grid::Coordinates::default(),
+            defined: &mut scratch.defined,
+            coordinates: &mut scratch.coordinates,
             result_implications: None,
-            exact: vec![None; count],
+            exact: &mut scratch.exact,
+            snapshots: &mut scratch.snapshots,
             phase: self.phase,
             record_terms: self.record_terms,
             arguments: self.arguments.as_deref_mut(),
@@ -1792,14 +1854,14 @@ impl FunctionWalk<'_> {
         while let Some(arm) = arms.next() {
             if let Some(saved) = outer.take() {
                 if arms.peek().is_none() {
-                    self.state = saved;
+                    self.snapshots.restore(&mut self.state, saved);
                 } else {
                     self.state.clone_from(&saved);
                     outer = Some(saved);
                 }
                 self.truncate(level);
             } else if arms.peek().is_some() {
-                outer = Some(self.state.clone());
+                outer = Some(self.snapshots.save(&self.state));
             }
             if self.enter(on, arm) {
                 let found = self.block(&arm.body, Continuation::Return);
@@ -1815,7 +1877,7 @@ impl FunctionWalk<'_> {
         mode: MatchImplications,
         joined: &mut Joined,
     ) -> Implications {
-        let outer = self.state.clone();
+        let outer = self.snapshots.save(&self.state);
         let level = outer.values.len();
         let mut surviving: Option<State> = None;
         let mut implications = Vec::new();
@@ -1835,25 +1897,20 @@ impl FunctionWalk<'_> {
                 continue;
             }
             if matches!(mode, MatchImplications::Track) {
-                let outer = &outer;
-                let mut said = self.gather(found, result_shape, Left { on, arm, outer });
-                // An arm whose result cannot occur adds nothing.
-                if let Some((_, said)) = said.last_mut() {
-                    said.extend(self.collect_implications(&arm.body.tail, level));
-                }
-                implications.append(&mut said);
+                self.arm_implications(found, result_shape, on, arm, &outer, &mut implications);
             }
             self.state.truncate(level);
             if let Some(surviving) = &mut surviving {
                 surviving.join(&self.state);
             } else if arms.peek().is_some() {
-                surviving = Some(self.state.clone());
+                surviving = Some(self.snapshots.save(&self.state));
             } else {
+                self.snapshots.recycle(outer);
                 self.truncate(level);
                 return implications;
             }
         }
-        self.state = surviving.unwrap_or(outer);
+        self.snapshots.resume(&mut self.state, outer, surviving);
         self.truncate(level);
         implications
     }
@@ -1892,29 +1949,36 @@ impl FunctionWalk<'_> {
     }
 
     /// What each result `arm` can have says, where it answers `found`.
-    fn gather(
+    fn arm_implications(
         &self,
         found: Bounds,
-        result_shape: Option<Rc<Implications>>,
-        Left { on, arm, outer }: Left<'_>,
-    ) -> Implications {
+        shape: Option<Rc<Implications>>,
+        on: Var,
+        arm: &Arm,
+        outer: &State,
+        implications: &mut Implications,
+    ) {
         let level = outer.values.len();
         let said = self.said_since(outer, level);
-        let Some(result_shape) = result_shape else {
-            return vec![(found, said)];
-        };
-        let mut implications = Vec::new();
-        for (tags, inner) in result_shape.iter() {
-            let tags = tags.and(found);
-            if tags.is_nothing() {
-                continue;
+        let start = implications.len();
+        if let Some(shape) = shape {
+            for (tags, inner) in shape.iter() {
+                let tags = tags.and(found);
+                if tags.is_nothing() {
+                    continue;
+                }
+                let inner = inner
+                    .iter()
+                    .filter_map(|&said| self.outlasting(said, on, arm, level));
+                implications.push((tags, both_said(&said, inner)));
             }
-            let inner = inner
-                .iter()
-                .filter_map(|&said| self.outlasting(said, on, arm, level));
-            implications.push((tags, both_said(&said, inner)));
+        } else {
+            implications.push((found, said));
         }
-        implications
+        // An arm whose result cannot occur adds nothing.
+        if let Some((_, last)) = implications[start..].last_mut() {
+            last.extend(self.collect_implications(&arm.body.tail, level));
+        }
     }
 
     fn collect_implications(&self, tail: &Term, level: usize) -> Vec<Said> {
@@ -2093,7 +2157,7 @@ impl FunctionWalk<'_> {
         if !is_told {
             return true;
         }
-        let saved = self.state.clone();
+        let saved = self.snapshots.save(&self.state);
         let mut chosen: Option<Vec<Said>> = None;
         for (result_shape, said) in arms.iter() {
             self.state.clone_from(&saved);
@@ -2102,7 +2166,7 @@ impl FunctionWalk<'_> {
                     Some(chosen.map_or_else(|| said.clone(), |chosen| join_said(&chosen, said)));
             }
         }
-        self.state = saved;
+        self.snapshots.restore(&mut self.state, saved);
         chosen.is_some_and(|said| self.apply(&said))
     }
 

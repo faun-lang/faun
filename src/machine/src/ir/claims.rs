@@ -80,7 +80,7 @@ fn place_planned(
         owned: owned.clone(),
     };
     let mut output = skeleton(source, Declarations::of(source));
-    super::rewrite::reserve_body_storage(source, &mut output);
+    let mut batch = output.batch();
     for (id, function) in source.functions.iter_enumerated() {
         let Some(body) = function.body() else {
             continue;
@@ -92,7 +92,7 @@ fn place_planned(
             .lends
             .set(!placing.constructing.get() && !maps.contains_key(&id));
         let claim = placing.owned_parameters(id, body);
-        output.define(id, |b, params| {
+        batch.define(id, |b, params| {
             placing.region(b, body, &mut Vec::new(), ScopeKind::Ordinary, params, claim);
         });
     }

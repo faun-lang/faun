@@ -1,6 +1,25 @@
 use super::rewrite::{Pass, Rebuild, rebuild};
 use super::{At, Binary, Builder, Class, FunctionId, Op, Program, ValueId, validate};
 
+#[test]
+fn a_failed_definition_leaves_no_instructions_in_the_next_body() {
+    let (mut program, main) = Program::new_with_params("main", &[("value", Class::Word)]);
+    let mut batch = program.batch();
+    let failed = batch.try_define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        b.ret(&[zero]);
+        Err(())
+    });
+    assert!(failed.is_err());
+    batch.define(main, |b, params| {
+        assert_eq!(params.len(), 1);
+        b.ret(&[params[0]]);
+    });
+    let body = program.function(main).body().unwrap();
+    assert!(program.ops(body).is_empty());
+    assert_eq!(program.outgoing(body), program.params(body));
+}
+
 /// The value that the builder converts when it converts a value to `through`
 /// and then to `to`.
 #[derive(Debug, PartialEq, Eq)]

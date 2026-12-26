@@ -104,6 +104,9 @@ impl<R> MovePlan<R> {
 /// needs a scratch place that a copy already uses.
 pub fn plan<R: Register>(copies: &[Move<R>], scratch: R) -> Result<MovePlan<R>, PlanError<R>> {
     validate(copies)?;
+    if copies.iter().all(|copy| copy.source == copy.destination) {
+        return Ok(MovePlan::empty());
+    }
     let temporary = temporary(copies, scratch);
     let moves = if copies.len() <= MAX_SEARCHED_COPIES {
         plan_searching(copies, temporary)?

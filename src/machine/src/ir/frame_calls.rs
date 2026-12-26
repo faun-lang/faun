@@ -1199,7 +1199,7 @@ impl rewrite::Pass for FrameCalls {
         b: &mut Builder,
         function: FunctionId,
         params: &[ValueId],
-    ) -> Vec<ValueId> {
+    ) -> Option<Vec<ValueId>> {
         let source = rebuild.source();
         self.regions.clear();
         self.tails.clear();
@@ -1217,7 +1217,7 @@ impl rewrite::Pass for FrameCalls {
         });
         let Some(plan) = self.plan(function).cloned() else {
             self.given = None;
-            return params.to_vec();
+            return None;
         };
         let classes = source.signature(source.function(function).params);
         let at = *params.last().expect("a planned function is given a block");
@@ -1233,7 +1233,7 @@ impl rewrite::Pass for FrameCalls {
             old[param] = self.get(b, at, word, classes[param]);
             self.lazy.insert(old[param], (word, classes[param]));
         }
-        old
+        Some(old)
     }
 
     #[expect(

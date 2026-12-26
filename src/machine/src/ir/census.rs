@@ -316,10 +316,10 @@ impl Pass for Census {
         _: &Rebuild,
         _: &mut Builder,
         function: FunctionId,
-        params: &[ValueId],
-    ) -> Vec<ValueId> {
+        _: &[ValueId],
+    ) -> Option<Vec<ValueId>> {
         self.caller = function;
-        params.to_vec()
+        None
     }
     fn op(&mut self, r: &Rebuild, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         if let Op::Call { function, args, .. } = op

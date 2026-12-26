@@ -409,7 +409,7 @@ impl Rewrite<'_> {
             return None;
         }
         let outer = self.program.arms(site.arms).to_vec();
-        let sole = self.sole_readers.binary_search(&site.id).is_ok();
+        let sole = self.sole_readers.contains(site.id);
         let mut builds = Builds::default();
         for arm in self.program.arms(inner).to_vec() {
             let known = vec![None; self.program.fields(arm.ctor).len()];

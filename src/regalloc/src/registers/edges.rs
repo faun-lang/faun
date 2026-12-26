@@ -29,9 +29,11 @@ pub(super) fn plan<R: Register>(
     slots: &Slots,
 ) -> Result<Vec<EdgeMoves<R>>, PlanError<R>> {
     let mut planned = Vec::new();
+    let mut copies = Vec::new();
     for (from, block) in input.code.blocks.iter_enumerated() {
         for edge in block.terminator.edges() {
-            let copies = copies(input, states, stores, slots, from, edge);
+            copies.clear();
+            collect(input, states, stores, slots, from, edge, &mut copies);
             planned.push(EdgeMoves {
                 from,
                 target: edge.target,
@@ -42,24 +44,28 @@ pub(super) fn plan<R: Register>(
     Ok(planned)
 }
 
-fn copies<R: Register>(
+fn collect<R: Register>(
     input: Input<'_, R>,
     states: &States<R>,
     stores: &Stores<R>,
     slots: &Slots,
     from: BlockId,
     Edge { target, args }: Edge,
-) -> Vec<Move<R>> {
+    copies: &mut Vec<Move<R>>,
+) {
     let Input { code, liveness, .. } = input;
     let leaving = states.leaving(liveness, from);
     let entering = states.entering(liveness, target);
-    let mut copies: Vec<_> = (code.args(args).iter().zip(code.params(target)))
-        .map(|(&arg, &param)| {
-            let source = leaving.spot(arg).expect("an argument is live");
-            let destination = entering.spot(param).expect("a parameter has a place");
-            Move::between(slots.place(arg, source), slots.place(param, destination))
-        })
-        .collect();
+    copies.extend(
+        code.args(args)
+            .iter()
+            .zip(code.params(target))
+            .map(|(&arg, &param)| {
+                let source = leaving.spot(arg).expect("an argument is live");
+                let destination = entering.spot(param).expect("a parameter has a place");
+                Move::between(slots.place(arg, source), slots.place(param, destination))
+            }),
+    );
     for carried in states.carried(input, from, target) {
         // The value's slot may already contain it from an earlier store.
         let is_there = carried.from == carried.to
@@ -73,5 +79,4 @@ fn copies<R: Register>(
         );
         copies.push(copy);
     }
-    copies
 }

@@ -1562,16 +1562,16 @@ impl rewrite::Pass for Split {
         _b: &mut Builder,
         function: FunctionId,
         params: &[ValueId],
-    ) -> Vec<ValueId> {
+    ) -> Option<Vec<ValueId>> {
         let source = rebuild.source();
         let declared = source.function(function);
         let body = declared.body().expect("a function entered has a body");
-        let olds = source.params(body).to_vec();
-        let classes = source.signature(declared.params).to_vec();
+        let olds = source.params(body);
+        let classes = source.signature(declared.params);
         self.returns = source.signature(declared.returns.classes()).to_vec();
         self.yields.clear();
         self.loops.clear();
-        self.opened(&olds, &classes, params)
+        Some(self.opened(olds, classes, params))
     }
 
     fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {

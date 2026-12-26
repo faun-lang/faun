@@ -284,12 +284,12 @@ impl rewrite::Pass for Fit {
         b: &mut Builder,
         function: FunctionId,
         params: &[ValueId],
-    ) -> Vec<ValueId> {
+    ) -> Option<Vec<ValueId>> {
         let source = rebuild.source();
         let declared = source.function(function);
         if function == self.entry {
             self.returns = usize::MAX;
-            return params.to_vec();
+            return None;
         }
         self.returns = self.budget.results;
         let omit = &self.omitted[function.index()];
@@ -298,14 +298,14 @@ impl rewrite::Pass for Fit {
             for &i in omit {
                 all.insert(i, b.constant(source.signature(declared.params)[i], 0));
             }
-            return all;
+            return Some(all);
         }
-        unpack(
+        Some(unpack(
             b,
             params,
             source.signature(declared.params),
             self.budget.params,
-        )
+        ))
     }
 
     fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {

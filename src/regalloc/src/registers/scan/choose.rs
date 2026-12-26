@@ -186,7 +186,7 @@ impl<R: Register> Walk<'_, R> {
             loop_head: None,
             first: None,
         };
-        for &PassedAs { target, param } in &self.wishes.preferences.passed[value.index()] {
+        for PassedAs { target, param } in self.wishes.preferences.destinations(value) {
             let entry = self.input.liveness.blocks[target.index()].entry;
             let state = self.scanned.states.at(self.input.liveness, entry);
             let Some(Spot::Register(reg)) = state.and_then(|state| state.spot(param)) else {

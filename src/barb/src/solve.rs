@@ -30,7 +30,7 @@ mod walk;
 use schedule::{Schedule, Waiting};
 use state::{Record, Scope, Shape, State};
 use steps::{Loop, Passed};
-use walk::walk;
+use walk::{Scratch, walk};
 
 const WIDEN: usize = 8;
 
@@ -125,9 +125,10 @@ pub(super) fn solve_calls(numeric: &Numeric, callers: &[usize]) -> Vec<Vec<Bound
     let stored = climb_fields(numeric, &plan, 0);
     let mut arguments = vec![Vec::new(); numeric.terms];
     let mut fresh = Vec::new();
+    let mut scratch = Scratch::default();
     for &at in callers {
         fresh.clear();
-        walk(numeric, &plan, &stored, at, Some(&mut fresh));
+        walk(numeric, &plan, &stored, at, Some(&mut fresh), &mut scratch);
         record_arguments(&mut arguments, &fresh);
     }
     arguments
@@ -252,7 +253,7 @@ fn finished(
     // The walks kept so far recorded no arguments. One kept from here on has.
     plan.kept.borrow_mut().fill_with(Vec::new);
     let mut arguments = vec![Vec::new(); numeric.terms];
-    let (mut apart, mut fresh) = (Vec::new(), Vec::new());
+    let (mut apart, mut fresh, mut scratch) = (Vec::new(), Vec::new(), Scratch::default());
     let mut proofs = vec![Proof::default(); numeric.terms];
     for at in 0..numeric.functions.len() {
         let cached = plan.final_walk(at, stored, last);
@@ -263,7 +264,7 @@ fn finished(
         } else {
             fresh.clear();
             let Some(WalkResult { computed, found }) =
-                walk(numeric, plan, stored, at, Some(&mut fresh))
+                walk(numeric, plan, stored, at, Some(&mut fresh), &mut scratch)
             else {
                 continue;
             };
@@ -391,6 +392,7 @@ fn summaries(plan: &Plan, stored: &Propagation, apart: Vec<SpecializedCall>) -> 
 fn climb(numeric: &Numeric, plan: &Plan, stored: &mut Propagation) -> Result<(), NotSettled> {
     let schedule = &plan.schedule;
     let count = schedule.order.len();
+    let mut scratch = Scratch::default();
     let mut waiting = schedule.start();
     let mut after = 0;
     while let Some(mut slot) = waiting.take(after..count).or_else(|| {
@@ -401,14 +403,15 @@ fn climb(numeric: &Numeric, plan: &Plan, stored: &mut Propagation) -> Result<(),
         let rank = plan.rank[at];
         let Some(group) = &schedule.repeat[rank] else {
             stored.grown.walk()?;
-            once(numeric, plan, stored, at, &mut waiting);
+            once(numeric, plan, stored, at, &mut waiting, &mut scratch);
             after = slot + 1;
             continue;
         };
         stored.grown.enter(rank);
         loop {
             stored.grown.walk()?;
-            once(numeric, plan, stored, schedule.order[slot], &mut waiting);
+            let member = schedule.order[slot];
+            once(numeric, plan, stored, member, &mut waiting, &mut scratch);
             let next = waiting.take(slot + 1..group.end).or_else(|| {
                 stored.grown.again();
                 waiting.take(group.start..slot + 1)
@@ -1826,6 +1829,7 @@ fn once(
     stored: &mut Propagation,
     at: usize,
     waiting: &mut Waiting<'_>,
+    scratch: &mut Scratch,
 ) {
     #[cfg(test)]
     {
@@ -1834,7 +1838,7 @@ fn once(
     let mut arguments = Vec::new();
     let keep = !stored.terms.is_empty() && !plan.reads.is_empty();
     let record = keep.then_some(&mut arguments);
-    let Some(walked) = walk(numeric, plan, stored, at, record) else {
+    let Some(walked) = walk(numeric, plan, stored, at, record, scratch) else {
         return;
     };
     // Only specialization walks a call apart.
@@ -1897,9 +1901,10 @@ fn narrowed(
             spare
         },
     );
+    let mut scratch = Scratch::default();
     next.phase = stored.phase;
     for at in 0..numeric.functions.len() {
-        let Some(last) = walk_narrowing(numeric, plan, stored, at) else {
+        let Some(last) = walk_narrowing(numeric, plan, stored, at, &mut scratch) else {
             continue;
         };
         let computed = last.result.computed;
@@ -1921,6 +1926,7 @@ fn walk_narrowing(
     plan: &Plan,
     stored: &Propagation,
     at: usize,
+    scratch: &mut Scratch,
 ) -> Option<Rc<CachedWalk>> {
     if let Some(last) = plan.last_walk(at, stored) {
         return Some(last);
@@ -1928,7 +1934,7 @@ fn walk_narrowing(
     let mut arguments = Vec::new();
     let record = (stored.phase == Phase::Narrowing || plan.reads[at].entries.is_empty())
         .then_some(&mut arguments);
-    let WalkResult { computed, found } = walk(numeric, plan, stored, at, record)?;
+    let WalkResult { computed, found } = walk(numeric, plan, stored, at, record, scratch)?;
     let kept = Rc::new(CachedWalk {
         phase: stored.phase,
         entry: stored.entries[at].clone(),

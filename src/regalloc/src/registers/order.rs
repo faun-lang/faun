@@ -85,14 +85,7 @@ impl<'a> Ordering<'a> {
             if self.is_done(block) {
                 continue;
             }
-            let pending = self.pending_predecessors(block);
-            if !pending.is_empty() {
-                if self.has_done_predecessor(block) {
-                    self.held.insert(block);
-                }
-                for from in pending {
-                    self.waiting[from.index()].push(block);
-                }
+            if self.wait(block) {
                 continue;
             }
             self.done[block.index()] = true;
@@ -107,31 +100,30 @@ impl<'a> Ordering<'a> {
         self.done[block.index()]
     }
 
-    fn predecessors(&self, block: BlockId) -> impl Iterator<Item = BlockId> + use<'a> {
-        let flow = self.flow;
-        flow.incoming[block.index()].iter().map(|edge| edge.from)
-    }
-
-    fn has_done_predecessor(&self, block: BlockId) -> bool {
-        self.predecessors(block).any(|from| self.is_done(from))
-    }
-
-    /// The predecessors that `block` still waits for. If none is done, it
-    /// waits for all of them. After that it waits until one that isn't heavy
-    /// is done, but not for a back edge. A released block doesn't wait for a
-    /// second one.
-    fn pending_predecessors(&self, block: BlockId) -> Vec<BlockId> {
-        if !self.has_done_predecessor(block) {
-            return self.predecessors(block).collect();
+    /// Wait for any predecessor, then a light one unless it closes a loop.
+    /// A released block needs only the first predecessor.
+    fn wait(&mut self, block: BlockId) -> bool {
+        let incoming = &self.flow.incoming[block.index()];
+        let started = incoming.iter().any(|edge| self.is_done(edge.from));
+        if started
+            && (self.released[block.index()]
+                || incoming
+                    .iter()
+                    .any(|edge| !self.heavy[edge.from.index()] && self.is_done(edge.from)))
+        {
+            return false;
         }
-        let light = || {
-            (self.flow.incoming[block.index()].iter()).filter(|edge| !self.heavy[edge.from.index()])
-        };
-        if self.released[block.index()] || light().any(|edge| self.is_done(edge.from)) {
-            return Vec::new();
+        let mut waiting = false;
+        for edge in incoming {
+            if started && (self.heavy[edge.from.index()] || edge.closes_loop) {
+                continue;
+            }
+            self.waiting[edge.from.index()].push(block);
+            waiting = true;
         }
-        (light().filter(|edge| !edge.closes_loop))
-            .map(|edge| edge.from)
-            .collect()
+        if started && waiting {
+            self.held.insert(block);
+        }
+        waiting
     }
 }

@@ -84,14 +84,18 @@ impl Inlining {
                 mutual[id.index()] = true;
             }
         }
+        let mut pending = Vec::new();
         Some(Self {
+            moved: moved(program, &graph.calls, &breakers, &mutual),
             mutual,
-            moved: moved(program, &graph.calls, &breakers),
             breakers,
             costs: program
                 .functions()
                 .iter()
-                .map(|f| f.body().map_or(0, |body| cost(program, body)))
+                .map(|f| {
+                    f.body()
+                        .map_or(0, |body| count_cost(program, body, &mut pending))
+                })
                 .collect(),
             limits,
             function_left: 0,
@@ -110,7 +114,7 @@ impl Inlining {
     ) -> Option<Self> {
         let mut inlining = Self::new(program, limits)?;
         let breakers = &inlining.breakers;
-        let enters = |(at, called): (usize, &Vec<FnId>)| {
+        let enters = |(at, called): (usize, &[FnId])| {
             called.iter().any(|loops| {
                 loops.index() != at && breakers[loops.index()] && !recognised.is_recognised(*loops)
             })
@@ -257,7 +261,12 @@ enum Move {
     Cycle,
 }
 
-fn moved(program: &Program, calls: &[Vec<FnId>], breakers: &[bool]) -> Vec<Move> {
+fn moved(
+    program: &Program,
+    calls: &super::calls::Lists,
+    breakers: &[bool],
+    mutual: &[bool],
+) -> Vec<Move> {
     let mut sites = vec![0usize; calls.len()];
     let mut caller = vec![None; calls.len()];
     for (at, called) in calls.iter().enumerate() {
@@ -273,7 +282,8 @@ fn moved(program: &Program, calls: &[Vec<FnId>], breakers: &[bool]) -> Vec<Move>
             };
             if sites[at] != 1 || breakers[at] || !breakers[from.index()] {
                 Move::No
-            } else if reaches(calls, FnId::at(at), from) {
+            } else if mutual[at] {
+                // The sole caller of a member of a cycle must be in that cycle.
                 Move::Cycle
             } else if program.params(FnId::at(at)).is_empty() {
                 Move::No
@@ -284,28 +294,15 @@ fn moved(program: &Program, calls: &[Vec<FnId>], breakers: &[bool]) -> Vec<Move>
         .collect()
 }
 
-fn reaches(calls: &[Vec<FnId>], from: FnId, to: FnId) -> bool {
-    let mut seen = vec![false; calls.len()];
-    let mut pending = vec![from];
-    while let Some(at) = pending.pop() {
-        for &callee in &calls[at.index()] {
-            if callee == to {
-                return true;
-            }
-            if !seen[callee.index()] {
-                seen[callee.index()] = true;
-                pending.push(callee);
-            }
-        }
-    }
-    false
-}
-
 // Counts the bindings, expressions, arguments and arms that a copy of `body`
 // can add. It may count too many, because a copied alias can disappear. It
 // doesn't recurse, so a deep body can't overflow the compiler's stack.
 pub(super) fn cost(program: &Program, body: Body) -> usize {
-    let mut pending = vec![body];
+    count_cost(program, body, &mut Vec::new())
+}
+
+fn count_cost(program: &Program, body: Body, pending: &mut Vec<Body>) -> usize {
+    pending.push(body);
     let mut cost = 0usize;
     while let Some(body) = pending.pop() {
         cost = cost.saturating_add(program.bindings(body.bindings).len());

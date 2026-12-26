@@ -289,11 +289,11 @@ impl Pass for Unread {
         b: &mut Builder,
         function: FunctionId,
         params: &[ValueId],
-    ) -> Vec<ValueId> {
+    ) -> Option<Vec<ValueId>> {
         self.continues.clear();
         self.functions
             .get(&function)
-            .map_or_else(|| params.to_vec(), |kept| placed(b, kept, params))
+            .map(|kept| placed(b, kept, params))
     }
 
     fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {

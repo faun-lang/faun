@@ -953,15 +953,7 @@ impl Program {
     /// # Panics
     /// If `function` is invalid or external.
     pub fn define(&mut self, function: FunctionId, build: impl FnOnce(&mut Builder, &[ValueId])) {
-        let result: Result<(), std::convert::Infallible> =
-            self.try_define(function, |b, params| {
-                build(b, params);
-                Ok(())
-            });
-        match result {
-            Ok(()) => {}
-            Err(never) => match never {},
-        }
+        self.batch().define(function, build);
     }
 
     /// Defines a declared function with a callback that can fail. What a failed
@@ -977,19 +969,7 @@ impl Program {
         function: FunctionId,
         build: impl FnOnce(&mut Builder, &[ValueId]) -> Result<(), E>,
     ) -> Result<(), E> {
-        let body = match self.functions[function].definition {
-            Definition::Declared(body) | Definition::Body(body) => body,
-            Definition::External => panic!("an external function cannot be defined"),
-        };
-        let entry = self.regions[body].params;
-        // A body can be defined while its caller is being written. Its values
-        // don't belong to the caller's source line.
-        let outer = self.placed.writing.take();
-        let region = Builder::build(self, entry, build);
-        self.placed.writing = outer;
-        self.regions[body] = region?;
-        self.functions[function].definition = Definition::Body(body);
-        Ok(())
+        self.batch().try_define(function, build)
     }
 
     fn sign(&mut self, classes: &[Class]) -> Range {

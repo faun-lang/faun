@@ -84,7 +84,7 @@ fn rewrite(program: &mut Program, recursions: Recursions) {
     };
     let mut changes = Vec::new();
     let mut unfolded_in = Vec::new();
-    for cycle in &graph.rounds {
+    for cycle in graph.rounds.iter() {
         let Some(unfolded) = Unfolded::of(program, &calls, cycle) else {
             continue;
         };

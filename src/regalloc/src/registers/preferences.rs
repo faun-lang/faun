@@ -23,7 +23,8 @@ pub(super) struct Preferences<R> {
     /// a link.
     pub(super) registers: Vec<Option<R>>,
     /// The block parameters that each value is passed to.
-    pub(super) passed: Vec<Vec<PassedAs>>,
+    heads: Vec<usize>,
+    passed: Vec<(PassedAs, usize)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -40,12 +41,12 @@ struct Link {
 
 impl<R: Register> Preferences<R> {
     pub(super) fn new(code: &Code<R>) -> Self {
-        let mut passed = vec![Vec::new(); code.values];
+        let mut passed = Vec::new();
         let mut preferences = Vec::new();
         for block in &code.blocks {
             for Edge { target, args } in block.terminator.edges() {
                 for (&arg, &param) in code.args(args).iter().zip(code.params(target)) {
-                    passed[arg.index()].push(PassedAs { target, param });
+                    passed.push((PassedAs { target, param }, usize::MAX));
                     preferences.push(Link {
                         input: arg,
                         result: param,
@@ -53,10 +54,26 @@ impl<R: Register> Preferences<R> {
                 }
             }
         }
+        // Link the parameters backwards so the scan sees each argument's
+        // destinations in program order. Most values have none.
+        let mut heads = vec![usize::MAX; code.values];
+        for (at, link) in preferences.iter().enumerate().rev() {
+            passed[at].1 = std::mem::replace(&mut heads[link.input.index()], at);
+        }
         Self {
+            heads,
             passed,
             registers: preferred_registers(code, preferences),
         }
+    }
+
+    pub(super) fn destinations(&self, value: VReg) -> impl Iterator<Item = PassedAs> {
+        let mut at = self.heads[value.index()];
+        std::iter::from_fn(move || {
+            let &(destination, next) = self.passed.get(at)?;
+            at = next;
+            Some(destination)
+        })
     }
 }
 

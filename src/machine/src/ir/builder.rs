@@ -4,9 +4,9 @@
 use barb::places::PlaceId;
 
 use super::model::{
-    Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Direction, Exit, FunctionId,
-    Offset, Op, Range, Region, RegionId, Relation, ShapeId, Termination, Terminator, TypeId,
-    ValueId, Width, wrap,
+    Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Definition, Direction, Exit,
+    FunctionId, Offset, Op, Range, Region, RegionId, Relation, ShapeId, Termination, Terminator,
+    TypeId, ValueId, Width, wrap,
 };
 use super::program::{Convertible, Program};
 
@@ -22,6 +22,83 @@ pub struct Builder<'a> {
     results: &'a mut Vec<Range>,
     terminator: Option<Terminator>,
     termination: Termination,
+}
+
+/// A batch of function definitions shares one stack of unfinished regions.
+/// Finishing a body copies its instructions into the program and empties
+/// the stack. A failed definition can leave instructions on it.
+pub(super) struct Batch<'a> {
+    program: &'a mut Program,
+    params: Vec<ValueId>,
+    ops: Vec<Op>,
+    results: Vec<Range>,
+}
+
+impl Program {
+    pub(super) const fn batch(&mut self) -> Batch<'_> {
+        Batch {
+            program: self,
+            params: Vec::new(),
+            ops: Vec::new(),
+            results: Vec::new(),
+        }
+    }
+}
+
+impl Batch<'_> {
+    pub(super) fn define(
+        &mut self,
+        function: FunctionId,
+        build: impl FnOnce(&mut Builder, &[ValueId]),
+    ) {
+        self.try_define::<std::convert::Infallible>(function, |b, params| {
+            build(b, params);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    pub(super) fn try_define<E>(
+        &mut self,
+        function: FunctionId,
+        build: impl FnOnce(&mut Builder, &[ValueId]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let body = match self.program.functions[function].definition {
+            Definition::Declared(body) | Definition::Body(body) => body,
+            Definition::External => panic!("an external function cannot be defined"),
+        };
+        let entry = self.program.regions[body].params;
+        // A body can be defined while its caller is being written. Its values
+        // don't belong to the caller's source line.
+        let outer = self.program.placed.writing.take();
+        let region = self.build(entry, build);
+        self.program.placed.writing = outer;
+        self.program.regions[body] = region?;
+        self.program.functions[function].definition = Definition::Body(body);
+        Ok(())
+    }
+
+    fn build<E>(
+        &mut self,
+        entry: Range,
+        build: impl FnOnce(&mut Builder, &[ValueId]) -> Result<(), E>,
+    ) -> Result<Region, E> {
+        self.params.clear();
+        self.params.extend_from_slice(self.program.values(entry));
+        self.ops.clear();
+        self.results.clear();
+        let mut builder = Builder {
+            program: self.program,
+            params: entry,
+            base: 0,
+            ops: &mut self.ops,
+            results: &mut self.results,
+            terminator: None,
+            termination: Termination::Unsaid,
+        };
+        build(&mut builder, &self.params)?;
+        Ok(builder.finish())
+    }
 }
 
 impl Builder<'_> {
@@ -61,24 +138,6 @@ impl Builder<'_> {
     pub(super) const fn census(&self) -> Option<FunctionId> {
         self.program.census
     }
-    pub(super) fn build<E>(
-        program: &mut Program,
-        entry: Range,
-        build: impl FnOnce(&mut Builder, &[ValueId]) -> Result<(), E>,
-    ) -> Result<Region, E> {
-        let params = program.values(entry).to_vec();
-        let mut builder = Builder {
-            program,
-            params: entry,
-            base: 0,
-            ops: &mut Vec::new(),
-            results: &mut Vec::new(),
-            terminator: None,
-            termination: Termination::Unsaid,
-        };
-        build(&mut builder, &params)?;
-        Ok(builder.finish())
-    }
 
     /// Expand selected instructions without renaming the rest of the program.
     /// Keep all regions, parameters, terminators and operand runs. Only the
@@ -89,8 +148,7 @@ impl Builder<'_> {
         select: impl Fn(&Program, Op) -> Option<T>,
         mut write: impl FnMut(&mut Builder, T) -> Option<ValueId>,
     ) {
-        let candidate = |op: &Op| select(program, *op).is_some();
-        if !program.ops.iter().any(candidate) {
+        if !program.ops.iter().any(|&op| select(program, op).is_some()) {
             return;
         }
         let ops = std::mem::take(&mut program.ops);
@@ -100,14 +158,15 @@ impl Builder<'_> {
             .results
             .reserve_exact(results.len() + results.len() / 16);
         // New nested regions and helper functions already contain expanded code.
-        for at in 0..program.regions.len() {
+        let mut batch = program.batch();
+        for at in 0..batch.program.regions.len() {
             let id = RegionId::at(at);
-            let range = program.region(id).ops.range();
+            let range = batch.program.region(id).ops.range();
             let old = &ops[range.clone()];
             let runs = &results[range];
-            let range = if old.iter().any(|&op| select(program, op).is_some()) {
-                let region =
-                    Self::build::<std::convert::Infallible>(program, Range::EMPTY, |b, _| {
+            let range = if old.iter().any(|&op| select(batch.program, op).is_some()) {
+                batch
+                    .build::<std::convert::Infallible>(Range::EMPTY, |b, _| {
                         for (&op, &run) in old.iter().zip(runs) {
                             if let Some(item) = select(b.program, op) {
                                 let place = b.program.written_at(op, b.program.values(run));
@@ -120,15 +179,15 @@ impl Builder<'_> {
                         }
                         Ok(())
                     })
-                    .unwrap();
-                region.ops
+                    .unwrap()
+                    .ops
             } else {
-                let start = program.ops.len();
-                program.ops.extend_from_slice(old);
-                program.results.extend_from_slice(runs);
+                let start = batch.program.ops.len();
+                batch.program.ops.extend_from_slice(old);
+                batch.program.results.extend_from_slice(runs);
                 Range::of(start, old.len())
             };
-            program.regions[id].ops = range;
+            batch.program.regions[id].ops = range;
         }
     }
 

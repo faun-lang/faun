@@ -34,7 +34,7 @@ impl Pure {
         // Functions that call each other form one round, and are pure together or
         // not at all. The functions that a round calls are in earlier rounds.
         // Assume that a round is pure, then remove it if a member is not.
-        for round in &graph.rounds {
+        for round in graph.rounds.iter() {
             for &id in round {
                 pure.insert(id);
             }

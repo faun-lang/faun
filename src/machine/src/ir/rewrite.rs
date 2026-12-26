@@ -40,7 +40,8 @@ pub(super) trait Pass {
     fn region(&mut self, _id: RegionId) {}
 
     /// Called at the start of a function's body with its new parameters.
-    /// Returns the new value for each of the old parameters.
+    /// Returns the replacement for each old parameter, or `None` to use
+    /// the parameters as they are.
     ///
     /// The default suits a pass that doesn't change signatures.
     fn enter(
@@ -48,9 +49,9 @@ pub(super) trait Pass {
         _rebuild: &Rebuild<'_>,
         _b: &mut Builder,
         _function: FunctionId,
-        params: &[ValueId],
-    ) -> Vec<ValueId> {
-        params.to_vec()
+        _params: &[ValueId],
+    ) -> Option<Vec<ValueId>> {
+        None
     }
 
     /// Writes the end of a region and returns `true`, or returns `false` to
@@ -142,14 +143,14 @@ pub(super) fn rebuild_declared<P: Pass>(
     pass: &mut P,
 ) -> Program {
     let mut output = skeleton(source, declared);
-    reserve_body_storage(source, &mut output);
-    let rebuild = Rebuild {
-        source,
-        values: vec![Cell::new(None); source.values_count()],
-    };
+    let rebuild = Rebuild::new(source);
+    let mut batch = output.batch();
     for (id, function) in source.functions.iter_enumerated() {
         if let Some(body) = function.body() {
-            rebuild.function(&mut output, id, body, pass);
+            batch.define(id, |b, params| {
+                let mapped = pass.enter(&rebuild, b, id, params);
+                rebuild.region(b, body, mapped.as_deref().unwrap_or(params), pass);
+            });
         }
     }
     output
@@ -159,17 +160,6 @@ pub(super) fn rebuild_declared<P: Pass>(
 // copy of the entire arena. The slack allows for small expansions.
 const fn rewrite_capacity(len: usize) -> usize {
     len + len / 16
-}
-
-pub(super) fn reserve_body_storage(source: &Program, output: &mut Program) {
-    // Most rewrites keep about as many instructions as they read.
-    output.ops.reserve_exact(rewrite_capacity(source.ops.len()));
-    output
-        .results
-        .reserve_exact(rewrite_capacity(source.results.len()));
-    output
-        .operands
-        .reserve_exact(rewrite_capacity(source.operands.len()));
 }
 
 /// Returns `source` with empty bodies.
@@ -194,9 +184,9 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         classes: Pool::with_capacity(values),
         signature: declared.signature,
         parameters: declared.parameters,
-        ops: Vec::new(),
-        results: Vec::new(),
-        operands: Vec::new(),
+        ops: Vec::with_capacity(rewrite_capacity(source.ops.len())),
+        results: Vec::with_capacity(rewrite_capacity(source.results.len())),
+        operands: Vec::with_capacity(rewrite_capacity(source.operands.len())),
         regions: Pool::with_capacity(rewrite_capacity(source.regions.len())),
         names: source.names.clone(),
         symbols: source.symbols.clone(),
@@ -229,13 +219,6 @@ fn declare(output: &mut Program, id: FunctionId) {
 }
 
 impl<'a> Rebuild<'a> {
-    fn function(&self, output: &mut Program, id: FunctionId, body: RegionId, pass: &mut impl Pass) {
-        output.define(id, |b, params| {
-            let params = pass.enter(self, b, id, params);
-            self.region(b, body, &params, pass);
-        });
-    }
-
     #[must_use]
     /// Returns a rebuild that maps no values yet, for a pass that walks regions
     /// itself.

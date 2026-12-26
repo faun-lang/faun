@@ -200,6 +200,7 @@ impl Loops {
         // for each.
         let mut numbers: Vec<Option<usize>> = vec![None; code.blocks.len()];
         let mut loops = 0;
+        let mut pending = Vec::new();
         for (id, block) in code.blocks.iter_enumerated() {
             for (head, &closes_loop) in successors(block.terminator)
                 .into_iter()
@@ -213,7 +214,7 @@ impl Loops {
                     loops += 1;
                     loops - 1
                 });
-                let mut pending = vec![id];
+                pending.push(id);
                 while let Some(member) = pending.pop() {
                     if !around[member.index()].contains(&number) {
                         around[member.index()].push(number);
@@ -275,9 +276,10 @@ fn depth_first<R: Register>(code: &Code<R>) -> DepthFirst {
         .iter()
         .map(|function| function.entry)
         .chain((0..count).map(BlockId::at));
+    let mut stack = Vec::new();
     for root in roots {
         if seen[root.index()] == Seen::Not {
-            depth_first_from(code, root, &mut seen, &mut traversal);
+            depth_first_from(code, root, &mut seen, &mut traversal, &mut stack);
         }
     }
     traversal
@@ -295,12 +297,13 @@ fn depth_first_from<R: Register>(
     root: BlockId,
     seen: &mut [Seen],
     traversal: &mut DepthFirst,
+    stack: &mut Vec<Visit>,
 ) {
     seen[root.index()] = Seen::Within;
-    let mut stack = vec![Visit {
+    stack.push(Visit {
         block: root,
         edge: 0,
-    }];
+    });
     while let Some(top) = stack.last_mut() {
         let Visit { block: at, edge } = *top;
         if edge == 2 {

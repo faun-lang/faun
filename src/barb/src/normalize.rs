@@ -287,6 +287,7 @@ fn rewrite(
     // Keep function roots unchanged until inlining ends so the original costs
     // and depth limits still apply.
     let mut bodies = vec![];
+    let mut locals = Locals::default();
     for id in order {
         if rewrite.recognised.is_recognised(id) {
             continue;
@@ -304,10 +305,10 @@ fn rewrite(
         rewrite.calls.clear();
         rewrite.shapes.clear();
         if rewrite.rules.reads_through() {
-            rewrite.sole_readers = super::walk::sole_readers(rewrite.program, body, count);
-            rewrite.sole_readers.sort_unstable();
+            rewrite.sole_readers.find(rewrite.program, body, count);
         }
-        let body = rewrite.body(body, &mut Locals::themselves(count), count);
+        locals.reset(count);
+        let body = rewrite.body(body, &mut locals, count);
         if rewrite.inlining.is_some() {
             bodies.push(FunctionBody::new(id, body));
         } else {
@@ -400,7 +401,9 @@ struct Rewrite<'a> {
     pure: Pure,
     /// The matches of the definition being rewritten that are the only
     /// reader of what they take apart, in the passes that read through.
-    sole_readers: Vec<ExprId>,
+    sole_readers: super::walk::Readers,
+    /// Reuse each inlined body's local map once the call returns.
+    available: Vec<Locals>,
     /// The definition being rewritten, where [`arms`] repeats what follows a
     /// match.
     arms_of: Option<FnId>,
@@ -540,7 +543,8 @@ impl<'a> Rewrite<'a> {
             evaluations: HashMap::default(),
             shapes: HashMap::default(),
             shadowed: Vec::new(),
-            sole_readers: Vec::new(),
+            sole_readers: super::walk::Readers::default(),
+            available: Vec::new(),
             arms_of: None,
             reading_through: false,
         };
@@ -863,7 +867,11 @@ impl Rewrite<'_> {
         let (called, args) = site.parts();
         let body = self.callee(called, args)?;
         self.inline_depth += 1;
-        let result = self.into(body, &mut Locals::of(args.to_vec()), scope);
+        let mut locals = self.available.pop().unwrap_or_default();
+        locals.reset(0);
+        locals.extend(args.iter().copied());
+        let result = self.into(body, &mut locals, scope);
+        self.available.push(locals);
         self.inline_depth -= 1;
         Some(Done(result))
     }

@@ -338,13 +338,14 @@ impl Pass<'_> {
             self.take_sum = self.library.consuming_sum(output);
         }
         self.sites = report.as_ref().map(|_| RefCell::default());
+        let mut batch = output.batch();
         for (id, function) in self.source.functions.iter_enumerated() {
             let Some(body) = function.body() else {
                 continue;
             };
             self.cell_form.set(CellForm::in_function(&self.plan, id));
             let entry = id == self.source.entry();
-            output.define(id, |b, params| {
+            batch.define(id, |b, params| {
                 if entry {
                     self.shapes.statics.relocate(b);
                 }

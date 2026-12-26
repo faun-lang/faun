@@ -27,6 +27,7 @@ use super::states::{Spot, States};
 use super::{BlockId, BlockPoints, Code, Constraint, Input, InstId, Point, Terminator, VReg};
 use crate::{FunctionId, RegSet, Register};
 use choose::Avoid;
+use entry::Entry;
 use instruction::Reading;
 use placement::Placement;
 
@@ -87,11 +88,16 @@ impl<R> Shift<R> {
 pub(super) fn scan<R: Register>(input: Input<'_, R>) -> Result<Scanned<R>, String> {
     let mut walk = Walk::new(input);
     let mut reading = Reading::default();
+    let mut entry = Entry::new();
     let order = allocation_order(input.code, input.flow, &walk.wishes.heavy);
     for &function in input.flow.groups.iter().flatten() {
         let written = walk.enter_function(function);
         for &block in &order[function.index()] {
-            walk.allocate_block(&input.liveness.blocks[block.index()], &mut reading)?;
+            walk.allocate_block(
+                &input.liveness.blocks[block.index()],
+                &mut entry,
+                &mut reading,
+            )?;
         }
         walk.called
             .finish(function, written.union(walk.placement.written()));
@@ -225,15 +231,16 @@ impl<'a, R: Register> Walk<'a, R> {
     fn allocate_block(
         &mut self,
         layout: &'a BlockPoints,
+        entry: &mut Entry<R>,
         reading: &mut Reading<R>,
     ) -> Result<(), String> {
         let Input { code, liveness, .. } = self.input;
         let start = self.scanned.shifts.len();
         self.distances.enter(code, liveness, layout);
         self.now = layout.entry;
-        self.inherit(layout);
+        self.inherit(layout, entry);
         self.prepare_loop(layout);
-        self.place_entry(layout)?;
+        self.place_entry(layout, entry)?;
         self.expire(code.params(layout.block));
         for points in &layout.instructions {
             self.allocate_instruction(points, reading)?;
