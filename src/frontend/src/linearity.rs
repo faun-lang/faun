@@ -525,49 +525,30 @@ impl<'a> Facts<'a> {
                 .map(|(pattern, ty)| TypedPart { pattern, ty })
                 .collect(),
             (Pattern::List(elements, rest), TypeKind::Named(_, arguments)) => {
-                let element = arguments.first().copied();
-                elements
-                    .iter()
-                    .filter_map(|pattern| {
-                        Some(TypedPart {
-                            pattern,
-                            ty: element?,
-                        })
-                    })
+                TypedPart::elements(elements, arguments)
                     .chain(rest.as_deref().map(|pattern| TypedPart { pattern, ty }))
                     .collect()
             }
-            (Pattern::Split(split), TypeKind::Named(_, arguments)) => {
-                let element = arguments.first().copied();
-                std::iter::once(TypedPart {
-                    pattern: &split.front,
-                    ty,
-                })
-                .chain(split.last.iter().filter_map(|pattern| {
-                    Some(TypedPart {
-                        pattern,
-                        ty: element?,
-                    })
-                }))
-                .collect()
-            }
+            (Pattern::Split(split), TypeKind::Named(_, arguments)) => std::iter::once(TypedPart {
+                pattern: &split.front,
+                ty,
+            })
+            .chain(TypedPart::elements(&split.last, arguments))
+            .collect(),
             _ => Vec::new(),
         }
     }
 
-    fn record_fields(&self, ty: Type) -> Option<Vec<(Symbol, Type)>> {
-        match ty.kind() {
-            TypeKind::Record(fields) => Some(fields.clone()),
-            TypeKind::Named(name, _) if !self.resources.contains(name) => {
-                let wrapper = self.program.data.get(name)?.wrapper.as_ref()?;
-                match self.fields(wrapper.constructor, ty)?.as_slice() {
-                    [field] => match field.kind() {
-                        TypeKind::Record(fields) => Some(fields.clone()),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            }
+    fn record_fields(&self, ty: Type) -> Option<&'static [(Symbol, Type)]> {
+        if self.is_resource(ty) {
+            return None;
+        }
+        let record = match ty.kind() {
+            TypeKind::Named(..) => ty.wrapped(&self.program.data, self.symbols).ok()??,
+            _ => ty,
+        };
+        match record.kind() {
+            TypeKind::Record(fields) => Some(fields),
             _ => None,
         }
     }
@@ -679,6 +660,18 @@ impl Outcome {
 struct TypedPart<'a> {
     pattern: &'a Pattern,
     ty: Type,
+}
+
+impl<'p> TypedPart<'p> {
+    fn elements(patterns: &'p [Pattern], arguments: &[Type]) -> impl Iterator<Item = Self> {
+        let element = arguments.first().copied();
+        patterns.iter().filter_map(move |pattern| {
+            Some(Self {
+                pattern,
+                ty: element?,
+            })
+        })
+    }
 }
 
 struct ScrutineeState {

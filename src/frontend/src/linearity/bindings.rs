@@ -169,7 +169,8 @@ impl<'f, 'a> Walk<'f, 'a> {
             return slot;
         };
         let fields: Vec<(Symbol, Type)> = fields
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|(_, field)| self.facts.carries(*field))
             .collect();
         if fields.is_empty() {
