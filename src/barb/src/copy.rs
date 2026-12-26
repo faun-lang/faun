@@ -5,20 +5,62 @@
 //! to the program and shares nothing with the original, which a pass may
 //! replace afterwards.
 
+use super::places::PlaceId;
+use super::terms::TermArena;
 use super::{Atom, Body, Expr, ExprId, Local, Program};
 
-/// The bindings of a body under construction, and the level of the next one.
+/// Bindings under construction. The first binding gets local `base`.
 pub(super) struct Scope {
-    pub bindings: Vec<ExprId>,
-    pub level: usize,
+    base: usize,
+    bindings: Vec<ExprId>,
 }
 
 impl Scope {
-    pub(super) const fn at(level: usize) -> Self {
+    pub(super) const fn at(base: usize) -> Self {
         Self {
+            base,
             bindings: Vec::new(),
-            level,
         }
+    }
+
+    pub(super) const fn base(&self) -> usize {
+        self.base
+    }
+
+    pub(super) const fn level(&self) -> usize {
+        self.base + self.bindings.len()
+    }
+
+    pub(super) fn binding(&self, atom: Atom) -> Option<ExprId> {
+        self.bindings
+            .get(atom.0.index().checked_sub(self.base)?)
+            .copied()
+    }
+
+    pub(super) fn bind(&mut self, id: ExprId) -> Atom {
+        let local = Atom::at(self.level());
+        self.bindings.push(id);
+        local
+    }
+
+    pub(super) fn pop(&mut self) -> Option<ExprId> {
+        self.bindings.pop()
+    }
+
+    /// Turn `y = f(x); y` into `f(x)`, keeping the binding's source location.
+    pub(super) fn finish(
+        mut self,
+        terms: &mut TermArena,
+        tail: Expr,
+        place: Option<PlaceId>,
+    ) -> Body {
+        let tail = match tail {
+            Expr::Atom(atom) if atom.0.index() + 1 == self.level() && !self.bindings.is_empty() => {
+                self.pop().expect("the last binding")
+            }
+            _ => terms.push_at(tail, place),
+        };
+        terms.store_body(&self.bindings, tail)
     }
 }
 
@@ -118,8 +160,8 @@ fn nested(
     let mut rebuilt = program.arms(arms).to_vec();
     for arm in &mut rebuilt {
         let fields = program.fields(arm.ctor).len();
-        let mut inner = Scope::at(scope.level + fields);
-        let result = within_arm(locals, scope.level, fields, |locals| {
+        let mut inner = Scope::at(scope.level() + fields);
+        let result = within_arm(locals, scope.level(), fields, |locals| {
             let edit = edit.as_deref_mut();
             onto(program, arm.body, locals, &mut inner, edit)
         });
@@ -157,20 +199,9 @@ fn flat(
 
 /// Adds an expression as the next binding and returns its local.
 pub(super) fn push(program: &mut Program, scope: &mut Scope, expr: Expr) -> Atom {
-    let id = program.terms.push(expr);
-    scope.bindings.push(id);
-    let local = Atom::at(scope.level);
-    scope.level += 1;
-    local
+    scope.bind(program.terms.push(expr))
 }
 
-/// Ends a scope with `result` as its tail. If `result` reads the last binding,
-/// that expression becomes the tail.
-pub(super) fn close(program: &mut Program, mut scope: Scope, result: Atom) -> Body {
-    let tail = if result.0.index() + 1 == scope.level && !scope.bindings.is_empty() {
-        scope.bindings.pop().expect("the last binding")
-    } else {
-        program.terms.push(Expr::Atom(result))
-    };
-    program.terms.store_body(&scope.bindings, tail)
+pub(super) fn close(program: &mut Program, scope: Scope, result: Atom) -> Body {
+    scope.finish(&mut program.terms, Expr::Atom(result), None)
 }

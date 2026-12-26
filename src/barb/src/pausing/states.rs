@@ -335,7 +335,7 @@ impl States<'_> {
                 let on = locals[on.0.index()];
                 let mut rebuilt = program.arms(arms).to_vec();
                 for arm in &mut rebuilt {
-                    let level = scope.level;
+                    let level = scope.level();
                     let ctor = arm.ctor;
                     arm.body = if on == given() && source.absent == Some(ctor) {
                         let answer = stored(program, &[on]);

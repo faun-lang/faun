@@ -174,21 +174,21 @@ fn copied(program: &mut Program, unpacking: &Unpacked, every: &[Unpacked]) -> su
 fn redirect(
     every: &[Unpacked],
 ) -> impl FnMut(&mut Program, &mut Scope, super::ExprId, Expr) -> Expr {
-    move |program, scope, _, expr| match expr {
-        Expr::Call(callee, args) => match every.iter().find(|u| u.original == callee) {
-            Some(unpacking) => {
-                let args = program.atoms(args).to_vec();
-                forwarded(
-                    program,
-                    scope.level,
-                    unpacking.fields,
-                    &args,
-                    &unpacking.products,
-                )
-            }
-            None => Expr::Call(callee, args),
-        },
-        expr => expr,
+    move |program, scope, _, expr| {
+        let Expr::Call(callee, args) = expr else {
+            return expr;
+        };
+        let Some(unpacking) = every.iter().find(|u| u.original == callee) else {
+            return expr;
+        };
+        let args = program.atoms(args).to_vec();
+        forwarded(
+            program,
+            scope.level(),
+            unpacking.fields,
+            &args,
+            &unpacking.products,
+        )
     }
 }
 

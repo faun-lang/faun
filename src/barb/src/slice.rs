@@ -537,8 +537,8 @@ impl Counted {
         let mut copied = program.arms(matched.arms).to_vec();
         for arm in &mut copied {
             let fields = program.fields(arm.ctor).len();
-            arm.body = copy::within_arm(locals, scope.level, fields, |locals| {
-                self.body(program, walk, arm.body, locals, scope.level + fields)
+            arm.body = copy::within_arm(locals, scope.level(), fields, |locals| {
+                self.body(program, walk, arm.body, locals, scope.level() + fields)
             });
         }
         let arms = program.terms.store_arms(&copied);

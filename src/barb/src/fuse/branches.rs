@@ -514,7 +514,7 @@ impl Read {
                 Expr::Call(f, args) if f == self.id => {
                     let child = p.atoms(args)[0];
                     packed.map_or(Expr::Atom(child), |(ctor, i)| {
-                        projection(p, scope.level, child, ctor, i)
+                        projection(p, scope.level(), child, ctor, i)
                     })
                 }
                 _ => expr,

@@ -405,8 +405,8 @@ impl Writer<'_> {
         let mut rebuilt = self.program.arms(arms).to_vec();
         for arm in &mut rebuilt {
             let fields = self.program.fields(arm.ctor).len();
-            let mut arm_scope = Scope::at(scope.level + fields);
-            let result = copy::within_arm(locals, scope.level, fields, |locals| {
+            let mut arm_scope = Scope::at(scope.level() + fields);
+            let result = copy::within_arm(locals, scope.level(), fields, |locals| {
                 self.write(rewriting, arm.body, locals, &mut arm_scope, level + fields)
             });
             arm.body = copy::close(self.program, arm_scope, result);
@@ -447,8 +447,8 @@ impl Writer<'_> {
             Place::Whole => self.call(scope, prepend, vec![built, result]),
             Place::Field { ctor, field } => {
                 let fields = self.program.fields(ctor).len();
-                let taken: Vec<Atom> = (0..fields).map(|at| Atom::at(scope.level + at)).collect();
-                let mut inner = Scope::at(scope.level + fields);
+                let taken: Vec<Atom> = (0..fields).map(|at| Atom::at(scope.level() + at)).collect();
+                let mut inner = Scope::at(scope.level() + fields);
                 let joined = self.call(&mut inner, prepend, vec![built, taken[field]]);
                 let mut rebuilt = taken;
                 rebuilt[field] = joined;

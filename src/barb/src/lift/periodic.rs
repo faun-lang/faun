@@ -165,7 +165,7 @@ impl Window {
         let mut value = None;
         let mut edit = |p: &mut Program, scope: &mut copy::Scope, e, expr| {
             if e == self.call {
-                value = Some(local(scope.level));
+                value = Some(local(scope.level()));
                 if full {
                     return Expr::Atom(local(n));
                 }

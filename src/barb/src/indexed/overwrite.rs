@@ -232,10 +232,10 @@ fn conditional(
     replace: FnId,
 ) -> Option<Expr> {
     let level = item.0.index();
-    if level + 1 != scope.level {
+    if level + 1 != scope.level() {
         return None;
     }
-    let (test, arms) = p.expr(*scope.bindings.last()?).matched()?;
+    let (test, arms) = p.expr(scope.binding(item)?).matched()?;
     let arms = p.arms(arms);
     if arms.len() != 2 {
         return None;
@@ -263,8 +263,7 @@ fn conditional(
         };
         arm.body = p.terms.store_body(&bindings, tail);
     }
-    scope.bindings.pop();
-    scope.level -= 1;
+    scope.pop();
     Some(Expr::Match(test, p.terms.store_arms(&arms)))
 }
 

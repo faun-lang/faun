@@ -251,7 +251,7 @@ impl Lifter {
         for &(param, body) in closed {
             locals[param] = copy::into(program, body, Vec::new(), &mut scope, None);
         }
-        let fresh = open.len()..scope.level;
+        let fresh = open.len()..scope.level();
         let body = program
             .function(callee)
             .body()

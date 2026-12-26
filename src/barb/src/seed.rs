@@ -281,8 +281,8 @@ impl Seeding<'_> {
                 Some((callee, prefix)) => self.join_arm(arm.body, callee, prefix),
                 None => arm.body,
             };
-            arm.body = copy::within_arm(locals, scope.level, fields, |locals| {
-                self.body(body, locals, scope.level + fields)
+            arm.body = copy::within_arm(locals, scope.level(), fields, |locals| {
+                self.body(body, locals, scope.level() + fields)
             });
             self.written.truncate(outer);
         }

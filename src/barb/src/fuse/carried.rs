@@ -161,14 +161,14 @@ impl Carrying<'_> {
         let (on, arms) = self.fusion.program.expr(expr).matched()?;
         let mut arms = self.fusion.program.arms(arms).to_vec();
         let (found, body) = arms.iter().enumerate().find_map(|(at, arm)| {
-            let (inner, level) = locals.within(self.fusion.program, arm, scope.level);
+            let (inner, level) = locals.within(self.fusion.program, arm, scope.level());
             Some((at, self.body(arm.body, inner, level)?))
         })?;
         for (at, arm) in arms.iter_mut().enumerate() {
             arm.body = if at == found {
                 body
             } else {
-                let (inner, level) = locals.within(self.fusion.program, arm, scope.level);
+                let (inner, level) = locals.within(self.fusion.program, arm, scope.level());
                 copy::body(self.fusion.program, arm.body, inner.atoms, level, None)
             };
         }
@@ -362,7 +362,7 @@ impl Carrying<'_> {
                     return Expr::Atom(folded);
                 }
                 length = field(program, scope, folded, both, 0);
-                projection(program, scope.level, folded, both, 1)
+                projection(program, scope.level(), folded, both, 1)
             }
             Expr::Call(..) if site.sizes.contains(&id) => Expr::Atom(length),
             expr => expr,
@@ -565,8 +565,7 @@ impl Writing {
         copy::into(program, self.step.item, locals, scope, Some(&mut edit));
         // The step's last expression must stay in tail position, so it is
         // returned instead of bound.
-        scope.level -= 1;
-        program.expr(scope.bindings.pop().expect("the step's result"))
+        program.expr(scope.pop().expect("the step's result"))
     }
 
     /// Returns the atoms for the fold's parameters. The first is the list,

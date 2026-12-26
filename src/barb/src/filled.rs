@@ -318,8 +318,8 @@ impl Filling<'_> {
             let fields = self.program.fields(arm.ctor).len();
             let outer = self.written.len();
             self.written.resize(outer + fields, None);
-            arm.body = copy::within_arm(locals, scope.level, fields, |locals| {
-                self.body(arm.body, locals, scope.level + fields)
+            arm.body = copy::within_arm(locals, scope.level(), fields, |locals| {
+                self.body(arm.body, locals, scope.level() + fields)
             });
             self.written.truncate(outer);
         }
@@ -378,7 +378,7 @@ impl Filling<'_> {
                 result,
             },
             locals,
-            scope.level,
+            scope.level(),
         );
         let arms = self.program.terms.store_arms(&[arm]);
         copy::push(self.program, scope, Expr::Match(result, arms))

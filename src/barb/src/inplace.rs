@@ -682,7 +682,7 @@ impl Rewriting<'_> {
         let args = program.terms.store_atoms([whole, replaced]);
         let from = copy::push(program, &mut scope, Expr::Call(self.ops.drop, args));
         let mut inner = self.locals.clone();
-        let level = scope.level;
+        let level = scope.level();
         inner.extend((0..2).map(|at| Atom::at(level + at)));
         let mut edit = |program: &mut Program, scope: &mut Scope, source: ExprId, expr: Expr| {
             rewritten(program, scope, self, source, expr, operands)

@@ -2,6 +2,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::super::copy::Scope;
 use super::super::terms::TermArena;
 use super::super::{Arm, Atom, Body, Expr, ExprId, Local, Program, Range};
 use super::plan::{PlannedBody, PlannedExpr};
@@ -44,13 +45,6 @@ impl Renamed {
     }
 }
 
-/// A body that is partly written.
-struct Scope {
-    bindings: Vec<ExprId>,
-    /// The local that the next binding will get.
-    level: Local,
-}
-
 impl<'a> Writer<'a> {
     pub(super) fn new(source: &'a Program) -> Self {
         Self {
@@ -70,26 +64,15 @@ impl<'a> Writer<'a> {
     }
 
     fn body(&mut self, plan: PlannedBody, renamed: &mut Renamed, level: Local) -> Body {
-        let mut scope = Scope {
-            bindings: vec![],
-            level,
-        };
+        let mut scope = Scope::at(level.index());
         for binding in plan.bindings {
             let local = binding.source_level;
             let value = self.binding(binding, renamed, &mut scope);
             renamed.bind(local, value);
         }
         let place = self.source.terms.place(plan.tail.id);
-        let tail = self.expr(plan.tail, renamed, scope.level);
-        // `y = f(x); y` becomes `f(x)`.
-        let tail = match (tail, scope.bindings.last()) {
-            (Expr::Atom(Atom(result)), Some(&last)) if result.offset(1) == scope.level => {
-                scope.bindings.pop();
-                last
-            }
-            _ => self.terms.push_at(tail, place),
-        };
-        self.terms.store_body(&scope.bindings, tail)
+        let tail = self.expr(plan.tail, renamed, Local::at(scope.level()));
+        scope.finish(&mut self.terms, tail, place)
     }
 
     /// Write a binding and return its new name. For `y = x`, that is the name of
@@ -99,11 +82,8 @@ impl<'a> Writer<'a> {
             return renamed.of(atom);
         }
         let place = self.source.terms.place(plan.id);
-        let expr = self.expr(plan, renamed, scope.level);
-        scope.bindings.push(self.terms.push_at(expr, place));
-        let local = scope.level;
-        scope.level = local.offset(1);
-        Atom(local)
+        let expr = self.expr(plan, renamed, Local::at(scope.level()));
+        scope.bind(self.terms.push_at(expr, place))
     }
 
     /// Build an expression that will have `level` locals in scope before it.

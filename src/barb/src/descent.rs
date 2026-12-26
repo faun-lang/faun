@@ -157,14 +157,14 @@ fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> B
         .map(|&ctor| {
             let body = if ctor == found.step {
                 let mut inner = locals.clone();
-                inner.push(Atom::at(scope.level));
-                copy::body(program, found.second_empty, inner, scope.level + 1, None)
+                inner.push(Atom::at(scope.level()));
+                copy::body(program, found.second_empty, inner, scope.level() + 1, None)
             } else {
                 copy::body(
                     program,
                     found.first_empty,
                     locals.clone(),
-                    scope.level,
+                    scope.level(),
                     None,
                 )
             };

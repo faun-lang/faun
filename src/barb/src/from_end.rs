@@ -89,7 +89,7 @@ impl Rewrites {
             };
             let mut args = program.atoms(args).to_vec();
             if let Some(&length) = self.reversals.get(&at) {
-                reversed.insert(scope.level, args[0]);
+                reversed.insert(scope.level(), args[0]);
                 return Expr::Call(length, program.terms.store_atoms([args[0]]));
             }
             let Some(&(list, from_end)) = self.calls.get(&at) else {

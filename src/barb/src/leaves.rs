@@ -440,10 +440,10 @@ impl Short {
             .iter()
             .map(|&(arm, short)| {
                 let fields = program.fields(arm.ctor).len();
-                let level = scope.level + fields;
+                let level = scope.level() + fields;
                 let body = if short {
                     let mut locals = locals.clone();
-                    locals.extend((scope.level..level).map(Atom::at));
+                    locals.extend((scope.level()..level).map(Atom::at));
                     copy::body(program, arm.body, locals, level, None)
                 } else {
                     let mut scope = Scope::at(level);

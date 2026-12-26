@@ -493,7 +493,7 @@ impl Taking<'_> {
         let outer = self.program.terms.write_at(self.program.terms.place(id));
         let local = match self.program.expr(id) {
             Expr::Match(on, arms) => {
-                let arms = self.arms(arms, locals, scope.level);
+                let arms = self.arms(arms, locals, scope.level());
                 copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
             }
             Expr::Call(replace, args) if self.kept.contains_key(&id) => {

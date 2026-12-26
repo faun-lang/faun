@@ -761,9 +761,9 @@ impl Fusion<'_> {
                 for arm in &mut rebuilt {
                     let fields = self.program.fields(arm.ctor).len();
                     let mut inner = locals.clone();
-                    inner.extend((0..fields).map(|at| Atom::at(scope.level + at)));
+                    inner.extend((0..fields).map(|at| Atom::at(scope.level() + at)));
                     arm.body =
-                        self.step_body(pair, arm.body, inner, scope.level + fields, consumer);
+                        self.step_body(pair, arm.body, inner, scope.level() + fields, consumer);
                 }
                 let arms = self.program.terms.store_arms(&rebuilt);
                 copy::push(
@@ -1143,9 +1143,9 @@ impl Fusion<'_> {
                     let mut inner = locals.clone();
                     inner
                         .atoms
-                        .extend((0..fields.len()).map(|at| Atom::at(scope.level + at)));
+                        .extend((0..fields.len()).map(|at| Atom::at(scope.level() + at)));
                     inner.types.extend_from_slice(fields);
-                    let mut arm_scope = Scope::at(scope.level + fields.len());
+                    let mut arm_scope = Scope::at(scope.level() + fields.len());
                     let result = self.rewrite_into(arm.body, inner, &mut arm_scope);
                     result_type = Some(result.ty);
                     arm.body = self.close(arm_scope, result.atom);
@@ -1245,9 +1245,9 @@ impl Fusion<'_> {
         for arm in &mut rebuilt {
             let fields = self.program.fields(arm.ctor).len();
             let mut inner = locals.to_vec();
-            inner.extend((0..fields).map(|i| Atom::at(scope.level + i)));
+            inner.extend((0..fields).map(|i| Atom::at(scope.level() + i)));
             let base = inner.len();
-            let mut nest = Scope::at(scope.level + fields);
+            let mut nest = Scope::at(scope.level() + fields);
             for binding in self.program.bindings(arm.body.bindings).to_vec() {
                 inner.push(copy::expr(self.program, binding, &inner, &mut nest, None));
             }

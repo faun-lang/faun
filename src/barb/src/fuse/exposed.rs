@@ -303,7 +303,7 @@ fn count_takes(
         if let Some(fold) = fold {
             return fold.call(p, scope, &args, sources[&args[0].0.index()]);
         }
-        sources.insert(scope.level, [args[0], args[1]]);
+        sources.insert(scope.level(), [args[0], args[1]]);
         // The fold must become the only reader of the list, so the take can't
         // stay. Nothing reads this empty list.
         let list = crate::sequence::sequence(p, p.params(callee)[0]);
@@ -381,7 +381,7 @@ impl CountingFold {
         args[self.state] = copy::push(p, scope, Expr::Con(self.ctor, fields));
         let callee = self.id;
         let folded = OriginalCall { callee, args }.emit(p, scope);
-        projection(p, scope.level, folded, self.ctor, 1)
+        projection(p, scope.level(), folded, self.ctor, 1)
     }
 }
 
@@ -499,8 +499,8 @@ impl Returns {
         let mut rebuilt = arms;
         for arm in &mut rebuilt {
             let fields = p.fields(arm.ctor).len();
-            let mut inner = Scope::at(scope.level + fields);
-            let result = copy::within_arm(locals, scope.level, fields, |locals| {
+            let mut inner = Scope::at(scope.level() + fields);
+            let result = copy::within_arm(locals, scope.level(), fields, |locals| {
                 self.rewrite(p, arm.body, locals, &mut inner)
             });
             arm.body = copy::close(p, inner, result);

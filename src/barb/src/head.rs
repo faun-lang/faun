@@ -396,8 +396,7 @@ impl Rewrite<'_> {
                 return Expr::Call(copy, args);
             };
             let args = program.atoms(args).to_vec();
-            let from_last = scope.level - args[walker.list].0.index();
-            let list = scope.bindings[scope.bindings.len() - from_last];
+            let list = scope.binding(args[walker.list]).expect("a bound list");
             let Expr::Call(producer, built_from) = program.expr(list) else {
                 return expr;
             };
@@ -482,7 +481,7 @@ impl Head<'_> {
         let Expr::Match(on, arms) = program.expr(body.tail) else {
             return self.read(program, body.tail, locals, scope);
         };
-        let arms = self.arms(program, arms, locals, scope.level);
+        let arms = self.arms(program, arms, locals, scope.level());
         copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
     }
 
@@ -585,7 +584,7 @@ impl Head<'_> {
             } else {
                 first
             };
-            let level = scope.level + program.fields(ctor).len();
+            let level = scope.level() + program.fields(ctor).len();
             arms.push(Arm {
                 ctor,
                 body: copy::close(program, Scope::at(level), result),

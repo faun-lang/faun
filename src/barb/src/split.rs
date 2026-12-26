@@ -269,7 +269,7 @@ fn build_dispatch(
     let Comparison { callee, yes, no } = test.less;
     let compared = program.terms.store_atoms([args[test.at], bound]);
     let below = copy::push(program, scope, Expr::Call(callee, compared));
-    let mut inner = Scope::at(scope.level);
+    let mut inner = Scope::at(scope.level());
     let result = build_dispatch(program, &mut inner, walk, rest, args);
     let result = copy::push(program, &mut inner, result);
     let yes_body = copy::close(program, inner, result);

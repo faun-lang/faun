@@ -331,7 +331,7 @@ impl Fusion<'_> {
         let fields = self.program.fields(s.step.ctor).len();
         let mut scope = Scope::at(pair.arity + fields);
         let mut locals = pair.p_locals.clone();
-        locals.extend((pair.arity..scope.level).map(Atom::at));
+        locals.extend((pair.arity..scope.level()).map(Atom::at));
         let bindings = self.program.bindings(body.bindings).to_vec();
         for &e in &bindings[..s.prefix] {
             locals.push(copy::expr(self.program, e, &locals, &mut scope, None));

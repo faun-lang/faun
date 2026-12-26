@@ -35,7 +35,7 @@ struct Site {
 
 impl Fusion<'_> {
     pub(super) fn close(&mut self, scope: Scope, result: Atom) -> Body {
-        let base = scope.level - scope.bindings.len();
+        let base = scope.base();
         let body = copy::close(self.program, scope, result);
         if self.runs.is_some() {
             return body;
@@ -317,7 +317,7 @@ pub(super) fn field(
     ctor: CtorId,
     i: usize,
 ) -> Atom {
-    let expr = projection(p, scope.level, value, ctor, i);
+    let expr = projection(p, scope.level(), value, ctor, i);
     copy::push(p, scope, expr)
 }
 

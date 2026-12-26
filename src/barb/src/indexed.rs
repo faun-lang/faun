@@ -132,7 +132,7 @@ impl Read {
                 if Some(callee) == reads.drop && program.atoms(args).first() == Some(&UNREAD) =>
             {
                 let position = program.atoms(args)[1];
-                dropped.insert(scope.level, position);
+                dropped.insert(scope.level(), position);
                 let compared = program.terms.store_atoms([position, self.count]);
                 Expr::Call(self.less.callee, compared)
             }
@@ -639,7 +639,7 @@ impl Indexed<'_> {
                 pushed.expect("the recursive step must append an element before calling itself"),
             ),
             Expr::Call(_, args) if program.atoms(args).first() == Some(&UNREAD) => {
-                pushed = Some(Atom::at(scope.level));
+                pushed = Some(Atom::at(scope.level()));
                 Expr::Atom(program.atoms(args)[1])
             }
             Expr::Call(..) | Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) | Expr::Match(..) => {
