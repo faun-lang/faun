@@ -425,6 +425,19 @@ pub(crate) struct Expr<F: Phase = Callable> {
 }
 
 impl<F: Phase> Expr<F> {
+    pub(crate) const fn new(site: ModuleSite, ty: Type, kind: ExprKind<F>) -> Self {
+        Self {
+            module: site.module,
+            span: site.span,
+            ty,
+            kind,
+        }
+    }
+
+    pub(crate) const fn local(site: ModuleSite, ty: Type, local: h::LocalId) -> Self {
+        Self::new(site, ty, ExprKind::Local(local))
+    }
+
     pub(crate) const fn site(&self) -> ModuleSite {
         ModuleSite {
             module: self.module,

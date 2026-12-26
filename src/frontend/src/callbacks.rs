@@ -380,12 +380,7 @@ impl<'a> Callbacks<'a> {
             let arguments = captured
                 .into_iter()
                 .chain(signature.parameters.iter().copied());
-            let arguments = arguments.map(|ty| d::Expr {
-                module: site.module,
-                span: site.span,
-                ty,
-                kind: d::ExprKind::Local(LocalId(0)),
-            });
+            let arguments = arguments.map(|ty| d::Expr::local(site, ty, LocalId(0)));
             let lowered = CallArguments {
                 callbacks: lambda.callbacks.clone(),
                 arguments: arguments.collect(),
@@ -627,12 +622,7 @@ impl<'a> Callbacks<'a> {
                 self.invoke(frame, callback, carried, arguments, expression.ty)?
             }
         };
-        Ok(d::Expr {
-            module: expression.module,
-            span: expression.span,
-            ty: expression.ty,
-            kind,
-        })
+        Ok(d::Expr::new(expression.site(), expression.ty, kind))
     }
 
     fn call(
@@ -706,12 +696,8 @@ fn callback(
     expression: &Expr,
     lambdas: &Lambdas,
 ) -> Result<CallbackValue<d::Expr>, PassError> {
-    let local = |LocalCapture { local, ty }: &LocalCapture| d::Expr {
-        module: expression.module,
-        span: expression.span,
-        ty: *ty,
-        kind: d::ExprKind::Local(*local),
-    };
+    let local =
+        |LocalCapture { local, ty }: &LocalCapture| d::Expr::local(expression.site(), *ty, *local);
     match &expression.kind {
         ExprKind::Function(key, _) => Ok(CallbackValue {
             callback: Callback::Function(key.clone()),

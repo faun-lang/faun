@@ -388,7 +388,8 @@ fn branched(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols:
 /// Pass bindings needed by the successful branch through a tag. Only the tags
 /// are duplicated along the condition chain.
 fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: &Symbols) -> Expr {
-    let (module, span) = (condition.module, condition.span);
+    let site = condition.site();
+    let span = site.span;
     let bound = bound_by(&condition);
     let mut read: Vec<LiveLocal> = Vec::new();
     yes.for_each_within(&mut |expression| {
@@ -413,20 +414,10 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
         ],
         symbols,
     );
-    let tag = |label, fields| Expr {
-        module,
-        span,
-        ty,
-        kind: ExprKind::Construct(label, fields),
-    };
+    let tag = |label, fields| Expr::new(site, ty, ExprKind::Construct(label, fields));
     let reads = read
         .iter()
-        .map(|entry| Expr {
-            module,
-            span,
-            ty: entry.ty,
-            kind: ExprKind::Local(entry.local),
-        })
+        .map(|entry| Expr::local(site, entry.ty, entry.local))
         .collect();
     let chosen = branched(
         condition,
@@ -548,12 +539,11 @@ fn boolean(like: &Expr, value: bool, prelude: &PreludeIds) -> Expr {
     } else {
         prelude.bool_false
     };
-    Expr {
-        module: like.module,
-        span: like.span,
-        ty: Type::named(prelude.bool_, Vec::new()),
-        kind: ExprKind::Construct(constructor, Vec::new()),
-    }
+    Expr::new(
+        like.site(),
+        Type::named(prelude.bool_, Vec::new()),
+        ExprKind::Construct(constructor, Vec::new()),
+    )
 }
 
 /// Lift each of `parts`, which run in the order given. Where one lifts a
@@ -707,11 +697,12 @@ fn lifted(
             } else {
                 let mut read = left;
                 bind_local(&mut read, bindings, fresh);
-                let block = |bindings, result: Expr| Expr {
-                    module: result.module,
-                    span: result.span,
-                    ty: result.ty,
-                    kind: ExprKind::Block(Box::new(d::Body { bindings, result })),
+                let block = |bindings, result: Expr| {
+                    Expr::new(
+                        result.site(),
+                        result.ty,
+                        ExprKind::Block(Box::new(d::Body { bindings, result })),
+                    )
                 };
                 let undecided = block(within, rest);
                 let settled = block(Vec::new(), read.clone());
@@ -728,19 +719,12 @@ fn lifted(
         ExprKind::If(condition, yes, no) => {
             // Lift the scrutinee ahead of the test; the compiled decision
             // checks its pattern.
-            let condition = match *condition {
-                Expr {
-                    module,
-                    span,
-                    ty,
-                    kind: ExprKind::Is(value, pattern),
-                } => Expr {
-                    module,
-                    span,
-                    ty,
+            let condition = match condition.kind {
+                ExprKind::Is(value, pattern) => Expr {
                     kind: ExprKind::Is(Box::new(extract(*value)), pattern),
+                    ..*condition
                 },
-                condition => extract(condition),
+                _ => extract(*condition),
             };
             ExprKind::If(
                 Box::new(condition),

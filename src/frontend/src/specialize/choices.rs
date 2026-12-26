@@ -90,12 +90,14 @@ impl Specializer<'_> {
             // bind the value first.
             let whole = h::LocalId(self.test_locals);
             self.test_locals += 1;
-            let subject = Expr {
-                module,
-                span: value.span,
-                ty: value.ty,
-                kind: ExprKind::Local(whole),
-            };
+            let subject = Expr::local(
+                ModuleSite {
+                    module,
+                    span: value.span,
+                },
+                value.ty,
+                whole,
+            );
             let rows = self.guarded_rows(site, pattern, value.ty, None)?;
             bindings.push(Binding {
                 pattern: Pattern::Bind(whole),
@@ -103,12 +105,7 @@ impl Specializer<'_> {
             });
             let rest = self.lines(module, &written[at + 1..], result, substitution, target)?;
             let (span, ty) = (rest.result.span, rest.result.ty);
-            let expr = |kind| Expr {
-                module,
-                span,
-                ty,
-                kind,
-            };
+            let expr = |kind| Expr::new(ModuleSite { module, span }, ty, kind);
             let body = expr(ExprKind::Block(Box::new(rest)));
             return Ok(Body {
                 bindings,

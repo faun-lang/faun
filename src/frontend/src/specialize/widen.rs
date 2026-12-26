@@ -69,12 +69,7 @@ impl Specializer<'_> {
         if (given == target && !branches) || given == Type::empty() {
             return Ok(self.expr(module, value, substitution)?);
         }
-        let at = |kind| Expr {
-            module,
-            span,
-            ty: target,
-            kind,
-        };
+        let at = |kind| Expr::new(ModuleSite { module, span }, target, kind);
         match &value.kind {
             t::ExprKind::Construct(name, fields) => {
                 if let Some(types) = target.fields_of(*name, &self.data, self.symbols)?
@@ -138,12 +133,11 @@ impl Specializer<'_> {
         if value.ty == target {
             return Ok(value);
         }
-        Ok(Expr {
-            module,
-            span,
-            ty: target,
-            kind: ExprKind::Widen(Box::new(value)),
-        })
+        Ok(Expr::new(
+            ModuleSite { module, span },
+            target,
+            ExprKind::Widen(Box::new(value)),
+        ))
     }
 
     /// Specializes `value`. If it's a call and every clause of the definition

@@ -102,7 +102,6 @@ impl<'a> Specializer<'a> {
         high: Expr,
         ty: Type,
     ) -> Result<Expr, PassError> {
-        let ModuleSite { module, span } = site;
         let compare = self
             .prelude
             .compare
@@ -121,18 +120,12 @@ impl<'a> Specializer<'a> {
             .method_key(self.prelude.order_le, order, &[], bool_ty)
             .or_defect_at(site)?;
         self.work.add(view.clone());
-        let compared = Expr {
-            module,
-            span,
-            ty: order,
-            kind: ExprKind::DirectCall(compare, vec![low, high]),
-        };
-        Ok(Expr {
-            module,
-            span,
-            ty: bool_ty,
-            kind: ExprKind::DirectCall(view, vec![compared]),
-        })
+        let compared = Expr::new(site, order, ExprKind::DirectCall(compare, vec![low, high]));
+        Ok(Expr::new(
+            site,
+            bool_ty,
+            ExprKind::DirectCall(view, vec![compared]),
+        ))
     }
 
     pub(super) fn method_key(
@@ -241,12 +234,7 @@ impl<'a> Specializer<'a> {
                 ExprKind::DirectCall(key, arguments)
             }
         };
-        Ok(Expr {
-            module,
-            span,
-            ty: expected,
-            kind,
-        })
+        Ok(Expr::new(ModuleSite { module, span }, expected, kind))
     }
 
     /// Returns a literal for the value in the `Ok` that `from_nat` returns for

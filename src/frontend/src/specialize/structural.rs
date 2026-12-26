@@ -140,7 +140,7 @@ impl Specializer<'_> {
             // Two values with different tags are unequal. A row of one tag has
             // no such values.
             if matches!(receiver.kind(), TypeKind::Variants(tags) if tags.len() != 1) {
-                let unequal = expr(
+                let unequal = Expr::new(
                     at,
                     result_type,
                     ExprKind::Construct(self.prelude.bool_false, Vec::new()),
@@ -208,7 +208,7 @@ impl Specializer<'_> {
             .or_defect_at(at)?;
         for next in pieces {
             self.work.add(concat.clone());
-            result = expr(
+            result = Expr::new(
                 at,
                 str_,
                 ExprKind::DirectCall(concat.clone(), vec![result, next]),
@@ -255,7 +255,7 @@ impl Specializer<'_> {
             })
             .transpose()
             .or_defect_at(at)?;
-        let mut result = expr(at, result_type, ExprKind::Construct(unit, Vec::new()));
+        let mut result = Expr::new(at, result_type, ExprKind::Construct(unit, Vec::new()));
         if let Some(last) = compared.pop() {
             result = last;
             if let Some(join) = &join {
@@ -269,7 +269,7 @@ impl Specializer<'_> {
                 Some(join) => ExprKind::DirectCall(join.clone(), vec![earlier, result]),
                 None => ExprKind::Connective(Connective::And, Box::new(earlier), Box::new(result)),
             };
-            result = expr(at, result_type, joined);
+            result = Expr::new(at, result_type, joined);
         }
         Ok(clause(vec![shape.pattern(0), shape.pattern(count)], result))
     }
@@ -345,7 +345,11 @@ impl Specializer<'_> {
             .and_then(|target| self.method_key(target, component, others, result_type))
             .or_defect_at(at)?;
         self.request_at(call.clone(), at)?;
-        Ok(expr(at, result_type, ExprKind::DirectCall(call, arguments)))
+        Ok(Expr::new(
+            at,
+            result_type,
+            ExprKind::DirectCall(call, arguments),
+        ))
     }
 }
 
@@ -362,16 +366,7 @@ fn components(shape: &Shape) -> Result<u32, Defect> {
 }
 
 const fn local(at: ModuleSite, index: u32, ty: Type) -> Expr {
-    expr(at, ty, ExprKind::Local(h::LocalId(index)))
-}
-
-const fn expr(ModuleSite { module, span }: ModuleSite, ty: Type, kind: ExprKind) -> Expr {
-    Expr {
-        module,
-        span,
-        ty,
-        kind,
-    }
+    Expr::local(at, ty, h::LocalId(index))
 }
 
 const fn clause(patterns: Vec<Pattern>, result: Expr) -> Clause {

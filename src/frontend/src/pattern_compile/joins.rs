@@ -90,24 +90,17 @@ impl Joins {
 
 /// A body that calls a join with these locals.
 pub(super) fn call(key: FunctionKey, site: ModuleSite, arguments: &[LiveLocal]) -> Body {
-    let ModuleSite { module, span } = site;
     let arguments = arguments
         .iter()
-        .map(|entry| Expr {
-            module,
-            span,
-            ty: entry.ty,
-            kind: ExprKind::Local(entry.local),
-        })
+        .map(|entry| Expr::local(site, entry.ty, entry.local))
         .collect();
     Body {
         bindings: Vec::new(),
-        result: Expr {
-            module,
-            span,
-            ty: key.signature.result,
-            kind: ExprKind::DirectCall(key, arguments),
-        },
+        result: Expr::new(
+            site,
+            key.signature.result,
+            ExprKind::DirectCall(key, arguments),
+        ),
     }
 }
 
@@ -166,19 +159,14 @@ impl Compiler<'_> {
         } else {
             Some(self.continuation(rest, local, &construct.value, key)?)
         };
-        let (module, span) = (construct.value.module, construct.value.span);
+        let site = construct.value.site();
         let value =
             self.lower_returning_branches(construct.value, result_type, join.as_ref(), key)?;
         body.bindings.push(d::Binding {
             pattern: Pattern::Bind(local),
             value,
         });
-        body.result = Expr {
-            module,
-            span,
-            ty: result_type,
-            kind: ExprKind::Local(local),
-        };
+        body.result = Expr::local(site, result_type, local);
         Ok(body)
     }
 
@@ -213,6 +201,7 @@ impl Compiler<'_> {
         key: &FunctionKey,
     ) -> Result<Expr, StepError> {
         let branch = |branch: Expr| -> Result<Expr, StepError> {
+            let site = branch.site();
             let ExprKind::Block(body) = branch.kind else {
                 unreachable!("a hoisted branch must have a block body")
             };
@@ -227,30 +216,27 @@ impl Compiler<'_> {
                     match join {
                         Some(JoinContinuation { key: join, live }) => {
                             let mut arguments = vec![result];
-                            arguments.extend(live.iter().map(|entry| Expr {
-                                module: branch.module,
-                                span: branch.span,
-                                ty: entry.ty,
-                                kind: ExprKind::Local(entry.local),
-                            }));
-                            Expr {
-                                module: branch.module,
-                                span: branch.span,
-                                ty: result_type,
-                                kind: ExprKind::DirectCall(join.clone(), arguments),
-                            }
+                            arguments.extend(
+                                live.iter()
+                                    .map(|entry| Expr::local(site, entry.ty, entry.local)),
+                            );
+                            Expr::new(
+                                site,
+                                result_type,
+                                ExprKind::DirectCall(join.clone(), arguments),
+                            )
                         }
                         None => result,
                     }
                 }
             };
-            Ok(Expr {
-                module: branch.module,
-                span: branch.span,
-                ty: result_type,
-                kind: ExprKind::Block(Box::new(self.joined(body, key)?)),
-            })
+            Ok(Expr::new(
+                site,
+                result_type,
+                ExprKind::Block(Box::new(self.joined(body, key)?)),
+            ))
         };
+        let site = construct.site();
         let kind = match construct.kind {
             ExprKind::If(condition, yes, no) => {
                 ExprKind::If(condition, Box::new(branch(*yes)?), Box::new(branch(*no)?))
@@ -268,12 +254,7 @@ impl Compiler<'_> {
             ),
             _ => unreachable!("only an `if` or arms has branches that leave"),
         };
-        Ok(Expr {
-            module: construct.module,
-            span: construct.span,
-            ty: result_type,
-            kind,
-        })
+        Ok(Expr::new(site, result_type, kind))
     }
 
     /// Reuse one join for subsequent clauses instead of copying them after each
@@ -411,12 +392,7 @@ impl Compiler<'_> {
     ) -> Result<Expr, StepError> {
         let live = free_in_rows(rows, &self.bodies.borrow());
         let site = subject.site();
-        let local = |entry: &LiveLocal| Expr {
-            module: site.module,
-            span: site.span,
-            ty: entry.ty,
-            kind: ExprKind::Local(entry.local),
-        };
+        let local = |entry: &LiveLocal| Expr::local(site, entry.ty, entry.local);
         let subjects = [Subject {
             value: Value(0),
             ty: subject.ty,
@@ -444,11 +420,10 @@ impl Compiler<'_> {
         };
         let decision = planning.plan_function(parameters, result, &rows, &subjects)?;
         self.joins.define(key.clone(), site, decision);
-        Ok(Expr {
-            module: site.module,
-            span: site.span,
-            ty: result,
-            kind: ExprKind::DirectCall(key, arguments),
-        })
+        Ok(Expr::new(
+            site,
+            result,
+            ExprKind::DirectCall(key, arguments),
+        ))
     }
 }

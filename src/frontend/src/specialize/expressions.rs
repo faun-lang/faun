@@ -75,12 +75,7 @@ impl Specializer<'_> {
         // Use the type's `compare` to test each written endpoint.
         if let t::Pattern::Range(start, end) = pattern {
             let local = row.fresh();
-            let subject = Expr {
-                module,
-                span,
-                ty,
-                kind: ExprKind::Local(local),
-            };
+            let subject = Expr::local(site, ty, local);
             if let Some(start) = start {
                 let low = self.natural_numeral(module, span, start.clone(), ty)?;
                 row.tests
@@ -133,23 +128,17 @@ impl Specializer<'_> {
         if let Some((literal, equals)) = literal {
             let local = row.fresh();
             let value = self.literal(module, span, &literal, ty)?;
-            let subject = Expr {
-                module,
-                span,
-                ty,
-                kind: ExprKind::Local(local),
-            };
+            let subject = Expr::local(site, ty, local);
             let bool_ty = Type::named(self.prelude.bool_, Vec::new());
             let key = self
                 .method_key(equals, ty, std::slice::from_ref(&ty), bool_ty)
                 .or_defect_at(site)?;
             self.work.add(key.clone());
-            row.tests.push(Expr {
-                module,
-                span,
-                ty: bool_ty,
-                kind: ExprKind::DirectCall(key, vec![subject, value]),
-            });
+            row.tests.push(Expr::new(
+                site,
+                bool_ty,
+                ExprKind::DirectCall(key, vec![subject, value]),
+            ));
             return Ok(Pattern::Bind(local));
         }
         Ok(match (pattern, ty.kind()) {
@@ -285,12 +274,7 @@ impl Specializer<'_> {
         let mut joined = conditions.next()?;
         for condition in conditions {
             let both = ExprKind::Connective(Connective::And, Box::new(joined), Box::new(condition));
-            joined = Expr {
-                module,
-                span,
-                ty: bool_ty,
-                kind: both,
-            };
+            joined = Expr::new(ModuleSite { module, span }, bool_ty, both);
         }
         Some(joined)
     }
@@ -486,12 +470,7 @@ impl Specializer<'_> {
                 ExprKind::Return(Box::new(self.returned(module, value, substitution)?))
             }
         };
-        Ok(Expr {
-            module,
-            span,
-            ty,
-            kind,
-        })
+        Ok(Expr::new(ModuleSite { module, span }, ty, kind))
     }
 
     /// Specializes a match. If `target` is given, each arm's value is widened
