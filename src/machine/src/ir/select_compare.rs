@@ -13,28 +13,38 @@
 //! Otherwise `c` is `n`. The test can therefore read `n`, and since nothing
 //! else reads `c`, the branch is removed.
 
-use rustc_hash::FxHashMap as HashMap;
-
 use super::definitions::Definitions;
 use super::model::Exit;
-use super::rewrite::{self, Pass, Rebuild};
-use super::{Builder, Class, Op, Program, RegionId, Relation, ValueId};
+use super::{Class, Op, Program, RegionId, Relation, ValueId};
 
-/// Rewrites each such test in `source`. Returns `None` if there are none.
-#[must_use]
-pub(super) fn select_compares(source: &Program) -> Option<Program> {
+/// Collect the changes against the same definitions before editing any
+/// comparisons. Only their operands change, so all IDs stay valid.
+pub(super) fn select_compares(mut source: Program) -> Program {
     let definitions = source.definitions();
     let uses = source.use_counts();
-    let folds: HashMap<ValueId, (ValueId, ValueId)> = source
-        .regions
-        .ids()
-        .flat_map(|region| source.walk(region))
-        .filter_map(|(op, results)| {
-            let &[result] = results else { return None };
-            Some((result, folded(source, &definitions, &uses, *op)?))
+    let folds: Vec<_> = source
+        .ops
+        .iter()
+        .enumerate()
+        .filter_map(|(at, &op)| {
+            let (left, right) = folded(&source, &definitions, &uses, op)?;
+            Some((
+                at,
+                Op::Compare {
+                    relation: Relation::Equal,
+                    left,
+                    right,
+                },
+            ))
         })
         .collect();
-    (!folds.is_empty()).then(|| rewrite::rebuild(source, &mut Folds(folds)))
+    if folds.is_empty() {
+        return source;
+    }
+    for (at, op) in folds {
+        source.ops[at] = op;
+    }
+    super::prune(source)
 }
 
 /// Returns the value and the number that `op` can compare instead.
@@ -161,20 +171,4 @@ fn answers_value(
         _ => false,
     };
     converted == value && whole
-}
-
-struct Folds(HashMap<ValueId, (ValueId, ValueId)>);
-
-impl Pass for Folds {
-    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        let (Op::Compare { .. }, &[result]) = (op, results) else {
-            return false;
-        };
-        let Some(&(value, number)) = self.0.get(&result) else {
-            return false;
-        };
-        let asked = b.compare(Relation::Equal, rebuild.value(value), rebuild.value(number));
-        rebuild.stands_for(result, asked);
-        true
-    }
 }

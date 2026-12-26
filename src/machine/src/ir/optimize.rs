@@ -136,8 +136,9 @@ const REDUCTION: &[Pass<Lowered>] = &[
     }),
     // If a call returns an argument unchanged, the caller reads the argument
     // instead.
-    ("echoes", |program, _| {
-        rewritten(program, super::echoes::forward_echoes)
+    ("echoes", |mut program, _| {
+        super::echoes::forward_echoes(&mut program);
+        program
     }),
     ("prune", |program, _| prune(program)),
     // Parameters that a function or a loop only passes to itself are removed.
@@ -203,7 +204,7 @@ const REDUCTION: &[Pass<Lowered>] = &[
     // A clamped value that is compared with a number is replaced by the value
     // before the clamp, if the clamp can't produce that number.
     ("select-compares", |program, _| {
-        swept(program, super::select_compare::select_compares)
+        super::select_compare::select_compares(program)
     }),
 ];
 

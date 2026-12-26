@@ -526,19 +526,25 @@ impl<'a> Rebuild<'a> {
     }
 }
 
-/// Pairs of a redundant value and the existing value to use in its place.
-///
-/// The instruction that wrote the redundant value is removed, so it must be
-/// pure and have no other results. The two values must have the same class,
-/// except that the bounds of bounded classes may differ if their widths are the
-/// same. The value to use must remain in the program, or have been replaced by
-/// an earlier pair.
+/// Each pair redirects reads to a value of the same width. Record a
+/// replacement before any other pair that uses it. Only `apply` also drops
+/// the defining instructions, which must then be pure with one result.
 #[derive(Default)]
 pub(super) struct Replacements(Vec<(ValueId, ValueId)>);
 
 impl Replacements {
     pub(super) fn record(&mut self, old: ValueId, kept: ValueId) {
         self.0.push((old, kept));
+    }
+
+    /// Redirect uses while leaving definitions in place. A call can still
+    /// produce a result that its caller already has in another value.
+    pub(super) fn redirect(self, program: &mut Program) {
+        if self.0.is_empty() {
+            return;
+        }
+        let names = self.names(program);
+        rename(program, &names);
     }
 
     pub(super) fn apply(self, program: &mut Program) {
@@ -584,22 +590,26 @@ impl Replacements {
 }
 
 fn rename(program: &mut Program, names: &[ValueId]) {
+    let redirect = |value: &mut ValueId| *value = names[value.index()];
+    let mut run = |values: Range| {
+        program.operands[values.range()]
+            .iter_mut()
+            .for_each(redirect);
+    };
     for op in &mut program.ops {
-        if let Reads::Inline(values) = op.reads() {
-            for value in values.into_iter().flatten() {
-                *value = names[value.index()];
-            }
+        match op.reads() {
+            Reads::Inline(values) => values.into_iter().flatten().for_each(redirect),
+            Reads::Run(values) => run(*values),
         }
     }
-    // The pool holds arguments, including those of terminators, and also
-    // parameters and results. Every renamed value was written by a removed
-    // instruction, so no remaining parameter or result changes.
-    for value in &mut program.operands {
-        *value = names[value.index()];
+    for region in &program.regions {
+        if let Some(end) = region.terminator {
+            run(end.values);
+        }
     }
     for entry in &mut program.convertible {
         if let Some(super::program::Convertible::Converted(value)) = entry {
-            *value = names[value.index()];
+            redirect(value);
         }
     }
     program
