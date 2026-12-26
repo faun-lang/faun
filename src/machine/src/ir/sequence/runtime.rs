@@ -317,6 +317,40 @@ impl Runtime {
         self.placed(b, room, zero, layout, placed)
     }
 
+    /// A push of a wide record onto an empty slice often starts a short
+    /// queue. Leave one spare slot if that saves at least half the payload.
+    /// Keep the usual room when copying each record would have to take
+    /// several claims. A natural usually fits in its slot without a claim.
+    fn start_short_queue(
+        self,
+        b: &mut Builder<'_>,
+        layout: ElementLayout<'_>,
+        object: ValueId,
+        len: ValueId,
+        one: ValueId,
+    ) {
+        let element = layout.element;
+        if !self.inline_small || minimum_capacity(element.packed.size) < 4 {
+            return;
+        }
+        let claims = element
+            .claims()
+            .filter(|((_, kind), _)| *kind != super::super::packing::NATURAL);
+        if claims.count() != 1 {
+            return;
+        }
+        b.exit_unless(len, |b| {
+            let room = Room {
+                total: one,
+                capacity: number(b, 2),
+            };
+            let [fresh, _] = self.placed(b, room, len, layout, Placed::AtEnd);
+            self.claims
+                .release_replaced(b, BUFFER, object, element.held.last());
+            b.ret(&[fresh]);
+        });
+    }
+
     /// Copies the `len` elements from `start` of `object` to a new buffer,
     /// with their claims, and releases `object`.
     ///
@@ -922,7 +956,7 @@ pub(super) fn define_reserve(
     program: &mut Program,
     id: FunctionId,
     layout: ElementLayout<'_>,
-    word_bits: u16,
+    runtime: Runtime,
     grow: FunctionId,
 ) {
     program.define(id, |b, args| {
@@ -943,7 +977,8 @@ pub(super) fn define_reserve(
                 if let Some(walkers) = layout.walkers {
                     let slot = b.binary(Binary::Sub, start, one);
                     if naturals_only(layout.element) {
-                        claim_small_slot(b, walkers, layout.element, object, slot, word_bits);
+                        let bits = runtime.word_bits();
+                        claim_small_slot(b, walkers, layout.element, object, slot, bits);
                     } else {
                         walkers.claim_front(b, object, slot, start);
                     }
@@ -951,8 +986,7 @@ pub(super) fn define_reserve(
                 b.yield_(&[object]);
             },
             |b| {
-                // Copy when the buffer is shared or lacks space at the front.
-
+                runtime.start_short_queue(b, layout, object, len, one);
                 let total = b.binary(Binary::Add, len, one);
                 let fresh = b.call_one(grow, &[object, start, len, total]);
                 b.yield_(&[fresh]);

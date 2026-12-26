@@ -2861,6 +2861,65 @@ fn pushing_onto_a_shared_buffer_preserves_the_old_slice() {
     }
 }
 
+fn restarted_list(width: usize, pair: bool) -> (Program, FunctionId) {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| {
+        let word = Class::Word;
+        let mut fields = [word; 8];
+        fields[0] = Class::Buffer(BUFFERS);
+        if pair {
+            fields[1] = Class::Buffer(BUFFERS);
+        }
+        let outer = b.shape(&fields[..width]);
+        let inner = b.shape(&[word]);
+        let zero = b.constant(word, 0);
+        let one = b.constant(word, 1);
+        let empty = b.buffer_empty(BUFFERS, inner);
+        let [child, _] = b.buffer_push(BufferSlice::new(empty, zero, zero), inner, &[one]);
+        let mut row = [one; 8];
+        row[0] = child;
+        if pair {
+            row[1] = empty;
+        }
+        let base = b.buffer_empty(BUFFERS, outer);
+        let [rows, start] = b.buffer_push(BufferSlice::new(base, zero, zero), outer, &row[..width]);
+        let [new, at] = b.buffer_push(BufferSlice::new(rows, start, zero), outer, &row[..width]);
+        let [more, from] = b.buffer_push(BufferSlice::new(new, at, one), outer, &row[..width]);
+        let kept = b.buffer_field(word, outer, [rows, start].into(), 2);
+        let last = b.buffer_field(word, outer, [more, from].into(), 2);
+        let sum = b.binary(Binary::Add, kept, last);
+        let answer = b.binary(Binary::Add, sum, from);
+        b.ret(&[answer]);
+    });
+    (source, main)
+}
+
+/// Restarting a shared empty slice releases its claim, leaving room
+/// for one more push. Three-slot buffers and pairs keep their usual room.
+#[test]
+fn restarting_a_wide_list_keeps_a_spare_slot() {
+    for (width, pair) in [(4, false), (8, false), (4, true)] {
+        let (source, main) = restarted_list(width, pair);
+        for inline_small in [true, false] {
+            let config = Config {
+                inline_small,
+                ..fixed_heap(64, 4096)
+            };
+            let program = legalize(&source, config).unwrap();
+            validate(&program).unwrap();
+            let evaluation = run(&program, main, &[], 64);
+            let compact = width == 4 && !pair && inline_small;
+            let capacity = if compact { 2 } else { 24 / width };
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(capacity)]);
+            assert_eq!(
+                calls_to(&program, &evaluation, "seq.grow"),
+                u64::from(!compact)
+            );
+            no_live_objects(&program, &evaluation, config);
+        }
+    }
+}
+
 /// A dropped head still owns its child until the next push overwrites it.
 #[test]
 fn pushing_into_a_private_prefix_releases_only_a_stale_slot() {
