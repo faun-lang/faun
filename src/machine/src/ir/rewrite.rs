@@ -294,9 +294,7 @@ impl<'a> Rebuild<'a> {
         pass.region(region);
         let old = self.source.region(region);
         b.ends(old.termination);
-        for (&was, &now) in self.source.values(old.params).iter().zip(params) {
-            self.stands_for(was, now);
-        }
+        self.stand(self.source.values(old.params), params);
         for (op, results) in self.source.walk(region) {
             b.in_place_of(self.source.written_at(*op, results), |b| {
                 if !pass.op(self, b, *op, results) {

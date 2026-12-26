@@ -192,9 +192,7 @@ impl Pass for Rotate {
             Some((shape, test)) if test == EntryTest::Proven || !shape.leaves => {
                 let initial = rebuild.args(initial);
                 let fresh = self.rotated(rebuild, b, &shape, &initial, test, results);
-                for (&was, now) in results.iter().zip(fresh) {
-                    rebuild.stands_for(was, now);
-                }
+                rebuild.stand(results, &fresh);
             }
             _ => rebuild.copy(b, op, results, self),
         }
@@ -288,9 +286,7 @@ impl Rotate {
             .chain(shape.header.iter().flat_map(|(_, results)| results))
             .map(|&old| (old, rebuild.standing(old)))
             .collect();
-        for (&param, &now) in shape.params.iter().zip(next) {
-            rebuild.stands_for(param, now);
-        }
+        rebuild.stand(&shape.params, next);
         for (op, results) in &shape.header {
             rebuild.copy(b, *op, results, self);
         }
@@ -334,9 +330,7 @@ impl Rotate {
             let classes = rebuild.classes(results);
             return self.going_round(rebuild, b, shape, &initial, &classes);
         }
-        for (&param, &now) in shape.params.iter().zip(&initial) {
-            rebuild.stands_for(param, now);
-        }
+        rebuild.stand(&shape.params, &initial);
         for (op, results) in &shape.header {
             rebuild.copy(b, *op, results, self);
         }
@@ -383,9 +377,7 @@ impl Rotate {
         let held = rebuild.held(shape.body);
         b.loop_at(&held, initial, classes, |b, params| {
             b.ends(rebuild.source().region(shape.body).termination);
-            for (&param, &value) in shape.params.iter().zip(params) {
-                rebuild.stands_for(param, value);
-            }
+            rebuild.stand(&shape.params, params);
             for (op, results) in &shape.constants {
                 rebuild.copy(b, *op, results, self);
             }

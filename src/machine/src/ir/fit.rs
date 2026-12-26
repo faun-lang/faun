@@ -285,9 +285,7 @@ impl rewrite::Pass for Fit {
             }
             _ => return false,
         };
-        for (&was, now) in results.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
-        }
+        rebuild.stand(results, &fresh);
         true
     }
 

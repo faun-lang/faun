@@ -298,9 +298,7 @@ impl Choices<'_> {
         let chosen = self.choices(rebuild, b, condition, &leaving);
         match leaving.exit {
             None => {
-                for (&result, value) in results.iter().zip(chosen) {
-                    rebuild.stands_for(result, value);
-                }
+                rebuild.stand(results, &chosen);
             }
             Some(exit) => b.leave(exit, &chosen),
         }

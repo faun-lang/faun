@@ -216,9 +216,7 @@ impl Placing<'_> {
         let source = self.source();
         let old = source.region(region);
         b.ends(old.termination);
-        for (&was, &now) in source.values(old.params).iter().zip(params) {
-            self.rebuild.stands_for(was, now);
-        }
+        self.rebuild.stand(source.values(old.params), params);
         let live = self.readings.liveness(source, region);
         let borrowed = self.borrowed_in_place(region, kind);
         scopes.push(Scope {

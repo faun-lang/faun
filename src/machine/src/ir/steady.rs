@@ -352,9 +352,7 @@ impl Pass for Steady {
             rebuild.region(b, body, &own, self);
         });
         self.loops.pop();
-        for (&was, now) in results.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
-        }
+        rebuild.stand(results, &fresh);
         true
     }
 

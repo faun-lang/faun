@@ -337,9 +337,7 @@ impl<'a> Writer<'a> {
             });
             let (&total, params) = state.split_last().expect("a loop carries its total");
             self.total.set(Some(total));
-            for (&was, &now) in source.params(round).iter().zip(params) {
-                self.rebuild.stands_for(was, now);
-            }
+            self.rebuild.stand(source.params(round), params);
             self.leave(b, round);
         });
     }

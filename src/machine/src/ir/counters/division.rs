@@ -285,9 +285,7 @@ impl Carry {
             rebuild.region(b, body, &values[..count], self);
         });
         self.active = previous;
-        for (&was, now) in results.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
-        }
+        rebuild.stand(results, &fresh);
         true
     }
 }

@@ -397,9 +397,7 @@ impl Counters {
             },
         );
         self.loops.pop();
-        for (&was, now) in results.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
-        }
+        rebuild.stand(results, &fresh);
         true
     }
 }

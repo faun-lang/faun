@@ -90,9 +90,7 @@ impl Simplify<'_> {
             })
             .collect();
         if exit == Exit::Yield {
-            for (&result, total) in results.iter().zip(totals) {
-                rebuild.stands_for(result, total);
-            }
+            rebuild.stand(results, &totals);
         } else {
             b.leave(exit, &totals);
         }

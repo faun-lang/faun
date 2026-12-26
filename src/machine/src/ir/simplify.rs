@@ -622,9 +622,7 @@ impl Simplify<'_> {
         {
             let below = b.compare(Relation::Less, rebuild.value(bound), rebuild.value(value));
             let fresh = rebuild.if_(b, below, results, arms[1], arms[0], self);
-            for (&was, now) in results.iter().zip(fresh) {
-                rebuild.stands_for(was, now);
-            }
+            rebuild.stand(results, &fresh);
             return true;
         }
         let tag = self.wrote.tested_tag(condition);
@@ -653,9 +651,7 @@ impl Simplify<'_> {
             }
         };
         let fresh = rebuild.if_(b, test, results, then_region, else_region, self);
-        for (&was, now) in results.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
-        }
+        rebuild.stand(results, &fresh);
         true
     }
 
@@ -718,9 +714,7 @@ impl Simplify<'_> {
             |b| arm(b, 0),
             |b| arm(b, 1),
         );
-        for (&was, now) in results.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
-        }
+        rebuild.stand(results, &fresh);
         true
     }
 

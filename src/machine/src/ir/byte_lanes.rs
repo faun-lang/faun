@@ -148,9 +148,7 @@ impl Pass for Wide {
         let values = b.loop_at(&r.held(body), &tail, &r.classes(results), |b, args| {
             r.region(b, body, args, self);
         });
-        for (&old, new) in results.iter().zip(values) {
-            r.stands_for(old, new);
-        }
+        r.stand(results, &values);
         true
     }
 }

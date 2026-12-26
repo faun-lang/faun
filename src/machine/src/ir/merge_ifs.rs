@@ -640,9 +640,7 @@ impl Merge {
                 }
             };
             // What a later arm reads of this branch is what this arm answered.
-            for (&result, &value) in branch.results.iter().zip(&values) {
-                rebuild.stands_for(result, value);
-            }
+            rebuild.stand(&branch.results, &values);
             branch_values.extend(values);
         }
         let branch_values: Vec<ValueId> = branch_values
@@ -741,9 +739,7 @@ impl Pass for Merge {
                 |b| pass.borrow_mut().arm(rebuild, b, &run, &kept, Arm::Else),
             )
         };
-        for (&was, now) in branch_values.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
-        }
+        rebuild.stand(&branch_values, &fresh);
         self.leave_out(&run);
         true
     }
