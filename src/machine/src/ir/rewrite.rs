@@ -281,6 +281,17 @@ impl<'a> Rebuild<'a> {
         self.classes(self.source.params(body))
     }
 
+    /// The initial values viewed as the loop parameters. A pass that reads a
+    /// parameter before the loop must use its class even if it starts narrower.
+    pub(super) fn started(&self, b: &mut Builder, initial: Range, body: RegionId) -> Vec<ValueId> {
+        self.source
+            .values(initial)
+            .iter()
+            .zip(self.source.params(body))
+            .map(|(&arg, &param)| b.convert(self.source.class(param), self.value(arg)))
+            .collect()
+    }
+
     /// Writes a region's instructions and its terminator.
     ///
     /// `params` are the new values for the old region's parameters.

@@ -34,7 +34,7 @@ use barb::Bounds;
 
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
-use super::steady::{kept, started, within};
+use super::steady::{kept, within};
 use super::{
     Binary, Builder, Class, Direction, Exit, Op, Program, Range, RegionId, Relation, Terminator,
     ValueId, prune,
@@ -366,7 +366,7 @@ impl Counters {
         };
         let source = rebuild.source();
         let params = source.params(body);
-        let before = started(rebuild, b, initial, body);
+        let before = rebuild.started(b, initial, body);
         let dropped: Vec<bool> = (0..params.len())
             .map(|at| gone.iter().any(|gone| gone.at == at))
             .collect();

@@ -20,7 +20,6 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::Reading;
 use crate::ir::rewrite::{self, Pass, Rebuild};
-use crate::ir::steady::started;
 use crate::ir::{
     Binary, Builder, Class, Exit, Op, Program, Range, RegionId, Relation, Terminator, ValueId,
 };
@@ -265,7 +264,7 @@ impl Carry {
             return true;
         };
         let divisor = rebuild.value(divisor);
-        let mut start = started(rebuild, b, initial, body);
+        let mut start = rebuild.started(b, initial, body);
         let count = start.len();
         let from = start[at];
         let class = b.class(from).down_to_zero();

@@ -27,7 +27,7 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Binary, Builder, Exit, Op, Program, Range, RegionId, Terminator, ValueId};
+use super::{Binary, Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
 
 /// Returns `source` with the unchanging loop parameters removed.
 #[must_use]
@@ -337,7 +337,7 @@ impl Pass for Steady {
             self.loops.pop();
             return true;
         };
-        let before = started(rebuild, b, initial, body);
+        let before = rebuild.started(b, initial, body);
         let dropped: Vec<bool> = reads.iter().map(|&read| read != Read::Itself).collect();
         let start = kept(&before, &dropped);
         let held = kept(&rebuild.held(body), &dropped);
@@ -366,31 +366,6 @@ impl Pass for Steady {
         b.continue_(&kept(&rebuild.args(terminator.values), dropped));
         true
     }
-}
-
-/// Returns the initial values of a loop, converted to the classes of its
-/// parameters. The body reads these for the removed parameters.
-pub(super) fn started(
-    rebuild: &Rebuild<'_>,
-    b: &mut Builder,
-    initial: Range,
-    body: RegionId,
-) -> Vec<ValueId> {
-    let source = rebuild.source();
-    let params = source.params(body);
-    rebuild
-        .args(initial)
-        .into_iter()
-        .zip(params)
-        .map(|(value, &param)| {
-            let class = source.class(param);
-            if b.class(value) == class {
-                value
-            } else {
-                b.convert(class, value)
-            }
-        })
-        .collect()
 }
 
 /// Returns the `values` of the parameters that are kept.

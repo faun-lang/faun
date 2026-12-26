@@ -13,7 +13,6 @@ use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 use super::Reading;
 use super::bases::{parts, word_bits};
 use crate::ir::rewrite::{self, Pass, Rebuild};
-use crate::ir::steady::started;
 use crate::ir::{
     Binary, Builder, Class, Direction, Exit, Op, Program, Range, RegionId, Relation, Terminator,
     ValueId,
@@ -459,7 +458,7 @@ impl Carry {
     ) {
         let source = rebuild.source();
         let params = source.params(body);
-        let before = started(rebuild, b, initial, body);
+        let before = rebuild.started(b, initial, body);
         let entry = |value| {
             params
                 .iter()

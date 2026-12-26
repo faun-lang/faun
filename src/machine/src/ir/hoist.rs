@@ -33,7 +33,6 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::model::{Exit, Terminator};
 use super::rewrite::{self, Pass, Rebuild};
-use super::steady::started;
 use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
 /// What the instructions hoisted from one loop must come to: a division,
@@ -633,7 +632,7 @@ impl Hoist {
         let Op::Loop { initial, body } = op else {
             unreachable!("a plan is of a loop");
         };
-        let mut starting = started(rebuild, b, initial, body);
+        let mut starting = rebuild.started(b, initial, body);
         let own = starting.len();
         let mut held = rebuild.held(body);
         held.resize(own + plan.carried.len(), Class::Word);
@@ -718,7 +717,7 @@ impl Pass for Hoist {
             };
             let source = rebuild.source();
             let params = source.params(body);
-            rebuild.stand(params, &started(rebuild, b, initial, body));
+            rebuild.stand(params, &rebuild.started(b, initial, body));
             let answered = self.under(rebuild, b, &plan, 0, (op, results));
             rebuild.stand(results, &answered);
             return true;
