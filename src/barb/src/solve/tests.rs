@@ -1523,6 +1523,31 @@ fn an_omitted_record_still_widens_a_known_constructor() {
 }
 
 #[test]
+fn narrowing_discards_old_inputs_when_reusing_a_buffer() {
+    use super::{Phase, Plan, Propagation, climb, narrowed};
+
+    for program in [
+        counting_three_and_never_five().program,
+        external_record(Some(Bounds::at(42))),
+        reversing_lists_never_built(),
+    ] {
+        let plan = Plan::new(&program);
+        let mut stored = Propagation::start(&program, &plan, program.terms);
+        climb(&program, &plan, &mut stored).unwrap();
+        stored.phase = Phase::Narrowing;
+        let mut spare = stored.clone();
+        spare.terms.fill(Bounds::ANY);
+        spare.matched.fill(Bounds::ANY);
+        spare.fields.fill(None);
+        for entry in &mut spare.entries {
+            entry.values.fill(Some(Bounds::ANY));
+        }
+        let fresh = narrowed(&program, &plan, &stored, None);
+        assert!(fresh == narrowed(&program, &plan, &stored, Some(spare)));
+    }
+}
+
+#[test]
 fn narrowing_propagates_calls_without_scheduling_another_walk() {
     use super::{Phase, Plan, Propagation, walk_narrowing};
 
