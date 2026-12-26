@@ -147,6 +147,13 @@ WebAssembly has no registers, and the 6502 has three with fixed uses, so one
 shared instruction format would suit neither. A target receives machine IR and
 returns an executable image.
 
+During preparation, legalization replaces operations on cells and buffers
+with memory accesses and calls. Target acceptance and instruction selection
+use the same [primitive operations](../src/machine/src/ir/primitive.rs).
+`Program::primitive` borrows argument lists from the existing instruction
+pools. It returns `None` for any operation that still needs legalization.
+Each target also checks which primitives it supports.
+
 ### Why compile the whole program each time?
 
 The compiler has to see every call to make the specialized copies. The standard
