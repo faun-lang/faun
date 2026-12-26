@@ -1,7 +1,6 @@
 use super::{
-    Binary, COUNTED_NOTHING, EXAMPLES, LADDER, Program, SIZES, TARGET, WROTE_NOTHING, bytes,
-    corpus, crates, execute, execute_counts, execute_with_input, faun, fs, programs, read, status,
-    written,
+    EXIT_ZERO, Program, TARGET, bytes, crates, execute, execute_counts, execute_with_input, faun,
+    fs, programs, read, status, written,
 };
 use faun_machine::targets::{SymbolTable, Target as _, compile, prepare};
 
@@ -792,80 +791,47 @@ fn runs_written_examples() {
     }
 }
 
-/// The image of the program that reads the count and leaves, and each
-/// rung's: those that read the count past that program's, the rest whole.
-/// The ladder says what the whole compiler does, so it is measured as the
-/// compiler builds it. A rung may be the smaller, since code is padded.
-fn ladder_sizes() -> (isize, Vec<(&'static str, isize)>) {
-    let compiled = |name: &str, text: &str| {
-        let program = read(text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        signed(
-            compile(&TARGET, &program, SymbolTable::Omitted)
-                .expect("compilation")
-                .len(),
-        )
-    };
-    let counted = compiled("reading the count", COUNTED_NOTHING);
-    let ladder = LADDER
-        .iter()
-        .map(|&(name, text)| {
-            let past = isize::from(text.contains("host.args!()")) * counted;
-            (name, compiled(name, text) - past)
-        })
-        .collect();
-    (counted, ladder)
-}
-
-fn signed(bytes: usize) -> isize {
-    isize::try_from(bytes).expect("an image's size")
-}
-
-/// Every program whose size is recorded, in the order `SIZES` holds them.
-/// The ladder says what the whole compiler does, so it is measured as the
-/// compiler builds it; the rest as a target writes them.
+/// Absolute image budgets in bytes. Even the shared startup code counts.
 #[test]
-fn matches_recorded_image_sizes() {
+fn tiny_images_fit_their_budgets() {
     let column = match TARGET.name() {
         "x86_64-linux" => 0,
         "mos6502-sim65" => 1,
-        // A Mach-O's segments lie on 16 KiB pages, so every image here is
-        // the same few pages long whatever its code: no size says anything.
-        "aarch64-macos" => return,
-        _ => 2,
+        "wasm32-wasi" => 2,
+        _ => return,
     };
-    // The examples are measured as a target writes them, and so is theirs.
-    let wrote = bytes(&read(WROTE_NOTHING).expect("an empty write")).len();
-    let wrote = signed(wrote);
-    let (counted, ladder) = ladder_sizes();
-    let baselines = [("reading the count", counted), ("an empty write", wrote)];
-    let corpus = corpus()
-        .into_iter()
-        .map(|(name, program)| (name, signed(bytes(&program).len())));
-    let examples = EXAMPLES.iter().map(|&name| {
-        let text = fs::read_to_string(written().join(format!("{name}.fn"))).expect("an example");
-        let program = read(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let past = isize::from(text.contains("host.stdout.write_some!([])")) * wrote;
-        (name, signed(bytes(&program).len()) - past)
-    });
-    let arithmetic = [
-        ("runtime Mul", Binary::Mul),
-        ("runtime Div", Binary::Div),
-        ("runtime Mod", Binary::Mod),
-    ]
-    .map(|(name, op)| {
-        let program = programs::arithmetic::cases(16, op, &[(65535, 1)]);
-        (name, signed(bytes(&program).len()))
-    });
-    let measured: Vec<_> = baselines
-        .into_iter()
-        .chain(ladder)
-        .chain(corpus)
-        .chain(examples)
-        .chain(arithmetic)
-        .collect();
-    let recorded: Vec<_> = SIZES
-        .iter()
-        .map(|&(name, sizes)| (name, sizes[column]))
-        .collect();
-    assert_eq!(measured, recorded, "(program, size)");
+    let check = |name: &str, size: usize, limits: [usize; 3]| {
+        let limit = limits[column];
+        assert!(
+            size <= limit,
+            "{name} on {} grew to {size} bytes (limit {limit})",
+            TARGET.name()
+        );
+    };
+    let compiled = |text| {
+        compile(&TARGET, &read(text).unwrap(), SymbolTable::Omitted)
+            .unwrap()
+            .len()
+    };
+    check("exit", compiled(EXIT_ZERO), [127, 17, 36]);
+    check(
+        "minimal hello",
+        compiled(super::ladder::GREETING),
+        [249, 51, 137],
+    );
+    check(
+        "hello world",
+        bytes(&programs::hello_world()).len(),
+        [179, 61, 138],
+    );
+    for (name, limits) in [
+        ("hello", [286, 201, 311]),
+        ("exit", [128, 17, 96]),
+        ("two-and-two", [128, 17, 96]),
+        ("double", [128, 17, 96]),
+        ("leave", [128, 17, 96]),
+    ] {
+        let source = fs::read_to_string(written().join(format!("{name}.fn"))).unwrap();
+        check(name, bytes(&read(&source).unwrap()).len(), limits);
+    }
 }

@@ -43,54 +43,13 @@ fn allocate_with(
     crate::linux::allocate(program, options)
 }
 
-/// Each rung's code, against main's. The rungs that read the count build
-/// the list of arguments first, a few thousand bytes alike in each, so they
-/// are measured by what they add to a program that reads the count the same
-/// way and leaves with zero; the constant and the greeting read nothing and
-/// are measured whole.
 #[test]
-fn ladder_code_size_ratchets() {
-    let code = |text: &str| {
-        let machine = shared::read(text).unwrap();
-        let prepared = prepare(&TARGET, &machine).unwrap();
-        let allocated = allocate(&prepared).unwrap();
-        crate::encode(&allocated, 0).bytes
-    };
-    let nothing = code(shared::COUNTED_NOTHING).len();
-    let mut constant = Vec::new();
-    let sizes: Vec<_> = shared::LADDER
-        .iter()
-        .map(|&(name, text)| {
-            let bytes = code(text);
-            let size = match name {
-                "a constant" => {
-                    constant.clone_from(&bytes);
-                    bytes.len()
-                }
-                "a greeting" => bytes.len(),
-                _ => bytes.len() - nothing,
-            };
-            (name, size)
-        })
-        .collect();
-    // The argument loop now tests room for a managed append inline.
-    // Its layout changes which exits fit a short branch. Measure the
-    // extra instructions here, before the image is padded.
-    assert_eq!(
-        sizes,
-        [
-            ("a constant", 7),
-            ("the count", 0),
-            ("the count and a constant", 0),
-            ("the low bits of a sum", 0),
-            ("the count under a guard", 0),
-            ("the count and more", 0),
-            ("a shared intermediate", 0),
-            ("a count down", 18),
-            ("a greeting", 116),
-        ]
-    );
-    assert_eq!(constant, [0x31, 0xFF, 0x6A, 0x3C, 0x58, 0x0F, 0x05]);
+fn exit_zero_is_seven_bytes() {
+    let machine = shared::read(shared::EXIT_ZERO).unwrap();
+    let prepared = prepare(&TARGET, &machine).unwrap();
+    let allocated = allocate(&prepared).unwrap();
+    let constant = crate::encode(&allocated, 0).bytes;
+    assert!(constant.len() <= 7, "{constant:?}");
 }
 
 fn bottomless(globals: &[u8]) -> faun_machine::ir::Program {

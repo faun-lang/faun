@@ -29,3 +29,8 @@ bless:
 fuzz *args:
     cargo build --locked --release -q -p faun -p faun-fuzz
     "${CARGO_TARGET_DIR:-target}/release/faun-fuzz" run "$@"
+
+# Compare the working compiler with a Git revision
+[positional-arguments]
+compare *args:
+    python3 tools/compare.py "$@"

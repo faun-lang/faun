@@ -21,6 +21,31 @@ concurrency:
 # Check, test and cli compile separately, clippy's build being no use to the
 # tests', so they run side by side, each with its own cache.
 jobs:
+  compare:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The merge commit and both parents, including the PR base.
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.59.0
+      - run: sudo apt-get update && sudo apt-get install -y cc65
+      - run: python3 -m unittest discover -s tools
+      - run: just compare "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('target/compare/latest.json') != ''
+        with:
+          name: compiler-comparison
+          path: target/compare/latest.json
+
   check:
     runs-on: ubuntu-latest
     steps:
