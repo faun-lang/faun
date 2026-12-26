@@ -2783,32 +2783,35 @@ fn consecutive_pushes_onto_an_empty_list_ask_for_one_buffer() {
     }
 }
 
-/// A single scalar pushed into an empty list has a known position in
-/// the workspace, with one more slot before it. A batch of two uses
-/// the full buffer so it can keep growing at the front.
+/// A singleton can use the whole prefix of a free workspace slot.
+/// Once all three are in use, it leaves one more slot on the heap.
 #[test]
-fn a_single_push_leaves_a_slot_at_the_front() {
-    for count in [1, 2] {
-        let (mut source, main) = test_support::program("main");
-        source.define(main, |b, _| {
-            let word = Class::Word;
-            let shape = b.shape(&[word]);
-            let mut buffer = b.buffer_empty(BUFFERS, shape);
-            let mut start = b.constant(word, 0);
-            for i in 0..count {
-                let at = b.constant(word, i);
-                [buffer, start] = b.buffer_push(BufferSlice::new(buffer, start, at), shape, &[at]);
-            }
-            let first = b.buffer_field(word, shape, BufferPosition::new(buffer, start), 0);
-            let answer = b.binary(Binary::Add, start, first);
-            b.ret(&[answer]);
+fn a_single_push_uses_the_available_prefix() {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| {
+        let word = Class::Word;
+        let shape = b.shape(&[word]);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let zero = b.constant(word, 0);
+        let lists = [1, 2, 3, 4].map(|i| {
+            let value = b.constant(word, i);
+            b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[value])
         });
-        let program = legalize(&source, GROWING_HEAP).unwrap();
-        let evaluation = run(&program, main, &[], 64);
-        let expected = if count == 1 { 1u8 } else { 31 };
-        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(expected)]);
-        assert_eq!(calls_to(&program, &evaluation, "seq.small"), 1);
-    }
+        let mut sum = zero;
+        for [buffer, start] in lists {
+            let first = b.buffer_field(word, shape, BufferPosition::new(buffer, start), 0);
+            sum = b.binary(Binary::Add, sum, first);
+        }
+        let prefix = b.binary(Binary::Add, lists[0][1], lists[3][1]);
+        let answer = b.binary(Binary::Add, prefix, sum);
+        b.ret(&[answer]);
+    });
+    let program = legalize(&source, GROWING_HEAP).unwrap();
+    let evaluation = run(&program, main, &[], 64);
+    // The first start is 31, the fourth is 1, and the four values sum to 10.
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(42u8)]);
+    assert_eq!(calls_to(&program, &evaluation, "seq.small"), 4);
+    assert_eq!(calls_to(&program, &evaluation, "nat.allocate"), 1);
 }
 
 /// Pushing onto a shared buffer makes a copy. Only a managed element

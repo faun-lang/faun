@@ -1373,9 +1373,8 @@ impl Library {
             element,
             walkers: self.walkers.get(&key(element)).copied(),
         };
-        // The workspace and heap can give the same singleton different
-        // capacities. Start it at slot one in either case so its address
-        // folds and a second push still fits. A batch uses the whole front.
+        // Request only two slots for a singleton on the heap. A workspace
+        // slot can hold more. Use its whole prefix for subsequent pushes.
         if end == super::reserved::End::Front
             && b.constant_value(count) == Some(1)
             && self.runtime.small.is_some()
@@ -1384,7 +1383,7 @@ impl Library {
         {
             let two = number(b, 2);
             let destination = self.runtime.destination(b, two, layout);
-            return [destination.fresh, two];
+            return [destination.fresh, destination.capacity];
         }
         self.runtime.begin(b, count, layout, end.placed())
     }
