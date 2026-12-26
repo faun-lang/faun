@@ -210,9 +210,7 @@ fn rigid_rests(ty: Ty, rests: &mut Vec<u32>) {
     {
         rests.push(rest);
     }
-    for part in ty.parts() {
-        rigid_rests(part, rests);
-    }
+    ty.for_each_part(|part| rigid_rests(part, rests));
 }
 
 /// Returns whether two types differ. An unknown type agrees with every other.

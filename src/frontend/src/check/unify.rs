@@ -642,9 +642,7 @@ fn given_rests(ty: Ty, rests: &mut Vec<u32>) {
     {
         rests.push(rest);
     }
-    for part in ty.parts() {
-        given_rests(part, rests);
-    }
+    ty.for_each_part(|part| given_rests(part, rests));
 }
 
 /// Collects the flexible tails of the tag rows and records in `ty`.
@@ -655,9 +653,7 @@ fn row_tails(ty: Ty, tails: &mut Vec<u32>) {
     {
         tails.push(tail);
     }
-    for part in ty.parts() {
-        row_tails(part, tails);
-    }
+    ty.for_each_part(|part| row_tails(part, tails));
 }
 
 /// The flexible tails of the tag rows that a definition returns, except those
@@ -742,21 +738,12 @@ impl<'de> Deserialize<'de> for Infer {
 }
 
 pub(super) fn free_variables(ty: impl Into<Ty>) -> Vec<u32> {
-    fn collect(ty: Ty, output: &mut Vec<u32>) {
-        if !ty.flexible() {
-            return;
-        }
-        if let View::Var(variable) = ty.view()
-            && !output.contains(&variable)
-        {
-            output.push(variable);
-        }
-        for part in ty.parts() {
-            collect(part, output);
-        }
-    }
     let mut output = Vec::new();
-    collect(ty.into(), &mut output);
+    ty.into().for_each_variable(|variable| {
+        if !variable.rigid && !output.contains(&variable.index) {
+            output.push(variable.index);
+        }
+    });
     output
 }
 

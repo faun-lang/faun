@@ -8,7 +8,7 @@
 use super::{
     Callable, Expr, ExprKind, FunctionKey, HashMap, Instance, ModuleId, ModuleSite, PassError,
     Signature, Specializer, StepError, Type, TypeKind, TypeVariable, defect, h, match_parameters,
-    match_type, ordinary_variables, substitute_type, t,
+    match_type, substitute_type, t,
 };
 use crate::check::{Ty, View};
 
@@ -273,9 +273,8 @@ impl Specializer<'_> {
                 if !lambda(argument) {
                     return Some(*ty);
                 }
-                let mut variables = Vec::new();
-                ordinary_variables(parameter, &mut variables);
-                if !variables
+                if !parameter
+                    .ordinary_variables()
                     .iter()
                     .all(|variable| matched.contains_key(variable))
                 {

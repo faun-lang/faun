@@ -100,20 +100,8 @@ impl Equations {
 }
 
 fn open(infer: &mut Infer, variables: &mut HashMap<TypeVariable, Ty>, ty: Ty) -> Ty {
-    let mut found = Vec::new();
-    collect(ty, &mut found);
-    for variable in found {
+    ty.for_each_variable(|variable| {
         variables.entry(variable).or_insert_with(|| infer.fresh());
-    }
+    });
     replaced(ty, &|leaf| variables.get(&leaf.as_variable()?).copied())
-}
-
-fn collect(ty: Ty, found: &mut Vec<TypeVariable>) {
-    if !ty.has_variables() {
-        return;
-    }
-    found.extend(ty.as_variable());
-    for part in ty.parts() {
-        collect(part, found);
-    }
 }

@@ -1,7 +1,7 @@
 use super::{
     Defect, Equations, Expr, ExprKind, FunctionKey, HashMap, InferredBound, Instance, LocateDefect,
     ModuleId, ModuleSite, PassError, SchemeInstance, Signature, Specializer, Symbol, Ty, Type,
-    TypeKind, TypeVariable, View, defect, ordinary_variables, substitute_type, t,
+    TypeKind, TypeVariable, View, defect, substitute_type, t,
 };
 use crate::check::Reach;
 
@@ -28,8 +28,7 @@ impl Specializer<'_> {
         template: &Ty,
         substitution: &HashMap<TypeVariable, Type>,
     ) -> Result<Type, Defect> {
-        let mut free = Vec::new();
-        ordinary_variables(template, &mut free);
+        let mut free = template.ordinary_variables();
         free.retain(|variable| !substitution.contains_key(variable));
         if free.is_empty() {
             return substitute_type(template, substitution, self.symbols);

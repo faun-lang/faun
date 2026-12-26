@@ -710,9 +710,9 @@ fn root_signature(function: &t::Function, cx: &Context) -> Result<Signature, Pas
     // at the empty type suffices. An unconstrained row tail closes to its
     // empty row. A value is not generic, so a variable that no use of it
     // decides is `Nat`, as in `Specializer::site_type`.
-    let mut ordinary = Vec::new();
-    ordinary_variables(&scheme.ty, &mut ordinary);
-    let placeholder = ordinary
+    let placeholder = scheme
+        .ty
+        .ordinary_variables()
         .into_iter()
         .map(|variable| {
             let ty = if scheme.variables.contains(&variable) {
@@ -826,34 +826,6 @@ fn convert_pattern(pattern: &t::Pattern) -> Pattern {
                 .collect(),
         ),
         t::Pattern::Tuple(members) => Pattern::Product(members.iter().map(convert).collect()),
-    }
-}
-
-fn ordinary_variables(ty: &Ty, output: &mut Vec<TypeVariable>) {
-    if !ty.has_variables() {
-        return;
-    }
-    let tail = |tail: Option<Ty>| tail.filter(|tail| tail.as_variable().is_none());
-    let parts: Vec<Ty> = match ty.view() {
-        View::Var(_) | View::Rigid(_) => {
-            output.extend(ty.as_variable());
-            return;
-        }
-        View::Named(_, parts) | View::Tuple(parts) => parts.to_vec(),
-        View::Function(parameters, result) => parameters.iter().copied().chain([result]).collect(),
-        View::Variants(tags, rest) => tags
-            .iter()
-            .flat_map(|(_, fields)| fields.iter().copied())
-            .chain(tail(rest))
-            .collect(),
-        View::Record(fields, rest) => fields
-            .iter()
-            .map(|(_, field)| *field)
-            .chain(tail(rest))
-            .collect(),
-    };
-    for part in &parts {
-        ordinary_variables(part, output);
     }
 }
 
