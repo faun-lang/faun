@@ -105,7 +105,7 @@ pub fn prepare(
     let emit = writer(&mut program, fd);
     program.census = Some(emit);
     let watch: super::Watch<'_> = &mut |_, _| {};
-    let mut legalized = Legalized::of(target, &program, None, &mut *watch)?;
+    let mut legalized = Legalized::of(target, program, None, &mut *watch)?;
     let (program, sites) = instrument(&legalized.program, emit);
     legalized.program = program;
     Ok((legalized.optimize(watch)?, sites))
