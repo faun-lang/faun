@@ -591,13 +591,7 @@ impl Plan {
                 }
             }
         }
-        // Widening never specializes a call, so field layout needs neither
-        // inherited edges nor cache keys.
         let bounds = purpose == Purpose::Bounds;
-        let direct = bounds.then(|| (callers.clone(), readers.clone()));
-        if bounds {
-            inherit(&calls, &counts_down, &mut callers, &mut readers);
-        }
         for each in &mut readers {
             each.sort_unstable();
             each.dedup();
@@ -620,14 +614,6 @@ impl Plan {
         } else {
             Vec::new()
         };
-        if let Some((direct_callers, direct_readers)) = direct {
-            callers = direct_callers;
-            readers = direct_readers;
-            for each in &mut readers {
-                each.sort_unstable();
-                each.dedup();
-            }
-        }
         let caps = steps::Caps {
             pushed: numeric.pushed,
             length: numeric.length,
@@ -808,42 +794,6 @@ impl CountScan {
     }
 }
 
-/// A specialized call can depend on everything its callee reads.
-fn inherit(
-    calls: &[Vec<super::FnId>],
-    counts_down: &[Vec<usize>],
-    callers: &mut [Vec<usize>],
-    readers: &mut [Vec<usize>],
-) {
-    for at in 0..calls.len() {
-        if counts_down[at].is_empty() {
-            continue;
-        }
-        let mut apart: Vec<usize> = Vec::new();
-        let mut next: Vec<usize> = vec![at];
-        while let Some(walked) = next.pop() {
-            for &caller in &callers[walked] {
-                if caller != at && !apart.contains(&caller) {
-                    apart.push(caller);
-                    if !counts_down[caller].is_empty() {
-                        next.push(caller);
-                    }
-                }
-            }
-        }
-        for id in &calls[at] {
-            if id.index() != at {
-                callers[id.index()].extend_from_slice(&apart);
-            }
-        }
-        for each in &mut *readers {
-            if each.contains(&at) {
-                each.extend_from_slice(&apart);
-            }
-        }
-    }
-}
-
 struct Uses {
     calls: Vec<Vec<super::FnId>>,
     callers: Vec<Vec<usize>>,
@@ -962,6 +912,8 @@ impl Reads {
                 }
             }
         }
+        // A call walked apart reads its own fields and those of every
+        // countdown it can enter. The climb only needs direct readers.
         let mut slots: Vec<usize> = walked
             .iter()
             .flat_map(|&id| &slots_read[id])
