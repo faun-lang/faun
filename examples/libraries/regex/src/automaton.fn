@@ -1,7 +1,7 @@
 # A DFA of a pattern's derivatives, each state evaluated once.
 
 import byte_set {ByteSet}
-import node {Node, Kind.*, kind_of, sets, looks}
+import node {Node.*, Kind.*, kind_of, sets, looks}
 import derivatives {
   Patterns, Id, no_patterns, bottom, intern, derive, nullable, looking
 }
@@ -81,25 +81,26 @@ alphabet_of : List(Node) -> Alphabet
 alphabet_of(nodes) -> (
   looked_at = if nodes.any(looks) then [words, newlines, continuations] else []
   told_apart = nodes.fold(looked_at, |found, node| sets(node, found))
-  (_, of_byte, representatives) = List.range(256).fold(
-    (Map.empty, [], []),
-    |(seen, of_byte, representatives), number| (
+  start = {seen: Map.empty, representatives: []}
+  ({representatives, *}, of_byte) = List.range(256).map_with_state(
+    start,
+    |table, number| (
       byte = U8.wrap(number)
-      key = told_apart.map(|set| set.contains(byte))
-      seen.get(key) is (
-        Ok(class) then (seen, of_byte.append(class), representatives)
-        Error(_) then (
-          class = U8.wrap(representatives.size())
-          (
-            seen.insert(key, class),
-            of_byte.append(class),
-            representatives.append(byte),
-          )
-        )
-      )
+      key = told_apart.map(.contains(byte))
+      if table.seen.get(key) is Ok(class) return (table, class)
+      class = U8.wrap(table.representatives.size())
+      seen = table.seen.insert(key, class)
+      representatives = table.representatives.append(byte)
+      ({seen, representatives}, class)
     ),
   )
   {classes: {of_byte, count: representatives.size()}, representatives}
+)
+
+expect (
+  alphabet = alphabet_of([Class(ByteSet.range(1, 2)), Class(ByteSet.range(2, 3))])
+  alphabet.representatives == [0, 1, 2, 3]
+    & alphabet.classes.of_byte == [0, 1, 2, 3, *List.repeat(0, 252)]
 )
 
 words : ByteSet
