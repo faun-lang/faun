@@ -55,9 +55,9 @@ impl InlineLimits {
 /// of the limits.
 pub(super) struct Inlining {
     /// Definitions whose calls aren't inlined, because that breaks every cycle
-    /// of the call graph. The exception is a fold over a short known list,
-    /// whose length limits the recursion.
+    /// of the call graph. A small known input can bound direct recursion.
     breakers: Vec<bool>,
+    mutual: Vec<bool>,
     moved: Vec<Move>,
     costs: Vec<usize>,
     limits: InlineLimits,
@@ -79,7 +79,14 @@ impl Inlining {
         }
         let graph = program.graph();
         let breakers = super::calls::breakers(&graph.calls);
+        let mut mutual = vec![false; graph.calls.len()];
+        for round in graph.rounds.iter().filter(|r| r.len() > 1) {
+            for id in round {
+                mutual[id.index()] = true;
+            }
+        }
         Some(Self {
+            mutual,
             moved: moved(program, &graph.calls, &breakers),
             breakers,
             costs: program
@@ -173,6 +180,18 @@ impl Inlining {
 
     pub(super) fn breaks_cycle(&self, called: FnId) -> bool {
         self.breakers[called.index()]
+    }
+
+    pub(super) fn can_unfold(&self, called: FnId, depth: usize) -> bool {
+        let at = called.index();
+        !self.mutual[at]
+            && depth < self.limits.max_depth
+            && self.costs[at]
+                <= self
+                    .limits
+                    .max_callee
+                    .min(self.function_left)
+                    .min(self.total_left)
     }
 
     /// Returns the body of `called` if it may be inlined, and charges its cost

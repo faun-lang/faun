@@ -1616,7 +1616,11 @@ impl Rewrite<'_> {
             return None;
         }
         if self.inlining.as_ref()?.breaks_cycle(called) {
-            let body = self.short_fold(called, args)?;
+            self.inlining
+                .as_ref()?
+                .can_unfold(called, self.inline_depth)
+                .then_some(())?;
+            let body = self.partial(called, args)?;
             self.inlining
                 .as_mut()?
                 .callee(self.program, called, self.inline_depth)?;

@@ -4,7 +4,12 @@ use super::{Budget, FoldLimits};
 use crate::float::{Float, Format, Operation};
 use crate::recognised::Meaning;
 use crate::sequence::{self, SequenceConstructors};
-use crate::{Body, ConstId, ConstantView, Local, Program, SequenceOperation};
+use crate::{
+    Body, ConstId, ConstantView, CtorId, Local, Program, SequenceOperation, TypeShape, type_shape,
+};
+
+/// Eight steps and a final case, as for a fold over eight elements.
+const MAX_CALLS: usize = 9;
 
 impl Rewrite<'_> {
     /// Reverses a list of at most four constructed elements by building the
@@ -77,47 +82,123 @@ impl Rewrite<'_> {
         Some(self.push(Expr::Static(element), scope))
     }
 
-    /// Returns a body to inline for a fold over a list of at most eight
-    /// constructed elements. Each inlined step reads one of them, and still
-    /// counts towards the usual limits on cost and depth.
-    pub(super) fn short_fold(&mut self, called: FnId, args: &[Atom]) -> Option<Body> {
+    /// Drive a recursive call while its first match is decided. Each recursive
+    /// call must take a field of the subject. Count uses, so sharing a subtree
+    /// can't turn nine nodes into exponentially many calls.
+    pub(super) fn partial(&mut self, called: FnId, args: &[Atom]) -> Option<Body> {
         let body = self.program.function(called).body()?;
         let input = crate::walk::top_match(self.program, body)?;
-        let ty = self.program.params(called)[input.subject];
-        let (seq, _) = self.short_sequence(args[input.subject], ty, 8)?;
-        let [done, step] = crate::walk::split_arms(self.program, input.arms, seq.empty, seq.push)?;
-        if !done.body.bindings.is_empty()
-            || !matches!(self.program.expr(done.body.tail), Expr::Atom(_))
-        {
-            return None;
-        }
-        let rest = args.len() + seq.recursive;
-        let mut count = 0;
-        for id in crate::walk::within(self.program, step.body) {
-            if let Expr::Call(f, operands) = self.program.expr(id)
-                && f == called
-            {
-                if self.program.atoms(operands)[input.subject].0.index() != rest {
+        let root = self.written_as(args[input.subject])?;
+        // Machine IR can price counted loops after lowering. Keep list builders
+        // intact for fusion. A fold returns its accumulator at the empty list.
+        match type_shape(self.program, self.program.params(called)[input.subject]) {
+            TypeShape::Natural { .. } => return None,
+            TypeShape::Sequence { empty, push, .. } => {
+                let [done, _] = crate::walk::split_arms(self.program, input.arms, empty, push)?;
+                if !done.body.bindings.is_empty()
+                    || !matches!(self.program.expr(done.body.tail), Expr::Atom(_))
+                {
                     return None;
                 }
-                count += 1;
             }
+            _ => {}
         }
-        match count {
-            1 => Some(body),
-            2 => {
-                let mut arms = self.program.arms(input.arms).to_vec();
-                let arm = arms.iter_mut().find(|a| a.ctor == step.ctor)?;
-                arm.body = join_calls(self.program, called, step.body, args.len() + 2)?;
-                let arms = self.program.terms.store_arms(&arms);
-                let tail = self
-                    .program
-                    .terms
-                    .push(Expr::Match(Atom(Local::at(input.subject)), arms));
-                Some(Body { tail, ..body })
+        self.walk_known(called, args.len(), input, body, root)
+    }
+
+    fn parts(&mut self, value: Expr) -> Option<(CtorId, Vec<Option<Expr>>)> {
+        match value {
+            Expr::Con(ctor, fields) => Some((
+                ctor,
+                self.program
+                    .atoms(fields)
+                    .iter()
+                    .map(|&a| self.written_as(a))
+                    .collect(),
+            )),
+            Expr::Static(id) => {
+                let constant = self.program.constant(id);
+                if constant.encoded_len() > crate::budget::SHARED_ABOVE {
+                    return None;
+                }
+                if let ConstantView::Spine(_) = constant.view()
+                    && !self.program.fields(constant.constructor()).is_empty()
+                {
+                    return None;
+                }
+                let (ctor, fields) = self.known_fields(id)?;
+                Some((
+                    ctor,
+                    fields.into_iter().map(|v| Some(Expr::Static(v))).collect(),
+                ))
             }
             _ => None,
         }
+    }
+
+    fn walk_known(
+        &mut self,
+        called: FnId,
+        params: usize,
+        input: crate::walk::TopMatch,
+        mut body: Body,
+        root: Expr,
+    ) -> Option<Body> {
+        let mut pending = vec![root];
+        for round in 0..MAX_CALLS {
+            let (ctor, fields) = self.parts(pending.pop()?)?;
+            let arm = self
+                .program
+                .arms(input.arms)
+                .iter()
+                .find(|a| a.ctor == ctor)?
+                .body;
+            let mut children = Vec::new();
+            for id in crate::walk::within(self.program, arm) {
+                if let Expr::Call(f, operands) = self.program.expr(id)
+                    && f == called
+                {
+                    let subject = self.program.atoms(operands)[input.subject];
+                    let child = subject.0.index().checked_sub(params)?;
+                    children.push(child);
+                }
+            }
+            if let [a, b] = children[..]
+                && a == b
+            {
+                if round == 0 {
+                    body.tail = self.join_step(called, input, ctor, params + fields.len())?;
+                }
+                children.pop();
+            }
+            for child in children {
+                pending.push((*fields.get(child)?)?);
+            }
+            if pending.is_empty() {
+                return Some(body);
+            }
+        }
+        None
+    }
+
+    // A fold may choose its accumulator in two arms. Join the calls
+    // before expanding, so the rest of the fold appears only once.
+    fn join_step(
+        &mut self,
+        called: FnId,
+        input: crate::walk::TopMatch,
+        ctor: CtorId,
+        base: usize,
+    ) -> Option<crate::ExprId> {
+        let mut arms = self.program.arms(input.arms).to_vec();
+        let step = arms.iter_mut().find(|a| a.ctor == ctor)?;
+        step.body = join_calls(self.program, called, step.body, base)?;
+        let arms = self.program.terms.store_arms(&arms);
+        Some(
+            self.program
+                .terms
+                .push(Expr::Match(Atom(Local::at(input.subject)), arms)),
+        )
     }
 
     fn short_sequence(
