@@ -8,7 +8,7 @@
 
 use barb::index::Pool;
 
-use super::{Code, Flow, InstId, Terminator};
+use super::{Code, Inst, InstId};
 use crate::{FunctionId, RegSet, Register};
 
 /// The registers that each instruction overwrites, apart from its scratch
@@ -40,44 +40,21 @@ impl Called {
         self.clobbers
     }
 
-    /// Narrows the sets of the calls in `function` to what their callees use.
-    /// This must run before `function` is allocated.
-    pub(super) fn enter<R: Register>(&mut self, code: &Code<R>, flow: &Flow, function: FunctionId) {
-        for &block in &flow.functions[function.index()] {
-            for &at in code.instructions_in(block) {
-                if let Some(callee) = code.instructions[at].calls {
-                    let overwritten = self.overwritten(callee);
-                    self.clobbers[at] &= overwritten;
-                }
-            }
+    /// Resolve a call as the hazard pass visits it. Scratch registers
+    /// are overwritten too, but the scan needs them separately.
+    pub(super) fn resolve(&mut self, at: InstId, inst: &Inst) -> RegSet {
+        if let Some(callee) = inst.calls {
+            let overwritten = self.overwritten(callee);
+            self.clobbers[at] &= overwritten;
         }
+        self.clobbers[at].union(inst.scratch)
     }
 
-    /// Records what a call of `function` overwrites. `written` contains the
-    /// registers that its own allocation uses.
-    pub(super) fn finish<R: Register>(
-        &mut self,
-        code: &Code<R>,
-        flow: &Flow,
-        function: FunctionId,
-        mut written: RegSet,
-    ) {
-        for &block in &flow.functions[function.index()] {
-            for &at in code.instructions_in(block) {
-                written |= self.clobbers[at].union(code.instructions[at].scratch);
-            }
-            if let Terminator::Return {
-                becomes: Some(next),
-                ..
-            } = code.blocks[block].terminator
-            {
-                written |= self.overwritten(next);
-            }
-        }
+    pub(super) fn finish(&mut self, function: FunctionId, written: RegSet) {
         self.writes[function.index()] = Some(written);
     }
 
-    fn overwritten(&self, callee: FunctionId) -> RegSet {
+    pub(super) fn overwritten(&self, callee: FunctionId) -> RegSet {
         (self.writes.get(callee.index()).copied().flatten()).unwrap_or(RegSet::ALL)
     }
 }

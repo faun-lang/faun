@@ -88,11 +88,12 @@ pub(super) fn scan<R: Register>(input: Input<'_, R>) -> Result<Scanned<R>, Strin
     let mut walk = Walk::new(input);
     let mut reading = Reading::default();
     for order in allocation_order(input.code, input.flow, &walk.wishes.heavy) {
-        walk.enter_function(order.function);
+        let written = walk.enter_function(order.function);
         for block in order.blocks {
             walk.allocate_block(&input.liveness.blocks[block.index()], &mut reading)?;
         }
-        walk.finish_function();
+        walk.called
+            .finish(order.function, written.union(walk.placement.written()));
     }
     Ok(walk.finish())
 }
@@ -204,16 +205,10 @@ impl<'a, R: Register> Walk<'a, R> {
         scanned
     }
 
-    fn enter_function(&mut self, function: FunctionId) {
+    fn enter_function(&mut self, function: FunctionId) -> RegSet {
         let Input { code, flow, .. } = self.input;
         self.function = function;
-        self.called.enter(code, flow, function);
-        find_hazards(
-            self.input,
-            self.called.clobbers(),
-            function,
-            &mut self.hazards,
-        );
+        let written = find_hazards(self.input, &mut self.called, function, &mut self.hazards);
         let arriving = (flow.entries[function.index()].iter()).flat_map(|&entry| {
             (code.params(entry).iter().zip(code.param_specs(entry))).filter_map(|(&param, spec)| {
                 match spec.constraint {
@@ -223,12 +218,7 @@ impl<'a, R: Register> Walk<'a, R> {
             })
         });
         self.placement.enter_function(arriving);
-    }
-
-    fn finish_function(&mut self) {
-        let Input { code, flow, .. } = self.input;
-        self.called
-            .finish(code, flow, self.function, self.placement.written());
+        written
     }
 
     fn allocate_block(

@@ -265,7 +265,7 @@ fn only_a_last_read_passes_the_results_clobbers_back() {
         assert_eq!(hints.registers[x.index()], Some(Two::B));
         let mut hazards = [RegSet::EMPTY; 2];
         let owner = FunctionId::at(0);
-        find_hazards(input, Called::new(&code).clobbers(), owner, &mut hazards);
+        find_hazards(input, &mut Called::new(&code), owner, &mut hazards);
         assert_eq!(hazards[x.index()].contains(Two::A), !read_again);
     }
 }
