@@ -2861,6 +2861,49 @@ fn pushing_onto_a_shared_buffer_preserves_the_old_slice() {
     }
 }
 
+/// The two byte fields occupy separate units but still fit in the third
+/// word. Both shapes must use the same calling convention for a push.
+#[test]
+fn pushes_with_the_same_stride_agree_on_the_growth_routine() {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| {
+        let word = Class::Word;
+        let byte = Class::fixed(8);
+        let buffer = Class::Buffer(BUFFERS);
+        let inner = b.shape(&[word]);
+        let child = b.buffer_empty(BUFFERS, inner);
+        let zero = b.constant(word, 0);
+        let one = b.constant(word, 1);
+        let small = b.constant(byte, 1);
+        let mut sum = zero;
+        for bytes in [false, true] {
+            let shape = if bytes {
+                b.shape(&[buffer, word, byte, byte])
+            } else {
+                b.shape(&[buffer, word, word])
+            };
+            let row = if bytes {
+                &[child, one, small, small][..]
+            } else {
+                &[child, one, one][..]
+            };
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [list, at] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, row);
+            let [new, from] = b.buffer_push(BufferSlice::new(list, at, one), shape, row);
+            let head = b.buffer_field(word, shape, [new, from].into(), 1);
+            sum = b.binary(Binary::Add, sum, head);
+        }
+        b.ret(&[sum]);
+    });
+    let config = fixed_heap(64, 4096);
+    let program = legalize(&source, config).unwrap();
+    validate(&program).unwrap();
+    let evaluation = run(&program, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(2u8)]);
+    assert_eq!(calls_to(&program, &evaluation, "seq.reserve"), 0);
+    no_live_objects(&program, &evaluation, config);
+}
+
 fn restarted_list(width: usize, pair: bool) -> (Program, FunctionId) {
     let (mut source, main) = test_support::program("main");
     source.define(main, |b, _| {
