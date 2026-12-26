@@ -1160,10 +1160,20 @@ impl Builder<'_> {
     fn finish(self) -> Region {
         let start = self.program.ops.len();
         let len = self.ops.len() - self.base;
-        self.program.ops.extend_from_slice(&self.ops[self.base..]);
-        self.program
-            .results
-            .extend_from_slice(&self.results[self.base..]);
+        // Most short branch arms contain only a terminator or one operation.
+        match len {
+            0 => {}
+            1 => {
+                self.program.ops.push(self.ops[self.base]);
+                self.program.results.push(self.results[self.base]);
+            }
+            _ => {
+                self.program.ops.extend_from_slice(&self.ops[self.base..]);
+                self.program
+                    .results
+                    .extend_from_slice(&self.results[self.base..]);
+            }
+        }
         self.ops.truncate(self.base);
         self.results.truncate(self.base);
 
