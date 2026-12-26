@@ -73,16 +73,9 @@ impl Countdown {
     /// Reads the countdown that starts at the branch `op`. Passing every test
     /// must lead to another round of a loop.
     fn of(source: &Program, definitions: &Definitions<'_>, op: &Op) -> Option<Self> {
-        let (mut branch, mut tests, mut counts) = (*op, Vec::new(), Vec::new());
+        let (mut current, mut tests, mut counts) = (*op, Vec::new(), Vec::new());
         loop {
-            let Op::If {
-                condition,
-                then_region: failed,
-                else_region: passed,
-            } = branch
-            else {
-                return None;
-            };
+            let (condition, [failed, passed]) = current.branch()?;
             let (count, (0, _)) = equal_to_number(source, definitions, condition)? else {
                 return None;
             };
@@ -100,7 +93,7 @@ impl Countdown {
             if source.region(passed).terminator?.exit == Exit::Continue {
                 break;
             }
-            branch = *goes_on(source, passed)?;
+            current = *goes_on(source, passed)?;
         }
         let count = counts[0];
         let total = u64::try_from(tests.len()).ok()?;

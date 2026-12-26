@@ -131,14 +131,7 @@ struct Deciding {
 
 impl Deciding {
     fn of(source: &Program, op: Op) -> Option<Self> {
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = op
-        else {
-            return None;
-        };
+        let (condition, [then_region, else_region]) = op.branch()?;
         (leaves(source, then_region) || leaves(source, else_region)).then_some(Self {
             condition,
             then_region,

@@ -429,14 +429,7 @@ impl Reader<'_> {
     /// differ.
     fn branch(&mut self, op: &Op, want: Want) -> Option<Sum> {
         self.left = self.left.checked_sub(1)?;
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = *op
-        else {
-            return None;
-        };
+        let (condition, [then_region, else_region]) = op.branch()?;
         let [fails, holds] = match self.tested(condition) {
             Test::Known(true) => return self.arm(then_region, Found::default(), want),
             Test::Known(false) => return self.arm(else_region, Found::default(), want),
@@ -617,12 +610,7 @@ impl Reader<'_> {
 
     fn tested(&mut self, condition: ValueId) -> Test {
         let nothing = Test::Open(Default::default());
-        let Some(Op::Compare {
-            relation,
-            left,
-            right,
-        }) = self.op(condition)
-        else {
+        let Some((relation, [left, right])) = self.op(condition).and_then(Op::comparison) else {
             return nothing;
         };
         let number = self.finder.definitions.number(right);

@@ -745,6 +745,37 @@ pub(super) enum Reads<'a> {
 }
 
 impl Op {
+    /// The operands in evaluation order, even for commutative operations.
+    pub(super) const fn binary(self) -> Option<(Binary, [ValueId; 2])> {
+        match self {
+            Self::Binary { op, left, right } => Some((op, [left, right])),
+            _ => None,
+        }
+    }
+
+    pub(super) const fn comparison(self) -> Option<(Relation, [ValueId; 2])> {
+        match self {
+            Self::Compare {
+                relation,
+                left,
+                right,
+            } => Some((relation, [left, right])),
+            _ => None,
+        }
+    }
+
+    /// The condition and the regions taken for true and false, in that order.
+    pub(super) const fn branch(self) -> Option<(ValueId, [RegionId; 2])> {
+        match self {
+            Self::If {
+                condition,
+                then_region,
+                else_region,
+            } => Some((condition, [then_region, else_region])),
+            _ => None,
+        }
+    }
+
     /// The regions held directly by this operation, then arm before else arm.
     pub fn regions(&self) -> impl Iterator<Item = RegionId> + use<> {
         let held = match *self {

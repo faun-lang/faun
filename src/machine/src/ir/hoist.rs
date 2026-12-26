@@ -105,11 +105,7 @@ impl Written<'_> {
     /// Whether `next` is one more than `count`, in a sum that cannot wrap.
     fn is_one_past(&self, next: ValueId, count: ValueId) -> bool {
         let class = self.source.class(next);
-        let Some(Op::Binary {
-            op: Binary::Add,
-            left,
-            right,
-        }) = self.wrote[next.index()]
+        let Some((Binary::Add, [left, right])) = self.wrote[next.index()].and_then(Op::binary)
         else {
             return false;
         };
@@ -131,14 +127,7 @@ impl Written<'_> {
         while !counts.contains(&value) {
             let class = self.source.class(value);
             let op = self.wrote[value.index()]?;
-            let Op::Binary {
-                op: kind,
-                left,
-                right,
-            } = op
-            else {
-                return None;
-            };
+            let (kind, [left, right]) = op.binary()?;
             if !matches!(class, Class::Bounded(_)) || class.wraps() {
                 return None;
             }
@@ -335,12 +324,7 @@ impl<'a> Alike<'a> {
             if !goes_on(source, op) {
                 break;
             }
-            let Op::Binary {
-                op: Binary::Mod,
-                left,
-                right,
-            } = *op
-            else {
+            let Some((Binary::Mod, [left, right])) = op.binary() else {
                 continue;
             };
             let numbers = [left, right, results[0]];
@@ -400,13 +384,8 @@ impl<'a> Alike<'a> {
         for (op, results) in self.instructions.iter().rev() {
             if worth(written, op) >= READ || results.iter().any(|result| needed.contains(result)) {
                 needed.extend(source.operands(op));
-                if let Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } = *op
-                {
-                    for arm in [then_region, else_region] {
+                if let Some((_, arms)) = op.branch() {
+                    for arm in arms {
                         needed.extend(source.walk(arm).flat_map(|(op, _)| source.operands(op)));
                         let end = source.region(arm).terminator.expect("an arm that answers");
                         needed.extend(source.values(end.values));

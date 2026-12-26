@@ -152,12 +152,7 @@ impl Simplify<'_> {
     /// Returns whether `more` is `total` plus one, also when calculated at
     /// `class`.
     fn one_more(&self, source: &Program, more: ValueId, total: ValueId, class: Class) -> bool {
-        let Some(Op::Binary {
-            op: Binary::Add,
-            left,
-            right,
-        }) = self.wrote.op(more)
-        else {
+        let Some((Binary::Add, [left, right])) = self.wrote.op(more).and_then(Op::binary) else {
             return false;
         };
         // A sum that wraps only gives the same result at its own class.

@@ -64,17 +64,10 @@ struct Chain {
 impl Chain {
     /// Returns the chain of at least two tests that starts at the branch `op`.
     fn of(source: &Program, definitions: &Definitions<'_>, op: &Op) -> Option<Self> {
-        let mut branch = *op;
+        let mut current = *op;
         let (mut between, mut asked, mut value, mut failed) = (Vec::new(), Vec::new(), None, None);
         loop {
-            let Op::If {
-                condition,
-                then_region,
-                else_region,
-            } = branch
-            else {
-                return None;
-            };
+            let (condition, [then_region, else_region]) = current.branch()?;
             let (tested, number) = equal_to_number(source, definitions, condition)?;
             let answered = [then_region, else_region].map(|arm| source.yielded_numbers(arm));
             let (fails, numbers) = match answered {
@@ -89,7 +82,7 @@ impl Chain {
             }
             if fails {
                 asked.push(number.0);
-                branch = *goes_on(source, else_region)?;
+                current = *goes_on(source, else_region)?;
                 between.push(else_region);
                 continue;
             }
@@ -129,12 +122,7 @@ pub(super) fn equal_to_number(
     definitions: &Definitions<'_>,
     condition: ValueId,
 ) -> Option<(ValueId, (u64, Class))> {
-    let Some(Op::Compare {
-        relation: Relation::Equal,
-        left,
-        right,
-    }) = definitions.op(condition)
-    else {
+    let Some((Relation::Equal, [left, right])) = definitions.op(condition)?.comparison() else {
         return None;
     };
     let number = |value| Some((source.constant_value(value)?, source.class(value)));

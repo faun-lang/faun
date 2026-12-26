@@ -206,11 +206,7 @@ impl<'a> Accesses<'a> {
         let fits = |value| source.class(value).fits(Class::Word, source.word());
         let mut steps = self.reading.rounds.iter().map(|round| {
             let next = self.through_fit(round[at]);
-            let Op::Binary {
-                op: Binary::Add,
-                left,
-                right,
-            } = self.reading.definitions.op(next)?
+            let Some((Binary::Add, [left, right])) = self.reading.definitions.op(next)?.binary()
             else {
                 return None;
             };
@@ -328,13 +324,8 @@ impl<'a> Accesses<'a> {
                 if read {
                     break;
                 }
-                if let Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } = *op
-                {
-                    open.extend([then_region, else_region]);
+                if let Some((_, arms)) = op.branch() {
+                    open.extend(arms);
                 }
             }
             let goes_on = source

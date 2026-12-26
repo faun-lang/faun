@@ -248,14 +248,7 @@ impl Rotate {
             .header
             .iter()
             .find(|(_, results)| results.contains(&shape.condition))?;
-        let Op::Compare {
-            relation,
-            left,
-            right,
-        } = *op
-        else {
-            return None;
-        };
+        let (relation, [left, right]) = op.comparison()?;
         let bounds = |value: ValueId| -> Option<ValueBounds> {
             let value = match shape.params.iter().position(|&param| param == value) {
                 Some(at) => *initial.get(at)?,
@@ -439,14 +432,7 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     let region = source.region(body);
     let mut ops = source.walk(body);
     let (last, returned) = ops.next_back()?;
-    let Op::If {
-        condition,
-        then_region,
-        else_region,
-    } = *last
-    else {
-        return None;
-    };
+    let (condition, [then_region, else_region]) = last.branch()?;
     let leaves = region.terminator?;
     let (_, header) = source.ops(body).split_last()?;
     if leaves.exit != Exit::Break

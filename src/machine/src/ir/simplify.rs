@@ -809,14 +809,7 @@ struct Choice {
 
 impl<'a> Wrote<'a> {
     fn scalar_choice(&self, source: &Program, value: ValueId) -> Option<Choice> {
-        let Op::If {
-            condition: test,
-            then_region,
-            else_region,
-        } = self.op(value)?
-        else {
-            return None;
-        };
+        let (test, [then_region, else_region]) = self.op(value)?.branch()?;
         let (&[yes], &[no]) = (source.yielded(then_region)?, source.yielded(else_region)?) else {
             return None;
         };
@@ -918,12 +911,7 @@ impl<'a> Wrote<'a> {
     }
 
     fn equals_constant(&self, condition: ValueId) -> Option<(ValueId, u64)> {
-        let Op::Compare {
-            relation: Relation::Equal,
-            left,
-            right,
-        } = self.op(condition)?
-        else {
+        let Some((Relation::Equal, [left, right])) = self.op(condition)?.comparison() else {
             return None;
         };
         Some((left, self.number(right)?))
@@ -999,21 +987,11 @@ impl<'a> Wrote<'a> {
     /// `length - min(index, length)`. The comparison that chose the minimum
     /// gives the answer.
     fn rest_test(&self, source: &Program, rest: ValueId) -> Option<BranchTest> {
-        let Op::Binary {
-            op: Binary::Sub | Binary::Monus,
-            left: len,
-            right: smaller,
-        } = self.op(rest)?
-        else {
+        let Some((Binary::Sub | Binary::Monus, [len, smaller])) = self.op(rest)?.binary() else {
             return None;
         };
         let Choice { test, yes, no } = self.scalar_choice(source, smaller)?;
-        let Op::Compare {
-            relation: Relation::Less,
-            left: index,
-            right: bound,
-        } = self.op(test)?
-        else {
+        let Some((Relation::Less, [index, bound])) = self.op(test)?.comparison() else {
             return None;
         };
         // Taking low bits never makes a number larger. So the chosen value is

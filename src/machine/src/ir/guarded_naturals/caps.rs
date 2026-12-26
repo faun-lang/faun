@@ -28,19 +28,10 @@ pub(super) fn find(
     }
     let uses = p.use_counts();
     for op in &p.ops {
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = *op
-        else {
+        let Some((condition, [then_region, else_region])) = op.branch() else {
             continue;
         };
-        let Some(Op::Compare {
-            relation: Relation::Less,
-            left,
-            right,
-        }) = defs.op(condition)
+        let Some((Relation::Less, [left, right])) = defs.op(condition).and_then(Op::comparison)
         else {
             continue;
         };

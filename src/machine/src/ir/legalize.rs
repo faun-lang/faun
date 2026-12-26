@@ -803,10 +803,6 @@ enum Known {
     Object(DataId),
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the walk, the small numbers and the interned objects stay together"
-)]
 fn constants(
     source: &Program,
     output: &mut Program,
@@ -821,19 +817,7 @@ fn constants(
         .collect();
     while let Some(region) = pending.pop() {
         for (op, results) in source.walk(region) {
-            if let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            {
-                pending.extend([then_region, else_region]);
-                continue;
-            }
-            if let Op::Loop { body, .. } = *op {
-                pending.push(body);
-                continue;
-            }
+            pending.extend(op.regions());
             // Only what writes a value can be a number worth placing.
             let Some(magnitude) = results
                 .first()

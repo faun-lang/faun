@@ -149,12 +149,7 @@ pub(super) fn counted<'a>(
         return None;
     }
     let state = carried(p, done, again, *step)?;
-    let Op::Binary {
-        op: Binary::Add,
-        left,
-        right,
-    } = defs.op(*step)?
-    else {
+    let Some((Binary::Add, [left, right])) = defs.op(*step)?.binary() else {
         return None;
     };
     (left == index && p.constant_value(right) == Some(1)).then_some((*end, state))

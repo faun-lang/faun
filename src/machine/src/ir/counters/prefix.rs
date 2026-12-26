@@ -47,12 +47,7 @@ impl Reading<'_> {
         let params = p.values(p.region(self.body).params);
         let slot = |value| params.iter().position(|&v| v == value);
         let (suffix, active) = self.nonempty(self.body)?;
-        let Op::Binary {
-            op: Binary::Monus,
-            left: bound,
-            right: index,
-        } = self.definitions.op(suffix)?
-        else {
+        let Some((Binary::Monus, [bound, index])) = self.definitions.op(suffix)?.binary() else {
             return None;
         };
         let done = slot(index)?;
@@ -114,11 +109,7 @@ impl Reading<'_> {
         else {
             return None;
         };
-        let Op::Compare {
-            relation: Relation::Equal,
-            left,
-            right,
-        } = self.definitions.op(*condition)?
+        let Some((Relation::Equal, [left, right])) = self.definitions.op(*condition)?.comparison()
         else {
             return None;
         };
@@ -129,19 +120,13 @@ impl Reading<'_> {
         if self.held(length) == self.held(limit) {
             return true;
         }
-        let Some(Op::If {
-            condition,
-            then_region,
-            else_region,
-        }) = self.definitions.op(length)
+        let Some((condition, [then_region, else_region])) =
+            self.definitions.op(length).and_then(Op::branch)
         else {
             return false;
         };
-        let Some(Op::Compare {
-            relation: Relation::Less,
-            left,
-            right,
-        }) = self.definitions.op(condition)
+        let Some((Relation::Less, [left, right])) =
+            self.definitions.op(condition).and_then(Op::comparison)
         else {
             return false;
         };

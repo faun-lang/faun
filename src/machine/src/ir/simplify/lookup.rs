@@ -1,9 +1,7 @@
 //! Replaces a choice between constants by an index into a table that fits in
 //! one word.
 
-use super::{
-    Binary, Builder, Class, Direction, Op, RegionId, Simplify, ValueId, Wrote, rewrite, wrap,
-};
+use super::{Binary, Builder, Class, Direction, RegionId, Simplify, ValueId, Wrote, rewrite, wrap};
 
 impl Simplify<'_> {
     pub(super) fn lookup(
@@ -74,14 +72,7 @@ impl Wrote<'_> {
                 break;
             }
             let nested = self.definitions.just_yields(arms[1], true)?;
-            let Op::If {
-                condition,
-                then_region,
-                else_region,
-            } = self.op(nested)?
-            else {
-                return None;
-            };
+            let (condition, [then_region, else_region]) = self.op(nested)?.branch()?;
             if self.equals_constant(condition)? != (index, u64::from(slot + 1)) {
                 return None;
             }

@@ -659,11 +659,7 @@ impl<'a> Reader<'a> {
     /// What `condition` says, where it `holds` or not, of a value it
     /// compares with a number.
     fn fact(&self, condition: ValueId, holds: bool) -> Option<Fact> {
-        let Some(Op::Compare {
-            relation: Relation::Equal,
-            left,
-            right,
-        }) = self.definitions.op(condition)
+        let Some((Relation::Equal, [left, right])) = self.definitions.op(condition)?.comparison()
         else {
             return None;
         };

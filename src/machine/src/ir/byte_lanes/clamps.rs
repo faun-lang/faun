@@ -256,14 +256,7 @@ impl Map {
     ) -> Option<(ValueId, ValueId)> {
         let &[v] = p.yielded(arm)? else { return None };
         let (op, outs) = p.walk(arm).next_back()?;
-        let Op::Binary {
-            op: actual,
-            left,
-            right,
-        } = *op
-        else {
-            return None;
-        };
+        let (actual, [left, right]) = op.binary()?;
         if outs != [v]
             || actual != expected
             || p.constant_value(right) != Some(1)

@@ -158,11 +158,7 @@ impl Reads {
 
     /// Returns the position that the step at `at` moves behind, if it moves.
     fn waits_until(&self, program: &Program, region: RegionId, at: usize) -> Option<usize> {
-        let Op::Binary {
-            op: step @ (Binary::Add | Binary::Sub),
-            left,
-            right,
-        } = program.ops[at]
+        let Some((step @ (Binary::Add | Binary::Sub), [left, right])) = program.ops[at].binary()
         else {
             return None;
         };

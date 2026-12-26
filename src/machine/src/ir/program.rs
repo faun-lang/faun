@@ -409,13 +409,8 @@ impl Program {
         let mut regions = vec![body];
         while let Some(region) = regions.pop() {
             for op in self.ops(region) {
-                if let Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } = *op
-                {
-                    regions.extend([then_region, else_region]);
+                if let Some((_, arms)) = op.branch() {
+                    regions.extend(arms);
                 }
             }
             if let Some(end) = self.region(region).terminator

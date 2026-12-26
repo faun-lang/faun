@@ -163,14 +163,7 @@ impl Walk<'_> {
     /// the condition is a comparison tested for equality with zero, the result
     /// is that comparison, negated.
     fn found(&self, condition: ValueId, held: bool) -> Option<Found> {
-        let Some(Op::Compare {
-            relation,
-            left,
-            right,
-        }) = self.definitions.op(condition)
-        else {
-            return None;
-        };
+        let (relation, [left, right]) = self.definitions.op(condition)?.comparison()?;
         if relation == Relation::Equal
             && self.definitions.number(right) == Some(0)
             && let Some(negated) = self.found(left, !held)

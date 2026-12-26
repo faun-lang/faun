@@ -300,12 +300,7 @@ impl Shapes<'_> {
     }
 
     fn scaled(&self, value: ValueId, power: ValueId) -> Option<Shifted> {
-        let Op::Binary {
-            op: Binary::ShiftUp,
-            left,
-            right,
-        } = self.op(power)?
-        else {
+        let Some((Binary::ShiftUp, [left, right])) = self.op(power)?.binary() else {
             return None;
         };
         matches!(self.op(left), Some(Op::Constant { value: 1 })).then_some(Shifted {

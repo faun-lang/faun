@@ -532,14 +532,9 @@ fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) ->
     let mut answers = HashMap::default();
     for &region in regions {
         for (op, results) in source.walk(region) {
-            if let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            {
+            if let Some((_, arms)) = op.branch() {
                 for (k, &result) in results.iter().enumerate() {
-                    answers.insert(result, ([then_region, else_region], k));
+                    answers.insert(result, (arms, k));
                 }
             }
         }

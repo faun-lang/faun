@@ -47,12 +47,7 @@ fn folded(
     uses: &[usize],
     op: Op,
 ) -> Option<(ValueId, ValueId)> {
-    let Op::Compare {
-        relation: Relation::Equal,
-        left,
-        right,
-    } = op
-    else {
+    let Some((Relation::Equal, [left, right])) = op.comparison() else {
         return None;
     };
     let (answer, number_value, number) =
@@ -113,12 +108,7 @@ fn tested(
     holds: bool,
     number: u64,
 ) -> Option<(ValueId, Option<u64>)> {
-    let Some(Op::Compare {
-        relation: Relation::Less,
-        left,
-        right,
-    }) = definitions.op(condition)
-    else {
+    let Some((Relation::Less, [left, right])) = definitions.op(condition)?.comparison() else {
         return None;
     };
     match (source.constant_value(left), source.constant_value(right)) {

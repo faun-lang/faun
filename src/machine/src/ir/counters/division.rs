@@ -156,12 +156,7 @@ fn backedge(source: &Program, body: RegionId) -> Option<RegionId> {
 /// during them.
 fn outside_loops(source: &Program, region: RegionId, found: &mut dyn FnMut(ValueId)) {
     for (op, results) in source.walk(region) {
-        if let Op::If {
-            then_region,
-            else_region,
-            ..
-        } = *op
-        {
+        if let Some((_, [then_region, else_region])) = op.branch() {
             outside_loops(source, then_region, found);
             outside_loops(source, else_region, found);
         }
@@ -187,11 +182,7 @@ fn part(read: &Reading<'_>, value: ValueId, counter: ValueId) -> Option<(ValueId
         Binary::Div => Some((right, Part::Quotient)),
         Binary::Mod => Some((right, Part::Remainder)),
         Binary::Sub => {
-            let Op::Binary {
-                op: Binary::Mul,
-                left: quotient,
-                right: divisor,
-            } = read.definitions.op(right)?
+            let Some((Binary::Mul, [quotient, divisor])) = read.definitions.op(right)?.binary()
             else {
                 return None;
             };

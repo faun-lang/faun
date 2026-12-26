@@ -443,12 +443,7 @@ impl Simplify<'_> {
             holds = source.class(tested);
             remainder = value;
         }
-        let Op::Binary {
-            op: Binary::Mod,
-            left,
-            right,
-        } = self.wrote.op(remainder)?
-        else {
+        let Some((Binary::Mod, [left, right])) = self.wrote.op(remainder)?.binary() else {
             return None;
         };
         let divisor = self.number(right)?;
@@ -533,12 +528,7 @@ impl Simplify<'_> {
         result: ValueId,
     ) -> bool {
         let word_bits = self.word.bits();
-        let Some(Op::Binary {
-            op: Binary::Mul,
-            left,
-            right,
-        }) = self.wrote.op(product)
-        else {
+        let Some((Binary::Mul, [left, right])) = self.wrote.op(product).and_then(Op::binary) else {
             return false;
         };
         let source = rebuild.source();

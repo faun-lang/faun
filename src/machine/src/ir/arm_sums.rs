@@ -50,12 +50,7 @@ pub(super) fn arm_sums(source: &Program, word_bits: u16) -> Option<Program> {
     let definitions = source.definitions();
     let mut sums: HashMap<ValueId, Vec<Quotient>> = HashMap::default();
     for (op, results) in source.ops.iter().zip(&source.results) {
-        let Op::If {
-            then_region,
-            else_region,
-            ..
-        } = *op
-        else {
+        let Some((_, [then_region, else_region])) = op.branch() else {
             continue;
         };
         let results = source.values(*results);
@@ -150,14 +145,7 @@ impl<'a> Reader<'a> {
     /// Returns the result of the branch `op` at index `at`, if both arms can be
     /// read and agree.
     fn answer(&mut self, op: &Op, at: usize) -> Option<Quotient> {
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = *op
-        else {
-            return None;
-        };
+        let (condition, [then_region, else_region]) = op.branch()?;
         let found = self.tested(condition);
         let then = self.arm(then_region, at, found.as_ref()?.positive[1].clone())?;
         let otherwise = self.arm(else_region, at, found.as_ref()?.positive[0].clone())?;
@@ -278,14 +266,7 @@ impl<'a> Reader<'a> {
     }
 
     fn tested(&mut self, condition: ValueId) -> Option<Found> {
-        let Op::Compare {
-            relation,
-            left,
-            right,
-        } = self.definitions.op(condition)?
-        else {
-            return None;
-        };
+        let (relation, [left, right]) = self.definitions.op(condition)?.comparison()?;
         match (relation, self.definitions.op(left)) {
             (Relation::Less, _) => {
                 let [above, not_above] = self.order(right, left);

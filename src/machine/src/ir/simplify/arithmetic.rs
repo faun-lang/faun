@@ -447,20 +447,11 @@ impl Simplify<'_> {
     /// Matches `value ∸ bound == 0` and returns `value` and `bound`, if both
     /// fit in a word and nothing else reads the condition or the difference.
     pub(super) fn left_nothing(&self, source: &Program, condition: ValueId) -> Option<BoundTest> {
-        let Op::Compare {
-            relation: Relation::Equal,
-            left: difference,
-            right,
-        } = self.wrote.op(condition)?
+        let Some((Relation::Equal, [difference, right])) = self.wrote.op(condition)?.comparison()
         else {
             return None;
         };
-        let Op::Binary {
-            op: Binary::Monus,
-            left: value,
-            right: bound,
-        } = self.wrote.op(difference)?
-        else {
+        let Some((Binary::Monus, [value, bound])) = self.wrote.op(difference)?.binary() else {
             return None;
         };
         let in_a_word = |at: ValueId| match source.class(at) {
@@ -847,11 +838,7 @@ impl Simplify<'_> {
         power: ValueId,
         result: ValueId,
     ) -> bool {
-        let Some(Op::Binary {
-            op: Binary::ShiftUp,
-            left,
-            right,
-        }) = self.wrote.op(power)
+        let Some((Binary::ShiftUp, [left, right])) = self.wrote.op(power).and_then(Op::binary)
         else {
             return false;
         };
@@ -1077,11 +1064,7 @@ impl Simplify<'_> {
         power: ValueId,
         result: ValueId,
     ) -> bool {
-        let Some(Op::Binary {
-            op: Binary::ShiftUp,
-            left,
-            right,
-        }) = self.wrote.op(power)
+        let Some((Binary::ShiftUp, [left, right])) = self.wrote.op(power).and_then(Op::binary)
         else {
             return false;
         };
@@ -1320,12 +1303,7 @@ impl Simplify<'_> {
         if self.known(source, left).is_some_and(|known| known >= most) {
             return true;
         }
-        let Some(Op::Binary {
-            op: Binary::Add,
-            left: one,
-            right: other,
-        }) = self.wrote.op(left)
-        else {
+        let Some((Binary::Add, [one, other])) = self.wrote.op(left).and_then(Op::binary) else {
             return false;
         };
         [one, other]

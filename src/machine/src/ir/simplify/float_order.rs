@@ -207,11 +207,7 @@ impl Wrote<'_> {
         {
             (test, holds) = (left, !holds);
         }
-        let Op::Compare {
-            relation: Relation::FloatNotAbove(format),
-            left: least,
-            right: raw,
-        } = self.op(test)?
+        let Some((Relation::FloatNotAbove(format), [least, raw])) = self.op(test)?.comparison()
         else {
             return None;
         };
@@ -298,12 +294,7 @@ impl Wrote<'_> {
         let Some(Choice { test, yes, no }) = self.scalar_choice(source, rank.raw) else {
             return false;
         };
-        let Some(Op::Compare {
-            relation,
-            left,
-            right,
-        }) = self.op(test)
-        else {
+        let Some((relation, [left, right])) = self.op(test).and_then(Op::comparison) else {
             return false;
         };
         let Some(Comparison::Constant(value, predicate, limit)) =
@@ -343,12 +334,7 @@ impl Wrote<'_> {
     /// than, equal to or greater than another, and those two values.
     fn order_leaves(&self, source: &Program, order: ValueId) -> Option<([u64; 3], [ValueId; 2])> {
         let Choice { test, yes, no } = self.scalar_choice(source, order)?;
-        let Op::Compare {
-            relation: Relation::Less,
-            left,
-            right,
-        } = self.op(test)?
-        else {
+        let Some((Relation::Less, [left, right])) = self.op(test)?.comparison() else {
             return None;
         };
         let Choice {
@@ -407,19 +393,10 @@ impl Wrote<'_> {
         [negative, positive]: [ValueId; 2],
         truth: [bool; 3],
     ) -> Option<Rank> {
-        let Op::Binary {
-            op: Binary::Monus | Binary::Sub,
-            left,
-            right: seen,
-        } = self.op(negative)?
-        else {
+        let Some((Binary::Monus | Binary::Sub, [left, seen])) = self.op(negative)?.binary() else {
             return None;
         };
-        let Op::Binary {
-            op: Binary::Add | Binary::Or | Binary::Xor,
-            left: a,
-            right: c,
-        } = self.op(positive)?
+        let Some((Binary::Add | Binary::Or | Binary::Xor, [a, c])) = self.op(positive)?.binary()
         else {
             return None;
         };
@@ -535,14 +512,7 @@ impl Wrote<'_> {
             let holds = self.test_value(source, condition, test, order, depth)? != 0;
             return self.test_value(source, if holds { yes } else { no }, test, order, depth);
         }
-        let Op::Compare {
-            relation,
-            left,
-            right,
-        } = self.op(at)?
-        else {
-            return None;
-        };
+        let (relation, [left, right]) = self.op(at)?.comparison()?;
         let compared = if left == test.value && self.number(right) == Some(test.threshold) {
             order
         } else if right == test.value && self.number(left) == Some(test.threshold) {

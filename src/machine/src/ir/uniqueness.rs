@@ -1029,11 +1029,7 @@ impl<'a> Walk<'a> {
     /// least of `len` and another value, as an update clamps it, that
     /// other value, since a replacement is only ever within the sequence.
     fn clamped(&self, index: ValueId, len: ValueId) -> ValueId {
-        let Some(Op::If {
-            then_region,
-            else_region,
-            ..
-        }) = self.definition(index)
+        let Some((_, [then_region, else_region])) = self.definition(index).and_then(Op::branch)
         else {
             return index;
         };

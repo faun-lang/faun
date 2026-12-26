@@ -553,12 +553,7 @@ fn question(
     if asked.ops.iter().any(|(op, _)| nests(op)) {
         return None;
     }
-    let Some(Op::Compare {
-        relation: Relation::Equal,
-        left,
-        right,
-    }) = asked.wrote(condition)
-    else {
+    let Some((Relation::Equal, [left, right])) = asked.wrote(condition)?.comparison() else {
         return None;
     };
     let count = params.iter().position(|&param| {

@@ -257,12 +257,7 @@ impl Narrow {
         op: Op,
         results: &[ValueId],
     ) -> bool {
-        let Op::Binary {
-            op: Binary::Sub,
-            left,
-            right,
-        } = op
-        else {
+        let Some((Binary::Sub, [left, right])) = op.binary() else {
             return false;
         };
         let Some(&class) = self.params.get(&left) else {
@@ -342,12 +337,7 @@ impl Pass for Narrow {
         if self.less_one(rebuild, b, op, results) {
             return true;
         }
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = op
-        else {
+        let Some((condition, [then_region, else_region])) = op.branch() else {
             return false;
         };
         let Some(classes) = self.narrowed.get(&then_region).cloned() else {

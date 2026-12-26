@@ -266,12 +266,7 @@ impl Growing<'_> {
     fn carried(&self, between: &[usize], at: usize) -> Vec<usize> {
         // Its condition goes, so what works that out alone can stay.
         let mut read = HashMap::default();
-        if let Op::If {
-            then_region,
-            else_region,
-            ..
-        } = *self.ops[at].0
-        {
+        if let Some((_, [then_region, else_region])) = self.ops[at].0.branch() {
             reads_within(self.source, then_region, &mut read);
             reads_within(self.source, else_region, &mut read);
         }
@@ -413,14 +408,7 @@ fn reads_of(source: &Program, op: &Op, reads: &mut HashMap<ValueId, u32>) {
 
 /// The condition a branch both of whose arms answer is on.
 fn branch_on(source: &Program, op: &Op) -> Option<ValueId> {
-    let Op::If {
-        condition,
-        then_region,
-        else_region,
-    } = *op
-    else {
-        return None;
-    };
+    let (condition, [then_region, else_region]) = op.branch()?;
     let results = |region: RegionId| {
         let region = source.region(region);
         region.params.is_empty() && region.terminator.is_some_and(|t| t.exit == Exit::Yield)
@@ -576,11 +564,8 @@ impl Conditions<'_> {
 
     /// The part of `condition` that tests what `tested` does.
     fn part(&self, condition: ValueId, tested: ValueId) -> Option<Name> {
-        let Op::Binary {
-            op: op @ (Binary::Add | Binary::Or),
-            left,
-            right,
-        } = self.definition(condition)?
+        let Some((op @ (Binary::Add | Binary::Or), [left, right])) =
+            self.definition(condition)?.binary()
         else {
             return None;
         };
