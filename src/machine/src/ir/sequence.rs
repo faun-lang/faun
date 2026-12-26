@@ -345,10 +345,8 @@ impl Library {
     /// its buffer. Returns an unshared buffer and the index to write the
     /// element at, which is where the longer sequence starts.
     ///
-    /// If the elements hold no claims, the common case is inlined: an unshared
-    /// buffer with room in front is used as it is. A scalar that a longer
-    /// sequence left there needs no release. Every other case calls the
-    /// routine.
+    /// Inline pushes reuse a private prefix directly. A slot left by a
+    /// longer sequence may still own claims, which must be released first.
     ///
     /// # Panics
     /// If the layout was not declared when the library was appended.
@@ -359,10 +357,10 @@ impl Library {
         BufferSlice { buffer, start, len }: BufferSlice,
         is_unique: bool,
     ) -> [ValueId; 2] {
-        let reserve = self.routines[&(Growth::Push, key(element))];
+        let routine = self.routines[&(Growth::Push, key(element))];
         let one = number(b, 1);
-        if element.claims().next().is_some() {
-            let room = b.call_one(reserve, &[buffer, start, len]);
+        if !self.runtime.inline_push(element) {
+            let room = b.call_one(routine, &[buffer, start, len]);
             let front = self.started(b, element, BufferSlice::new(buffer, start, len), room, one);
             return [room, front];
         }
@@ -382,12 +380,15 @@ impl Library {
             &[A, W],
             |b| {
                 let front = b.binary(Binary::Sub, start, one);
+                if let Some(walkers) = self.walkers.get(&key(element)) {
+                    walkers.claim_front(b, buffer, front, start);
+                }
                 b.yield_(&[buffer, front]);
             },
             |b| {
                 // The inline test already ruled out reusing the prefix.
                 let longer = b.binary(Binary::Add, len, one);
-                let room = b.call_one(reserve, &[buffer, start, len, longer]);
+                let room = b.call_one(routine, &[buffer, start, len, longer]);
                 let capacity = element.header().capacity(b, room, self.word_bits);
                 let front = b.binary(Binary::Sub, capacity, longer);
                 b.yield_(&[room, front]);
@@ -2052,9 +2053,8 @@ fn define_growth(
     Numbered { n, grow }: Numbered,
 ) -> FunctionId {
     match (layout.element.form, growth) {
-        // Scalar pushes check for a free slot at the call site. Only
-        // managed pushes need a routine to release the slot's old claims.
-        (ListForm::Slice, Growth::Push) if layout.walkers.is_none() => grow,
+        // The caller has already ruled out reusing a slot.
+        (ListForm::Slice, Growth::Push) if runtime.inline_push(layout.element) => grow,
         (ListForm::Slice, Growth::Push) => {
             let id = program.declare(&format!("seq.reserve.{n}"), &[A, W, W], &[A]);
             define_reserve(program, id, layout, runtime.word_bits(), grow);

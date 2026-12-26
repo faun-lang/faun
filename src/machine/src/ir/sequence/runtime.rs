@@ -111,7 +111,27 @@ impl Span {
     }
 }
 
+impl Walkers {
+    pub(super) fn claim_front(
+        self,
+        b: &mut Builder<'_>,
+        object: ValueId,
+        slot: ValueId,
+        start: ValueId,
+    ) {
+        Runtime::claim_slots(b, self, object, Span::new(slot, start), End::First);
+    }
+}
+
 impl Runtime {
+    /// Keep the specialized natural slot check out of line. For managed
+    /// elements wider than a slice, too many fields would have to stay
+    /// live across the branches and the possible release of a stale slot.
+    pub(super) fn inline_push(self, element: Element<'_>) -> bool {
+        element.claims().next().is_none()
+            || (self.inline_small && element.packed.units.len() <= 3 && !naturals_only(element))
+    }
+
     // Returns whether `seq.after` can move a sequence to the front of its own
     // buffer. The routine then has to return the new start as well. Compact
     // targets, and elements without claims, leave the move out and return only
@@ -922,8 +942,7 @@ pub(super) fn define_reserve(
                     if naturals_only(layout.element) {
                         claim_small_slot(b, walkers, layout.element, object, slot, word_bits);
                     } else {
-                        let span = Span::new(slot, start);
-                        Runtime::claim_slots(b, walkers, object, span, End::First);
+                        walkers.claim_front(b, object, slot, start);
                     }
                 }
                 b.yield_(&[object]);

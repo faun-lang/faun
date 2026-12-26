@@ -2816,11 +2816,11 @@ fn a_single_push_leaves_room_on_both_sides_in_the_workspace() {
     assert_eq!(calls_to(&program, &evaluation, "nat.allocate"), 1);
 }
 
-/// Pushing onto a shared buffer makes a copy. Only a managed element
-/// needs the reserve routine to account for claims in reused slots.
+/// Inline pushes grow shared buffers directly. Compact targets and
+/// pushes of wide managed records leave the reuse check in a routine.
 #[test]
-fn scalar_pushes_grow_directly_after_a_failed_reuse_test() {
-    for managed in [false, true] {
+fn pushing_onto_a_shared_buffer_preserves_the_old_slice() {
+    for width in [1, 2, 4] {
         let (mut source, main) = test_support::program("main");
         source.define(main, |b, _| {
             let word = Class::Word;
@@ -2829,34 +2829,81 @@ fn scalar_pushes_grow_directly_after_a_failed_reuse_test() {
             let one = b.constant(word, 1);
             let two = b.constant(word, 2);
             let child = b.buffer_empty(BUFFERS, item);
-            let shape = if managed {
-                b.shape(&[word, Class::Buffer(BUFFERS)])
-            } else {
-                item
-            };
-            let width = if managed { 2 } else { 1 };
+            let shape = b.shape(&[word, Class::Buffer(BUFFERS), word, word][..width]);
             let empty = b.buffer_empty(BUFFERS, shape);
             let [list, at] = b.buffer_push(
                 BufferSlice::new(empty, zero, zero),
                 shape,
-                &[one, child][..width],
+                &[one, child, one, one][..width],
             );
             let [new, from] = b.buffer_push(
                 BufferSlice::new(list, at, one),
                 shape,
-                &[two, child][..width],
+                &[two, child, one, one][..width],
             );
             let old = b.buffer_field(word, shape, [list, at].into(), 0);
             let first = b.buffer_field(word, shape, [new, from].into(), 0);
             let answer = b.binary(Binary::Add, first, old);
             b.ret(&[answer]);
         });
-        let config = fixed_heap(64, 4096);
-        let program = legalize(&source, config).unwrap();
-        let evaluation = run(&program, main, &[], 64);
-        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
-        assert_eq!(calls_to(&program, &evaluation, "seq.reserve") > 0, managed);
-        no_live_objects(&program, &evaluation, config);
+        for inline_small in [true, false] {
+            let config = Config {
+                inline_small,
+                ..fixed_heap(64, 4096)
+            };
+            let program = legalize(&source, config).unwrap();
+            let evaluation = run(&program, main, &[], 64);
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
+            let reserved = width == 4 || (width == 2 && !inline_small);
+            assert_eq!(calls_to(&program, &evaluation, "seq.reserve") > 0, reserved);
+            no_live_objects(&program, &evaluation, config);
+        }
+    }
+}
+
+/// A dropped head still owns its child until the next push overwrites it.
+#[test]
+fn pushing_into_a_private_prefix_releases_only_a_stale_slot() {
+    for shortened in [false, true] {
+        let (mut source, main) = test_support::program("main");
+        source.define(main, |b, _| {
+            let word = Class::Word;
+            let inner = b.shape(&[word]);
+            let outer = b.shape(&[Class::Buffer(BUFFERS), word]);
+            let [zero, one, two] = [0, 1, 2].map(|n| b.constant(word, n));
+            let empty = b.buffer_empty(BUFFERS, inner);
+            let [child, _] = b.buffer_push(BufferSlice::new(empty, zero, zero), inner, &[one]);
+            let base = b.buffer_empty(BUFFERS, outer);
+            let [rows, start] =
+                b.buffer_push(BufferSlice::new(base, zero, zero), outer, &[child, one]);
+            let slice = if shortened {
+                BufferSlice::new(rows, b.binary(Binary::Add, start, one), zero)
+            } else {
+                BufferSlice::new(rows, start, one)
+            };
+            let [new, at] = b.buffer_push(slice, outer, &[empty, two]);
+            let head = b.buffer_field(word, outer, [new, at].into(), 1);
+            b.ret(&[head]);
+        });
+        for inline_small in [true, false] {
+            let config = Config {
+                inline_small,
+                ..fixed_heap(64, 4096)
+            };
+            let program = legalize(&source, config).unwrap();
+            validate(&program).unwrap();
+            let evaluation = run(&program, main, &[], 64);
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(2u8)]);
+            assert_eq!(
+                calls_to(&program, &evaluation, "seq.reserve"),
+                u64::from(!inline_small)
+            );
+            assert_eq!(
+                calls_to(&program, &evaluation, "seq.stale"),
+                u64::from(shortened)
+            );
+            no_live_objects(&program, &evaluation, config);
+        }
     }
 }
 
