@@ -207,7 +207,7 @@ const REDUCTION: &[Pass<Lowered>] = &[
 
 /// The passes of [`REDUCTION`] that run again after loops are unrolled. The
 /// others would find too little to be worth their time.
-const AFTER_WRITING_OUT: [&str; 8] = [
+const AFTER_WRITING_OUT: [&str; 7] = [
     "simplify",
     "steady-words",
     "common",
@@ -215,7 +215,6 @@ const AFTER_WRITING_OUT: [&str; 8] = [
     "unread-params",
     "join-ifs",
     "thread",
-    "guarded-naturals",
 ];
 
 /// A pass that writes out some of a program's loops or calls, or returns `None`
