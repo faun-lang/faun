@@ -1980,6 +1980,39 @@ fn expands_a_fold_only_over_a_short_known_sequence() {
 }
 
 #[test]
+fn counts_a_known_spine_without_skipping_effects_or_guessing_a_tail() {
+    for (tail_length, folded) in [(None, false), (Some(6), true), (Some(7), false)] {
+        let (mut p, w) = walks();
+        let length = lists::length(&mut p, w.list, w.nat);
+        let first = p.declare("first!", &[], w.nat);
+        let second = p.declare("second!", &[], w.nat);
+        let main = p.declare("main", &[w.list], w.nat);
+        let values = tail_length.map(|n| w.list_of(&p, &vec![4; n]));
+        p.define(main, |b, args| {
+            let a = b.call(first, &[]);
+            let c = b.call(second, &[]);
+            let tail = values.map_or(args[0], |values| {
+                let packed = b.value(w.list, &values).unwrap();
+                b.known(packed)
+            });
+            let rest = b.con(w.cons, &[c, tail]);
+            let list = b.con(w.cons, &[a, rest]);
+            b.call(length, &[list])
+        });
+        p.set_entry(main);
+        crate::normalize_with_limits(&mut p, crate::InlineLimits::default());
+        validate(&p).unwrap();
+        assert_eq!(callees(&p, main).contains(&length), !folded);
+        let mut trace = vec![];
+        let arg = w.list_of(&p, &[1]);
+        let count = run(&p, main, vec![arg], &mut trace);
+        let expected = 2 + u64::try_from(tail_length.unwrap_or(1)).unwrap();
+        assert_eq!(count, crate::tests::nat(&p, w.nat, expected));
+        assert_eq!(trace, [first, second]);
+    }
+}
+
+#[test]
 fn expands_a_fold_over_a_constant_within_the_same_length_limit() {
     for length in [8u8, 9] {
         let (mut p, w) = walks();

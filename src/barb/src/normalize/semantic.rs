@@ -17,6 +17,13 @@ struct FoldInput {
     known: bool,
 }
 
+fn packed_length(value: Constant<'_>) -> Option<u64> {
+    let ConstantView::Spine(spine) = value.view() else {
+        return None;
+    };
+    u64::try_from(spine.length()).ok()
+}
+
 fn known_child<'a>(c: Constant<'a>, child: usize, budget: &mut Budget) -> Option<Constant<'a>> {
     if c.encoded_len() > crate::budget::SHARED_ABOVE {
         return None;
@@ -124,6 +131,24 @@ impl Rewrite<'_> {
             && inlining.fits_helpers(self.program, &self.recognised, copies)
     }
 
+    /// A packed list already has a length. For a constructed prefix,
+    /// require the whole list to fit the short walk, so a large tail
+    /// cannot hide a length overflow when we remove the construction.
+    pub(super) fn list_length(&self, list: Atom) -> Option<u64> {
+        match self.written_as(list)? {
+            Expr::Static(id) => {
+                let value = crate::single_field_constant(self.program, self.program.constant(id));
+                packed_length(value)
+            }
+            Expr::Con(ctor, _) => {
+                let seq = sequence::sequence(self.program, self.program.ctor(ctor).owner)?;
+                let input = self.fold_input(list, seq.empty, seq.push, seq.recursive)?;
+                u64::try_from(input.length).ok()
+            }
+            _ => None,
+        }
+    }
+
     /// Count the constructed prefix without collecting its elements. A
     /// constant tail must be small enough for `known_fields` to open it.
     fn fold_input(
@@ -150,10 +175,8 @@ impl Rewrite<'_> {
                     if constant.encoded_len() > super::LONG_REST {
                         return None;
                     }
-                    let ConstantView::Spine(spine) = constant.view() else {
-                        return None;
-                    };
-                    let length = length.checked_add(usize::try_from(spine.length()).ok()?)?;
+                    let tail = usize::try_from(packed_length(constant)?).ok()?;
+                    let length = length.checked_add(tail)?;
                     return (length < MAX_CALLS).then_some(FoldInput { length, known });
                 }
                 _ => return None,
