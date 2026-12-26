@@ -56,46 +56,69 @@ impl Flow {
         self.is_written_in(value, block)
     }
 
-    /// The values that are live at the end of each block, in order.
-    ///
-    /// This walks back from each use outside the defining block. It visits
-    /// the values in order, so the last value in a block's list shows whether
-    /// the block has been visited for the current value.
     pub(super) fn live_out<R: Register>(&self, code: &Code<R>) -> Vec<Vec<VReg>> {
-        let mut uses = vec![Vec::new(); code.values];
-        for id in code.blocks.ids() {
-            let mut read = |value: VReg| {
-                let uses = &mut uses[value.index()];
-                if self.definitions[value.index()] != Some(id) && uses.last() != Some(&id) {
-                    uses.push(id);
-                }
-            };
-            for &instruction in code.instructions_in(id) {
-                code.reads(&code.instructions[instruction])
-                    .iter()
-                    .copied()
-                    .for_each(&mut read);
-            }
-            code.read_at_end(id).for_each(read);
-        }
-        let mut out = vec![Vec::new(); code.blocks.len()];
-        for (at, mut pending) in uses.into_iter().enumerate() {
-            let value = VReg::at(at);
-            while let Some(id) = pending.pop() {
-                for edge in &self.incoming[id.index()] {
-                    let values = &mut out[edge.from.index()];
-                    if values.last() == Some(&value) {
-                        continue;
-                    }
-                    values.push(value);
-                    if self.definitions[at] != Some(edge.from) {
-                        pending.push(edge.from);
-                    }
-                }
-            }
-        }
-        out
+        let reads = code.blocks.ids().flat_map(|id| {
+            let instructions = code
+                .instructions_in(id)
+                .iter()
+                .flat_map(|&inst| code.reads(&code.instructions[inst]).iter().copied());
+            instructions
+                .chain(code.read_at_end(id))
+                .map(move |value| (id, value))
+        });
+        live_out(&self.definitions, &self.incoming, |edge| edge.from, reads)
     }
+}
+
+/// The values that are live at the end of each block, in order. Both
+/// instruction selection and allocation use this on single-definition code.
+///
+/// Link uses outside the defining block in one shared list arena. Visit
+/// values in order, so the last value in a block's list shows whether
+/// the block has been visited for the current value.
+///
+/// # Panics
+/// If a block or value is outside the supplied tables.
+pub fn live_out<E>(
+    definitions: &[Option<BlockId>],
+    incoming: &[Vec<E>],
+    predecessor: impl Fn(&E) -> BlockId,
+    reads: impl Iterator<Item = (BlockId, VReg)>,
+) -> Vec<Vec<VReg>> {
+    let mut heads = vec![usize::MAX; definitions.len()];
+    let mut uses: Vec<(BlockId, usize)> = Vec::new();
+    for (id, value) in reads {
+        let head = &mut heads[value.index()];
+        if definitions[value.index()] != Some(id)
+            && uses.get(*head).is_none_or(|&(last, _)| last != id)
+        {
+            uses.push((id, *head));
+            *head = uses.len() - 1;
+        }
+    }
+    let mut out = vec![Vec::new(); incoming.len()];
+    let mut pending = Vec::new();
+    for (at, mut head) in heads.into_iter().enumerate() {
+        let value = VReg::at(at);
+        while let Some(&(block, next)) = uses.get(head) {
+            pending.push(block);
+            head = next;
+        }
+        while let Some(id) = pending.pop() {
+            for edge in &incoming[id.index()] {
+                let from = predecessor(edge);
+                let values = &mut out[from.index()];
+                if values.last() == Some(&value) {
+                    continue;
+                }
+                values.push(value);
+                if definitions[at] != Some(from) {
+                    pending.push(from);
+                }
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy, Debug)]
