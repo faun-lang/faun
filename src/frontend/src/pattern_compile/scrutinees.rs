@@ -45,50 +45,29 @@ pub(super) fn exported(mut body: d::Body) -> d::Body {
     body
 }
 
-fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
-    let inner = |branch: Expr| match branch.kind {
-        ExprKind::Block(body) => Expr {
-            kind: ExprKind::Block(Box::new(exported(*body))),
-            ..branch
-        },
-        kind => Expr { kind, ..branch },
-    };
-    let value = binding.value;
-    let value = match value.kind {
-        ExprKind::If(condition, yes, no) => Expr {
-            kind: ExprKind::If(condition, Box::new(inner(*yes)), Box::new(inner(*no))),
-            ..value
-        },
-        ExprKind::Match(subject, arms) => Expr {
-            kind: ExprKind::Match(
-                subject,
-                arms.into_iter()
-                    .map(|arm| d::Arm {
-                        rows: arm.rows,
-                        body: inner(arm.body),
-                    })
-                    .collect(),
-            ),
-            ..value
-        },
-        kind => {
-            return d::Binding {
-                pattern: binding.pattern,
-                value: Expr { kind, ..value },
-            };
+/// Rewrite only the result branches. The condition or match subject runs
+/// before them and cannot receive their exported locals.
+fn map_branches(kind: ExprKind, rewrite: impl Fn(Expr) -> Expr) -> ExprKind {
+    match kind {
+        ExprKind::If(condition, yes, no) => {
+            ExprKind::If(condition, Box::new(rewrite(*yes)), Box::new(rewrite(*no)))
         }
-    };
-    if branches_leave(&value) {
-        return d::Binding {
-            pattern: binding.pattern,
-            value,
-        };
+        ExprKind::Match(subject, arms) => ExprKind::Match(
+            subject,
+            arms.into_iter()
+                .map(|arm| d::Arm {
+                    rows: arm.rows,
+                    body: rewrite(arm.body),
+                })
+                .collect(),
+        ),
+        other => other,
     }
-    let branches: Vec<&Expr> = match &value.kind {
-        ExprKind::If(_, yes, no) => vec![yes, no],
-        ExprKind::Match(_, arms) => arms.iter().map(|arm| &arm.body).collect(),
-        _ => unreachable!("matched above"),
-    };
+}
+
+/// Keep the type of the last binding in the first branch for each name
+/// that all branches bind.
+fn common_bindings<'a>(branches: impl Iterator<Item = &'a Expr>) -> BTreeMap<LocalId, Type> {
     let bound_last = |branch: &Expr| -> BTreeMap<LocalId, Type> {
         let ExprKind::Block(body) = &branch.kind else {
             return BTreeMap::new();
@@ -101,20 +80,35 @@ fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
             })
             .collect()
     };
-    let mut exports: BTreeMap<LocalId, Type> = branches
-        .first()
-        .map(|branch| bound_last(branch))
-        .unwrap_or_default();
-    for branch in branches.iter().skip(1) {
-        let bound = bound_last(branch);
-        exports.retain(|local, _| bound.contains_key(local));
+    branches
+        .map(bound_last)
+        .reduce(|mut common, bound| {
+            common.retain(|local, _| bound.contains_key(local));
+            common
+        })
+        .unwrap_or_default()
+}
+
+fn export_binding(mut binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
+    binding.value.kind = map_branches(binding.value.kind, |branch| match branch.kind {
+        ExprKind::Block(body) => Expr {
+            kind: ExprKind::Block(Box::new(exported(*body))),
+            ..branch
+        },
+        _ => branch,
+    });
+    let value = &binding.value;
+    if branches_leave(value) {
+        return binding;
     }
+    let mut exports = match &value.kind {
+        ExprKind::If(_, yes, no) => common_bindings([yes.as_ref(), no.as_ref()].into_iter()),
+        ExprKind::Match(_, arms) => common_bindings(arms.iter().map(|arm| &arm.body)),
+        _ => return binding,
+    };
     exports.retain(|local, _| after.contains(local));
     if exports.is_empty() {
-        return d::Binding {
-            pattern: binding.pattern,
-            value,
-        };
+        return binding;
     }
     let mut members = vec![value.ty];
     members.extend(exports.values().copied());
@@ -125,16 +119,14 @@ fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
         };
         let mut members = vec![body.result];
         members.extend(exports.iter().map(|(local, ty)| Expr {
-            module: branch.module,
-            span: branch.span,
             ty: *ty,
             kind: ExprKind::Local(*local),
+            ..branch
         }));
         body.result = Expr {
-            module: branch.module,
-            span: branch.span,
             ty: tuple,
             kind: ExprKind::Tuple(members),
+            ..branch
         };
         Expr {
             ty: tuple,
@@ -142,33 +134,12 @@ fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
             ..branch
         }
     };
-    let kind = match value.kind {
-        ExprKind::If(condition, yes, no) => ExprKind::If(
-            condition,
-            Box::new(export_branch(*yes)),
-            Box::new(export_branch(*no)),
-        ),
-        ExprKind::Match(subject, arms) => ExprKind::Match(
-            subject,
-            arms.into_iter()
-                .map(|arm| d::Arm {
-                    rows: arm.rows,
-                    body: export_branch(arm.body),
-                })
-                .collect(),
-        ),
-        _ => unreachable!("matched above"),
-    };
     let mut parts = vec![binding.pattern];
     parts.extend(exports.keys().map(|local| Pattern::Bind(*local)));
-    d::Binding {
-        pattern: Pattern::Product(parts),
-        value: Expr {
-            ty: tuple,
-            kind,
-            ..value
-        },
-    }
+    binding.pattern = Pattern::Product(parts);
+    binding.value.ty = tuple;
+    binding.value.kind = map_branches(binding.value.kind, export_branch);
+    binding
 }
 
 pub(super) fn branches_leave(value: &Expr) -> bool {
