@@ -612,7 +612,7 @@ impl Plan {
         self.wides = 0;
         self.doubles = 0;
         // The first locals are the parameters, even those that aren't `i32`.
-        for &param in program.values(program.region(body).params) {
+        for &param in program.params(body) {
             self.source[param.index()] = Source::Local(self.locals);
             self.types[param.index()] = ValueType::of(program.class(param));
             self.locals += 1;
@@ -656,7 +656,7 @@ impl Plan {
     }
 
     fn plan_region(&mut self, program: &Program, region: RegionId) {
-        for &param in program.values(program.region(region).params) {
+        for &param in program.params(region) {
             self.give_local(param);
         }
         self.plan_ops(program, region);
@@ -1254,7 +1254,7 @@ impl Lowering<'_> {
 
     fn repeat(&mut self, initial: &[ValueId], body: RegionId, results: &[ValueId]) {
         let program = self.program;
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         self.transfer(initial, params);
         self.body.byte(BLOCK);
         self.body.byte(EMPTY);

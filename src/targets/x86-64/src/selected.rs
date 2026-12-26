@@ -935,7 +935,7 @@ mod tests {
             .filter(|&&id| selected.instructions[id].opcode == Opcode::Convert)
             .count();
         assert_eq!(converts, 1);
-        let byte = program.values(program.region(program.function(put).body().unwrap()).params)[1];
+        let byte = program.params(program.function(put).body().unwrap())[1];
         assert!(selected.order.iter().any(|&id| {
             let inst = selected.instructions[id];
             inst.opcode == Opcode::Store

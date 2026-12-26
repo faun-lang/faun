@@ -51,5 +51,5 @@ impl Passed {
 /// The parameters of `function`, none where the program does not define it.
 pub(super) fn parameters(program: &Program, function: FunctionId) -> &[ValueId] {
     let body = program.function(function).body();
-    body.map_or(&[], |body| program.values(program.region(body).params))
+    body.map_or(&[], |body| program.params(body))
 }

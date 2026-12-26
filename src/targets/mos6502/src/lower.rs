@@ -61,7 +61,7 @@ fn collect_loop_contents<'p>(
                 collect_loop_contents(program, else_region, ops, outgoing, loop_params);
             }
             Op::Loop { body, .. } => {
-                loop_params.extend_from_slice(program.values(program.region(body).params));
+                loop_params.extend_from_slice(program.params(body));
                 collect_loop_contents(program, body, ops, outgoing, loop_params);
             }
             _ => {}
@@ -831,7 +831,7 @@ impl<'p> Reads<'p, '_> {
                 self.require(condition, u16::MAX);
             }
             Op::Loop { initial, body } => {
-                let params = program.values(program.region(body).params);
+                let params = program.params(body);
                 let inner = Edges {
                     yields: &[],
                     params,
@@ -1465,7 +1465,7 @@ impl Lowering<'_> {
 
         // Arguments arrive in fixed pairs, so a callee copies them before
         // anything it calls can overwrite them.
-        let params = self.program.values(self.program.region(body).params);
+        let params = self.program.params(body);
         for (index, &param) in params.to_vec().iter().enumerate() {
             let pair = ARGS + 2 * u8::try_from(index).expect("a few arguments");
             self.commit(param, pair);
@@ -1811,7 +1811,7 @@ impl Lowering<'_> {
     fn reach(&self, body: RegionId) -> Vec<Reach> {
         let program = self.program;
         let (mut ops, mut outgoing) = (Vec::new(), Vec::new());
-        let mut loop_params = program.values(program.region(body).params).to_vec();
+        let mut loop_params = program.params(body).to_vec();
         collect_loop_contents(program, body, &mut ops, &mut outgoing, &mut loop_params);
         // Most loops load and store nothing, so check that before counting.
         if !ops
@@ -1985,7 +1985,7 @@ impl Lowering<'_> {
         let lives_there = |value: ValueId| {
             self.alias[value.index()].is_some_and(|from| self.same_place(from, value))
         };
-        for &param in program.values(program.region(region).params) {
+        for &param in program.params(region) {
             written.extend(self.framed_at(param));
         }
         for &value in program.outgoing(region) {
@@ -2074,7 +2074,7 @@ impl Lowering<'_> {
     ) {
         let program = self.program;
         let each = 1u64 << (2 * depth.min(8));
-        for &param in program.values(program.region(region).params) {
+        for &param in program.params(region) {
             values.push(param);
             weight[param.index()] += each;
         }
@@ -2168,7 +2168,7 @@ impl Lowering<'_> {
 
     fn span_region(&self, region: RegionId, params: &[ValueId], at: &mut usize, spans: &mut Spans) {
         let program = self.program;
-        for &param in program.values(program.region(region).params) {
+        for &param in program.params(region) {
             spans.touch(param, *at);
         }
         let steps: Vec<(&Op, &[ValueId])> = program.walk(region).collect();
@@ -2193,7 +2193,7 @@ impl Lowering<'_> {
                 }
                 Op::Loop { body, .. } => {
                     let from = *at;
-                    let inner = program.values(program.region(body).params).to_vec();
+                    let inner = program.params(body).to_vec();
                     self.span_region(body, &inner, at, spans);
                     spans.add_loop(body, from, *at);
                 }
@@ -2261,7 +2261,7 @@ impl Lowering<'_> {
             region: innermost, ..
         } = *path.last().expect("a path to the continue");
         let carried = program.outgoing(innermost);
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         for (slot, (&param, &next)) in params.iter().zip(carried).enumerate() {
             let starts_within = initial
                 .get(slot)
@@ -2619,7 +2619,7 @@ impl Lowering<'_> {
         // either on the path to the `continue` or not, and is deferred there.
         let mut path = Vec::new();
         if params.is_empty()
-            || program.values(program.region(region).params) != params
+            || program.params(region) != params
             || !path_to_continue(program, region, &mut path)
             || path.len() < 2
         {
@@ -2854,7 +2854,7 @@ impl Lowering<'_> {
         };
         self.read_once[low.index()]
             && self.alias[low.index()].is_none()
-            && !program.values(program.region(region).params).contains(&low)
+            && !program.params(region).contains(&low)
             && !matches!(self.source[low.index()], Source::Const(_) | Source::Addr(_))
             && !shares(low)
             && !shares(result)
@@ -2929,7 +2929,7 @@ impl Lowering<'_> {
     }
 
     fn share_any_loop(&self, body: RegionId, out: &mut Vec<Sharing>) {
-        let params = self.program.values(self.program.region(body).params);
+        let params = self.program.params(body);
         match continue_paths(self.program, body).as_slice() {
             [] => {}
             [path] => self.share_loop(params, path, out),
@@ -4321,7 +4321,7 @@ impl Lowering<'_> {
         let end = self.asm.label();
 
         let program = self.program;
-        let params = program.values(program.region(body).params);
+        let params = program.params(body);
         let kept = self.keep_slots(body);
         self.base_pairs(body);
         let (x, index) = self.enter(initial, body, params);

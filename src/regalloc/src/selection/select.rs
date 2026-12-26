@@ -758,7 +758,7 @@ pub fn select<M: Machine>(source: &Program, machine: M) -> Result<Selection<M>, 
         let Some(body) = function.body() else {
             continue;
         };
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let first = if source_id == entry {
             selector.block(owner_of(source_id), &[])
         } else {
@@ -1191,7 +1191,7 @@ impl<M: Machine> Selector<'_, M> {
         self.set_preheaders(block, flow.preheader, flow.loop_preheader);
         let mut operations = source.walk(region);
         if !source.byte_chunks().is_empty()
-            && let [index] = source.values(source.region(region).params)
+            && let [index] = source.params(region)
             && let Some(id) = source.byte_chunks().iter().position(|c| c.index == *index)
             && M::byte_map(self, block, id)
         {
@@ -1526,8 +1526,8 @@ impl<M: Machine> Selector<'_, M> {
                     then_region,
                     else_region,
                 } => {
-                    let then_params = source.values(source.region(then_region).params);
-                    let else_params = source.values(source.region(else_region).params);
+                    let then_params = source.params(then_region);
+                    let else_params = source.params(else_region);
                     if !then_params.is_empty() || !else_params.is_empty() {
                         return Err(format!(
                             "{} if-arm parameters have no incoming values",
@@ -1568,7 +1568,7 @@ impl<M: Machine> Selector<'_, M> {
                     block = join;
                 }
                 Primitive::Loop { initial, body } => {
-                    let head = self.block(owner, source.values(source.region(body).params));
+                    let head = self.block(owner, source.params(body));
                     self.draft.blocks[head].rounds = rounds::rounds(source, body);
                     let exit = self.result_block(owner, results);
                     self.set_preheaders(exit, flow.preheader, flow.loop_preheader);

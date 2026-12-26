@@ -281,7 +281,7 @@ impl Selector<'_> {
         };
         let owner = owner_of(id);
         self.locals = FrameLayout::of(source, body);
-        let params = source.values(source.region(body).params);
+        let params = source.params(body);
         let in_registers = params.len().min(CALL_REGISTERS.len());
         let entry = self.block(owner, &params[..in_registers]);
         self.blocks[entry].param_specs = CALL_REGISTERS[..in_registers]
@@ -411,7 +411,7 @@ impl Selector<'_> {
                 }
                 Op::Loop { initial, body } => {
                     let owner = self.blocks[block].owner;
-                    let head = self.block(owner, source.values(source.region(body).params));
+                    let head = self.block(owner, source.params(body));
                     let exit = self.block(owner, results);
                     self.jump(block, head, source.values(initial));
                     let flow = Flow {
