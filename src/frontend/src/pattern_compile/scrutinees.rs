@@ -291,69 +291,48 @@ impl Names {
     }
 }
 
+pub(super) fn tested_body(body: d::Body, prelude: &PreludeIds, symbols: &Symbols) -> d::Body {
+    d::Body {
+        bindings: body
+            .bindings
+            .into_iter()
+            .map(|binding| d::Binding {
+                pattern: binding.pattern,
+                value: tested(binding.value, prelude, symbols),
+            })
+            .collect(),
+        result: tested(body.result, prelude, symbols),
+    }
+}
+
 /// Give each pattern test its own branch. Place the bindings in scope for
 /// following tests and the successful arm.
 pub(super) fn tested(expression: Expr, prelude: &PreludeIds, symbols: &Symbols) -> Expr {
-    let Expr {
-        module,
-        span,
-        ty,
-        kind,
-    } = expression;
-    let each = |list: Vec<Expr>| {
-        list.into_iter()
-            .map(|e| tested(e, prelude, symbols))
+    let visit = |part| tested(part, prelude, symbols);
+    let each = |list: Vec<Expr>| list.into_iter().map(visit).collect();
+    let one = |part: Box<Expr>| Box::new(visit(*part));
+    let fields = |fields: Vec<(crate::Symbol, Expr)>| {
+        fields
+            .into_iter()
+            .map(|(name, field)| (name, visit(field)))
             .collect()
     };
-    let one = |e: Box<Expr>| Box::new(tested(*e, prelude, symbols));
-    let kind = match kind {
+    let as_test = |condition: Expr| {
+        let yes = boolean(&condition, true, prelude);
+        let no = boolean(&condition, false, prelude);
+        branched(condition, yes, no, prelude, symbols)
+    };
+    let kind = match expression.kind {
         ExprKind::If(condition, yes, no) => {
-            let yes = tested(*yes, prelude, symbols);
-            let no = tested(*no, prelude, symbols);
-            return branched(*condition, yes, no, prelude, symbols);
+            return branched(*condition, visit(*yes), visit(*no), prelude, symbols);
         }
-        kind @ ExprKind::Is(..) => {
-            let condition = Expr {
-                module,
-                span,
-                ty,
-                kind,
-            };
-            let (yes, no) = (
-                boolean(&condition, true, prelude),
-                boolean(&condition, false, prelude),
-            );
-            return branched(condition, yes, no, prelude, symbols);
-        }
-        kind @ ExprKind::Connective(..) if binds_within(&kind) => {
-            let condition = Expr {
-                module,
-                span,
-                ty,
-                kind,
-            };
-            let (yes, no) = (
-                boolean(&condition, true, prelude),
-                boolean(&condition, false, prelude),
-            );
-            return branched(condition, yes, no, prelude, symbols);
-        }
+        ExprKind::Is(..) => return as_test(expression),
+        ExprKind::Connective(..) if binds(&expression) => return as_test(expression),
         kind @ (ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_)) => kind,
         ExprKind::Construct(constructor, fields) => ExprKind::Construct(constructor, each(fields)),
         ExprKind::List(elements, rest) => ExprKind::List(each(elements), rest.map(one)),
-        ExprKind::Record(fields) => ExprKind::Record(
-            fields
-                .into_iter()
-                .map(|(name, field)| (name, tested(field, prelude, symbols)))
-                .collect(),
-        ),
-        ExprKind::Update(base, fields) => ExprKind::Update(
-            one(base),
-            fields
-                .into_iter()
-                .map(|(name, field)| (name, tested(field, prelude, symbols)))
-                .collect(),
-        ),
+        ExprKind::Record(entries) => ExprKind::Record(fields(entries)),
+        ExprKind::Update(base, entries) => ExprKind::Update(one(base), fields(entries)),
         ExprKind::Tuple(members) => ExprKind::Tuple(each(members)),
         ExprKind::Project(receiver, field) => ExprKind::Project(one(receiver), field),
         ExprKind::DirectCall(key, arguments) => ExprKind::DirectCall(key, each(arguments)),
@@ -369,28 +348,13 @@ pub(super) fn tested(expression: Expr, prelude: &PreludeIds, symbols: &Symbols) 
             arms.into_iter()
                 .map(|arm| d::Arm {
                     rows: arm.rows,
-                    body: tested(arm.body, prelude, symbols),
+                    body: visit(arm.body),
                 })
                 .collect(),
         ),
-        ExprKind::Block(body) => ExprKind::Block(Box::new(d::Body {
-            bindings: body
-                .bindings
-                .into_iter()
-                .map(|binding| d::Binding {
-                    pattern: binding.pattern,
-                    value: tested(binding.value, prelude, symbols),
-                })
-                .collect(),
-            result: tested(body.result, prelude, symbols),
-        })),
+        ExprKind::Block(body) => ExprKind::Block(Box::new(tested_body(*body, prelude, symbols))),
     };
-    Expr {
-        module,
-        span,
-        ty,
-        kind,
-    }
+    Expr { kind, ..expression }
 }
 
 /// The type of an `if` with these branches: a branch that never returns takes
@@ -592,12 +556,6 @@ pub(super) fn guard_tests(guard: Expr) -> Vec<Rc<GuardTest>> {
 pub(super) fn binds(expression: &Expr) -> bool {
     match &expression.kind {
         ExprKind::Is(..) => true,
-        kind => binds_within(kind),
-    }
-}
-
-fn binds_within(kind: &ExprKind) -> bool {
-    match kind {
         ExprKind::Connective(_, left, right) => binds(left) || binds(right),
         _ => false,
     }
