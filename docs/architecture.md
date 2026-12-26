@@ -151,6 +151,20 @@ library and each target's host packages are checked when the compiler is built,
 and stored in it as one snapshot per target. Set `FAUN_LIBRARY` to a directory
 to read them from there instead.
 
+### How does Barb tell that a function adds two numbers?
+
+For a function `f` like [`Nat.add`](../library/nat.fn), Barb tries two
+inputs. It checks that `f(0, y)` returns `y` and that `f(Succ(n), y)` returns
+`Succ(f(n, y))`. The [partial evaluator](../src/barb/src/partial.rs)
+leaves the recursive call in the result so the [arithmetic
+proof](../src/barb/src/arithmetic.rs) can check both arguments. Once the
+proof succeeds, Barb can use addition to check the definition of multiplication.
+
+The same evaluator follows bindings, calls and matches for bit operations
+and list walks. Each proof chooses the values it needs to keep. If the
+evaluator runs out of work or reaches a call it cannot account for,
+Barb leaves the operation unrecognized.
+
 ### Why are floats recognized by a fingerprint?
 
 The compiler can't work out from the code that a routine rounds the way

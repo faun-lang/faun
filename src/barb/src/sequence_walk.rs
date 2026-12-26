@@ -20,7 +20,8 @@ use std::collections::HashMap;
 
 use super::ConstId;
 use super::facts::Operation;
-use super::model::{Atom, Body, CtorId, Expr, ExprId, FnId};
+use super::model::{Arm, Body, CtorId, FnId};
+use super::partial::{self, Branch, Call, Domain};
 use super::program::Program;
 use super::sequence::{self, SequenceConstructors as Sequence};
 use super::{TypeShape, type_shape};
@@ -144,7 +145,6 @@ struct Proof<'a> {
     program: &'a Program,
     id: FnId,
     recognised: Option<&'a Recognised>,
-    locals: Vec<Value>,
     /// The constructor and fields of each value we built or took apart.
     known: HashMap<Value, (CtorId, Vec<Value>)>,
     /// The result of each operation by its operands. The same operation on the
@@ -152,8 +152,6 @@ struct Proof<'a> {
     applied: HashMap<(FnId, Vec<Value>), Value>,
     symbols: u32,
     again: Option<Vec<Value>>,
-    /// Bound the work along each path, including nested matches.
-    remaining: usize,
     heads: Option<ComparedHeads>,
 }
 
@@ -175,15 +173,14 @@ impl Proof<'_> {
         let element = self.fresh();
         let list = self.fresh();
         let mut base = self.clone();
-        base.locals = vec![element, Value::Tag(zero), list];
-        if base.body(body)? != list || base.again.is_some() {
+        let args = vec![element, Value::Tag(zero), list];
+        if base.evaluate(body, args)? != list || base.again.is_some() {
             return None;
         }
         let count = self.fresh();
         let less = self.fresh();
         self.known.insert(count, (succ, vec![less]));
-        self.locals = vec![element, count, list];
-        let Value::Recursed = self.body(body)? else {
+        let Value::Recursed = self.evaluate(body, vec![element, count, list])? else {
             return None;
         };
         let &[same, next, pushed] = self.again.as_deref()? else {
@@ -230,8 +227,7 @@ impl Proof<'_> {
             shape,
             matches!(pair, Pair::Empty | Pair::RightEmpty),
         );
-        self.locals = vec![left, right];
-        let result = self.body(body)?;
+        let result = self.evaluate(body, vec![left, right])?;
         match (result, self.again) {
             (Value::Recursed, Some(args)) if args == rests => Some(result),
             (_, None) => Some(result),
@@ -262,80 +258,18 @@ impl Proof<'_> {
         Value::Opaque(self.symbols)
     }
 
-    fn body(&mut self, body: Body) -> Option<Value> {
-        let depth = self.locals.len();
-        for &binding in self.program.bindings(body.bindings) {
-            let value = self.expr(binding)?;
-            self.locals.push(value);
-        }
-        let value = self.expr(body.tail);
-        self.locals.truncate(depth);
-        value
-    }
-
-    fn local(&self, Atom(local): Atom) -> Value {
-        self.locals[local.index()]
-    }
-
-    fn expr(&mut self, id: ExprId) -> Option<Value> {
-        self.remaining = self.remaining.checked_sub(1)?;
-        let fields = |args| {
-            self.program
-                .atoms(args)
-                .iter()
-                .map(|&a| self.local(a))
-                .collect()
-        };
-        match self.program.expr(id) {
-            Expr::Atom(atom) => Some(self.local(atom)),
-            Expr::Static(id) => Some(Value::Constant(id)),
-            Expr::Con(ctor, args) => {
-                if args.is_empty() {
-                    return Some(Value::Tag(ctor));
-                }
-                let parts = fields(args);
-                let value = self.fresh();
-                self.known.insert(value, (ctor, parts));
-                Some(value)
-            }
-            Expr::Call(callee, args) => self.call(callee, fields(args)),
-            Expr::Match(subject, arms) => self.matched(subject, arms),
-        }
-    }
-
-    fn matched(&mut self, subject: Atom, arms: super::model::Range) -> Option<Value> {
-        let value = self.local(subject);
-        let (ctor, fields) = if let Some(tag) = value.tag(self.program) {
-            (tag, vec![])
-        } else if value == Value::Recursed {
-            return None;
-        } else {
-            self.taken_apart(value, arms)?
-        };
-        let arm = self
-            .program
-            .arms(arms)
-            .iter()
-            .find(|arm| arm.ctor == ctor)?;
-        let depth = self.locals.len();
-        self.locals.extend(fields);
-        let value = self.body(arm.body);
-        self.locals.truncate(depth);
-        value
+    fn evaluate(&mut self, body: Body, args: Vec<Value>) -> Option<Value> {
+        partial::run(self.program, self, body, args, 256, 0)
     }
 
     /// Returns the constructor and fields of an opaque value. If no match has
     /// destructured it before, this only works for a type with one constructor,
     /// whose fields get new symbols.
-    fn taken_apart(
-        &mut self,
-        symbol: Value,
-        arms: super::model::Range,
-    ) -> Option<(CtorId, Vec<Value>)> {
+    fn taken_apart(&mut self, symbol: Value, arms: &[Arm]) -> Option<(CtorId, Vec<Value>)> {
         if let Some(known) = self.known.get(&symbol) {
             return Some(known.clone());
         }
-        let &[arm] = self.program.arms(arms) else {
+        let &[arm] = arms else {
             return None;
         };
         let count = self.program.fields(arm.ctor).len();
@@ -355,37 +289,6 @@ impl Proof<'_> {
         }
         self.known.insert(symbol, (arm.ctor, fields.clone()));
         Some((arm.ctor, fields))
-    }
-
-    fn call(&mut self, callee: FnId, args: Vec<Value>) -> Option<Value> {
-        if callee == self.id {
-            return self
-                .again
-                .replace(args)
-                .is_none()
-                .then_some(Value::Recursed);
-        }
-        let operation = self.recognised?.operation(callee)?;
-        if args.contains(&Value::Recursed) {
-            return None;
-        }
-        if let Some(order) = self.compared(&args) {
-            let decided = match operation {
-                Operation::Equals { yes, no } => {
-                    Some(if order == Ordering::Equal { yes } else { no })
-                }
-                Operation::LessThan { yes, no } => {
-                    Some(if order == Ordering::Less { yes } else { no })
-                }
-                _ => None,
-            };
-            if let Some(ctor) = decided {
-                return Some(Value::Tag(ctor));
-            }
-        }
-        let fresh = self.fresh();
-        let symbol = *self.applied.entry((callee, args)).or_insert(fresh);
-        Some(symbol)
     }
 
     fn compared(&self, args: &[Value]) -> Option<Ordering> {
@@ -410,13 +313,70 @@ impl<'a> Proof<'a> {
             program,
             id,
             recognised,
-            locals: Vec::new(),
             known: HashMap::new(),
             applied: HashMap::new(),
             symbols: 0,
             again: None,
-            remaining: 256,
             heads: None,
         }
+    }
+}
+
+impl Domain for Proof<'_> {
+    type Value = Value;
+
+    fn constant(&mut self, id: ConstId) -> Option<Value> {
+        Some(Value::Constant(id))
+    }
+
+    fn construct(&mut self, ctor: CtorId, fields: Vec<Value>) -> Option<Value> {
+        if fields.is_empty() {
+            return Some(Value::Tag(ctor));
+        }
+        let value = self.fresh();
+        self.known.insert(value, (ctor, fields));
+        Some(value)
+    }
+
+    fn branch(&mut self, value: &Value, arms: &[Arm]) -> Option<Branch<Value>> {
+        if let Some(tag) = value.tag(self.program) {
+            return Some(Branch::Take(tag, vec![]));
+        }
+        if *value == Value::Recursed {
+            return None;
+        }
+        let (ctor, fields) = self.taken_apart(*value, arms)?;
+        Some(Branch::Take(ctor, fields))
+    }
+
+    fn call(&mut self, callee: FnId, args: Vec<Value>, _: usize) -> Option<Call<Value>> {
+        if callee == self.id {
+            return self
+                .again
+                .replace(args)
+                .is_none()
+                .then_some(Call::Return(Value::Recursed));
+        }
+        let operation = self.recognised?.operation(callee)?;
+        if args.contains(&Value::Recursed) {
+            return None;
+        }
+        if let Some(order) = self.compared(&args) {
+            let decided = match operation {
+                Operation::Equals { yes, no } => {
+                    Some(if order == Ordering::Equal { yes } else { no })
+                }
+                Operation::LessThan { yes, no } => {
+                    Some(if order == Ordering::Less { yes } else { no })
+                }
+                _ => None,
+            };
+            if let Some(ctor) = decided {
+                return Some(Call::Return(Value::Tag(ctor)));
+            }
+        }
+        let fresh = self.fresh();
+        let symbol = *self.applied.entry((callee, args)).or_insert(fresh);
+        Some(Call::Return(symbol))
     }
 }

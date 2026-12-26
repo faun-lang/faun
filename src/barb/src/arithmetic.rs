@@ -1,17 +1,18 @@
 //! Recognizes arithmetic and the length of a list from the recursive equations
 //! that define them.
 //!
-//! Each body is first normalized within a budget, which removes aliases and
-//! expands helpers that aren't recursive. A definition that calls one without a
-//! body can't be recognized.
+//! Partially evaluate each side of the recursion on symbolic arguments.
+//! Expand helpers within a budget. Leave the recursive call in the result
+//! so the proof can check its arguments without assuming the operation.
 
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
 
 use super::constant::{ConstantView, Shape};
+use super::partial::{self, Branch, Call, Domain};
 use super::recognised::{Meaning, Recognised};
 use super::shape;
-use super::{Body, CtorId, Expr, FnId, Operation, Program, TypeId, TypeShape, type_shape};
+use super::{Arm, ConstId, CtorId, FnId, Operation, Program, TypeId, TypeShape, type_shape};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Term {
@@ -117,10 +118,10 @@ fn recognise_one(program: &Program, id: FnId, facts: &Recognised) -> Option<Oper
     if a != b {
         return None;
     }
-    let normal = Normal::new(program, id, facts, *a)?;
+    let proof = Equation::new(program, id, facts, *a)?;
     let result = program.function(id).result;
     if result != *a {
-        return comparison(&normal, result);
+        return comparison(&proof, result);
     }
     let (a, b) = (Term::Variable(0), Term::Variable(1));
     for counted in [0, 1] {
@@ -131,8 +132,7 @@ fn recognise_one(program: &Program, id: FnId, facts: &Recognised) -> Option<Oper
                 vec![b.clone(), step]
             }
         };
-        let (Some(base), Some(step)) =
-            (normal.run(args(zero())), normal.run(args(succ(a.clone()))))
+        let (Some(base), Some(step)) = (proof.run(args(zero())), proof.run(args(succ(a.clone()))))
         else {
             continue;
         };
@@ -159,9 +159,9 @@ fn started(
     facts: &Recognised,
     walks: &[Option<Operation>],
 ) -> Option<Operation> {
-    let normal = walk(program, id, facts, 2)?.walking(walks);
+    let equation = walk(program, id, facts, 2)?.walking(walks);
     let (a, b) = (Term::Variable(0), Term::Variable(1));
-    let Term::Walk(op, args) = normal.run(vec![a.clone(), b.clone()])? else {
+    let Term::Walk(op, args) = equation.run(vec![a.clone(), b.clone()])? else {
         return None;
     };
     let one = Term::Number(BigUint::one());
@@ -178,7 +178,7 @@ fn walk<'a>(
     id: FnId,
     facts: &'a Recognised,
     arity: usize,
-) -> Option<Normal<'a>> {
+) -> Option<Equation<'a>> {
     let params = program.params(id);
     let [ty, ..] = params else {
         return None;
@@ -189,19 +189,19 @@ fn walk<'a>(
     {
         return None;
     }
-    Normal::new(program, id, facts, *ty)
+    Equation::new(program, id, facts, *ty)
 }
 
 /// Recognizes a bitwise operation that works through its operands bit by bit.
 /// In every call, the result is `built + place * (a op b)`.
 fn accumulator(program: &Program, id: FnId, facts: &Recognised) -> Option<Operation> {
-    let normal = walk(program, id, facts, 4)?;
+    let equation = walk(program, id, facts, 4)?;
     let [a, b, place, built] = [0, 1, 2, 3].map(Term::Variable);
     let zero_input =
-        canonical(normal.run(vec![zero(), b.clone(), place.clone(), built.clone()])?);
+        canonical(equation.run(vec![zero(), b.clone(), place.clone(), built.clone()])?);
     let zero_output =
-        canonical(normal.run(vec![succ(a.clone()), zero(), place.clone(), built.clone()])?);
-    let bit = halving(&normal)?;
+        canonical(equation.run(vec![succ(a.clone()), zero(), place.clone(), built.clone()])?);
+    let bit = halving(&equation)?;
     let two = Term::Number(BigUint::from(2u8));
     let low = |x: &Term| canonical(known(Operation::Mod, succ(x.clone()), two.clone()));
     let (low_a, low_b) = (low(&a), low(&b));
@@ -230,10 +230,10 @@ fn accumulator(program: &Program, id: FnId, facts: &Recognised) -> Option<Operat
 
 const BITS: [(u8, u8); 4] = [(0, 0), (0, 1), (1, 0), (1, 1)];
 
-fn halving(normal: &Normal<'_>) -> Option<Term> {
+fn halving(equation: &Equation<'_>) -> Option<Term> {
     let [a, b, place, built] = [0, 1, 2, 3].map(Term::Variable);
     let two = Term::Number(BigUint::from(2u8));
-    let Term::Recursive(step) = normal.run(vec![
+    let Term::Recursive(step) = equation.run(vec![
         succ(a.clone()),
         succ(b.clone()),
         place.clone(),
@@ -263,17 +263,18 @@ fn halving(normal: &Normal<'_>) -> Option<Term> {
 /// Recognizes exponentiation by squaring. In every call, the result is
 /// `built * base^exponent`.
 fn exponentiation(program: &Program, id: FnId, facts: &Recognised) -> Option<Operation> {
-    let normal = walk(program, id, facts, 3)?;
+    let equation = walk(program, id, facts, 3)?;
     let [base, exponent, built] = [0, 1, 2].map(Term::Variable);
     let two = Term::Number(BigUint::from(2u8));
     let one = Term::Number(BigUint::one());
     let times = |x: &Term| canonical(known(Operation::Mul, x.clone(), base.clone()));
-    if canonical(normal.run(vec![base.clone(), zero(), built.clone()])?) != built {
+    if canonical(equation.run(vec![base.clone(), zero(), built.clone()])?) != built {
         return None;
     }
     let squared = times(&base);
     let stepped = |e: Term, odd: &[u8]| {
-        let Some(Term::Recursive(step)) = normal.run(vec![base.clone(), e.clone(), built.clone()])
+        let Some(Term::Recursive(step)) =
+            equation.run(vec![base.clone(), e.clone(), built.clone()])
         else {
             return false;
         };
@@ -293,7 +294,7 @@ fn exponentiation(program: &Program, id: FnId, facts: &Recognised) -> Option<Ope
                     }
             })
     };
-    let at_one = canonical(normal.run(vec![base.clone(), one.clone(), built.clone()])?);
+    let at_one = canonical(equation.run(vec![base.clone(), one.clone(), built.clone()])?);
     if at_one != times(&built) && !stepped(one, &[1]) {
         return None;
     }
@@ -449,15 +450,15 @@ pub(super) fn is_length(program: &Program, id: FnId, facts: &Recognised) -> bool
     else {
         return false;
     };
-    let Some(normal) = Normal::new(program, id, facts, program.function(id).result) else {
+    let Some(equation) = Equation::new(program, id, facts, program.function(id).result) else {
         return false;
     };
     let (element, rest) = (Term::Variable(1), Term::Variable(0));
     let mut fields = vec![element.clone(), element];
     fields[recursive] = rest.clone();
     let counts = one_more(Term::Recursive(vec![rest]));
-    normal.run(vec![Term::Constructor(empty, vec![])]) == Some(zero())
-        && normal
+    equation.run(vec![Term::Constructor(empty, vec![])]) == Some(zero())
+        && equation
             .run(vec![Term::Constructor(push, fields)])
             .is_some_and(|step| counts.contains(&step))
 }
@@ -468,19 +469,19 @@ pub(super) fn is_conversion(program: &Program, id: FnId, facts: &Recognised) -> 
     let (&[from], to) = (program.params(id), program.function(id).result) else {
         return false;
     };
-    let (Some(normal), Some(result)) = (
-        Normal::new(program, id, facts, from),
+    let (Some(equation), Some(result)) = (
+        Equation::new(program, id, facts, from),
         natural(program, to).filter(|_| from != to),
     ) else {
         return false;
     };
-    let normal = Normal {
+    let equation = Equation {
         result: Some(result),
-        ..normal
+        ..equation
     };
     let converted = Term::Recursive(vec![Term::Variable(0)]);
-    normal.run(vec![zero()]) == Some(zero())
-        && normal
+    equation.run(vec![zero()]) == Some(zero())
+        && equation
             .run(vec![succ(Term::Variable(0))])
             .is_some_and(|step| one_more(converted).contains(&step))
 }
@@ -507,27 +508,27 @@ pub(super) fn recognise_columns(
     if a != b || program.function(id).result != *a {
         return None;
     }
-    let normal = Normal::new(program, id, facts, *a)?;
+    let equation = Equation::new(program, id, facts, *a)?;
     let (a, b) = (Term::Variable(0), Term::Variable(1));
-    let at = |x, y| normal.run(vec![x, y]);
+    let at = |x, y| equation.run(vec![x, y]);
     if at(zero(), b.clone()) == Some(zero())
         && at(succ(a.clone()), zero()) == Some(succ(a.clone()))
         && at(succ(a.clone()), succ(b.clone())) == Some(recur(a, b))
     {
         return Some(Operation::Monus);
     }
-    division(&normal)
+    division(&equation)
 }
 
-fn division(normal: &Normal<'_>) -> Option<Operation> {
+fn division(equation: &Equation<'_>) -> Option<Operation> {
     let (a, b) = (Term::Variable(0), Term::Variable(1));
-    let at = |x, y| normal.run(vec![x, y]);
+    let at = |x, y| equation.run(vec![x, y]);
     if at(zero(), zero()) != Some(zero()) || at(zero(), succ(b.clone())) != Some(zero()) {
         return None;
     }
     let base = at(succ(a.clone()), zero())?;
     let step = at(succ(a.clone()), succ(b.clone()))?;
-    for (_, meaning) in normal.facts.iter() {
+    for (_, meaning) in equation.facts.iter() {
         let Meaning::Arithmetic(equality @ Operation::Equals { yes, no }) = meaning else {
             continue;
         };
@@ -550,26 +551,26 @@ fn division(normal: &Normal<'_>) -> Option<Operation> {
     None
 }
 
-fn comparison(normal: &Normal<'_>, result: TypeId) -> Option<Operation> {
-    let ctors = normal.program.ctors(result);
+fn comparison(equation: &Equation<'_>, result: TypeId) -> Option<Operation> {
+    let ctors = equation.program.ctors(result);
     if ctors.len() != 2
         || ctors
             .iter()
-            .any(|c| !normal.program.types_of(c.fields).is_empty())
+            .any(|c| !equation.program.types_of(c.fields).is_empty())
     {
         return None;
     }
     let (a, b) = (Term::Variable(0), Term::Variable(1));
-    let zz = normal.run(vec![zero(), zero()])?;
-    let zs = normal.run(vec![zero(), succ(b.clone())])?;
-    let sz = normal.run(vec![succ(a.clone()), zero()])?;
-    let ss = normal.run(vec![succ(a.clone()), succ(b.clone())])?;
+    let zz = equation.run(vec![zero(), zero()])?;
+    let zs = equation.run(vec![zero(), succ(b.clone())])?;
+    let sz = equation.run(vec![succ(a.clone()), zero()])?;
+    let ss = equation.run(vec![succ(a.clone()), succ(b.clone())])?;
     if ss != recur(a, b) {
         return None;
     }
     for yes_tag in 0..2 {
-        let yes = normal.program.ctor_at(result, yes_tag);
-        let no = normal.program.ctor_at(result, 1 - yes_tag);
+        let yes = equation.program.ctor_at(result, yes_tag);
+        let no = equation.program.ctor_at(result, 1 - yes_tag);
         if zz == tag(yes) && zs == tag(no) && sz == tag(no) {
             return Some(Operation::Equals { yes, no });
         }
@@ -580,7 +581,8 @@ fn comparison(normal: &Normal<'_>, result: TypeId) -> Option<Operation> {
     None
 }
 
-struct Normal<'a> {
+#[derive(Clone, Copy)]
+struct Equation<'a> {
     program: &'a Program,
     id: FnId,
     facts: &'a Recognised,
@@ -591,7 +593,7 @@ struct Normal<'a> {
     /// natural type.
     result: Option<(CtorId, CtorId)>,
 }
-impl<'a> Normal<'a> {
+impl<'a> Equation<'a> {
     fn new(program: &'a Program, id: FnId, facts: &'a Recognised, ty: TypeId) -> Option<Self> {
         let (nil, cons) = natural(program, ty)?;
         Some(Self {
@@ -617,63 +619,46 @@ impl<'a> Normal<'a> {
         Self { walks, ..self }
     }
 
-    /// The budget bounds normalization of expanded helper calls.
-    fn run(&self, mut args: Vec<Term>) -> Option<Term> {
-        self.body(self.program.function(self.id).body()?, &mut args, &mut 1024)
+    fn run(mut self, args: Vec<Term>) -> Option<Term> {
+        let body = self.program.function(self.id).body()?;
+        partial::run(self.program, &mut self, body, args, 1024, 64)
     }
-    fn body(&self, body: Body, locals: &mut Vec<Term>, fuel: &mut u32) -> Option<Term> {
-        let mark = locals.len();
-        let result = self.bound(body, locals, fuel);
-        locals.truncate(mark);
-        result
-    }
-    fn bound(&self, body: Body, locals: &mut Vec<Term>, fuel: &mut u32) -> Option<Term> {
-        for &binding in self.program.bindings(body.bindings) {
-            let bound = self.expr(binding, locals, fuel)?;
-            locals.push(bound);
-        }
-        self.expr(body.tail, locals, fuel)
-    }
-    fn expr(&self, id: super::ExprId, locals: &mut Vec<Term>, fuel: &mut u32) -> Option<Term> {
-        *fuel = fuel.checked_sub(1)?;
-        let mut args = |range| {
-            self.program
-                .atoms(range)
-                .iter()
-                .map(|a| copied(&locals[a.0.index()], fuel))
-                .collect::<Option<Vec<_>>>()
-        };
-        match self.program.expr(id) {
-            Expr::Atom(a) => copied(&locals[a.0.index()], fuel),
-            Expr::Static(value) => self.constant(value),
-            Expr::Con(ctor, fields) => {
-                let mut fields = args(fields)?;
-                Some(if self.is_zero(ctor) {
-                    zero()
-                } else if self.is_successor(ctor) {
-                    succ(fields.remove(0))
-                } else {
-                    Term::Constructor(ctor, fields)
-                })
-            }
-            Expr::Call(called, fields) => {
-                let mut fields = args(fields)?;
-                if called == self.id {
-                    return Some(Term::Recursive(fields));
-                }
-                if let Some(op) = self.facts.operation(called) {
-                    return Some(Term::Known(op, fields));
-                }
-                if let Some(Some(op)) = self.walks.get(called.index()) {
-                    return Some(Term::Walk(*op, fields));
-                }
-                self.body(self.program.function(called).body()?, &mut fields, fuel)
-            }
-            Expr::Match(value, arms) => self.branch(value.0.index(), arms, locals, fuel),
-        }
+}
+
+impl Domain for Equation<'_> {
+    type Value = Term;
+
+    fn read(value: &Term, remaining: &mut usize) -> Option<Term> {
+        paid(value, remaining)?;
+        Some(value.clone())
     }
 
-    fn constant(&self, value: super::ConstId) -> Option<Term> {
+    fn construct(&mut self, ctor: CtorId, mut fields: Vec<Term>) -> Option<Term> {
+        Some(if self.is_zero(ctor) {
+            zero()
+        } else if self.is_successor(ctor) {
+            succ(fields.remove(0))
+        } else {
+            Term::Constructor(ctor, fields)
+        })
+    }
+
+    fn call(&mut self, called: FnId, fields: Vec<Term>, _: usize) -> Option<Call<Term>> {
+        // A recursive edge is the unknown in the equation, even when
+        // all its arguments are constants.
+        let value = if called == self.id {
+            Term::Recursive(fields)
+        } else if let Some(op) = self.facts.operation(called) {
+            Term::Known(op, fields)
+        } else if let Some(Some(op)) = self.walks.get(called.index()) {
+            Term::Walk(*op, fields)
+        } else {
+            return Some(Call::Expand(fields));
+        };
+        Some(Call::Return(value))
+    }
+
+    fn constant(&mut self, value: ConstId) -> Option<Term> {
         let value = self.program.constant(value);
         match value.view() {
             ConstantView::Natural(n) => Some(Term::Number(n.to_biguint())),
@@ -690,63 +675,26 @@ impl<'a> Normal<'a> {
         }
     }
 
-    fn branch(
-        &self,
-        value: usize,
-        arms: super::Range,
-        locals: &mut Vec<Term>,
-        fuel: &mut u32,
-    ) -> Option<Term> {
-        let (case, fields) = match &locals[value] {
-            Term::Number(n) if n.is_zero() => (Case::Zero, vec![]),
-            Term::Number(n) => (Case::Successor, vec![Term::Number(n - BigUint::one())]),
-            Term::Succ(n) => (Case::Successor, vec![*n.clone()]),
-            Term::Constructor(ctor, fields) => (Case::Constructor(*ctor), fields.clone()),
-            _ => return self.choices(value, arms, locals, fuel),
+    fn branch(&mut self, value: &Term, arms: &[Arm]) -> Option<Branch<Term>> {
+        let successor = || {
+            arms.iter()
+                .find(|a| self.is_successor(a.ctor))
+                .map(|a| a.ctor)
         };
-        let arm = self.program.arms(arms).iter().find(|arm| match case {
-            Case::Zero => self.is_zero(arm.ctor),
-            Case::Successor => self.is_successor(arm.ctor),
-            Case::Constructor(ctor) => arm.ctor == ctor,
-        })?;
-        let mark = locals.len();
-        locals.extend(fields);
-        let result = self.body(arm.body, locals, fuel);
-        locals.truncate(mark);
-        result
-    }
-
-    /// Only enums can be normalized without a known scrutinee.
-    fn choices(
-        &self,
-        value: usize,
-        arms: super::Range,
-        locals: &mut Vec<Term>,
-        fuel: &mut u32,
-    ) -> Option<Term> {
-        let mut choices = Vec::new();
-        for arm in self.program.arms(arms) {
-            if !self.program.fields(arm.ctor).is_empty() {
-                return None;
+        let (ctor, fields) = match value {
+            Term::Number(n) if n.is_zero() => {
+                (arms.iter().find(|a| self.is_zero(a.ctor))?.ctor, vec![])
             }
-            choices.push((arm.ctor, self.body(arm.body, locals, fuel)?));
-        }
-        Some(Term::Match(Box::new(locals[value].clone()), choices))
+            Term::Number(n) => (successor()?, vec![Term::Number(n - BigUint::one())]),
+            Term::Succ(n) => (successor()?, vec![*n.clone()]),
+            Term::Constructor(ctor, fields) => (*ctor, fields.clone()),
+            _ => return Some(Branch::Cases(Term::Match)),
+        };
+        Some(Branch::Take(ctor, fields))
     }
 }
 
-enum Case {
-    Zero,
-    Successor,
-    Constructor(CtorId),
-}
-
-fn copied(term: &Term, fuel: &mut u32) -> Option<Term> {
-    paid(term, fuel)?;
-    Some(term.clone())
-}
-
-fn paid(term: &Term, fuel: &mut u32) -> Option<()> {
+fn paid(term: &Term, fuel: &mut usize) -> Option<()> {
     *fuel = fuel.checked_sub(1)?;
     match term {
         Term::Variable(_) | Term::Number(_) => Some(()),
