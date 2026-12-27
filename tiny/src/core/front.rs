@@ -229,26 +229,33 @@ impl<'a> Front<'a, '_> {
             if self.instances[self.frame.id].def == def {
                 return self.recursive(args);
             }
-            let initial = &mut self.instances[first];
-            if &self.args[initial.args()] == args {
-                return Some((first, initial.result));
-            }
-            if initial.args().len() != args.len() {
+            let initial = &self.instances[first];
+            let prior = &self.args[initial.args()];
+            if prior.len() != args.len() {
                 return self.register(id, def, args);
             }
-            // Each suffix has a number. The first argument completes the key.
-            let (head, tail) = args.split_first()?;
-            let mut suffix = 0;
-            for &arg in tail.iter().rev() {
-                let next = u32::try_from(self.extra.len() + 1).ok()?;
+            let Some(last) = args.iter().zip(prior).rposition(|(a, b)| a != b) else {
+                return Some((first, initial.result));
+            };
+            // A signature may still coerce an argument while checking a callback.
+            let last = if self.definition(def).1.signature == 0 {
+                last
+            } else {
+                args.len() - 1
+            };
+            // Suffixes matching the first instance use the position of the last difference.
+            let mut suffix = u32::try_from(last).ok()?;
+            for &arg in args[1..=last].iter().rev() {
+                let next = u32::try_from(self.extra.len() + args.len()).ok()?;
                 suffix = *self.extra.entry((def, suffix, arg)).or_insert(next);
             }
-            let slot = self.extra.entry((def, suffix, *head));
+            let slot = self.extra.entry((def, suffix, args[0]));
             let old = wide(*slot.or_insert(id.try_into().ok()?));
             if old != id {
                 return Some((old, self.instances[old].result));
             }
             // Unresolved results in a mutual cycle can keep creating fresh keys.
+            let initial = &mut self.instances[first];
             if initial.state & !STARTED < 256 {
                 initial.state += 1;
             } else if args.iter().any(|a| matches!(a, Arg::Data(t) if *t > DATA)) {

@@ -451,23 +451,23 @@ impl<'a> Front<'a, '_> {
             return self.types.fail(format!("unknown name {name}"));
         };
         match arg {
-            Arg::Data(t) => {
-                if self.data.is_some() && self.ssa.loops != 0 {
-                    let ty = self.types.root(t);
-                    if ty == DATA || ty > crate::check::LAST {
-                        return self
-                            .types
-                            .fail("cannot capture an owned value in a list callback");
-                    }
-                }
-                if self.types.root(t) == FLAGS {
-                    self.flags |= 1u128.checked_shl(u32::try_from(v).ok()?)?;
-                }
-                Some((v, t))
-            }
+            Arg::Data(t) => self.local_value(t, v),
             Arg::Callback(def) => self.call(def, None, next),
             Arg::Pair(..) => unreachable!("pair parameters are bound as locals"),
         }
+    }
+
+    fn local_value(&mut self, t: Ty, v: usize) -> Option<Value> {
+        let ty = self.types.root(t);
+        if self.data.is_some() && self.ssa.loops != 0 && (ty == DATA || ty > crate::check::LAST) {
+            return self
+                .types
+                .fail("cannot capture an owned value in a list callback");
+        }
+        if ty == FLAGS {
+            self.flags |= 1u128.checked_shl(u32::try_from(v).ok()?)?;
+        }
+        Some((v, t))
     }
 
     // A specialized callback is known statically. Only its free variables travel
@@ -513,16 +513,19 @@ impl<'a> Front<'a, '_> {
             return self.lambda();
         }
         let f = &self.frame;
-        if self.kind() == Ident
+        let value = if self.kind() == Ident
             && matches!(f.file.tokens[f.at + 1].kind, Comma | RParen)
-            && let Some((arg @ Arg::Callback(_), slot)) =
-                self.lookup(f.file.tokens[f.at].text(f.file.source))
+            && let Some((arg, slot)) = self.lookup(f.file.tokens[f.at].text(f.file.source))
         {
             self.frame.at += 1;
-            self.inputs.extend(slot..slot + self.slots(arg));
-            return Some(arg);
-        }
-        let value = self.expr(next)?;
+            let Arg::Data(t) = arg else {
+                self.inputs.extend(slot..slot + self.slots(arg));
+                return Some(arg);
+            };
+            self.local_value(t, slot)?
+        } else {
+            self.expr(next)?
+        };
         // An argument's representation is part of the callee's specialization.
         if self.types.root(value.1) > crate::check::LAST
             && let Some((id, _)) = self.ssa.call_args(value.0)
