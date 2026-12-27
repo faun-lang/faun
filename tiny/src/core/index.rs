@@ -408,7 +408,6 @@ impl<'a> Index<'a> {
         for &(start, end, n) in entry.lambdas {
             file.lambda(start.into(), end.into(), n.into());
         }
-        file.defs[1..].sort_unstable_by_key(|d| d.start);
         Some(file)
     }
 

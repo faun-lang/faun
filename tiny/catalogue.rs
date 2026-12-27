@@ -76,6 +76,7 @@ fn fields(owner: &str, name: &str, tree: &Tree, def: &Definition, rules: &Rules)
         }
         offset += clause.span.end - start + 1;
     }
+    cost.lambdas.sort_unstable();
     let op = rules.ops.get(&(owner, name));
     let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op:?})"));
     format!(
