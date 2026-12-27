@@ -1,0 +1,39 @@
+Tally : [None, More(Tally)].(
+  combine : (Tally, Tally) -> Tally
+  combine(None, y) -> y
+  combine(More(x), y) -> More(combine(x, y))
+
+  add : (Tally, Tally) -> Tally
+  add(None, y) -> y
+  add(More(x), y) -> More(x + y)
+
+  mul : (Tally, Tally) -> Tally
+  mul(None, _) -> None
+  mul(More(x), y) -> y + x * y
+
+  sub : (Tally, Tally) -> Tally
+  sub(None, _) -> None
+  sub(x, None) -> x
+  sub(More(x), More(y)) -> x - y
+
+  amount : Tally -> Nat
+  amount(None) -> 0
+  amount(More(x)) -> 1 + amount(x)
+
+  of_nat : Nat -> Tally
+  of_nat(n) -> n.times(None, |a| More(a))
+
+  repeat : (Tally, a, a -> a) -> a
+  repeat(None, value, _) -> value
+  repeat(More(x), value, f) -> repeat(x, f(value), f)
+
+  same : Tally -> Tally
+  same(x) -> x
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(10)
+  x = Tally.of_nat(n)
+  y = More(More(None))
+  "${x.combine(y).amount()} ${(x * y + y).amount()} ${(y - x).amount()} ${x.repeat(3, |v| v + 5)}"
+))
