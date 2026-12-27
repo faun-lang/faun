@@ -684,34 +684,46 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if eager && id == fresh {
             self.force(id)?;
         }
-        // Inline small array readers. A call inside a loop otherwise saves
-        // every live register for each element.
+        // Inline short numeric callbacks while a loop exit is still open.
         if DIRECT
-            && self.depth == 0
+            && self.depth < 2
             && id != self.frame.id
+            && !self.captures.contains_key(&def)
             && self.data.is_none()
             && matches!(self.types.root(t), INT | U64 | F64)
             && args
                 .iter()
                 .all(|a| matches!(a, Arg::Data(INT | U64 | F64 | WORDS..=LONGS)))
-            && args.iter().any(|a| matches!(a, Arg::Data(WORDS..=LONGS)))
+            && self
+                .ssa
+                .blocks
+                .iter()
+                .rev()
+                .any(|b| matches!(b.end, crate::End::Branch(_, _, 0)))
         {
             let (file, d) = self.definition(def);
+            let lambda = file.tokens[d.start].kind == Bar;
             if d.end - d.start <= 32
-                && d.signature != 0
-                && file.tokens[d.start + 2 * arity + 2].kind == Arrow
+                && (lambda
+                    || d.signature != 0 && file.tokens[d.start + 2 * arity + 2].kind == Arrow)
                 && !file.tokens[d.start..d.end]
                     .iter()
                     .any(|t| t.kind == Kind::KwReturn)
             {
                 let caller = self.frame;
-                self.frame = super::Frame::new(file, d.start + 2, id, self.locals.len(), 0);
+                let at = d.start + if lambda { 1 } else { 2 };
+                self.frame = super::Frame::new(file, at, id, self.locals.len(), 0);
                 let start = self.instances[id].args.start;
                 for (p, &slot) in values.iter().enumerate() {
                     self.local(p, self.args[start + p], slot)?;
                 }
                 self.depth += 1;
-                let v = self.body(d.end, next)?;
+                let v = if lambda {
+                    self.take(Bar)?;
+                    self.expr(0, next)?
+                } else {
+                    self.body(d.end, next)?
+                };
                 self.depth -= 1;
                 self.locals.truncate(self.frame.base);
                 self.frame = caller;
@@ -738,6 +750,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 .rev()
                 .find(|p| p.1 == callback)?;
             values.extend(slot..slot + count);
+        }
+        if DIRECT && self.consumes(id) {
+            values[0] = self.copy_list(values[0]);
         }
         let v = self.emit(Expr::Resolved(id, values));
         if DIRECT && self.types.root(t) == crate::check::PAIR {
