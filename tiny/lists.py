@@ -151,3 +151,6 @@ step(x, n) -> (
 shift : (Pair, Nat) -> Pair
 shift(pair, i) -> {a: pair.b, b: pair.a.map(|x| x + i)}
 ''')
+    check(stock, tiny, '''xs = List.range(n).map(|i| i - 7)
+  ys = List.range(n).map(|i| Int.of_nat(i) - 7)
+  "${xs.sum()} ${ys.sum()} ${n - 7} ${Int.of_nat(n) - 7}"''')

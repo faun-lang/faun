@@ -1,7 +1,9 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Length::Local, Value};
 use crate::check::Ty;
-use crate::check::{BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, PAIR, RANGE, RECORD, U64, WORDS};
+use crate::check::{
+    BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, NAT, PAIR, RANGE, RECORD, U64, WORDS,
+};
 use crate::native::{ARG_NAT, REPEAT};
 use crate::standard::ty;
 use crate::{
@@ -18,7 +20,8 @@ pub(super) const ARRAY: usize = ARG_NAT + 17;
 
 pub(super) fn item(t: Ty) -> Option<Ty> {
     match t {
-        RANGE | WORDS | INT => Some(INT),
+        RANGE => Some(NAT),
+        WORDS | NAT | INT => Some(INT),
         DOUBLES => Some(F64),
         LONGS => Some(U64),
         _ => None,
@@ -26,7 +29,7 @@ pub(super) fn item(t: Ty) -> Option<Ty> {
 }
 pub(super) fn list_of(t: Ty) -> Option<Ty> {
     match t {
-        INT => Some(WORDS),
+        INT | NAT => Some(WORDS),
         F64 => Some(DOUBLES),
         U64 => Some(LONGS),
         _ => None,
@@ -86,7 +89,7 @@ impl Front<'_, '_> {
                 self.ssa.call(ARG_NAT + 21, &[list, i, j])
             } else {
                 let (x, u) = self.expr(next)?;
-                (self.types.common(ty, u)? == ty).then_some(())?;
+                (list_of(self.types.common(ty, u)?)? == t).then_some(())?;
                 let list = self.copy_list(v);
                 self.ssa.call(ARG_NAT + 22, &[list, x])
             };
@@ -95,7 +98,7 @@ impl Front<'_, '_> {
         }
         let mut bound = if t == EMPTY {
             self.ssa.bind(Inst::Num(0))
-        } else if matches!(t, RANGE | INT) {
+        } else if matches!(t, RANGE | INT | NAT) {
             v
         } else {
             self.bound(v)
@@ -107,13 +110,15 @@ impl Front<'_, '_> {
             op = self.method(ty::LIST)?;
         }
         let times = op == Times;
-        if times != (t == INT) || (indexed && !matches!(op, Map | Map2 | Fold | FlatMap | KeepIf)) {
+        if times != matches!(t, INT | NAT)
+            || (indexed && !matches!(op, Map | Map2 | Fold | FlatMap | KeepIf))
+        {
             return None;
         }
         if matches!(op, Size | IsEmpty) {
             self.end_args()?;
             if op == Size {
-                return Some((bound, INT));
+                return Some((bound, NAT));
             }
             let zero = self.ssa.bind(Inst::Num(0));
             return Some((self.ssa.binary(Bin::Eq, bound, zero), BOOL));
@@ -130,7 +135,7 @@ impl Front<'_, '_> {
             self.end_args()?;
             self.expect_method(ty::RESULT, OkOr)?;
             let (fallback, u) = self.expr(next)?;
-            if self.types.common(ty, u)? != ty {
+            if list_of(self.types.common(ty, u)?)? != list_of(ty)? {
                 return None;
             }
             self.end_args()?;
@@ -194,13 +199,13 @@ impl Front<'_, '_> {
         } else {
             (i + 1, a.1)
         };
-        let mut x = if matches!(t, RANGE | INT | EMPTY) {
-            (i, INT)
+        let mut x = if matches!(t, RANGE | INT | NAT | EMPTY) {
+            (i, NAT)
         } else {
             (self.ssa.read(v, i), ty)
         };
         if indexed {
-            x = self.pair((i, INT), x)?;
+            x = self.pair((i, NAT), x)?;
         }
         if matches!(op, Map | KeepIf | Sum) {
             let mut filters = Vec::new();

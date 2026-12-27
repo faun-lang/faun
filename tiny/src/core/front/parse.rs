@@ -4,7 +4,7 @@ use super::{
 use crate::standard::ty;
 use crate::{
     Inst,
-    check::{F64, FLAGS, LONGS, RANGE, Ty, U64, WORDS},
+    check::{F64, FLAGS, LONGS, NAT, RANGE, Ty, U64, WORDS},
     facts::Op,
     lower, wide,
 };
@@ -680,7 +680,7 @@ impl<'a> Front<'a, '_> {
             && args
                 .iter()
                 .enumerate()
-                .all(|(j, a)| j == i || matches!(a, Arg::Data(INT | U64 | F64 | BOOL)))
+                .all(|(j, a)| j == i || matches!(a, Arg::Data(INT | NAT | U64 | F64 | BOOL)))
             && !self.definition(target).1.matched
         {
             // Captures travel after the ordinary parameters of a direct call.
@@ -727,10 +727,10 @@ impl<'a> Front<'a, '_> {
                 .get(def.index())
                 .is_none_or(|c| c.0.is_empty())
             && self.data.is_none()
-            && matches!(self.types.root(t), INT | U64 | F64)
+            && matches!(self.types.root(t), INT | NAT | U64 | F64)
             && args
                 .iter()
-                .all(|a| matches!(a, Arg::Data(INT | U64 | F64 | WORDS..=LONGS)));
+                .all(|a| matches!(a, Arg::Data(INT | NAT | U64 | F64 | WORDS..=LONGS)));
         if !spill.is_empty() {
             self.spill = spill;
         }
@@ -843,7 +843,7 @@ impl<'a> Front<'a, '_> {
             self.types.unify(a.1, INT)?;
             return match op {
                 Op::Wrap => Some((a.0, U64)),
-                Op::OfNat => Some(a),
+                Op::OfNat => Some((a.0, INT)),
                 Op::Round => Some((self.ssa.binary(Bin::Float, a.0, a.0), F64)),
                 _ => None,
             };
@@ -882,7 +882,7 @@ impl<'a> Front<'a, '_> {
         self.take(CallParen)?;
         let ty = self.types.root(t);
         let owner = match ty {
-            INT => ty::NAT,
+            INT | NAT => ty::NAT,
             BOOL => ty::BOOL,
             U64 => ty::U64,
             F64 => ty::F64,
@@ -895,7 +895,8 @@ impl<'a> Front<'a, '_> {
         };
         let result = match op {
             Times => return self.sequence_call((v, ty), Times, next),
-            ToNat | OfNat => (v, INT),
+            ToNat => (v, NAT),
+            OfNat => (v, INT),
             Op::IntegerPart => {
                 self.end_args()?;
                 let natural = self.peek_method(ty::RESULT) == Some(Op::TryMap);
@@ -1076,7 +1077,7 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         self.remaining -= 1;
         let f = &mut *self.front;
         let rhs = |f: &mut Front<'_, '_>| infix.right(&mut Reader::new(f, self.next).ok_or(())?);
-        if matches!(op, Bin::And | Bin::Or) && !matches!(f.types.root(left.1), INT | U64) {
+        if matches!(op, Bin::And | Bin::Or) && !matches!(f.types.root(left.1), INT | NAT | U64) {
             f.types.unify(left.1, BOOL).ok_or(())?;
             let yes = f.start();
             let (a, no, b) = if op == Bin::Or {
@@ -1092,6 +1093,9 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             return f.peano_binary(op, left, b).ok_or(());
         }
         let (op, ty) = f.types.binary(op, left.1, b.1).ok_or(())?;
+        if op == Bin::Sub && ty == NAT {
+            return Ok((f.natural_arithmetic(Op::Sub, left.0, b.0).ok_or(())?, NAT));
+        }
         Ok((f.ssa.binary(op, left.0, b.0), ty))
     }
 }

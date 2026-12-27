@@ -14,7 +14,7 @@ mod reduce;
 mod tree;
 mod update;
 
-use super::check::{BOOL, DATA, EMPTY, INT, LAST, LONGS, PAIR, Types, U64, WORDS};
+use super::check::{BOOL, DATA, EMPTY, INT, LAST, LONGS, NAT, PAIR, Types, U64, WORDS};
 use super::index::{Def, DefId, Index, Type};
 use super::{Bin, Ssa};
 use crate::{check::Ty, wide};
@@ -350,7 +350,7 @@ impl<'a> Front<'a, '_> {
             let arg = &mut self.args[self.instances[id].args().start + p];
             match (*arg, ty) {
                 (Arg::Data(t), Type::Data(u))
-                    if matches!((t, Ty::from(u)), (INT, U64) | (EMPTY, WORDS..=LONGS)) =>
+                    if matches!((t, Ty::from(u)), (INT | NAT, U64) | (EMPTY, WORDS..=LONGS)) =>
                 {
                     *arg = Arg::Data(u.into())
                 }

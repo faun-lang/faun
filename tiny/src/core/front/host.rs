@@ -3,7 +3,7 @@
 use super::{EXPR_DEPTH, Front, INT, Value};
 use crate::Inst;
 use crate::check::Ty;
-use crate::check::{BOOL, F64, U64};
+use crate::check::{BOOL, F64, NAT, U64};
 use crate::facts::Op;
 use crate::native::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT};
 use crate::standard::ty;
@@ -111,7 +111,7 @@ impl Front<'_, '_> {
         self.expect_method(ty::RESULT, Op::OkOr)?;
         let default = self.typed(INT, next)?;
         self.end_args()?;
-        Some((self.ssa.call(ARG_NAT, &[index, default]), INT))
+        Some((self.ssa.call(ARG_NAT, &[index, default]), NAT))
     }
 
     pub(super) fn typed(&mut self, ty: Ty, next: u16) -> Option<usize> {

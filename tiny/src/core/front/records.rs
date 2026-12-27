@@ -22,7 +22,7 @@ impl<'a> Front<'a, '_> {
                 self.frame.at -= 1; // A shorthand field reads the local of the same name.
             }
             let (v, t) = self.expr(next)?;
-            if !(fields[i].1 == U64 && t == INT) {
+            if !(fields[i].1 == U64 && matches!(t, INT | crate::check::NAT)) {
                 self.types.unify(fields[i].1, t)?;
             }
             if values[i].replace(v).is_some() {

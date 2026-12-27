@@ -7,6 +7,7 @@ pub(super) const INT: Ty = 0;
 pub(super) const BOOL: Ty = 1;
 pub(super) const U64: Ty = 2;
 pub(super) const RANGE: Ty = 3;
+pub(super) const NAT: Ty = 4;
 pub(super) const FLAGS: Ty = 5;
 pub(super) const FOUND: Ty = 6;
 pub(super) const DATA: Ty = 7;
@@ -70,6 +71,7 @@ impl Types {
         let b = self.root(b);
         if a != b {
             match a.max(b) {
+                NAT if a.min(b) == INT => (),
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),
                 NATURAL => return self.fail("expected the local natural type"),
@@ -94,7 +96,7 @@ impl Types {
 
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
-            INT | BOOL | U64 | F64 | FOUND | NATURAL => (),
+            INT | NAT | BOOL | U64 | F64 | FOUND | NATURAL => (),
             WORDS..=LONGS | EMPTY if lists => (),
             RANGE..=DATA | WORDS..=RECORD => return self.fail("expected a scalar value"),
             _ => self.scalars.push((ty, lists)),
@@ -122,7 +124,10 @@ impl Types {
         if matches!((a, b), (EMPTY, WORDS..=LONGS) | (WORDS..=LONGS, EMPTY)) {
             return Some(a.min(b));
         }
-        if matches!((a, b), (U64, INT) | (INT, U64)) {
+        if matches!((a, b), (INT, NAT) | (NAT, INT)) {
+            return Some(NAT);
+        }
+        if matches!((a, b), (U64, INT | NAT) | (INT | NAT, U64)) {
             return Some(U64);
         }
         if a != b {
@@ -164,6 +169,8 @@ impl Types {
                 _ => op,
             };
             (unsigned, U64)
+        } else if operand == NAT {
+            (op, NAT)
         } else {
             self.unify(operand, INT)?;
             (op, INT)
