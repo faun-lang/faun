@@ -45,6 +45,28 @@ def reject(tiny, expr):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    change = """change : (List(Nat), Nat) -> List(Nat)
+change(xs, n) -> xs.swap(0, n).append(n)
+"""
+    check(stock, tiny, '''xs = [1, 2, 3]
+  ys = change(xs, n)
+  zs = change(xs, 1)
+  if n == 2 then "${xs.first().ok_or(0)} ${ys.first().ok_or(0)}"
+  else "${xs.sum()} ${ys.sum()} ${zs.sum()} ${ys.first().ok_or(0)}"''', change)
+    check(stock, tiny, '''xs = [1, 2, 3]
+  sizes = List.range(n).map(|i| change(xs, i).size())
+  (a, b) = 3.times((xs, xs), |(a, b)| (change(a, 1), b))
+  "${a.sum()} ${b.sum()} ${xs.sum()} ${sizes.sum()}"''', change)
+    check(stock, tiny, '''xs = [1, 2]
+  alias = if n == 0 then xs else [4, 5]
+  ys = change(xs, 1)
+  "${alias.first().ok_or(0)} ${ys.first().ok_or(0)} ${alias.size()}"''', change)
+    check(stock, tiny, '''(a, b) = 4.times(([], []), |(xs, _)| (
+    ys = change(xs, n)
+    (ys, ys)
+  ))
+  zs = change(a, 1)
+  "${zs.sum()} ${b.sum()} ${b.size()}"''', change)
     check(stock, tiny, '''xs = List.range(n).map(|x| x + 2)
   (state, ys) = xs.map_with_state(3, |s, x| (s + x, s * 2 + x))
   a = xs.any(|x| x > 10)

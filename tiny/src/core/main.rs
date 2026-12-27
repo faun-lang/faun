@@ -93,6 +93,7 @@ pub(crate) struct Ssa {
     arity: usize,
     values: usize,
     blocks: Vec<Block>,
+    copies: bool,
     spare: Vec<Vec<(usize, Inst)>>,
 }
 #[derive(Debug)]

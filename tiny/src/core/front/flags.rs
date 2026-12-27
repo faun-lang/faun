@@ -3,7 +3,7 @@ use super::{BOOL, Front, INT, Value};
 use crate::check::{FLAGS, FOUND};
 use crate::native::{COUNT, GET, SET};
 use crate::standard::ty;
-use crate::{End, Inst, facts::Op};
+use crate::{Inst, facts::Op};
 use faun_syntax::lex::Kind::{Bar, Comma, Dot, Ident, RParen};
 
 impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
@@ -38,34 +38,5 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             }
         }
         Some((list, FLAGS))
-    }
-
-    // An argument or local may be borrowed many times before a call
-    // consumes it. Mutually exclusive branches can each consume it once.
-    pub(super) fn check_flags(&mut self) -> Option<()> {
-        let bit = |v: usize| if v < 128 { self.flags & (1 << v) } else { 0 };
-        let mut live = vec![0; self.ssa.blocks.len()];
-        for (i, block) in self.ssa.blocks.iter().enumerate().rev() {
-            let mut needed = match block.end {
-                End::Return(v) => bit(v),
-                End::Branch(_, yes, no) => live[yes] | live[no],
-                End::Jump(to, v) if live[to] & bit(v) == 0 => live[to] | bit(v),
-                _ => return self.types.fail("shared list at branch join"),
-            };
-            let mut conflict = false;
-            for (_, inst) in block.code.iter().rev() {
-                let owns = matches!(inst, Inst::Call(id, _) if !matches!(*id, GET | COUNT));
-                inst.inputs(|v| {
-                    let use_bit = bit(v);
-                    conflict |= owns && needed & use_bit != 0;
-                    needed |= use_bit;
-                });
-            }
-            if conflict {
-                return self.types.fail("list used after ownership transfer");
-            }
-            live[i] = needed;
-        }
-        Some(())
     }
 }

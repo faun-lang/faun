@@ -11,7 +11,7 @@ use faun_syntax::lex::Kind::{Bar, Comma, Dot, Ident, RParen, TypeIdent};
 
 pub(super) const REPEAT_WORD: usize = ARG_NAT + 12;
 const CHECKPOINT: usize = ARG_NAT + 13;
-const RESTORE: usize = ARG_NAT + 14;
+pub(super) const RESTORE: usize = ARG_NAT + 14;
 const FLATTEN: usize = ARG_NAT + 15;
 pub(super) const ARRAY: usize = ARG_NAT + 17;
 

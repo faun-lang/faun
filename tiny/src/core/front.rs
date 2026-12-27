@@ -440,10 +440,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 self.check_callbacks(id, file.signature(d)?)?;
             }
             self.ssa.finish(end, owned, pattern);
-            self.updates(id);
-            if self.flags != 0 {
-                self.check_flags()?;
-                self.flags = 0;
+            if self.ssa.copies || self.flags != 0 {
+                self.updates(id)?;
             }
             (self.sink.as_mut()?)(id, &self.ssa);
             self.instances[id].emitted = true;

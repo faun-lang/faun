@@ -80,6 +80,7 @@ impl Ssa {
                 block.code
             }));
         self.arity = arity;
+        self.copies = false;
         self.values = self.arity;
         self.start(None);
     }

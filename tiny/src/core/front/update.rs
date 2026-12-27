@@ -1,136 +1,149 @@
-// A function returning a word list can take its input by value. Other
-// functions borrow it. Elide a defensive copy only on a proven final use.
-use super::{Arg, Front, Type};
+// A list transformer takes ownership of its input. Other functions borrow it.
+// Copy by default, then remove the copy on a proven final use.
+use super::{Arg, Front, Type, loops::RESTORE};
 use crate::check::{BOOL, F64, INT, LONGS, U64, WORDS};
-use crate::{End, Inst, native::ARG_NAT};
+use crate::{
+    End::{Branch, Jump, Pair, Return, ReturnPair, Triple},
+    Inst,
+    native::{ARG_NAT, COUNT, GET},
+};
 
 const COPY: usize = ARG_NAT + 23;
 
+// Higher values keep their copy. A loop back edge borrows every capture.
+const fn bit(v: usize) -> u128 {
+    if v < 128 { 1 << v } else { 0 }
+}
+
 impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
+    fn returns(&self, id: usize) -> Option<&Type> {
+        let (file, d) = self.definition(self.instances[id].def);
+        Some(&file.signature(d)?.result)
+    }
     pub(super) fn consumes(&self, id: usize) -> bool {
-        let inst = &self.instances[id];
-        let [Arg::Data(WORDS..=LONGS), rest @ ..] = &self.args[inst.args.clone()] else {
+        let args = &self.args[self.instances[id].args.clone()];
+        let [Arg::Data(WORDS..=LONGS), rest @ ..] = args else {
             return false;
         };
-        if !rest
-            .iter()
+        rest.iter()
             .all(|a| matches!(a, Arg::Data(INT | U64 | F64 | BOOL)))
-        {
-            return false;
-        }
-        let (file, d) = self.definition(inst.def);
-        matches!(
-            file.signature(d).map(|s| &s.result),
-            Some(Type::Data(WORDS..=LONGS) | Type::Pair(WORDS..=LONGS, INT | U64 | BOOL | F64))
-        )
+            && matches!(
+                self.returns(id),
+                Some(Type::Data(WORDS..=LONGS) | Type::Pair(WORDS..=LONGS, INT | U64 | BOOL | F64))
+            )
     }
     pub(super) fn copy_list(&mut self, v: usize) -> usize {
+        self.ssa.copies = true;
         self.ssa.bind(Inst::Call(COPY, vec![v]))
     }
-    pub(super) fn updates(&mut self, id: usize) {
-        for i in 0..self.ssa.blocks.len() {
-            for j in (0..self.ssa.blocks[i].code.len()).rev() {
-                let (copy, Inst::Call(COPY, args)) = &self.ssa.blocks[i].code[j] else {
-                    continue;
-                };
-                let v = args[0];
-                if !self.unique(id, v, i, *copy) {
-                    continue;
-                }
-                let code = &mut self.ssa.blocks[i].code;
-                let Inst::Call(_, args) = &mut code[j + 1].1 else {
-                    unreachable!()
-                };
-                args[0] = v;
-                code.remove(j);
-            }
-        }
-    }
-    fn unique(&self, id: usize, v: usize, block: usize, copy: usize) -> bool {
-        use End::*;
-        let mut fresh = v == 0 && self.consumes(id);
-        let blocks = &self.ssa.blocks;
-        let mut live = vec![false; blocks.len()];
-        live[block] = true;
-        let mut loop_input = false;
-        for (i, b) in blocks.iter().enumerate() {
-            for (out, inst) in &b.code {
-                if *out == v {
-                    fresh = match inst {
-                        Inst::Literal(xs) => xs.is_empty(),
-                        Inst::Call(f, _) => *f >= ARG_NAT || self.consumes(*f),
-                        _ => false,
-                    };
-                }
-                let mut used = false;
-                inst.inputs(|x| used |= x == v);
-                if !used {
-                    continue;
-                }
-                if live[i] && *out > copy {
-                    return false;
-                }
-                if let Inst::Call(f, _) = inst
-                    && *f < ARG_NAT
-                {
-                    let (file, d) = self.definition(self.instances[*f].def);
-                    if !matches!(
-                        file.signature(d).map(|s| &s.result),
-                        Some(Type::Data(INT | U64 | BOOL | F64))
-                    ) {
-                        return false;
-                    }
-                }
-                if matches!(inst, Inst::Store(_,_,x) if *x==v) {
-                    return false;
-                }
-            }
-            match b.end {
-                Branch(_, yes, no) if live[i] => {
-                    live[yes] = true;
-                    live[no] = true;
-                }
-                Return(x) if live[i] && x == v => return false,
-                ReturnPair(x, y) if live[i] && [x, y].contains(&v) => return false,
-                Jump(to, _) | Pair(to, ..) | Triple(to, ..) => {
-                    let first = blocks[to].param.unwrap();
-                    let fields = match b.end {
-                        Jump(_, x) => [x, usize::MAX, usize::MAX],
-                        Pair(_, x, y) => [x, y, usize::MAX],
-                        Triple(_, x, y, z) => [x, y, z],
-                        _ => unreachable!(),
-                    };
-                    if fields.contains(&v) && (live[i] || to <= block) {
-                        return false;
-                    }
-                    if live[i] {
-                        if to > i {
-                            live[to] = true
-                        } else if v < first {
-                            return false;
-                        }
-                    }
-                    // A fresh empty accumulator stays unique when fed by a
-                    // newly allocated or transferred list on every back edge.
-                    if matches!(blocks[to].end, Branch(_, _, _))
-                        && let Some(&src) = fields.get(v.wrapping_sub(first))
+    // Keep the proof local. A pointer escaping to another aggregate, call
+    // or join can have a hidden alias even after its own last visible use.
+    fn owners(&self, id: usize) -> u128 {
+        let mut fresh = u128::from(self.consumes(id));
+        let (mut shared, mut used, mut empty, mut loops) = (0, 0, 0, 0);
+        for (i, b) in self.ssa.blocks.iter().enumerate() {
+            for (v, inst) in &b.code {
+                match inst {
+                    Inst::Literal(xs) if xs.is_empty() => empty |= bit(*v),
+                    Inst::Store(_, _, x) => shared |= bit(*x),
+                    Inst::Call(RESTORE, _) => continue,
+                    Inst::Call(f, _) if *f >= ARG_NAT || self.consumes(*f) => fresh |= bit(*v),
+                    Inst::Call(f, _)
+                        if !matches!(
+                            self.returns(*f),
+                            Some(Type::Data(INT | U64 | BOOL | F64))
+                        ) =>
                     {
-                        let Some((_, basis)) = b.code.iter().find(|(out, _)| *out == src) else {
-                            return false;
-                        };
-                        if i < to {
-                            loop_input = matches!(basis,Inst::Literal(xs) if xs.is_empty());
-                        } else if loop_input
-                            && matches!(basis,Inst::Call(f,_) if *f>=ARG_NAT||self.consumes(*f))
-                            && fields.iter().filter(|&&x| x == src).count() == 1
-                        {
-                            fresh = true;
-                        }
+                        inst.inputs(|x| shared |= bit(x));
                     }
+                    _ => (),
                 }
-                _ => (),
+                inst.inputs(|x| used |= bit(x));
+            }
+            let (to, values) = match b.end {
+                Jump(to, x) => (to, [x, usize::MAX, usize::MAX]),
+                Pair(to, x, y) => (to, [x, y, usize::MAX]),
+                Triple(to, x, y, z) => (to, [x, y, z]),
+                _ => continue,
+            };
+            let target = &self.ssa.blocks[to];
+            if target.code.is_empty() && matches!(target.end, Return(_) | ReturnPair(..)) {
+                continue;
+            }
+            let base = target.param.unwrap();
+            for (offset, v) in values.into_iter().enumerate() {
+                // An initially empty loop slot can take ownership of a new
+                // list produced in the body and handed only to this slot.
+                if i < to && empty & bit(v) != 0 {
+                    loops |= bit(base + offset);
+                } else if i > to
+                    && v > base
+                    && fresh & !used & bit(v) != 0
+                    && values.iter().filter(|&&x| x == v).count() == 1
+                {
+                    fresh |= loops & bit(base + offset);
+                }
+                shared |= bit(v);
+                used |= bit(v);
             }
         }
-        fresh
+        fresh & !shared
+    }
+
+    pub(super) fn updates(&mut self, id: usize) -> Option<()> {
+        let flags = std::mem::take(&mut self.flags);
+        let owners = if self.ssa.copies { self.owners(id) } else { 0 };
+        let blocks = &mut self.ssa.blocks;
+        let mut live = vec![0; blocks.len()];
+        for i in (0..blocks.len()).rev() {
+            let edge = |to: usize| {
+                if to > i {
+                    live[to]
+                } else {
+                    bit(blocks[to].param.unwrap()).wrapping_sub(1)
+                }
+            };
+            let mut needed = match blocks[i].end {
+                Branch(_, a, b) => live[a] | live[b],
+                Return(x) => bit(x),
+                ReturnPair(x, y) => bit(x) | bit(y),
+                Jump(to, x) if live[to] & bit(x) & flags != 0 => {
+                    return self.types.fail("shared list at branch join");
+                }
+                Pair(..) | Triple(..) if flags != 0 => {
+                    return self.types.fail("shared list at branch join");
+                }
+                Jump(to, x) => edge(to) | bit(x),
+                Pair(to, x, y) => edge(to) | bit(x) | bit(y),
+                Triple(to, x, y, z) => edge(to) | bit(x) | bit(y) | bit(z),
+            };
+            let code = &mut blocks[i].code;
+            for j in (0..code.len()).rev() {
+                let inst = &code[j].1;
+                if let Inst::Call(COPY, args) = inst
+                    && owners & !needed & bit(args[0]) != 0
+                {
+                    let v = args[0];
+                    let Inst::Call(_, args) = &mut code[j + 1].1 else {
+                        unreachable!()
+                    };
+                    args[0] = v;
+                    needed |= bit(v);
+                    code.remove(j);
+                    continue;
+                }
+                let takes = matches!(inst, Inst::Call(f, _) if !matches!(*f, GET | COUNT));
+                let mut conflict = false;
+                inst.inputs(|x| {
+                    conflict |= takes && flags & needed & bit(x) != 0;
+                    needed |= bit(x);
+                });
+                if conflict {
+                    return self.types.fail("list used after ownership transfer");
+                }
+            }
+            live[i] = needed;
+        }
+        Some(())
     }
 }
