@@ -247,98 +247,53 @@ pub fn rounds<I: Id>(calls: &[Vec<I>]) -> Vec<Vec<I>> {
     groups
 }
 
+/// Iterative Tarjan search. A chain of calls can exceed the compiler stack.
+/// A discovery number is zero before entry and MAX after the component
+/// closes, so an edge to a finished vertex never lowers a live vertex.
 fn components<'a, I: Id + 'a>(
     count: usize,
     calls: impl Fn(usize) -> &'a [I],
-    emit: impl FnMut(&[I]),
+    mut emit: impl FnMut(&[I]),
 ) {
-    let mut state = Rounds {
-        calls,
-        reached: vec![usize::MAX; count],
-        lowest: vec![usize::MAX; count],
-        within: vec![false; count],
-        stack: Vec::new(),
-        next: 0,
-        emit,
-    };
-    let mut going = Vec::new();
-    for at in 0..count {
-        if state.reached[at] == usize::MAX {
-            state.walk(I::at(at), &mut going);
+    let (mut number, mut next) = (vec![0; count], 1);
+    let (mut active, mut path) = (Vec::new(), Vec::new());
+    for root in 0..count {
+        if number[root] != 0 {
+            continue;
         }
-    }
-}
-
-/// Tarjan's algorithm. It isn't recursive, because a long chain of calls in a
-/// program would overflow the compiler's stack.
-struct Rounds<I, Calls, Emit> {
-    calls: Calls,
-    /// The position of each function in the order they were reached, or
-    /// `usize::MAX` if it hasn't been.
-    reached: Vec<usize>,
-    /// The lowest position of a function on the stack that each one can reach.
-    lowest: Vec<usize>,
-    /// Which functions are on the stack.
-    within: Vec<bool>,
-    stack: Vec<I>,
-    next: usize,
-    emit: Emit,
-}
-
-impl<'a, I: Id + 'a, Calls: Fn(usize) -> &'a [I], Emit: FnMut(&[I])> Rounds<I, Calls, Emit> {
-    fn walk(&mut self, from: I, going: &mut Vec<(I, usize)>) {
-        // The functions being visited, each with the index of its next call.
-        going.push((from, 0));
-        self.enter(from);
-
-        while let Some(&mut (at, ref mut step)) = going.last_mut() {
-            let called = (self.calls)(at.index()).get(*step).copied();
-            *step += 1;
-            let Some(called) = called else {
-                going.pop();
-                self.close(at);
-                if let Some(&mut (before, _)) = going.last_mut() {
-                    self.lowest[before.index()] =
-                        self.lowest[before.index()].min(self.lowest[at.index()]);
+        let mut enter = Some(I::at(root));
+        loop {
+            if let Some(id) = enter.take() {
+                number[id.index()] = next;
+                path.push((id, calls(id.index()).iter(), next, active.len()));
+                active.push(id);
+                next += 1;
+            }
+            let Some((id, edges, low, start)) = path.last_mut() else {
+                break;
+            };
+            if let Some(&callee) = edges.next() {
+                match number[callee.index()] {
+                    0 => enter = Some(callee),
+                    reached => *low = (*low).min(reached),
                 }
                 continue;
-            };
-            if self.reached[called.index()] == usize::MAX {
-                self.enter(called);
-                going.push((called, 0));
-            } else if self.within[called.index()] {
-                self.lowest[at.index()] = self.lowest[at.index()].min(self.reached[called.index()]);
+            }
+            if *low == number[id.index()] {
+                let group = &mut active[*start..];
+                for member in group.iter() {
+                    number[member.index()] = usize::MAX;
+                }
+                group.sort_unstable_by_key(|member| member.index());
+                emit(group);
+                active.truncate(*start);
+            }
+            let child = *low;
+            path.pop();
+            if let Some((_, _, parent, _)) = path.last_mut() {
+                *parent = (*parent).min(child);
             }
         }
-    }
-
-    fn enter(&mut self, at: I) {
-        self.reached[at.index()] = self.next;
-        self.lowest[at.index()] = self.next;
-        self.next += 1;
-        self.within[at.index()] = true;
-        self.stack.push(at);
-    }
-
-    /// If `at` can't reach a function that was reached before it, then `at` and
-    /// everything above it on the stack are one round.
-    fn close(&mut self, at: I) {
-        if self.lowest[at.index()] != self.reached[at.index()] {
-            return;
-        }
-        let mut start = self.stack.len();
-        loop {
-            start -= 1;
-            let member = self.stack[start];
-            self.within[member.index()] = false;
-            if member.index() == at.index() {
-                break;
-            }
-        }
-        let round = &mut self.stack[start..];
-        round.sort_unstable_by_key(|member| member.index());
-        (self.emit)(round);
-        self.stack.truncate(start);
     }
 }
 

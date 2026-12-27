@@ -647,6 +647,16 @@ fn evaluates_small_countdown_exactly() {
         .expect("parameter bounds must be available");
     assert_eq!(parameter_bounds[0].high, Some(3));
     assert_eq!(parameter_bounds[1].high, Some(7));
+    // All walks contribute, even when the general entry is never reached.
+    let Evaluation::Body(body) = &program.functions[1].evaluation else {
+        unreachable!("a countdown")
+    };
+    let Kind::Match { arms, .. } = &body.tail.kind else {
+        unreachable!("a countdown")
+    };
+    let doubled = arms[1].body.statements[0].term.expr;
+    assert_eq!(solution.matched[body.tail.expr], Bounds::new(0, Some(3)));
+    assert_eq!(solution.terms[doubled], Bounds::new(0, Some(6)));
 }
 
 /// A definition calling itself twice on the rest of a count is walked
@@ -1572,8 +1582,6 @@ fn narrowing_discards_old_inputs_when_reusing_a_buffer() {
         climb(&program, &plan, &mut stored).unwrap();
         stored.phase = Phase::Narrowing;
         let mut spare = stored.clone();
-        spare.terms.fill(Bounds::ANY);
-        spare.matched.fill(Bounds::ANY);
         spare.fields.fill(None);
         for entry in &mut spare.entries {
             entry.values.fill(Some(Bounds::ANY));
@@ -1740,7 +1748,7 @@ fn one_unproved_caller_keeps_the_replacement_check() {
     };
     for records in [[proved, unknown], [unknown, proved]] {
         let mut proofs = [super::Proof::default()];
-        super::record_proofs(&mut proofs, &records);
+        super::record(&mut [], &mut [], &mut proofs, &records);
         assert_eq!(proofs[0].omitted, None);
     }
 }

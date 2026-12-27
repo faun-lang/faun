@@ -102,7 +102,7 @@ pub(super) fn walk(
         scope,
         state,
         phase: stored.phase,
-        record_terms: !stored.terms.is_empty(),
+        record_terms: stored.record_terms,
         arguments,
     };
     Some(walk.finish(body))

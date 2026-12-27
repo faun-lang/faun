@@ -69,10 +69,25 @@ pub(crate) fn check(
     facts.reject_captured_by_worker(package)?;
     facts.reject_state_that_leaves(package)?;
     let settled = settling::settle(&facts);
+    // A resource can enter a body through a parameter or be produced by
+    // an expression inside it. Only those bodies need the path walk.
+    let mut functions: Vec<_> = program
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(at, function)| {
+            let used = !settled[at].is_empty()
+                || function
+                    .clauses()
+                    .iter()
+                    .flat_map(d::Clause::exprs)
+                    .any(|expr| expr.any(|inner| facts.carries(inner.ty)));
+            used.then_some(at)
+        })
+        .collect();
     // Check lambdas first, so that a fault in a lambda is reported there and not
     // in the definition that calls it. Check the package's functions before a
     // library's, so that the error points to the program.
-    let mut functions: Vec<usize> = (0..program.functions.len()).collect();
     functions.sort_by_key(|&at| {
         let function = &program.functions[at];
         let is_lambda = function.captured > 0;
@@ -285,33 +300,31 @@ impl<'a> Facts<'a> {
             .iter()
             .zip(&self.uses_up)
             .map(|(function, uses_up)| {
-                let count = function.key.signature.parameters.len();
-                (0..count)
-                    .map(|at| match (&function.definition, uses_up) {
-                        (_, Some(taken)) if *taken == at => Contract::Taken,
-                        (d::Definition::External(_), _) => Contract::Lent,
-                        (d::Definition::Body(_), _) => Contract::Unknown,
-                    })
-                    .collect()
+                let parameters = &function.key.signature.parameters;
+                // An absent contract means Lent at the call. Keep plain
+                // functions out of the fixed point, including its cycle search.
+                if uses_up.is_none() && !parameters.iter().any(|&ty| self.carries(ty)) {
+                    return Vec::new();
+                }
+                let mut contracts = vec![Contract::Unknown; parameters.len()];
+                if function.definition.provider().is_some() {
+                    contracts.fill(Contract::Lent);
+                    if let Some(contract) = uses_up.and_then(|at| contracts.get_mut(at)) {
+                        *contract = Contract::Taken;
+                    }
+                }
+                contracts
             })
             .collect()
     }
 
     fn contracts(&self, known: &[Vec<Contract>]) -> Vec<Vec<Contract>> {
-        (0..self.program.functions.len())
-            .map(|at| {
-                let function = &self.program.functions[at];
-                let takes_any = function
-                    .key
-                    .signature
-                    .parameters
-                    .iter()
-                    .any(|p| self.carries(*p));
-                if matches!(function.definition, d::Definition::External(_))
-                    || self.uses_up[at].is_some()
-                    || !takes_any
-                {
-                    known[at].clone()
+        known
+            .iter()
+            .enumerate()
+            .map(|(at, row)| {
+                if row.is_empty() {
+                    Vec::new()
                 } else {
                     self.walk(at, known, None)
                 }

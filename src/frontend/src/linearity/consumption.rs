@@ -34,7 +34,7 @@ impl Walk<'_, '_> {
             .facts
             .functions
             .get(callee)
-            .map(|&at| self.known[at].clone())
+            .map(|&at| self.known[at].as_slice())
             .unwrap_or_default();
         let contract = |at: usize| contracts.get(at).copied().unwrap_or(Contract::Lent);
         // Everything here happens before the call itself. First evaluate the

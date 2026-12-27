@@ -5,6 +5,7 @@
 //! round, such as allocating large naturals. Only innermost loops are split,
 //! because the test runs once for each time the loop starts.
 
+use super::calls::Graph;
 use super::program::FunctionBody;
 use super::recognised::{Comparison, Recognised};
 use super::scoped::{self, Origin};
@@ -42,9 +43,16 @@ struct GuardedWalk {
 #[must_use]
 pub(crate) fn counted(program: &Program, options: Counted) -> Option<Program> {
     let recognised = program.recognised();
-    let found: Vec<_> = (0..program.functions().len())
-        .map(FnId::at)
-        .filter(|&id| id != program.entry())
+    let graph = program.graph();
+    let is_loop = |id| graph.calls_itself(id) && !recognised.is_recognised(id);
+    let found: Vec<_> = program
+        .function_ids()
+        .filter(|&id| id != program.entry() && is_loop(id))
+        .filter(|&id| {
+            !graph.calls[id.index()]
+                .iter()
+                .any(|&f| f != id && is_loop(f))
+        })
         .filter_map(|id| guarded(program, &recognised, id, options.sequences))
         .collect();
     if found.is_empty() {
@@ -63,7 +71,7 @@ pub(crate) fn counted(program: &Program, options: Counted) -> Option<Program> {
             declared(&mut split, &recognised, &found, most)
         })
         .collect();
-    let bodies = redirect_calls(&mut split, &recognised, &walks);
+    let bodies = redirect_calls(&mut split, &graph, &recognised, &walks);
     if bodies.is_empty() {
         return None;
     }
@@ -116,39 +124,49 @@ fn declared(
 /// found.
 fn redirect_calls(
     split: &mut Program,
+    graph: &Graph,
     recognised: &Recognised,
     walks: &[Walk],
 ) -> Vec<FunctionBody> {
+    let mut by_id = vec![None; graph.calls.len()];
+    for walk in walks {
+        by_id[walk.id.index()] = Some(walk);
+    }
     let mut bodies = Vec::new();
-    for at in 0..split.functions().len() {
+    let mut checks = Vec::new();
+    for (at, calls) in graph.calls.iter().enumerate() {
         let id = FnId::at(at);
-        let Some(body) = split.function(id).body() else {
-            continue;
-        };
-        if recognised.is_recognised(id) || !calls_a_walk(split, body, id, walks) {
+        let target = |callee: FnId| by_id[callee.index()].filter(|_| callee != id);
+        if recognised.is_recognised(id) || !calls.iter().any(|&f| target(f).is_some()) {
             continue;
         }
-        let arity = split.params(id).len();
-        let known = known_arguments(split, FunctionBody::new(id, body));
-        let locals = (0..arity).map(Atom::at).collect();
-        let mut edit = |program: &mut Program, scope: &mut Scope, from: ExprId, expr: Expr| {
-            let Expr::Call(callee, args) = expr else {
-                return expr;
-            };
-            let Some(walk) = walks.iter().find(|walk| walk.id == callee && callee != id) else {
-                return expr;
-            };
-            let known_args = known
-                .iter()
-                .find(|(call, _)| *call == from)
-                .map(|(_, known)| known.as_slice());
-            let check = dispatch_check(program, walk, known_args, walk.most);
-            redirected(program, scope, walk, check, args).unwrap_or(expr)
+        let body = split.function(id).body().expect("a caller has a body");
+        checks.clear();
+        let mut origins = scoped::parameters(split, id);
+        let arity = origins.len();
+        // Both traversals visit calls in source order. A shared expression
+        // can have different arguments in each arm where it occurs.
+        scoped::visit(split, body, &mut origins, &mut |expr, origins| {
+            if let Expr::Call(callee, args) = split.expr(expr)
+                && let Some(walk) = target(callee)
+            {
+                checks.push(dispatch_check(split, walk, split.atoms(args), origins));
+            }
+        });
+        let mut pending = checks.iter().copied();
+        let mut edit = |program: &mut Program, scope: &mut Scope, _: ExprId, expr: Expr| {
+            if let Expr::Call(callee, args) = expr
+                && let Some(walk) = target(callee)
+            {
+                let check = pending.next().expect("one check per call");
+                return redirected(program, scope, walk, check, args).unwrap_or(expr);
+            }
+            expr
         };
-        bodies.push(FunctionBody::new(
-            id,
-            copy::body(split, body, locals, arity, Some(&mut edit)),
-        ));
+        let locals = (0..arity).map(Atom::at).collect();
+        let body = copy::body(split, body, locals, arity, Some(&mut edit));
+        bodies.push(FunctionBody::new(id, body));
+        debug_assert_eq!(pending.len(), 0);
     }
     bodies
 }
@@ -167,8 +185,7 @@ fn redirected(
         // caller lets the code after the call rely on the count being small.
         DispatchCheck::Unknown if walk.fails.is_some() => {
             let args = program.atoms(args).to_vec();
-            let tests: Vec<&Test> = walk.tests.iter().collect();
-            build_dispatch(program, scope, walk, &tests, &args)
+            build_dispatch(program, scope, walk, &walk.tests, &args)
         }
         DispatchCheck::Unknown => Expr::Call(walk.dispatch, args),
         DispatchCheck::Fits => Expr::Call(walk.copy, args),
@@ -194,9 +211,8 @@ fn copied(split: &mut Program, walk: &Walk) -> FunctionBody {
 fn dispatch(split: &mut Program, walk: &Walk) -> FunctionBody {
     let arity = split.params(walk.id).len();
     let params: Vec<Atom> = (0..arity).map(Atom::at).collect();
-    let tests: Vec<&Test> = walk.tests.iter().collect();
     let mut scope = Scope::at(arity);
-    let result = build_dispatch(split, &mut scope, walk, &tests, &params);
+    let result = build_dispatch(split, &mut scope, walk, &walk.tests, &params);
     let result = scope.push(split, result);
     FunctionBody::new(walk.dispatch, scope.close(split, result))
 }
@@ -230,17 +246,20 @@ enum DispatchCheck {
 fn dispatch_check(
     program: &Program,
     walk: &Walk,
-    known: Option<&[Option<ConstId>]>,
-    most: u64,
+    args: &[Atom],
+    origins: &[Origin],
 ) -> DispatchCheck {
     let mut needs_check = false;
     for test in &walk.tests {
-        match known.and_then(|known| known[test.at]) {
+        let known = origins[args[test.at].0.index()]
+            .binding()
+            .and_then(|id| program.expr(id).constant());
+        match known {
             Some(value) => {
                 let ConstantView::Natural(natural) = program.constant(value).view() else {
                     return DispatchCheck::Outside;
                 };
-                if !natural.try_u64().is_ok_and(|value| value <= most) {
+                if !natural.try_u64().is_ok_and(|value| value <= walk.most) {
                     return DispatchCheck::Outside;
                 }
             }
@@ -258,7 +277,7 @@ fn build_dispatch(
     program: &mut Program,
     scope: &mut Scope,
     walk: &Walk,
-    tests: &[&Test],
+    tests: &[Test],
     args: &[Atom],
 ) -> Expr {
     let operands = program.terms.store_atoms(args.iter().copied());
@@ -295,37 +314,6 @@ fn build_dispatch(
     Expr::Match(below, arms)
 }
 
-fn calls_a_walk(program: &Program, body: Body, id: FnId, walks: &[Walk]) -> bool {
-    walk::within(program, body).any(|expr| {
-        matches!(program.expr(expr), Expr::Call(callee, _)
-            if callee != id && walks.iter().any(|walk| walk.id == callee))
-    })
-}
-
-fn known_arguments(
-    program: &Program,
-    FunctionBody { function: id, body }: FunctionBody,
-) -> Vec<(ExprId, Vec<Option<ConstId>>)> {
-    let mut found = Vec::new();
-    let mut origins = scoped::parameters(program, id);
-    scoped::visit(program, body, &mut origins, &mut |expr, origins| {
-        if let Expr::Call(_, args) = program.expr(expr) {
-            let known = program
-                .atoms(args)
-                .iter()
-                .map(
-                    |atom| match program.expr(origins[atom.0.index()].binding()?) {
-                        Expr::Static(value) => Some(value),
-                        _ => None,
-                    },
-                )
-                .collect();
-            found.push((expr, known));
-        }
-    });
-    found
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     Kept,
@@ -356,18 +344,10 @@ fn guarded(
     id: FnId,
     sequences: CountedSequences,
 ) -> Option<GuardedWalk> {
-    if recognised.is_recognised(id) {
-        return None;
-    }
     let body = program.function(id).body()?;
-    if walks_within(program, recognised, id, body) {
-        return None;
-    }
     let params = program.params(id);
     let calls = self_calls(program, recognised, id, body);
-    if calls.is_empty() {
-        return None;
-    }
+    debug_assert!(!calls.is_empty());
     // A loop that passes a sequence on unchanged may be counting its positions,
     // which the sequence's length already limits.
     let keeps_a_sequence = (0..params.len()).any(|at| {
@@ -497,14 +477,6 @@ fn only_counts(program: &Program, body: Body, on: usize, arity: usize, calls: us
             .sum::<usize>()
     };
     reads(on) == 0 && reads(arity) == calls
-}
-
-fn walks_within(program: &Program, recognised: &Recognised, id: FnId, body: Body) -> bool {
-    walk::within(program, body).any(|expr| {
-        matches!(program.expr(expr), Expr::Call(callee, _) if callee != id
-            && !recognised.is_recognised(callee)
-            && program.function(callee).body().is_some_and(|inner| walk::calls(program, inner, callee)))
-    })
 }
 
 pub(super) fn self_calls(
