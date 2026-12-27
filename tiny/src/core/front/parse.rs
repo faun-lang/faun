@@ -54,6 +54,10 @@ impl<'a> Front<'a, '_> {
         if self.frame.file.tokens[d.start()].kind != Ident {
             return None;
         }
+        if d.arity() == 0 {
+            let value = self.expr(EXPR_DEPTH)?;
+            return (self.frame.at == d.end()).then_some(value);
+        }
         if d.matched {
             return self.matching(d.end(), u64::MAX);
         }
@@ -327,6 +331,7 @@ impl<'a> Front<'a, '_> {
                 if !block && self.take(Comma).is_some() {
                     let b = self.expr(next)?;
                     v = self.pair(v, b)?;
+                    self.take(Comma);
                 }
                 self.locals.truncate(base);
                 self.take(RParen)?;
@@ -434,7 +439,21 @@ impl<'a> Front<'a, '_> {
             return Some((Arg::Callback(def), 0));
         }
         let value = d.start() + 2;
-        (file.tokens[value - 1].kind == Kind::Eq && d.end() == value + 1).then_some(())?;
+        (file.tokens[value - 1].kind == Kind::Eq).then_some(())?;
+        if d.end() != value + 1 || file.tokens[value].kind == Ident {
+            let (id, t) = self.instance(def, &[])?;
+            if self.instances[id].state == STARTED {
+                return self.types.fail("recursive constant");
+            }
+            if self.instances[id].state == 0 {
+                self.force(id)?;
+                // Constants have one instance. Its variant count marks completion.
+                self.instances[id].state |= 1;
+            }
+            let ty = self.types.root(t);
+            self.types.field(ty, true)?;
+            return Some((Arg::Data(ty), self.ssa.call(id, &[])));
+        }
         let token = file.tokens[value];
         let (v, mut ty) = self.literal(token.kind, token.text(file.source))?;
         if d.signature != 0 {
@@ -507,6 +526,9 @@ impl<'a> Front<'a, '_> {
             return self.arguments(next);
         }
         let Some((arg, v)) = self.lookup(name) else {
+            if self.types.error.is_some() {
+                return None;
+            }
             if let Some(&(entry, _)) = self
                 .loaded
                 .iter()
@@ -600,19 +622,18 @@ impl<'a> Front<'a, '_> {
             return self.lambda();
         }
         let f = &self.frame;
-        let value = if self.kind() == Ident
-            && matches!(f.file.tokens[f.at + 1].kind, Comma | RParen)
-            && let Some((arg, slot)) = self.lookup(f.file.tokens[f.at].text(f.file.source))
-        {
-            self.frame.at += 1;
-            let Arg::Data(t) = arg else {
-                self.inputs.extend(slot..slot + self.slots(arg));
-                return Some(arg);
+        let value =
+            if self.kind() == Ident && matches!(f.file.tokens[f.at + 1].kind, Comma | RParen) {
+                let (arg, slot) = self.lookup(f.file.tokens[f.at].text(f.file.source))?;
+                self.frame.at += 1;
+                let Arg::Data(t) = arg else {
+                    self.inputs.extend(slot..slot + self.slots(arg));
+                    return Some(arg);
+                };
+                self.local_value(t, slot)?
+            } else {
+                self.expr(next)?
             };
-            self.local_value(t, slot)?
-        } else {
-            self.expr(next)?
-        };
         // An argument's representation is part of the callee's specialization.
         if self.types.root(value.1) > crate::check::LAST
             && let Some((id, _)) = self.ssa.call_args(value.0)
@@ -882,7 +903,9 @@ impl<'a> Front<'a, '_> {
             F64 => ty::F64,
             _ => return None,
         };
-        let entry = crate::standard::lookup(owner, name)?;
+        let entry = crate::standard::lookup(owner, name).or_else(|| {
+            crate::standard::lookup(ty::INT, name).filter(|e| ty == INT && e.op == Some(Op::Abs))
+        })?;
         let Some(op) = entry.optimized(self.recognize) else {
             let def = self.library_def(entry)?;
             return self.call(def, Some((v, t)), next);
@@ -891,6 +914,15 @@ impl<'a> Front<'a, '_> {
             Times => return self.sequence_call((v, ty), Times, next),
             ToNat => (v, NAT),
             OfNat => (v, INT),
+            Op::Abs => {
+                let zero = self.ssa.bind(Inst::Num(0));
+                let neg = self.ssa.binary(Bin::Lt, v, zero);
+                let opposite = self.ssa.binary(Bin::Sub, zero, v);
+                let magnitude = self
+                    .ssa
+                    .branch(neg, |_, yes| if yes { opposite } else { v });
+                (magnitude, NAT)
+            }
             Op::IntegerPart => {
                 self.end_args()?;
                 let natural = self.peek_method(ty::RESULT) == Some(Op::TryMap);

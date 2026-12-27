@@ -44,11 +44,12 @@ impl Front<'_, '_> {
     // or join can have a hidden alias even after its own last visible use.
     fn owners(&self, id: usize) -> u128 {
         let mut fresh = u128::from(self.consumes(id));
-        let (mut shared, mut used, mut empty, mut loops) = (0, 0, 0, 0);
+        let (mut shared, mut used, mut initial, mut loops) = (0, 0, 0, 0);
         for (i, b) in self.ssa.blocks.iter().enumerate() {
             for (v, inst) in &self.ssa.code[b.range()] {
                 match inst {
-                    Inst::Literal(a, b) if a == b => empty |= bit(*v),
+                    Inst::Literal(a, b) if a == b => initial |= bit(*v),
+                    Inst::Call(COPY, _) => initial |= bit(*v),
                     Inst::Store(_, _, x) => shared |= bit(crate::wide(*x)),
                     Inst::Call(RESTORE, _) => continue,
                     Inst::Call(f, _) if *f >= ARG_NAT || self.consumes(*f) => fresh |= bit(*v),
@@ -76,9 +77,9 @@ impl Front<'_, '_> {
             }
             let base = target.param.unwrap();
             for (offset, v) in values.into_iter().enumerate() {
-                // An initially empty loop slot can take ownership of a new
+                // An empty or privately copied loop slot can take ownership of a new
                 // list produced in the body and handed only to this slot.
-                if i < to && empty & bit(v) != 0 {
+                if i < to && initial & bit(v) != 0 {
                     loops |= bit(base + offset);
                 } else if i > to
                     && v > base
@@ -128,12 +129,11 @@ impl Front<'_, '_> {
                 let inst = &code[j].1;
                 if let Inst::Call(COPY, args) = inst
                     && owners & !needed & bit(self.ssa.operands[args.first()]) != 0
+                    && let Some((_, Inst::Call(_, dest))) = code.get(kept)
+                    && dest.get(&self.ssa.operands).first() == Some(&code[j].0)
                 {
                     let v = self.ssa.operands[args.first()];
-                    let Inst::Call(_, args) = &code[kept].1 else {
-                        unreachable!()
-                    };
-                    self.ssa.operands[args.first()] = v;
+                    self.ssa.operands[dest.first()] = v;
                     needed |= bit(v);
                     continue;
                 }

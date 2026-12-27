@@ -55,6 +55,7 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn literal_list(&mut self, next: u16) -> Option<Value> {
         self.take(LBracket)?;
+        let start = self.ssa.code.len();
         let mut values = vec![];
         let mut t = EMPTY;
         while self.kind() != RBracket && self.kind() != Star {
@@ -80,13 +81,31 @@ impl<'a> Front<'a, '_> {
         {
             return Some((self.cons(x, tail), t));
         }
-        if values.is_empty() {
-            let list = tail.unwrap_or_else(|| {
-                let v = self.ssa.literal([]);
-                self.bounds.insert(v, Length::Exact(0));
-                v
+        if values.is_empty()
+            && let Some(tail) = tail
+        {
+            return Some((tail, t));
+        }
+        let code = &self.ssa.code[start..];
+        if tail.is_none()
+            && code.len() == values.len()
+            && code
+                .iter()
+                .zip(&values)
+                .all(|((v, op), x)| v == x && matches!(op, Inst::Num(_)))
+        {
+            let words = code.iter().map(|(_, op)| match op {
+                Inst::Num(n) => *n,
+                _ => unreachable!(),
             });
-            return Some((list, t));
+            let first = self.ssa.literals.len().try_into().ok()?;
+            self.ssa.literals.extend(words);
+            self.ssa.code.truncate(start);
+            self.ssa.values -= values.len();
+            let end = self.ssa.literals.len().try_into().ok()?;
+            let dst = self.ssa.bind(Inst::Literal(first, end));
+            self.bounds.insert(dst, Length::Exact(values.len()));
+            return Some((dst, t));
         }
         let zero = self.ssa.bind(Inst::Num(0));
         let n = self.ssa.bind(Inst::Num(values.len().try_into().ok()?));

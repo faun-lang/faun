@@ -98,6 +98,25 @@ impl Front<'_, '_> {
             self.end_args()?;
             return Some((update, t));
         }
+        if matches!(op, Set | Update) && matches!(t, WORDS..=LONGS) {
+            let i = self.typed(INT, next)?;
+            self.take(Comma)?;
+            let (x, u) = if op == Set {
+                self.expr(next)?
+            } else {
+                let length = self.bound(v);
+                let test = self.ssa.binary(Bin::Ult, i, length);
+                let yes = self.ssa.start(None);
+                let old = self.ssa.read(v, i);
+                let (x, u) = self.apply(&[(old, ty)], next)?;
+                let no = self.ssa.start(None);
+                (self.ssa.join(test, yes, x, no, i), u)
+            };
+            self.end_args()?;
+            (list_of(self.types.common(ty, u)?)? == t).then_some(())?;
+            let list = self.copy_list(v);
+            return Some((self.ssa.call(ARG_NAT + 29, &[list, i, x]), t));
+        }
         let mut bound = if t == EMPTY {
             self.ssa.bind(Inst::Num(0))
         } else if matches!(t, RANGE | INT | NAT) {
@@ -195,7 +214,16 @@ impl Front<'_, '_> {
             || array(self.types.root(a.1))
             || b.is_some_and(|b| array(self.types.root(b.1))))
         .then(|| self.ssa.call(CHECKPOINT, &[]));
-        let (header, i) = self.ssa.loop_start(bound, zero, a.0, b.map(|x| x.0));
+        // Each loop slot starts with its own copy, even in a fold over (xs, xs).
+        let mut initial = |(v, t): Value| {
+            if matches!(self.types.root(t), WORDS..=LONGS) {
+                self.copy_list(v)
+            } else {
+                v
+            }
+        };
+        let (first, second) = (initial(a), b.map(initial));
+        let (header, i) = self.ssa.loop_start(bound, zero, first, second);
         let acc = if let Some(b) = b {
             self.pair((i + 1, a.1), (i + 2, b.1))?
         } else {

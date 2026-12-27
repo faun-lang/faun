@@ -126,6 +126,7 @@ impl<'a> Rules<'a> {
             ("List", "", Some(First), "f([]) -> Error(Empty); f([x,*]) -> Ok(x)"),
             ("List", "", Some(Last), "f([]) -> Error(Empty); f([*,x]) -> Ok(x)"),
             ("List", "set", Some(Set), "f([],_,_) -> []; f([_,*t],0,x) -> [x,*t]; f([x,*t],Succ(i),y) -> [x,*f(t,i,y)]"),
+            ("List", "", Some(Update), "f(a,i,g) -> r_skip(a,i) is ([x,*] then r_set(a,i,g(x)) [] then a)"),
             ("List", "", Some(Append), "f(a,b) -> r_append(a,[b])"),
             ("List", "", Some(Swap), "f(a,i,j) -> r_skip(a,i) is (
                 [x,*] then r_skip(a,j) is ([y,*] then r_set(a,i,y).r_set(j,x) [] then a)
@@ -171,7 +172,7 @@ impl<'a> Rules<'a> {
             ("F64", "", Some(RoundWord), "f(w) -> r_float(U64.r_word(w))"),
             ("F64", "", Some(IntegerPart), "f(F64(w)) -> integer(binary64,U64.r_word(w),truncated64(F64(w)))"),
             ("Int", "negative", None, "f(Pos(_)) -> False; f(NegSucc(_)) -> True"),
-            ("Int", "magnitude", None, "f(Pos(n)) -> n; f(NegSucc(n)) -> n+1"),
+            ("Int", "magnitude", Some(Abs), "f(Pos(n)) -> n; f(NegSucc(n)) -> n+1"),
             ("Nat", "", Some(FromInt), "f(n) -> if n.r_negative() then Error(Negative) else Ok(n.r_magnitude())"),
             ("Host", "exit!", Some(Exit), "f!(_,s) -> system_exit!(s)"),
             ("Host", "args!", Some(Args), "f!(_) -> arguments!(argument_count!({}),argument_byte!)"),

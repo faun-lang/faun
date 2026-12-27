@@ -126,9 +126,7 @@ impl Code {
         // Keep literal lists in the read-only image. Each LEA points to the
         // length word, so passing a list takes one register.
         for (at, items) in self.data {
-            if items.is_empty() {
-                self.out.extend((-1i64).to_le_bytes()); // read-only empty list
-            }
+            self.out.extend((-1i64).to_le_bytes()); // read-only list
             let offset = self.out.len() - at - 4;
             self.out[at..at + 4].copy_from_slice(&offset.to_le_bytes()[..4]);
             self.out.extend(items.len().to_le_bytes());

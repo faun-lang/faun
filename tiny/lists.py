@@ -176,4 +176,21 @@ less(x) -> x - 7
 signed : Int -> Int
 signed(x) -> x - 7
 ''')
+    check(stock, tiny, '''xs = pick([5])
+  ys = xs.update(n, |x| x + width).set(2, n)
+  zs = xs.swap(0, 2).append(11)
+  delta = (Int.of_nat(n) - Int.of_nat(width)).abs()
+  "${xs.sum()} ${ys.sum()} ${zs.first().ok_or(0)} ${delta}"''', '''base = 12
+width = base / 3 + 1
+items = [1, 2, 3]
+pick : List(Nat) -> List(Nat)
+pick(_) -> items
+''')
+    check(stock, tiny, '''xs = List.repeat(1, 3)
+  (a, b) = List.range(n).fold((xs, xs), |(left, right), i| (
+    left.update(i % 3, |x| x + 2),
+    right.update(i % 3, |x| x + left.get(i % 3).ok_or(0)),
+  ))
+  "${a.sum()} ${b.sum()} ${xs.sum()}"''')
+    reject(tiny, "[1, 2].update(1, |x| True).size()")
     print("list, pair and numeric checks passed")

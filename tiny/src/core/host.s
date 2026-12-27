@@ -9,7 +9,7 @@ table:
   .long cons-table, concat-table, slice-table
   .long swap-table, append-table, copy_list-table
   .long round_word-table, integer_part-table
-  .long record-table, keep_record-table, keep_records-table
+  .long record-table, keep_record-table, keep_records-table, set_word-table
 
 # Above 2^63, halve with a sticky low bit so ties still round to even.
 round_word:
@@ -534,7 +534,30 @@ flatten:
 4:
   ret
 
+# A list transformer can return a literal from the read-only image.
+writable:
+  cmp qword ptr [rdi-8], -1
+  jne 1f
+  push rsi
+  push rdx
+  call copy_list
+  mov rdi, rax
+  pop rdx
+  pop rsi
+1:
+  ret
+
+set_word:
+  call writable
+  mov rax, rdi
+  cmp rsi, [rdi]
+  jae 1f
+  mov [rax+rsi*8+8], rdx
+1:
+  ret
+
 swap:
+  call writable
   mov rax, rdi
   cmp rsi, [rdi]
   jae 1f
@@ -548,6 +571,7 @@ swap:
   ret
 
 append:
+  call writable
   mov rbx, rsi
   mov rcx, [rdi]
   jrcxz 1f
@@ -687,7 +711,7 @@ keep_record:
   bsf rdx, rax
   btr rax, rdx
   mov rdx, [rdi+rdx*8+8]
-  cmp qword ptr [rdx-8], -1  # static empty list
+  cmp qword ptr [rdx-8], -1  # static list
   je 1b
   or byte ptr [rdx-8], 1
   jmp 1b

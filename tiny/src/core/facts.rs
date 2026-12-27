@@ -42,6 +42,8 @@ pub(crate) enum Op {
     RoundWord,
     IntegerPart,
     FromInt,
+    Abs,
+    Update,
     Set,
     Append,
     Swap,
