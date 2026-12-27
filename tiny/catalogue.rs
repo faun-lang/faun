@@ -17,18 +17,21 @@ struct File {
     tokens: Vec<faun_syntax::lex::Token>,
 }
 
+type Spans = Vec<(u32, u32, usize)>;
+
 struct Row {
     key: String,
     module: String,
     signature: String,
     fields: String,
+    lambdas: Spans,
     source: String,
 }
 
 #[derive(Default)]
 struct Cost {
     expressions: usize,
-    lambdas: Vec<(u32, u32, usize)>,
+    lambdas: Spans,
 }
 
 impl Visit for Cost {
@@ -42,7 +45,7 @@ impl Visit for Cost {
     }
 }
 
-fn fields(owner: &str, name: &str, tree: &Tree, def: &Definition, rules: &Rules) -> String {
+fn facts(owner: &str, name: &str, tree: &Tree, def: &Definition, rules: &Rules) -> (String, Spans) {
     let sig = def.signature;
     let clauses = def.clauses.as_slice();
     let pure = sig.map_or_else(|| !name.ends_with('!'), |s| s.ty.arrow() == Arrow::Pure);
@@ -79,13 +82,13 @@ fn fields(owner: &str, name: &str, tree: &Tree, def: &Definition, rules: &Rules)
     cost.lambdas.sort_unstable();
     let op = rules.ops.get(&(owner, name));
     let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op:?})"));
-    format!(
+    let metadata = format!(
         "arity:{arity}, pure:{pure}, callbacks:{callbacks}, \
-             clauses:{}, cost:{}, op:{op}, matched:{matched}, lambdas:&{:?}",
+             clauses:{}, cost:{}, op:{op}, matched:{matched}",
         clauses.len(),
-        cost.expressions,
-        cost.lambdas
-    )
+        cost.expressions
+    );
+    (metadata, cost.lambdas)
 }
 
 fn collect<'a>(
@@ -276,6 +279,7 @@ pub(crate) fn generate() {
     rules.analyze();
     let mut rows = Vec::new();
     for (file, owner, name, def) in pending {
+        let (fields, lambdas) = facts(owner, name, &file.ast.tree, &def, &rules);
         rows.push(Row {
             key: format!(
                 "{}.{name}",
@@ -292,7 +296,8 @@ pub(crate) fn generate() {
                 .map(|c| c.span.text(&file.text))
                 .collect::<Vec<_>>()
                 .join("\n"),
-            fields: fields(owner, name, &file.ast.tree, &def, &rules),
+            fields,
+            lambdas,
         });
     }
     // Several modules define their own private Label type.
@@ -307,23 +312,31 @@ pub(crate) fn generate() {
     rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
     assert!(rows.windows(2).all(|w| w[0].key < w[1].key));
     let mut source = HEADER.to_owned();
-    // Offsets avoid two dynamic relocations per definition.
+    // Keep lookup keys together and all three tables free of relocations.
     let mut text = String::new();
+    let mut keys = String::new();
+    let mut spans = Vec::new();
     for row in rows {
+        let first = spans.len();
+        spans.extend(row.lambdas);
+        let end = spans.len();
+        let key = keys.len();
         let (start, name_len, signature_len) = (text.len(), row.key.len(), row.signature.len());
         let (module_len, source_len) = (row.module.len(), row.source.len());
         writeln!(
             source,
-            "Entry {{ start:0x{start:04x}, name_len:{name_len}, signature_len:{signature_len}, module_len:{module_len}, source_len:{source_len}, {} }},",
+            "Entry {{ lambdas:{first}..{end}, key:{key}, start:0x{start:04x}, name_len:{name_len}, signature_len:{signature_len}, module_len:{module_len}, source_len:{source_len}, {} }},",
             row.fields
         )
         .unwrap();
-        text.push_str(&row.key);
+        keys.push_str(&row.key);
         text.push_str(&row.signature);
         text.push_str(&row.module);
         text.push_str(&row.source);
     }
     writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
+    writeln!(source, "const KEYS: &str = {keys:?};").unwrap();
+    writeln!(source, "const SPANS: &[(u16,u16,u8)] = &{spans:?};").unwrap();
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U64", "F64", "Bool", "True", "False", "Result", "Ok",
@@ -346,13 +359,14 @@ const HEADER: &str = r"
 #[derive(Debug)]
 pub(crate) struct Entry {
     start: u32,
+    key: u32,
     name_len: u16,
     signature_len: u16,
     module_len: u16,
     source_len: u16,
     pub(crate) op: Option<Op>,
     pub(crate) matched:bool,
-    pub(crate) lambdas: &'static [(u16,u16,u8)],
+    lambdas: std::ops::Range<u16>,
     pub(crate) arity: u8,
     pub(crate) clauses: u16,
     pub(crate) cost: u16,
@@ -361,11 +375,14 @@ pub(crate) struct Entry {
 }
 impl Entry {
     pub(crate) fn key(&self) -> &'static str {
-        let i = usize::try_from(self.start).unwrap();
-        &TEXT[i..i + usize::from(self.name_len)]
+        let i = crate::wide(self.key);
+        &KEYS[i..i + usize::from(self.name_len)]
+    }
+    pub(crate) fn lambdas(&self) -> &'static [(u16,u16,u8)] {
+        &SPANS[usize::from(self.lambdas.start)..usize::from(self.lambdas.end)]
     }
     pub(crate) fn signature(&self) -> &'static str {
-        let i = usize::try_from(self.start).unwrap() + usize::from(self.name_len);
+        let i = crate::wide(self.start);
         &TEXT[i..i + usize::from(self.signature_len)]
     }
 }

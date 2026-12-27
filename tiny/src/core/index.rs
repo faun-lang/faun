@@ -446,7 +446,7 @@ impl<'a> Index<'a> {
         };
         file.names
             .insert(file.tokens.first()?.text(source), DefId::new(base)?);
-        for &(start, end, n) in entry.lambdas {
+        for &(start, end, n) in entry.lambdas() {
             file.lambda(start.into(), end.into(), n.into());
         }
         Some(file)
