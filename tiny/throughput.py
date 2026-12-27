@@ -1,0 +1,92 @@
+"""Fresh process comparison of the two SSA schedules on Linux x86-64."""
+import argparse
+import csv
+import os
+from pathlib import Path
+from random import Random
+from statistics import median
+from subprocess import run
+from tempfile import TemporaryDirectory
+
+from adt import MEASURE, compile_one, measure, scaled
+
+
+def scalar(levels):
+    leaves = 1 << (levels - 1)
+    lines = []
+    for i in reversed(range(1, 2 * leaves)):
+        expr = (f"if x < {i % 9} then x + {i} else x - {i}" if i >= leaves else
+                f"p{2*i}(x + 1) + p{2*i+1}(x - 1)")
+        lines.append(f"p{i}(x) -> {expr}")
+    lines.append("main!(h) -> h.exit!(U8.wrap(p1(h.args!().size())))")
+
+    def value(i, x):
+        if i >= leaves:
+            return x + i if x < i % 9 else x - i
+        return value(2*i, x + 1) + value(2*i+1, x - 1)
+
+    return "\n".join(lines), value(1, 1) % 256
+
+
+def annotate(text, parameter):
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("p") and "(Node" not in line:
+            lines.append(f"{line.split('(')[0]} : {parameter} -> Int")
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def compare(args, writer, name, workload, parameter):
+    text, status = workload
+    lines = len(text.splitlines())
+    ref = None
+    modes = ["front-ssa", "front-stream"]
+    rng = Random(174)
+    for kind, source in (("inferred", text), ("declared", annotate(text, parameter))):
+        samples = {mode: [] for mode in modes}
+        size = len(source.splitlines())
+        for trial in range(args.runs + 1):
+            rng.shuffle(modes)
+            for mode in modes:
+                with TemporaryDirectory() as work:
+                    image, timing = compile_one(args, mode, source, Path(work) / mode)
+                    measure(args, [image], status)
+                    if mode == "front-stream":
+                        if ref is None:
+                            ref = Path(image).read_bytes()
+                        elif ref != Path(image).read_bytes():
+                            raise ValueError("unexpected change in streaming code", name, kind)
+                    if trial:
+                        samples[mode].append(timing[0])
+                        writer.writerow([name, kind, mode, trial, size, *timing])
+        for mode, times in samples.items():
+            ns = median(times)
+            print(f"{name:7} {kind:8} {mode:12} {size:6} lines {ns/1e6:7.3f} ms "
+                  f"{size*1e9/ns:9.0f} LOC/s ({lines*1e9/ns:.0f} excluding signatures)")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tiny", type=Path)
+    parser.add_argument("csv", type=Path)
+    parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
+    parser.add_argument("--levels", type=int, choices=range(1, 17), default=13)
+    parser.add_argument("--runs", type=int, default=27)
+    args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be positive")
+    os.sched_setaffinity(0, {args.cpu})
+    os.environ["TINY_JOBS"] = "1"
+    os.environ.pop("TINY_MATERIALIZE", None)
+    with TemporaryDirectory() as work, args.csv.open("w", newline="") as stream:
+        args.timer = Path(work) / "timer"
+        run(["cc", "-O2", "-x", "c", "-", "-o", args.timer], input=MEASURE, text=True, check=True)
+        writer = csv.writer(stream)
+        writer.writerow("case,types,mode,trial,lines,wall_ns,cpu_ns,rss_kib".split(","))
+        compare(args, writer, "scalar", scalar(args.levels), "Int")
+        compare(args, writer, "tree", scaled(args.levels), "Tree")
+
+
+if __name__ == "__main__":
+    main()

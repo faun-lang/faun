@@ -263,3 +263,30 @@ single CPU, runs fresh compiler processes with new source paths, comments,
 cache directories and outputs, and checks exit status and output streams.
 Setting `TINY_MATERIALIZE` disables tree summaries, structural fusion and
 the sharing rewrite. SSA ownership analysis remains active.
+
+## Checking signatures and scheduling work
+
+A signature immediately before a definition can specify concrete inputs,
+a result and pure callback types. See [typed.fn](stream/typed.fn). The
+supported types are `Bool`, `Nat`, `Int` and the local recursive type. Both
+integer names use the same wrapping machine representation. This subset
+does not implement generic constraints or effect signatures.
+
+The checker reserves the result variable and function number before
+checking callback signatures. Normally it finishes a demanded callee
+immediately. In a deep chain with declared scalar results and no recursive
+data type, it queues the remaining bodies and checks them before writing
+the executable. That bounds the stack used by chains with such signatures.
+Other programs still have a nesting limit. The streaming schedule reuses
+one SSA builder and the emitter's scratch space across completed bodies.
+
+To measure single-threaded throughput, run the following on Linux. The
+harness uses a fresh process and output path for each build. It checks
+the executable after stopping the timer. Each workload has two variants
+with the same executable behavior. The second adds a checked signature
+to every function in the balanced call graph. The harness prints rates
+with and without counting the extra lines.
+
+```sh
+python3 tiny/throughput.py target/release/tiny-core /tmp/throughput.csv --runs 27
+```
