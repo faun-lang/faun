@@ -13,6 +13,8 @@ mod parallel;
 mod peano;
 mod recognize;
 mod standard;
+#[cfg(test)]
+mod verify;
 
 use check::Ty;
 
