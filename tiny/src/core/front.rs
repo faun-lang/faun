@@ -99,6 +99,7 @@ struct Front<'a, 's> {
     data: Option<Data<'a>>,
     fuse: bool,
     recognize: bool,
+    constants: u16,
     flags: u128,
     lambdas: Vec<DefId>,
     variants: Vec<(DefId, DefId)>, // extra lambda definition and its source
@@ -139,6 +140,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         instances: Vec::with_capacity(n),
         depth: 0,
         data,
+        constants: 0,
         flags: 0,
         lambdas: vec![],
         variants: vec![],
@@ -487,6 +489,8 @@ impl<'a> Front<'a, '_> {
         self.pairs.clear();
         self.bounds.clear();
         self.ssa.begin(arity);
+        self.ssa.constant =
+            d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
         let (body, ty) = self.clauses(d)?;
         let result = self.instances[id].result;
         self.types.unify(result, ty)?;

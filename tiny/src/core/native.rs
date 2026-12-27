@@ -28,6 +28,7 @@ pub(crate) const PRINT_FIXED: usize = ARG_NAT + 9;
 #[derive(Default)]
 pub(crate) struct Code {
     out: Vec<u8>,
+    constants: Vec<usize>,
     starts: Vec<u32>,
     calls: Vec<u32>,
     labels: Vec<usize>,
@@ -58,21 +59,28 @@ fn field_offset(index: usize) -> u8 {
 }
 
 impl Code {
-    pub(crate) fn new(entry: usize) -> Self {
-        let mut code = Self {
+    pub(crate) fn new() -> Self {
+        Self {
             out: vec![0; HEADERS],
             ..Self::default()
-        };
-        code.out.extend([0x49, 0x89, 0xe7]); // mov r15,rsp
-        for _ in 0..7 {
-            code.out.extend([0x6a, 0]); // heap state below argc
         }
-        code.external(0xe8, entry);
+    }
+
+    fn startup(&mut self) {
+        self.out.extend([0x49, 0x89, 0xe7]); // mov r15,rsp
+        for _ in 0..7 {
+            self.out.extend([0x6a, 0]); // heap state below argc
+        }
+        // A constant is emitted after the constants it reads.
+        for id in std::mem::take(&mut self.constants) {
+            self.external(0xe8, id);
+            self.out.push(0x50); // push rax
+        }
+        self.external(0xe8, 0);
         // A nonzero live node count at exit is a compiler bug.
-        code.out
+        self.out
             .extend([0x49, 0x83, 0x7f, 0xe0, 0, 0x74, 2, 0x0f, 0x0b]);
-        code.out.extend([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
-        code
+        self.out.extend([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
     }
 
     // Resolve local branches now. Calls can refer to functions whose
@@ -80,6 +88,9 @@ impl Code {
     pub(crate) fn push(&mut self, id: usize, f: &Ssa) {
         if self.starts.len() <= id {
             self.starts.resize(id + 1, 0);
+        }
+        if f.constant {
+            self.constants.push(id);
         }
         self.starts[id] = self.out.len().try_into().unwrap();
         self.xmm.clear();
@@ -102,6 +113,8 @@ impl Code {
     pub(crate) fn finish(mut self) -> Vec<u8> {
         const HOST_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host.bin"));
         const HEAP_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/heap.bin"));
+        let entry = self.out.len();
+        self.startup();
         let mut host = None;
         let mut heap = None;
         for at in self.calls {
@@ -132,7 +145,7 @@ impl Code {
             patch(&mut self.out, at, target);
         }
         self.out.extend(self.data);
-        headers(&mut self.out, BASE + HEADERS);
+        headers(&mut self.out, BASE + entry);
         self.out
     }
 
@@ -336,6 +349,10 @@ impl Code {
                             continue;
                         }
                         self.number(*n);
+                    }
+                    Inst::Global(slot) => {
+                        self.out.extend([0x49, 0x8b, 0x87]); // mov rax,[r15+disp32]
+                        self.out.extend((-8 * (7 + i32::from(*slot))).to_le_bytes());
                     }
                     Inst::Argc => self.out.extend([0x49, 0x8b, 0x07]),
                     Inst::Binary(op, a, b) if op.floating() => {

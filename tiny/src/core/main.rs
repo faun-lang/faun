@@ -58,6 +58,7 @@ pub(crate) struct Ssa {
     blocks: Vec<Block>,
     operands: Vec<usize>,
     literals: Vec<i64>,
+    constant: bool,
     copies: bool,
     loops: u32,
     code: Vec<(usize, Inst)>,
@@ -90,6 +91,7 @@ pub(crate) enum Inst {
     Store(u32, u32, u32),
     Num(i64),
     Argc,
+    Global(u16),
     Binary(Bin, u32, u32),
     Call(usize, Args),
     Second, // second result of the preceding call
@@ -255,7 +257,7 @@ fn checked(files: &[index::Index<'_>], result: Result<Vec<u32>, String>) -> Resu
 
 fn emit(files: &[index::Index<'_>], start: Instant) -> Result<Output, String> {
     let parsed = start.elapsed();
-    let mut code = native::Code::new(0);
+    let mut code = native::Code::new();
     checked(files, front::check(files, &mut |id, f| code.push(id, f)))?;
     let done = start.elapsed();
     let count = code.count();

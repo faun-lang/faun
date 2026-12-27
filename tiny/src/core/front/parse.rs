@@ -457,12 +457,15 @@ impl<'a> Front<'a, '_> {
             }
             if self.instances[id].state == 0 {
                 self.force(id)?;
-                // Constants have one instance. Its variant count marks completion.
-                self.instances[id].state |= 1;
+                // Constants have one instance. Its variant count stores the stack slot.
+                self.constants += 1;
+                (self.constants < STARTED).then_some(())?;
+                self.instances[id].state |= self.constants;
             }
             let ty = self.types.root(t);
             self.types.field(ty, true)?;
-            return Some((Arg::Data(ty), self.ssa.call(id, &[])));
+            let slot = self.instances[id].state & !STARTED;
+            return Some((Arg::Data(ty), self.ssa.bind(Inst::Global(slot))));
         }
         let token = file.tokens[value];
         let (v, mut ty) = self.literal(token.kind, token.text(file.source))?;
