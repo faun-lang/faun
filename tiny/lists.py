@@ -97,6 +97,12 @@ walk(n, a, b) -> if n == 0 then (a, b)
                  if n == 1 then (b, a)
                  else walk(n - 2, b + 1, a)
 ''')
+    check(stock, tiny, '''(a, b) = first(if n == 0 then End else Link(n, End))
+  "${a} ${b}"''', '''Chain : [End, Link(Nat, Chain)]
+first : Chain -> (Nat, Nat)
+first(End) -> (0, 7)
+first(Link(x, _)) -> (x, x + 1)
+''')
     step = '''step : (F64, Nat) -> F64
 step(x, n) -> (
   if n == 0 return x

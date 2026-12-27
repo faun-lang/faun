@@ -237,17 +237,16 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let (node, t) = self.arm(present, d.second, data, true)?;
         let no = self.start();
         let (empty, u) = self.arm(absent, d.second, data, false)?;
+        if DIRECT {
+            return self.join(0, yes, (node, t), no, (empty, u));
+        }
         self.types.unify(t, u)?;
-        let v = if DIRECT {
-            self.ssa.join(0, yes, node, no, empty)
-        } else {
-            self.add(Expr::Case {
-                empty,
-                node,
-                mask: data.mask,
-                fields: data.fields,
-            })
-        };
+        let v = self.add(Expr::Case {
+            empty,
+            node,
+            mask: data.mask,
+            fields: data.fields,
+        });
         Some((v, t))
     }
 
