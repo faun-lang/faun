@@ -646,15 +646,20 @@ record:
   mov rdi, [r15-56]
   test rdi, rdi
   jnz 2f
+  mov r12, rsi
   mov esi, 65536
   call allocate
-  mov ecx, 454  # 455 slots of 144 bytes, up to 14 fields each
+  lea rax, [rdi+65536]
+  xor edx, edx
 1:
-  lea rax, [rdi+144]
-  mov [rdi+8], rax
-  mov rdi, rax
-  loop 1b
-  sub rdi, 454*144
+  sub rax, r12
+  cmp rax, rdi
+  jb 3f
+  mov [rax+8], rdx
+  mov rdx, rax
+  jmp 1b
+3:
+  mov rdi, rdx
 2:
   mov rax, [rdi+8]
   mov [r15-56], rax

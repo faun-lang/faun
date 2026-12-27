@@ -45,7 +45,10 @@ impl<'a> Front<'a, '_> {
             2 * bits + i64::from(matches!(t, WORDS..=LONGS))
         });
         let bitmap = self.ssa.bind(Inst::Num(mask));
-        let dst = self.ssa.call(ARG_NAT + 26, &[bitmap]);
+        let bytes = self
+            .ssa
+            .bind(Inst::Num(24 + 8 * i64::try_from(fields.len()).ok()?));
+        let dst = self.ssa.call(ARG_NAT + 26, &[bitmap, bytes]);
         for (i, value) in values.into_iter().take(fields.len()).enumerate() {
             let at = self.ssa.bind(Inst::Num(i64::try_from(i).ok()?));
             self.ssa.store(dst, at, value?);
