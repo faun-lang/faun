@@ -81,7 +81,7 @@ def images(work, transform):
     if len(sys.argv) == 1:
         return []
     result = []
-    for program in "fibonacci primes iterators matmul jacobi-2d spectral-norm blur mandelbrot quicksort varint nl-means particles bilateral-grid run-length edit-distance crc32 sha256 blake3 sudoku".split():
+    for program in "fibonacci primes iterators matmul jacobi-2d spectral-norm blur mandelbrot quicksort varint nl-means particles bilateral-grid run-length edit-distance crc32 sha256 blake3 sudoku shortest-path".split():
         original = Path(sys.argv[1]) / "programs" / program / "main.fn"
         root = work / "main.fn"
         root.write_text(transform(original.read_text()))

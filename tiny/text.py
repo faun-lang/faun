@@ -8,16 +8,16 @@ from tempfile import TemporaryDirectory
 
 def check(callback, inputs, definitions=""):
     compare(definitions + """main!(host) -> (
-  done = host.stdin.map_lines!(host.stdout, """ + callback + """, inputs)
+  done = host.stdin.map_lines!(host.stdout, """ + callback + """)
+  host.exit!(if done.is_ok() then 0 else 1)
+)
+""", inputs)
 
 
 def compare(program, inputs):
     with TemporaryDirectory() as work:
         source = Path(work) / "main.fn"
         source.write_text(program)
-  host.exit!(if done.is_ok() then 0 else 1)
-)
-""")
         images = []
         for compiler, mode in zip(sys.argv[1:], ("build", "demand")):
             image = Path(work) / mode
