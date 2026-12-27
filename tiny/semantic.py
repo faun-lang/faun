@@ -52,7 +52,9 @@ with TemporaryDirectory() as work:
         source.write_text(f"import ops {{{names}}}\nadd(x) -> x + 1\n"
                           f"main!(h) -> h.exit!(U8.wrap({call}))\n")
         reject(source)
-    for invalid in ("f() -> 1 main!(h) -> h.exit!(U8.wrap(f()))",
+    for invalid in ("main!(h) -> h.exit!(U8.wrap(List.range(2).size(,)))",
+                    "two : Int -> (Int, Int)\ntwo(x) -> (y = x y, x)\nmain!(h) -> ((a, b) = two(3) h.exit!(U8.wrap(a+b)))",
+                    "f() -> 1 main!(h) -> h.exit!(U8.wrap(f()))",
                     "unused(x) -> x + main!(h) -> h.exit!(1)",
                     "twice(x) -> x * 2 main!(h) -> h.exit!(U8.wrap(twice(1) + False))",
                     "main!(h) -> h.exit!(U8.wrap(f(1))) f(x) -> True"):
@@ -143,3 +145,9 @@ with TemporaryDirectory() as work:
     body = "(" * 200 + "x" + ")" * 200
     source.write_text(f"f(x) -> {body}\nmain!(h) -> h.exit!(U8.wrap(f(1)))\n")
     check(source, Path(work), [0])
+
+for body in ("-1.max(2)", "(-1).max(2)", "-3.add(4)", "- 3"):
+    with TemporaryDirectory() as work:
+        source = Path(work) / "negate.fn"
+        source.write_text(f"main!(h) -> h.exit!(U8.wrap({body}))")
+        check(source, Path(work), [0])

@@ -7,6 +7,8 @@ mod index;
 mod lower;
 mod modules;
 mod native;
+#[cfg(test)]
+mod oracle;
 mod parallel;
 mod peano;
 mod recognize;

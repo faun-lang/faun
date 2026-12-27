@@ -109,7 +109,9 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn end_args(&mut self) -> Option<()> {
-        self.take(Comma);
+        if self.kind() == Comma && self.frame.file.tokens[self.frame.at - 1].kind != CallParen {
+            self.frame.at += 1;
+        }
         self.take(RParen)?;
         Some(())
     }
@@ -245,7 +247,13 @@ impl<'a> Front<'a, '_> {
         Some(match self.kind() {
             Number | Minus | Kind::Decimal => {
                 let start = self.frame.at;
-                if self.take(Minus).is_some() && !matches!(self.kind(), Number | Kind::Decimal) {
+                // A method call binds more tightly than unary minus.
+                if self.take(Minus).is_some()
+                    && (!matches!(self.kind(), Number | Kind::Decimal)
+                        || self.frame.file.tokens[start + 2].kind == Dot
+                        || self.frame.file.tokens[start].end
+                            != self.frame.file.tokens[start + 1].start)
+                {
                     let (v, t) = self.operand(next.checked_sub(1)?)?;
                     self.types.unify(t, INT)?;
                     let zero = self.ssa.bind(Inst::Num(0));

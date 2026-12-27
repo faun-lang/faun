@@ -1,0 +1,27 @@
+//! A native build must reject every syntax error, including in an unused body.
+use std::time::Instant;
+
+#[test]
+fn check_token_edits_against_the_full_parser() {
+    let compile = |text: &str| crate::compile("test.fn", text, Instant::now());
+    for seed in [
+        "f(x) if x < 2 then x f(y) -> y + 3\nmain!(h) -> h.exit!(U8.wrap(f(4)))",
+        "f(x) -> List.range(x).size()\nmain!(h) -> h.exit!(U8.wrap(f(3)))",
+        "apply(g, x) -> g(x)\nmain!(h) -> h.exit!(U8.wrap(apply(|y| y + 1, 3)))",
+        "f(x) -> (y = x + 1 y * 2)\nmain!(h) -> h.exit!(U8.wrap(f(1)))",
+        "unused(x) -> if x then 2 else 3\nmain!(h) -> h.exit!(1)",
+    ] {
+        compile(seed).unwrap();
+        for pair in faun_syntax::lex::lex(seed).unwrap().windows(2) {
+            let start = crate::wide(pair[0].start);
+            for end in [start, crate::wide(pair[1].start)] {
+                for token in ["", ",", "(", ")", " -> ", " else ", " + ", "x ", " = ", "|"] {
+                    let text = format!("{}{token}{}", &seed[..start], &seed[end..]);
+                    if faun_syntax::parse(&text).is_err() {
+                        assert!(compile(&text).is_err(), "{text}");
+                    }
+                }
+            }
+        }
+    }
+}
