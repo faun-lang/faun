@@ -1,6 +1,6 @@
 //! Resolve concrete parameter types once, even when many callbacks specialize a clause.
 use super::{Def, Index, Item};
-use crate::check::{BOOL, DATA, FLAGS, INT, U64};
+use crate::check::{BOOL, DATA, DOUBLES, F64, FLAGS, INT, LONGS, U64, WORDS};
 use faun_syntax::{ast, lex::Kind};
 
 pub(crate) struct Signature {
@@ -21,8 +21,9 @@ impl Index<'_> {
 
     fn scalar(&self, name: &str) -> Option<usize> {
         match name {
-            "Int" | "Nat" => Some(INT),
+            "Int" | "Nat" | "U8" => Some(INT),
             "U64" => Some(U64),
+            "F64" => Some(F64),
             "Bool" => Some(BOOL),
             _ if self.data?.name == name => Some(DATA),
             _ => None,
@@ -44,14 +45,17 @@ impl Index<'_> {
         let [Item::Signature(sig)] = ast.items[..] else {
             return None;
         };
-        (sig.ty.parameters.len() == d.arity
-            && sig.constraints.is_empty()
-            && sig.ty.arrow() == ast::Arrow::Pure)
-            .then_some(())?;
+        (sig.ty.parameters.len() == d.arity).then_some(())?;
         self.types(text, &ast.tree, sig)
     }
 
-    fn types(&self, text: &str, tree: &ast::Tree, sig: ast::SignatureDecl) -> Option<Signature> {
+    pub(super) fn types(
+        &self,
+        text: &str,
+        tree: &ast::Tree,
+        sig: ast::SignatureDecl,
+    ) -> Option<Signature> {
+        (sig.constraints.is_empty() && sig.ty.arrow() == ast::Arrow::Pure).then_some(())?;
         let scalar = |id: ast::TypeId| {
             let ast::Type::Named {
                 name, arguments, ..
@@ -65,9 +69,14 @@ impl Index<'_> {
                     name, arguments, ..
                 } = tree[item]
                 && arguments.is_empty()
-                && name.text(text) == "Bool"
             {
-                return Some(FLAGS);
+                return match self.scalar(name.text(text))? {
+                    BOOL => Some(FLAGS),
+                    INT => Some(WORDS),
+                    U64 => Some(LONGS),
+                    F64 => Some(DOUBLES),
+                    _ => None,
+                };
             }
             arguments.is_empty().then_some(())?;
             self.scalar(name.text(text))

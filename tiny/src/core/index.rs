@@ -184,6 +184,10 @@ impl<'a> Index<'a> {
             ..Def::default()
         };
         self.declare(d, signature, continues)?;
+        if let Some(sig) = sig {
+            let resolved = self.types(self.source, &module.tree, sig);
+            self.signatures.last_mut().unwrap().1 = OnceCell::from(resolved);
+        }
         Ok(clause.results.otherwise.is_none()
             || module.tree[clause.patterns]
                 .iter()
