@@ -16,7 +16,8 @@ pub(super) const DOUBLES: usize = 10;
 pub(super) const LONGS: usize = 11;
 pub(super) const PAIR: usize = 12;
 pub(super) const EMPTY: usize = 13;
-pub(super) const LAST: usize = EMPTY;
+pub(super) const RECORD: usize = 14;
+pub(super) const LAST: usize = RECORD;
 
 pub(super) struct Types {
     parent: Vec<usize>,
@@ -57,6 +58,7 @@ impl Types {
             match a.max(b) {
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),
+                RECORD => return self.fail("expected a record"),
                 PAIR => return self.fail("expected a pair"),
                 RANGE..=FOUND | WORDS..=LONGS | EMPTY => {
                     return self.fail("incompatible list types");

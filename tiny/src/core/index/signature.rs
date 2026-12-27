@@ -19,12 +19,13 @@ impl Index<'_> {
         cell.get_or_init(|| self.read(*start, d)).as_ref()
     }
 
-    fn scalar(&self, name: &str) -> Option<usize> {
+    pub(super) fn scalar(&self, name: &str) -> Option<usize> {
         match name {
             "Int" | "Nat" | "U8" => Some(INT),
             "U64" => Some(U64),
             "F64" => Some(F64),
             "Bool" => Some(BOOL),
+            _ if self.record == Some(name) => Some(crate::check::RECORD),
             _ if self.data?.name == name => Some(DATA),
             _ => None,
         }

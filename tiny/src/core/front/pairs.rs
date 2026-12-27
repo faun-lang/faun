@@ -22,6 +22,9 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         if self.take(Wild).is_some() {
             return Some(());
         }
+        if self.kind() == faun_syntax::lex::Kind::LBrace {
+            return self.record_pattern(value);
+        }
         if self.take(LParen).is_some() {
             let (a, b) = self.split(value)?;
             self.pattern(a)?;
@@ -34,7 +37,10 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             return self.types.fail("unsupported local binding");
         }
         let ty = self.types.root(value.1);
-        if !matches!(ty, PAIR | RANGE | FLAGS | WORDS..=LONGS) {
+        if !matches!(
+            ty,
+            PAIR | RANGE | FLAGS | crate::check::RECORD | WORDS..=LONGS
+        ) {
             self.types.scalar(ty)?;
         }
         self.locals.push((name, Arg::Data(ty), value.0));

@@ -23,6 +23,8 @@ pub(crate) struct Index<'a> {
     pub(crate) names: FxHashMap<&'a str, usize>,
     pub(crate) defs: Vec<Def>,
     pub(crate) data: Option<Data<'a>>,
+    pub(crate) record: Option<&'a str>,
+    pub(crate) fields: Vec<(&'a str, usize)>,
     signatures: Vec<(usize, OnceCell<Option<Signature>>)>,
     validated: bool,
 }
@@ -135,6 +137,42 @@ impl<'a> Index<'a> {
                     (clause, Some(sig))
                 }
                 _ => {
+                    if let Item::Alias(alias) = item
+                        && alias.params.is_empty()
+                        && let faun_syntax::ast::Type::Record {
+                            fields,
+                            open: false,
+                            ..
+                        } = module.tree[alias.ty]
+                        && file.record.is_none()
+                        && fields.len() <= 14
+                    {
+                        let fields = module.tree[fields]
+                            .iter()
+                            .map(|f| {
+                                let faun_syntax::ast::Type::Named {
+                                    name, arguments, ..
+                                } = module.tree[f.ty]
+                                else {
+                                    return None;
+                                };
+                                let t = file.scalar(name.text(source))?;
+                                (arguments.is_empty()
+                                    && matches!(
+                                        t,
+                                        crate::check::INT
+                                            | crate::check::U64
+                                            | crate::check::BOOL
+                                            | crate::check::F64
+                                    ))
+                                .then_some((f.name.text(source), t))
+                            })
+                            .collect::<Option<Vec<_>>>();
+                        if let Some(fields) = fields {
+                            file.record = Some(alias.name.text(source));
+                            file.fields = fields;
+                        }
+                    }
                     if let Item::Data(decl) = item
                         && file.data.is_none()
                     {

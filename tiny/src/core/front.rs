@@ -7,6 +7,7 @@ mod lists;
 mod loops;
 mod pairs;
 mod parse;
+mod records;
 mod reduce;
 mod tree;
 

@@ -267,6 +267,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
+            Kind::LBrace if DIRECT => self.record(next, None)?,
             LBracket if DIRECT => {
                 self.frame.at += 1;
                 self.take(Kind::RBracket)?;
@@ -303,6 +304,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             let method = file.tokens[self.frame.at + 1].text(file.source);
             v = match self.types.root(v.1) {
                 _ if !DIRECT => self.sequence(v, next)?,
+                crate::check::RECORD => self.project(v.0)?,
                 FLAGS => self.flags_method(v.0, next)?,
                 RANGE | WORDS..=LONGS => self.list_method(v, next)?,
                 INT if method == "times" => self.list_method(v, next)?,
