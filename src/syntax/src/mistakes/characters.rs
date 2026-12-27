@@ -1,13 +1,9 @@
 //! Explains characters that Faun doesn't use, such as `;`, and the marks that
 //! begin a comment in other languages.
 
-use super::Unexpected;
 use super::numbers::unreadable_number;
 use super::operators::METHODS;
-use crate::code::{index, is_short};
-use crate::error::SyntaxError;
-use crate::lex::Kind;
-use faun_diagnostics::diagnostic::Message;
+use super::{Kind, Message, SyntaxError, Unexpected, index, is_short};
 use faun_diagnostics::syntax::{fixes, foreign, tokens};
 
 impl Unexpected<'_> {

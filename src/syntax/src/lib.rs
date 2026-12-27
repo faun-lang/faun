@@ -166,15 +166,21 @@ fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> Parse
         mut errors,
         joints,
     } = file;
+    let mut unused = Vec::new();
     // The other checks need every line to have been parsed.
     if errors.is_empty() {
-        errors.extend(first_item_error.or_else(|| validate_module(&module, &tokens, source).err()));
+        errors.extend(
+            first_item_error
+                .or_else(|| validate_module(&module, &tokens, source, &mut unused).err()),
+        );
     } else {
         unpaired::correct(&mut errors, &tokens, source);
     }
     let mut discarded = Vec::new();
     if errors.is_empty() {
-        for discard in discarded::discarded_values(&module.tree, source) {
+        unused.sort_by_key(|&value| module.tree[value].span);
+        for value in unused {
+            let discard = discarded::discarded(&module.tree, value, source);
             let mistake = joints.explain_discarded(&discard.error, &tokens, source);
             if mistake.is_some() || discard.is_certain {
                 errors.push(mistake.unwrap_or(discard.error));
@@ -196,8 +202,9 @@ fn validate_module(
     module: &Module,
     tokens: &[lex::Token],
     source: &str,
+    unused: &mut Vec<ast::ExprId>,
 ) -> Result<(), SyntaxError> {
-    placement::validate(&module.items, &module.tree, source)?;
+    placement::validate(&module.items, &module.tree, source, unused)?;
     reordered::validate(tokens, source)?;
     literal::validate(tokens, source)
 }

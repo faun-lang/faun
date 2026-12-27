@@ -32,50 +32,39 @@ pub(crate) enum Level {
     Product,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Infix {
-    pub(super) op: BinaryOp,
-    pub(super) level: Level,
-    pub(super) right: Right,
+// Keep the precedence of each token and the spelling used in errors together.
+macro_rules! operators {
+    ($($token:ident => $op:ident, $level:ident, $text:literal;)*) => {
+        pub(super) const fn infix(kind: Kind) -> Option<(BinaryOp, Level)> {
+            match kind {
+                $(Kind::$token => Some((BinaryOp::$op, Level::$level)),)*
+                _ => None,
+            }
+        }
+
+        const fn spelled(op: BinaryOp) -> &'static str {
+            match op { $(BinaryOp::$op => $text,)* }
+        }
+    };
 }
 
-/// How much the parser reads as an operator's right side.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Right {
-    /// Everything that binds tighter than a level: `b * c` in `a + b * c`.
-    Above(Level),
-    /// One operand: `b` in `a << b + c`. The parser then finds the `+` beside the
-    /// `<<` and reports it.
-    Operand,
-}
-
-pub(super) const fn infix(kind: Kind) -> Option<Infix> {
-    let (op, level) = match kind {
-        Kind::Bar => (BinaryOp::Or, Level::Or),
-        Kind::Caret => (BinaryOp::Xor, Level::Or),
-        Kind::Amp => (BinaryOp::And, Level::And),
-        Kind::EqEq => (BinaryOp::Equal, Level::Comparison),
-        Kind::Ne => (BinaryOp::NotEqual, Level::Comparison),
-        Kind::Lt => (BinaryOp::Less, Level::Comparison),
-        Kind::Le => (BinaryOp::LessEqual, Level::Comparison),
-        Kind::Gt => (BinaryOp::Greater, Level::Comparison),
-        Kind::Ge => (BinaryOp::GreaterEqual, Level::Comparison),
-        Kind::Shl => (BinaryOp::ShiftLeft, Level::Shift),
-        Kind::Shr => (BinaryOp::ShiftRight, Level::Shift),
-        Kind::Plus => (BinaryOp::Add, Level::Sum),
-        Kind::Minus => (BinaryOp::Subtract, Level::Sum),
-        Kind::Slash => (BinaryOp::Divide, Level::Product),
-        Kind::Percent => (BinaryOp::Remainder, Level::Product),
-        Kind::Star => (BinaryOp::Multiply, Level::Product),
-        _ => return None,
-    };
-    let right = match op {
-        // Reads `b` in `a ^ b & c`, to find the `&` beside the `^`.
-        BinaryOp::Xor => Right::Above(Level::And),
-        BinaryOp::ShiftLeft | BinaryOp::ShiftRight => Right::Operand,
-        _ => Right::Above(level),
-    };
-    Some(Infix { op, level, right })
+operators! {
+    Bar => Or, Or, "|";
+    Caret => Xor, Or, "^";
+    Amp => And, And, "&";
+    EqEq => Equal, Comparison, "==";
+    Ne => NotEqual, Comparison, "!=";
+    Lt => Less, Comparison, "<";
+    Le => LessEqual, Comparison, "<=";
+    Gt => Greater, Comparison, ">";
+    Ge => GreaterEqual, Comparison, ">=";
+    Shl => ShiftLeft, Shift, "<<";
+    Shr => ShiftRight, Shift, ">>";
+    Plus => Add, Sum, "+";
+    Minus => Subtract, Sum, "-";
+    Slash => Divide, Product, "/";
+    Percent => Remainder, Product, "%";
+    Star => Multiply, Product, "*";
 }
 
 /// Returns the level of an infix operator, including `is`, which isn't a
@@ -83,7 +72,7 @@ pub(super) const fn infix(kind: Kind) -> Option<Infix> {
 pub(crate) fn level(kind: Kind) -> Option<Level> {
     match kind {
         Kind::KwIs => Some(Level::Is),
-        _ => infix(kind).map(|infix| infix.level),
+        _ => infix(kind).map(|(_, level)| level),
     }
 }
 
@@ -217,27 +206,6 @@ const fn is_bitwise(op: BinaryOp) -> bool {
 
 const fn is_shift(op: BinaryOp) -> bool {
     matches!(op, BinaryOp::ShiftLeft | BinaryOp::ShiftRight)
-}
-
-const fn spelled(op: BinaryOp) -> &'static str {
-    match op {
-        BinaryOp::Or => "|",
-        BinaryOp::Xor => "^",
-        BinaryOp::And => "&",
-        BinaryOp::Equal => "==",
-        BinaryOp::NotEqual => "!=",
-        BinaryOp::Less => "<",
-        BinaryOp::LessEqual => "<=",
-        BinaryOp::Greater => ">",
-        BinaryOp::GreaterEqual => ">=",
-        BinaryOp::ShiftLeft => "<<",
-        BinaryOp::ShiftRight => ">>",
-        BinaryOp::Add => "+",
-        BinaryOp::Subtract => "-",
-        BinaryOp::Multiply => "*",
-        BinaryOp::Divide => "/",
-        BinaryOp::Remainder => "%",
-    }
 }
 
 #[cfg(test)]

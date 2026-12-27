@@ -1,10 +1,7 @@
 //! Explains numbers that are written as in other languages, such as `.5`,
 //! `1_000` and `5u8`.
 
-use super::Unexpected;
-use crate::error::SyntaxError;
-use crate::lex::Kind;
-use faun_diagnostics::diagnostic::Message;
+use super::{Kind, Message, SyntaxError, Unexpected};
 use faun_diagnostics::syntax::expressions::{self, Member};
 use faun_diagnostics::syntax::literals;
 
@@ -31,7 +28,7 @@ impl Unexpected<'_> {
         } else {
             expressions::section_outside_call(Member::Field(name))
         };
-        Some(SyntaxError::new(self.span(0, 1), message))
+        Some(self.error_at(0, 1, message))
     }
 
     /// Explains `1.` without digits after it. In `1.max(2)`, the `max` is a
@@ -47,7 +44,7 @@ impl Unexpected<'_> {
         } else {
             literals::decimal_needs_fraction(digits, "")
         };
-        Some(SyntaxError::new(self.span(-2, -1), message))
+        Some(self.error_at(-2, -1, message))
     }
 
     /// Explains `0x1.8p3`, whose `8p3` is the token.
@@ -59,10 +56,7 @@ impl Unexpected<'_> {
             && fraction.starts_with(|c: char| c.is_ascii_digit());
         is_decimal.then(|| {
             let decimal = decimal_of(whole, fraction);
-            SyntaxError::new(
-                self.span(-2, 0),
-                literals::decimal_in_another_base(decimal.as_deref()),
-            )
+            self.error_at(-2, 0, literals::decimal_in_another_base(decimal.as_deref()))
         })
     }
 

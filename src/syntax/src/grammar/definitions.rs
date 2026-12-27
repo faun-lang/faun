@@ -2,7 +2,7 @@
 //! `Point = {x: Nat, y: Nat}`, and an `expect`.
 
 use super::recovery::Enclosing;
-use super::{Parsed, Parser, Spanned, name};
+use super::{Parsed, Parser, name};
 use crate::ast::{ExprId, ExprKind, Results};
 use crate::code::{Code, is_short, snake_case};
 use crate::error::SyntaxError;
@@ -85,19 +85,13 @@ impl Parser<'_> {
 
     fn head(&mut self) -> Parsed<Head> {
         let token = self.bump();
-        let name = name(token);
-        if self.peek() != Kind::CallParen {
-            return Ok(Head {
-                name,
-                arguments: None,
-                span: token.span(),
-            });
-        }
-        let Spanned { value, span: end } = self.arguments()?;
+        let arguments = (self.peek() == Kind::CallParen)
+            .then(|| self.arguments())
+            .transpose()?;
         Ok(Head {
-            name,
-            arguments: Some(value),
-            span: token.span().through(end),
+            name: name(token),
+            arguments,
+            span: token.span().through(self.last_span()),
         })
     }
 

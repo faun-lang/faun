@@ -1,26 +1,26 @@
 //! Explains records that are written as in other languages, such as
 //! `{...r, x: 1}` and `{"a": 1}`, and blocks in braces.
 
-use super::Unexpected;
-use crate::code::{Part, is_short};
-use crate::error::SyntaxError;
-use crate::lex::Kind;
-use faun_diagnostics::diagnostic::Message;
+use super::{Kind, Message, Part, SyntaxError, Unexpected, is_short, suggestion};
+use crate::lex::Kind::{
+    Arrow, Bar, CallParen, Char, Colon, Comma, Dot, Eof, Eq, Ident, KwElse, KwIf, KwIs, KwThen,
+    LBrace, Number, RBrace, Star, StrStart, Wild,
+};
 use faun_diagnostics::syntax::{blocks, foreign};
 
 impl Unexpected<'_> {
     /// Explains a mistake in a record, where `open` is the index of its `{`.
     pub(super) fn record_mistake(&self, kind: Kind, open: usize) -> Option<SyntaxError> {
         let message = match kind {
-            Kind::Bar => self.bar_in_braces(open)?,
-            Kind::Ident if self.text(0) == "with" => self.bar_in_braces(open)?,
-            Kind::Ident if self.kind(-1) == Kind::Comma => return self.field_after_copy(open),
-            Kind::Eq if self.kind(-1) == Kind::Ident => {
+            Bar => self.bar_in_braces(open)?,
+            Ident if self.text(0) == "with" => self.bar_in_braces(open)?,
+            Ident if self.kind(-1) == Comma => return self.field_after_copy(open),
+            Eq if self.kind(-1) == Ident => {
                 let value = self.code.expression_from(self.at + 1);
                 let value = value.and_then(Part::translated);
                 foreign::field_with_equals(self.text(-1), value.as_deref())
             }
-            Kind::StrStart | Kind::Number | Kind::Char if self.expects("a name") => {
+            StrStart | Number | Char if self.expects("a name") => {
                 return self.record_with_keys(open);
             }
             _ => return None,
@@ -30,12 +30,12 @@ impl Unexpected<'_> {
 
     /// Explains `{"a": 1}`, whose `"a"` begins at the token.
     fn record_with_keys(&self, open: usize) -> Option<SyntaxError> {
-        let key = if self.kind(0) == Kind::StrStart {
+        let key = if self.kind(0) == StrStart {
             self.code.group(self.at)?
         } else {
             self.code.part(self.at..self.at + 1)
         };
-        if self.code.kind_at(key.end) != Kind::Colon {
+        if self.code.kind_at(key.end) != Colon {
             return None;
         }
         let entries = self.entries(open);
@@ -62,7 +62,7 @@ impl Unexpected<'_> {
     /// Returns the keys and the values of `{"a": 1, "b": 2}`.
     fn entries(&self, open: usize) -> Option<Vec<(&str, String)>> {
         let entries = self.code.members(open)?.into_iter().map(|entry| {
-            let colon = entry.find(Kind::Colon)?;
+            let colon = entry.find(Colon)?;
             let key = self.code.part(entry.first..colon).shown()?;
             let value = self.code.part(colon + 1..entry.end).value()?;
             Some((key, value))
@@ -72,7 +72,7 @@ impl Unexpected<'_> {
 
     /// Explains `[a, ...xs]` and `{...r, x: 1}`, whose first `.` is the token.
     pub(super) fn copy_with_dots(&self, open: usize) -> Option<SyntaxError> {
-        let count = if self.kind(2) == Kind::Dot { 3 } else { 2 };
+        let count = if self.kind(2) == Dot { 3 } else { 2 };
         let end = self.at + count;
         let dots = self.code.part(self.at..end).span()?;
         let written = self.copy_with_star(open, end);
@@ -96,7 +96,7 @@ impl Unexpected<'_> {
             Some(self.code.part(copied.end + 1..inside.end).shown()?)
         };
         // In a record, the copy is last.
-        let written = if self.code.kind_at(open) == Kind::LBrace {
+        let written = if self.code.kind_at(open) == LBrace {
             let name = if self.is_in_pattern(open) { "" } else { name };
             let after = after.map_or_else(String::new, |fields| format!("{fields}, "));
             format!("{{{before} {after}*{name}}}")
@@ -113,7 +113,7 @@ impl Unexpected<'_> {
         let mut fields = self.code.part(open + 1..self.at).members();
         let copy = fields
             .pop()
-            .filter(|copy| self.code.kind_at(copy.first) == Kind::Star)?;
+            .filter(|copy| self.code.kind_at(copy.first) == Star)?;
         let copied = copy.span()?.text(self.code.source);
         let written = || {
             let inside = self.code.inside(open)?;
@@ -125,8 +125,7 @@ impl Unexpected<'_> {
             } else {
                 copied
             });
-            let written = format!("{{{}}}", fields.join(", "));
-            is_short(&written).then_some(written)
+            suggestion(format!("{{{}}}", fields.join(", ")))
         };
         let message = foreign::field_after_copy(copied, written().as_deref());
         Some(SyntaxError::new(copy.span()?, message))
@@ -137,22 +136,19 @@ impl Unexpected<'_> {
     /// can't have a name there.
     fn is_in_pattern(&self, open: usize) -> bool {
         let before = open.saturating_sub(1);
-        if self.code.kind_at(before) == Kind::KwIs || self.code.begins_lambda(before) {
+        if self.code.kind_at(before) == KwIs || self.code.begins_lambda(before) {
             return true;
         }
         let parameters = self.code.line + 1;
-        if self.code.kind_at(parameters) == Kind::CallParen
+        if self.code.kind_at(parameters) == CallParen
             && let Some(close) = self.code.closing_of(parameters)
             && open < close
         {
-            return matches!(
-                self.code.kind_at(close + 1),
-                Kind::Arrow | Kind::KwIf | Kind::Eq
-            );
+            return matches!(self.code.kind_at(close + 1), Arrow | KwIf | Eq);
         }
         self.code
             .closing_of(open)
-            .is_some_and(|close| self.code.kind_at(close + 1) == Kind::Eq)
+            .is_some_and(|close| self.code.kind_at(close + 1) == Eq)
     }
 
     /// Explains `{|x| x + 1}`, `{r | x = 1}` and `{r with x = 1}`. The bar or
@@ -160,20 +156,20 @@ impl Unexpected<'_> {
     fn bar_in_braces(&self, open: usize) -> Option<Message> {
         let inside = self.code.inside(open);
         let after = |first: usize| inside.map(|inside| self.code.part(first..inside.end));
-        if self.kind(-1) == Kind::LBrace {
+        if self.kind(-1) == LBrace {
             let lambda = after(self.at).and_then(Part::shown);
             return Some(foreign::lambda_in_braces(lambda));
         }
-        if self.kind(-2) != Kind::LBrace || self.kind(1) != Kind::Ident {
+        if self.kind(-2) != LBrace || self.kind(1) != Ident {
             return None;
         }
         let written = || {
-            let fields = after(self.at + 1)?.split(Kind::Comma).into_iter();
+            let fields = after(self.at + 1)?.split(Comma).into_iter();
             let fields = fields
                 .map(|field| self.updated_field(field))
                 .collect::<Option<Vec<_>>>()?
                 .join(", ");
-            is_short(&fields).then_some(fields)
+            suggestion(fields)
         };
         let message = foreign::update_with(self.text(0), self.text(-1), written().as_deref());
         Some(message)
@@ -182,8 +178,7 @@ impl Unexpected<'_> {
     /// Returns `x: 1` for `x = 1`.
     pub(super) fn updated_field(&self, field: Part<'_>) -> Option<String> {
         let mark = field.first + 1;
-        if self.code.kind_at(field.first) != Kind::Ident
-            || !matches!(self.code.kind_at(mark), Kind::Eq | Kind::Colon)
+        if self.code.kind_at(field.first) != Ident || !matches!(self.code.kind_at(mark), Eq | Colon)
         {
             return None;
         }
@@ -195,14 +190,14 @@ impl Unexpected<'_> {
     /// as fields and stops at the first that isn't one.
     pub(super) fn braced_block(&self) -> Option<SyntaxError> {
         let open = self.opener()?;
-        let is_block = self.code.kind_at(open) == Kind::LBrace
+        let is_block = self.code.kind_at(open) == LBrace
             && self.begins_body(open)
             && !self.begins_record(open + 1);
         is_block.then(|| {
             let line = self
                 .code
                 .inside(open)
-                .filter(|inside| self.code.kind_at(inside.first) != Kind::Bar)
+                .filter(|inside| self.code.kind_at(inside.first) != Bar)
                 .and_then(Part::value);
             let message = blocks::block_in_braces(line.as_deref());
             SyntaxError::new(self.code.tokens[open].span(), message)
@@ -217,13 +212,12 @@ impl Unexpected<'_> {
         }
         let before = at - 1;
         match self.code.kind_at(before) {
-            Kind::Arrow | Kind::KwThen | Kind::KwElse => true,
-            Kind::Bar => (self.code.line..before)
+            Arrow | KwThen | KwElse => true,
+            Bar => (self.code.line..before)
                 .rev()
-                .find(|&at| self.code.kind_at(at) == Kind::Bar)
+                .find(|&at| self.code.kind_at(at) == Bar)
                 .is_some_and(|open| {
-                    self.code.begins_lambda(open)
-                        || open > 0 && self.code.kind_at(open - 1) == Kind::Eq
+                    self.code.begins_lambda(open) || open > 0 && self.code.kind_at(open - 1) == Eq
                 }),
             _ => false,
         }
@@ -232,23 +226,23 @@ impl Unexpected<'_> {
     /// Whether the code after a `{` is more likely a record than a block.
     pub(super) fn begins_record(&self, first: usize) -> bool {
         match self.code.kind_at(first) {
-            Kind::Ident => {}
+            Ident => {}
             // `{"a": 1}` and `{...r}` are records in other languages.
-            Kind::RBrace | Kind::Star | Kind::Wild | Kind::StrStart | Kind::Dot | Kind::Eof => {
+            RBrace | Star | Wild | StrStart | Dot | Eof => {
                 return true;
             }
             // `{1: a}` is a map.
-            Kind::Number | Kind::Char => return self.code.kind_at(first + 1) == Kind::Colon,
+            Number | Char => return self.code.kind_at(first + 1) == Colon,
             _ => return false,
         }
         let mut after = first + 1;
-        while self.code.kind_at(after) == Kind::Dot && self.code.kind_at(after + 1) == Kind::Ident {
+        while self.code.kind_at(after) == Dot && self.code.kind_at(after + 1) == Ident {
             after += 2;
         }
         match self.code.kind_at(after) {
-            Kind::Colon | Kind::Comma | Kind::RBrace | Kind::Ident | Kind::Eof => true,
+            Colon | Comma | RBrace | Ident | Eof => true,
             // `{r | x = 1}`
-            Kind::Bar => matches!(self.code.kind_at(after + 2), Kind::Eq | Kind::Colon),
+            Bar => matches!(self.code.kind_at(after + 2), Eq | Colon),
             _ => false,
         }
     }

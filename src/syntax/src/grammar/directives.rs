@@ -1,59 +1,49 @@
 //! Parses the `package`, `import` and `export` lines of a file.
 
-use super::{Empty, Parsed, Parser, Spanned, name};
+use super::{Empty, Parsed, Parser, name};
 use crate::ast::{
     Dependency, Export, ExportsDecl, Exposure, HeaderDecl, HeaderField, HeaderKind, HeaderValue,
-    ImportDecl, Imported, Run, Span,
+    ImportDecl, Imported, Pooled, Run, Span,
 };
 use crate::lex::Kind;
 
 impl Parser<'_> {
+    fn braced<T: Pooled>(
+        &mut self,
+        begins: fn(Kind) -> bool,
+        item: fn(&mut Self) -> Parsed<T>,
+    ) -> Parsed<Run<T>> {
+        self.expect(Kind::LBrace, "`{`")?;
+        let mut items = Vec::new();
+        self.listed(Empty::Allowed, begins, "a name", |parser| {
+            items.push(item(parser)?);
+            Ok(())
+        })?;
+        self.expect(Kind::RBrace, "`}`")?;
+        Ok(self.tree.run(&items))
+    }
+
     pub(super) fn package(&mut self) -> Parsed<HeaderDecl> {
         let start = self.bump();
-        self.expect(Kind::LBrace, "`{`")?;
-        let fields = self
-            .separated(
-                Empty::Allowed,
-                |kind| kind == Kind::Ident,
-                "a name",
-                Self::header_field,
-            )?
-            .items;
-        let close = self.expect(Kind::RBrace, "`}`")?;
+        let fields = self.braced(|k| k == Kind::Ident, Self::header_field)?;
         Ok(HeaderDecl {
-            span: start.span().through(close.span()),
+            span: start.span().through(self.last_span()),
             kind: HeaderKind::Package,
-            fields: self.tree.run(&fields),
+            fields,
         })
     }
 
     fn header_field(&mut self) -> Parsed<HeaderField> {
         let named = self.bump();
         self.expect(Kind::Colon, "`:`")?;
-        let Spanned { value, span: close } = if self.eat(Kind::LBrace).is_some() {
-            let dependencies = self
-                .separated(
-                    Empty::Allowed,
-                    |kind| kind == Kind::Ident,
-                    "a name",
-                    Self::dependency,
-                )?
-                .items;
-            let close = self.expect(Kind::RBrace, "`}`")?;
-            Spanned::new(
-                HeaderValue::Packages(self.tree.run(&dependencies)),
-                close.span(),
-            )
+        let value = if self.peek() == Kind::LBrace {
+            HeaderValue::Packages(self.braced(|k| k == Kind::Ident, Self::dependency)?)
         } else {
             self.note("`{`");
-            let Spanned {
-                value: text,
-                span: close,
-            } = self.text("a string")?;
-            Spanned::new(HeaderValue::Text(text), close)
+            HeaderValue::Text(self.text("a string")?)
         };
         Ok(HeaderField {
-            span: named.span().through(close),
+            span: named.span().through(self.last_span()),
             name: name(named),
             value,
         })
@@ -62,26 +52,23 @@ impl Parser<'_> {
     fn dependency(&mut self) -> Parsed<Dependency> {
         let named = self.bump();
         self.expect(Kind::Colon, "`:`")?;
-        let Spanned {
-            value: path,
-            span: close,
-        } = self.text("a path")?;
+        let path = self.text("a path")?;
         Ok(Dependency {
-            span: named.span().through(close),
+            span: named.span().through(self.last_span()),
             name: name(named),
             path,
         })
     }
 
     /// Parses a string without interpolations.
-    fn text(&mut self, what: &'static str) -> Parsed<Spanned<Run<Span>>> {
+    fn text(&mut self, what: &'static str) -> Parsed<Run<Span>> {
         self.expect(Kind::StrStart, what)?;
         let mut text = Vec::new();
         while let Some(part) = self.eat(Kind::StrText) {
             text.push(part.span());
         }
-        let close = self.expect(Kind::StrEnd, "the string's closing quote")?;
-        Ok(Spanned::new(self.tree.run(&text), close.span()))
+        self.expect(Kind::StrEnd, "the string's closing quote")?;
+        Ok(self.tree.run(&text))
     }
 
     pub(super) fn import(&mut self) -> Parsed<ImportDecl> {
@@ -90,63 +77,50 @@ impl Parser<'_> {
         while self.eat(Kind::Dot).is_some() {
             path.push(name(self.expect(Kind::Ident, "a name")?));
         }
-        let Some(_) = self.eat(Kind::LBrace) else {
-            let last = *path.last().expect("an import names at least one module");
-            return Ok(ImportDecl {
-                span: start.span().through(last.0),
-                path: self.tree.run(&path),
-                imported: Imported::Module,
-            });
+        let imported = if self.peek() == Kind::LBrace {
+            Imported::Names(self.braced(Kind::is_name, Self::exposure)?)
+        } else {
+            Imported::Module
         };
-        let exposures = self
-            .separated(Empty::Allowed, Kind::is_name, "a name", |parser| {
-                let exported = parser.bump();
-                let constructors = parser.constructors()?;
-                let local = match parser.eat(Kind::Colon) {
-                    Some(_) => parser.any_name()?,
-                    None => exported,
-                };
-                Ok(Exposure {
-                    exported: name(exported),
-                    local: name(local),
-                    constructors,
-                })
-            })?
-            .items;
-        let close = self.expect(Kind::RBrace, "`}`")?;
         Ok(ImportDecl {
-            span: start.span().through(close.span()),
+            span: start.span().through(self.last_span()),
             path: self.tree.run(&path),
-            imported: Imported::Names(self.tree.run(&exposures)),
+            imported,
+        })
+    }
+
+    fn exposure(&mut self) -> Parsed<Exposure> {
+        let Export {
+            name: exported,
+            constructors,
+        } = self.export()?;
+        let local = if self.eat(Kind::Colon).is_some() {
+            name(self.any_name()?)
+        } else {
+            exported
+        };
+        Ok(Exposure {
+            exported,
+            local,
+            constructors,
         })
     }
 
     pub(super) fn exports(&mut self) -> Parsed<ExportsDecl> {
         let start = self.bump();
-        self.expect(Kind::LBrace, "`{`")?;
-        let exports = self
-            .separated(Empty::Allowed, Kind::is_name, "a name", |parser| {
-                let exported = parser.bump();
-                Ok(Export {
-                    name: name(exported),
-                    constructors: parser.constructors()?,
-                })
-            })?
-            .items;
-        let close = self.expect(Kind::RBrace, "`}`")?;
+        let exports = self.braced(Kind::is_name, Self::export)?;
         Ok(ExportsDecl {
-            span: start.span().through(close.span()),
-            exports: self.tree.run(&exports),
+            span: start.span().through(self.last_span()),
+            exports,
         })
     }
 
-    /// Returns whether `.*` follows, as in `import shapes {Shape.*}`. It imports
-    /// the type's constructors as well.
-    fn constructors(&mut self) -> Parsed<bool> {
-        if self.eat(Kind::Dot).is_none() {
-            return Ok(false);
+    fn export(&mut self) -> Parsed<Export> {
+        let name = name(self.bump());
+        let constructors = self.eat(Kind::Dot).is_some();
+        if constructors {
+            self.expect(Kind::Star, "`*`")?;
         }
-        self.expect(Kind::Star, "`*`")?;
-        Ok(true)
+        Ok(Export { name, constructors })
     }
 }

@@ -1,6 +1,6 @@
 //! Parses lists and records.
 
-use super::{Empty, Listed, Parsed, Parser, finish, name};
+use super::{Empty, Parsed, Parser, finish, name};
 use crate::ast::{ExprId, ExprKind, Field};
 use crate::error::SyntaxError;
 use crate::lex::Kind;
@@ -9,10 +9,8 @@ use faun_diagnostics::syntax::expressions;
 impl Parser<'_> {
     pub(super) fn list(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
-        let Listed {
-            items: elements,
-            trailing,
-        } = self.exprs(
+        let (elements, trailing) = self.stacked(
+            |s| &mut s.exprs,
             Empty::Allowed,
             Kind::begins_expression,
             "an expression",
@@ -36,14 +34,13 @@ impl Parser<'_> {
 
     pub(super) fn record(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
-        let mark = self.stacks.fields.len();
-        let Listed { trailing, .. } = self.listed(
+        let (fields, trailing) = self.stacked(
+            |s| &mut s.fields,
             Empty::Allowed,
             |kind| matches!(kind, Kind::Ident | Kind::Wild),
             "a name",
             Self::field,
         )?;
-        let fields = finish(&mut self.tree, &mut self.stacks.fields, mark);
         let base = if fields.is_empty() || trailing {
             self.rest()?
         } else {
@@ -64,30 +61,23 @@ impl Parser<'_> {
     /// Parses `a: 1` or `a`, which is short for `a: a`. Also accepts `a.b: 1`,
     /// which updates a field of a field, and `_: 1`, which passes a value without
     /// a name in a call `f.{_: 1}`. Later checks reject them in other records.
-    fn field(&mut self) -> Parsed<()> {
+    fn field(&mut self) -> Parsed<Field> {
         let field = self.bump();
         let names = self.stacks.names.len();
-        if field.kind == Kind::Wild {
-            self.stacks.names.push(name(field));
-            let path = finish(&mut self.tree, &mut self.stacks.names, names);
-            if self.eat(Kind::Colon).is_none() {
-                self.note("`:`");
-                let mut error = self.fail();
-                expressions::help_with_wild_field(&mut error.message);
-                return Err(error);
-            }
-            let value = self.expr()?;
-            self.stacks.fields.push(Field { path, value });
-            return Ok(());
-        }
         self.stacks.names.push(name(field));
-        while self.eat(Kind::Dot).is_some() {
+        while field.kind != Kind::Wild && self.eat(Kind::Dot).is_some() {
             let next = name(self.expect(Kind::Ident, "a field's name")?);
             self.stacks.names.push(next);
         }
         let path = finish(&mut self.tree, &mut self.stacks.names, names);
         let value = match self.eat(Kind::Colon) {
             Some(_) => self.expr()?,
+            None if field.kind == Kind::Wild => {
+                self.note("`:`");
+                let mut error = self.fail();
+                expressions::help_with_wild_field(&mut error.message);
+                return Err(error);
+            }
             None if path.len() == 1 => self.atom(field, ExprKind::Name(name(field))),
             None => {
                 let last = self.tree.get(path, path.len() - 1).0;
@@ -98,8 +88,7 @@ impl Parser<'_> {
                 ));
             }
         };
-        self.stacks.fields.push(Field { path, value });
-        Ok(())
+        Ok(Field { path, value })
     }
 
     /// Parses the `*xs` of `[a, *xs]`. A `*` alone is for patterns, and is stored
@@ -120,13 +109,14 @@ impl Parser<'_> {
     /// Parses what follows `*front,` in `[*front, a, *back]`.
     fn ending(&mut self, front: ExprId) -> Parsed<ExprId> {
         let last = self
-            .exprs(
+            .stacked(
+                |s| &mut s.exprs,
                 Empty::Allowed,
                 |kind| kind == Kind::Star || kind.begins_expression(),
                 "an expression",
                 Self::ending_element,
             )?
-            .items;
+            .0;
         if last.is_empty() {
             return Ok(front);
         }

@@ -1,7 +1,7 @@
 //! The vectors that store the nodes of a file, and the indices into them.
 
 use super::{
-    Arm, Constraint, ConstructorDecl, Dependency, Export, Exposure, Expr, ExprKind, Field, Guarded,
+    Arm, Constraint, ConstructorDecl, Dependency, Export, Exposure, Expr, Field, Guarded,
     HeaderField, MethodItem, Name, Pattern, PatternField, Span, Statement, StringPart, Type,
     TypeField,
 };
@@ -180,13 +180,6 @@ impl Tree {
             types: Vec::with_capacity(count / 16),
             ..Self::default()
         }
-    }
-
-    pub(crate) fn blocks(&self) -> impl Iterator<Item = Run<Statement>> + '_ {
-        self.exprs.iter().filter_map(|expr| match expr.kind {
-            ExprKind::Block(lines) => Some(lines),
-            _ => None,
-        })
     }
 
     pub(crate) fn add(&mut self, expr: Expr) -> ExprId {

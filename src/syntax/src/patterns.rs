@@ -30,28 +30,18 @@ type Converted<T> = Result<T, SyntaxError>;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Written {
     Value(ExprId),
-    Binding {
-        pattern: ExprId,
-        value: ExprId,
-    },
-    Else {
-        span: Span,
-        condition: ExprId,
-        early_return: ExprId,
-    },
-    If {
-        span: Span,
-        condition: ExprId,
-        early_return: ExprId,
-    },
+    Binding(ExprId, ExprId),
+    /// The span, condition and early return in `if x return y`.
+    If(Span, ExprId, ExprId),
+    Else(Span, ExprId, ExprId),
 }
 
 impl Written {
     pub(crate) fn span(self, tree: &Tree) -> Span {
         match self {
             Self::Value(value) => tree[value].span,
-            Self::Binding { pattern, value } => tree[pattern].span.through(tree[value].span),
-            Self::Else { span, .. } | Self::If { span, .. } => span,
+            Self::Binding(pattern, value) => tree[pattern].span.through(tree[value].span),
+            Self::Else(span, ..) | Self::If(span, ..) => span,
         }
     }
 }
@@ -113,27 +103,19 @@ impl Patterns<'_> {
     fn statement(&mut self, line: Written) -> Converted<Statement> {
         Ok(match line {
             Written::Value(value) => Statement::Value(value),
-            Written::Binding { pattern, value } => {
+            Written::Binding(pattern, value) => {
                 self.no_field_bound(pattern, value)?;
                 Statement::Binding {
                     pattern: self.pattern(pattern)?,
                     value,
                 }
             }
-            Written::Else {
-                span,
-                condition,
-                early_return,
-            } => Statement::Else {
+            Written::Else(span, condition, early_return) => Statement::Else {
                 span,
                 condition,
                 early_return,
             },
-            Written::If {
-                span,
-                condition,
-                early_return,
-            } => Statement::If {
+            Written::If(span, condition, early_return) => Statement::If {
                 span,
                 condition,
                 early_return,
@@ -218,19 +200,15 @@ impl Patterns<'_> {
                 front: self.pattern(front)?,
                 last: self.each(last, Self::ending_element)?,
             },
-            ExprKind::Record(fields) => Pattern::Record {
-                span,
-                fields: self.fields(fields)?,
-                open: false,
-            },
-            ExprKind::Update(fields, rest) => {
+            ExprKind::Record(fields) | ExprKind::Update(fields, _) => {
                 let fields = self.fields(fields)?;
-                self.no_named_rest(span, rest)?;
-                Pattern::Record {
-                    span,
-                    fields,
-                    open: true,
-                }
+                let open = if let ExprKind::Update(_, rest) = kind {
+                    self.no_named_rest(span, rest)?;
+                    true
+                } else {
+                    false
+                };
+                Pattern::Record { span, fields, open }
             }
             ExprKind::Paren(inner) => Pattern::Paren {
                 span,

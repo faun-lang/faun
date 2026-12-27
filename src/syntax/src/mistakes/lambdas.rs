@@ -1,12 +1,11 @@
 //! Explains lambdas that are written as in other languages, such as
 //! `x => x + 1`, and lambdas that aren't an argument.
 
-use super::Unexpected;
-use crate::ast::Span;
-use crate::code::Part;
-use crate::error::SyntaxError;
-use crate::lex::Kind;
-use faun_diagnostics::diagnostic::Message;
+use super::{Message, Part, Span, SyntaxError, Unexpected};
+use crate::lex::Kind::{
+    Arrow, Bar, CallParen, Colon, Comma, Dot, EffectIdent, Eq, FatArrow, Ident, KwExpect, KwIf,
+    KwIs, KwReturn, LBrace, LParen, RParen, Wild,
+};
 use faun_diagnostics::syntax::definitions::{self, NamedFunction};
 use faun_diagnostics::syntax::{blocks, expressions, fixes, foreign, tokens};
 
@@ -17,7 +16,7 @@ impl<'a> Unexpected<'a> {
     /// Explains `=>` in `f(x) => x + 1`, `xs.map(x => x + 1)` and
     /// `x is (A => 1)`.
     pub(super) fn fat_arrow(&self) -> Option<SyntaxError> {
-        if self.kind(0) != Kind::FatArrow {
+        if self.kind(0) != FatArrow {
             return None;
         }
         let Some(open) = self.opener() else {
@@ -28,9 +27,8 @@ impl<'a> Unexpected<'a> {
             });
             return Some(self.here(message));
         };
-        let is_arm = self.code.kind_at(open) == Kind::LParen
-            && open > 0
-            && self.code.kind_at(open - 1) == Kind::KwIs;
+        let is_arm =
+            self.code.kind_at(open) == LParen && open > 0 && self.code.kind_at(open - 1) == KwIs;
         if is_arm {
             return Some(self.arm_without_then());
         }
@@ -43,15 +41,15 @@ impl<'a> Unexpected<'a> {
     /// Explains `f = (x) => x + 1`, whose `=>` is the token.
     fn arrow_definition(&self) -> Option<Message> {
         let name = self.code.line;
-        if !matches!(self.code.kind_at(name), Kind::Ident | Kind::EffectIdent)
-            || self.code.kind_at(name + 1) != Kind::Eq
+        if !matches!(self.code.kind_at(name), Ident | EffectIdent)
+            || self.code.kind_at(name + 1) != Eq
         {
             return None;
         }
         let first = name + 2;
         let parameters = match self.code.kind_at(first) {
-            Kind::Ident | Kind::Wild if first + 1 == self.at => self.code.text_at(first),
-            Kind::LParen if self.code.closing_of(first) == Some(self.at - 1) => {
+            Ident | Wild if first + 1 == self.at => self.code.text_at(first),
+            LParen if self.code.closing_of(first) == Some(self.at - 1) => {
                 self.code.inside(first)?.shown()?
             }
             _ => return None,
@@ -68,11 +66,11 @@ impl<'a> Unexpected<'a> {
     pub(super) fn arrow_lambda(&self) -> Option<SyntaxError> {
         let last = self.at.checked_sub(1)?;
         let (first, parameters) = match self.code.kind_at(last) {
-            Kind::Ident | Kind::Wild => (last, self.code.text_at(last)),
-            Kind::RParen => {
+            Ident | Wild => (last, self.code.text_at(last)),
+            RParen => {
                 let open = self.code.opening_of(last)?;
                 let parameters = self.code.part(open + 1..last);
-                if self.code.kind_at(open) == Kind::CallParen {
+                if self.code.kind_at(open) == CallParen {
                     let word = open.checked_sub(1)?;
                     if !FUNCTION_KEYWORDS.contains(&self.code.text_at(word)) {
                         return None;
@@ -95,22 +93,17 @@ impl<'a> Unexpected<'a> {
     /// Returns `x + 1` for a body `x + 1`, `{ x + 1 }` or `{ return x + 1 }`,
     /// where `first` is the index of its first token.
     pub(super) fn body_from(&self, first: usize) -> Option<String> {
-        if self.code.kind_at(first) != Kind::LBrace || self.begins_record(first + 1) {
+        if self.code.kind_at(first) != LBrace || self.begins_record(first + 1) {
             return self.code.whole_expression(first)?.translated();
         }
         let mut inside = self.code.inside(first)?;
-        inside.first += usize::from(self.code.kind_at(inside.first) == Kind::KwReturn);
+        inside.first += usize::from(self.code.kind_at(inside.first) == KwReturn);
         inside.value()
     }
 
     /// Returns the first token after the parameters: the `:` of `x, y: x + y`.
     fn after_parameters(&self, part: Part<'_>) -> Option<usize> {
-        (part.first..part.end).find(|&at| {
-            !matches!(
-                self.code.kind_at(at),
-                Kind::Ident | Kind::Wild | Kind::Comma
-            )
-        })
+        (part.first..part.end).find(|&at| !matches!(self.code.kind_at(at), Ident | Wild | Comma))
     }
 
     /// Explains `fn(x) { x + 1 }` as an argument, whose `{` is the token.
@@ -118,8 +111,8 @@ impl<'a> Unexpected<'a> {
         let last = self.at.checked_sub(1)?;
         let open = self.code.opening_of(last)?;
         let word = open.checked_sub(1)?;
-        if self.kind(0) != Kind::LBrace
-            || self.code.kind_at(open) != Kind::CallParen
+        if self.kind(0) != LBrace
+            || self.code.kind_at(open) != CallParen
             || !self.begins_function(word)
         {
             return None;
@@ -134,10 +127,7 @@ impl<'a> Unexpected<'a> {
         let word = self.at.checked_sub(1)?;
         let end = self.after_parameters(self.code.row_from(self.at))?;
         if !self.begins_function(word)
-            || !matches!(
-                self.code.kind_at(end),
-                Kind::Colon | Kind::Arrow | Kind::FatArrow
-            )
+            || !matches!(self.code.kind_at(end), Colon | Arrow | FatArrow)
         {
             return None;
         }
@@ -166,14 +156,14 @@ impl<'a> Unexpected<'a> {
 
     /// Explains a bar where an expression was expected, as in `f(|| 1)` and
     /// `x = |y| y`.
-    pub(super) fn misplaced_lambda(&self) -> SyntaxError {
-        if self.kind(-1) != Kind::Bar {
+    pub(super) fn misplaced_lambda(&self, likely: Option<SyntaxError>) -> SyntaxError {
+        if self.kind(-1) != Bar {
             return self.here(expressions::lambda_outside_call());
         }
         if self.code.begins_lambda(self.at - 1) {
-            return SyntaxError::new(self.span(-1, 0), expressions::lambda_needs_parameter());
+            return self.error_at(-1, 0, expressions::lambda_needs_parameter());
         }
-        self.misplaced_token()
+        self.misplaced_token(likely)
     }
 
     /// Explains `\x y -> x + y`, whose `\` is the token.
@@ -183,10 +173,10 @@ impl<'a> Unexpected<'a> {
             .after_parameters(self.code.row_from(first))
             .unwrap_or(first + 1);
         let parameters: Vec<&str> = (first..end)
-            .filter(|&at| self.code.kind_at(at) != Kind::Comma)
+            .filter(|&at| self.code.kind_at(at) != Comma)
             .map(|at| self.code.text_at(at))
             .collect();
-        let body = (self.code.kind_at(end) == Kind::Arrow)
+        let body = (self.code.kind_at(end) == Arrow)
             .then(|| self.body_from(end + 1))
             .flatten();
         tokens::backslash_before_name(&parameters.join(", "), body.as_deref())
@@ -205,8 +195,7 @@ impl<'a> Unexpected<'a> {
             return definitions::parameters_after_name(function);
         }
         let read = self.names_read(parameters, body);
-        let calls_effect =
-            (self.tokens_in(body)).any(|at| self.code.kind_at(at) == Kind::EffectIdent);
+        let calls_effect = (self.tokens_in(body)).any(|at| self.code.kind_at(at) == EffectIdent);
         blocks::lambda_with_name(function, &read, calls_effect)
     }
 
@@ -215,17 +204,12 @@ impl<'a> Unexpected<'a> {
     fn names_read(&self, parameters: Span, body: Span) -> Vec<&'a str> {
         let first = self.code.line + 1;
         let head_end = (first..self.at)
-            .find(|&at| {
-                matches!(
-                    self.code.kind_at(at),
-                    Kind::Arrow | Kind::Eq | Kind::KwExpect | Kind::KwIf
-                )
-            })
+            .find(|&at| matches!(self.code.kind_at(at), Arrow | Eq | KwExpect | KwIf))
             .unwrap_or(self.at);
         // The `f` of `f = |x| …`.
         let bound = (first..self.at)
             .take_while(|&at| self.code.tokens[at].start < parameters.start)
-            .filter(|&at| self.code.kind_at(at) == Kind::Eq)
+            .filter(|&at| self.code.kind_at(at) == Eq)
             .last()
             .map_or(first, |equals| equals - 1);
         let mut read: Vec<&str> = Vec::new();
@@ -234,7 +218,7 @@ impl<'a> Unexpected<'a> {
             let is_named = |at: usize| self.is_variable(at) && self.code.text_at(at) == name;
             // A name that is called, as in `h(x)`, is most likely a function
             // of the file, unless it's a parameter.
-            let is_called = self.code.kind_at(at + 1) == Kind::CallParen;
+            let is_called = self.code.kind_at(at + 1) == CallParen;
             let is_bound = (first..if is_called { head_end } else { bound }).any(is_named);
             let is_parameter =
                 self.tokens_in(parameters).any(is_named) || self.is_parameter_within(name, body);
@@ -251,7 +235,7 @@ impl<'a> Unexpected<'a> {
             .filter(|&at| self.code.begins_lambda(at))
             .any(|open| {
                 (open + 1..self.code.tokens.len())
-                    .take_while(|&at| self.code.kind_at(at) != Kind::Bar)
+                    .take_while(|&at| self.code.kind_at(at) != Bar)
                     .any(|at| self.code.text_at(at) == name)
             })
     }
@@ -259,9 +243,9 @@ impl<'a> Unexpected<'a> {
     /// Whether the token at `at` is a name, and not a member, as in `r.x`, or a
     /// field, as in `{x: 1}`.
     fn is_variable(&self, at: usize) -> bool {
-        matches!(self.code.kind_at(at), Kind::Ident | Kind::EffectIdent)
-            && self.code.kind_at(at - 1) != Kind::Dot
-            && self.code.kind_at(at + 1) != Kind::Colon
+        matches!(self.code.kind_at(at), Ident | EffectIdent)
+            && self.code.kind_at(at - 1) != Dot
+            && self.code.kind_at(at + 1) != Colon
     }
 
     fn tokens_in(&self, span: Span) -> impl Iterator<Item = usize> + '_ {

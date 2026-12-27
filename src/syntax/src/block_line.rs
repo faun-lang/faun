@@ -2,7 +2,7 @@
 //! bindings stand.
 
 use super::ast::{ExprId, ExprKind, Name, Run, Span, Tree};
-use super::code::is_short;
+use super::code::{index, short};
 use super::error::SyntaxError;
 use super::lex::{Kind, Token};
 use super::mistakes::unclosed;
@@ -24,35 +24,39 @@ impl BlockLine<'_> {
     /// The error where the line defines what only a file or a type can.
     pub(crate) fn definition(&self) -> Option<SyntaxError> {
         let next = *self.rest.first()?;
-        let is_definition = match next.kind {
-            Kind::Arrow | Kind::Colon => true,
-            Kind::KwIf => self.has_guard(next),
-            _ => false,
-        };
-        if !is_definition {
-            return None;
+        // A guard after an effect call starts a new line instead.
+        match next.kind {
+            Kind::Arrow | Kind::Colon => {}
+            Kind::KwIf
+                if !next.begins_line(self.source) && !self.callee()?.is_effect(self.source) => {}
+            _ => return None,
         }
         if self.is_outside_block() {
             return Some(unclosed(self.open, self.source));
         }
-        match self.read {
-            Written::Value(head) if next.kind == Kind::Colon => self.typed(head),
-            Written::Value(head) => self.function(head),
-            _ => None,
+        if let Written::Value(head) = self.read
+            && next.kind == Kind::Colon
+        {
+            return self.typed(head);
         }
+        self.callee()?;
+        Some(SyntaxError::new(
+            self.read.span(self.tree),
+            blocks::definition_in_block(),
+        ))
     }
 
-    /// Whether an `if` on the line's row is a clause's, `f(n) if n > 0 then …`.
-    /// After an effect's call it begins a line of its own.
-    fn has_guard(&self, next: Token) -> bool {
+    fn callee(&self) -> Option<Name> {
         let Written::Value(head) = self.read else {
-            return false;
+            return None;
         };
         let ExprKind::Call(callee, _) = self.tree[head].kind else {
-            return false;
+            return None;
         };
-        !next.begins_line(self.source)
-            && matches!(self.tree[callee].kind, ExprKind::Name(name) if !name.is_effect(self.source))
+        match self.tree[callee].kind {
+            ExprKind::Name(name) => Some(name),
+            _ => None,
+        }
     }
 
     /// Where the line is indented no more than the one that opens the block,
@@ -67,39 +71,21 @@ impl BlockLine<'_> {
             && indentation(self.source, start) <= indentation(self.source, self.open.start)
     }
 
-    fn function(&self, head: ExprId) -> Option<SyntaxError> {
-        let ExprKind::Call(callee, _) = self.tree[head].kind else {
+    /// The text after `=`, up to a semicolon or the end of this row.
+    fn row_after(&self, equals: usize) -> Option<&str> {
+        let rest = &self.rest[equals + 1..];
+        let end = rest.iter().position(|token| {
+            token.kind == Kind::Eof
+                || token.begins_line(self.source)
+                || token.text(self.source) == ";"
+        })?;
+        let row = &rest[..end];
+        let span = row.first()?.span().through(row.last()?.span());
+        let count = |test: fn(Kind) -> bool| row.iter().filter(|t| test(t.kind)).count();
+        if count(Kind::is_opening) != count(Kind::is_closing) {
             return None;
-        };
-        let ExprKind::Name(_) = self.tree[callee].kind else {
-            return None;
-        };
-        Some(SyntaxError::new(
-            self.tree[head].span,
-            blocks::definition_in_block(),
-        ))
-    }
-
-    /// The code after the token at `at` of the rest, where its row ends the
-    /// line and is short.
-    fn row_after(&self, at: usize) -> Option<&str> {
-        let row = self.rest.get(at + 1..)?;
-        let length = row
-            .iter()
-            .take_while(|token| {
-                let ends = token.kind == Kind::Eof || token.text(self.source) == ";";
-                !ends && !token.begins_line(self.source)
-            })
-            .count();
-        let last = row.get(length.checked_sub(1)?)?;
-        let code = row[0].span().through(last.span()).text(self.source);
-        let depth = |test: fn(Kind) -> bool| {
-            row[..length]
-                .iter()
-                .filter(|token| test(token.kind))
-                .count()
-        };
-        (is_short(code) && depth(Kind::is_opening) == depth(Kind::is_closing)).then_some(code)
+        }
+        short(span, self.source)
     }
 
     fn typed(&self, head: ExprId) -> Option<SyntaxError> {
@@ -144,9 +130,7 @@ fn names(tree: &Tree, parameters: Run<ExprId>, source: &str) -> Option<String> {
         .iter()
         .map(|&parameter| match tree[parameter].kind {
             ExprKind::Wild => Some("_"),
-            ExprKind::Name(name @ Name(_)) if !name.is_capitalised(source) => {
-                Some(name.text(source))
-            }
+            ExprKind::Name(name) if !name.is_capitalised(source) => Some(name.text(source)),
             _ => None,
         })
         .collect::<Option<_>>()?;
@@ -154,7 +138,7 @@ fn names(tree: &Tree, parameters: Run<ExprId>, source: &str) -> Option<String> {
 }
 
 fn indentation(source: &str, offset: u32) -> usize {
-    let before = &source[..usize::try_from(offset).expect("spans fit in usize")];
+    let before = &source[..index(offset)];
     let line = before.rfind('\n').map_or(0, |newline| newline + 1);
     source[line..]
         .bytes()

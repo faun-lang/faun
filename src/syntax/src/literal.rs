@@ -190,16 +190,17 @@ pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), SyntaxError
                 character(span, token.text(source))?;
             }
             Kind::Decimal => {
-                decimal(
-                    Numeral {
-                        span,
-                        kind: NumeralKind::Decimal,
-                    },
-                    source,
-                )?;
+                if let Some((_, power)) = token.text(source).split_once(['e', 'E']) {
+                    exponent(power, span.end)?;
+                }
             }
             Kind::StrText => {
-                decode_text(token.text(source)).map_err(|error| shifted(error, span.start))?;
+                let text = token.text(source);
+                let mut chars = text.chars();
+                while let Some((_, rest)) = chars.as_str().split_once('\\') {
+                    chars = rest.chars();
+                    escape(text, &mut chars).map_err(|error| shifted(error, span.start))?;
+                }
             }
             _ => {}
         }
@@ -209,6 +210,26 @@ pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), SyntaxError
 
 /// The largest exponent. `1e10000` is stored with all its 10,001 digits.
 const EXPONENT_LIMIT: u32 = 10_000;
+
+fn exponent(exponent: &str, end: u32) -> Result<(bool, u32), SyntaxError> {
+    let (negative, magnitude) = exponent.strip_prefix('-').map_or_else(
+        || (false, exponent.trim_start_matches('+')),
+        |rest| (true, rest),
+    );
+    let magnitude: u32 = magnitude
+        .parse()
+        .ok()
+        .filter(|magnitude| *magnitude <= EXPONENT_LIMIT)
+        .ok_or_else(|| {
+            let length = u32::try_from(exponent.len()).expect("a source is below 4 GiB");
+            let span = Span {
+                start: end - length,
+                end,
+            };
+            malformed(span, literals::exponent_outside_limit(EXPONENT_LIMIT))
+        })?;
+    Ok((negative, magnitude))
+}
 
 /// Returns `(125, 2)` for `1.25`, which is `125 / 10^2`.
 ///
@@ -221,31 +242,12 @@ const EXPONENT_LIMIT: u32 = 10_000;
 /// Panics if the numeral isn't from `source`.
 pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), SyntaxError> {
     let text = numeral.text(source);
-    let (significand, exponent) = text
-        .split_once(['e', 'E'])
-        .map_or((text, "0"), |(significand, exponent)| {
-            (significand, exponent)
-        });
+    let (significand, power) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let (whole, fraction) = significand.split_once('.').unwrap_or((significand, ""));
     let digits: String = whole.chars().chain(fraction.chars()).collect();
     let digits = BigUint::parse_bytes(digits.as_bytes(), 10)
         .expect("the lexer has checked a decimal's digits");
-    let (negative, magnitude) = exponent.strip_prefix('-').map_or_else(
-        || (false, exponent.trim_start_matches('+')),
-        |rest| (true, rest),
-    );
-    let magnitude: u32 = magnitude
-        .parse()
-        .ok()
-        .filter(|magnitude| *magnitude <= EXPONENT_LIMIT)
-        .ok_or_else(|| {
-            let length = u32::try_from(exponent.len()).expect("a source is below 4 GiB");
-            let span = Span {
-                start: numeral.span.end - length,
-                end: numeral.span.end,
-            };
-            malformed(span, literals::exponent_outside_limit(EXPONENT_LIMIT))
-        })?;
+    let (negative, magnitude) = exponent(power, numeral.span.end)?;
     let places = u32::try_from(fraction.len()).expect("a source is below 4 GiB");
     if negative {
         return Ok((digits, places + magnitude));

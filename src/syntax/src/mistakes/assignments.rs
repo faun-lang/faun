@@ -1,23 +1,23 @@
 //! Explains assignments of other languages, such as `n += 1` and
 //! `int x = 1`.
 
-use super::Unexpected;
 use super::definitions::C_TYPES;
-use crate::code::Part;
-use crate::lex::Kind;
-use faun_diagnostics::diagnostic::Message;
+use super::{Kind, Message, Part, Unexpected};
+use crate::lex::Kind::{
+    Bar, Colon, Comma, Dot, Eq, Ident, Minus, Percent, Plus, RParen, Slash, Star, TypeIdent, Wild,
+};
 use faun_diagnostics::syntax::fixes::{self, Fix};
 use faun_diagnostics::syntax::foreign;
 
 impl Unexpected<'_> {
     pub(super) fn binding_mistake(&self, kind: Kind) -> Option<Message> {
         match kind {
-            Kind::Ident if self.kind(1) == Kind::Eq => self
+            Ident if self.kind(1) == Eq => self
                 .type_with_variable()
                 .or_else(|| self.type_before_name()),
-            Kind::Eq | Kind::Comma => {
+            Eq | Comma => {
                 let names = self.bare_tuple(self.at)?;
-                let value = (self.code.row_from(self.at).find(Kind::Eq))
+                let value = (self.code.row_from(self.at).find(Eq))
                     .and_then(|equals| self.grouped_value(equals));
                 let message = foreign::names_without_parentheses(&names, value.as_deref());
                 Some(message)
@@ -28,10 +28,10 @@ impl Unexpected<'_> {
 
     /// Explains `Maybe a = Just a | Nothing`.
     fn type_with_variable(&self) -> Option<Message> {
-        let is_type = self.kind(-1) == Kind::TypeIdent
+        let is_type = self.kind(-1) == TypeIdent
             && self.at == self.code.line + 1
-            && self.kind(2) == Kind::TypeIdent
-            && matches!(self.kind(3), Kind::Bar | Kind::Ident | Kind::TypeIdent);
+            && self.kind(2) == TypeIdent
+            && matches!(self.kind(3), Bar | Ident | TypeIdent);
         is_type.then(|| {
             let (name, variable) = (self.text(-1), self.text(0));
             let written = format!("{name}({variable})");
@@ -42,8 +42,8 @@ impl Unexpected<'_> {
     /// Explains `int x = 1` and `Nat x = 1`.
     fn type_before_name(&self) -> Option<Message> {
         let is_type = match self.kind(-1) {
-            Kind::TypeIdent => true,
-            Kind::Ident => C_TYPES.contains(&self.text(-1)),
+            TypeIdent => true,
+            Ident => C_TYPES.contains(&self.text(-1)),
             _ => false,
         };
         (is_type && self.code.begins_line(self.at - 1)).then(|| {
@@ -61,10 +61,10 @@ impl Unexpected<'_> {
         let mut value = self.code.part(equals + 1..row.end);
         let last = value.end - 1;
         // The last `)` can be the block's.
-        if self.code.kind_at(last) == Kind::RParen && self.code.opening_of(last)? < equals {
+        if self.code.kind_at(last) == RParen && self.code.opening_of(last)? < equals {
             value.end = last;
         }
-        let members = value.split(Kind::Comma);
+        let members = value.split(Comma);
         let are_values = members.iter().all(|member| {
             self.code
                 .expression_from(member.first)
@@ -77,18 +77,13 @@ impl Unexpected<'_> {
     /// Returns `(a, b)` for a line `a, b = …` of a block, or for `a, b := …`.
     /// `at` is the index of a comma between the names, or of the operator.
     pub(super) fn bare_tuple(&self, at: usize) -> Option<String> {
-        let is_part = |at| {
-            matches!(
-                self.code.kind_at(at),
-                Kind::Ident | Kind::Wild | Kind::Comma
-            )
-        };
+        let is_part = |at| matches!(self.code.kind_at(at), Ident | Wild | Comma);
         let first = (self.code.line..=at)
             .rev()
             .find(|&at| self.code.begins_row(at) || !is_part(at - 1))?;
         let end = (first..self.code.tokens.len()).find(|&at| !is_part(at))?;
-        let binds = self.code.kind_at(end) == Kind::Eq
-            || self.code.kind_at(end) == Kind::Colon && self.code.kind_at(end + 1) == Kind::Eq;
+        let binds = self.code.kind_at(end) == Eq
+            || self.code.kind_at(end) == Colon && self.code.kind_at(end + 1) == Eq;
         if self.opener().is_none() || !self.code.begins_row(first) || end < first + 3 || !binds {
             return None;
         }
@@ -155,11 +150,7 @@ impl Unexpected<'_> {
             return None;
         }
         let is_path = (changed.first..changed.end).enumerate().all(|(place, at)| {
-            let expected = if place % 2 == 0 {
-                Kind::Ident
-            } else {
-                Kind::Dot
-            };
+            let expected = if place % 2 == 0 { Ident } else { Dot };
             self.code.kind_at(at) == expected
         });
         if !is_path || !self.code.begins_line(changed.first) {
@@ -177,9 +168,9 @@ impl Unexpected<'_> {
 /// Whether `n outer a inner b` needs no parentheses. `n + a * b` doesn't, but
 /// `n * (a + b)` does.
 fn binds_tighter(inner: Kind, outer: &str) -> bool {
-    let is_product = matches!(inner, Kind::Star | Kind::Slash | Kind::Percent);
+    let is_product = matches!(inner, Star | Slash | Percent);
     match outer {
-        "+" => is_product || matches!(inner, Kind::Plus | Kind::Minus),
+        "+" => is_product || matches!(inner, Plus | Minus),
         "-" => is_product,
         _ => false,
     }

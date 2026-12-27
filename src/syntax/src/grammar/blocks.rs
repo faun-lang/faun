@@ -29,8 +29,8 @@ fn value_of(
 ) -> Parsed<ExprId> {
     let found = match line {
         Written::Value(value) => return Ok(value),
-        Written::Binding { .. } => blocks::BlockLine::Binding,
-        Written::Else { .. } | Written::If { .. } => blocks::BlockLine::EarlyReturn,
+        Written::Binding(..) => blocks::BlockLine::Binding,
+        Written::Else(..) | Written::If(..) => blocks::BlockLine::EarlyReturn,
     };
     Err(SyntaxError::late(
         LateCheck::LineAsMember,
@@ -99,11 +99,8 @@ impl Parser<'_> {
         if self.peek() == Kind::KwElse {
             return Err(self.here(conditions::early_return_with_else()));
         }
-        Ok(Written::If {
-            span: keyword.span().through(self.tree[early_return].span),
-            condition,
-            early_return,
-        })
+        let span = keyword.span().through(self.tree[early_return].span);
+        Ok(Written::If(span, condition, early_return))
     }
 
     fn statement_after(&mut self, value: ExprId) -> Parsed<Written> {
@@ -118,10 +115,7 @@ impl Parser<'_> {
             if self.peek() == Kind::KwElse {
                 return Err(self.binding_with_else(value, bound));
             }
-            return Ok(Written::Binding {
-                pattern: value,
-                value: bound,
-            });
+            return Ok(Written::Binding(value, bound));
         }
         if self.eat(Kind::KwElse).is_some() {
             if self.peek().begins_expression() {
@@ -134,11 +128,8 @@ impl Parser<'_> {
                 return Err(self.here(conditions::else_without_return(written.as_deref())));
             }
             let otherwise = self.return_expr()?;
-            return Ok(Written::Else {
-                span: self.tree[value].span.through(self.tree[otherwise].span),
-                condition: value,
-                early_return: otherwise,
-            });
+            let span = self.tree[value].span.through(self.tree[otherwise].span);
+            return Ok(Written::Else(span, value, otherwise));
         }
         Ok(Written::Value(value))
     }
@@ -153,19 +144,18 @@ impl Parser<'_> {
 
     fn lines_from(&mut self, open: Token, first: Written) -> Parsed<ExprId> {
         let mark = self.stacks.statements.len();
-        self.stacks.statements.push(first);
+        let mut last = first;
+        self.stacks.statements.push(last);
         while self.begins_next_line() {
-            self.no_name_before_line()?;
-            let last = *self.stacks.statements.last().expect("a block has a line");
+            self.no_name_before_line(last)?;
             self.not_a_definition(open, last)?;
             let start = self.at;
-            let statement = self.statement()?;
-            if !matches!(statement, Written::Value(_)) {
+            last = self.statement()?;
+            if !matches!(last, Written::Value(_)) {
                 self.joints.mark_meant(start);
             }
-            self.stacks.statements.push(statement);
+            self.stacks.statements.push(last);
         }
-        let last = *self.stacks.statements.last().expect("a block has a line");
         self.not_a_definition(open, last)?;
         self.note("a new line");
         let close = self.expect(Kind::RParen, "`)`")?;
@@ -217,9 +207,9 @@ impl Parser<'_> {
     /// Rejects a name with another line after it on its row, such as `let` in
     /// `let x = 1`. It's most likely a keyword of another language, so it is
     /// reported here even if the file has other errors.
-    fn no_name_before_line(&self) -> Parsed<()> {
-        match self.stacks.statements.last() {
-            Some(&Written::Value(value))
+    fn no_name_before_line(&self, line: Written) -> Parsed<()> {
+        match line {
+            Written::Value(value)
                 if matches!(
                     self.tree[value].kind,
                     ExprKind::Name(_) | ExprKind::Member(..)

@@ -1,12 +1,11 @@
 //! Explains reading by position, such as `xs[0]` and `pair.0`.
 
-use super::Unexpected;
 use super::records::{field_name, is_field_name};
-use crate::ast::Span;
-use crate::code::{Part, index, is_short};
-use crate::error::SyntaxError;
-use crate::lex::Kind;
-use faun_diagnostics::diagnostic::Message;
+use super::{Message, Part, Span, SyntaxError, Unexpected, index, is_short, suggestion};
+use crate::lex::Kind::{
+    Arrow, Bar, CallParen, Char, Colon, Comma, Dot, Eq, Ident, LParen, Minus, Nested, StrStart,
+    Wild,
+};
 use faun_diagnostics::syntax::foreign::{self, Index};
 
 /// The names that an error suggests for the members of a tuple.
@@ -27,14 +26,14 @@ impl<'a> Unexpected<'a> {
         let value = list.and_then(|list| {
             let value = list.shown()?;
             // A string has no positions, but its bytes do.
-            Some(if self.code.kind_at(list.first) == Kind::StrStart {
+            Some(if self.code.kind_at(list.first) == StrStart {
                 format!("{value}.to_utf8()")
             } else {
                 value.to_owned()
             })
         });
         let value = value.as_deref();
-        if self.kind(1) == Kind::Nested {
+        if self.kind(1) == Nested {
             return self.key_in_interpolation(value);
         }
         let Some(brackets) = self.code.group(self.at) else {
@@ -58,16 +57,16 @@ impl<'a> Unexpected<'a> {
     fn single_index(&self, inside: Part<'_>) -> Option<String> {
         let index = self.code.whole_expression(inside.first)?;
         let is_range = (index.first..index.end)
-            .any(|at| self.code.kind_at(at) == Kind::Dot && self.code.kind_at(at + 1) == Kind::Dot);
+            .any(|at| self.code.kind_at(at) == Dot && self.code.kind_at(at + 1) == Dot);
         let written = index.translated()?;
-        let is_negative = self.code.kind_at(index.first) == Kind::Minus && written != "-1";
+        let is_negative = self.code.kind_at(index.first) == Minus && written != "-1";
         (index.end == inside.end && !is_range && !is_negative).then_some(written)
     }
 
     /// Returns the kind of index. `written` is what is in the brackets, and
     /// `new` is `1` for `xs[0] = 1`.
     fn index<'b>(&self, written: Option<&'b str>, new: Option<&'b str>) -> Index<'b> {
-        let is_key = matches!(self.kind(1), Kind::StrStart | Kind::Char);
+        let is_key = matches!(self.kind(1), StrStart | Char);
         match (written, new) {
             (None, _) => Index::Unknown,
             (Some(key), Some(new)) if is_key => Index::AssignedKey { key, new },
@@ -83,13 +82,13 @@ impl<'a> Unexpected<'a> {
 
     /// Returns the index for `1:3`, `1:` or `:3`, unless an end is negative.
     fn slice(&self, inside: Part<'a>) -> Option<Index<'a>> {
-        let [from, to] = inside.split(Kind::Colon)[..] else {
+        let [from, to] = inside.split(Colon)[..] else {
             return None;
         };
         let is_position = |part: Part<'_>| {
             let operand = self.code.operand_from(part.first);
             part.is_empty()
-                || self.code.kind_at(part.first) != Kind::Minus
+                || self.code.kind_at(part.first) != Minus
                     && operand.is_some_and(|operand| operand.end == part.end)
         };
         (is_position(from) && is_position(to)).then(|| Index::Slice {
@@ -100,7 +99,7 @@ impl<'a> Unexpected<'a> {
 
     /// Returns `1` for a line `xs[0] = 1`, whose `xs[0]` is `element`.
     fn value_bound_to(&self, element: Part<'_>) -> Option<String> {
-        let is_bound = self.code.kind_at(element.end) == Kind::Eq
+        let is_bound = self.code.kind_at(element.end) == Eq
             && element.first + 1 == self.at
             && self.code.begins_row(element.first);
         is_bound.then(|| {
@@ -134,8 +133,8 @@ impl<'a> Unexpected<'a> {
     pub(super) fn tuple_position(&self) -> Option<Message> {
         let last = self.at.checked_sub(2)?;
         let tuple = self.code.operand_before(self.at - 1);
-        let is_variable = self.code.kind_at(last) == Kind::Ident
-            && tuple.is_some_and(|tuple| tuple.first == last);
+        let is_variable =
+            self.code.kind_at(last) == Ident && tuple.is_some_and(|tuple| tuple.first == last);
         if is_variable {
             let name = self.code.text_at(last);
             let member = self.code.part(last..self.at + 1).shown();
@@ -160,8 +159,7 @@ impl<'a> Unexpected<'a> {
         let parameters = self.lambda_with(tuple)?;
         let WithPattern { parameters, body } =
             self.with_pattern(tuple, parameters, parameters.end + 1)?;
-        let written = format!("|{parameters}| {body}");
-        is_short(&written).then_some(written)
+        suggestion(format!("|{parameters}| {body}"))
     }
 
     /// Returns the parameters `p, q` of the lambda `|p, q| …` around the token.
@@ -173,9 +171,9 @@ impl<'a> Unexpected<'a> {
             }
             let open = (self.code.line..close)
                 .rev()
-                .find(|&open| self.code.kind_at(open) == Kind::Bar)?;
+                .find(|&open| self.code.kind_at(open) == Bar)?;
             let has_name = (open + 1..close)
-                .any(|at| self.code.kind_at(at) == Kind::Ident && self.code.text_at(at) == name);
+                .any(|at| self.code.kind_at(at) == Ident && self.code.text_at(at) == name);
             let body = self.code.expression_from(close + 1)?;
             (has_name && self.at - 2 < body.end).then(|| self.code.part(open + 1..close))
         })
@@ -186,17 +184,19 @@ impl<'a> Unexpected<'a> {
     fn clause_with_pattern(&self, tuple: &str) -> Option<String> {
         let name = self.code.line;
         let open = name + 1;
-        if self.code.kind_at(name) != Kind::Ident || self.code.kind_at(open) != Kind::CallParen {
+        if self.code.kind_at(name) != Ident || self.code.kind_at(open) != CallParen {
             return None;
         }
         let parameters = self.code.inside(open)?;
         let arrow = parameters.end + 1;
-        if self.code.kind_at(arrow) != Kind::Arrow || self.code.kind_at(arrow + 1) == Kind::LParen {
+        if self.code.kind_at(arrow) != Arrow || self.code.kind_at(arrow + 1) == LParen {
             return None;
         }
         let WithPattern { parameters, body } = self.with_pattern(tuple, parameters, arrow + 1)?;
-        let written = format!("{}({parameters}) -> {body}", self.code.text_at(name));
-        is_short(&written).then_some(written)
+        suggestion(format!(
+            "{}({parameters}) -> {body}",
+            self.code.text_at(name)
+        ))
     }
 
     /// Replaces the parameter `p` with `(_, second)`, and `p.1` in the body
@@ -205,12 +205,8 @@ impl<'a> Unexpected<'a> {
     fn with_pattern(&self, tuple: &str, parameters: Part<'_>, body: usize) -> Option<WithPattern> {
         let body = self.code.expression_from(body)?;
         // `(p, q)` or `{x: p}` would need its brackets as well.
-        let are_names = (parameters.first..parameters.end).all(|at| {
-            matches!(
-                self.code.kind_at(at),
-                Kind::Ident | Kind::Wild | Kind::Comma
-            )
-        });
+        let are_names = (parameters.first..parameters.end)
+            .all(|at| matches!(self.code.kind_at(at), Ident | Wild | Comma));
         if !are_names {
             return None;
         }
@@ -221,7 +217,7 @@ impl<'a> Unexpected<'a> {
         let count = names.iter().rposition(|name| *name != "_")? + 1;
         let pattern = format!("({})", names[..count.max(2)].join(", "));
         let written: Vec<&str> = (parameters.first..parameters.end)
-            .filter(|&at| self.code.kind_at(at) != Kind::Comma)
+            .filter(|&at| self.code.kind_at(at) != Comma)
             .map(|at| match self.code.text_at(at) {
                 name if name == tuple => pattern.as_str(),
                 other => other,
@@ -253,9 +249,9 @@ impl<'a> Unexpected<'a> {
                 }
                 .text(self.code.source),
             );
-            if self.code.text_at(at) == tuple && self.code.kind_at(at - 1) != Kind::Dot {
+            if self.code.text_at(at) == tuple && self.code.kind_at(at - 1) != Dot {
                 let position: usize = self.code.text_at(at + 2).parse().ok()?;
-                let is_member = self.code.kind_at(at + 1) == Kind::Dot;
+                let is_member = self.code.kind_at(at + 1) == Dot;
                 let name = MEMBERS.get(position).filter(|_| is_member)?;
                 names[position] = name;
                 written.push_str(name);

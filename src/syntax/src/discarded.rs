@@ -1,6 +1,6 @@
 //! Explains a line such as `x == 1`, whose value isn't used.
 
-use super::ast::{BinaryOp, Expr, ExprId, ExprKind, Statement, Tree};
+use super::ast::{BinaryOp, Expr, ExprId, ExprKind, Tree};
 use super::error::{LateCheck, SyntaxError};
 use faun_diagnostics::syntax::blocks;
 use faun_diagnostics::syntax::fixes::{self, Fix};
@@ -10,25 +10,6 @@ pub(crate) struct Discard {
     /// Whether the line is wrong whatever its names mean, as `x == 1` is. A
     /// line `f(x)` might only have the wrong name.
     pub(crate) is_certain: bool,
-}
-
-/// Returns the lines of blocks that compute a value and don't use it, in
-/// source order.
-pub(crate) fn discarded_values(tree: &Tree, source: &str) -> Vec<Discard> {
-    let mut discards: Vec<_> = tree
-        .blocks()
-        // The last line is the block's result.
-        .filter_map(|lines| tree[lines].split_last())
-        .flat_map(|(_, before)| before)
-        .filter_map(|&line| match line {
-            Statement::Value(value) if !tree.may_stand_alone(value, source) => {
-                Some(discarded(tree, value, source))
-            }
-            _ => None,
-        })
-        .collect();
-    discards.sort_by_key(|discard| discard.error.span);
-    discards
 }
 
 pub(crate) fn discarded(tree: &Tree, value: ExprId, source: &str) -> Discard {

@@ -1,34 +1,28 @@
 //! Explains strings and characters that end too early or never, and the
 //! `f"a {b}"` of Python.
 
-use super::Unexpected;
 use super::records::is_field_name;
-use crate::ast::Span;
-use crate::code::{Part, index};
-use crate::error::SyntaxError;
-use crate::lex::Kind;
+use super::{Kind, Part, Span, SyntaxError, Unexpected, index};
+use crate::lex::Kind::{Ident, KwImport, Number, StrEnd, StrStart};
 use crate::literal::decode_text;
 use faun_diagnostics::syntax::{foreign, literals};
 
 impl Unexpected<'_> {
     pub(super) fn string_mistake(&self, kind: Kind) -> Option<SyntaxError> {
-        if self.kind(-1) == Kind::StrEnd && self.touches_previous() {
-            let is_code = kind.is_name() || matches!(kind, Kind::Number | Kind::StrStart);
+        if self.kind(-1) == StrEnd && self.touches_previous() {
+            let is_code = kind.is_name() || matches!(kind, Number | StrStart);
             return is_code.then(|| self.code_after_string()).flatten();
         }
-        if kind != Kind::StrStart {
+        if kind != StrStart {
             return None;
         }
-        if self.kind(-1) == Kind::Ident && self.text(-1) == "f" && self.touches_previous() {
+        if self.kind(-1) == Ident && self.text(-1) == "f" && self.touches_previous() {
             let string = self.code.group(self.at).and_then(Part::shown);
             let written = string.and_then(with_interpolations);
-            return Some(SyntaxError::new(
-                self.span(-1, -1),
-                foreign::string_with_prefix(written.as_deref()),
-            ));
+            return Some(self.error_at(-1, -1, foreign::string_with_prefix(written.as_deref())));
         }
         let is_imported =
-            self.at == self.code.line + 1 && self.code.kind_at(self.code.line) == Kind::KwImport;
+            self.at == self.code.line + 1 && self.code.kind_at(self.code.line) == KwImport;
         is_imported.then(|| self.import_of_string())
     }
 
@@ -45,16 +39,13 @@ impl Unexpected<'_> {
             return Some(SyntaxError::new(quote, literals::unclosed_string()));
         }
         let is_in_braces = text.rfind('{') > text.rfind('}');
-        Some(SyntaxError::new(
-            self.span(-1, -1),
-            literals::quote_ends_string(is_in_braces),
-        ))
+        Some(self.error_at(-1, -1, literals::quote_ends_string(is_in_braces)))
     }
 
     pub(super) fn unterminated_string(&self) -> SyntaxError {
         let quote = (0..self.at)
             .rev()
-            .find(|&at| self.code.kind_at(at) == Kind::StrStart)
+            .find(|&at| self.code.kind_at(at) == StrStart)
             .unwrap_or(self.at);
         SyntaxError::new(self.code.tokens[quote].span(), literals::unclosed_string())
     }

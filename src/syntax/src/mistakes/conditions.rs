@@ -1,11 +1,11 @@
 //! Explains conditions that are written as in other languages, such as
 //! `a ? b : c`, and early returns in the wrong place.
 
-use super::Unexpected;
-use crate::code::{Part, is_short};
-use crate::error::SyntaxError;
-use crate::lex::Kind;
-use faun_diagnostics::diagnostic::Message;
+use super::{Kind, Message, Part, SyntaxError, Unexpected, suggestion};
+use crate::lex::Kind::{
+    Arrow, CallParen, Colon, Comma, Eq, EqEq, KwElse, KwIf, KwIs, KwReturn, KwThen, LBrace, Minus,
+    Question, TypeIdent,
+};
 use faun_diagnostics::syntax::foreign::{self, ArmComma, Chosen};
 use faun_diagnostics::syntax::{conditions, patterns};
 
@@ -13,29 +13,21 @@ impl<'a> Unexpected<'a> {
     pub(super) fn branch_mistake(&self, kind: Kind, open: Option<usize>) -> Option<SyntaxError> {
         let is_match = open
             .and_then(|open| open.checked_sub(1))
-            .is_some_and(|before| self.code.kind_at(before) == Kind::KwIs);
+            .is_some_and(|before| self.code.kind_at(before) == KwIs);
         let message = match kind {
-            Kind::LBrace | Kind::Colon
-                if self.expects("`return`") || self.expected == ["`then`"] =>
-            {
+            LBrace | Colon if self.expects("`return`") || self.expected == ["`then`"] => {
                 self.condition_without_then()
             }
-            Kind::Colon if is_match && self.expects("`then`") => {
+            Colon if is_match && self.expects("`then`") => {
                 return Some(self.arm_without_then());
             }
             _ if !is_match && self.is_after_condition() => self.condition_before_value(),
-            Kind::KwElse
-                if self.kind(1) == Kind::KwReturn
-                    && open.is_none()
-                    && self.expects("a new line") =>
-            {
+            KwElse if self.kind(1) == KwReturn && open.is_none() && self.expects("a new line") => {
                 conditions::early_return_outside_block()
             }
-            Kind::Eq if self.expects("`then`") && !self.expects("`)`") => {
-                self.condition_with_equals()?
-            }
-            Kind::KwThen if self.expects("a new line") => self.arms_without_parentheses()?,
-            Kind::Comma if is_match && self.expects("a new line") => {
+            Eq if self.expects("`then`") && !self.expects("`)`") => self.condition_with_equals()?,
+            KwThen if self.expects("a new line") => self.arms_without_parentheses()?,
+            Comma if is_match && self.expects("a new line") => {
                 foreign::arm_with_comma(if self.ends_row(0) {
                     ArmComma::EndsLine
                 } else {
@@ -53,15 +45,17 @@ impl<'a> Unexpected<'a> {
             && self.follows_operand()
             && self.begins_operand(0)
             && self.last_if().is_some()
-            && !self.code.row_from(self.at).contains(Kind::KwThen)
+            && !self.code.row_from(self.at).contains(KwThen)
     }
 
     /// Explains `if a b`, whose `b` is the token.
     fn condition_before_value(&self) -> Message {
         let written = || {
             let condition = self.condition_before()?;
-            let written = format!("if {condition} then {}", self.code.rest_of_row(self.at)?);
-            is_short(&written).then_some(written)
+            suggestion(format!(
+                "if {condition} then {}",
+                self.code.rest_of_row(self.at)?
+            ))
         };
         foreign::condition_before_value(written().as_deref())
     }
@@ -72,11 +66,11 @@ impl<'a> Unexpected<'a> {
         // In `f(x) if x > 1 = 2`, the `=` is for a `then`.
         let head = self.code.line + 1;
         let is_guard = self.code.closing_of(head).map(|close| close + 2) == Some(condition.first);
-        if is_guard && !self.code.row_from(self.at).contains(Kind::KwThen) {
+        if is_guard && !self.code.row_from(self.at).contains(KwThen) {
             return None;
         }
-        let is_pattern = self.code.kind_at(condition.first) == Kind::TypeIdent
-            && self.code.kind_at(condition.first + 1) == Kind::CallParen;
+        let is_pattern = self.code.kind_at(condition.first) == TypeIdent
+            && self.code.kind_at(condition.first + 1) == CallParen;
         let operands = || {
             let left = self.code.test_before(self.at)?.shown()?;
             Some((left, self.code.test_from(self.at + 1)?.shown()?))
@@ -105,8 +99,8 @@ impl<'a> Unexpected<'a> {
         while at > self.code.line {
             at -= 1;
             match self.code.kind_at(at) {
-                Kind::KwIs => return Some(at),
-                Kind::KwIf | Kind::KwThen | Kind::Arrow | Kind::Eq => return None,
+                KwIs => return Some(at),
+                KwIf | KwThen | Arrow | Eq => return None,
                 kind if kind.is_opening() => return None,
                 kind if kind.is_closing() => at = self.code.opening_of(at)?,
                 _ => {}
@@ -118,7 +112,7 @@ impl<'a> Unexpected<'a> {
     /// Returns `a` for the token after `if a`.
     fn condition_before(&self) -> Option<String> {
         let condition = self.code.expression_before(self.at)?;
-        (self.code.kind_at(condition.first.checked_sub(1)?) == Kind::KwIf)
+        (self.code.kind_at(condition.first.checked_sub(1)?) == KwIf)
             .then(|| condition.translated())
             .flatten()
     }
@@ -127,7 +121,7 @@ impl<'a> Unexpected<'a> {
     /// token.
     fn condition_without_then(&self) -> Message {
         let mark = self.text(0);
-        if self.kind(1) == Kind::KwReturn {
+        if self.kind(1) == KwReturn {
             let written = self.braced_return();
             return foreign::condition_without_then(mark, Chosen::Return(written.as_deref()));
         }
@@ -142,7 +136,7 @@ impl<'a> Unexpected<'a> {
 
     /// Returns `if a return b` for `if a { return b }` and `if a: return b`.
     fn braced_return(&self) -> Option<String> {
-        let result = if self.kind(0) == Kind::LBrace {
+        let result = if self.kind(0) == LBrace {
             let mut inside = self.code.inside(self.at)?;
             inside.first += 1;
             inside.value()?
@@ -154,34 +148,31 @@ impl<'a> Unexpected<'a> {
 
     /// Returns `if a then b else c` for `if a { b } else { c }`.
     fn braced_choice(&self) -> Option<String> {
-        if self.kind(0) != Kind::LBrace {
+        if self.kind(0) != LBrace {
             return None;
         }
         let value = self.code.group(self.at)?;
         let otherwise = value.end + 1;
-        if self.code.kind_at(value.end) != Kind::KwElse
-            || self.code.kind_at(otherwise) != Kind::LBrace
-        {
+        if self.code.kind_at(value.end) != KwElse || self.code.kind_at(otherwise) != LBrace {
             return None;
         }
-        let written = format!(
+        suggestion(format!(
             "if {} then {} else {}",
             self.condition_before()?,
             self.code.inside(self.at)?.value()?,
             self.code.inside(otherwise)?.value()?
-        );
-        is_short(&written).then_some(written)
+        ))
     }
 
     /// Explains `b if a else c`, whose `if` is the token.
     pub(super) fn condition_after_its_value(&self) -> Option<SyntaxError> {
-        if self.kind(0) != Kind::KwIf || !self.follows_operand() || self.code.begins_row(self.at) {
+        if self.kind(0) != KwIf || !self.follows_operand() || self.code.begins_row(self.at) {
             return None;
         }
         let row = self.code.row_from(self.at);
         let next = (row.first + 1..row.end)
-            .find(|&at| matches!(self.code.kind_at(at), Kind::KwThen | Kind::KwElse))?;
-        if self.code.kind_at(next) != Kind::KwElse {
+            .find(|&at| matches!(self.code.kind_at(at), KwThen | KwElse))?;
+        if self.code.kind_at(next) != KwElse {
             return None;
         }
         let written = || {
@@ -197,11 +188,11 @@ impl<'a> Unexpected<'a> {
     /// Explains `[a ? b : c]`, whose `b` is the token. The parser reads `a?`,
     /// which is valid.
     pub(super) fn ternary(&self) -> Option<SyntaxError> {
-        if self.kind(-1) != Kind::Question || !self.begins_operand(0) {
+        if self.kind(-1) != Question || !self.begins_operand(0) {
             return None;
         }
-        let colon = self.code.row_from(self.at).find(Kind::Colon)?;
-        if self.code.part(self.at..colon).contains(Kind::Arrow) {
+        let colon = self.code.row_from(self.at).find(Colon)?;
+        if self.code.part(self.at..colon).contains(Arrow) {
             return None;
         }
         let written = || {
@@ -211,7 +202,7 @@ impl<'a> Unexpected<'a> {
             Some(format!("if {condition} then {value} else {otherwise}"))
         };
         let message = foreign::ternary(written().as_deref());
-        Some(SyntaxError::new(self.span(-1, -1), message))
+        Some(self.error_at(-1, -1, message))
     }
 
     /// Explains `A => 1` and `A: 1` in `x is (…)`, whose `=>` or `:` is the
@@ -230,7 +221,7 @@ impl<'a> Unexpected<'a> {
     /// is the token. The parser reads the `-` or `==` as an operator that
     /// continues the row above.
     pub(super) fn continued_arm(&self) -> Option<SyntaxError> {
-        if self.kind(0) != Kind::KwThen || !self.expects("a new line") {
+        if self.kind(0) != KwThen || !self.expects("a new line") {
             return None;
         }
         let first = (self.code.line + 1..self.at)
@@ -238,8 +229,8 @@ impl<'a> Unexpected<'a> {
             .find(|&at| self.code.begins_row(at))?;
         let pattern = self.code.part(first..self.at).span()?;
         let message = match self.code.kind_at(first) {
-            Kind::Minus => patterns::negative_begins_line(pattern.text(self.code.source)),
-            Kind::EqEq => {
+            Minus => patterns::negative_begins_line(pattern.text(self.code.source)),
+            EqEq => {
                 let value = self.code.part(first + 1..self.at).span()?;
                 patterns::comparison_begins_line(value.text(self.code.source))
             }
@@ -252,7 +243,7 @@ impl<'a> Unexpected<'a> {
     fn last_if(&self) -> Option<usize> {
         (self.code.line..self.at)
             .rev()
-            .find(|&at| self.code.kind_at(at) == Kind::KwIf)
+            .find(|&at| self.code.kind_at(at) == KwIf)
     }
 
     /// Returns `if a return b` for its `return`.
@@ -267,7 +258,7 @@ impl<'a> Unexpected<'a> {
     fn returned(&self) -> Option<Part<'a>> {
         self.code
             .expression_from(self.at + 1)
-            .filter(|value| self.code.kind_at(value.end) != Kind::KwThen)
+            .filter(|value| self.code.kind_at(value.end) != KwThen)
     }
 
     /// Explains `if a then return b`, whose `return` is the token.
@@ -276,8 +267,8 @@ impl<'a> Unexpected<'a> {
         let condition = self.code.part(keyword + 1..self.at - 1).shown()?;
         let returned = self.code.expression_from(self.at + 1)?;
         let value = returned.shown()?;
-        let has_else = self.code.kind_at(returned.end) == Kind::KwElse;
-        if has_else && self.code.kind_at(returned.end + 1) == Kind::KwReturn {
+        let has_else = self.code.kind_at(returned.end) == KwElse;
+        if has_else && self.code.kind_at(returned.end + 1) == KwReturn {
             let written = self
                 .code
                 .expression_from(returned.end + 2)
@@ -286,11 +277,10 @@ impl<'a> Unexpected<'a> {
             return Some(conditions::returns_in_both(written.as_deref()));
         }
         // `f(a) -> if a then return b else c` has no line to return early from.
-        if has_else && self.code.kind_at(keyword.checked_sub(1)?) == Kind::Arrow {
+        if has_else && self.code.kind_at(keyword.checked_sub(1)?) == Arrow {
             return None;
         }
-        let written = format!("if {condition} return {value}");
-        let written = is_short(&written).then_some(written);
+        let written = suggestion(format!("if {condition} return {value}"));
         Some(conditions::return_after_then(written.as_deref()))
     }
 

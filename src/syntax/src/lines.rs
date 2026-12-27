@@ -91,15 +91,11 @@ impl Typed {
     }
 
     fn end(&self, tree: &Tree) -> Span {
-        self.methods.as_ref().map_or_else(
-            || {
-                self.constraints.as_ref().map_or_else(
-                    || tree[self.ty.result].span(),
-                    |constraints| constraints.end,
-                )
-            },
-            |methods| methods.end,
-        )
+        self.methods
+            .as_ref()
+            .map(|m| m.end)
+            .or_else(|| self.constraints.map(|c| c.end))
+            .unwrap_or_else(|| tree[self.ty.result].span())
     }
 }
 
@@ -107,12 +103,6 @@ impl Typed {
 pub(crate) struct ItemBuilder<'s> {
     source: &'s str,
     first_error: Option<SyntaxError>,
-}
-
-/// An item that a method block can't contain, such as an import.
-struct Misplaced {
-    span: Span,
-    item: FileItem,
 }
 
 impl<'s> ItemBuilder<'s> {
@@ -131,22 +121,6 @@ impl<'s> ItemBuilder<'s> {
     pub(crate) fn item(&mut self, tree: &mut Tree, read: Read) -> Item {
         let item = read.line.map(|line| self.build(tree, line));
         self.kept(item).unwrap_or(Item::Error(read.span))
-    }
-
-    /// Returns a [`MethodItem::Error`] if the line has an error or can't be in
-    /// a method block.
-    fn method(&mut self, tree: &mut Tree, read: Read) -> MethodItem {
-        let item = read.line.map(|line| {
-            let item = self.build(tree, line)?;
-            method_item(item).map_err(|Misplaced { span, item }| {
-                SyntaxError::late(
-                    LateCheck::MethodBlockLine,
-                    span,
-                    definitions::item_in_method_block(item),
-                )
-            })
-        });
-        self.kept(item).unwrap_or(MethodItem::Error(read.span))
     }
 
     /// Returns the item. If there was an error, stores it and returns `None`.
@@ -420,13 +394,18 @@ impl<'s> ItemBuilder<'s> {
     fn methods(&mut self, tree: &mut Tree, lines: Vec<Read>) -> Run<MethodItem> {
         let methods: Vec<_> = lines
             .into_iter()
-            .map(|read| self.method(tree, read))
+            .map(|read| {
+                let item = read
+                    .line
+                    .map(|line| self.build(tree, line).and_then(method_item));
+                self.kept(item).unwrap_or(MethodItem::Error(read.span))
+            })
             .collect();
         tree.run(&methods)
     }
 }
 
-const fn method_item(item: Item) -> Result<MethodItem, Misplaced> {
+fn method_item(item: Item) -> Result<MethodItem, SyntaxError> {
     let (span, item) = match item {
         Item::Signature(signature) => return Ok(MethodItem::Signature(signature)),
         Item::Clause(clause) => return Ok(MethodItem::Clause(clause)),
@@ -439,7 +418,11 @@ const fn method_item(item: Item) -> Result<MethodItem, Misplaced> {
         Item::Alias(alias) => (alias.span, FileItem::Alias),
         Item::Constraints(bounds) => (bounds.span, FileItem::Bounds),
     };
-    Err(Misplaced { span, item })
+    Err(SyntaxError::late(
+        LateCheck::MethodBlockLine,
+        span,
+        definitions::item_in_method_block(item),
+    ))
 }
 
 fn representation(

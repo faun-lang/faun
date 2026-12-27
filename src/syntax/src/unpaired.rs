@@ -37,15 +37,19 @@ pub(crate) fn correct(errors: &mut Vec<SyntaxError>, tokens: &[Token], source: &
 /// Corrects the errors of the first unpaired bracket in `tokens`. Returns where
 /// the next definition begins, and [`correct`] continues there.
 fn correct_first(errors: &mut Vec<SyntaxError>, tokens: &[Token], source: &str) -> Option<usize> {
-    let brackets = Brackets::new(tokens, source);
+    let code = Code {
+        tokens,
+        source,
+        line: 0,
+    };
     let Unpaired {
         at,
         mistake,
         around,
-    } = brackets.unpaired()?;
-    let resumed = brackets.definition_after(at);
+    } = code.unpaired()?;
+    let resumed = code.definition_after(at);
     let last = mistake.as_ref().map_or_else(
-        || brackets.row_end_offset(at),
+        || code.row_end_offset(at),
         |mistake| *mistake.explained.end(),
     );
     // The errors before the bracket and after its definition have other causes.
@@ -105,10 +109,6 @@ struct Mistake {
     explained: RangeInclusive<usize>,
 }
 
-struct Brackets<'a> {
-    code: Code<'a>,
-}
-
 #[derive(Clone, Copy)]
 struct Open {
     at: usize,
@@ -126,17 +126,7 @@ struct Closed {
     outside: usize,
 }
 
-impl<'a> Brackets<'a> {
-    const fn new(tokens: &'a [Token], source: &'a str) -> Self {
-        Self {
-            code: Code {
-                tokens,
-                source,
-                line: 0,
-            },
-        }
-    }
-
+impl Code<'_> {
     /// Finds the first bracket whose partner is missing.
     fn unpaired(&self) -> Option<Unpaired> {
         let mut open: Vec<Open> = Vec::new();
@@ -144,19 +134,13 @@ impl<'a> Brackets<'a> {
         // The last bracket on this row that closes one at the end of a row.
         let mut closed: Option<Closed> = None;
         let mut indentation = 0;
-        let mut strings = 0_usize;
-        for (at, token) in self.code.tokens.iter().enumerate() {
-            let kind = token.kind;
-            match kind {
-                // A quote is probably missing. Text was then read as code, and
-                // its brackets and indentation say nothing.
-                Kind::Error | Kind::Nested => return None,
-                Kind::StrStart => strings += 1,
-                Kind::StrEnd => strings = strings.saturating_sub(1),
-                _ => {}
+        for (at, kind, begins_row) in self.rows_from(0) {
+            // A missing quote can make the lexer read text as code.
+            if matches!(kind, Kind::Error | Kind::Nested) {
+                return None;
             }
-            if strings == 0 && self.begins_row(at) {
-                indentation = self.code.column(at);
+            if begins_row {
+                indentation = self.column(at);
                 left_over =
                     left_over.or_else(|| self.closed_early(closed.take()?, at, indentation, &open));
                 if self.is_outside(at, indentation, &open) {
@@ -169,7 +153,7 @@ impl<'a> Brackets<'a> {
                 let Some(opened) = open.pop() else {
                     return left_over.or_else(|| self.unopened(at, &open));
                 };
-                if left_over.is_none() && !pairs(self.code.tokens[opened.at].kind, kind) {
+                if left_over.is_none() && !pairs(self.kind_at(opened.at), kind) {
                     return Some(Unpaired::mismatched(at));
                 }
                 if opened.ends_row {
@@ -188,7 +172,7 @@ impl<'a> Brackets<'a> {
         Open {
             at,
             indentation,
-            ends_row: self.begins_row(at + 1),
+            ends_row: self.begins_code_row(at + 1),
         }
     }
 
@@ -201,42 +185,61 @@ impl<'a> Brackets<'a> {
         indentation: usize,
         open: &[Open],
     ) -> Option<Unpaired> {
-        if !self.closes_early(closed, at, indentation, open.len()) {
+        let Closed {
+            at: close,
+            opened,
+            outside,
+        } = closed;
+        // A closing bracket on its own row may line up with its opening.
+        if open.len() > outside
+            || indentation <= opened.indentation
+            || continues_value(self.kind_at(at))
+            || self.begins_code_row(close) && self.column(close) <= opened.indentation
+        {
             return None;
         }
-        let around = &open[..open.len().min(closed.outside)];
-        let unopened = self.unopened(closed.at, around);
-        Some(unopened.unwrap_or_else(|| self.left_over(closed, around)))
-    }
-
-    /// Returns the innermost bracket of `open`, which is never closed.
-    fn unclosed(&self, open: &mut Vec<Open>) -> Option<Unpaired> {
-        let Open { at, .. } = open.pop()?;
+        if let Some(missing) = self.unopened(close, open) {
+            return Some(missing);
+        }
+        let token = self.tokens[close];
+        let message = token_errors::closes_early(token.text(self.source));
         Some(Unpaired {
-            at,
+            at: close,
             mistake: Some(Mistake {
-                error: unclosed(self.code.tokens[at], self.code.source),
-                explained: self.row_start_offset(at)..=self.row_end_offset(at),
+                error: SyntaxError::new(token.span(), message),
+                explained: index(self.tokens[opened.at].end)..=index(token.start),
             }),
             around: self.brackets(open),
         })
     }
 
-    fn brackets(&self, open: &[Open]) -> Vec<Token> {
-        open.iter().map(|open| self.code.tokens[open.at]).collect()
+    /// Returns the innermost bracket of `open`, which is never closed.
+    fn unclosed(&self, open: &mut Vec<Open>) -> Option<Unpaired> {
+        let at = open.pop()?.at;
+        Some(self.row_mistake(at, open, unclosed(self.tokens[at], self.source)))
     }
 
-    fn row_start_offset(&self, at: usize) -> usize {
-        self.code.source[..index(self.code.tokens[at].start)]
+    fn brackets(&self, open: &[Open]) -> Vec<Token> {
+        open.iter().map(|open| self.tokens[open.at]).collect()
+    }
+
+    fn row_mistake(&self, at: usize, open: &[Open], error: SyntaxError) -> Unpaired {
+        let start = self.source[..index(self.tokens[at].start)]
             .rfind('\n')
-            .map_or(0, |newline| newline + 1)
+            .map_or(0, |newline| newline + 1);
+        let explained = start..=self.row_end_offset(at);
+        Unpaired {
+            at,
+            mistake: Some(Mistake { error, explained }),
+            around: self.brackets(open),
+        }
     }
 
     fn row_end_offset(&self, at: usize) -> usize {
-        let start = index(self.code.tokens[at].start);
-        self.code.source[start..]
+        let start = index(self.tokens[at].start);
+        self.source[start..]
             .find('\n')
-            .map_or(self.code.source.len(), |length| start + length)
+            .map_or(self.source.len(), |length| start + length)
     }
 
     /// Whether the row that begins at `at` is indented as if a bracket that is
@@ -246,11 +249,11 @@ impl<'a> Brackets<'a> {
         let Some((innermost, outer)) = open.split_last() else {
             return false;
         };
-        let kind = self.code.tokens[at].kind;
+        let kind = self.kind_at(at);
         if kind.is_closing() {
             innermost.indentation > indentation
                 && outer.iter().any(|outer| {
-                    outer.indentation == indentation && pairs(self.code.tokens[outer.at].kind, kind)
+                    outer.indentation == indentation && pairs(self.kind_at(outer.at), kind)
                 })
         } else {
             indentation == 0 && self.begins_definition(at)
@@ -260,100 +263,64 @@ impl<'a> Brackets<'a> {
     /// Returns where the next definition after the token at `at` begins in the
     /// source.
     fn definition_after(&self, at: usize) -> usize {
+        self.rows_from(at + 1)
+            .find(|&(i, _, begins)| begins && self.column(i) == 0 && self.begins_definition(i))
+            .map_or(self.source.len() + 1, |(i, _, _)| {
+                index(self.tokens[i].start)
+            })
+    }
+
+    /// A line break inside a string cannot begin a new definition.
+    fn rows_from(&self, first: usize) -> impl Iterator<Item = (usize, Kind, bool)> {
         let mut strings = 0_usize;
-        let next = (at + 1..self.code.tokens.len()).find(|&at| {
-            let kind = self.code.tokens[at].kind;
+        (first..self.tokens.len()).map(move |at| {
+            let kind = self.tokens[at].kind;
             match kind {
                 Kind::StrStart => strings += 1,
                 Kind::StrEnd => strings = strings.saturating_sub(1),
                 _ => {}
             }
-            strings == 0
-                && self.begins_row(at)
-                && self.code.column(at) == 0
-                && self.begins_definition(at)
-        });
-        next.map_or(self.code.source.len() + 1, |next| {
-            index(self.code.tokens[next].start)
+            (at, kind, strings == 0 && self.begins_code_row(at))
         })
     }
 
     fn begins_definition(&self, at: usize) -> bool {
-        match self.code.tokens[at].kind {
+        match self.kind_at(at) {
             Kind::KwExpect | Kind::KwImport | Kind::KwExport => true,
             kind if kind.is_name() => {
-                self.code.tokens.get(at + 1).is_some_and(|next| {
-                    matches!(next.kind, Kind::Colon | Kind::Eq | Kind::CallParen)
-                })
+                matches!(
+                    self.kind_at(at + 1),
+                    Kind::Colon | Kind::Eq | Kind::CallParen
+                )
             }
             _ => false,
-        }
-    }
-
-    /// Whether the row that begins at `next` is indented as if `closed` were
-    /// still open. After the rows `f(x) -> (` and `  y = 1)`, the row `  y + 1`
-    /// is.
-    fn closes_early(&self, closed: Closed, next: usize, indentation: usize, open: usize) -> bool {
-        let Closed {
-            at,
-            opened,
-            outside,
-        } = closed;
-        open <= outside
-            && indentation > opened.indentation
-            && !continues_value(self.code.tokens[next].kind)
-            // A `)` on its own row, indented like that of the `(`, is right.
-            && (!self.begins_row(at) || self.code.column(at) > opened.indentation)
-    }
-
-    fn left_over(&self, closed: Closed, open: &[Open]) -> Unpaired {
-        let token = self.code.tokens[closed.at];
-        let error = SyntaxError::new(
-            token.span(),
-            token_errors::closes_early(token.text(self.code.source)),
-        );
-        Unpaired {
-            at: closed.at,
-            // An error after it on its row is caused by it.
-            mistake: Some(Mistake {
-                error,
-                explained: index(self.code.tokens[closed.opened.at].end)..=index(token.start),
-            }),
-            around: self.brackets(open),
         }
     }
 
     /// Returns the `->` of `f(x) ->` if the rows below it end with a `)` at
     /// `close`, so that a `(` is missing after it.
     fn unopened(&self, close: usize, open: &[Open]) -> Option<Unpaired> {
-        if !self.begins_row(close) {
+        if !self.begins_code_row(close) {
             return None;
         }
-        let outer = self.code.column(close);
+        let outer = self.column(close);
         let head = (0..close)
             .rev()
-            .find(|&at| self.begins_row(at) && self.code.column(at) <= outer)?;
-        let body = (head + 1..close).find(|&at| self.begins_row(at))?;
-        let last = self.code.tokens[body - 1];
+            .find(|&at| self.begins_code_row(at) && self.column(at) <= outer)?;
+        let body = (head + 1..close).find(|&at| self.begins_code_row(at))?;
+        let last = self.tokens[body - 1];
         let needs_body = matches!(
             last.kind,
             Kind::Arrow | Kind::KwThen | Kind::KwElse | Kind::KwIs | Kind::Eq
         );
-        (needs_body && self.code.column(head) == outer).then(|| {
-            let message = token_errors::unopened_body(last.text(self.code.source));
-            Unpaired {
-                at: body - 1,
-                mistake: Some(Mistake {
-                    error: SyntaxError::new(last.span(), message),
-                    explained: self.row_start_offset(body - 1)..=self.row_end_offset(body - 1),
-                }),
-                around: self.brackets(open),
-            }
+        (needs_body && self.column(head) == outer).then(|| {
+            let message = token_errors::unopened_body(last.text(self.source));
+            self.row_mistake(body - 1, open, SyntaxError::new(last.span(), message))
         })
     }
 
-    fn begins_row(&self, at: usize) -> bool {
-        self.code.kind_at(at) != Kind::Eof && self.code.begins_row(at)
+    fn begins_code_row(&self, at: usize) -> bool {
+        self.kind_at(at) != Kind::Eof && self.begins_row(at)
     }
 }
 

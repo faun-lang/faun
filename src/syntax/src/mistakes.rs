@@ -14,13 +14,11 @@
 //! they suggest code only where what was meant is clear.
 
 use crate::ast::Span;
-use crate::code::Code;
+use crate::code::{Code, Part, index, is_short, snake_case};
 use crate::error::SyntaxError;
-use crate::lex::Kind;
+use crate::lex::{Kind, Token};
 use faun_diagnostics::diagnostic::Message;
-use faun_diagnostics::syntax::fixes;
-use faun_diagnostics::syntax::literals;
-use faun_diagnostics::syntax::tokens;
+use faun_diagnostics::syntax::{fixes, literals, tokens};
 
 mod assertions;
 mod assignments;
@@ -54,16 +52,21 @@ pub(crate) struct Unexpected<'a> {
     pub(crate) expected: &'a [&'static str],
 }
 
+/// A suggested rewrite must fit on a single short line.
+fn suggestion(written: String) -> Option<String> {
+    is_short(&written).then_some(written)
+}
+
 impl Unexpected<'_> {
     pub(crate) fn error(&self) -> SyntaxError {
-        self.known_mistake().unwrap_or_else(|| self.by_kind())
+        self.known_mistake().unwrap_or_else(|| self.by_kind(None))
     }
 
     /// Returns the error if it explains a mistake, and `None` if it would only
     /// name the expected tokens.
     pub(crate) fn mistake(&self) -> Option<SyntaxError> {
         self.known_mistake()
-            .or_else(|| self.likely_mistake().map(|_| self.by_kind()))
+            .or_else(|| self.likely_mistake().map(|error| self.by_kind(Some(error))))
     }
 
     /// Finds a mistake that is certain from the code, such as `&&`.
@@ -110,18 +113,20 @@ impl Unexpected<'_> {
             .or_else(|| self.value_mistake(kind, open))
     }
 
-    fn by_kind(&self) -> SyntaxError {
+    // At a joint we already computed the likely mistake. Keep its message
+    // unless a keyword, bracket or line boundary gives a more specific one.
+    fn by_kind(&self, likely: Option<SyntaxError>) -> SyntaxError {
         match self.kind(0) {
             Kind::Error => self.unreadable(),
             Kind::MissingExponentDigits => self.here(literals::number_needs_exponent(self.text(0))),
             Kind::Nested => self.here(literals::interpolation_cannot_contain(self.text(0))),
-            Kind::Bar if self.expects("an expression") => self.misplaced_lambda(),
+            Kind::Bar if self.expects("an expression") => self.misplaced_lambda(likely),
             kind if kind.is_closing() => self
                 .misplaced_closing()
-                .unwrap_or_else(|| self.misplaced_token()),
+                .unwrap_or_else(|| self.misplaced_token(likely)),
             Kind::Eof => self.end_of_file(),
             _ if self.ends_row_early() => self.end_of_row(),
-            _ => self.misplaced_token(),
+            _ => self.misplaced_token(likely),
         }
     }
 
@@ -140,14 +145,15 @@ impl Unexpected<'_> {
         {
             return unclosed(self.code.tokens[open], self.code.source);
         }
-        let end = self.code.tokens[self.at - 1].end;
-        SyntaxError::new(
-            Span { start: end, end },
-            self.with_comma(tokens::unexpected_end_of_line(self.expected)),
-        )
+        self.after_previous(self.with_comma(tokens::unexpected_end_of_line(self.expected)))
     }
 
-    fn misplaced_token(&self) -> SyntaxError {
+    fn after_previous(&self, message: Message) -> SyntaxError {
+        let end = self.code.tokens[self.at.saturating_sub(1)].end;
+        SyntaxError::new(Span { start: end, end }, message)
+    }
+
+    fn misplaced_token(&self, likely: Option<SyntaxError>) -> SyntaxError {
         let is_item_keyword = matches!(
             self.kind(0),
             Kind::KwPackage | Kind::KwImport | Kind::KwExport | Kind::KwExpect | Kind::KwWhere
@@ -155,7 +161,7 @@ impl Unexpected<'_> {
         if is_item_keyword && (self.expects("an expression") || self.expects("a name")) {
             return self.here(tokens::unexpected_keyword(self.expected, self.text(0)));
         }
-        self.likely_mistake().unwrap_or_else(|| {
+        likely.or_else(|| self.likely_mistake()).unwrap_or_else(|| {
             let message = tokens::unexpected_token(self.expected, self.text(0));
             self.here(self.with_comma(message))
         })
@@ -167,7 +173,7 @@ impl Unexpected<'_> {
             && !self.expects("`then`")
             && self.follows_operand()
             && self.begins_operand(0);
-        let Some(open) = self.opener().filter(|_| begins_member) else {
+        let Some(open) = begins_member.then(|| self.opener()).flatten() else {
             return error;
         };
         let written = || {
@@ -181,19 +187,7 @@ impl Unexpected<'_> {
     /// Returns the innermost bracket that is open before the token, if it's on
     /// the same line.
     pub(crate) fn opener(&self) -> Option<usize> {
-        let mut closed = 0_usize;
-        (self.code.line..self.at).rev().find(|&at| {
-            let kind = self.code.kind_at(at);
-            if kind.is_closing() {
-                closed += 1;
-            } else if kind.is_opening() {
-                if closed == 0 {
-                    return true;
-                }
-                closed -= 1;
-            }
-            false
-        })
+        self.code.opener_before(self.at)
     }
 
     fn expects(&self, what: &str) -> bool {
@@ -226,7 +220,11 @@ impl Unexpected<'_> {
     }
 
     fn here(&self, message: Message) -> SyntaxError {
-        SyntaxError::new(self.span(0, 0), message)
+        self.error_at(0, 0, message)
+    }
+
+    fn error_at(&self, first: isize, last: isize, message: Message) -> SyntaxError {
+        SyntaxError::new(self.span(first, last), message)
     }
 
     fn touches_previous(&self) -> bool {

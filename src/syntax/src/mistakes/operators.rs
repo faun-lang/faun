@@ -1,9 +1,7 @@
 //! Explains operators of other languages, such as `&&`, `not` and `|>`.
 
-use super::Unexpected;
-use crate::code::{Part, is_short};
-use crate::error::SyntaxError;
-use crate::lex::Kind;
+use super::{Part, SyntaxError, Unexpected, suggestion};
+use crate::lex::Kind::{Bar, CallParen, Char, Colon, Dot, Gt, Ident, KwImport, Number, TypeIdent};
 use faun_diagnostics::syntax::fixes::{self, Fix};
 use faun_diagnostics::syntax::foreign;
 
@@ -39,7 +37,7 @@ impl<'a> Unexpected<'a> {
     /// Explains `a and b`, `x as U8` and `x in xs`. Their operator is the
     /// token.
     pub(super) fn word_operator(&self) -> Option<SyntaxError> {
-        if self.kind(0) != Kind::Ident || !self.follows_operand() {
+        if self.kind(0) != Ident || !self.follows_operand() {
             return None;
         }
         let word = self.text(0);
@@ -58,11 +56,9 @@ impl<'a> Unexpected<'a> {
                 let written = self.contained(self.at + 2).map(|test| format!("!{test}"));
                 let fix = fixes::call_contains(written.as_deref());
                 let message = foreign::unknown_operator("not in", Some(fix));
-                return Some(SyntaxError::new(self.span(0, 1), message));
+                return Some(self.error_at(0, 1, message));
             }
-            "as" if self.kind(1) == Kind::TypeIdent
-                && self.code.kind_at(self.code.line) != Kind::KwImport =>
-            {
+            "as" if self.kind(1) == TypeIdent && self.code.kind_at(self.code.line) != KwImport => {
                 fixes::convert_with_call(self.converted().as_deref())
             }
             _ if !self.begins_operand(1) => return None,
@@ -79,7 +75,7 @@ impl<'a> Unexpected<'a> {
     /// `x in 1..9`. The `in` is the token.
     fn membership(&self) -> Option<Fix> {
         let list = self.code.operand_from(self.at + 1)?;
-        let is_range = [list.end, list.end + 1].map(|at| self.code.kind_at(at)) == [Kind::Dot; 2];
+        let is_range = [list.end, list.end + 1].map(|at| self.code.kind_at(at)) == [Dot; 2];
         if !is_range {
             return Some(fixes::call_contains(self.contained(self.at + 1).as_deref()));
         }
@@ -88,7 +84,7 @@ impl<'a> Unexpected<'a> {
             // `x is a..b` would need `a` and `b` to be numbers.
             let has_numbers = [list.first, end - 1]
                 .iter()
-                .all(|&at| matches!(self.code.kind_at(at), Kind::Number | Kind::Char));
+                .all(|&at| matches!(self.code.kind_at(at), Number | Char));
             let range = self.code.part(list.first..end).shown()?;
             has_numbers.then_some(format!("{} is {range}", self.member()?))
         };
@@ -184,7 +180,7 @@ impl<'a> Unexpected<'a> {
             return Some(fixes::call_concat(written.as_deref()));
         }
         let name = operator.first.checked_sub(1)?;
-        (self.code.kind_at(name) == Kind::Ident)
+        (self.code.kind_at(name) == Ident)
             .then(|| self.bound_again(operator, |name| format!("{name} + 1")))
             .flatten()
     }
@@ -193,7 +189,7 @@ impl<'a> Unexpected<'a> {
     fn colon_equals(&self, operator: Part<'_>) -> Option<Fix> {
         let name = operator.first.checked_sub(1)?;
         let bound = self.bare_tuple(operator.first).or_else(|| {
-            let is_name = self.code.kind_at(name) == Kind::Ident;
+            let is_name = self.code.kind_at(name) == Ident;
             is_name.then(|| self.code.text_at(name).to_owned())
         })?;
         let value = self.code.value_after(operator.end - 1);
@@ -204,16 +200,14 @@ impl<'a> Unexpected<'a> {
     fn joined(&self, operator: Part<'_>, correct: &str) -> Option<String> {
         let left = self.code.operand_before(operator.first)?.shown()?;
         let right = self.code.operand_from(operator.end)?.shown()?;
-        let written = format!("{left} {correct} {right}");
-        is_short(&written).then_some(written)
+        suggestion(format!("{left} {correct} {right}"))
     }
 
     /// Returns `a.pow(b)` for `a ** b`.
     fn method_call(&self, operator: Part<'_>, method: &str) -> Option<String> {
         let receiver = self.code.operand_before(operator.first)?.shown()?;
         let argument = self.code.operand_from(operator.end)?.shown()?;
-        let written = format!("{receiver}.{method}({argument})");
-        is_short(&written).then_some(written)
+        suggestion(format!("{receiver}.{method}({argument})"))
     }
 
     /// Returns `g(f(a), 1)` for the first `|>` of `a |> f |> g(1)`.
@@ -221,19 +215,19 @@ impl<'a> Unexpected<'a> {
         let first = self.code.expression_before(operator.first)?;
         let mut value = first.shown()?.to_owned();
         let mut bar = operator.first;
-        while self.code.kind_at(bar) == Kind::Bar && self.code.kind_at(bar + 1) == Kind::Gt {
+        while self.code.kind_at(bar) == Bar && self.code.kind_at(bar + 1) == Gt {
             let step = self.code.operand_from(bar + 2)?;
             value = self.pipe_step(step, &value)?;
             bar = step.end;
         }
-        is_short(&value).then_some(value)
+        suggestion(value)
     }
 
     /// Returns `g(value, 1)` for the step `g(1)`, and `f(value)` for `f`.
     fn pipe_step(&self, step: Part<'_>, value: &str) -> Option<String> {
         let last = step.end - 1;
         let open = (step.first..step.end).rev().find(|&at| {
-            self.code.kind_at(at) == Kind::CallParen && self.code.closing_of(at) == Some(last)
+            self.code.kind_at(at) == CallParen && self.code.closing_of(at) == Some(last)
         });
         let Some(open) = open else {
             let is_name = self.code.kind_at(last).is_name();
@@ -254,7 +248,7 @@ impl<'a> Unexpected<'a> {
         let before = operator.first.checked_sub(1)?;
         let after = operator.end;
         let line = self.code.line;
-        if before == line && self.code.kind_at(line) != Kind::KwImport {
+        if before == line && self.code.kind_at(line) != KwImport {
             let ty = self.code.rest_of_row(after);
             return Some(fixes::write_one_colon(self.code.text_at(line), ty));
         }
@@ -272,12 +266,11 @@ impl<'a> Unexpected<'a> {
         let written = || {
             let first = self.code.operand_before(operator.first)?.shown()?;
             let rest = self.code.operand_from(after)?;
-            if self.code.kind_at(rest.end) == Kind::Colon {
+            if self.code.kind_at(rest.end) == Colon {
                 return None;
             }
             let rest = rest.shown()?;
-            let written = format!("[{first}, *{rest}]");
-            is_short(&written).then_some(written)
+            suggestion(format!("[{first}, *{rest}]"))
         };
         Some(fixes::write_list_with_rest(written().as_deref()))
     }

@@ -121,17 +121,6 @@ struct Depth {
     reached: u32,
 }
 
-struct Spanned<T> {
-    value: T,
-    span: Span,
-}
-
-impl<T> Spanned<T> {
-    const fn new(value: T, span: Span) -> Self {
-        Self { value, span }
-    }
-}
-
 impl Parser<'_> {
     const fn peek(&self) -> Kind {
         self.current.kind
@@ -174,6 +163,11 @@ impl Parser<'_> {
         token
     }
 
+    /// The last token consumed by a nonempty rule.
+    const fn last_span(&self) -> Span {
+        self.tokens[self.at - 1].span()
+    }
+
     fn eat(&mut self, kind: Kind) -> Option<Token> {
         (self.peek() == kind).then(|| self.bump())
     }
@@ -192,65 +186,45 @@ impl Parser<'_> {
         }
     }
 
-    /// Parses items with commas between them, and allows one after the last.
+    /// Returns whether the list ended with a trailing comma.
     fn listed(
         &mut self,
         empty: Empty,
-        begins: fn(Kind) -> bool,
+        begins: impl Fn(Kind) -> bool,
         what: &'static str,
         mut item: impl FnMut(&mut Self) -> Parsed<()>,
-    ) -> Parsed<Listed<usize>> {
-        let mut count = 0;
-        while empty == Empty::Rejected && count == 0 || begins(self.peek()) {
+    ) -> Parsed<bool> {
+        let mut trailing = false;
+        while (!trailing && empty == Empty::Rejected) || begins(self.peek()) {
             item(self)?;
-            count += 1;
             if self.eat(Kind::Comma).is_none() {
                 self.note("`,`");
-                return Ok(Listed {
-                    items: count,
-                    trailing: false,
-                });
+                return Ok(false);
             }
+            trailing = true;
         }
         self.note(what);
-        Ok(Listed {
-            items: count,
-            trailing: count > 0,
-        })
+        Ok(trailing)
     }
 
-    fn separated<T>(
+    fn stacked<T: Pooled>(
         &mut self,
+        stack: fn(&mut Stacks) -> &mut Vec<T>,
         empty: Empty,
         begins: fn(Kind) -> bool,
         what: &'static str,
-        mut item: impl FnMut(&mut Self) -> Parsed<T>,
-    ) -> Parsed<Listed<Vec<T>>> {
-        let mut items = Vec::new();
-        let Listed { trailing, .. } = self.listed(empty, begins, what, |parser| {
-            items.push(item(parser)?);
+        item: fn(&mut Self) -> Parsed<T>,
+    ) -> Parsed<(Run<T>, bool)> {
+        let mark = stack(&mut self.stacks).len();
+        let trailing = self.listed(empty, begins, what, |parser| {
+            let value = item(parser)?;
+            stack(&mut parser.stacks).push(value);
             Ok(())
         })?;
-        Ok(Listed { items, trailing })
-    }
-
-    fn exprs(
-        &mut self,
-        empty: Empty,
-        begins: fn(Kind) -> bool,
-        what: &'static str,
-        item: fn(&mut Self) -> Parsed<ExprId>,
-    ) -> Parsed<Listed<Run<ExprId>>> {
-        let mark = self.stacks.exprs.len();
-        let Listed { trailing, .. } = self.listed(empty, begins, what, |parser| {
-            let expr = item(parser)?;
-            parser.stacks.exprs.push(expr);
-            Ok(())
-        })?;
-        Ok(Listed {
-            items: finish(&mut self.tree, &mut self.stacks.exprs, mark),
+        Ok((
+            finish(&mut self.tree, stack(&mut self.stacks), mark),
             trailing,
-        })
+        ))
     }
 
     /// Parses something one level deeper than the current expression.
@@ -342,69 +316,40 @@ impl Parser<'_> {
     }
 }
 
-/// The elements of the lists being parsed. A list inside another adds its
-/// elements after the outer list's, and [`finish`] moves them to the tree.
-#[derive(Default)]
-struct Stacks {
-    exprs: Vec<ExprId>,
-    arms: Vec<Arm>,
-    guarded: Vec<Guarded>,
-    fields: Vec<Field>,
-    names: Vec<Name>,
-    parts: Vec<StringPart>,
-    statements: Vec<Written>,
-    types: Vec<TypeId>,
-}
+// Recovery must restore every stack, including stacks added for new rules.
+macro_rules! stacks {
+    ($($field:ident: $ty:ty),* $(,)?) => {
+        #[derive(Default)]
+        struct Stacks { $($field: Vec<$ty>,)* }
+        struct Marks { $($field: usize,)* }
 
-impl Stacks {
-    /// Returns the current lengths, to drop what a line added if it fails.
-    const fn marks(&self) -> Marks {
-        Marks {
-            exprs: self.exprs.len(),
-            arms: self.arms.len(),
-            guarded: self.guarded.len(),
-            fields: self.fields.len(),
-            names: self.names.len(),
-            parts: self.parts.len(),
-            statements: self.statements.len(),
-            types: self.types.len(),
+        impl Stacks {
+            const fn marks(&self) -> Marks {
+                Marks { $($field: self.$field.len(),)* }
+            }
+
+            fn truncate(&mut self, marks: Marks) {
+                $(self.$field.truncate(marks.$field);)*
+            }
         }
-    }
-
-    fn truncate(&mut self, marks: Marks) {
-        self.types.truncate(marks.types);
-        self.exprs.truncate(marks.exprs);
-        self.arms.truncate(marks.arms);
-        self.guarded.truncate(marks.guarded);
-        self.fields.truncate(marks.fields);
-        self.names.truncate(marks.names);
-        self.parts.truncate(marks.parts);
-        self.statements.truncate(marks.statements);
-    }
+    };
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Marks {
-    exprs: usize,
-    arms: usize,
-    guarded: usize,
-    fields: usize,
-    names: usize,
-    parts: usize,
-    statements: usize,
-    types: usize,
+stacks! {
+    exprs: ExprId,
+    arms: Arm,
+    guarded: Guarded,
+    fields: Field,
+    names: Name,
+    parts: StringPart,
+    statements: Written,
+    types: TypeId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Empty {
     Allowed,
     Rejected,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Listed<T> {
-    items: T,
-    trailing: bool,
 }
 
 fn finish<T: Pooled>(tree: &mut Tree, stack: &mut Vec<T>, mark: usize) -> Run<T> {

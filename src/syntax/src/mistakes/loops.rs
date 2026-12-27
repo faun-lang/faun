@@ -1,11 +1,8 @@
 //! Explains loops, which Faun doesn't have, and lambdas that change a
 //! variable outside them.
 
-use super::Unexpected;
-use crate::code::{Part, is_short};
-use crate::error::SyntaxError;
-use crate::lex::Kind;
-use faun_diagnostics::diagnostic::Message;
+use super::{Message, Part, SyntaxError, Unexpected, suggestion};
+use crate::lex::Kind::{Bar, CallParen, Comma, Dot, Ident, KwIf, LBrace, LBracket, RParen};
 use faun_diagnostics::syntax::fixes::{self, Loop};
 use faun_diagnostics::syntax::foreign;
 
@@ -21,13 +18,13 @@ impl Unexpected<'_> {
     /// Explains `for (…) {` and `while (…) {` in a block. The parser reads
     /// `for(…)` as a call and stops in it or at the `{`.
     pub(super) fn loop_with_a_header(&self) -> Option<SyntaxError> {
-        let open = if self.kind(0) == Kind::LBrace && self.kind(-1) == Kind::RParen {
+        let open = if self.kind(0) == LBrace && self.kind(-1) == RParen {
             self.code.opening_of(self.at - 1)?
         } else {
             self.opener()?
         };
         let keyword = open.checked_sub(1).filter(|&at| at > self.code.line)?;
-        if self.code.kind_at(open) != Kind::CallParen || !self.code.begins_row(keyword) {
+        if self.code.kind_at(open) != CallParen || !self.code.begins_row(keyword) {
             return None;
         }
         let word = self.code.text_at(keyword);
@@ -44,11 +41,11 @@ impl Unexpected<'_> {
 
     /// Returns `x` and `xs` for the first `x` of `x in xs`.
     pub(super) fn loop_after(&self, item: usize) -> Option<Loop<'_>> {
-        if self.code.kind_at(item) != Kind::Ident || self.code.text_at(item + 1) != "in" {
+        if self.code.kind_at(item) != Ident || self.code.text_at(item + 1) != "in" {
             return None;
         }
         let list = self.code.operand_from(item + 2)?;
-        let is_range = self.code.kind_at(list.end) == Kind::Dot
+        let is_range = self.code.kind_at(list.end) == Dot
             || self.code.text_at(list.first) == "range" && !self.code.defines("range");
         Some(Loop {
             item: self.code.text_at(item),
@@ -63,14 +60,14 @@ impl Unexpected<'_> {
     /// Returns `List.range(n)` for `0..n`, `range(n)` and `range(0, n)`. In
     /// most languages, these end at `n - 1`, as `List.range` does.
     fn numbers_from(&self, list: Part<'_>) -> Option<String> {
-        let is_range = [list.end, list.end + 1].map(|at| self.code.kind_at(at)) == [Kind::Dot; 2];
+        let is_range = [list.end, list.end + 1].map(|at| self.code.kind_at(at)) == [Dot; 2];
         let is_call = self.code.text_at(list.first) == "range"
             && self.code.closing_of(list.first + 1) == Some(list.end - 1);
         let (start, end) = if is_range {
             let end = self.code.operand_from(list.end + 2)?;
             (list.shown()?, end.shown()?)
         } else if is_call {
-            match self.code.inside(list.first + 1)?.split(Kind::Comma)[..] {
+            match self.code.inside(list.first + 1)?.split(Comma)[..] {
                 [end] => ("0", end.shown()?),
                 [start, end] => (start.shown()?, end.shown()?),
                 _ => return None,
@@ -90,7 +87,7 @@ impl Unexpected<'_> {
     pub(super) fn mapped_list(&self) -> Option<String> {
         let open = self
             .opener()
-            .filter(|&open| self.code.kind_at(open) == Kind::LBracket)?;
+            .filter(|&open| self.code.kind_at(open) == LBracket)?;
         let element = self.code.part(open + 1..self.at);
         // The `for` is a name, so the expression includes it.
         if self.code.expression_from(element.first)?.end < element.end {
@@ -101,7 +98,7 @@ impl Unexpected<'_> {
         let end = self.code.operand_from(self.at + 3)?.end;
         let close = self.code.closing_of(open)?;
         let kept = match self.code.kind_at(end) {
-            Kind::KwIf => {
+            KwIf => {
                 let condition = self.code.part(end + 1..close).value()?;
                 format!(".keep_if(|{item}| {condition})")
             }
@@ -113,8 +110,7 @@ impl Unexpected<'_> {
         } else {
             format!(".map(|{item}| {element})")
         };
-        let written = format!("{list}{kept}{mapped}");
-        is_short(&written).then_some(written)
+        suggestion(format!("{list}{kept}{mapped}"))
     }
 
     /// Explains `|x| total = total + x`. Returns `None` for `|x| y = x + 1`,
@@ -124,7 +120,7 @@ impl Unexpected<'_> {
         let value = self.code.expression_from(self.at + 1)?;
         let written = value.translated()?;
         let reads_itself = (value.first..value.end)
-            .any(|at| self.code.kind_at(at) == Kind::Ident && self.code.text_at(at) == name);
+            .any(|at| self.code.kind_at(at) == Ident && self.code.text_at(at) == name);
         reads_itself.then(|| self.lambda_changes(name, self.at, &written))
     }
 
@@ -136,11 +132,9 @@ impl Unexpected<'_> {
             .filter(|&name| name > self.code.line)?;
         let is_parameter = (self.code.line..name - 1)
             .rev()
-            .take_while(|&at| self.code.kind_at(at) != Kind::Bar)
+            .take_while(|&at| self.code.kind_at(at) != Bar)
             .any(|at| self.code.text_at(at) == self.code.text_at(name));
-        (self.code.kind_at(name) == Kind::Ident
-            && self.code.is_lambda_bar(name - 1)
-            && !is_parameter)
+        (self.code.kind_at(name) == Ident && self.code.is_lambda_bar(name - 1) && !is_parameter)
             .then(|| self.code.text_at(name))
     }
 
@@ -156,12 +150,12 @@ impl Unexpected<'_> {
         let close = operator.checked_sub(2)?;
         let bar = (self.code.line..close)
             .rev()
-            .find(|&at| self.code.kind_at(at) == Kind::Bar)?;
+            .find(|&at| self.code.kind_at(at) == Bar)?;
         let open = bar.checked_sub(1)?;
         let dot = bar.checked_sub(3)?;
-        let is_loop = self.code.kind_at(open) == Kind::CallParen
+        let is_loop = self.code.kind_at(open) == CallParen
             && LOOPS.contains(&self.code.text_at(dot + 1))
-            && self.code.kind_at(dot) == Kind::Dot
+            && self.code.kind_at(dot) == Dot
             && self.code.begins_row(self.code.closing_of(open)? + 1);
         let list = self.code.operand_before(dot)?;
         let item = self.code.part(bar + 1..close).shown()?;

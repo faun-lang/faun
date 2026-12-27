@@ -86,26 +86,32 @@ impl<'a> Code<'a> {
 
     /// Returns the bracket or quote that closes the one at `open`.
     pub(crate) fn closing_of(&self, open: usize) -> Option<usize> {
-        self.partner_of(open..self.tokens.len(), opens, closes)
+        self.partner_of(open..self.tokens.len(), 0, opens, closes)
     }
 
     /// Returns the bracket or quote that the one at `close` closes.
     pub(crate) fn opening_of(&self, close: usize) -> Option<usize> {
-        self.partner_of((self.line..=close).rev(), closes, opens)
+        self.partner_of((self.line..=close).rev(), 0, closes, opens)
     }
 
-    /// Returns the bracket that matches the first one in `tokens`. They are in
-    /// reverse order when looking for an opening bracket.
+    /// Returns the innermost unclosed bracket on this line. Scan backwards
+    /// as if an extra closing bracket occurred at `at`. Quotes do not count.
+    pub(crate) fn opener_before(&self, at: usize) -> Option<usize> {
+        self.partner_of((self.line..at).rev(), 1, Kind::is_closing, Kind::is_opening)
+    }
+
+    /// Finds the first closing bracket at depth zero in the scan direction.
     fn partner_of(
         &self,
         tokens: impl IntoIterator<Item = usize>,
+        mut depth: usize,
         begins: fn(Kind) -> bool,
         ends: fn(Kind) -> bool,
     ) -> Option<usize> {
-        let mut depth = 0_usize;
         tokens.into_iter().find(|&at| {
-            depth += usize::from(begins(self.kind_at(at)));
-            if ends(self.kind_at(at)) {
+            let kind = self.kind_at(at);
+            depth += usize::from(begins(kind));
+            if ends(kind) {
                 depth = depth.saturating_sub(1);
                 return depth == 0;
             }
