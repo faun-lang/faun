@@ -1,13 +1,20 @@
 //! Index library declarations once, while building tiny-core.
 use crate::{peano, recipes, recognize};
-use faun_syntax::ast::{Arrow, Clause, ExprId, Item, MethodItem, SignatureDecl, Tree, Type};
+use faun_syntax::ast::{Arrow, Clause, ExprId, Item, MethodItem, Name, SignatureDecl, Tree, Type};
 use faun_syntax::visit::{self, Visit};
-use std::{collections::BTreeMap, env, fs, path::PathBuf};
+use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
 
 #[derive(Default)]
 struct Definition {
     signature: Option<SignatureDecl>,
     clauses: Vec<Clause>,
+}
+
+struct Row {
+    key: String,
+    module: String,
+    signature: String,
+    fields: String,
 }
 
 struct Cost(usize);
@@ -22,7 +29,6 @@ impl Visit for Cost {
 fn fields(owner: &str, name: &str, text: &str, tree: &Tree, def: Definition) -> String {
     let sig = def.signature;
     let clauses = def.clauses.as_slice();
-    let signature = sig.map_or("", |s| s.span.text(text));
     let pure = sig.map_or_else(|| !name.ends_with('!'), |s| s.ty.arrow() == Arrow::Pure);
     let params = sig.map_or(&[][..], |s| &tree[s.ty.parameters]);
     let callbacks = params
@@ -48,32 +54,22 @@ fn fields(owner: &str, name: &str, text: &str, tree: &Tree, def: Definition) -> 
     };
     let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op:?})"));
     format!(
-        "signature:{signature:?}, arity:{arity}, pure:{pure}, callbacks:{callbacks}, \
+        "arity:{arity}, pure:{pure}, callbacks:{callbacks}, \
              clauses:{}, cost:{}, op:{op}, body:&{body:?}",
         clauses.len(),
         cost.0
     )
 }
 
-fn collect<'a>(
-    text: &'a str,
-    module: &'a str,
-    ast: &'a faun_syntax::Module,
-    rows: &mut Vec<(String, String, String)>,
-) {
+fn collect<'a>(text: &'a str, module: &'a str, ast: &'a faun_syntax::Module, rows: &mut Vec<Row>) {
     let mut defs = BTreeMap::<_, Definition>::new();
-    let mut add = |owner: &'a str, item| match item {
-        MethodItem::Signature(s) => {
-            defs.entry((owner, s.name.text(text)))
-                .or_default()
-                .signature = Some(s)
+    let mut add = |owner: &'a str, item| {
+        let key = |n: Name| (owner, n.text(text));
+        match item {
+            MethodItem::Signature(s) => defs.entry(key(s.name)).or_default().signature = Some(s),
+            MethodItem::Clause(c) => defs.entry(key(c.name)).or_default().clauses.push(c),
+            _ => (),
         }
-        MethodItem::Clause(c) => defs
-            .entry((owner, c.name.text(text)))
-            .or_default()
-            .clauses
-            .push(c),
-        _ => (),
     };
     for &item in &ast.items {
         match item {
@@ -88,15 +84,16 @@ fn collect<'a>(
         }
     }
     for ((owner, name), def) in defs {
-        rows.push((
-            format!("{owner}.{name}"),
-            module.to_owned(),
-            fields(owner, name, text, &ast.tree, def),
-        ));
+        rows.push(Row {
+            key: format!("{owner}.{name}"),
+            module: module.to_owned(),
+            signature: def.signature.map_or("", |s| s.span.text(text)).to_owned(),
+            fields: fields(owner, name, text, &ast.tree, def),
+        });
     }
 }
 
-pub fn generate() {
+pub(crate) fn generate() {
     println!("cargo:rerun-if-changed=../library");
     let mut rows = Vec::new();
     for dir in ["", "float", "targets/shared", "targets/x86_64-linux"] {
@@ -118,40 +115,58 @@ pub fn generate() {
         }
     }
     // Several modules define their own private Label type.
-    rows.sort_unstable();
-    for group in rows.chunk_by_mut(|a, b| a.0 == b.0) {
+    rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    for group in rows.chunk_by_mut(|a, b| a.key == b.key) {
         if group.len() > 1 {
-            for (key, module, _) in group {
-                *key = format!("{module}.{key}");
+            for row in group {
+                row.key = format!("{}.{}", row.module, row.key);
             }
         }
     }
-    rows.sort_unstable();
-    assert!(rows.windows(2).all(|w| w[0].0 < w[1].0));
-    let mut source = String::from(
-        r"
-#[derive(Debug)]
-pub struct Entry {
-    pub key: &'static str,
-    pub signature: &'static str,
-    pub op: Option<Op>,
-    pub body: &'static [Step],
-    pub arity: usize,
-    pub clauses: u16,
-    pub cost: u16,
-    pub callbacks: u8,
-    pub pure: bool,
-}
-pub static STANDARD: &[Entry] = &[
-",
-    );
-    for (key, _, fields) in rows {
-        source.push_str(&format!("Entry {{ key:{key:?}, {fields} }},\n"));
+    rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    assert!(rows.windows(2).all(|w| w[0].key < w[1].key));
+    let mut source = HEADER.to_owned();
+    // Offsets avoid two dynamic relocations per definition.
+    let mut text = String::new();
+    for row in rows {
+        let (start, name_len, signature_len) = (text.len(), row.key.len(), row.signature.len());
+        writeln!(
+            source,
+            "Entry {{ start:{start}, name_len:{name_len}, signature_len:{signature_len}, {} }},",
+            row.fields
+        )
+        .unwrap();
+        text.push_str(&row.key);
+        text.push_str(&row.signature);
     }
-    source.push_str("];\n");
-    fs::write(
-        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("standard.rs"),
-        source,
-    )
-    .unwrap();
+    writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("standard.rs");
+    fs::write(output, source).unwrap();
 }
+
+const HEADER: &str = r"
+#[derive(Debug)]
+pub(crate) struct Entry {
+    start: u32,
+    name_len: u16,
+    signature_len: u16,
+    pub(crate) op: Option<Op>,
+    pub(crate) body: &'static [Step],
+    pub(crate) arity: usize,
+    pub(crate) clauses: u16,
+    pub(crate) cost: u16,
+    pub(crate) callbacks: u8,
+    pub(crate) pure: bool,
+}
+impl Entry {
+    pub(crate) fn key(&self) -> &'static str {
+        let i = usize::try_from(self.start).unwrap();
+        &TEXT[i..i + usize::from(self.name_len)]
+    }
+    pub(crate) fn signature(&self) -> &'static str {
+        let i = usize::try_from(self.start).unwrap() + usize::from(self.name_len);
+        &TEXT[i..i + usize::from(self.signature_len)]
+    }
+}
+pub(crate) static STANDARD: &[Entry] = &[
+";
