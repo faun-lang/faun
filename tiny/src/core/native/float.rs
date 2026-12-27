@@ -27,7 +27,7 @@ impl Code {
     }
 
     pub(super) fn float_reg(&self, v: usize) -> Option<u8> {
-        if self.xmm == 0 || self.xmm >> v & 1 == 0 {
+        if self.xmm == 0 || v >= 64 || self.xmm >> v & 1 == 0 {
             return None;
         }
         let r = 2 + (self.xmm & ((1 << v) - 1)).count_ones().to_le_bytes()[0];

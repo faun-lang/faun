@@ -1,4 +1,4 @@
-"""Compare list loops and pair bindings with stock Faun."""
+"""Compare list loops, pairs and numeric operations with stock Faun."""
 import sys
 from pathlib import Path
 from subprocess import run
@@ -19,16 +19,16 @@ def output(image, n):
     return result.stdout
 
 
-def check(stock, tiny, body):
+def check(stock, tiny, body, definitions=""):
     with TemporaryDirectory() as folder:
         root = Path(folder) / "main.fn"
-        root.write_text(source(body))
+        root.write_text(definitions + source(body))
         baseline = root.with_name("stock")
         run([stock, "build", root, "-o", baseline], check=True)
         for mode in ("ssa", "demand"):
             image = root.with_name(mode)
             run([tiny, mode, root, "-o", image], check=True)
-            for n in (0, 1, 2, 3, 14, 127, 1024):
+            for n in (0, 1, 2, 3, 14, 63, 64, 127, 1024):
                 got, expected = output(image, n), output(baseline, n)
                 assert got == expected, (body, mode, n, got, expected)
 
@@ -57,10 +57,25 @@ if __name__ == "__main__":
   (a, b) = 5.times((xs, xs), |(prev, _)| (prev.map(|x| x + 1), prev))
   combined = 3.times(a, |row| row.with_index().map(|(i, x)| x + b.get(i).ok_or(0)))
   "${a.sum()} ${b.sum()} ${xs.sum()} ${combined.sum()}"''')
+    step = '''step : (F64, Nat) -> F64
+step(x, n) -> (
+  if n == 0 return x
+  step(x * 0.5 - 1.0, n - 1)
+)
+'''
+    check(stock, tiny, '''x = step(2.0, n)
+  y = Int.of_nat(n)
+  z = U64.wrap(n)
+  "${x.to_fixed(6)} ${(x >= 0.0).select(3, 1)} ${0.125.to_fixed(2)} ${2.5.to_fixed(0)} ${(-0.0).to_fixed(2)} '''
+                       '''${-7 / y} ${-7 % y} ${z << n} ${(z ^ 0xffffffffffffffff) % 11}"''', step)
+    for count in (8, 32):
+        steps = "  x = x * 0.5 + 1.0\n" * count
+        check(stock, tiny, '''"${scale(F64.round_of_nat(n)).to_fixed(12)}"''',
+              "scale : F64 -> F64\nscale(x) -> (\n" + steps + "  x\n)\n")
     for expr in ("List.range(n).keep_if(|x| x).size()",
                  "List.range(n).fold(0, |s, i| True)",
                  "n.times((0, 1), |(x, y)| x)",
                  "List.repeat(1, n).get(0).ok_or(True)",
                  "List.range(n).map(|(x, y)| x).size()"):
         reject(tiny, expr)
-    print("list and pair checks passed")
+    print("list, pair and numeric checks passed")

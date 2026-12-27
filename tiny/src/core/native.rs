@@ -767,7 +767,10 @@ impl Code {
                         if *target == id {
                             calls += 1;
                         }
-                        leaf &= *target == id && tail && v == block.end.operand();
+                        leaf &= *target == id
+                            && tail
+                            && v == block.end.operand()
+                            && block.code.last().is_some_and(|last| last.0 == v);
                     }
                     Inst::Binary(op, a, b) if leaf && op.floating() => {
                         if *op != Bin::Float {
