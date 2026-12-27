@@ -169,7 +169,6 @@ if __name__ == "__main__":
     with TemporaryDirectory() as work:
         if args.runs:
             os.sched_setaffinity(0, {max(os.sched_getaffinity(0))})
-            os.environ["TINY_JOBS"] = "1"
             args.timer = Path(work) / "timer"
             run(["cc", "-O2", "-x", "c", "-", "-o", args.timer], input=MEASURE, text=True, check=True)
         check_recurrence(args.stock, args.tiny)

@@ -1,8 +1,9 @@
 // A closed record has one word per field in declaration order.
-use super::{Arg, Front, Value, loops::REPEAT_WORD};
+use super::{Arg, Front, Value};
 use crate::{
     Inst,
     check::{INT, RECORD, U64},
+    native::REPEAT_WORD,
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 

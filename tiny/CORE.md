@@ -287,14 +287,11 @@ with an identity predicate. A backward check of live SSA values allows
 `set` to update the same storage when the original list has no later use
 on that path. The compiler rejects updates that need a copy. The check
 tracks list bindings in the first 128 SSA slots of a function.
-A tail call that advances the index by a fixed stride and sets a constant
-Boolean until the index reaches the length can use a loop with a single
-bounds check per store.
 
-### Workers and measurement
+### Measurement
 
-Native builds use one thread. The `parse` benchmark can distribute whole
-files among workers. `TINY_JOBS` ranges from 1 (default) to 64.
+Builds use one thread. Linking tiny-core statically saves about 0.3 ms per
+build, most of it spent loading and relocating the C library.
 
 ```sh
 cargo build --locked --release -p faun-tiny --bin syntax-bench
@@ -307,7 +304,7 @@ target/release/syntax-bench 10 4 tiny/cases/*.fn
 ```
 
 `core.py` compares output across inputs, checks type errors and verifies
-identical code across worker counts. It rotates compiler order and uses
+identical code from one file or many. It rotates compiler order and uses
 fresh processes, source directories, comments and outputs. The OS page cache stays
 warm. Executable checks are outside the compile timer. The eight small cases
 use one logical CPU. The generated scaling test uses 8,193 reachable functions
@@ -319,8 +316,7 @@ lowering, ELF emission and file close, followed by the reachable function
 count. On the direct path the parse timestamp includes lexing and
 indexing. Checking and lowering both end after emitting all function
 bodies. ELF emission then resolves addresses and adds runtime helpers.
-File close does not wait for storage synchronization. The `parse`
-subcommand times repeated parses of preloaded files. The separate
+File close does not wait for storage synchronization. The separate
 `syntax-bench` harness measures the full Faun lexer and validated parser
 over preloaded source, including destruction of tokens and trees. Its
 worker count applies to independent files. It leaves the stock CLI's
@@ -468,7 +464,6 @@ python3 tiny/adt.py "$stock" "$tiny" "$out/scale" --tiny-only --levels 13 --runs
 Use `--runs 0` for correctness checks. The harness rotates order on a
 single CPU, runs fresh compiler processes with new source paths, comments,
 cache directories and outputs, and checks exit status and output streams.
-Repeated constructor arguments can share a child.
 
 ## Checking signatures and scheduling work
 

@@ -19,10 +19,21 @@ pub(crate) const REPEAT: usize = ARG_NAT + 4;
 pub(crate) const SET: usize = ARG_NAT + 5;
 pub(crate) const GET: usize = ARG_NAT + 6;
 pub(crate) const COUNT: usize = ARG_NAT + 7;
-
-const FILL: usize = ARG_NAT + 8;
-pub(crate) const WRITE_BYTES: usize = ARG_NAT + 16;
+pub(crate) const COPY: usize = ARG_NAT + 8;
 pub(crate) const PRINT_FIXED: usize = ARG_NAT + 9;
+pub(crate) const DIVIDE: usize = ARG_NAT + 10;
+pub(crate) const UDIVIDE: usize = ARG_NAT + 11;
+pub(crate) const REPEAT_WORD: usize = ARG_NAT + 12;
+pub(crate) const CHECKPOINT: usize = ARG_NAT + 13;
+pub(crate) const RESTORE: usize = ARG_NAT + 14;
+pub(crate) const FLATTEN: usize = ARG_NAT + 15;
+pub(crate) const WRITE_BYTES: usize = ARG_NAT + 16;
+pub(crate) const ARRAY: usize = ARG_NAT + 17;
+pub(crate) const CONS: usize = ARG_NAT + 18;
+pub(crate) const CONCAT: usize = ARG_NAT + 19;
+pub(crate) const SLICE: usize = ARG_NAT + 20;
+pub(crate) const SWAP: usize = ARG_NAT + 21;
+pub(crate) const APPEND: usize = ARG_NAT + 22;
 
 #[derive(Default)]
 pub(crate) struct Code {
@@ -87,11 +98,11 @@ impl Code {
         self.starts[id] = self.out.len();
         self.xmm.clear();
         self.induction = 0;
-        if matches!(f.arity, 1 | 3) && self.carry(id, f).is_some() {
+        if f.arity == 1 && self.carry(id, f).is_some() {
             return;
         }
-        let limit = self.analyze(id, f);
-        self.function(id, f, 0, limit);
+        self.analyze(id, f);
+        self.function(id, f);
         for (at, target) in self.links.drain(..) {
             patch(&mut self.out, at, self.labels[target]);
         }
@@ -230,8 +241,7 @@ impl Code {
         clippy::too_many_lines,
         reason = "Instruction selection and lookahead share one pass over the block."
     )]
-    // Expand small recursive functions up to four levels before making a call.
-    fn function(&mut self, id: usize, f: &Ssa, depth: usize, limit: usize) {
+    fn function(&mut self, id: usize, f: &Ssa) {
         self.arity = f.arity;
         self.frame = f.arity > ARGS || f.values > REGS.len();
         if self.frame {
@@ -239,14 +249,12 @@ impl Code {
             self.out
                 .extend(&(8 * (f.values - f.arity)).to_le_bytes()[..4]);
         }
-        let start = self.labels.len();
-        let finish = start + f.blocks.len();
-        self.labels.resize(finish + 1, 0);
+        self.labels.resize(f.blocks.len(), 0);
 
         'blocks: for (index, block) in f.blocks.iter().enumerate() {
             let returns = self.returns[index];
             let code = &f.code[block.range()];
-            self.labels[start + index] = self.out.len();
+            self.labels[index] = self.out.len();
             // An empty join forwarding its input was bypassed by destination().
             // An empty filter rejection already holds the right accumulator.
             if matches!(block.end, End::Jump(..) | End::Return(_))
@@ -379,10 +387,7 @@ impl Code {
                             && *value == operand
                             && matches!(next, Some(Inst::Second))
                             && i + 2 == code.len();
-                        let tail = returns
-                            && (last || pair)
-                            && args.len() <= f.arity
-                            && (depth == 0 || *fun == id);
+                        let tail = returns && (last || pair) && args.len() <= f.arity;
                         let mut saved = [0; REGS.len()];
                         let mut count = 0;
                         if !tail {
@@ -393,16 +398,7 @@ impl Code {
                                 }
                             }
                         }
-                        let inline = (!tail && !self.frame && *fun == id && depth < limit)
-                            .then_some((f, depth + 1, limit));
-                        self.call(
-                            *fun,
-                            args,
-                            tail,
-                            (*fun == id).then_some(start),
-                            &saved[..count],
-                            inline,
-                        );
+                        self.call(*fun, args, tail, *fun == id, &saved[..count]);
                         if tail {
                             continue 'blocks;
                         }
@@ -422,24 +418,11 @@ impl Code {
             if !in_rax {
                 self.slot(0x8b, operand);
             }
-            if depth > 0 && returns {
-                self.link(0xe9, finish);
-            } else {
-                self.end(f, index, start, returns, branch);
-            }
+            self.end(f, index, returns, branch);
         }
-        if self
-            .links
-            .last()
-            .is_some_and(|&(at, target)| target == finish && at + 4 == self.out.len())
-        {
-            self.links.pop();
-            self.out.truncate(self.out.len() - 5);
-        }
-        self.labels[finish] = self.out.len();
     }
 
-    fn end(&mut self, f: &Ssa, index: usize, start: usize, returns: bool, mut branch: u8) {
+    fn end(&mut self, f: &Ssa, index: usize, returns: bool, mut branch: u8) {
         match f.blocks[index].end {
             End::Branch(_, yes, no) => {
                 if branch == 0 {
@@ -447,14 +430,12 @@ impl Code {
                     branch = 0x84;
                 }
                 self.out.push(0x0f);
-                self.link(branch, start + no);
+                self.link(branch, no);
                 if yes != index + 1 {
-                    self.link(0xe9, start + yes);
+                    self.link(0xe9, yes);
                 }
             }
-            End::Pair(header, _, total) if !returns => {
-                self.loop_edge(f, index, start, header, total)
-            }
+            End::Pair(header, _, total) if !returns => self.loop_edge(f, index, header, total),
             End::Triple(header, _, a, b) => {
                 // Read both fields before overwriting either one (a swap is legal).
                 let first = f.blocks[header].param.unwrap();
@@ -477,7 +458,7 @@ impl Code {
                     self.slot(0x89, first + 1);
                     self.out.push(0x58);
                 }
-                self.loop_edge(f, index, start, header, first + 1);
+                self.loop_edge(f, index, header, first + 1);
             }
             End::Jump(to, value) if !returns => {
                 let (target, slot) = destination(f, to);
@@ -485,7 +466,7 @@ impl Code {
                     self.slot(0x89, slot);
                 }
                 if !falls_through(f, index, target, slot) {
-                    self.link(0xe9, start + target);
+                    self.link(0xe9, target);
                 }
             }
             _ => {
@@ -497,7 +478,7 @@ impl Code {
         }
     }
 
-    fn loop_edge(&mut self, f: &Ssa, index: usize, start: usize, header: usize, total: usize) {
+    fn loop_edge(&mut self, f: &Ssa, index: usize, header: usize, total: usize) {
         let first = f.blocks[header].param.expect("loop header parameters");
         if total == first {
             self.out.push(0x50);
@@ -514,7 +495,7 @@ impl Code {
             self.slot(0x89, first + 1);
         }
         if header > index + 1 {
-            self.link(0xe9, start + header);
+            self.link(0xe9, header);
         } else if header < index {
             // Rotate the loop. On the back edge the incremented
             // index is still in rax and the exit follows the latch.
@@ -526,7 +507,7 @@ impl Code {
             }
             self.slot(0x3b, wide(bound));
             self.out.push(0x0f);
-            self.link(0x8c, start + header + 1);
+            self.link(0x8c, header + 1);
         }
     }
 
@@ -541,15 +522,7 @@ impl Code {
         clippy::too_many_lines,
         reason = "Argument placement and register restoration follow the calling convention together."
     )]
-    fn call(
-        &mut self,
-        fun: usize,
-        args: &[usize],
-        tail: bool,
-        restart: Option<usize>,
-        saved: &[u8],
-        inline: Option<(&Ssa, usize, usize)>,
-    ) {
+    fn call(&mut self, fun: usize, args: &[usize], tail: bool, restart: bool, saved: &[u8]) {
         if !tail {
             for &r in saved {
                 self.save(r, 0x50);
@@ -586,20 +559,16 @@ impl Code {
             }
         }
         if tail {
-            if restart.is_none() && self.frame {
-                self.out.push(0xc9);
-            }
-            if let Some(start) = restart {
-                self.link(0xe9, start);
+            if restart {
+                self.link(0xe9, 0);
             } else {
+                if self.frame {
+                    self.out.push(0xc9);
+                }
                 self.external(0xe9, fun);
             }
         } else {
-            if let Some((body, depth, limit)) = inline {
-                self.function(fun, body, depth, limit);
-            } else {
-                self.external(0xe8, fun);
-            }
+            self.external(0xe8, fun);
             if args.len() > ARGS {
                 self.out.extend([0x48, 0x81, 0xc4]);
                 self.out
@@ -667,7 +636,7 @@ impl Code {
             self.out.extend([0x49, 0x89, 0xc6]); // r14 = divisor
             self.slot(0x8b, a);
             let signed = matches!(op, Bin::Div | Bin::Rem);
-            self.external(0xe8, ARG_NAT + if signed { 10 } else { 11 });
+            self.external(0xe8, if signed { DIVIDE } else { UDIVIDE });
             if matches!(op, Bin::Rem | Bin::URem) {
                 self.out.extend([0x49, 0x96]);
             }
@@ -784,7 +753,7 @@ impl Inst {
 impl Code {
     // Compute tail positions backwards. On a back edge, preserve every
     // register across calls. A shared value needs its own slot.
-    fn analyze(&mut self, id: usize, f: &Ssa) -> usize {
+    fn analyze(&mut self, id: usize, f: &Ssa) {
         self.returns.resize(f.blocks.len(), false);
         let mut looping = false;
         for (i, b) in f.blocks.iter().enumerate().rev() {
@@ -815,7 +784,7 @@ impl Code {
         self.shared.clear();
         self.shared.resize(f.values, 0);
         self.last.fill(if looping { usize::MAX } else { 0 });
-        let (depth, mask) = Self::scan(id, f, &self.returns, |v, pos| {
+        let mask = Self::scan(id, f, &self.returns, |v, pos| {
             self.shared[v] += 1;
             if !looping && let Some(slot) = self.last.get_mut(v) {
                 *slot = pos;
@@ -824,18 +793,9 @@ impl Code {
         if mask != 0 {
             self.float_params(f, mask);
         }
-        depth
     }
 
-    fn scan(
-        id: usize,
-        f: &Ssa,
-        returns: &[bool],
-        mut mark: impl FnMut(usize, usize),
-    ) -> (usize, u64) {
-        // Expanding a recursive constructor would duplicate the allocation path.
-        let mut depth = 4;
-        let mut calls = 0;
+    fn scan(id: usize, f: &Ssa, returns: &[bool], mut mark: impl FnMut(usize, usize)) -> u64 {
         let mut at = f.arity;
         let mut leaf = f.arity <= ARGS && f.values <= 64;
         let mut mask = 0;
@@ -845,11 +805,7 @@ impl Code {
             for (v, inst) in code {
                 let v = *v;
                 match inst {
-                    Inst::Field(..) | Inst::Alloc(..) => depth = 0,
                     Inst::Call(target, _) => {
-                        if *target == id {
-                            calls += 1;
-                        }
                         if *target >= ARG_NAT && *target != COUNT {
                             // Host helpers preserve XMM. Leave the outgoing argument slots in GPRs.
                             available = u64::MAX << ARGS;
@@ -887,10 +843,7 @@ impl Code {
                 _ => {}
             }
         }
-        (
-            if calls > 2 { depth.min(1) } else { depth },
-            if leaf { mask & available } else { 0 },
-        )
+        if leaf { mask & available } else { 0 }
     }
 }
 

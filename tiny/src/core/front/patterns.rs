@@ -1,12 +1,12 @@
 //! Ordinary calls to library definitions share the user's specialization queue.
 use super::{
     Arg, DefId, EXPR_DEPTH, Front, Index, Length, Value,
-    loops::{ARRAY, item, list_of},
+    loops::{item, list_of},
 };
 use crate::{
     Bin, Inst,
     check::*,
-    native::ARG_NAT,
+    native::{ARRAY, CONCAT, CONS, SLICE},
     standard::{Entry, STANDARD, ty},
 };
 use faun_syntax::lex::Kind::*;
@@ -34,10 +34,10 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn cons(&mut self, x: usize, tail: usize) -> usize {
-        self.ssa.call(ARG_NAT + 18, &[x, tail])
+        self.ssa.call(CONS, &[x, tail])
     }
     pub(super) fn concat(&mut self, a: usize, b: usize) -> usize {
-        self.ssa.call(ARG_NAT + 19, &[a, b])
+        self.ssa.call(CONCAT, &[a, b])
     }
 
     pub(super) fn materialize(&mut self, v: Value) -> Value {
@@ -212,7 +212,7 @@ impl Front<'_, '_> {
                 self.locals.push((head, Arg::Data(t), x));
             }
             if tail != "_" {
-                let xs = self.ssa.call(ARG_NAT + 20, &[v]);
+                let xs = self.ssa.call(SLICE, &[v]);
                 self.locals.push((tail, Arg::Data(list), xs));
             }
         }

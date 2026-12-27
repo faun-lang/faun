@@ -801,33 +801,13 @@ impl<'a> Front<'a, '_> {
 
     fn node(&mut self, data: Data<'a>, next: u16) -> Option<Value> {
         let base = self.inputs.len();
-        let mut child = None;
         for i in 0..usize::from(data.fields) {
             if i > 0 {
                 self.take(Comma)?;
             }
             let ty = data.field(i);
-            if ty == DATA
-                && let Some((start, end, v)) = child
-                && self.repeat(start, end)
-            {
-                self.ssa.bind(Inst::Retain(v));
-                self.inputs.push(v);
-                continue;
-            }
-            let start = self.frame.at;
             let (v, t) = self.expr(next)?;
             self.types.unify(ty, t)?;
-            if ty == DATA
-                && v >= self.frame.arity
-                && self
-                    .definition(self.instances[self.frame.id].def)
-                    .1
-                    .second()
-                    == 0
-            {
-                child = Some((start, self.frame.at, v));
-            }
             self.inputs.push(v);
         }
         self.end_args()?;
@@ -835,23 +815,6 @@ impl<'a> Front<'a, '_> {
         self.inputs.truncate(base);
         let v = self.ssa.bind(Inst::Alloc(args, data.mask));
         Some((v, DATA))
-    }
-    // Constructor arguments are pure. Share identical computed children.
-    // The ownership pass already handles repeated parameters and fields.
-    fn repeat(&mut self, start: usize, end: usize) -> bool {
-        let tokens = &self.frame.file.tokens;
-        let after = self.frame.at + (end - start);
-        if after >= tokens.len() || !matches!(tokens[after].kind, Comma | RParen) {
-            return false;
-        }
-        for (a, b) in tokens[start..end].iter().zip(&tokens[self.frame.at..after]) {
-            if a.kind != b.kind || a.text(self.frame.file.source) != b.text(self.frame.file.source)
-            {
-                return false;
-            }
-        }
-        self.frame.at = after;
-        true
     }
 }
 

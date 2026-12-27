@@ -1,5 +1,4 @@
 // Measures the full Faun grammar separately from the tiny compiler.
-#[path = "core/parallel.rs"]
 mod parallel;
 use std::{hint::black_box, time::Instant};
 

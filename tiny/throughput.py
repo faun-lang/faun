@@ -118,7 +118,6 @@ def main():
     if args.runs < 1:
         parser.error("--runs must be positive")
     os.sched_setaffinity(0, {args.cpu})
-    os.environ["TINY_JOBS"] = "1"
     with TemporaryDirectory() as work, args.csv.open("w", newline="") as stream:
         args.timer = Path(work) / "timer"
         run(["cc", "-O2", "-x", "c", "-", "-o", args.timer], input=MEASURE, text=True, check=True)

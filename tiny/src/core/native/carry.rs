@@ -1,6 +1,6 @@
 //! In a pure recurrence, earlier terms are available in registers. A step
 //! can combine them with wrapping arithmetic in any order.
-use super::{Bin, Code, End, FILL, Inst, REGS, SET, Ssa, patch, wide};
+use super::{Bin, Code, End, Inst, REGS, Ssa, patch, wide};
 
 type Operation = (Bin, usize, usize);
 
@@ -20,9 +20,6 @@ impl Code {
         };
         if !join.code.is_empty() || join.param != Some(*output) {
             return None;
-        }
-        if body.arity == 3 && *init < 3 && seed.code.is_empty() {
-            return self.fill(id, body, *condition, *init, *result);
         }
         let [
             (limit, Inst::Num(k)),
@@ -44,56 +41,6 @@ impl Code {
             .filter(|n| (1..REGS.len()).contains(n))?;
         let (ops, answer) = step(id, body, width, *result)?;
         self.emit_loop(u8::try_from(k).unwrap(), constant, &ops, answer);
-        Some(())
-    }
-
-    // A tail call carrying the same list, an advancing index and an
-    // unchanged stride can use one check for the guard and the store.
-    fn fill(
-        &mut self,
-        id: usize,
-        body: &Ssa,
-        condition: usize,
-        list: usize,
-        result: usize,
-    ) -> Option<()> {
-        let [
-            (len, Inst::Length(xs)),
-            (test, Inst::Binary(Bin::Ge, index, bound)),
-        ] = body.code[body.blocks[0].range()]
-        else {
-            return None;
-        };
-        let [
-            (flag, Inst::Num(value)),
-            (updated, Inst::Call(SET, set)),
-            (next, Inst::Binary(Bin::Add, at, stride)),
-            (answer, Inst::Call(target, args)),
-        ] = &body.code[body.blocks[2].range()]
-        else {
-            return None;
-        };
-        let stride = wide(*stride);
-        let set = set.get(&body.operands);
-        let args = args.get(&body.operands);
-        if test != condition
-            || len != wide(bound)
-            || xs != list
-            || *at != index
-            || *target != id
-            || *answer != result
-            || set != &[list, wide(index), *flag]
-            || args.get(list) != Some(updated)
-            || args.get(wide(index)) != Some(next)
-            || args.get(stride) != Some(&stride)
-        {
-            return None;
-        }
-        self.arity = 3;
-        self.rax = None;
-        self.frame = false;
-        self.out.extend([0xb1, u8::try_from(*value).ok()?]); // mov cl,flag
-        self.call(FILL, &[list, wide(index), stride], true, None, &[], None);
         Some(())
     }
 

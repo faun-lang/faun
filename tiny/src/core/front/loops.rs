@@ -2,19 +2,13 @@
 use super::{Arg, Front, Length::Local, Value};
 use crate::check::Ty;
 use crate::check::{BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, PAIR, RANGE, U64, WORDS};
-use crate::native::{ARG_NAT, REPEAT};
+use crate::native::{APPEND, ARRAY, CHECKPOINT, FLATTEN, REPEAT, REPEAT_WORD, RESTORE, SWAP};
 use crate::standard::ty;
 use crate::{
     Bin, Inst,
     facts::{Length, Op, Op::*},
 };
 use faun_syntax::lex::Kind::{Bar, Comma, Dot, Ident, RParen, TypeIdent};
-
-pub(super) const REPEAT_WORD: usize = ARG_NAT + 12;
-const CHECKPOINT: usize = ARG_NAT + 13;
-pub(super) const RESTORE: usize = ARG_NAT + 14;
-const FLATTEN: usize = ARG_NAT + 15;
-pub(super) const ARRAY: usize = ARG_NAT + 17;
 
 pub(super) fn item(t: Ty) -> Option<Ty> {
     match t {
@@ -83,12 +77,12 @@ impl Front<'_, '_> {
                 self.take(Comma)?;
                 let j = self.typed(INT, next)?;
                 let list = self.copy_list(v);
-                self.ssa.call(ARG_NAT + 21, &[list, i, j])
+                self.ssa.call(SWAP, &[list, i, j])
             } else {
                 let (x, u) = self.expr(next)?;
                 (self.types.common(ty, u)? == ty).then_some(())?;
                 let list = self.copy_list(v);
-                self.ssa.call(ARG_NAT + 22, &[list, x])
+                self.ssa.call(APPEND, &[list, x])
             };
             self.end_args()?;
             return Some((update, t));

@@ -13,10 +13,10 @@ CASES = Path(__file__).parent / "cases"
 MODES = ["full", "demand"]
 
 
-def build(mode, sources, out, jobs=1, reject=False):
+def build(mode, sources, out, reject=False):
     cmd = [args.full, "build"] if mode == "full" else [args.tiny, mode]
     cmd.extend([*sources, "-o", out])
-    env = dict(os.environ, FAUN_CACHE=str(out.parent / "cache"), TINY_JOBS=str(jobs))
+    env = dict(os.environ, FAUN_CACHE=str(out.parent / "cache"))
     start = perf_counter_ns()
     p = run(cmd, stdout=DEVNULL, stderr=PIPE, env=env)
     wall = perf_counter_ns() - start
@@ -72,7 +72,7 @@ def check(root):
         build("demand", [bad], root / "error", reject=True)
     bad.write_text("unused(x) -> unknown(x) + False\n")
     out = root / "demand"
-    _, stages = build("demand", [bad, CASES / "fib.fn"], out, jobs=2)
+    _, stages = build("demand", [bad, CASES / "fib.fn"], out)
     assert stages[-1] == 2 and out.read_bytes() == (root / "fibdemand").read_bytes()
     # Two clauses, repeated computed children and operator precedence.
     tree = root / "tree.fn"
@@ -85,7 +85,7 @@ main!(h) -> ((h.exit!(U8.wrap(root(build(18)) + 2 * 12))))
     image = root / ("tree")
     build("demand", [tree], image)
     assert execute(image, 0) == 42
-    print("Stock results, matching code, type errors, unused syntax and shared children checked")
+    print("Stock results, matching code, type errors, unused syntax and repeated children checked")
 
 
 def cold(root, runs):
@@ -157,29 +157,21 @@ def scale(root, directory, runs):
     print("source bytes", sum(p.stat().st_size for p in files))
     single = directory / "combined.fn"
     single.write_bytes(b"".join(p.read_bytes() for p in files))
-    with (root / "single.csv").open("wb") as stream:
-        for jobs in (1, 2, 4):
-            run([args.tiny, "parse", single], env=dict(os.environ, TINY_JOBS=str(jobs)),
-                stdout=stream, check=True)
-    with (root / "parse.csv").open("wb") as stream:
-        for jobs in (1, 2, 4):
-            run([args.tiny,"parse",*files], env=dict(os.environ,TINY_JOBS=str(jobs)),stdout=stream,check=True)
     with (root / "scale.csv").open("w") as stream:
         writer = csv.writer(stream)
-        writer.writerow("mode,jobs,trial,wall_ns,read_ns,parse_ns,check_ns,lower_ns,elf_ns,close_ns,reachable".split(","))
+        writer.writerow("mode,trial,wall_ns,read_ns,parse_ns,check_ns,lower_ns,elf_ns,close_ns,reachable".split(","))
         combined = directory / "combined"
-        build("demand", [single], combined, jobs=4)
+        build("demand", [single], combined)
         expected = combined.read_bytes()
         for trial in range(runs+1):
             files[0].write_text(files[0].read_text().split("#")[0] + f"# {trial}\n")
-            for jobs in ((1, 4) if trial % 2 else (4, 1)):
-                out = directory / f"run{trial}-{jobs}"
-                wall, stages = build("demand", files, out, jobs)
-                assert stages[-1]==8193 and execute(out,2)==3
-                assert out.read_bytes()==expected
-                out.unlink()
-                if trial:
-                    writer.writerow(["demand", jobs, trial, wall, *stages])
+            out = directory / f"run{trial}"
+            wall, stages = build("demand", files, out)
+            assert stages[-1] == 8193 and execute(out, 2) == 3
+            assert out.read_bytes() == expected
+            out.unlink()
+            if trial:
+                writer.writerow(["demand", trial, wall, *stages])
 
 
 if __name__ == "__main__":
