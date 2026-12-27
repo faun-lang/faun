@@ -516,6 +516,12 @@ repeat_word:
 
 array:
   mov r13, rsi
+  cmp rsi, 29
+  ja 1f
+  lea rdi, [r15-64]
+  mov esi, 256
+  jmp slab
+1:
   mov rax, rsi
   shr rax, 59
   jnz failed
@@ -570,8 +576,8 @@ restore:
 3:
   lea rdi, [rax-16]
   mov rsi, [rdi]
-  test rsi, rsi
-  jnz 7f
+  cmp rsi, 4096
+  jae 7f
   mov rax, rdi
   and rax, -4096
   mov rcx, [rax+8]
@@ -579,9 +585,10 @@ restore:
   mov [rax+8], rdi
   test rcx, rcx
   jnz 1b
-  mov rcx, [r15-56]
-  mov [rax], rcx
-  mov [r15-56], rax
+  mov rcx, [rax+16]
+  mov rsi, [rcx]
+  mov [rax], rsi
+  mov [rcx], rax
   jmp 1b
 7:
   # Recycle mappings of a single size. Other sizes go back to Linux.
@@ -756,39 +763,48 @@ slice:
   rep movsq
   ret
 
-# Records share the array chain. A zero mapping size identifies a
-# slab slot. The length word stores a bitmap of list fields.
+# Records and short arrays have separate slabs. The first three words
+# of a page link to the next page, the first free slot and the pool.
 record:
   mov r13, rdi
-  mov rdi, [r15-56]
+  lea rdi, [r15-56]
+slab:
+  push r12
+  mov r12, rdi
+  mov rdi, [r12]
   test rdi, rdi
   jnz 2f
-  mov r12, rsi
+  push rsi
   # Keep free slots on their own page so later traversals stay local.
   mov esi, 4096
   call allocate
   lea rax, [rdi+4096]
-  lea rsi, [rdi+16]
+  pop rsi
+  lea rcx, [rdi+24]
   xor edx, edx
 1:
-  sub rax, r12
-  cmp rax, rsi
+  sub rax, rsi
+  cmp rax, rcx
   jb 3f
+  mov [rax], rsi
   mov [rax+8], rdx
   mov rdx, rax
   jmp 1b
 3:
   mov [rdi+8], rdx
-  mov [r15-56], rdi
+  mov [rdi+16], r12
+  mov [r12], rdi
 2:
   mov rcx, rdi
   mov rdi, [rcx+8]
   mov rax, [rdi+8]
   mov [rcx+8], rax
   test rax, rax
-  jnz link_array
+  jnz 1f
   mov rax, [rcx]
-  mov [r15-56], rax
+  mov [r12], rax
+1:
+  pop r12
   jmp link_array
 
 keep_records:

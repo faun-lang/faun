@@ -9,6 +9,7 @@ use crate::{Bin, End, Inst, Ssa, wide};
 
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
+const HEAP_WORDS: i32 = 8;
 
 // The last 256 function numbers refer to the tables in host.s and heap.s.
 pub(crate) const ARG_NAT: usize = 0xffff_ff00;
@@ -68,7 +69,7 @@ impl Code {
 
     fn startup(&mut self) {
         self.out.extend([0x49, 0x89, 0xe7]); // mov r15,rsp
-        for _ in 0..7 {
+        for _ in 0..HEAP_WORDS {
             self.out.extend([0x6a, 0]); // heap state below argc
         }
         // A constant is emitted after the constants it reads.
@@ -353,7 +354,8 @@ impl Code {
                     }
                     Inst::Global(slot) => {
                         self.out.extend([0x49, 0x8b, 0x87]); // mov rax,[r15+disp32]
-                        self.out.extend((-8 * (7 + i32::from(*slot))).to_le_bytes());
+                        self.out
+                            .extend((-8 * (HEAP_WORDS + i32::from(*slot))).to_le_bytes());
                     }
                     Inst::Argc => self.out.extend([0x49, 0x8b, 0x07]),
                     Inst::Binary(op, a, b) if op.floating() => {
