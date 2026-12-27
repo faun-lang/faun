@@ -14,7 +14,7 @@ MODES = ("ssa", "demand")
 
 
 def execute(image, *args):
-    p = run([image, *args], capture_output=True, timeout=30, check=True)
+    p = run([image, *args], capture_output=True, timeout=120, check=True)
     assert not p.stderr, p
     return p.stdout
 
@@ -152,7 +152,9 @@ if __name__ == "__main__":
     parser.add_argument("stock", type=Path)
     parser.add_argument("tiny", type=Path)
     parser.add_argument("repo", type=Path)
-    parser.add_argument("--programs", nargs="+", default=["fibonacci", "primes"])
+    parser.add_argument("--programs", nargs="+", default=[
+        "fibonacci", "primes", "blur", "jacobi-2d", "matmul", "spectral-norm", "mandelbrot",
+    ])
     parser.add_argument("--census", action="store_true", help="list first errors and stop")
     parser.add_argument("--runs", type=int, default=0, help="time fresh builds and runs on one CPU")
     sizes = parser.add_mutually_exclusive_group()
