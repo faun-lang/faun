@@ -66,15 +66,27 @@ The checker carries a value number and a type together while reading
 an expression. It checks argument types, joins and recursive results.
 Each SSA value names one machine word and indexes one byte in a
 parallel array. That byte is the checker's own type number, so `Int`
-and `U64` stay apart. A pending value keeps its type variable in
-a separate list until the checker finishes the function. It resolves
-these entries at the end of the function. A record still carries
-a bitmap of pointer fields and the update pass tracks which calls can
-return an alias of their input.
+and `U64` stay apart. A record carries a bitmap of pointer fields and
+the update pass tracks which calls can return an alias of their input.
+
+In `f(0) == f(1)`, the checker can finish the caller before it knows
+that `f` returns an `F64`. It keeps the pending value numbers and their
+type variables together. If any remain unresolved at the end of the
+caller, the checker saves its SSA, checks the new callees and retries
+only the pending entries. It reuses a spare SSA buffer for this work. Longer
+chains and cycles can keep bodies until the queue empties. A result
+that still has no type then gets a separate marker for a call that
+never returns.
+
+The emitter uses the resolved operand type to select the comparison.
+For doubles, `compare_f64` in [host.s](src/core/host.s) orders negative
+zero below positive zero and treats all NaNs as one value above infinity.
+Branches and comparisons that produce a Boolean use the same flags.
 
 The [verifier](src/core/verify.rs) keeps the completed functions in
-tests so it can compare register classes across calls and both result
-slots. It also checks arithmetic, list reads and jumps. Run it on
+tests so it can check argument register classes and both result types.
+It also checks that no type is pending and verifies arithmetic, list
+reads and writes, branch conditions and jumps. Run it on
 another source tree with
 `CASES=../benchmarks/programs cargo test --release --locked -p faun-tiny --bin tiny-core verify:: -- --nocapture`.
 It checks programs that compile. Use `benchmarks.py --census` to

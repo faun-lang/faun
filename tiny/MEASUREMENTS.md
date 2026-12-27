@@ -1,5 +1,52 @@
 # Native benchmark measurements
 
+## Deferred results and floating-point comparisons
+
+At `dd22c04fe` all **20 of 81** native roots still pass the 368 output
+comparisons with stock. The verifier checked 47 local programs, the 20
+roots and 325 additional programs from the differential tests. The full
+parser gave the same token and item counts on 404 files.
+
+A caller could record a result as `Int` before the callee supplied its
+type. Adding an `F64` signature could then change the result of comparing
+negative and positive zero. We now wait for the result type and use
+Faun's total order for doubles. All six comparisons matched stock on
+every pair of eight inputs, both as branches and as Boolean values.
+The inputs were two finite nonzero numbers, both zeros, both infinities
+and two NaNs with opposite signs.
+
+We compared locked release builds of `8e7f196d0` and `dd22c04fe` on Linux
+x86-64 with Rust 1.99.1, benchmarks `88f7d1bce` and stock `8035d5461`.
+Each trial shuffled fresh compiler processes on one logical CPU with
+a warm OS page cache. We discarded one warm-up trial per input.
+
+For the 20 unchanged roots we kept 61 trials each. The median of
+program medians rose from **0.928 to 0.936 ms**. The pooled median
+over 1,220 builds per compiler fell from 0.958 to 0.951 ms. These
+small differences went in opposite directions.
+
+On the ten generated workloads in [throughput.py](throughput.py) we
+kept 41 trials each. The median ratio of new to old wall time was
+0.991. Inferred trees took 5.1% longer and declared named callbacks
+took 3.8% less time. Throughput ranged from 728 thousand to 1.95
+million physical lines per second including signature lines.
+
+A separate 12,288-line input puts more pressure on deferred results.
+A binary tree of 4,095 functions adds up 4,096 leaves. Each leaf compares
+two calls to its own unannotated function returning a double. We took
+the median of 31 trials.
+
+| Revision | Cold ms | Peak KiB |
+|---|---:|---:|
+| Starting compiler, incorrect SSA types | 11.122 | 6,592 |
+| Keep all waiting callers until the end (`135b0bfdc`) | 13.073 | 9,796 |
+| Check new callees first and reuse a buffer | 11.852 | 6,576 |
+
+This recovered the extra memory on that input. Long dependency chains
+can still keep several SSA bodies live. The core grew from 9,126 to
+9,205 physical lines, including 44 added lines in the test verifier.
+The release compiler grew from 2,422,064 to 2,425,680 bytes.
+
 ## Register allocation and typed SSA
 
 At `6b043bce4` all **20 of 81** previously supported benchmark roots
