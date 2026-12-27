@@ -349,6 +349,17 @@ impl Code {
                             continue;
                         }
                     }
+                    // Division leaves its other result in r14. Adjacent / and %
+                    // with the same operands need only one divide.
+                    Inst::Binary(op @ (Bin::Div | Bin::Rem | Bin::UDiv | Bin::URem), a, b)
+                        if i > 0
+                            && matches!(block.code[i-1].1, Inst::Binary(prev,x,y)
+                            if (x,y)==(*a,*b) && matches!((prev,op),
+                                (Bin::Div,Bin::Rem) | (Bin::Rem,Bin::Div)
+                                | (Bin::UDiv,Bin::URem) | (Bin::URem,Bin::UDiv))) =>
+                    {
+                        self.out.extend([0x49, 0x96]); // xchg rax,r14
+                    }
                     Inst::Binary(op, a, b) => {
                         let cc = self.binary(*op, *a, *b, immediate.take());
                         if cc != 0 {
@@ -475,7 +486,8 @@ impl Code {
         self.slot(0x89, first);
         // Incoming jumps already put a final join's result in the
         // accumulator. The increment only reads the index.
-        if total != first && f.blocks[index].param != Some(total) {
+        let copy = total != first && total != first + 1 && !forwards(f, index, header, total);
+        if copy {
             self.slot(0x8b, total);
             self.slot(0x89, first + 1);
         }
@@ -485,7 +497,7 @@ impl Code {
             let [(_, Inst::Binary(Bin::Lt, _, bound))] = f.blocks[header].code[..] else {
                 unreachable!("expected a counted loop");
             };
-            if total != first && f.blocks[index].param != Some(total) {
+            if copy {
                 self.slot(0x8b, first);
             }
             self.slot(0x3b, bound);
@@ -613,7 +625,7 @@ impl Code {
             let signed = matches!(op, Bin::Div | Bin::Rem);
             self.external(0xe8, ARG_NAT + if signed { 10 } else { 11 });
             if matches!(op, Bin::Rem | Bin::URem) {
-                self.out.extend([0x4c, 0x89, 0xf0]);
+                self.out.extend([0x49, 0x96]);
             }
             return 0;
         }
@@ -804,6 +816,11 @@ impl Code {
     }
 }
 
+fn forwards(f: &Ssa, index: usize, header: usize, total: usize) -> bool {
+    let block = &f.blocks[index];
+    header < index && block.param == Some(total) && block.code.len() == 2
+}
+
 // Follow joins that only forward a value. The loop's last join feeds
 // its sum straight back to the header, so both can use the same slot.
 fn destination(f: &Ssa, mut target: usize) -> (usize, usize) {
@@ -812,7 +829,7 @@ fn destination(f: &Ssa, mut target: usize) -> (usize, usize) {
         let param = block.param.expect("join parameter");
         match block.end {
             End::Jump(next, v) if block.code.is_empty() && param == v => target = next,
-            End::Pair(header, _, total) if total == param => {
+            End::Pair(header, _, total) if forwards(f, target, header, total) => {
                 return (target, f.blocks[header].param.unwrap() + 1);
             }
             _ => return (target, param),
