@@ -156,9 +156,9 @@ use std::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
-    let mode = args
-        .next()
-        .ok_or("expected demand, ssa, front-ssa, front-stream, syntax, library or parse")?;
+    let mode = args.next().ok_or(
+        "expected grammar, demand, ssa, front-ssa, front-stream, syntax, library or parse",
+    )?;
     if mode == "library" {
         return Ok(standard::report(args.next().as_deref())?);
     }
@@ -214,9 +214,15 @@ fn build(
     let start = Instant::now();
     let root = &inputs[0];
     let text = match (mode, inputs) {
-        ("ssa", [_, _, ..]) => read(inputs)?.join("\n"),
-        ("ssa" | "demand" | "front-ssa" | "front-stream", [_]) => fs::read_to_string(root)?,
-        _ => return Err("expected ssa, demand, front-ssa or front-stream and one root".into()),
+        ("ssa" | "grammar", [_, _, ..]) => read(inputs)?.join("\n"),
+        ("ssa" | "grammar" | "demand" | "front-ssa" | "front-stream", [_]) => {
+            fs::read_to_string(root)?
+        }
+        _ => {
+            return Err(
+                "expected grammar, ssa, demand, front-ssa or front-stream and one root".into(),
+            );
+        }
     };
     let read = start.elapsed();
     let (image, count, [parsed, checked, lowered]) = compile(root, &text, jobs, mode, start)?;
