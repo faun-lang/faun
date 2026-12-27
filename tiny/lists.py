@@ -25,22 +25,20 @@ def check(stock, tiny, body, definitions=""):
         root.write_text(definitions + source(body))
         baseline = root.with_name("stock")
         run([stock, "build", root, "-o", baseline], check=True)
-        for mode in ("ssa", "demand"):
-            image = root.with_name(mode)
-            run([tiny, mode, root, "-o", image], check=True)
-            for n in (0, 1, 2, 3, 14, 63, 64, 127, 1024):
-                got, expected = output(image, n), output(baseline, n)
-                assert got == expected, (body, mode, n, got, expected)
+        image = root.with_name("demand")
+        run([tiny, "demand", root, "-o", image], check=True)
+        for n in (0, 1, 2, 3, 14, 63, 64, 127, 1024):
+            got, expected = output(image, n), output(baseline, n)
+            assert got == expected, (body, n, got, expected)
 
 
 def reject(tiny, expr):
     with TemporaryDirectory() as folder:
         root = Path(folder) / "main.fn"
         root.write_text(source('"${' + expr + '}"'))
-        for mode in ("ssa", "demand"):
-            image = root.with_name(mode)
-            p = run([tiny, mode, root, "-o", image], capture_output=True)
-            assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
+        image = root.with_name("demand")
+        p = run([tiny, "demand", root, "-o", image], capture_output=True)
+        assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
 
 
 if __name__ == "__main__":

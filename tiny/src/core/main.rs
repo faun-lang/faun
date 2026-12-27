@@ -118,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let mode = args
         .next()
-        .ok_or("expected demand, ssa, syntax, library or parse")?;
+        .ok_or("expected demand, syntax, library or parse")?;
     if mode == "library" {
         return Ok(standard::report(args.next().as_deref())?);
     }
@@ -141,10 +141,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [inputs @ .., flag, path] = paths.as_slice() else {
         return Err("expected SOURCES -o OUTPUT".into());
     };
-    if inputs.is_empty() || flag != "-o" {
-        return Err("expected a mode and SOURCES -o OUTPUT".into());
+    if mode != "demand" || inputs.is_empty() || flag != "-o" {
+        return Err("expected demand SOURCES -o OUTPUT".into());
     }
-    build(inputs, path, &mode)
+    build(inputs, path)
 }
 
 fn parse_bench(paths: &[String], jobs: usize) -> Result<(), Box<dyn std::error::Error>> {
@@ -165,18 +165,16 @@ fn parse_bench(paths: &[String], jobs: usize) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-fn build(inputs: &[String], path: &str, mode: &str) -> Result<(), Box<dyn std::error::Error>> {
+fn build(inputs: &[String], path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let root = &inputs[0];
-    let text = match (mode, inputs) {
-        ("ssa" | "demand", [_, _, ..]) => read(inputs)?.join("\n"),
-        ("ssa" | "demand", [_]) => fs::read_to_string(root)?,
-        _ => {
-            return Err("expected ssa or demand and one root".into());
-        }
+    let text = if inputs.len() == 1 {
+        fs::read_to_string(root)?
+    } else {
+        read(inputs)?.join("\n")
     };
     let read = start.elapsed();
-    let (image, count, [parsed, checked, lowered]) = compile(root, &text, mode, start)?;
+    let (image, count, [parsed, checked, lowered]) = compile(root, &text, start)?;
     let compiled = start.elapsed();
     fs::OpenOptions::new()
         .write(true)
@@ -202,13 +200,13 @@ fn build(inputs: &[String], path: &str, mode: &str) -> Result<(), Box<dyn std::e
 
 type Output = (Vec<u8>, usize, [Duration; 3]);
 
-fn compile(root: &str, text: &str, mode: &str, start: Instant) -> Result<Output, String> {
-    let mut package = modules::load(root, text, mode == "ssa")?;
+fn compile(root: &str, text: &str, start: Instant) -> Result<Output, String> {
+    let mut package = modules::load(root, text)?;
     let files = package.index()?;
     emit(&files, start)
 }
 
-// Check any syntax the final schedule did not reach, including after a type error.
+// Check any syntax the checker did not reach, including after a type error.
 fn checked(files: &[index::Index<'_>], result: Result<Vec<u32>, String>) -> Result<(), String> {
     for file in files {
         let Some((path, count)) = file.unchecked else {
@@ -300,7 +298,7 @@ total(End, acc) -> acc
 total(Link(x, rest), acc) -> total(rest, acc + x)
 wait(x) -> wait(x)
 main!(h) -> (z = 0 h.exit!(U8.wrap(total(chain(2, End), (_ = wait(z) z)))))";
-        let mut package = modules::load("main.fn", text, false).unwrap();
+        let mut package = modules::load("main.fn", text).unwrap();
         let files = package.index().unwrap();
         front::check(&files, &mut |id, fun| {
             if id == 0 {
@@ -312,7 +310,7 @@ main!(h) -> (z = 0 h.exit!(U8.wrap(total(chain(2, End), (_ = wait(z) z)))))";
     }
 
     fn loads(path: &str, text: &str) -> (usize, usize) {
-        let mut package = modules::load(path, text, false).unwrap();
+        let mut package = modules::load(path, text).unwrap();
         let files = package.index().unwrap();
         let mut loads = (0, 0);
         front::check(&files, &mut |_, fun| {

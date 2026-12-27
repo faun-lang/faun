@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 CASES = Path(__file__).with_name("fusion")
-MODES = ("stock", "ssa", "demand")
+MODES = ("stock", "demand")
 LARGE = ("double", "captured", "chain")
 ARGC = 80
 

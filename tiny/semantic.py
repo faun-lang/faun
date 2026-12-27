@@ -1,4 +1,4 @@
-"""Compare tiny-core schedules with stock Faun on Linux."""
+"""Compare tiny-core with stock Faun on Linux."""
 from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
@@ -7,21 +7,19 @@ import sys
 
 stock, tiny = sys.argv[1:]
 here = Path(__file__).parent
-modes = ("demand", "ssa")
 
 
 def check(source, folder, cases):
     images = []
-    for mode in ("build", *modes):
+    for mode in ("build", "demand"):
         image = folder / mode
         compiler = stock if mode == "build" else tiny
         p = run([compiler, mode, source, "-o", image], capture_output=True,
                 env=dict(os.environ, TINY_TIME="1", FAUN_CACHE=str(folder / "cache")))
         assert p.returncode == 0, (source, mode, p.stderr)
-        if mode in modes and source.name in ("main.fn", "score.fn"):
+        if mode == "demand" and source.name in ("main.fn", "score.fn"):
             assert int(p.stderr.split()[-1]) == 8, (source, mode, p.stderr)
         images.append(image)
-    assert (folder / "ssa").read_bytes() == (folder / "demand").read_bytes(), source
     for count in cases:
         outputs = [run([exe] + ["x"] * count, capture_output=True, timeout=5) for exe in images]
         assert outputs[0].returncode >= 0
@@ -30,9 +28,8 @@ def check(source, folder, cases):
 
 def reject(source):
     image = source.with_suffix(".out")
-    for mode in modes:
-        p = run([tiny, mode, source, "-o", image], capture_output=True, timeout=5)
-        assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, (source, mode, p)
+    p = run([tiny, "demand", source, "-o", image], capture_output=True, timeout=5)
+    assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, (source, "demand", p)
 
 
 for path in [*sorted((here / "cases").glob("*.fn")), here / "semantic/main.fn",
@@ -118,10 +115,9 @@ with TemporaryDirectory() as work:
     source.write_text(calls + f"f{n}(x) -> True\n")
     reject(source)
     source.write_text(calls + f"f{n}(x) -> x + 7\n")
-    for mode in modes:
-        image = root / mode
-        p = run([tiny, mode, source, "-o", image], capture_output=True)
-        assert p.returncode == 0 and run([image]).returncode == (n + 8) % 256, p
+    image = root / "demand"
+    p = run([tiny, "demand", source, "-o", image], capture_output=True)
+    assert p.returncode == 0 and run([image]).returncode == (n + 8) % 256, p
     print("deep typed calls and late rejection ok")
 
 # An earlier ordinary call can queue an untyped callback before the map needs it.

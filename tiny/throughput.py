@@ -1,4 +1,4 @@
-"""Fresh process comparison of SSA schedules on Linux x86-64."""
+"""Fresh process comparison of demand builds on Linux x86-64."""
 import argparse
 import csv
 import os
@@ -64,11 +64,10 @@ def compare(args, writer, name, workload, parameter):
         text += "".join(f"\np_unused{i}(x) -> missing(x + {i})" for i in range(count))
     lines = len(text.splitlines())
     images = {}
+    modes = [("demand", args)]
     if args.baseline:
         baseline = argparse.Namespace(timer=args.timer, tiny=args.baseline)
-        modes = [("base-ssa", baseline), ("base-demand", baseline), ("ssa", args), ("demand", args)]
-    else:
-        modes = [(mode, args) for mode in ("ssa", "demand")]
+        modes.append(("base-demand", baseline))
     rng = Random(174)
     for kind, source in (("inferred", text), ("declared", annotate(text, parameter))):
         samples = {mode: [] for mode, _ in modes}
@@ -77,8 +76,7 @@ def compare(args, writer, name, workload, parameter):
             rng.shuffle(modes)
             for mode, compiler in modes:
                 with TemporaryDirectory() as work:
-                    schedule = mode.removeprefix("base-")
-                    image, timing = compile_one(compiler, schedule, source, Path(work) / mode)
+                    image, timing = compile_one(compiler, "demand", source, Path(work) / mode)
                     measure(args, [image], status)
                     group = compiler.tiny
                     data = Path(image).read_bytes()
@@ -97,7 +95,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tiny", type=Path)
     parser.add_argument("csv", type=Path)
-    parser.add_argument("--baseline", type=Path, help="run ssa and demand with this tiny-core as the baseline")
+    parser.add_argument("--baseline", type=Path, help="compare demand with this older tiny-core")
     parser.add_argument("--mixed", action="store_true", help="insert one unused function with a local binding")
     parser.add_argument("--unused", type=int, nargs="?", const=0, metavar="COUNT",
                         help="append unused definitions, by default one per body line before main!")

@@ -80,22 +80,21 @@ with TemporaryDirectory() as folder:
         if valid:
             expected = [output(baseline, n) for n in inputs]
             baseline.unlink()
-        for mode in ("ssa", "demand"):
-            for enabled in (True, False):
-                env = os.environ.copy()
-                if not enabled:
-                    env["TINY_NO_RECOGNITION"] = "1"
-                result = run([tiny, mode, root, "-o", image], capture_output=True, env=env)
-                if valid:
-                    assert result.returncode == 0, (mode, enabled, text, result.stderr)
-                    assert [output(image, n) for n in inputs] == expected, (mode, enabled, text)
-                    if mode == "ssa" and enabled:
-                        optimized = image.read_bytes()
-                    if not enabled:
-                        assert image.read_bytes() != optimized
-                    image.unlink()
+        for enabled in (True, False):
+            env = os.environ.copy()
+            if not enabled:
+                env["TINY_NO_RECOGNITION"] = "1"
+            result = run([tiny, "demand", root, "-o", image], capture_output=True, env=env)
+            if valid:
+                assert result.returncode == 0, (enabled, text, result.stderr)
+                assert [output(image, n) for n in inputs] == expected, (enabled, text)
+                if enabled:
+                    optimized = image.read_bytes()
                 else:
-                    assert result.returncode == 1 and not image.exists() and b"panicked" not in result.stderr, text
+                    assert image.read_bytes() != optimized
+                image.unlink()
+            else:
+                assert result.returncode == 1 and not image.exists() and b"panicked" not in result.stderr, text
         return optimized if valid else None
 
     assert compare(functions + main) == compare(library)

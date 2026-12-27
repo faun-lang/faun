@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 CASES = Path(__file__).parent / "cases"
-MODES = ["full", "ssa"]
+MODES = ["full", "demand"]
 
 
 def build(mode, sources, out, jobs=1, reject=False):
@@ -43,7 +43,7 @@ def check(root):
             assert len(set(values)) == 1, (src, n, values)
     chain = root / "chain.fn"
     chain.write_text(f"main!(h) -> h.exit!(U8.wrap({'1+' * 200}0))")
-    for mode in ("full", "ssa", "demand"):
+    for mode in ("full", "demand"):
         image = root / ("chain-" + mode)
         build(mode, [chain], image)
         assert execute(image, 0) == 200
@@ -69,11 +69,11 @@ def check(root):
         "main!(h) -> h.exit!(U8.wrap(f(0, 1)))\nf(x) -> x",
     ]:
         bad.write_text(s)
-        build("ssa", [bad], root / "error", reject=True)
+        build("demand", [bad], root / "error", reject=True)
     bad.write_text("unused(x) -> unknown(x) + False\n")
-    out = root / "ssa"
-    _, stages = build("ssa", [bad, CASES / "fib.fn"], out, jobs=2)
-    assert stages[-1] == 2 and out.read_bytes() == (root / "fibssa").read_bytes()
+    out = root / "demand"
+    _, stages = build("demand", [bad, CASES / "fib.fn"], out, jobs=2)
+    assert stages[-1] == 2 and out.read_bytes() == (root / "fibdemand").read_bytes()
     # Two clauses, repeated computed children and operator precedence.
     tree = root / "tree.fn"
     tree.write_text("""Tree : [E, N(Tree, Nat, Tree)]
@@ -82,10 +82,9 @@ root(E) -> 0
 build(n) -> if n == 0 then E else N(build(n-1), n, build(n - 1))
 main!(h) -> ((h.exit!(U8.wrap(root(build(18)) + 2 * 12))))
 """)
-    for mode in ("ssa", "demand"):
-        image = root / ("tree" + mode)
-        build(mode, [tree], image)
-        assert execute(image, 0) == 42
+    image = root / ("tree")
+    build("demand", [tree], image)
+    assert execute(image, 0) == 42
     print("Stock results, matching code, type errors, unused syntax and shared children checked")
 
 
@@ -169,18 +168,18 @@ def scale(root, directory, runs):
         writer = csv.writer(stream)
         writer.writerow("mode,jobs,trial,wall_ns,read_ns,parse_ns,check_ns,lower_ns,elf_ns,close_ns,reachable".split(","))
         combined = directory / "combined"
-        build("ssa", [single], combined, jobs=4)
+        build("demand", [single], combined, jobs=4)
         expected = combined.read_bytes()
         for trial in range(runs+1):
             files[0].write_text(files[0].read_text().split("#")[0] + f"# {trial}\n")
             for jobs in ((1, 4) if trial % 2 else (4, 1)):
                 out = directory / f"run{trial}-{jobs}"
-                wall, stages = build("ssa", files, out, jobs)
+                wall, stages = build("demand", files, out, jobs)
                 assert stages[-1]==8193 and execute(out,2)==3
                 assert out.read_bytes()==expected
                 out.unlink()
                 if trial:
-                    writer.writerow(["ssa", jobs, trial, wall, *stages])
+                    writer.writerow(["demand", jobs, trial, wall, *stages])
 
 
 if __name__ == "__main__":

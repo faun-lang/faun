@@ -10,7 +10,6 @@ from tempfile import TemporaryDirectory
 
 from adt import MEASURE, measure, order
 
-MODES = ("ssa", "demand")
 
 
 def execute(image, *args):
@@ -20,26 +19,25 @@ def execute(image, *args):
 
 
 def census(tiny, roots):
-    for mode in MODES:
-        compiled = []
-        with TemporaryDirectory() as work:
-            for source in roots:
-                name = source.parent.name
-                image = Path(work) / name
-                p = run([tiny, mode, source, "-o", image], capture_output=True, timeout=30)
-                if p.returncode == 0:
-                    assert image.is_file()
-                    compiled.append(name)
-                    continue
-                assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
-                error = p.stderr.decode().strip()
-                context = ""
-                if match := re.search(r"at byte (\d+)", error):
-                    i = int(match[1])
-                    text = source.read_bytes()
-                    context = (text[max(0, i-20):i] + b"^" + text[i:i+20]).decode(errors="replace")
-                print(mode, name, error, context.replace("\n", " "))
-        print(mode, f"{len(compiled)}/{len(roots)} compiled", *compiled)
+    compiled = []
+    with TemporaryDirectory() as work:
+        for source in roots:
+            name = source.parent.name
+            image = Path(work) / name
+            p = run([tiny, "demand", source, "-o", image], capture_output=True, timeout=30)
+            if p.returncode == 0:
+                assert image.is_file()
+                compiled.append(name)
+                continue
+            assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
+            error = p.stderr.decode().strip()
+            context = ""
+            if match := re.search(r"at byte (\d+)", error):
+                i = int(match[1])
+                text = source.read_bytes()
+                context = (text[max(0, i-20):i] + b"^" + text[i:i+20]).decode(errors="replace")
+            print("demand", name, error, context.replace("\n", " "))
+    print("demand", f"{len(compiled)}/{len(roots)} compiled", *compiled)
 
 
 def check(args, folder):
@@ -62,20 +60,18 @@ def check(args, folder):
             tests.append((size,))
         outputs = {test: execute(baseline, *test) for test in tests}
         outputs[(check_arg,)] = expected
-        for mode in MODES:
-            image = Path(work) / mode
-            run([args.tiny, mode, source, "-o", image], check=True)
-            for test, output in outputs.items():
-                actual = execute(image, *test)
-                assert actual == output, (name, mode, test, actual, output)
-            print(name, mode, len(outputs), "outputs match")
-        assert (Path(work) / "ssa").read_bytes() == (Path(work) / "demand").read_bytes(), name
+        image = Path(work) / "demand"
+        run([args.tiny, "demand", source, "-o", image], check=True)
+        for test, output in outputs.items():
+            actual = execute(image, *test)
+            assert actual == output, (name, "demand", test, actual, output)
+        print(name, "demand", len(outputs), "outputs match")
         if args.runs:
             time_program(args, source, size, outputs[(size,)])
 
 
 def time_program(args, source, size, expected):
-    modes = ("stock", *MODES)
+    modes = ("stock", "demand")
     builds = {mode: [] for mode in modes}
     runs = {mode: [] for mode in modes}
     for trial in range(args.runs):
@@ -108,7 +104,7 @@ main!(host) -> host.run!(|{args}| (
             os.environ["FAUN_CACHE"] = str(Path(work) / "cache")
             baseline, image = Path(work) / "stock", Path(work) / "tiny"
             run([stock, "build", source, "-o", baseline], check=True)
-            run([tiny, "ssa", source, "-o", image], check=True)
+            run([tiny, "demand", source, "-o", image], check=True)
             for n in ("0", "2", "3", "7", "14"):
                 assert execute(baseline, n) == execute(image, n), (step, n)
     print("wrapping recurrence and separate callee checked")
@@ -126,7 +122,7 @@ main!(h) -> h.run!(|{args}| (
   "${xs.count(|x| x)}"
 ))
 """)
-        run([tiny, "ssa", source, "-o", image], check=True)
+        run([tiny, "demand", source, "-o", image], check=True)
         for n in (0, 1, 2, 4, 5, 16, 32, 255):
             assert execute(image, str(n)) == f"{len(range(1, n, 3))}\n".encode()
 
@@ -142,9 +138,8 @@ main!(h) -> h.run!(|{args}| (
   "${""" + expr + """}"
 ))
 """)
-            for mode in MODES:
-                p = run([tiny, mode, source, "-o", image], capture_output=True)
-                assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
+            p = run([tiny, "demand", source, "-o", image], capture_output=True)
+            assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
     print("shared update and forward list comparison rejected")
 
 

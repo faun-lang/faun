@@ -14,7 +14,6 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]
 pub(super) struct Package<'a> {
-    strict: bool,
     paths: Vec<PathBuf>,
     sources: Vec<Cow<'a, str>>,
     tokens: Vec<Vec<Token>>,
@@ -33,11 +32,8 @@ pub(super) fn diagnostic(path: &Path, errors: &[faun_syntax::SyntaxError]) -> St
     format!("{} at byte {pos}: {}", path.display(), error.message.text)
 }
 
-pub(super) fn load<'a>(root: &str, text: &'a str, strict: bool) -> Result<Package<'a>> {
-    let mut package = Package {
-        strict,
-        ..Package::default()
-    };
+pub(super) fn load<'a>(root: &str, text: &'a str) -> Result<Package<'a>> {
+    let mut package = Package::default();
     package.paths.push(PathBuf::from(root));
     package.add(Cow::Borrowed(text))?;
     while package.sources.len() < package.paths.len() {
@@ -107,8 +103,9 @@ impl<'a> Package<'a> {
             .zip(std::mem::take(&mut self.modules))
         {
             let path = &self.paths[scopes.len()];
-            let fast = !self.strict && module.is_none();
-            let scope = if fast && let Some(scope) = index(source, tokens, base, path) {
+            let scope = if module.is_none()
+                && let Some(scope) = index(source, tokens, base, path)
+            {
                 scope
             } else {
                 Index::parsed(source, tokens, base, module.as_ref(), path)?
@@ -161,18 +158,16 @@ impl<'a> Package<'a> {
 #[test]
 fn validate_unused_syntax_before_emitting() {
     let source = "Row = {value: Nat} first([]) -> 0 first([x, *]) -> x main!(h) -> h.exit!(1)";
-    for mode in ["demand", "ssa"] {
-        let build = |text: &str| crate::compile("test.fn", text, mode, std::time::Instant::now());
-        assert_eq!(build(source).unwrap().1, 1);
-        assert!(build(&source.replace("[x, *]", "[x,")).is_err());
-        assert!(build(&format!("{source} import missing")).is_err());
-    }
+    let compile = |text: &str| crate::compile("test.fn", text, std::time::Instant::now());
+    assert_eq!(compile(source).unwrap().1, 1);
+    assert!(build(&source.replace("[x, *]", "[x,")).is_err());
+    assert!(build(&format!("{source} import missing")).is_err());
 }
 
 #[test]
 fn list_pattern_fallback_keeps_the_lexers_tokens() {
     let source = "first([]) -> 0 first([x, *]) -> x main!(h) -> h.exit!(1)";
-    let mut package = load("test.fn", source, false).unwrap();
+    let mut package = load("test.fn", source).unwrap();
     assert!(package.modules[0].is_none());
     let original = package.tokens[0].as_ptr();
     let files = package.index().unwrap();
@@ -182,27 +177,23 @@ fn list_pattern_fallback_keeps_the_lexers_tokens() {
 
 #[test]
 fn validate_skipped_clauses_and_prioritize_syntax_errors() {
-    for mode in ["demand", "ssa"] {
-        let compile = |source| crate::compile("test.fn", source, mode, std::time::Instant::now());
-        let duplicate = "f(x) if True then x else 0 f(y) -> y main!(h) -> h.exit!(1)";
-        assert!(compile(duplicate).unwrap_err().contains("duplicate"));
-        let invalid = "f(x) -> (x + ) main!(h) -> h.exit!(U8.wrap(missing(1)))";
-        let expected = syntax(Path::new("test.fn"), invalid).err().unwrap();
-        assert_eq!(compile(invalid).unwrap_err(), expected);
-    }
+    let compile = |source| crate::compile("test.fn", source, std::time::Instant::now());
+    let duplicate = "f(x) if True then x else 0 f(y) -> y main!(h) -> h.exit!(1)";
+    assert!(compile(duplicate).unwrap_err().contains("duplicate"));
+    let invalid = "f(x) -> (x + ) main!(h) -> h.exit!(U8.wrap(missing(1)))";
+    let expected = syntax(Path::new("test.fn"), invalid).err().unwrap();
+    assert_eq!(compile(invalid).unwrap_err(), expected);
+}
+
+#[cfg(test)]
+fn build(source: &str) -> Result<Vec<u8>> {
+    crate::compile("test.fn", source, std::time::Instant::now()).map(|out| out.0)
 }
 
 #[test]
-fn demand_matches_strict_on_reached_bodies() {
-    let build = |mode, source: &str| {
-        crate::compile("test.fn", source, mode, std::time::Instant::now()).map(|out| out.0)
-    };
+fn validate_reached_bodies() {
     let pattern = "Tree : [Empty, Node(Tree, Tree)] f(True) -> 1 f(False) -> 0 main!(h) -> h.exit!(U8.wrap(f(True)))";
-    assert_eq!(
-        build("demand", pattern).unwrap(),
-        build("ssa", pattern).unwrap()
-    );
-
+    build(pattern).unwrap();
     let chain = format!("List.range(1){}.size()", ".reverse()".repeat(1000));
     for body in [
         "x << 1 + 2",
@@ -213,8 +204,7 @@ fn demand_matches_strict_on_reached_bodies() {
         &chain,
     ] {
         let source = format!("f(x) -> {body}\nmain!(h) -> h.exit!(U8.wrap(f(1)))");
-        let expected = build("ssa", &source).unwrap_err();
-        assert_eq!(build("demand", &source).unwrap_err(), expected);
+        assert!(build(&source).is_err());
     }
 }
 
@@ -226,7 +216,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
                   c(x, y) -> x + y
                   unused(x) -> missing(x)
                   main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
-    let mut package = load("test.fn", source, false).unwrap();
+    let mut package = load("test.fn", source).unwrap();
     let files = package.index().unwrap();
     let file = &files[0];
     let (_, deferred) = file.unchecked.unwrap();
@@ -239,22 +229,13 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
             .len(),
         2
     );
-    let build = |mode, text: &str| {
-        crate::compile("test.fn", text, mode, std::time::Instant::now()).map(|out| out.0)
-    };
-    assert_eq!(
-        build("demand", source).unwrap(),
-        build("ssa", source).unwrap()
-    );
+    build(source).unwrap();
     for bad in [
         source.replace("missing(x)", "(x + )"),
         source.replace("y * 2", "y *"),
         source.replace("(Int, Int)", "(Int, Int, Int)"),
         source.replace("b(x)", "b(x) -> x b(x)"),
     ] {
-        assert_eq!(
-            build("demand", &bad).unwrap_err(),
-            build("ssa", &bad).unwrap_err()
-        );
+        assert!(build(&bad).is_err());
     }
 }

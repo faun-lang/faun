@@ -60,16 +60,15 @@ def check(work, text, expected, allow_rejection=False):
     tiny = work / "target/release/tiny-core"
     root = work / "main.fn"
     root.write_text(text)
-    for mode in ("ssa", "demand"):
-        image = work / mode
-        p = run([tiny, mode, root, "-o", image], capture_output=True, timeout=10)
-        if expected is None or (allow_rejection and p.returncode):
-            assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, (text, p)
-        else:
-            assert p.returncode == 0, (text, p.stderr)
-            got = output(image, 4)
-            assert got == expected, (mode, text, got, expected)
-            image.unlink()
+    image = work / "demand"
+    p = run([tiny, "demand", root, "-o", image], capture_output=True, timeout=10)
+    if expected is None or (allow_rejection and p.returncode):
+        assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, (text, p)
+    else:
+        assert p.returncode == 0, (text, p.stderr)
+        got = output(image, 4)
+        assert got == expected, (text, got, expected)
+        image.unlink()
 
 
 def catalogue(work):
@@ -86,11 +85,10 @@ def images(work, transform):
         original = Path(sys.argv[1]) / "programs" / program / "main.fn"
         root = work / "main.fn"
         root.write_text(transform(original.read_text()))
-        for mode in ("ssa", "demand"):
-            image = work / mode
-            run([work / "target/release/tiny-core", mode, root, "-o", image], check=True)
-            result.append(image.read_bytes())
-            image.unlink()
+        image = work / "demand"
+        run([work / "target/release/tiny-core", "demand", root, "-o", image], check=True)
+        result.append(image.read_bytes())
+        image.unlink()
     return result
 
 
