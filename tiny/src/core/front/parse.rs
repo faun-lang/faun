@@ -3,7 +3,7 @@
 use super::{Arg, BOOL, Bin, DATA, Data, Def, Expr, Front, INT, Value};
 use crate::{
     Inst,
-    check::{FLAGS, U64},
+    check::{F64, FLAGS, U64},
     lower,
 };
 use faun_syntax::lex::Kind::{
@@ -223,18 +223,27 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     #[inline]
     fn atom(&mut self, next: u16) -> Option<Value> {
         Some(match self.kind() {
-            Number | Minus => {
-                let text = if self.take(Minus).is_some() {
-                    let start = self.frame.at - 1;
-                    self.take(Number)?;
-                    self.frame.file.text(start, self.frame.at)
+            Number | Minus | Kind::Decimal => {
+                let start = self.frame.at;
+                self.take(Minus);
+                if DIRECT && self.take(Kind::Decimal).is_some() {
+                    let n = self
+                        .frame
+                        .file
+                        .text(start, self.frame.at)
+                        .parse::<f64>()
+                        .ok()?;
+                    (self.emit(Expr::Num(n.to_bits().cast_signed())), F64)
                 } else {
-                    self.take(Number)?
-                };
-                let Ok(n) = text.parse() else {
-                    return self.types.fail("expected a decimal integer literal");
-                };
-                (self.emit(Expr::Num(n)), INT)
+                    self.take(Number)?;
+                    let text = self.frame.file.text(start, self.frame.at);
+                    if let Some(hex) = text.strip_prefix("0x") {
+                        let n = u64::from_str_radix(hex, 16).ok()?;
+                        (self.emit(Expr::Num(n.cast_signed())), U64)
+                    } else {
+                        (self.emit(Expr::Num(text.parse().ok()?)), INT)
+                    }
+                }
             }
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
@@ -488,6 +497,24 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             self.end_args()?;
             return Some((v, crate::check::FOUND));
         }
+        if DIRECT && matches!(tag, "F64" | "Int" | "U8") {
+            self.take(Dot)?;
+            let method = self.take(Ident)?;
+            self.take(CallParen)?;
+            let a = self.expr(0, next)?;
+            self.end_args()?;
+            if (tag, method) == ("U8", "wrap") {
+                return self.wrap_byte(a);
+            }
+            self.types.unify(a.1, INT)?;
+            return match (tag, method) {
+                ("Int", "of_nat") => Some(a),
+                ("F64", "round_of_nat" | "round_of_int") => {
+                    Some((self.emit(Expr::Binary(Bin::Float, a.0, a.0)), F64))
+                }
+                _ => None,
+            };
+        }
         if tag == "U64" {
             self.method(Ident, "wrap")?;
             let v = self.typed(INT, next)?;
@@ -501,6 +528,35 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         (tag == data.node).then_some(())?;
         self.take(CallParen)?;
         self.node(data, next)
+    }
+
+    pub(super) fn wrap_byte(&mut self, (v, t): Value) -> Option<Value> {
+        self.types.common(t, U64)?;
+        let mask = self.emit(Expr::Num(255));
+        Some((self.emit(Expr::Binary(Bin::And, v, mask)), INT))
+    }
+
+    pub(super) fn numeric_method(&mut self, (v, t): Value, next: u16) -> Option<Value> {
+        self.take(Dot)?;
+        let op = self.take(Ident)?;
+        self.take(CallParen)?;
+        let ty = self.types.root(t);
+        let result = match op {
+            "to_nat" if matches!(ty, U64 | INT) => (v, INT),
+            "sqrt" if ty == F64 => (self.emit(Expr::Binary(Bin::Sqrt, v, v)), F64),
+            "min" | "max" => {
+                let (b, u) = self.expr(0, next)?;
+                let cmp = if op == "max" { Bin::Gt } else { Bin::Lt };
+                let (test, _) = self.types.binary(cmp, ty, u)?;
+                let cond = self.emit(Expr::Binary(test, v, b));
+                let yes = self.start();
+                let no = self.start();
+                self.join(cond, yes, (v, t), no, (b, u))?
+            }
+            _ => return None,
+        };
+        self.end_args()?;
+        Some(result)
     }
 
     fn node(&mut self, data: Data<'a>, next: u16) -> Option<Value> {
@@ -564,6 +620,11 @@ const fn operator(k: Kind) -> Option<(u8, Option<Bin>)> {
         Le => (3, Some(Bin::Le)),
         Gt => (3, Some(Bin::Gt)),
         Ge => (3, Some(Bin::Ge)),
+        Kind::Caret => (1, Some(Bin::Xor)),
+        Kind::Shl => (4, Some(Bin::Shl)),
+        Kind::Shr => (4, Some(Bin::Shr)),
+        Kind::Slash => (5, Some(Bin::Div)),
+        Kind::Percent => (5, Some(Bin::Rem)),
         Plus => (4, Some(Bin::Add)),
         Minus => (4, Some(Bin::Sub)),
         Star => (5, Some(Bin::Mul)),

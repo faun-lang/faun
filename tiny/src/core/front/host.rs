@@ -3,7 +3,7 @@
 use super::{Front, INT, Value};
 use crate::Inst;
 use crate::check::U64;
-use crate::native::{ARG_NAT, PRINT_INT, PRINT_NAT, PRINT_TEXT};
+use crate::native::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT};
 use faun_syntax::lex::Kind::{
     Bar, Dot, Ident, InterpolationEnd, InterpolationStart, LBrace, LParen, RBrace, RParen, StrEnd,
     StrStart, StrText, TypeIdent,
@@ -21,27 +21,49 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         if group {
             self.bindings(128)?;
         }
-        self.take(StrStart)?;
-        while self.take(StrEnd).is_none() {
-            if let Some(text) = self.take(StrText) {
-                self.write(&faun_syntax::literal::decode_text(text).ok()?);
-            } else {
-                self.take(InterpolationStart)?;
-                let (v, t) = self.expr(0, 128)?;
-                let print = if self.types.root(t) == U64 {
-                    PRINT_NAT
+        if self.kind() != StrStart {
+            let v = self.typed(F64, 128)?;
+            self.print_fixed(v)?;
+        } else {
+            self.take(StrStart)?;
+            while self.take(StrEnd).is_none() {
+                if let Some(text) = self.take(StrText) {
+                    self.write(&faun_syntax::literal::decode_text(text).ok()?);
                 } else {
-                    self.types.unify(t, INT)?;
-                    PRINT_INT
-                };
-                self.take(InterpolationEnd)?;
-                self.ssa.bind(Inst::Call(print, vec![v]));
+                    self.take(InterpolationStart)?;
+                    let (v, t) = self.expr(0, 128)?;
+                    if self.types.root(t) == F64 {
+                        self.print_fixed(v)?;
+                        self.take(InterpolationEnd)?;
+                        continue;
+                    }
+                    let print = if self.types.root(t) == U64 {
+                        PRINT_NAT
+                    } else {
+                        self.types.unify(t, INT)?;
+                        PRINT_INT
+                    };
+                    self.take(InterpolationEnd)?;
+                    self.ssa.bind(Inst::Call(print, vec![v]));
+                }
             }
         }
         if group {
             self.take(RParen)?;
         }
         self.write("\n");
+        Some(())
+    }
+
+    fn print_fixed(&mut self, v: usize) -> Option<()> {
+        self.method(Ident, "to_fixed")?;
+        let digits = self
+            .take(faun_syntax::lex::Kind::Number)?
+            .parse::<u8>()
+            .ok()?;
+        self.end_args()?;
+        let places = self.ssa.bind(Inst::Num(i64::from(digits)));
+        self.ssa.bind(Inst::Call(PRINT_FIXED, vec![v, places]));
         Some(())
     }
 
