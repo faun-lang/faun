@@ -168,14 +168,14 @@ fn build(inputs: &[String], path: &str) -> Result<(), Box<dyn std::error::Error>
         read(inputs)?.join("\n")
     };
     let read = start.elapsed();
-    let (image, count, [parsed, checked, lowered]) = compile(root, &text, start)?;
+    let (mut image, count, [parsed, checked, lowered]) = compile(root, &text, start)?;
     let compiled = start.elapsed();
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o755)
         .open(path)?
-        .write_all(&image)?;
+        .write_all(image.written())?;
     let written = start.elapsed();
     if env::var_os("TINY_TIME").is_some() {
         eprintln!(
@@ -192,7 +192,7 @@ fn build(inputs: &[String], path: &str) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
-type Output = (Vec<u8>, usize, [Duration; 3]);
+type Output = (native::Image, usize, [Duration; 3]);
 
 fn compile(root: &str, text: &str, start: Instant) -> Result<Output, String> {
     let package = modules::load(root, text)?;
@@ -246,7 +246,7 @@ fn checked(files: &[index::Index<'_>], result: Result<Vec<u32>, String>) -> Resu
 
 fn emit(files: &[index::Index<'_>], start: Instant) -> Result<Output, String> {
     let parsed = start.elapsed();
-    let mut code = native::Code::new();
+    let mut code = native::Code::new(files[0].source.len());
     checked(files, front::check(files, &mut |id, f| code.push(id, f)))?;
     let done = start.elapsed();
     let count = code.count();
