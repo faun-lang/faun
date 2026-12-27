@@ -291,12 +291,30 @@ impl Lexer<'_> {
         kind
     }
 
+    // Each bit marks one byte of an identifier. A fixed-width loop lets LLVM
+    // compare all 16 bytes at once. Scan the final short slice one byte at a time.
+    #[inline]
+    fn eat_word(&mut self) {
+        while let Some(chunk) = self.source.as_bytes()[self.at..].first_chunk::<16>() {
+            let mut mask = 0_u16;
+            for (i, &byte) in chunk.iter().enumerate() {
+                mask |= u16::from(is_word_byte(byte)) << i;
+            }
+            let n = index(mask.trailing_ones());
+            self.at += n;
+            if n < 16 {
+                return;
+            }
+        }
+        self.eat_while(is_word_byte);
+    }
+
     /// Reads a keyword, a name or a type identifier.
     #[inline]
     fn word(&mut self, first: u8) -> Kind {
         let start = self.at;
         self.at += 1;
-        self.eat_while(is_word_byte);
+        self.eat_word();
         if first.is_ascii_uppercase() {
             return Kind::TypeIdent;
         }
@@ -422,21 +440,9 @@ const fn is_in_line(byte: u8) -> bool {
     !matches!(byte, b'\n' | b'\r')
 }
 
-/// Whether the byte can be in a name. The table is faster than comparisons.
-fn is_word_byte(byte: u8) -> bool {
-    WORD[usize::from(byte)]
+const fn is_word_byte(byte: u8) -> bool {
+    (byte | 0x20).is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
 }
-
-static WORD: [bool; 256] = {
-    let mut word = [false; 256];
-    let mut byte = 0;
-    while byte < word.len() {
-        // `0`–`9`, `A`–`Z`, `_` and `a`–`z`.
-        word[byte] = matches!(byte, 48..=57 | 65..=90 | 95 | 97..=122);
-        byte += 1;
-    }
-    word
-};
 
 #[cfg(test)]
 mod tests {
@@ -445,6 +451,21 @@ mod tests {
 
     fn kinds(src: &str) -> Vec<Kind> {
         lex(src).unwrap().into_iter().map(|t| t.kind).collect()
+    }
+
+    #[test]
+    fn names_end_at_any_byte_of_a_chunk() {
+        for length in 1..=49 {
+            let name = "x".repeat(length);
+            let effect = format!("{name}!");
+            let input = format!("{name}!=0 {effect}() {name}");
+            let tokens = lex(&input).unwrap();
+            assert_eq!(tokens[0].text(&input), name);
+            assert_eq!(tokens[1].kind, Kind::Ne);
+            assert_eq!(tokens[3].text(&input), effect);
+            assert_eq!(tokens[4].kind, Kind::CallParen);
+            assert_eq!(tokens[6].text(&input), name);
+        }
     }
 
     #[test]
