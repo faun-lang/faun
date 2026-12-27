@@ -44,9 +44,17 @@ pub(crate) const MAX_STEPS: usize = 16;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Step {
     Param(u8),
-    LessEqual,
+    Num(i64),
+    Add,
     Subtract,
+    NaturalSubtract,
+    Multiply,
+    Equal,
+    Less,
+    LessEqual,
     Choose,
+    AsNat,
+    AsBool,
 }
 
 // The list component of a traversal result. A filter may shorten a

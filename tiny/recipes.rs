@@ -1,34 +1,6 @@
-use crate::facts::{Op, Step};
-use faun_syntax::ast::{self, ExprKind as E, Pattern, Type};
-
-// Primitives and compound operations with a dedicated implementation.
-// Recursive list and natural operations go through structural matching first.
-pub(crate) fn primitive(owner: &str, name: &str) -> Option<Op> {
-    use Op::*;
-    Some(match (owner, name) {
-        ("List", "range") => Range,
-        ("List", "repeat") => Repeat,
-        ("List", "get") => Get,
-        ("List", "first") => First,
-        ("List", "last") => Last,
-        ("List", "count") => Count,
-        ("List", "with_index") => WithIndex,
-        ("List", "flat_map") => FlatMap,
-        ("List", "sum") => Sum,
-        ("List", "try_each!") => TryEach,
-        ("List", "all") => All,
-        ("U64" | "U8", "wrap") => Wrap,
-        ("U64", "min") => Min,
-        ("U64", "max") => Max,
-        ("Int", "of_nat") => OfNat,
-        ("F64", "round_of_nat" | "round_of_int") => Round,
-        ("F64", "sqrt") => Sqrt,
-        ("Bool", "select") => Select,
-        ("Bool", "to_nat") => BoolToNat,
-        ("U64" | "U8", "to_nat") => ToNat,
-        _ => return None,
-    })
-}
+//! Compile short, total library expressions while the syntax tree is available.
+use crate::facts::{MAX_STEPS, Step};
+use faun_syntax::ast::{self, BinaryOp as B, ExprKind as E, Pattern, Type};
 
 pub(crate) fn compile(
     owner: &str,
@@ -36,79 +8,175 @@ pub(crate) fn compile(
     tree: &ast::Tree,
     clauses: &[ast::Clause],
     signature: Option<ast::SignatureDecl>,
+    select: impl Fn(&str) -> bool,
 ) -> Vec<Step> {
-    let mut code = vec![];
-    let [c] = clauses else { return code };
-    let Some(sig) = signature else { return code };
-    let same = |id| matches!(tree[id],Type::Named{name,arguments,..} if arguments.is_empty() && name.text(text)==owner);
-    if !matches!(owner, "Nat" | "Int" | "U64" | "F64")
+    let named = |id, ty| matches!(tree[id], Type::Named{name,arguments,..} if arguments.is_empty() && name.text(text)==ty);
+    let Some(sig) = signature else { return vec![] };
+    let params = &tree[sig.ty.parameters];
+    if !matches!(owner, "Nat" | "Int" | "U64" | "F64" | "Bool")
         || sig.ty.arrow() != ast::Arrow::Pure
         || !sig.constraints.is_empty()
-        || !same(sig.ty.result)
-        || sig.ty.parameters.len() != c.patterns.len()
-        || !tree[sig.ty.parameters].iter().all(|&t| same(t))
-        || !c.results.guarded.is_empty()
-        || !(1..=2).contains(&c.patterns.len())
+        || !(1..=2).contains(&params.len())
+        || !params.iter().all(|&t| named(t, owner))
+        || clauses
+            .iter()
+            .any(|c| c.patterns.len() != params.len() || !c.results.guarded.is_empty())
     {
-        return code;
+        return vec![];
     }
+    let result = sig.ty.result;
+    let ret = if named(result, owner) {
+        owner
+    } else if named(result, "Bool") {
+        "Bool"
+    } else if owner == "Bool" && named(result, "Nat") {
+        if params.len() == 1 && clauses.len() == 2 {
+            return bool_cases(text, tree, clauses).unwrap_or_default();
+        }
+        "Nat"
+    } else {
+        return vec![];
+    };
+    let [c] = clauses else { return vec![] };
     let params = &tree[c.patterns];
+    if !params
+        .iter()
+        .all(|&p| matches!(tree[p], Pattern::Bind(_) | Pattern::Wild(_)))
+    {
+        return vec![];
+    }
+    if let [a, b] = params
+        && let (Pattern::Bind(x), Pattern::Bind(y)) = (tree[*a], tree[*b])
+        && x.text(text) == y.text(text)
+    {
+        return vec![];
+    }
+    let mut recipe = Recipe {
+        text,
+        tree,
+        owner,
+        params,
+        select: &select,
+        code: vec![],
+    };
     if c.results
         .otherwise
-        .and_then(|id| expression(text, tree, params, id, false, &mut code))
+        .and_then(|id| recipe.emit(id, ret))
         .is_none()
     {
-        code.clear();
+        return vec![];
     }
-    code
+    if ret != owner {
+        recipe.code.push(if ret == "Bool" {
+            Step::AsBool
+        } else {
+            Step::AsNat
+        });
+    }
+    recipe.code
 }
 
-fn expression(
-    text: &str,
-    tree: &ast::Tree,
-    params: &[ast::PatternId],
-    id: ast::ExprId,
-    boolean: bool,
-    out: &mut Vec<Step>,
-) -> Option<()> {
-    use ast::BinaryOp::{LessEqual, Subtract};
-    let mut emit = |id, b| expression(text, tree, params, id, b, out);
-    let step = match tree[tree.bare(id)].kind {
-        E::Name(n) if !boolean => {
-            let i = params
-                .iter()
-                .position(|&p| matches!(tree[p],Pattern::Bind(x) if x.text(text)==n.text(text)))?;
-            Step::Param(u8::try_from(i).ok()?)
-        }
-        E::Binary { op, left, right } => {
-            let step = match (boolean, op) {
-                (true, LessEqual) => Step::LessEqual,
-                (false, Subtract) => Step::Subtract,
-                _ => return None,
-            };
-            emit(left, false)?;
-            emit(right, false)?;
-            step
-        }
-        E::If { condition, yes, no } if !boolean => {
-            emit(condition, true)?;
-            emit(yes, false)?;
-            emit(no, false)?;
-            Step::Choose
-        }
-        E::Method {
-            receiver,
+fn bool_cases(text: &str, tree: &ast::Tree, clauses: &[ast::Clause]) -> Option<Vec<Step>> {
+    let mut values = [None; 2];
+    for c in clauses {
+        let Pattern::Constructor {
+            qualifier: None,
             name,
-            arguments,
-        } if !boolean && name.text(text) == "select" && arguments.len() == 2 => {
-            emit(receiver, true)?;
-            for &a in &tree[arguments] {
-                emit(a, false)?;
-            }
-            Step::Choose
-        }
-        _ => return None,
+            fields,
+            ..
+        } = tree[tree[c.patterns][0]]
+        else {
+            return None;
+        };
+        let index = match name.text(text) {
+            "False" => 0,
+            "True" => 1,
+            _ => return None,
+        };
+        let E::Number(n) = tree[tree.bare(c.results.otherwise?)].kind else {
+            return None;
+        };
+        fields.is_empty().then_some(())?;
+        values[index] = Some(n.text(text).parse().ok()?);
+    }
+    let [Some(no), Some(yes)] = values else {
+        return None;
     };
-    out.push(step);
-    (out.len() <= crate::facts::MAX_STEPS).then_some(())
+    let mut code = vec![Step::Param(0)];
+    if (no, yes) != (0, 1) {
+        code.extend([Step::Num(yes), Step::Num(no), Step::Choose]);
+    }
+    code.push(Step::AsNat);
+    Some(code)
+}
+
+struct Recipe<'a> {
+    text: &'a str,
+    tree: &'a ast::Tree,
+    owner: &'a str,
+    params: &'a [ast::PatternId],
+    select: &'a dyn Fn(&str) -> bool,
+    code: Vec<Step>,
+}
+
+impl Recipe<'_> {
+    fn emit(&mut self, id: ast::ExprId, expected: &str) -> Option<()> {
+        let (text, tree, owner) = (self.text, self.tree, self.owner);
+        let step = match tree[tree.bare(id)].kind {
+            E::Name(n) if expected == "Bool" && matches!(n.text(text), "True" | "False") => {
+                Step::Num(i64::from(n.text(text) == "True"))
+            }
+            E::Name(n) if expected == owner => {
+                let i = self.params.iter().position(
+                    |&p| matches!(tree[p],Pattern::Bind(x) if x.text(text)==n.text(text)),
+                )?;
+                Step::Param(u8::try_from(i).ok()?)
+            }
+            E::Number(n) => Step::Num(match expected {
+                "U64" => u64::from_str_radix(n.digits(text), n.radix(text))
+                    .ok()?
+                    .cast_signed(),
+                "Nat" | "Int" => i64::from_str_radix(n.digits(text), n.radix(text)).ok()?,
+                "F64" => n.text(text).parse::<f64>().ok()?.to_bits().cast_signed(),
+                _ => return None,
+            }),
+            E::Binary { op, left, right } => {
+                let step = match (expected, op) {
+                    ("Bool", B::Equal) => Step::Equal,
+                    ("Bool", B::Less) if owner != "Bool" => Step::Less,
+                    ("Bool", B::LessEqual) if owner != "Bool" => Step::LessEqual,
+                    ("Bool", _) => return None,
+                    _ if expected != owner => return None,
+                    (_, B::Add) => Step::Add,
+                    ("Nat", B::Subtract) => Step::NaturalSubtract,
+                    (_, B::Subtract) => Step::Subtract,
+                    (_, B::Multiply) => Step::Multiply,
+                    _ => return None,
+                };
+                self.emit(left, owner)?;
+                self.emit(right, owner)?;
+                step
+            }
+            E::If { condition, yes, no } => {
+                self.emit(condition, "Bool")?;
+                self.emit(yes, expected)?;
+                self.emit(no, expected)?;
+                Step::Choose
+            }
+            E::Method {
+                receiver,
+                name,
+                arguments,
+            } if (self.select)(name.text(text)) && arguments.len() == 2 => {
+                self.emit(receiver, "Bool")?;
+                for &a in &tree[arguments] {
+                    self.emit(a, expected)?;
+                }
+                Step::Choose
+            }
+            _ => return None,
+        };
+        self.code.push(step);
+        (self.code.len() <= MAX_STEPS).then_some(())
+    }
 }
