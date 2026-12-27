@@ -1,5 +1,4 @@
-mod direct;
-mod structured;
+mod fusion;
 
 use super::{Bin, Block, End, Expr, Fun, Inst, Module, Ssa};
 
@@ -27,7 +26,11 @@ pub(crate) fn lower(module: &Module<'_>, fun: &Fun<'_>, barb: bool) -> Ssa {
 }
 
 trait Build: Sized {
-    fn sum(&mut self, module: &Module<'_>, input: usize) -> usize;
+    fn fold(
+        &mut self,
+        source: Source,
+        body: impl FnOnce(&mut Self, usize, usize) -> usize,
+    ) -> usize;
     fn bind(&mut self, inst: Inst) -> usize;
     fn branch(&mut self, test: usize, arm: impl FnMut(&mut Self, bool) -> usize) -> usize;
 }
@@ -40,7 +43,7 @@ fn expression(
 ) -> usize {
     let mut emit = |id| expression(module, id, out, element);
     let inst = match &module.exprs[id] {
-        Expr::Sum(input) => return out.sum(module, *input),
+        Expr::Sum(input) => return fusion::sum(module, *input, out),
         Expr::Element => return element.expect("inside a list callback"),
         Expr::Literal(data) => Inst::Literal(data.clone()),
         Expr::Range(limit) => return emit(*limit),
@@ -64,7 +67,7 @@ fn expression(
 // A match contains two consecutive bodies, each ending in Return. Each let
 // binds the next atom. A match binds its result after both nested bodies.
 enum Term {
-    Sum(Box<structured::Plan>),
+    Fold(Source),
     Let(Inst),
     Match(usize),
     Return(usize),
@@ -76,8 +79,18 @@ struct Barb {
 }
 
 impl Build for Barb {
-    fn sum(&mut self, module: &Module<'_>, input: usize) -> usize {
-        structured::prepare(module, input, self)
+    fn fold(
+        &mut self,
+        source: Source,
+        body: impl FnOnce(&mut Self, usize, usize) -> usize,
+    ) -> usize {
+        let ids = Fold::new(self.next, source);
+        self.terms.push(Term::Fold(source));
+        self.next = ids.body_start;
+        let result = body(self, ids.item, ids.acc);
+        self.terms.push(Term::Return(result));
+        self.next = ids.end(self.next);
+        ids.acc
     }
 
     fn bind(&mut self, inst: Inst) -> usize {
@@ -100,10 +113,7 @@ impl Build for Barb {
 fn body(terms: &mut impl Iterator<Item = Term>, ssa: &mut Ssa) -> usize {
     loop {
         match terms.next().expect("a Barb body ends in Return") {
-            Term::Sum(plan) => {
-                structured::emit(*plan, ssa);
-                continue;
-            }
+            Term::Fold(source) => ssa.fold(source, |out, _, _| body(terms, out)),
             Term::Let(inst) => ssa.bind(inst),
             Term::Match(test) => ssa.branch(test, |out, _| body(terms, out)),
             Term::Return(result) => return result,
@@ -145,6 +155,21 @@ impl Fold {
 }
 
 impl Ssa {
+    fn start(&mut self, param: Option<usize>) -> usize {
+        self.blocks.push(Block {
+            param,
+            code: vec![],
+            end: End::Return(0),
+        });
+        self.blocks.len() - 1
+    }
+
+    fn current(&mut self) -> &mut Block {
+        self.blocks.last_mut().unwrap()
+    }
+}
+
+impl Build for Ssa {
     fn fold(
         &mut self,
         source: Source,
@@ -176,25 +201,6 @@ impl Ssa {
         let done = self.start(None);
         self.blocks[header].end = End::Branch(test, work, done);
         ids.acc
-    }
-
-    fn start(&mut self, param: Option<usize>) -> usize {
-        self.blocks.push(Block {
-            param,
-            code: vec![],
-            end: End::Return(0),
-        });
-        self.blocks.len() - 1
-    }
-
-    fn current(&mut self) -> &mut Block {
-        self.blocks.last_mut().unwrap()
-    }
-}
-
-impl Build for Ssa {
-    fn sum(&mut self, module: &Module<'_>, input: usize) -> usize {
-        direct::sum(module, input, self)
     }
 
     fn bind(&mut self, inst: Inst) -> usize {

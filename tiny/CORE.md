@@ -151,17 +151,19 @@ with duplicates, zeroes and negative numbers.
 result(xs) -> xs.keep_if(|x| x > 0).map(|x| x * 2).sum()
 ```
 
-Both frontends recognize these methods by name. The checker records each
+The shared frontend recognizes these methods by name. The checker records each
 operation and its callback in the resolved tree. A range travels as its
 exclusive bound. A literal list travels as a pointer to a length and signed
 words in the read-only image. Calls with different representations get
 separate instances of the same function.
 
-- `front-ssa` walks from the sum back to the source and emits the operations
-  in source order inside the loop. Each filter branches around the rest.
-- `front-barb` records the callbacks as structured terms. It substitutes
-  each map's result for the next element, turns each filter into a match
-  and lowers the resulting body to SSA.
+[The fusion routine](src/core/lower/fusion.rs) walks from the sum back to
+the source, then visits callbacks in source order. A map substitutes its
+result for the next element. A filter branches around the remaining work.
+
+- `front-ssa` emits SSA blocks directly as it visits the callbacks.
+- `front-barb` records a fold, bindings, matches and returns first. A second
+  walk translates those structured terms to SSA.
 
 Both use the same loop builder. Two block parameters carry the index and
 running sum. A failed test passes the old sum to the next iteration.

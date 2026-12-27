@@ -1,9 +1,9 @@
 //! Compile a chain of maps and filters to one loop over a range or a literal list.
 
 use super::{Build, Source, expression};
-use crate::{Bin, Expr, Inst, Module, Ssa};
+use crate::{Bin, Expr, Inst, Module};
 
-pub(super) fn sum(module: &Module<'_>, mut input: usize, out: &mut Ssa) -> usize {
+pub(super) fn sum(module: &Module<'_>, mut input: usize, out: &mut impl Build) -> usize {
     // Walk from the sum to the source. The last step collected runs first.
     let mut steps = Vec::new();
     while let step @ (Expr::Map(source, _) | Expr::Filter(source, _)) = &module.exprs[input] {
@@ -22,7 +22,7 @@ pub(super) fn sum(module: &Module<'_>, mut input: usize, out: &mut Ssa) -> usize
 fn accumulate(
     module: &Module<'_>,
     mut steps: &[&Expr<'_>],
-    out: &mut Ssa,
+    out: &mut impl Build,
     mut item: usize,
     acc: usize,
 ) -> usize {
