@@ -96,8 +96,8 @@ int main(int argc, char **argv) {
 """
 
 
-def measure(args, command, status, building=False, stdout=b""):
-    result = subprocess.run([args.timer, *command], capture_output=True)
+def measure(args, command, status, building=False, stdout=b"", data=None):
+    result = subprocess.run([args.timer, *command], input=data, capture_output=True)
     lines = result.stderr.splitlines()
     if result.returncode or not lines or (not building and (len(lines) != 1 or result.stdout != stdout)):
         raise ValueError(command, result)

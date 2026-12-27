@@ -1,6 +1,8 @@
 """Check full syntax and native output against unchanged faun-lang/benchmarks inputs."""
 import argparse
+import io
 import os
+import runpy
 import re
 import tomllib
 from pathlib import Path
@@ -11,8 +13,8 @@ from tempfile import TemporaryDirectory
 from adt import MEASURE, measure, order
 
 
-def execute(image, *args, timeout=120):
-    p = run([image, *args], capture_output=True, timeout=timeout, check=True)
+def execute(image, *args, timeout=120, data=None):
+    p = run([image, *args], input=data, capture_output=True, timeout=timeout, check=True)
     assert not p.stderr, p
     return p.stdout
 
@@ -43,10 +45,22 @@ def check(args, folder):
     source = folder / "main.fn"
     name = folder.name
     settings = tomllib.loads((folder / "program.toml").read_text())
-    assert "input" not in settings, "stdin generator required"
+    generator = None
+    if "input" in settings:
+        generator = runpy.run_path(str(args.repo / "inputs.py"))["GENERATORS"][settings["input"]]
+
+    def invocation(test):
+        if not generator:
+            return test, None
+        buf = io.BytesIO()
+        generator(int(test[0]), buf)
+        return (), buf.getvalue()
+
     check_arg = str(settings["check"])
     expected = (folder / "expected.out").read_bytes()
     tests = [(str(i),) for i in range(16)] + [("+007",)]
+    if generator:
+        tests[-1] = ("17",)
     if name in ("fibonacci", "primes"):
         tests += [(), ("",), ("abc",), ("+",), ("-2",), ("12x",)]
     size = str(args.size if args.size is not None else settings["full" if args.full else "check"])
@@ -54,22 +68,24 @@ def check(args, folder):
         os.environ["FAUN_CACHE"] = str(Path(work) / "cache")
         baseline = Path(work) / "stock"
         run([args.stock, "build", source, "-o", baseline], check=True)
-        assert execute(baseline, check_arg) == expected
-        if size != check_arg:
-            tests.append((size,))
-        outputs = {test: execute(baseline, *test, timeout=args.timeout) for test in tests}
-        outputs[(check_arg,)] = expected
         image = Path(work) / "demand"
         run([args.tiny, "demand", source, "-o", image], check=True)
-        for test, output in outputs.items():
-            actual = execute(image, *test, timeout=args.timeout)
-            assert actual == output, (name, "demand", test, actual, output)
-        print(name, "demand", len(outputs), "outputs match")
+        samples = dict.fromkeys([*tests, (check_arg,), (size,)])
+        for test in samples:
+            argv, data = invocation(test)
+            output = execute(baseline, *argv, data=data, timeout=args.timeout)
+            if test == (check_arg,):
+                assert output == expected
+            actual = execute(image, *argv, data=data, timeout=args.timeout)
+            assert actual == output, (name, "demand", test, actual[:256], output[:256])
+            if args.runs and test == (size,):
+                timed = argv, data, output
+        print(name, "demand", len(samples), "outputs match")
         if args.runs:
-            time_program(args, source, size, outputs[(size,)])
+            time_program(args, source, size, *timed)
 
 
-def time_program(args, source, size, expected):
+def time_program(args, source, size, argv, data, expected):
     modes = ("stock", "demand")
     builds = {mode: [] for mode in modes}
     runs = {mode: [] for mode in modes}
@@ -80,7 +96,7 @@ def time_program(args, source, size, expected):
                 os.environ["FAUN_CACHE"] = str(Path(work) / "cache")
                 cmd = [args.stock, "build"] if mode == "stock" else [args.tiny, mode]
                 builds[mode].append(measure(args, [*cmd, source, "-o", image], 0, building=True)[0])
-                runs[mode].append(measure(args, [image, size], 0, stdout=expected)[0])
+                runs[mode].append(measure(args, [image, *argv], 0, stdout=expected, data=data)[0])
     for mode in modes:
         print(f"{source.parent.name} {size} {mode} compile {median(builds[mode])/1e6:.3f} ms "
               f"run {median(runs[mode])/1e6:.3f} ms ({median(runs[mode])/median(runs['stock']):.2f}x)")
@@ -148,7 +164,7 @@ if __name__ == "__main__":
     parser.add_argument("tiny", type=Path)
     parser.add_argument("repo", type=Path)
     parser.add_argument("--programs", nargs="+", default=[
-        "quicksort", "varint", "fibonacci", "primes", "blur", "iterators", "jacobi-2d", "matmul", "spectral-norm", "mandelbrot", "nl-means", "particles", "bilateral-grid",
+        "quicksort", "varint", "fibonacci", "primes", "blur", "iterators", "jacobi-2d", "matmul", "spectral-norm", "mandelbrot", "nl-means", "particles", "bilateral-grid", "run-length", "edit-distance",
     ])
     parser.add_argument("--census", action="store_true", help="list first errors and stop")
     parser.add_argument("--runs", type=int, default=0, help="time fresh builds and runs on one CPU")

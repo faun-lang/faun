@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from lists import output, source
 
 methods = "range get map sum select from_utf8 try_map ok_or times size wrap".split()
-types = "List Nil Cons Nat Zero Succ Bool True False Int Pos NegSucc U8 U64 F64 Result Ok Error Host Stdout".split()
+types = "List Nil Cons Nat Zero Succ Bool True False Int Pos NegSucc U8 U64 F64 Result Ok Error Host Stdout Stdin Str".split()
 program = source('''xs = List.range(n).map(|x| x + 1)
   head = xs.first().ok_or(0)
   selected = (n > 3).select(9, 8)
@@ -81,7 +81,7 @@ def images(work, transform):
     if len(sys.argv) == 1:
         return []
     result = []
-    for program in "fibonacci primes iterators matmul jacobi-2d spectral-norm blur mandelbrot quicksort varint nl-means particles bilateral-grid".split():
+    for program in "fibonacci primes iterators matmul jacobi-2d spectral-norm blur mandelbrot quicksort varint nl-means particles bilateral-grid run-length edit-distance".split():
         original = Path(sys.argv[1]) / "programs" / program / "main.fn"
         root = work / "main.fn"
         root.write_text(transform(original.read_text()))
