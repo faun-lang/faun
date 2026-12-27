@@ -38,7 +38,10 @@ Both check unused syntax and skip type checking unused definitions.
 3. The checker reads the tokens of each reachable body and emits SSA.
    A failed guard can continue into the next clause, which binds its own
    names to the same arguments. Branches pass values to a join.
-4. The compiler emits each function into a private ELF image and reuses
+4. As the checker reads a list pipeline it builds one SSA loop. Before
+   inserting ownership operations it can also summarize a recursive
+   function or rewrite calls using summaries of its callees.
+5. The compiler emits each function into a private ELF image and reuses
    the SSA storage. It finishes any outstanding type checks, patches
    calls and writes the executable.
 
@@ -74,10 +77,9 @@ checks all the syntax so the first syntax error takes priority.
 Blocks with bindings, lambdas, strings, some patterns and some operators
 still require a tree for their definition. The compiler uses full syntax
 indexing when it cannot identify boundaries, including some files with
-list patterns or type declarations. On direct emission failure, `demand`
-can retry with the same index through `front-stream` for list and recursive
-reader fusion. Strict SSA disables this retry. The experimental `grammar`
-command has been retired.
+list patterns or type declarations. Both modes use the same SSA builder and
+native emitter. There is no expression IR between the checker and SSA,
+and a failed check ends the build after syntax diagnostics.
 
 ### What stays live
 
@@ -152,7 +154,7 @@ the optimization available. Changing the step to two disables it.
 Set `TINY_NO_RECOGNITION=1` to exercise ordinary lowering for the
 nine user and library traversals tested below, plus library range,
 repeat, count, all, append, times and select. The switch also disables
-the demand retry through `front-stream`. It leaves required representation,
+recursive summaries and fusion. It leaves required representation,
 host and primitive operations enabled. Some methods still need a specific
 implementation, including indexed access followed by `ok_or`, Boolean
 arrays, flattening and sums over a generic zero. The ordinary path can
@@ -259,8 +261,8 @@ write a list of bytes to standard output.
 A range travels as its exclusive bound. Other numeric lists use a length
 and one machine word per element. The checker expands callbacks into the
 loop body for `map`, `map2`, `keep_if`, `fold`, `running_fold`,
-`flat_map`, `map_with_state`, `count`, `any`, `all` and `times`. A map can share
-a loop with one filter and further maps. A `get`, `first` or `last` followed
+`flat_map`, `map_with_state`, `count`, `any`, `all` and `times`. Maps and filters can
+share a loop with each other and a final sum. A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 
 A local pair names two SSA values. The loop header takes both along with
@@ -304,10 +306,8 @@ bounds check per store.
 
 ### Workers and measurement
 
-`TINY_JOBS` ranges from 1 (default) to 64. The direct path and
-`front-stream` are serial. The `parse` benchmark distributes whole files
-among workers. `front-ssa` can distribute lowering for at least 256
-reachable functions. Results keep source order.
+Native builds use one thread. The `parse` benchmark can distribute whole
+files among workers. `TINY_JOBS` ranges from 1 (default) to 64.
 
 ```sh
 cargo build --locked --release -p faun-tiny --bin syntax-bench
@@ -341,15 +341,13 @@ scheduling unchanged.
 
 ## Demand-driven specialization
 
-Two schedules retain expressions for fusion. In `front-ssa` the compiler
-checks all reachable functions, then lowers them to SSA and emits code.
-In `front-stream` it lowers and emits each specialization as soon as the
-body checks.
+Both commands check the specializations reachable from the entry point.
+The choice of command affects how much syntax the loader parses up front.
 
 ```sh
 cargo build --release --locked -p faun -p faun-tiny --features faun-tiny/barb
 out=$(mktemp -d)
-TINY_TIME=1 target/release/tiny-core front-ssa tiny/semantic/main.fn -o "$out/example"
+TINY_TIME=1 target/release/tiny-core demand tiny/semantic/main.fn -o "$out/example"
 python3 tiny/semantic.py target/release/faun target/release/tiny-core
 target/release/semantic-bench tiny/semantic/main.fn
 ```
@@ -374,12 +372,6 @@ All loaded files have their imports and exports checked. Use explicit
 sibling imports such as `import ops {apply}` or `import ops {apply: run}`.
 Loading and checking use one thread.
 
-With `TINY_TIME=1` and `front-ssa`, the first three cumulative nanosecond
-readings end after reading the root, indexing all files including imports, and
-checking and specializing reachable functions. The next three end after
-lowering, building the image and closing the output. The last number is
-the number of emitted functions.
-
 `semantic-bench` measures the existing full compiler separately. It prints
 four CSV fields. The first three are elapsed nanoseconds for library setup
 through resolution and desugaring, type checking, and lowering through
@@ -397,25 +389,19 @@ with duplicates, zeroes and negative numbers.
 result(xs) -> xs.keep_if(|x| x > 0).map(|x| x * 2).sum()
 ```
 
-The shared frontend recognizes these methods by name. The checker records each
-operation and its callback in the resolved tree. A range travels as its
-exclusive bound. A literal list travels as a pointer to a length and signed
-words in the read-only image. Calls with different representations get
-separate instances of the same function.
+[The loop builder](src/core/front/loops.rs) reads operations in source
+order. A range travels as its exclusive bound. A mapped value becomes
+the input to the next callback. Each filter opens a branch around the
+rest of the pipeline. A failed test passes the old accumulator to the
+next iteration.
 
-[The fusion routine](src/core/lower/fusion.rs) walks from the sum back to
-the source, then visits callbacks in source order. A map substitutes its
-result for the next element. A filter branches around the remaining work.
-
-The builder emits SSA blocks as it visits the callbacks.
-Two block parameters carry the index and
-running sum. A failed test passes the old sum to the next iteration.
-A successful test passes the sum plus the mapped value.
-
-The experiment supports up to 128 operations ending in `sum()`. A callback
-can be a named function or a unary lambda that reads scalar parameters.
-It assumes pure, terminating callbacks and signed 64-bit arithmetic. It cannot return
-an intermediate mapped list or infer fusion from arbitrary library bodies.
+The builder reserves an output array before the loop. If the pipeline
+ends in a sum, the builder shortens the preceding block to drop that
+allocation. Two block parameters carry the index and running sum.
+Otherwise the loop stores the accepted elements and tracks their count.
+A pipeline can use named callbacks or lambdas that capture scalars.
+Fusion assumes pure, terminating callbacks. It still relies on recognized
+operations.
 
 ```sh
 cargo build --release --locked -p faun -p faun-tiny
@@ -429,21 +415,20 @@ It rotates the order of fresh processes on one
 CPU, with fresh source files, cache directories and outputs. The OS page
 cache stays warm. The three timed range programs each visit 8,000,240
 elements. A separate generated program has 4,093 pipelines in 8,186
-reachable functions. The harness times all three schedules on that program
-and checks the results. In `front-ssa` rows of the CSV files, subtract
-`check_ns` from `lower_ns` to get the time spent lowering.
+reachable functions. The harness times both native modes on that
+program and checks the results.
 
 ## Finishing one specialization at a time
 
 In [fixed.fn](stream/fixed.fn), the imported function `fixed` returns
 three elements on either branch. Another import, `forward`, returns its
 argument. The caller can use 3 as a loop bound even after the checker has
-discarded both resolved bodies.
+emitted both functions.
 
 ```sh
 out=$(mktemp -d)
 cargo build --release --locked -p faun-tiny --bin tiny-core
-target/release/tiny-core front-stream tiny/stream/fixed.fn -o "$out/ssa"
+target/release/tiny-core demand tiny/stream/fixed.fn -o "$out/ssa"
 ```
 
 The compiler registers a specialization before checking its body. This
@@ -454,17 +439,10 @@ for that parameter. If two branches disagree or a recursive call has no
 summary yet, the caller reads the length at runtime. A known empty input
 still evaluates its producer and skips the loop.
 
-After emitting a function, `front-stream` releases its expressions and SSA.
+After emission the next function can reuse the SSA buffers.
 The emitter patches local branches immediately. Calls and references to
 literal data wait until final assembly. The output file is created only
 after the whole check succeeds.
-
-Streaming runs on one thread and keeps the tokens, signatures,
-summaries and unfinished callers in memory. In `TINY_TIME` output the
-third and fourth timestamps coincide at the end of combined checking,
-lowering and function emission. The fifth includes the final patching.
-The two schedules can emit functions in different orders. Compare
-executable behavior across schedules.
 
 ## Recursive values
 
@@ -486,12 +464,25 @@ a unique cell transfers its children. Opening a shared one retains them.
 The free list recycles cells until exit. The runtime traps on an invalid
 count or a nonzero live cell count at exit.
 
-Both schedules compute facts while the typed body is available. They can
-summarize uniform trees and chains, combine small pure constructor recipes
-with readers, and share identical children in uniform binary trees.
-An additive fold can visit identical child pointers once. Unrecognized
-shapes use the heap. Earlier function bodies have already been emitted,
-so unused machine code can remain in the executable.
+[Tree summaries](src/core/front/tree.rs) inspect the completed SSA
+of small functions while a caller waits for their result. The matcher
+checks the branches, the arguments of recursive calls and the operations
+on their results. It limits the search to 64 values and checks for unused
+computations before replacing a traversal. A uniform tree and an additive
+reader can become a loop over depths. A reader of a partly shared binary
+tree can compare the child pointers and visit identical children once.
+
+[Irregular folds](src/core/front/reduce.rs) can specialize a builder for a
+reader at the entry point. The compiler keeps copies of eligible builders
+with at most 24 values and 16 blocks. It replaces constructors with the
+reader's combining operation and redirects recursive calls to the new
+specialization. It assigns the new function numbers after draining the
+ordinary work queue. A plan with more than 16 specializations is abandoned
+before any of them are emitted. A partial traversal can still compute an
+ignored child.
+
+An unrecognized producer and reader use the ordinary heap path. Previously
+emitted machine code can remain in the executable after fusion.
 
 With a release build of stock Faun, Python 3 and a C compiler for the
 process timer, run from the repository root on Linux x86-64.
@@ -509,7 +500,8 @@ Use `--runs 0` for correctness checks. The harness rotates order on a
 single CPU, runs fresh compiler processes with new source paths, comments,
 cache directories and outputs, and checks exit status and output streams.
 Setting `TINY_MATERIALIZE` disables tree summaries, structural fusion and
-the sharing rewrite. SSA ownership analysis remains active.
+the reader sharing rewrite. Repeated constructor arguments can still
+share a child. SSA ownership analysis remains active.
 
 ## Checking signatures and scheduling work
 
@@ -525,9 +517,15 @@ checking callback signatures. Direct checking normally queues new
 instances. Pattern clauses and library definitions can demand a result
 immediately. A base clause can determine the slots of a recursive pair
 return. Generic arguments bind type variables in declaration order.
-Checking identities across joins and arbitrary helper calls is incomplete. The fusion schedules normally finish a callee
-immediately. In a deep chain with declared scalar results and no recursive
-data type they can defer the remaining bodies until the caller finishes.
+Checking identities across joins and arbitrary helper calls is incomplete.
+
+A use that needs a concrete representation can suspend its caller and
+check the callee immediately. Examples include calling a method on an
+inferred list and passing a call result to a specialization. To obtain
+recursive summaries the checker also follows calls from wrappers up to
+32 levels deep. Calls inside recursive matches normally stay queued.
+Those readers can be emitted without looking for a summary when there
+is no waiting caller.
 
 To measure single-threaded throughput, run the following on Linux. The
 harness uses a fresh process and output path for each build. It checks

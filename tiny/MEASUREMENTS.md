@@ -1,5 +1,131 @@
 # Native benchmark measurements
 
+## Fusion on SSA
+
+This comparison starts at `456b5dd57` and ends at `282f3344c`.
+Both `ssa` and `demand` now emit SSA directly, summarize functions before
+ownership analysis and write native code one function at a time. Strict
+SSA indexes the full syntax first. Demand can skip building temporary
+syntax trees for simple reachable bodies. It still checks unused syntax.
+The compiler no longer constructs a second expression IR or retries a
+failed build. The `front-ssa` and `front-stream` commands are retired.
+Older sections describe the commands at the revisions measured.
+
+The core shrank from **8,849 to 8,532 physical lines**, counting tests
+in the core files, assembly, the ELF header and build machinery. The
+release compiler shrank from 2,601,176 to 2,514,808 bytes. All builds used
+Rust 1.99.1 and the same locked release profile with no extra Rust flags.
+Stock Faun was built separately on main at `8035d5461`. The benchmarks
+checkout was `88f7d1b`.
+
+### Correctness and coverage
+
+* All 404 syntax results matched the baseline. Both modes compiled **10
+  of 81** unchanged benchmark roots. All 192 output comparisons per mode
+  matched stock and the checked-in answers. Strict and demand produced
+  identical executables for all ten.
+* All 66 Rust tests passed. The list harness checked 315 executions.
+  Another 160 generated pipelines passed in both modes. The recursive
+  tests exercised ten programs, materialized execution and 2,047 generated
+  matches. Twenty-five variants of the irregular fold agreed with
+  materialized execution at six depths each.
+* Two additional differential suites compared 3,094 mixed programs and
+  4,726 grammar cases against the previous demand compiler. No successful
+  build was lost. Removing the retry changed some diagnostics. The first
+  SSA-only version also lost deeply nested expressions. The shared reader
+  now uses the previous demand budget of 512. All 422 changed images
+  matched the previous results at two argument counts. Eleven newly
+  accepted guard chains matched stock.
+
+### Cold builds
+
+A fresh process compiled each input on one logical CPU with a new output
+path. The OS page cache stayed warm. The timer includes loading the
+compiler and closing the output file. There is no application cache.
+Across the ten real programs, 41 shuffled trials per program gave
+median strict SSA times of **2.211 → 2.195 ms** and demand times of
+**2.212 → 2.196 ms**. These differences are small relative to run-to-run
+variation. In a separate nine-trial run of `tiny/benchmarks.py`, the median
+of the ten per-program medians was 44.07 ms for stock, 2.11 ms for
+strict SSA and 2.11 ms for demand.
+
+The table gives thousands of physical lines per second from median wall
+time in `tiny/throughput.py`. Each trial shuffles both modes and both
+revisions and runs every image. Declared workloads count signature lines.
+The ordinary workloads used 31 trials, callbacks 21 and the extra unused
+definition 17. The mixed workloads include one function with a local
+binding. We repeated those workloads for 62 trials in total.
+
+| Workload | Strict before | Strict after | Demand before | Demand after |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar, inferred | 485 | 499 | 664 | 692 |
+| Scalar, declared | 802 | 858 | 1,198 | 1,177 |
+| Tree, inferred | 536 | 533 | 786 | 785 |
+| Tree, declared | 778 | 881 | 1,071 | 1,166 |
+| Scalar mixed, inferred | 390 | 430 | 555 | 575 |
+| Scalar mixed, declared | 591 | 614 | 833 | 864 |
+| Tree mixed, inferred | 605 | 593 | 839 | 847 |
+| Tree mixed, declared | 813 | 825 | 1,086 | 1,071 |
+| Callbacks mixed, inferred | 298 | 277 | 358 | 355 |
+| Callbacks mixed, declared | 462 | 460 | 549 | 602 |
+| Scalar with unused definition, inferred | 344 | 359 | 474 | 496 |
+| Scalar with unused definition, declared | 669 | 664 | 857 | 827 |
+| Tree with unused definition, inferred | 629 | 617 | 795 | 811 |
+| Tree with unused definition, declared | 804 | 827 | 1,102 | 1,121 |
+
+The two declared demand cases on ordinary inputs exceeded a million
+lines per second. Excluding signatures they reached 589k scalar and
+777k tree body lines per second. Simple scalar arithmetic and callbacks
+remain well below a million. The strict inferred callback case took
+about 7% longer. Variance between runs on this shared machine was large,
+so small changes in either direction are inconclusive.
+
+### Fusion and runtime
+
+The list chain filters and maps 8,000,240 elements. The previous direct
+paths allocated an intermediate array. In nine rotating trials the new
+loop ran in **10.42 ms strict and 10.21 ms demand**, down from 67.22 and
+67.94 ms. The old expression-based `front-stream` already ran this loop in
+10.28 ms. The new image is 354 bytes against its 352 bytes. A cancelled
+allocation still occupies an SSA value number. The generated 8,186-function
+list program shrank from 1,520,230 to 479,114 bytes. Its cold build took
+29.05 ms strict and 27.13 ms demand, down from 33.59 and 31.89 ms.
+
+The irregular tree at depth 26 regressed from **2.53 to 3.93 ms** in
+demand. The SSA rewrite specializes constructors but still evaluates a
+subtree ignored by the spine reader. Strict SSA took 3.98 ms. Materializing
+the tree took 20.66 ms. These are medians of 28 fresh executions. The
+compiler keeps bounded copies of eligible builder SSA for this optimization.
+The common list and uniform tree paths need only length and traversal facts.
+
+Eight of the ten real executables were byte-identical to the previous
+compiler. Blur and Varint each shrank by 216 bytes. Across 19 trials,
+Blur at size 192 ran in 100.26 ms against 99.15 ms previously and 2.00 ms
+on stock. Varint at one million ran in 195.97 ms against 193.51 ms
+previously and 55.95 ms on stock. Those large gaps to stock remain.
+
+### Reproduction
+
+Build the previous revision in a separate worktree and use a sibling
+checkout of main for stock. From the current checkout run the following.
+
+```sh
+out=$(mktemp -d)
+tiny=target/release/tiny-core
+base=../previous/target/release/tiny-core
+stock=../faun/target/release/faun
+cargo build --release --locked -p faun-tiny --bin tiny-core
+cargo test --release --locked -p faun-tiny -p faun-syntax
+python3 tiny/throughput.py "$tiny" "$out/normal.csv" --baseline "$base" --runs 31
+python3 tiny/throughput.py "$tiny" "$out/mixed.csv" --baseline "$base" --mixed --runs 31
+python3 tiny/throughput.py "$tiny" "$out/callbacks.csv" --baseline "$base" --mixed --callbacks --runs 21
+python3 tiny/throughput.py "$tiny" "$out/unused.csv" --baseline "$base" --mixed --unused 1 --runs 17
+python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --census
+python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --runs 9
+python3 tiny/adt.py "$stock" "$tiny" "$out/adt" --runs 5
+python3 tiny/fusion.py "$stock" "$tiny" "$out/lists" --runs 9
+```
+
 ## Per-function parsing
 
 The comparison runs from `51fd8ad7e` to `91f1b1b48`. Use `demand` for
