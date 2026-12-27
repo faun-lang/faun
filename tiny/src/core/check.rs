@@ -171,7 +171,7 @@ impl Types {
             };
             (unsigned, U64)
         } else if operand == NAT {
-            (op, NAT)
+            (if op == Bin::Sub { Bin::NatSub } else { op }, NAT)
         } else {
             self.unify(operand, INT)?;
             (op, INT)

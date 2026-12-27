@@ -18,6 +18,7 @@ mod standard;
 pub(crate) enum Bin {
     Add,
     Sub,
+    NatSub,
     Mul,
     Div,
     Rem,

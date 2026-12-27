@@ -854,12 +854,6 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
             return Some((v, crate::check::FOUND));
         }
-        if tag == ty::U64 {
-            self.expect_method(ty::U64, Op::Wrap)?;
-            let v = self.typed(INT, next)?;
-            self.end_args()?;
-            return Some((v, U64));
-        }
         let data = self.frame.file.data?;
         if tag == data.empty {
             return Some((self.ssa.bind(Inst::Num(0)), DATA));
@@ -912,7 +906,7 @@ impl<'a> Front<'a, '_> {
                 (
                     self.ssa
                         .call(crate::native::ARG_NAT + 25, &[v, default, flag]),
-                    INT,
+                    if natural { NAT } else { INT },
                 )
             }
             Sqrt => (self.ssa.binary(Bin::Sqrt, v, v), F64),
@@ -1093,9 +1087,6 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             return f.peano_binary(op, left, b).ok_or(());
         }
         let (op, ty) = f.types.binary(op, left.1, b.1).ok_or(())?;
-        if op == Bin::Sub && ty == NAT {
-            return Ok((f.natural_arithmetic(Op::Sub, left.0, b.0).ok_or(())?, NAT));
-        }
         Ok((f.ssa.binary(op, left.0, b.0), ty))
     }
 }

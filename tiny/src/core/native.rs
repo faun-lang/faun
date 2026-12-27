@@ -639,7 +639,7 @@ impl Code {
             let byte = small.to_le_bytes()[0];
             match op {
                 Bin::Add => self.out.extend([0x48, 0x83, 0xc0, byte]),
-                Bin::Sub => self.out.extend([0x48, 0x83, 0xe8, byte]),
+                Bin::Sub | Bin::NatSub => self.out.extend([0x48, 0x83, 0xe8, byte]),
                 Bin::Mul => self.out.extend([0x48, 0x6b, 0xc0, byte]),
                 _ => self.out.extend([0x48, 0x83, 0xf8, byte]),
             }
@@ -647,7 +647,7 @@ impl Code {
         }
         match op {
             Bin::Add => self.out.extend([0x48, 0x05]),
-            Bin::Sub => self.out.extend([0x48, 0x2d]),
+            Bin::Sub | Bin::NatSub => self.out.extend([0x48, 0x2d]),
             Bin::Mul => self.out.extend([0x48, 0x69, 0xc0]),
             _ => self.out.extend([0x48, 0x3d]),
         }
@@ -711,11 +711,14 @@ impl Code {
                 Bin::Or => 0x0b,
                 Bin::Xor => 0x33,
                 Bin::Add => 3,
-                Bin::Sub => 0x2b,
+                Bin::Sub | Bin::NatSub => 0x2b,
                 Bin::Mul => 0xaf,
                 _ => 0x3b,
             };
             self.slot(code, if flip { a } else { b });
+        }
+        if op == Bin::NatSub {
+            self.out.extend([0x73, 2, 0x31, 0xc0]); // jnc +2; xor eax,eax
         }
         cc
     }

@@ -77,17 +77,10 @@ impl Front<'_, '_> {
     pub(super) fn natural_arithmetic(&mut self, op: Op, a: usize, b: usize) -> Option<usize> {
         let bin = match op {
             Op::Add => Bin::Add,
-            Op::Sub => Bin::Sub,
+            Op::Sub => Bin::NatSub,
             Op::Mul => Bin::Mul,
             _ => return None,
         };
-        let mut v = self.ssa.binary(bin, a, b);
-        if op == Op::Sub {
-            let ok = self.ssa.binary(Bin::Uge, a, b);
-            v = self
-                .ssa
-                .branch(ok, |s, yes| if yes { v } else { s.bind(Inst::Num(0)) });
-        }
-        Some(v)
+        Some(self.ssa.binary(bin, a, b))
     }
 }
