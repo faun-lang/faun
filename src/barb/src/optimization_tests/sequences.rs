@@ -3137,3 +3137,75 @@ fn passes_a_prefix_through_agreeing_builder_arms_only() {
         }
     }
 }
+
+fn needs_whole_join(name: &str, step: impl Fn(&mut Builder<'_>, Step, &Walks) -> Atom + Copy) {
+    let (mut p, w) = walks();
+    let tree = declare_leaf_list(&mut p, &w, None);
+    let walk = fold_walk(&mut p, &w, name, |b, s| step(b, s, &w));
+    let first = first_walked(&mut p, &w, tree, walk);
+    crate::fixture::enter(&mut p, &[first]);
+    let args = [2, 2].map(|n| crate::tests::nat(&p, w.nat, n));
+    let expected = run(&p, first, args.to_vec(), &mut vec![]);
+    assert_eq!(expected, crate::tests::nat(&p, w.nat, 2));
+    crate::head::heads(&mut p);
+    validate(&p).unwrap();
+    assert_eq!(run(&p, first, args.to_vec(), &mut vec![]), expected);
+}
+
+/// A reader can append only the final element, even though every path
+/// continues on the tail. Splitting the input would create extra ends.
+#[test]
+fn a_walk_that_tests_the_tail_needs_the_whole_join() {
+    needs_whole_join("last", |b, step, w| {
+        b.match_(step.rest, w.list, |b, ctor, _| {
+            let built = if ctor == w.nil {
+                b.call(step.append, &[step.built, step.element])
+            } else {
+                step.built
+            };
+            b.call(step.walk, &[step.rest, step.bound, built])
+        })
+    });
+}
+
+/// A later step can discard the prefix already accumulated. Running on
+/// the left half alone would return zero before reaching the replacement.
+#[test]
+fn a_walk_that_replaces_prior_appends_needs_the_whole_join() {
+    needs_whole_join("replace", |b, s, w| {
+        let small = b.call(w.less_than, &[s.element, s.bound]);
+        b.match_(small, w.bool_, |b, ctor, _| {
+            if ctor == w.true_ {
+                let more = b.call(s.append, &[s.built, s.element]);
+                b.call(s.walk, &[s.rest, s.bound, more])
+            } else {
+                let empty = b.con(w.nil, &[]);
+                b.con(w.cons, &[s.element, empty])
+            }
+        })
+    });
+}
+
+#[test]
+fn stops_filter_with_a_conditional_accumulator() {
+    walked_no_further(
+        |p, w| {
+            fold_walk(p, w, "conditional", |b, s| {
+                let small = b.call(w.less_than, &[s.element, s.bound]);
+                let next = b.match_(small, w.bool_, |b, ctor, _| {
+                    if ctor == w.true_ {
+                        s.built
+                    } else {
+                        b.call(s.append, &[s.built, s.element])
+                    }
+                });
+                b.call(s.walk, &[s.rest, s.bound, next])
+            })
+        },
+        "tree+conditional",
+        DeepTreeCase {
+            bound: 5,
+            expected: 5,
+        },
+    );
+}

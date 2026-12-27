@@ -23,6 +23,7 @@
 //! Only pure definitions are copied, because the program must not be able to
 //! observe the skipped work.
 
+use super::partial::{self, Branch, Call, Domain};
 use super::pure::Pure;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -268,15 +269,13 @@ impl Finder<'_> {
         }
         let program = self.program;
         let function = program.function(walk);
-        let body = function.body()?;
-        let (on, arms) = program.expr(body.tail).matched()?;
-        if !program.bindings(body.bindings).is_empty() || on.0.index() != list {
+        let params = program.params(walk);
+        let input = walk::spine(program, walk)?;
+        if input.subject != list || program.fields(input.step.ctor).len() != 2 {
             return None;
         }
-        let params = program.params(walk);
-        let shape = sequence(program, params[list])?;
-        let [empty, step] = walk::split_arms(program, arms, shape.empty, shape.push)?;
-        let (built, nothing) = match program.expr(empty.body.tail) {
+        let empty = input.done.body.tail;
+        let (built, nothing) = match program.expr(empty) {
             Expr::Atom(Atom(built)) => {
                 let built = built.index();
                 let is_result = params.get(built) == Some(&function.result);
@@ -285,20 +284,65 @@ impl Finder<'_> {
                 }
                 (Some(built), sequence(program, function.result)?.empty)
             }
-            _ => (None, program.constructor_of(empty.body.tail)?),
+            _ => (None, program.constructor_of(empty)?),
         };
         let walker = Walker { walk, list, built };
-        let steps = Steps {
+        let mut proof = Steps {
             program,
             recognised: self.recognised,
             walker,
             nothing,
-            rest: params.len() + shape.recursive,
         };
-        let level = params.len() + program.fields(step.ctor).len();
-        steps
-            .goes_on_or_finds(step.body, level, &mut HashMap::default())
-            .then_some((walker, nothing))
+        let args = walker.inputs(params.len(), input.recursive);
+        let result = partial::inspect(program, &mut proof, input.step.body, args)?;
+        (result == Source::Answer).then_some((walker, nothing))
+    }
+}
+
+/// Splitting a join changes the input, its tail and the accumulator.
+/// Only the current element and the other arguments can be inspected.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Whole,
+    Rest,
+    Built,
+    Parameter(usize),
+    Other,
+    /// Found a nonempty result, or continued on the tail.
+    Answer,
+}
+
+impl Source {
+    const fn independent(&self) -> bool {
+        matches!(self, Self::Other | Self::Parameter(_))
+    }
+}
+
+impl Walker {
+    /// The recursive call advances exactly one step and preserves every
+    /// parameter except the list and its append-only accumulator.
+    fn next(self, at: usize) -> Source {
+        if at == self.list {
+            Source::Rest
+        } else if self.built == Some(at) {
+            Source::Built
+        } else {
+            Source::Parameter(at)
+        }
+    }
+
+    fn inputs(self, arity: usize, tail: usize) -> impl ExactSizeIterator<Item = Source> {
+        (0..arity + 2).map(move |at| {
+            if at == self.list {
+                Source::Whole
+            } else if at < arity {
+                self.next(at)
+            } else if at == arity + tail {
+                Source::Rest
+            } else {
+                Source::Other
+            }
+        })
     }
 }
 
@@ -307,65 +351,50 @@ struct Steps<'a> {
     recognised: &'a Recognised,
     walker: Walker,
     nothing: CtorId,
-    /// The level of the rest of the list in a step.
-    rest: usize,
 }
 
-impl Steps<'_> {
-    /// Returns whether each path of a step either continues with the rest of
-    /// the list or returns a result that isn't empty.
-    ///
-    /// A path that continues may only append to the walk's results. `written`
-    /// maps each level to its binding.
-    fn goes_on_or_finds(
-        &self,
-        body: Body,
-        level: usize,
-        written: &mut HashMap<usize, ExprId>,
-    ) -> bool {
-        let program = self.program;
-        let bindings = program.bindings(body.bindings);
-        written.extend((level..).zip(bindings.iter().copied()));
-        let level = level + bindings.len();
-        match program.expr(body.tail) {
-            Expr::Call(callee, args) => {
-                callee == self.walker.walk
-                    && program.atoms(args).iter().enumerate().all(|(at, arg)| {
-                        let arg = arg.0.index();
-                        if at == self.walker.list {
-                            arg == self.rest
-                        } else {
-                            arg == at
-                                || Some(at) == self.walker.built && self.appends(written, arg, at)
-                        }
-                    })
-            }
-            Expr::Match(_, arms) => program.arms(arms).iter().all(|arm| {
-                let fields = program.fields(arm.ctor).len();
-                self.goes_on_or_finds(arm.body, level + fields, written)
-            }),
-            Expr::Atom(found) => written
-                .get(&found.0.index())
-                .is_some_and(|&found| self.is_found(found)),
-            Expr::Con(..) | Expr::Static(_) => self.is_found(body.tail),
+impl Domain for Steps<'_> {
+    type Value = Source;
+
+    fn constant(&mut self, id: crate::ConstId) -> Option<Source> {
+        self.construct(self.program.constant(id).constructor(), vec![])
+    }
+
+    fn construct(&mut self, ctor: CtorId, fields: Vec<Source>) -> Option<Source> {
+        if !fields.iter().all(Source::independent) {
+            return None;
         }
+        // A fold cannot replace earlier appends with a fresh result.
+        // Only a search can finish immediately on a nonempty constructor.
+        let found = self.walker.built.is_none()
+            && ctor != self.nothing
+            && self.program.ctor(ctor).owner == self.program.ctor(self.nothing).owner;
+        Some(if found { Source::Answer } else { Source::Other })
     }
 
-    fn is_found(&self, result: ExprId) -> bool {
-        self.program
-            .constructor_of(result)
-            .is_some_and(|ctor| ctor != self.nothing)
+    fn call(&mut self, callee: FnId, args: Vec<Source>, _: usize) -> Option<Call<Source>> {
+        if callee == self.walker.walk {
+            let continues = args
+                .iter()
+                .enumerate()
+                .all(|(at, &arg)| arg == self.walker.next(at));
+            return continues.then_some(Call::Return(Source::Answer));
+        }
+        if let [Source::Built, item] = args.as_slice()
+            && item.independent()
+            && self.recognised.sequence(callee) == Some(SequenceOperation::Append)
+        {
+            return Some(Call::Return(Source::Built));
+        }
+        args.iter()
+            .all(Source::independent)
+            .then_some(Call::Return(Source::Other))
     }
 
-    fn appends(&self, written: &HashMap<usize, ExprId>, value: usize, built: usize) -> bool {
-        let Some(&binding) = written.get(&value) else {
-            return false;
-        };
-        let Expr::Call(callee, args) = self.program.expr(binding) else {
-            return false;
-        };
-        self.recognised.sequence(callee) == Some(SequenceOperation::Append)
-            && self.program.atoms(args)[0].0.index() == built
+    fn branch(&mut self, value: &Source, _: &[Arm]) -> Option<Branch<Source>> {
+        value
+            .independent()
+            .then(|| Branch::agree(|_| Source::Other))
     }
 }
 
