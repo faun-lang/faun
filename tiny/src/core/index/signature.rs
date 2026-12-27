@@ -41,6 +41,7 @@ impl<'a> Index<'a> {
             ty::STR => Some(crate::check::TEXT),
             ty::NAT => Some(NAT),
             ty::U64 => Some(U64),
+            ty::U32 => Some(crate::check::U32),
             ty::F64 => Some(F64),
             ty::BOOL => Some(BOOL),
             _ if self.natural.as_ref().is_some_and(|n| n.name == name) => {
@@ -109,6 +110,7 @@ impl<'a> Index<'a> {
             (true, BOOL) => FLAGS,
             (true, INT | NAT) => WORDS,
             (true, U64) => LONGS,
+            (true, crate::check::U32) => crate::check::DWORDS,
             (true, F64) => DOUBLES,
             (true, crate::check::TEXT) => crate::check::TEXTS,
             (true, crate::check::RECORD) => crate::check::RECORDS,

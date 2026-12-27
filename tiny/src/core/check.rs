@@ -15,16 +15,19 @@ pub(super) const DATA: Ty = 7;
 pub(super) const F64: Ty = 8;
 pub(super) const WORDS: Ty = 9;
 pub(super) const DOUBLES: Ty = 10;
-pub(super) const LONGS: Ty = 11;
-pub(super) const RECORDS: Ty = 12;
-pub(super) const PAIR: Ty = 13;
-pub(super) const EMPTY: Ty = 14;
-pub(super) const RECORD: Ty = 15;
-pub(super) const NATURAL: Ty = 16;
+pub(super) const DWORDS: Ty = 11;
+pub(super) const LONGS: Ty = 12;
+pub(super) const RECORDS: Ty = 13;
+pub(super) const PAIR: Ty = 14;
+pub(super) const EMPTY: Ty = 15;
+pub(super) const RECORD: Ty = 16;
+pub(super) const NATURAL: Ty = 20;
+pub(super) const U32: Ty = 21;
+pub(super) const TUPLE: Ty = 22;
 pub(super) const TEXT: Ty = 17;
 pub(super) const TEXTS: Ty = 18;
 pub(super) const STATUS: Ty = 19;
-pub(super) const LAST: Ty = STATUS;
+pub(super) const LAST: Ty = TUPLE;
 
 pub(super) struct Types {
     parent: Vec<Ty>,
@@ -85,6 +88,8 @@ impl Types {
                 RANGE..=FOUND | WORDS..=RECORDS | EMPTY => {
                     return self.fail("incompatible list types");
                 }
+                U32 => return self.fail("expected U32"),
+                TUPLE => return self.fail("expected a tuple"),
                 U64 => return self.fail("expected U64"),
                 BOOL => return self.fail("cannot mix Bool and integer"),
                 var => self.parent[wide(var)] = a.min(b),
@@ -101,9 +106,9 @@ impl Types {
 
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
-            INT | NAT | BOOL | U64 | F64 | FOUND | NATURAL => (),
+            INT | NAT | BOOL | U32 | U64 | F64 | FOUND | NATURAL => (),
             WORDS..=RECORDS | EMPTY | RECORD | TEXT..=STATUS if lists => (),
-            RANGE..=DATA | WORDS..=RECORD | TEXT..=STATUS => {
+            RANGE..=DATA | WORDS..=RECORD | TUPLE | TEXT..=STATUS => {
                 return self.fail("expected a scalar value");
             }
             _ => self.scalars.push((ty, lists)),
@@ -133,6 +138,9 @@ impl Types {
         }
         if matches!((a, b), (INT, NAT) | (NAT, INT)) {
             return Some(NAT);
+        }
+        if matches!((a, b), (U32, INT | NAT) | (INT | NAT, U32)) {
+            return Some(U32);
         }
         if matches!((a, b), (U64, INT | NAT) | (INT | NAT, U64)) {
             return Some(U64);
@@ -165,7 +173,7 @@ impl Types {
             self.scalar(operand)?;
             return Some((op, BOOL));
         }
-        let (op, ty) = if operand == U64 {
+        let (op, ty) = if matches!(operand, U32 | U64) {
             let unsigned = match op {
                 Bin::Div => Bin::UDiv,
                 Bin::Rem => Bin::URem,
@@ -175,7 +183,7 @@ impl Types {
                 Bin::Ge => Bin::Uge,
                 _ => op,
             };
-            (unsigned, U64)
+            (unsigned, operand)
         } else if operand == NAT {
             (if op == Bin::Sub { Bin::NatSub } else { op }, NAT)
         } else {

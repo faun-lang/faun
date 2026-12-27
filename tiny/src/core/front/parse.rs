@@ -4,7 +4,7 @@ use super::{
 use crate::standard::ty;
 use crate::{
     Inst,
-    check::{F64, FLAGS, NAT, RANGE, RECORDS, STATUS, TEXT, TEXTS, Ty, U64, WORDS},
+    check::{F64, FLAGS, NAT, RANGE, RECORDS, STATUS, TEXT, TEXTS, Ty, U32, U64, WORDS},
     facts::Op,
     lower, wide,
 };
@@ -318,6 +318,18 @@ impl<'a> Front<'a, '_> {
                 self.frame.at += 1;
                 self.literal(kind, self.frame.file.text(start, self.frame.at))?
             }
+            Kind::Bang => {
+                self.frame.at += 1;
+                let (v, t) = self.operand(next.checked_sub(1)?)?;
+                let mask = match self.types.root(t) {
+                    BOOL => 1,
+                    U32 => i64::from(u32::MAX),
+                    U64 => -1,
+                    _ => return None,
+                };
+                let mask = self.ssa.bind(Inst::Num(mask));
+                (self.ssa.binary(Bin::Xor, v, mask), t)
+            }
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
             Kind::StrStart => (self.string(next, false)?, TEXT),
@@ -490,7 +502,11 @@ impl<'a> Front<'a, '_> {
     fn literal(&mut self, kind: Kind, word: &str) -> Option<Value> {
         let (bits, ty) = match kind {
             Number if word.starts_with("0x") => {
-                (u64::from_str_radix(&word[2..], 16).ok()?.cast_signed(), U64)
+                let n = u64::from_str_radix(&word[2..], 16).ok()?;
+                (
+                    n.cast_signed(),
+                    if u32::try_from(n).is_ok() { INT } else { U64 },
+                )
             }
             Number => (word.parse().ok()?, INT),
             Kind::Decimal => (word.parse::<f64>().ok()?.to_bits().cast_signed(), F64),
@@ -680,7 +696,7 @@ impl<'a> Front<'a, '_> {
             self.force(id)?;
             self.call_length(id, value.0);
         }
-        Some(self.pass(value))
+        (value.1 != crate::check::TUPLE).then(|| self.pass(value))
     }
 
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
@@ -878,7 +894,15 @@ impl<'a> Front<'a, '_> {
         }
         if matches!(
             tag,
-            ty::LIST | ty::NAT | ty::INT | ty::BOOL | ty::U64 | ty::F64 | ty::U8 | ty::STR
+            ty::LIST
+                | ty::NAT
+                | ty::INT
+                | ty::BOOL
+                | ty::U32
+                | ty::U64
+                | ty::F64
+                | ty::U8
+                | ty::STR
         ) {
             self.take(Dot)?;
             let entry = crate::standard::lookup(tag, self.take(Ident)?)?;
@@ -892,8 +916,15 @@ impl<'a> Front<'a, '_> {
             }
             let a = self.expr(next)?;
             self.end_args()?;
-            if op == Op::Wrap && tag == ty::U8 {
-                return self.wrap_byte(a);
+            if op == Op::Hex {
+                self.types.common(a.1, WORDS)?;
+                return Some((
+                    self.ssa.call(crate::native::ARG_NAT + 48, &[a.0]),
+                    crate::check::TEXT,
+                ));
+            }
+            if op == Op::Wrap && matches!(tag, ty::U8 | ty::U32) {
+                return self.wrap(a, if tag == ty::U8 { INT } else { U32 });
             }
             if op == Op::FromAscii {
                 self.types.common(a.1, WORDS)?;
@@ -932,10 +963,16 @@ impl<'a> Front<'a, '_> {
         self.node(data, next)
     }
 
-    pub(super) fn wrap_byte(&mut self, (v, t): Value) -> Option<Value> {
-        self.types.common(t, U64)?;
-        let mask = self.ssa.bind(Inst::Num(255));
-        Some((self.ssa.binary(Bin::And, v, mask), INT))
+    pub(super) fn wrap(&mut self, (v, t): Value, out: Ty) -> Option<Value> {
+        if self.types.root(t) != U32 {
+            self.types.common(t, U64)?;
+        }
+        let mask = self.ssa.bind(Inst::Num(if out == U32 {
+            i64::from(u32::MAX)
+        } else {
+            255
+        }));
+        Some((self.ssa.binary(Bin::And, v, mask), out))
     }
 
     pub(super) fn numeric_method(&mut self, (v, t): Value, next: u16) -> Option<Value> {
@@ -948,6 +985,7 @@ impl<'a> Front<'a, '_> {
             INT | NAT => ty::NAT,
             BOOL => ty::BOOL,
             U64 => ty::U64,
+            U32 => ty::U32,
             F64 => ty::F64,
             _ => return None,
         };
@@ -962,6 +1000,22 @@ impl<'a> Front<'a, '_> {
             Times => return self.sequence_call((v, ty), Times, next),
             ToNat => (v, NAT),
             OfNat => (v, INT),
+            Op::RotateRight => {
+                let n = self.typed(INT, next)?;
+                (self.ssa.call(crate::native::ARG_NAT + 49, &[v, n]), U32)
+            }
+            Op::LittleBytes | Op::BigBytes => {
+                let mut bytes = [(0, INT); 4];
+                for (i, byte) in bytes.iter_mut().enumerate() {
+                    let shift = self.ssa.bind(Inst::Num(i64::try_from(i * 8).ok()?));
+                    let v = self.ssa.binary(Bin::Shr, v, shift);
+                    *byte = self.wrap((v, U32), INT)?;
+                }
+                if op == Op::BigBytes {
+                    bytes.reverse();
+                }
+                self.tuple(&bytes)?
+            }
             Op::Abs => {
                 let zero = self.ssa.bind(Inst::Num(0));
                 let neg = self.ssa.binary(Bin::Lt, v, zero);
@@ -1151,7 +1205,9 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         self.remaining -= 1;
         let f = &mut *self.front;
         let rhs = |f: &mut Front<'_, '_>| infix.right(&mut Reader::new(f, self.next).ok_or(())?);
-        if matches!(op, Bin::And | Bin::Or) && !matches!(f.types.root(left.1), INT | NAT | U64) {
+        if matches!(op, Bin::And | Bin::Or)
+            && !matches!(f.types.root(left.1), INT | NAT | U32 | U64)
+        {
             f.types.unify(left.1, BOOL).ok_or(())?;
             let yes = f.start();
             let (a, no, b) = if op == Bin::Or {
@@ -1167,6 +1223,10 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             return f.peano_binary(op, left, b).ok_or(());
         }
         let (op, ty) = f.types.binary(op, left.1, b.1).ok_or(())?;
-        Ok((f.ssa.binary(op, left.0, b.0), ty))
+        let value = (f.ssa.binary(op, left.0, b.0), ty);
+        if ty == U32 && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Shl) {
+            return f.wrap(value, U32).ok_or(());
+        }
+        Ok(value)
     }
 }

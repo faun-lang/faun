@@ -174,6 +174,7 @@ fn roles<'a>(
         "bool" => ("Bool", &[("False", 0), ("True", 0)]),
         "result" => ("Result", &[("Ok", 1), ("Error", 1)]),
         "u8" => ("U8", &[]),
+        "u32" => ("U32", &[]),
         "u64" => ("U64", &[]),
         "f64" => ("F64", &[]),
         "str" => ("Str", &[]),
@@ -339,8 +340,8 @@ pub(crate) fn generate() {
     writeln!(source, "const SPANS: &[(u16,u16,u8)] = &{spans:?};").unwrap();
     source.push_str("pub(crate) mod ty {\n");
     for role in [
-        "Nat", "Succ", "List", "Int", "U8", "U64", "F64", "Bool", "True", "False", "Result", "Ok",
-        "Host", "Stdout", "Stdin", "Str",
+        "Nat", "Succ", "List", "Int", "U8", "U32", "U64", "F64", "Bool", "True", "False", "Result",
+        "Ok", "Host", "Stdout", "Stdin", "Str",
     ] {
         writeln!(
             source,

@@ -25,6 +25,7 @@ pub(super) fn item(t: Ty) -> Option<Ty> {
         DOUBLES => Some(F64),
         LONGS => Some(U64),
         crate::check::TEXTS => Some(crate::check::TEXT),
+        crate::check::DWORDS => Some(crate::check::U32),
         RECORDS => Some(RECORD),
         _ => None,
     }
@@ -35,6 +36,7 @@ pub(super) fn list_of(t: Ty) -> Option<Ty> {
         F64 => Some(DOUBLES),
         U64 => Some(LONGS),
         crate::check::TEXT => Some(crate::check::TEXTS),
+        crate::check::U32 => Some(crate::check::DWORDS),
         RECORD => Some(RECORDS),
         _ => None,
     }
@@ -288,7 +290,12 @@ impl Front<'_, '_> {
                     debug_assert_eq!(self.ssa.code[crate::wide(before.code.end)].0, dst);
                 }
                 let add = if ty == F64 { Bin::FAdd } else { Bin::Add };
-                self.ssa.binary(add, acc.0, x.0)
+                let sum = self.ssa.binary(add, acc.0, x.0);
+                if ty == crate::check::U32 {
+                    self.wrap((sum, ty), ty)?.0
+                } else {
+                    sum
+                }
             } else if filtered {
                 self.ssa.store(output?, acc.0, x.0);
                 let one = self.ssa.bind(Inst::Num(1));
@@ -431,7 +438,7 @@ impl Front<'_, '_> {
             }
             if self.take(TypeIdent) == Some(ty::U8) {
                 (self.reference(ty::U8)? == Wrap).then_some(())?;
-                return self.wrap_byte(*v);
+                return self.wrap(*v, INT);
             }
         }
         let name = self.take(Ident)?;

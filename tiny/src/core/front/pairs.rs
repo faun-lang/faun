@@ -1,6 +1,6 @@
 // A pair names two SSA values. Its fields cross calls and branches separately.
 use super::{Arg, Front, Value};
-use crate::check::{FLAGS, PAIR, RANGE, RECORD};
+use crate::check::{FLAGS, PAIR, RANGE, RECORD, TUPLE};
 use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, Wild};
 
 impl Front<'_, '_> {
@@ -9,6 +9,15 @@ impl Front<'_, '_> {
         self.types.field(b.1, true)?;
         self.pairs.push((a, b));
         Some((self.pairs.len() - 1, PAIR))
+    }
+
+    pub(super) fn tuple(&mut self, fields: &[Value]) -> Option<Value> {
+        let mut tail = *fields.last()?;
+        for &v in fields[..fields.len() - 1].iter().rev() {
+            self.pairs.push((v, tail));
+            tail = (self.pairs.len() - 1, TUPLE);
+        }
+        Some(tail)
     }
 
     pub(super) fn split(&self, (v, t): Value) -> Option<(Value, Value)> {
@@ -49,15 +58,26 @@ impl Front<'_, '_> {
             return self.record_pattern(value);
         }
         if self.take(LParen).is_some() {
-            let (a, b) = self.split(value)?;
             let base = self.locals.len();
-            self.pattern(a)?;
-            self.take(Comma)?;
-            self.pattern(b)?;
-            if let [a, b] = &self.locals[base..]
-                && a.0 == b.0
-            {
-                return self.types.fail("duplicate pair binding");
+            let mut rest = value;
+            loop {
+                let (a, b) = if rest.1 == TUPLE {
+                    self.pairs[rest.0]
+                } else {
+                    self.split(rest)?
+                };
+                self.pattern(a)?;
+                self.take(Comma)?;
+                if b.1 != TUPLE {
+                    self.pattern(b)?;
+                    break;
+                }
+                rest = b;
+            }
+            for i in base..self.locals.len() {
+                if self.locals[base..i].iter().any(|x| x.0 == self.locals[i].0) {
+                    return self.types.fail("duplicate pair binding");
+                }
             }
             return self.end_args();
         }
@@ -81,7 +101,9 @@ impl Front<'_, '_> {
             let width = match self.kind() {
                 Ident | Wild => 1,
                 LBrace => tokens.iter().position(|t| t.kind == RBrace)? + 1,
-                LParen if tokens.get(4).is_some_and(|t| t.kind == RParen) => 5,
+                LParen if tokens.get(2)?.kind == Comma => {
+                    tokens.iter().position(|t| t.kind == RParen)? + 1
+                }
                 _ => break,
             };
             if tokens.get(width)?.kind != Eq {

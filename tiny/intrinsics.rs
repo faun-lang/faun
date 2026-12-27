@@ -36,7 +36,9 @@ impl<'a> Rules<'a> {
         clauses: impl Iterator<Item = Words<'a>>,
         op: Option<Op>,
     ) {
-        if matches!(owner, "list" | "nat" | "u8" | "u64") || self.types.contains_key(owner) {
+        if matches!(owner, "list" | "nat" | "u8" | "u32" | "u64" | "str")
+            || self.types.contains_key(owner)
+        {
             self.bodies.insert((owner, name), clauses.collect());
         }
         if let Some(op) = op {
@@ -148,12 +150,23 @@ impl<'a> Rules<'a> {
             ("U64", "", Some(Max), "f(U64(x),U64(y)) -> U64(x.r_high(y))"),
             ("u8", "mod8", None, "f(Pos(n)) -> n%256; f(NegSucc(n)) -> 255-n%256"),
             ("u64", "mod64", None, "f(Pos(n)) -> n%18446744073709551616; f(NegSucc(n)) -> 18446744073709551615-n%18446744073709551616"),
-            ("U8", "", Some(Wrap), "f(x) -> U8(r_mod8(x.r_integer()))"),
+            ("U8", "wrap_byte", Some(Wrap), "f(x) -> U8(r_mod8(x.r_integer()))"),
             ("U64", "", Some(Wrap), "f(x) -> U64(r_mod64(x.r_integer()))"),
             ("U8", "byte", Some(ToNat), "f(U8(x)) -> x"),
             ("U64", "word", Some(ToNat), "f(U64(x)) -> x"),
             ("U64", "", Some(OfNat), "f(U64(x)) -> Int.r_positive(x)"),
             ("U64", "", Some(Wrap), "f(x) -> U64(U8.r_byte(x))"),
+            ("u32", "mod32", None, "f(Pos(n)) -> n%4294967296; f(NegSucc(n)) -> 4294967295-n%4294967296"),
+            ("U32", "", Some(Wrap), "f(x) -> U32(r_mod32(x.r_integer()))"),
+            ("U32", "", Some(Wrap), "f(x) -> U32(U8.r_byte(x))"),
+            ("U32", "", Some(ToNat), "f(U32(x)) -> x"),
+            ("U32", "rol", None, "f(U32(a),n) -> (x = a * 2.pow(n%32) U32(x%4294967296+x/4294967296))"),
+            ("U32", "", Some(RotateRight), "f(x,n) -> r_rol(x,32-n%32)"),
+            ("U32", "shr32", None, "f(U32(a),n) if n<32 then U32(a/2.pow(n)); f(_,_) -> U32(0)"),
+            ("U32", "little", Some(LittleBytes), "f(x) -> (U8.r_wrap_byte(x),U8.r_wrap_byte(r_shr32(x,8)),U8.r_wrap_byte(r_shr32(x,16)),U8.r_wrap_byte(r_shr32(x,24)),)"),
+            ("U32", "", Some(BigBytes), "f(x) -> ((a,b,c,d)=r_little(x) (d,c,b,a))"),
+            ("str", "hex_digit", None, r#"f(x) -> "0123456789abcdef".to_utf8().get(x.r_byte()).r_default(0)"#),
+            ("Str", "", Some(Hex), "f(x) -> Str(x.flat_map(|b| [r_hex_digit(b/16),r_hex_digit(b%16)]))"),
             ("U8", "digit", None, "f(U8('0'..'9')) -> True; f(_) -> False"),
             ("nat", "decimal", None, "f([],n) -> Ok(n); f([x,*t],n) if x.r_digit() then f(t,n*10+(x.r_byte()-'0')); f(_,_) -> Error(Malformed)"),
             ("nat", "unsigned", None, "f([]) -> Error(Malformed); f(x) -> r_decimal(x,0)"),

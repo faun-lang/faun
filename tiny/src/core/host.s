@@ -12,6 +12,38 @@ table:
   .long record-table, keep_record-table, keep_records-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table
 
+  .org 4*48
+  .long hex_text-table, rotate_right-table
+rotate_right:
+  mov eax, edi
+  mov ecx, esi
+  ror eax, cl
+  ret
+hex_text:
+  mov r12, rdi
+  mov rsi, [rdi]
+  add rsi, rsi
+  call array
+  lea rbx, [rip+hex_digits]
+  xor ecx, ecx
+1:
+  cmp rcx, r13
+  jae 2f
+  movzx edx, byte ptr [r12+rcx*4+8]
+  mov esi, edx
+  shr edx, 4
+  and esi, 15
+  movzx edx, byte ptr [rbx+rdx]
+  movzx esi, byte ptr [rbx+rsi]
+  mov [rax+rcx*8+8], rdx
+  mov [rax+rcx*8+16], rsi
+  add rcx, 2
+  jmp 1b
+2:
+  ret
+hex_digits:
+  .ascii "0123456789abcdef"
+
 # Above 2^63, halve with a sticky low bit so ties still round to even.
 round_word:
   test rdi, rdi

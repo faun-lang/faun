@@ -238,6 +238,7 @@ impl<'a> Front<'a, '_> {
         }
         for (&a, &b) in prior.iter().zip(args) {
             match (a, b) {
+                (Arg::Data(crate::check::U32), Arg::Data(INT)) => (),
                 (Arg::Data(x), Arg::Data(y)) => self.types.unify(x, y)?,
                 _ if a == b => (),
                 _ => return None,
@@ -362,7 +363,9 @@ impl<'a> Front<'a, '_> {
                 (Arg::Data(t), Type::Data(u))
                     if matches!(
                         (t, Ty::from(u)),
-                        (INT, NAT) | (INT | NAT, U64) | (EMPTY, WORDS..=RECORDS)
+                        (INT, NAT)
+                            | (INT | NAT, U64 | crate::check::U32)
+                            | (EMPTY, WORDS..=RECORDS)
                     ) =>
                 {
                     *arg = Arg::Data(u.into())
@@ -492,6 +495,9 @@ impl<'a> Front<'a, '_> {
         self.ssa.constant =
             d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
         let (body, ty) = self.clauses(d)?;
+        if self.types.root(ty) == crate::check::TUPLE {
+            return None;
+        }
         let result = self.instances[id].result;
         self.types.unify(result, ty)?;
         let owned = self.owned(id)?;
