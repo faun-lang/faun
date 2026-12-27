@@ -56,6 +56,23 @@ main!(host) -> host.run!(|{args}| (
     print("wrapping recurrence and separate callee checked")
 
 
+def check_fill(tiny):
+    with TemporaryDirectory() as work:
+        source, image = Path(work) / "main.fn", Path(work) / "program"
+        source.write_text("""mark : (Nat, List(Bool), Nat) -> List(Bool)
+mark(_, xs, i) if i >= xs.size() then xs
+mark(step, xs, i) -> mark(step, xs.set(i, True), i + step)
+main!(h) -> h.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  xs = mark(3, List.repeat(False, n), 1)
+  "${xs.count(|x| x)}"
+))
+""")
+        run([tiny, "ssa", source, "-o", image], check=True)
+        for n in (0, 1, 2, 4, 5, 16, 32, 255):
+            assert execute(image, str(n)) == f"{len(range(1, n, 3))}\n".encode()
+
+
 def check_ownership(tiny):
     with TemporaryDirectory() as work:
         source, image = Path(work) / "main.fn", Path(work) / "program"
@@ -82,5 +99,6 @@ if __name__ == "__main__":
     print(len(roots), "benchmark roots parsed")
     check_recurrence(stock, tiny)
     check_ownership(tiny)
+    check_fill(tiny)
     for name in ("fibonacci", "primes"):
         check(name, programs / name, stock, tiny, "--full" in options)

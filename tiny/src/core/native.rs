@@ -10,7 +10,7 @@ const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
 
 // Call targets reserved for the entries in host.s, in table order.
-pub(crate) const ARG_NAT: usize = usize::MAX - 7;
+pub(crate) const ARG_NAT: usize = usize::MAX - 8;
 pub(crate) const PRINT_NAT: usize = ARG_NAT + 1;
 pub(crate) const PRINT_INT: usize = ARG_NAT + 2;
 pub(crate) const PRINT_TEXT: usize = ARG_NAT + 3;
@@ -18,6 +18,8 @@ pub(crate) const REPEAT: usize = ARG_NAT + 4;
 pub(crate) const SET: usize = ARG_NAT + 5;
 pub(crate) const GET: usize = ARG_NAT + 6;
 pub(crate) const COUNT: usize = ARG_NAT + 7;
+
+const FILL: usize = ARG_NAT + 8;
 
 pub(crate) fn emit(functions: &[Ssa], entry: usize) -> Vec<u8> {
     let mut code = Code::new(entry);
@@ -86,7 +88,7 @@ impl Code {
             self.starts.resize(id + 1, 0);
         }
         self.starts[id] = self.out.len();
-        if f.arity == 1 && self.carry(id, f).is_some() {
+        if matches!(f.arity, 1 | 3) && self.carry(id, f).is_some() {
             return;
         }
         let limit = self.analyze(id, f);
@@ -289,8 +291,9 @@ impl Code {
                         self.out.extend([0x4a, 0x8b, 0x44, 0xf0, 8]); // mov rax,[rax+r14*8+8]
                     }
                     Inst::Num(n) => {
-                        if once
-                            && next.and_then(Inst::immediate) == Some(*value)
+                        if let Some(Inst::Binary(_, _, b)) = next
+                            && once
+                            && *b == *value
                             && let Ok(n) = i32::try_from(*n)
                         {
                             immediate = Some(n);
@@ -308,9 +311,6 @@ impl Code {
                             }
                             self.out.extend([0x0f, cc, 0xc0, 0x0f, 0xb6, 0xc0]);
                         }
-                    }
-                    Inst::Call(SET, args) if immediate.is_some() => {
-                        self.set(args, immediate.take().unwrap().to_le_bytes()[0]);
                     }
                     Inst::Call(fun, args) => {
                         let tail =
@@ -423,21 +423,6 @@ impl Code {
             self.out.push(0x0f);
             self.link(0x8c, start + header + 1);
         }
-    }
-
-    // Update the uniquely held list without a call or register saves.
-    fn set(&mut self, args: &[usize], byte: u8) {
-        let index = self.register(args[1]).unwrap_or_else(|| {
-            self.slot(0x8b, args[1]);
-            self.out.extend([0x49, 0x89, 0xc6]); // r14 = index
-            14
-        });
-        self.slot(0x8b, args[0]);
-        let high = index >> 3;
-        let bits = (index & 7) << 3;
-        self.out.extend([0x48 | high << 2, 0x3b, bits, 0x73, 6]); // cmp index,[rax] and skip if >=
-        self.out
-            .extend([0x40 | high << 1, 0xc6, 0x44, bits, 8, byte]); // mov [rax+index+8],byte
     }
 
     fn save(&mut self, reg: u8, opcode: u8) {
@@ -587,14 +572,6 @@ impl End {
 }
 
 impl Inst {
-    fn immediate(&self) -> Option<usize> {
-        match self {
-            Self::Binary(_, _, b) => Some(*b),
-            Self::Call(SET, args) => Some(args[2]),
-            _ => None,
-        }
-    }
-
     const fn operation(&self) -> usize {
         match self {
             Self::Retain(_) => 1,

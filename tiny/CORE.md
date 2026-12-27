@@ -98,6 +98,9 @@ with an identity predicate. A backward check of live SSA values allows
 `set` to update the same storage when the original list has no later use
 on that path. The compiler rejects updates that need a copy. The check
 tracks list bindings in the first 128 SSA slots of a function.
+A tail call that advances the index by a fixed stride and sets a constant
+Boolean until the index reaches the length can use a loop with a single
+bounds check per store.
 
 ### Workers and measurement
 
