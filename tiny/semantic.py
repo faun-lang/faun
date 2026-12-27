@@ -7,7 +7,7 @@ import sys
 
 stock, tiny = sys.argv[1:]
 here = Path(__file__).parent
-modes = ("front-ssa", "front-barb", "front-stream", "front-stream-barb")
+modes = ("front-ssa", "front-stream")
 
 
 def check(source, folder, cases):
@@ -22,8 +22,6 @@ def check(source, folder, cases):
             # main!, score, increment, double, two identities, two apply instances.
             assert int(p.stderr.split()[-1]) == 8, p.stderr
         executables.append(image)
-    assert executables[1].read_bytes() == executables[2].read_bytes()
-    assert executables[3].read_bytes() == executables[4].read_bytes()
     for count in cases:
         outputs = [run([exe] + ["x"] * count, capture_output=True, timeout=5)
                    for exe in executables]

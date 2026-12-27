@@ -1,4 +1,4 @@
-# Arithmetic through two compiler paths
+# Building SSA directly
 
 The file [fib.fn](cases/fib.fn) computes Fibonacci of the process argument
 count plus eight. Without extra arguments, the program exits with status 34.
@@ -10,8 +10,6 @@ On Linux x86-64 run from the Faun root with Rust 1.99.1.
 out=$(mktemp -d)
 cargo build --release --locked -p faun-tiny --bin tiny-core
 target/release/tiny-core ssa tiny/cases/fib.fn -o "$out/fib"
-target/release/tiny-core barb tiny/cases/fib.fn -o "$out/other"
-cmp "$out/fib" "$out/other"
 "$out/fib" a b
 echo $?
 ```
@@ -21,7 +19,7 @@ Building tiny-core uses the workspace syntax crate and GNU `as` and
 output path. The compiler writes the executable directly.
 The earlier Hello World tools are separate binaries.
 
-## What runs
+## The arithmetic subset (`ssa`)
 
 1. A lexer reads one token ahead. Names borrow the source. A loop over 16
    bytes makes a mask of identifier characters. On this x86-64 build LLVM
@@ -33,17 +31,14 @@ The earlier Hello World tools are separate binaries.
    mutual recursion without recursing into callees in the checker. All files
    must parse and have unique function names. Unreachable bodies can have
    type errors.
-3. Both paths visit the same resolved tree. The `ssa` builder emits basic
-   blocks and passes each arm's result to a join. The `barb` builder first
-   records let bindings, nested matches and returns on a tape, then consumes
-   the tape into the same SSA builder. This models Barb's structure for
-   these expressions. It omits general constructors and optimization passes.
+3. The SSA builder visits the resolved expressions, emits basic blocks
+   and passes each arm's result to a join.
 4. The native emitter writes ELF bytes directly. It saves live registers
    across calls, reuses frames for eligible tail calls and bounds inlining
    of small recursive functions. Calls with more than five parameters pass
    extra arguments on the stack.
 
-## Supported programs
+### Supported programs
 
 One namespace across the source files. Each definition has a single clause
 with named parameters and an expression body. The subset has nonnegative
@@ -58,7 +53,7 @@ results. Functions are monomorphic. There are no imports, annotations,
 closures, general effects, containers or pattern matching in the input.
 The tests cover a common subset. Arbitrary Faun programs require stock Faun.
 
-## Workers and measurement
+### Workers and measurement
 
 `TINY_JOBS` sets the worker limit, from 1 (default) to 64. Workers take
 files or batches of functions as they become free. Results keep source
@@ -78,8 +73,8 @@ target/release/syntax-bench 10 4 tiny/cases/*.fn
 ```
 
 `core.py` compares output across inputs, checks type errors and verifies
-identical code across paths. It rotates compiler order and uses fresh
-processes, source directories, comments and outputs. The OS page cache stays
+identical code across worker counts. It rotates compiler order and uses
+fresh processes, source directories, comments and outputs. The OS page cache stays
 warm. Executable checks are outside the compile timer. The eight small cases
 use one logical CPU. The generated scaling test uses 8,193 reachable functions
 in 64 files, then checks the same program in a single file. The stock compiler
@@ -96,9 +91,10 @@ scheduling unchanged.
 
 ## Production syntax and demand-driven specialization
 
-Use `front-ssa` or `front-barb` with one root file. Both modes use
-`faun_syntax`, read sibling imports, and pass the same resolved expressions
-to the two lowerings described above.
+Both schedules use `faun_syntax` to parse one root file and its sibling
+imports. In `front-ssa`, the compiler checks all reachable functions,
+then lowers them to SSA and emits code. In `front-stream`, it lowers
+and emits each specialization as soon as the body checks.
 
 ```sh
 cargo build --release --locked -p faun -p faun-tiny --features faun-tiny/barb
@@ -125,13 +121,13 @@ This experiment accepts a subset. Use explicit sibling imports such as
 `import ops {apply}`, exported functions with a single clause, named
 parameters, and named callbacks. The integer and Boolean rules are those of
 the tiny compiler. General packages, written signatures, escaping lambdas,
-data declarations and general patterns still require the full compiler.
-The prototype limits nested checking to 256 expressions across calls and
-128 guards per clause. Loading and checking use one thread. Lowering can
-use `TINY_JOBS`.
+and general patterns still require the full compiler. See the recursive
+values section for supported constructors. The prototype limits nested
+checking to 256 expressions across calls and 128 guards per clause. Loading
+and checking use one thread. In `front-ssa`, lowering can use `TINY_JOBS`.
 
-With `TINY_TIME=1`, the first three cumulative nanosecond readings end
-after reading the root, parsing all files including import reads, and
+With `TINY_TIME=1` and `front-ssa`, the first three cumulative nanosecond
+readings end after reading the root, parsing all files including imports, and
 checking and specializing reachable functions. The next three end after
 lowering, building the image and closing the output. The last number is
 the number of emitted functions.
@@ -163,11 +159,8 @@ separate instances of the same function.
 the source, then visits callbacks in source order. A map substitutes its
 result for the next element. A filter branches around the remaining work.
 
-- `front-ssa` emits SSA blocks directly as it visits the callbacks.
-- `front-barb` records a fold, bindings, matches and returns first. A second
-  walk translates those structured terms to SSA.
-
-Both use the same loop builder. Two block parameters carry the index and
+The builder emits SSA blocks as it visits the callbacks.
+Two block parameters carry the index and
 running sum. A failed test passes the old sum to the next iteration.
 A successful test passes the sum plus the mapped value.
 
@@ -183,14 +176,15 @@ python3 tiny/fusion.py target/release/faun target/release/tiny-core "$out/result
 ```
 
 Use `--runs 0` for correctness checks alone. The harness checks exit codes
-against independent sums, compares both tiny images byte for byte and
-checks invalid programs. It rotates the order of fresh processes on one
+against independent sums and rejects invalid programs. It compares the
+code for `filter` with that for `keep_if` within each schedule.
+It rotates the order of fresh processes on one
 CPU, with fresh source files, cache directories and outputs. The OS page
 cache stays warm. The three timed range programs each visit 8,000,240
 elements. A separate generated program has 4,093 pipelines in 8,186
-reachable functions. The harness times both tiny paths on that program
-and checks the resulting images. Subtract `check_ns` from `lower_ns` in
-the CSV files to get the time spent lowering.
+reachable functions. The harness times both schedules on that program
+and checks the results. In `front-ssa` rows of the CSV files, subtract
+`check_ns` from `lower_ns` to get the time spent lowering.
 
 ## Finishing one specialization at a time
 
@@ -203,8 +197,6 @@ discarded both resolved bodies.
 out=$(mktemp -d)
 cargo build --release --locked -p faun-tiny --bin tiny-core
 target/release/tiny-core front-stream tiny/stream/fixed.fn -o "$out/ssa"
-target/release/tiny-core front-stream-barb tiny/stream/fixed.fn -o "$out/barb"
-cmp "$out/ssa" "$out/barb"
 ```
 
 The compiler registers a specialization before checking its body. This
@@ -215,9 +207,7 @@ for that parameter. If two branches disagree or a recursive call has no
 summary yet, the caller reads the length at runtime. A known empty input
 still evaluates its producer and skips the loop.
 
-Both streaming modes emit code as each body finishes. `front-stream`
-builds SSA directly. `front-stream-barb` goes through structured terms
-first. Each mode then releases that body's resolved expressions and SSA.
+After emitting a function, `front-stream` releases its expressions and SSA.
 The emitter patches local branches immediately. Calls and references to
 literal data wait until final assembly. The output file is created only
 after the whole check succeeds.
@@ -226,10 +216,10 @@ Streaming runs on one thread and keeps the parsed files, signatures,
 summaries and unfinished callers in memory. In `TINY_TIME` output the
 third and fourth timestamps coincide at the end of combined checking,
 lowering and function emission. The fifth includes the final patching.
-The two schedules order functions differently. Compare the two IR paths
-within a schedule when checking for identical executable bytes.
+The two schedules can emit functions in different orders. Compare
+executable behavior across schedules.
 
-## Recursive values on the streaming paths
+## Recursive values
 
 [update.fn](adt/update.fn) copies one root-to-leaf path while retaining
 the old tree. It sums both versions. [irregular.fn](adt/irregular.fn)
@@ -243,13 +233,13 @@ callback captures. The same wrapping machine arithmetic as above applies.
 
 An empty value is zero. Nonempty values use 32-byte cells allocated from
 64 KiB mappings. Each cell stores a reference count and a child bitmap.
-A backward walk over structured terms or SSA blocks moves the last use,
+A backward walk over SSA blocks moves the last use,
 retains earlier uses and releases unused values on each branch. Opening
 a unique cell transfers its children. Opening a shared one retains them.
 The free list recycles cells until exit. The runtime traps on an invalid
 count or a nonzero live cell count at exit.
 
-Both paths compute facts while the typed body is available. They can
+Both schedules compute facts while the typed body is available. They can
 summarize uniform trees and chains, combine small pure constructor recipes
 with readers, and share identical children in uniform binary trees.
 An additive fold can visit identical child pointers once. Unrecognized
@@ -271,6 +261,5 @@ python3 tiny/adt.py "$stock" "$tiny" "$out/scale" --tiny-only --levels 13 --runs
 Use `--runs 0` for correctness checks. The harness rotates order on a
 single CPU, runs fresh compiler processes with new source paths, comments,
 cache directories and outputs, and checks exit status and output streams.
-It compares the two tiny executables byte for byte for the hand-written
-cases. Setting `TINY_MATERIALIZE` disables tree summaries, structural fusion
-and the sharing rewrite. Both ownership analyses remain active.
+Setting `TINY_MATERIALIZE` disables tree summaries, structural fusion and
+the sharing rewrite. SSA ownership analysis remains active.

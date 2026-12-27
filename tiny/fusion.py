@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 CASES = Path(__file__).with_name("fusion")
-MODES = ("stock", "front-ssa", "front-barb")
+MODES = ("stock", "front-ssa", "front-stream")
 LARGE = ("double", "captured", "chain")
 ARGC = 80
 
@@ -93,34 +93,30 @@ def execute(image, case, count, timeout=5):
 
 def verify(args):
     checked = 0
-    same, different = [], []
     for path in sorted(CASES.glob("*.fn")):
         text = path.read_text()
         sources = [(path.stem, text, MODES)]
         if ".keep_if(" in text:
             sources.append((path.stem + "/filter", text.replace(".keep_if(", ".filter("), MODES[1:]))
+        images = {}
         for label, source, modes in sources:
-            images = []
-            for mode in (*modes, "front-stream", "front-stream-barb"):
+            for mode in modes:
                 with TemporaryDirectory() as work:
                     image, _ = build(args, mode, label, source, Path(work))
                     if mode != "stock":
-                        images.append(image.read_bytes())
+                        code = image.read_bytes()
+                        if images.setdefault(mode, code) != code:
+                            raise ValueError((mode, label, "filter differs from keep_if"))
                     for count in (1, 2, 3, 7, 17):
                         execute(image, path.stem, count)
                         checked += 1
-            identical = images[0] == images[1] and images[2] == images[3]
-            (same if identical else different).append(label)
     print(f"{checked} exit codes and empty output streams verified, including tiny's filter alias")
-    print(f"Tiny images identical within each schedule for {len(same)} cases, different for {len(different)}", *different)
-    if different:
-        raise ValueError("the paths emitted different code")
     for invalid in ("xs.keep_if(|x| x + 1).sum()", "xs.map(|x| x > 0).sum()",
                     "xs.map(|x| x + missing).sum()", "[True].sum()", "[1] + 2",
                     "xs.map(|x| [x]).sum()", "xs.keep_if(|x, y| True).sum()",
                     "List.range(False).sum()", "xs.map(|x| x + 1)"):
         text = f"result(xs) -> {invalid}\nmain!(h) -> h.exit!(U8.wrap(result(List.range(5))))\n"
-        for mode in (*MODES[1:], "front-stream", "front-stream-barb"):
+        for mode in MODES[1:]:
             with TemporaryDirectory() as work:
                 build(args, mode, invalid, text, Path(work), reject=True)
 
@@ -165,23 +161,18 @@ def scale(args):
         writer.writerow("mode,trial,cpu,build_ns,build_cpu_ns,bytes,read_ns,parse_ns,"
                         "check_ns,lower_ns,elf_ns,close_ns,functions".split(","))
         for trial in range(args.runs + 1):
-            images = []
             for mode in (MODES[1:] if trial % 2 else MODES[:0:-1]):
                 with TemporaryDirectory() as work:
                     image, data = build(args, mode, "scale", source, Path(work))
-                    images.append(image.read_bytes())
                     result = run([image], capture_output=True, timeout=5)
                     if (result.returncode != leaves * (23 * 22 - 12) % 256
                             or result.stdout or result.stderr or data[-1] != len(lines)):
                         raise ValueError((mode, data, result))
                     if trial:
                         writer.writerow([mode, trial, args.cpu, *data])
-                        samples[mode].append((data[0], data[6] - data[5]))
-            if images[0] != images[1]:
-                raise ValueError("different scale images")
+                        samples[mode].append(data[0])
     for mode, rows in samples.items():
-        build_ns, lower_ns = map(median, zip(*rows))
-        print(f"{len(lines)} functions {mode} build {build_ns/1e6:.3f} ms, lower {lower_ns/1e6:.3f} ms")
+        print(f"{len(lines)} functions {mode} build {median(rows)/1e6:.3f} ms")
 
 
 def main():

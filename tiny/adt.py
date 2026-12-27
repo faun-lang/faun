@@ -13,7 +13,7 @@ from statistics import median
 from tempfile import TemporaryDirectory
 
 CASES = Path(__file__).with_name("adt")
-MODES = ("stock", "front-stream", "front-stream-barb")
+MODES = ("stock", "front-stream", "front-ssa")
 
 
 def scaled(levels):
@@ -172,7 +172,7 @@ def reject(args):
                 result = subprocess.run([args.tiny, mode, path, "-o", image], capture_output=True)
                 if result.returncode != 1 or image.exists() or b"panicked" in result.stderr:
                     raise ValueError(before, after, mode, result)
-    print("invalid programs rejected on both paths")
+    print("invalid programs rejected by both schedules")
 
 
 def check(args, writer):
@@ -186,10 +186,7 @@ def check(args, writer):
             for count in (1, 2, 3, 4, 7, 9):
                 for image in images.values():
                     measure(args, [image] + ["x"] * (count - 1), expected(name, count))
-            same = Path(images[MODES[1]]).read_bytes() == Path(images[MODES[2]]).read_bytes()
-            if not same:
-                raise ValueError(f"different executable bytes for {name}")
-            print(name, "ok, tiny images identical", flush=True)
+            print(name, "ok", flush=True)
             if name in heavy:
                 count = heavy[name]
                 trials = runtime(args, images, count, expected(name, count))

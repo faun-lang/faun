@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 CASES = Path(__file__).parent / "cases"
-MODES = ["full", "ssa", "barb"]
+MODES = ["full", "ssa"]
 
 
 def build(mode, sources, out, jobs=1, reject=False):
@@ -38,7 +38,6 @@ def check(root):
         images = [root / (src.stem + m) for m in MODES]
         for m, image in zip(MODES, images):
             build(m, [src], image)
-        assert images[1].read_bytes() == images[2].read_bytes()
         for n in (0, 1, 2, 6, 10):
             values = [execute(image, n) for image in images]
             assert len(set(values)) == 1, (src, n, values)
@@ -57,13 +56,11 @@ def check(root):
         "main!(h) -> h.exit!(U8.wrap(f(0, 1)))\nf(x) -> x",
     ]:
         bad.write_text(s)
-        for m in MODES[1:]:
-            build(m, [bad], root / "error", reject=True)
+        build("ssa", [bad], root / "error", reject=True)
     bad.write_text("unused(x) -> unknown(x) + False\n")
-    for m in MODES[1:]:
-        out = root / m
-        _, stages = build(m, [bad, CASES / "fib.fn"], out, jobs=2)
-        assert stages[-1] == 2 and out.read_bytes() == (root / "fibssa").read_bytes()
+    out = root / "ssa"
+    _, stages = build("ssa", [bad, CASES / "fib.fn"], out, jobs=2)
+    assert stages[-1] == 2 and out.read_bytes() == (root / "fibssa").read_bytes()
     print("Stock results, matching code, type errors and unused bodies checked")
 
 
@@ -76,7 +73,7 @@ def cold(root, runs):
             samples = {m: [] for m in MODES}
             for trial in range(runs + 1):
                 status = []
-                for mode in MODES[trial % 3:] + MODES[:trial % 3]:
+                for mode in (MODES if trial % 2 else reversed(MODES)):
                     with TemporaryDirectory() as folder:
                         d = Path(folder)
                         src, out = d / "program.fn", d / "run"
@@ -105,10 +102,9 @@ def runtime(root, directory, runs):
                 image = directory / f"{name}-{mode}"
                 build(mode, [CASES / f"{name}.fn"], image)
                 images[mode] = image
-            assert images["ssa"].read_bytes() == images["barb"].read_bytes()
             for trial in range(runs + 1):
                 results = []
-                for mode in (["full", "ssa"] if trial % 2 else ["ssa", "full"]):
+                for mode in (MODES if trial % 2 else reversed(MODES)):
                     # Check termination once. Python polls waitpid with timed
                     # sleeps if a timeout is set, which distorts short runs.
                     before = child_time()
@@ -149,19 +145,17 @@ def scale(root, directory, runs):
         writer.writerow("mode,jobs,trial,wall_ns,read_ns,parse_ns,check_ns,lower_ns,elf_ns,close_ns,reachable".split(","))
         combined = directory / "combined"
         build("ssa", [single], combined, jobs=4)
-        options = [(m,j) for j in (1,4) for m in MODES[1:]]
         expected = combined.read_bytes()
         for trial in range(runs+1):
             files[0].write_text(files[0].read_text().split("#")[0] + f"# {trial}\n")
-            for mode,jobs in options:
-                out = directory / f"run{trial}{mode}{jobs}"
-                wall, stages = build(mode, files, out, jobs)
+            for jobs in ((1, 4) if trial % 2 else (4, 1)):
+                out = directory / f"run{trial}-{jobs}"
+                wall, stages = build("ssa", files, out, jobs)
                 assert stages[-1]==8193 and execute(out,2)==3
                 assert out.read_bytes()==expected
                 out.unlink()
                 if trial:
-                    writer.writerow([mode,jobs,trial,wall,*stages])
-            options.append(options.pop(0))
+                    writer.writerow(["ssa", jobs, trial, wall, *stages])
 
 
 if __name__ == "__main__":
