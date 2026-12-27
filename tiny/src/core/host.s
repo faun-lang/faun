@@ -5,6 +5,7 @@ table:
   .long arg_nat-table, print_nat-table, print_int-table, print_text-table
   .long repeat_bool-table, set_bool-table, get_bool-table, count_true-table, fill-table
   .long print_fixed-table, signed_div-table, unsigned_div-table
+  .long repeat_word-table, checkpoint-table, restore-table, flatten-table
 
 # A leading plus is allowed. An absent or malformed argument uses the default.
 arg_nat:
@@ -93,20 +94,7 @@ repeat_bool:
   mov r13, rsi
   add rsi, 8
   jc failed
-  mov eax, 9
-  xor edi, edi
-  mov edx, 3
-  mov r10d, 0x22
-  mov r8, -1
-  xor r9d, r9d
-  syscall
-  test rax, rax
-  js failed
-  # Large strided writes spend less time translating addresses on huge pages.
-  mov rdi, rax
-  mov eax, 28
-  mov edx, 14  # madvise(MADV_HUGEPAGE), optional
-  syscall
+  call allocate
   mov [rdi], r13
   mov rax, r12
   mov r12, rdi
@@ -354,3 +342,105 @@ sign:
   jmp write_all
 nan_text:
   .ascii "NaN"
+
+allocate:
+  mov eax, 9
+  xor edi, edi
+  mov edx, 3
+  mov r10d, 0x22
+  mov r8, -1
+  xor r9d, r9d
+  syscall
+  test rax, rax
+  js failed
+  # Large strided writes spend less time translating addresses on huge pages.
+  mov rdi, rax
+  mov eax, 28
+  mov edx, 14  # madvise(MADV_HUGEPAGE), optional
+  syscall
+  ret
+
+# Word arrays carry their length and a link to the preceding allocation.
+repeat_word:
+  mov r12, rdi
+  mov r13, rsi
+  mov rax, rsi
+  shr rax, 59
+  jnz failed
+  lea rsi, [16+rsi*8]
+  call allocate
+  mov rax, [r15-40]
+  mov [rdi], rax
+  add rdi, 8
+  mov [r15-40], rdi
+  mov [rdi], r13
+  test r12, r12
+  jz 1f
+  mov rax, r12
+  add rdi, 8
+  mov rcx, r13
+  rep stosq
+1:
+  mov rax, [r15-40]
+  ret
+
+# At each fold step only the next accumulator can refer to new arrays.
+checkpoint:
+  mov rax, [r15-40]
+  ret
+restore:
+  mov r8, [r15-40]
+  mov [r15-40], rdi
+  mov r9, rdi
+  mov r10, rsi
+1:
+  cmp r8, r9
+  je 4f
+  mov rax, r8
+  mov r8, [rax-8]
+  cmp rax, r10
+  je 2f
+  cmp rax, rdx
+  jne 3f
+2:
+  mov rdi, [r15-40]
+  mov [rax-8], rdi
+  mov [r15-40], rax
+  jmp 1b
+3:
+  lea rdi, [rax-8]
+  mov rcx, [rax]
+  lea rsi, [16+rcx*8]
+  mov eax, 11
+  syscall
+  jmp 1b
+4:
+  ret
+
+flatten:
+  lea rbx, [rdi+8]
+  xor esi, esi
+  mov rcx, [rdi]
+  lea r14, [rbx+rcx*8]
+  jrcxz 2f
+1:
+  mov rax, [rbx+rcx*8-8]
+  add rsi, [rax]
+  jc failed
+  dec rcx
+  jnz 1b
+2:
+  xor edi, edi
+  call repeat_word
+  lea rdi, [rax+8]
+3:
+  cmp rbx, r14
+  je 4f
+  mov rsi, [rbx]
+  mov rcx, [rsi]
+  add rsi, 8
+  rep movsq
+  add rbx, 8
+  jmp 3b
+4:
+  ret

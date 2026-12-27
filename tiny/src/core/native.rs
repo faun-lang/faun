@@ -291,6 +291,16 @@ impl Code {
                         self.slot(0x8b, *ptr);
                         self.out.extend([0x4a, 0x8b, 0x44, 0xf0, 8]); // mov rax,[rax+r14*8+8]
                     }
+                    Inst::Store(ptr, index, item) => {
+                        self.slot(0x8b, *index);
+                        self.out.extend([0x49, 0x89, 0xc6]);
+                        self.slot(0x8b, *ptr);
+                        self.out.extend([0x4e, 0x8d, 0x74, 0xf0, 8]); // lea r14,[rax+r14*8+8]
+                        self.slot(0x8b, *item);
+                        self.out.extend([0x49, 0x89, 0x06]);
+                        self.rax = None;
+                        continue;
+                    }
                     Inst::Num(n) => {
                         if let Some(Inst::Binary(_, _, b)) = next
                             && once
@@ -610,6 +620,7 @@ impl Inst {
 
     pub(crate) fn inputs(&self, mut mark: impl FnMut(usize)) {
         match self {
+            Self::Store(a, b, c) => [*a, *b, *c].into_iter().for_each(mark),
             Self::Read(a, b) | Self::Binary(_, a, b) => {
                 mark(*a);
                 mark(*b);

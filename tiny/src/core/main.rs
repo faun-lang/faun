@@ -105,6 +105,7 @@ pub(crate) enum Inst {
     Literal(Vec<i64>),
     Length(usize),
     Read(usize, usize),
+    Store(usize, usize, usize),
     Num(i64),
     Argc,
     Binary(Bin, usize, usize),
