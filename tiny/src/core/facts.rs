@@ -66,6 +66,9 @@ pub(crate) enum Op {
     Split,
     MapLines,
     IsOk,
+    OrElse,
+    FindIndex,
+    Contains,
 }
 
 // The list component of a traversal result. A filter may shorten a

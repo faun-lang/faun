@@ -41,6 +41,8 @@ pub(crate) struct Index<'a> {
     pub(crate) natural: Option<peano::Natural<'a>>,
     pub(crate) record: Option<&'a str>,
     pub(crate) fields: Vec<(&'a str, Ty)>,
+    aliases: Vec<(&'a str, Ty)>,
+    pub(crate) error_tag: Option<&'a str>,
     signatures: Vec<Type>,
     pub(super) lambda_start: usize,
     pub(super) unchecked: Option<(&'a Path, usize)>,
@@ -345,6 +347,13 @@ impl<'a> Index<'a> {
                     (clause, Some(sig))
                 }
                 _ => {
+                    if let Item::Alias(alias) = item
+                        && alias.params.is_empty()
+                        && let Some(Type::Data(t)) =
+                            self.atom(&module.tree, alias.ty, &mut Vec::new())
+                    {
+                        self.aliases.push((alias.name.text(source), t.into()));
+                    }
                     if let Item::Alias(alias) = item
                         && alias.params.is_empty()
                         && let faun_syntax::ast::Type::Record {

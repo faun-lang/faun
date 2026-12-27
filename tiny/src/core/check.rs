@@ -27,7 +27,10 @@ pub(super) const TUPLE: Ty = 22;
 pub(super) const TEXT: Ty = 17;
 pub(super) const TEXTS: Ty = 18;
 pub(super) const STATUS: Ty = 19;
-pub(super) const LAST: Ty = TUPLE;
+// A missing index or list uses -1, outside the range of either payload.
+pub(super) const TRY_NAT: Ty = 23;
+pub(super) const TRY_WORDS: Ty = 24;
+pub(super) const LAST: Ty = TRY_WORDS;
 
 pub(super) struct Types {
     parent: Vec<Ty>,
@@ -79,6 +82,7 @@ impl Types {
         if a != b {
             match a.max(b) {
                 NAT if a.min(b) == INT => (),
+                TRY_NAT | TRY_WORDS => return self.fail("incompatible result"),
                 TEXT..=STATUS => return self.fail("incompatible text or stream type"),
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),
@@ -107,8 +111,8 @@ impl Types {
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
             INT | NAT | BOOL | U32 | U64 | F64 | FOUND | NATURAL => (),
-            WORDS..=RECORDS | EMPTY | RECORD | TEXT..=STATUS if lists => (),
-            RANGE..=DATA | WORDS..=RECORD | TUPLE | TEXT..=STATUS => {
+            WORDS..=RECORDS | EMPTY | RECORD | TEXT..=STATUS | TRY_NAT | TRY_WORDS if lists => (),
+            RANGE..=DATA | WORDS..=RECORD | TUPLE | TRY_NAT | TRY_WORDS | TEXT..=STATUS => {
                 return self.fail("expected a scalar value");
             }
             _ => self.scalars.push((ty, lists)),

@@ -243,7 +243,7 @@ impl Front<'_, '_> {
         let a = if self.take(Arrow).is_some() {
             self.expr(EXPR_DEPTH)?
         } else {
-            self.guards(EXPR_DEPTH, end)?
+            self.guards(EXPR_DEPTH, end, covered)?
         };
         self.hint(id, a)?;
         if matches!(self.types.root(a.1), WORDS..=RECORDS) {
@@ -266,43 +266,89 @@ impl Front<'_, '_> {
         self.join(test?, yes, a, no, b)
     }
 
-    // A fixed-length list pattern followed by a catch-all arm.
-    pub(super) fn match_list(&mut self, (v, t): Value, next: u16) -> Option<Value> {
-        let list = self.types.root(t);
-        let ty = item(list)?;
-        let (v, _) = self.materialize((v, list));
+    fn success(&mut self, v: usize) -> usize {
+        let missing = self.ssa.bind(Inst::Num(-1));
+        self.ssa.binary(Bin::Ne, v, missing)
+    }
+
+    pub(super) fn result_method(&mut self, v: usize, t: Ty, next: u16) -> Option<Value> {
+        let test = self.success(v);
+        let value = match self.method(ty::RESULT)? {
+            crate::facts::Op::IsOk => (test, BOOL),
+            crate::facts::Op::OkOr => {
+                let payload = if t == TRY_NAT { NAT } else { WORDS };
+                let alt = self.typed(payload, next)?;
+                (
+                    self.ssa.branch(test, |_, ok| if ok { v } else { alt }),
+                    payload,
+                )
+            }
+            crate::facts::Op::OrElse => {
+                self.take(Bar)?;
+                self.take(Wild)?;
+                self.take(Bar)?;
+                let yes = self.ssa.start(None);
+                let no = self.ssa.start(None);
+                let alt = self.typed(t, next)?;
+                (self.ssa.join(test, yes, v, no, alt), t)
+            }
+            _ => return None,
+        };
+        self.end_args()?;
+        Some(value)
+    }
+
+    // A fixed list or successful result, with a fallback arm.
+    pub(super) fn match_value(&mut self, (v, t): Value, next: u16) -> Option<Value> {
+        let t = self.types.root(t);
         self.take(KwIs)?;
         self.take(LParen)?;
-        self.take(LBracket)?;
-        let start = self.frame.at;
-        let mut n = 0;
-        while self.kind() != RBracket {
-            self.take(Ident).or_else(|| self.take(Wild))?;
-            n += 1;
-            if self.take(Comma).is_none() {
-                break;
-            }
-        }
-        let size = self.bound(v);
-        let count = self.ssa.bind(Inst::Num(n));
-        let test = self.ssa.binary(Bin::Eq, size, count);
-        let yes = self.ssa.start(None);
-        self.frame.at = start;
         let base = self.locals.len();
         let outer = self.frame.outer;
         self.frame.outer = base;
-        for i in 0..n {
-            let at = self.ssa.bind(Inst::Num(i));
-            let x = self.ssa.read(v, at);
-            self.pattern((x, ty))?;
-            self.take(Comma);
-        }
-        self.take(RBracket)?;
+        let result = matches!(t, TRY_NAT | TRY_WORDS);
+        let (test, yes) = if result {
+            (self.take(TypeIdent)? == ty::OK).then_some(())?;
+            self.take(CallParen)?;
+            let test = self.success(v);
+            let yes = self.ssa.start(None);
+            self.pattern((v, if t == TRY_NAT { NAT } else { WORDS }))?;
+            self.end_args()?;
+            (test, yes)
+        } else {
+            let ty = item(t)?;
+            let (v, _) = self.materialize((v, t));
+            self.take(LBracket)?;
+            let size = self.bound(v);
+            let count = self.ssa.code.len();
+            let n = self.ssa.bind(Inst::Num(0));
+            let test = self.ssa.binary(Bin::Eq, size, n);
+            let yes = self.ssa.start(None);
+            let mut len = 0;
+            while self.kind() != RBracket {
+                let at = self.ssa.bind(Inst::Num(len));
+                let x = self.ssa.read(v, at);
+                self.pattern((x, ty))?;
+                len += 1;
+                if self.take(Comma).is_none() {
+                    break;
+                }
+            }
+            self.ssa.code[count].1 = Inst::Num(len);
+            self.take(RBracket)?;
+            (test, yes)
+        };
         self.take(KwThen)?;
         let a = self.expr(next)?;
         self.frame.outer = outer;
         self.locals.truncate(base);
-        self.take(Wild)?;
+        if result && self.take(TypeIdent) == Some(ty::ERROR) {
+            self.take(CallParen)?;
+            self.take(Wild)?;
+            self.end_args()?;
+        } else {
+            self.take(Wild)?;
+        }
         self.take(KwThen)?;
         let no = self.ssa.start(None);
         let b = self.expr(next)?;

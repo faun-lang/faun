@@ -341,7 +341,7 @@ pub(crate) fn generate() {
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U32", "U64", "F64", "Bool", "True", "False", "Result",
-        "Ok", "Host", "Stdout", "Stdin", "Str",
+        "Ok", "Error", "Host", "Stdout", "Stdin", "Str",
     ] {
         writeln!(
             source,

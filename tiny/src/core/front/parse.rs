@@ -4,7 +4,10 @@ use super::{
 use crate::standard::ty;
 use crate::{
     Inst,
-    check::{F64, FLAGS, NAT, RANGE, RECORDS, STATUS, TEXT, TEXTS, Ty, U32, U64, WORDS},
+    check::{
+        F64, FLAGS, NAT, RANGE, RECORDS, STATUS, TEXT, TEXTS, TRY_NAT, TRY_WORDS, Ty, U32, U64,
+        WORDS,
+    },
     facts::Op,
     lower, wide,
 };
@@ -155,7 +158,7 @@ impl<'a> Front<'a, '_> {
         let result = if self.take(Arrow).is_some() {
             self.expr(EXPR_DEPTH)?
         } else {
-            self.guards(limit, end)?
+            self.guards(limit, end, 0)?
         };
         (self.frame.at == end).then_some(result)
     }
@@ -332,6 +335,20 @@ impl<'a> Front<'a, '_> {
             }
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
+            Kind::Char => {
+                use faun_syntax::ast::{Numeral, NumeralKind};
+                let token = self.frame.file.tokens[self.frame.at];
+                self.frame.at += 1;
+                let c = faun_syntax::literal::scalar(
+                    Numeral {
+                        span: token.span(),
+                        kind: NumeralKind::Character,
+                    },
+                    self.frame.file.source,
+                )
+                .ok()?;
+                (self.ssa.bind(Inst::Num(i64::from(u32::from(c)))), INT)
+            }
             Kind::StrStart => (self.string(next, false)?, TEXT),
             Kind::LBrace => self.record(next)?,
             LBracket => self.literal_list(next)?,
@@ -366,6 +383,7 @@ impl<'a> Front<'a, '_> {
                 crate::check::NATURAL => self.peano_method(v, next)?,
                 crate::check::RECORD => self.project(v.0)?,
                 TEXT => self.text_method(v.0, next)?,
+                t @ (TRY_NAT | TRY_WORDS) => self.result_method(v.0, t, next)?,
                 STATUS => {
                     self.expect_method(ty::RESULT, Op::IsOk)?;
                     self.end_args()?;
@@ -414,7 +432,7 @@ impl<'a> Front<'a, '_> {
         faun_syntax::expression(&mut Reader::new(self, limit)?, false).ok()
     }
 
-    pub(super) fn guards(&mut self, limit: u16, end: usize) -> Option<Value> {
+    pub(super) fn guards(&mut self, limit: u16, end: usize, remaining: u64) -> Option<Value> {
         let next = limit.checked_sub(1)?;
         self.take(KwIf)?;
         let (test, ty) = self.branch(next)?;
@@ -432,7 +450,7 @@ impl<'a> Front<'a, '_> {
         let a = self.branch(next)?;
         let no = self.start();
         let b = if self.kind() == KwIf {
-            self.guards(next, end)?
+            self.guards(next, end, remaining)?
         } else if self.take(KwElse).is_some() {
             self.branch(next)?
         } else if self.frame.at < end {
@@ -440,8 +458,12 @@ impl<'a> Front<'a, '_> {
             self.take(Ident)?;
             self.take(CallParen)?;
             self.locals.truncate(self.frame.base);
-            self.params(0)?;
-            self.body(end, next)?
+            if remaining != 0 {
+                self.matching(end, remaining)?
+            } else {
+                self.params(0)?;
+                self.body(end, next)?
+            }
         } else {
             return self.types.fail("missing else or final clause");
         };
@@ -918,10 +940,7 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
             if op == Op::Hex {
                 self.types.common(a.1, WORDS)?;
-                return Some((
-                    self.ssa.call(crate::native::ARG_NAT + 48, &[a.0]),
-                    crate::check::TEXT,
-                ));
+                return Some((self.ssa.call(crate::native::ARG_NAT + 48, &[a.0]), TEXT));
             }
             if op == Op::Wrap && matches!(tag, ty::U8 | ty::U32) {
                 return self.wrap(a, if tag == ty::U8 { INT } else { U32 });
@@ -950,9 +969,25 @@ impl<'a> Front<'a, '_> {
         }
         if tag == ty::OK {
             self.take(CallParen)?;
-            let v = self.typed(BOOL, next)?;
+            let (v, t) = self.expr(next)?;
             self.end_args()?;
-            return Some((v, crate::check::FOUND));
+            return Some((
+                v,
+                match self.types.root(t) {
+                    BOOL => crate::check::FOUND,
+                    NAT | INT => TRY_NAT,
+                    WORDS => TRY_WORDS,
+                    _ => return None,
+                },
+            ));
+        }
+        if tag == ty::ERROR {
+            self.take(CallParen)?;
+            (self.take(TypeIdent)? == self.frame.file.error_tag?).then_some(())?;
+            self.end_args()?;
+            let t = self.types.root(self.instances[self.frame.id].result);
+            matches!(t, TRY_NAT | TRY_WORDS).then_some(())?;
+            return Some((self.ssa.bind(Inst::Num(-1)), t));
         }
         let data = self.frame.file.data?;
         if tag == data.empty {
@@ -1162,11 +1197,11 @@ impl ExpressionParser for Reader<'_, '_, '_> {
 
     #[inline]
     fn conditional(&mut self) -> Result<Value, ()> {
-        self.front.guards(self.next, 0).ok_or(())
+        self.front.guards(self.next, 0, 0).ok_or(())
     }
 
     fn is_pattern(&mut self, v: Value) -> Result<Value, ()> {
-        self.front.match_list(v, self.next).ok_or(())
+        self.front.match_value(v, self.next).ok_or(())
     }
 
     #[inline]

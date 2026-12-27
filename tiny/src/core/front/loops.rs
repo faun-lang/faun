@@ -10,7 +10,7 @@ use crate::{
     Bin, Inst,
     facts::{Length, Op, Op::*},
 };
-use faun_syntax::lex::Kind::{Bar, Comma, Dot, Ident, RParen, TypeIdent};
+use faun_syntax::lex::Kind::{Bar, CallParen, Comma, Dot, EqEq, Ident, Ne, RParen, TypeIdent};
 
 pub(super) const REPEAT_WORD: usize = ARG_NAT + 12;
 pub(super) const CHECKPOINT: usize = ARG_NAT + 13;
@@ -72,7 +72,7 @@ impl Front<'_, '_> {
         let name = self
             .take(Ident)
             .or_else(|| self.take(faun_syntax::lex::Kind::EffectIdent))?;
-        self.take(faun_syntax::lex::Kind::CallParen)?;
+        self.take(CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
         if let Some(op) = entry.optimized(self.recognize)
             && (self.types.root(v.1) != EMPTY || matches!(op, Map | KeepIf | KeepWhile | Sum))
@@ -158,6 +158,26 @@ impl Front<'_, '_> {
                 _ => self.typed(INT, next)?,
             };
             self.end_args()?;
+            if matches!(self.kind(), EqEq | Ne) && t == WORDS {
+                let equal = self.take(EqEq).is_some();
+                if !equal {
+                    self.take(Ne)?;
+                }
+                (self.take(TypeIdent)? == ty::OK).then_some(())?;
+                self.take(CallParen)?;
+                let wanted = self.typed(INT, next)?;
+                self.end_args()?;
+                let test = self.ssa.binary(Bin::Ult, at, bound);
+                let result = self.ssa.branch(test, |s, valid| {
+                    if valid {
+                        let x = s.read(v, at);
+                        s.binary(if equal { Bin::Eq } else { Bin::Ne }, x, wanted)
+                    } else {
+                        s.bind(Inst::Num(i64::from(!equal)))
+                    }
+                });
+                return Some((result, BOOL));
+            }
             self.expect_method(ty::RESULT, OkOr)?;
             let (fallback, u) = self.expr(next)?;
             if list_of(self.types.common(ty, u)?)? != list_of(ty)? {
@@ -178,7 +198,15 @@ impl Front<'_, '_> {
         }
         let zero = self.ssa.bind(Inst::Num(0));
         let mut other = None;
+        let mut wanted = None;
         let init = match op {
+            FindIndex => (self.ssa.bind(Inst::Num(-1)), crate::check::TRY_NAT),
+            Contains => {
+                self.types.scalar(ty)?;
+                wanted = Some(self.typed(ty, next)?);
+                op = Any;
+                (zero, BOOL)
+            }
             Fold | Times | RunningFold | MapWithState => {
                 let x = self.expr(next)?;
                 self.take(Comma)?;
@@ -240,6 +268,20 @@ impl Front<'_, '_> {
         };
         if indexed {
             x = self.pair((i, NAT), x)?;
+        }
+        if op == FindIndex {
+            let (test, u) = self.apply(&[x], next)?;
+            self.types.unify(u, BOOL)?;
+            self.end_args()?;
+            let yes = self.ssa.start(None);
+            let no = self.ssa.start(None);
+            let one = self.ssa.bind(Inst::Num(1));
+            let advance = self.ssa.binary(Bin::Add, i, one);
+            let step = self
+                .ssa
+                .join_pair(test, yes, (bound, i), no, (advance, init.0));
+            self.ssa.loop_jump(header, step, step + 1, None);
+            return Some(acc);
         }
         if op == KeepWhile {
             let (test, u) = self.apply(&[x], next)?;
@@ -320,8 +362,14 @@ impl Front<'_, '_> {
             return Some((output?, list));
         }
         if matches!(op, Count | Any | All) {
-            let (test, ty) = self.apply(&[x], next)?;
-            self.types.unify(ty, BOOL)?;
+            let test = if let Some(y) = wanted {
+                let (eq, _) = self.types.binary(Bin::Eq, ty, ty)?;
+                self.ssa.binary(eq, x.0, y)
+            } else {
+                let (test, ty) = self.apply(&[x], next)?;
+                self.types.unify(ty, BOOL)?;
+                test
+            };
             self.end_args()?;
             if op == Count {
                 let n = self.ssa.binary(Bin::Add, acc.0, test);

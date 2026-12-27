@@ -48,8 +48,8 @@ impl<'a> Index<'a> {
                 Some(crate::check::NATURAL)
             }
             _ if self.record == Some(name) => Some(crate::check::RECORD),
-            _ if self.data?.name == name => Some(DATA),
-            _ => None,
+            _ if self.data.is_some_and(|d| d.name == name) => Some(DATA),
+            _ => self.aliases.iter().find(|a| a.0 == name).map(|a| a.1),
         }
     }
 
@@ -128,6 +128,39 @@ impl<'a> Index<'a> {
         let mut vars = Vec::new();
         for (i, &id) in args.iter().chain([&sig.ty.result]).enumerate() {
             let t = match tree[id] {
+                ast::Type::Named {
+                    name, arguments, ..
+                } if name.text(self.source) == ty::RESULT => {
+                    let [value, errors] = tree[arguments] else {
+                        return None;
+                    };
+                    let ast::Type::Variants {
+                        constructors,
+                        open: false,
+                        ..
+                    } = tree[errors]
+                    else {
+                        return None;
+                    };
+                    let [error] = tree[constructors] else {
+                        return None;
+                    };
+                    let tag = error.name.text(self.source);
+                    (error.fields.is_empty() && *self.error_tag.get_or_insert(tag) == tag)
+                        .then_some(())?;
+                    let Type::Data(t) = self.atom(tree, value, &mut vars)? else {
+                        return None;
+                    };
+                    Type::Data(
+                        match Ty::from(t) {
+                            NAT => crate::check::TRY_NAT,
+                            WORDS => crate::check::TRY_WORDS,
+                            _ => return None,
+                        }
+                        .try_into()
+                        .ok()?,
+                    )
+                }
                 ast::Type::Tuple { members, .. } => {
                     let [a, b] = tree[members] else { return None };
                     let (Type::Data(a), Type::Data(b)) = (
