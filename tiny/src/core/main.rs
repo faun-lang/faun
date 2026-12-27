@@ -1,10 +1,10 @@
 mod check;
-mod demand;
 #[path = "../header.rs"]
 mod elf;
 mod front;
 mod index;
 mod lower;
+mod modules;
 mod native;
 mod parallel;
 
@@ -157,7 +157,7 @@ fn build(
         _ => return Err("expected ssa, demand, front-ssa or front-stream and one root".into()),
     };
     let read = start.elapsed();
-    let (image, count, [parsed, checked, lowered]) = compile(root, text, jobs, mode, start)?;
+    let (image, count, [parsed, checked, lowered]) = compile(root, &text, jobs, mode, start)?;
     let compiled = start.elapsed();
     fs::OpenOptions::new()
         .write(true)
@@ -185,27 +185,27 @@ type Output = (Vec<u8>, usize, [Duration; 3]);
 
 fn compile(
     root: &str,
-    text: String,
+    text: &str,
     jobs: usize,
     mode: &str,
     start: Instant,
 ) -> Result<Output, String> {
-    if matches!(mode, "demand" | "ssa")
-        && let Some(index) = index::index(&text)
-    {
-        let indexed = start.elapsed();
-        if let Some((code, count)) = demand::compile(&text, index) {
-            let done = start.elapsed();
-            return Ok((code.finish(), count, [indexed, done, done]));
-        }
-    }
-    if mode == "ssa" {
-        return Err("expected a well-typed first-order program".into());
-    }
-    let files = front::load(root, text)?;
+    let mut package = modules::load(root, text)?;
+    let files = package.index()?;
+    let result = emit(&files, jobs, mode, start);
+    drop(files);
+    result.map_err(|message| package.error(&message))
+}
+
+fn emit(
+    files: &[index::Index<'_>],
+    jobs: usize,
+    mode: &str,
+    start: Instant,
+) -> Result<Output, String> {
     let parsed = start.elapsed();
     if mode == "front-ssa" {
-        let module = front::check(&files, None)?;
+        let module = front::check::<false>(files, None)?;
         let checked = start.elapsed();
         let workers = if module.funs.len() < 256 { 1 } else { jobs };
         let functions = parallel::map(&module.funs, workers, |f| lower::lower(&module, f));
@@ -217,14 +217,15 @@ fn compile(
         ));
     }
     let mut code = native::Code::new(0);
-    let mut ssa = Ssa::default();
-    front::check(
-        &files,
-        Some(&mut |id, module, fun| {
-            ssa.build(module, fun);
-            code.push(id, &ssa);
-        }),
-    )?;
+    if mode == "front-stream" {
+        front::check::<false>(files, Some(&mut |id, f| code.push(id, f)))?;
+    } else if let Err(error) = front::check::<true>(files, Some(&mut |id, f| code.push(id, f))) {
+        if mode == "ssa" {
+            return Err(error);
+        }
+        code = native::Code::new(0);
+        front::check::<false>(files, Some(&mut |id, f| code.push(id, f)))?;
+    }
     let done = start.elapsed();
     let count = code.count();
     Ok((code.finish(), count, [parsed, done, done]))
@@ -236,19 +237,21 @@ fn read(paths: &[String]) -> std::io::Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inst, front, lower};
+    use super::{Inst, front, modules};
 
     #[test]
     fn keep_length_facts_after_releasing_the_callee() {
         for (name, expected) in [("fixed", (0, 1)), ("varying", (1, 1)), ("empty", (0, 0))] {
             let path = format!("{}/stream/{name}.fn", env!("CARGO_MANIFEST_DIR"));
-            let files = front::load(&path, std::fs::read_to_string(&path).unwrap()).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut package = modules::load(&path, &text).unwrap();
+            let files = package.index().unwrap();
             let mut loads = (0, 0);
-            let module = front::check(
+            let module = front::check::<false>(
                 &files,
-                Some(&mut |_, module, fun| {
-                    for block in lower::lower(module, fun).blocks {
-                        for (_, inst) in block.code {
+                Some(&mut |_, fun| {
+                    for block in &fun.blocks {
+                        for (_, inst) in &block.code {
                             match inst {
                                 Inst::Length(_) => loads.0 += 1,
                                 Inst::Read(..) => loads.1 += 1,

@@ -21,52 +21,50 @@ The earlier Hello World tools are separate binaries.
 
 ## Parsing on demand
 
-Use `demand` for a single root. It tries the following path first.
+Use `demand` for one root and its imports.
 
-1. The Faun lexer keeps 12-byte tokens in source order. The index walks
-   back from each arrow over the parameter list to locate the definition.
-   Newlines have no special meaning. A leading recursive type declaration
-   uses the production parser.
-2. Starting at `main!`, the first call to each function reserves consecutive
-   type variables for its result and parameters and queues its body. Forward
-   calls and mutual recursion share those slots. Each function is checked
-   once. The queue also bounds stack use on long call chains.
+1. The Faun lexer produces 12-byte tokens. Each file gets an index of
+   clause heads, signature ranges and body ranges. The index walks back
+   from arrows and guards, so newlines have no special meaning. Once all
+   files have an index, the loader links explicit sibling imports.
+2. Starting at `main!`, a call reserves a result type and queues a body
+   for each new combination of definition, argument types and named
+   callback targets. Recursive calls can use the result before it is known.
 3. The expression parser checks types and builds SSA blocks as it reads
    tokens. Branches pass their results to a join. Two constructor clauses
-   can unpack a recursive value. Repeated, identical child expressions
-   share their computed result with a retained reference. The ownership
-   pass handles parameters and extracted fields.
+   can unpack a recursive value. Repeated identical child expressions can
+   share a result with a retained reference.
 4. The compiler emits each function into a private ELF image and reuses
-   the SSA storage. It checks unused ranges with the production syntax
-   parser, without checking their types. After all checks succeed it
-   patches calls and writes the executable.
+   the SSA storage. It checks syntax in unused ranges without inferring
+   their types. After all checks succeed it patches calls and writes the
+   executable.
 
-If a construct needs more information, `demand` discards the partial
-image and runs `front-stream` from the original source. This preserves
-diagnostics, specialization and optimizations such as recursive reader
-fusion. The extra work can cost time on files with many unused functions
-or late fallback. No compilation result is cached.
-
-Use `ssa` to require the direct path. This mode gives a generic error if
-the path declines a program. It also accepts multiple files in one
-namespace, joined with newlines. It is useful for detecting fallback
-when measuring throughput.
+Use `ssa` to require this path. It also accepts multiple inputs joined
+with newlines in one namespace. If direct checking fails, `demand`
+discards its partial image and retries with the same index and parser
+in `front-stream` mode. This lets the compiler use callee summaries for
+list and recursive reader fusion. A late retry can cost time. Each
+invocation starts from source.
 
 ### Supported programs
 
-The direct path handles monomorphic first-order functions with up to
-64 arguments, decimal integers, `True`, `False`, `+`, `-`, `*`, comparisons,
-parentheses, calls and `if … then … else …`. It limits expression nesting
-to 128. The entry point can read `h.args!().size()` and exits with
-`h.exit!(U8.wrap(expression))` or a literal byte. Machine arithmetic
-wraps at 64 bits. Full Faun can give different numeric results.
+The `parse` benchmark runs the full Faun grammar. The tiny compiler
+uses that parser for module directives, the recursive type declaration,
+complex signatures, unused ranges and syntax diagnostics. Its own
+expression parser accepts a subset.
+
+The direct path supports named functions and callbacks, concrete pure
+signatures, guards, decimal integers, Booleans, arithmetic with `+`,
+`-` and `*`, comparisons, short-circuit `&` and `|`, parentheses, calls
+and `if … then … else …`. The entry can read `h.args!().size()` and
+exit with `h.exit!(U8.wrap(expression))` or a literal byte. Machine
+arithmetic wraps at 64 bits. Full Faun can give different numeric results.
 
 One recursive type may have an empty tag and a tag with one to three
-integer or recursive fields. The direct path supports exhaustive
-two-clause matches on a single parameter. Self-recursive readers of owned
-values, unresolved ownership, imports, annotations, callbacks and list
-pipelines use the broader tiny front end. Arbitrary Faun programs still
-require the stock compiler.
+integer or recursive fields. Direct checking supports two-clause matches
+on the first parameter. List pipelines and some recursive readers need
+callee summaries. General packages, effects, escaping lambdas and
+general patterns still require the stock compiler.
 
 ### Workers and measurement
 
@@ -105,12 +103,12 @@ over preloaded source, including destruction of tokens and trees. Its
 worker count applies to independent files. It leaves the stock CLI's
 scheduling unchanged.
 
-## Production syntax and demand-driven specialization
+## Demand-driven specialization
 
-Both schedules use `faun_syntax` to parse one root file and its sibling
-imports. In `front-ssa`, the compiler checks all reachable functions,
-then lowers them to SSA and emits code. In `front-stream`, it lowers
-and emits each specialization as soon as the body checks.
+Two schedules retain expressions for fusion. In `front-ssa` the compiler
+checks all reachable functions, then lowers them to SSA and emits code.
+In `front-stream` it lowers and emits each specialization as soon as the
+body checks.
 
 ```sh
 cargo build --release --locked -p faun -p faun-tiny --features faun-tiny/barb
@@ -128,22 +126,15 @@ takes only the integer argument at runtime. The entry, `score` and the two
 callbacks bring the total to eight functions. Guards and short-circuit
 Boolean operators become conditional expressions.
 
-Each source definition keeps its list of instances. A call with the same
-argument types and callback targets reuses the instance. A recursive call
-can constrain its result before the body finishes. Import names and
-exports are checked in every loaded file. Only reachable bodies are checked.
-
-This experiment accepts a subset. Use explicit sibling imports such as
-`import ops {apply}`, exported functions with a single clause, named
-parameters, and named callbacks. The integer and Boolean rules are those of
-the tiny compiler. General packages, written signatures, escaping lambdas,
-and general patterns still require the full compiler. See the recursive
-values section for supported constructors. The prototype limits nested
-checking to 256 expressions across calls and 128 guards per clause. Loading
-and checking use one thread. In `front-ssa`, lowering can use `TINY_JOBS`.
+A definition has a slot for its first specialization. Further variants
+use a hash table. Callback arguments identify definitions by module and
+function, so two private functions with the same spelling stay distinct.
+All loaded files have their imports and exports checked. Use explicit
+sibling imports such as `import ops {apply}` or `import ops {apply: run}`.
+Loading and checking use one thread.
 
 With `TINY_TIME=1` and `front-ssa`, the first three cumulative nanosecond
-readings end after reading the root, parsing all files including imports, and
+readings end after reading the root, indexing all files including imports, and
 checking and specializing reachable functions. The next three end after
 lowering, building the image and closing the output. The last number is
 the number of emitted functions.
@@ -228,7 +219,7 @@ The emitter patches local branches immediately. Calls and references to
 literal data wait until final assembly. The output file is created only
 after the whole check succeeds.
 
-Streaming runs on one thread and keeps the parsed files, signatures,
+Streaming runs on one thread and keeps the tokens, signatures,
 summaries and unfinished callers in memory. In `TINY_TIME` output the
 third and fourth timestamps coincide at the end of combined checking,
 lowering and function emission. The fifth includes the final patching.
@@ -289,20 +280,18 @@ integer names use the same wrapping machine representation. This subset
 does not implement generic constraints or effect signatures.
 
 The checker reserves the result variable and function number before
-checking callback signatures. Normally it finishes a demanded callee
+checking callback signatures. Direct checking queues every new instance,
+including unannotated calls. The fusion schedules normally finish a callee
 immediately. In a deep chain with declared scalar results and no recursive
-data type, it queues the remaining bodies and checks them before writing
-the executable. That bounds the stack used by chains with such signatures.
-Other programs still have a nesting limit. The streaming schedule reuses
-one SSA builder and the emitter's scratch space across completed bodies.
+data type they can defer the remaining bodies until the caller finishes.
 
 To measure single-threaded throughput, run the following on Linux. The
 harness uses a fresh process and output path for each build. It checks
 the executable after stopping the timer. Each workload has two variants
 with the same executable behavior. The second adds a checked signature
 to every function in the balanced call graph. The harness prints rates
-with and without counting the extra lines. The declared workloads
-exercise fallback in `demand`. To repeat the static compiler measurements,
+with and without counting the extra lines. Both variants must also pass in strict
+`ssa` mode. To repeat the static compiler measurements,
 use the same Rust flags for each revision.
 
 ```sh

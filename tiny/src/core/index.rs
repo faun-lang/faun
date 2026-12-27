@@ -1,75 +1,71 @@
 //! Index clause heads, retaining token ranges instead of parsed bodies.
-pub(crate) use crate::front::Data;
-use faun_syntax::{
-    ast::Item,
-    lex::{
-        self,
-        Kind::{Arrow, CallParen, Comma, EffectIdent, Ident, RParen, TypeIdent, Wild},
-        Token,
-    },
-};
-use rustc_hash::FxHashMap;
+mod signature;
 
+pub(crate) use crate::front::Data;
+use faun_syntax::lex::Kind::{
+    Arrow, CallParen, Colon, Comma, EffectIdent, Ident, KwIf, Number, RBracket, RParen, TypeIdent,
+    Wild,
+};
+use faun_syntax::{ast::Item, lex::Token};
+use rustc_hash::FxHashMap;
+pub(crate) use signature::{Signature, Type};
+use std::cell::OnceCell;
+
+#[derive(Default)]
 pub(crate) struct Index<'a> {
+    pub(crate) source: &'a str,
+    pub(crate) base: usize,
     pub(crate) tokens: Vec<Token>,
     pub(crate) names: FxHashMap<&'a str, usize>,
     pub(crate) defs: Vec<Def>,
     pub(crate) data: Option<Data<'a>>,
+    signatures: Vec<(usize, OnceCell<Option<Signature>>)>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Def {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) arity: usize,
-    pub(crate) second: usize, // second clause start, or zero
-    pub(crate) result: usize, // first signature slot, or zero until called
+    pub(crate) second: usize,    // second clause start, or zero
+    pub(crate) signature: usize, // signature index plus one, or zero
 }
 
-pub(crate) fn index(source: &str) -> Option<Index<'_>> {
-    let tokens = lex::lex(source).ok()?;
-    let mut names = FxHashMap::default();
-    let mut defs = Vec::<Def>::with_capacity(tokens.len() / 16);
-    names.reserve(defs.capacity());
-    let mut previous = "";
-    for (i, token) in tokens.iter().enumerate() {
-        if token.kind != Arrow {
-            continue;
-        }
-        let next = head(&tokens[..i], tokens.len() - 1)?;
-        let name = tokens[next.start].text(source);
-        if let Some(def) = defs.last_mut() {
-            if name == previous {
-                (def.second == 0 && def.arity == next.arity).then_some(())?;
-                def.second = next.start;
-                continue;
-            }
-            def.end = next.start;
-        }
-        if names.insert(name, defs.len()).is_some() {
-            return None;
-        }
-        defs.push(next);
-        previous = name;
-    }
-    let first = defs.first()?.start;
-    let data = if first == 0 {
-        None
-    } else {
-        let end = usize::try_from(tokens[first].start).ok()?;
-        Some(declaration(&source[..end])?)
-    };
-    Some(Index {
+pub(crate) fn index(source: &str, tokens: Vec<Token>, base: usize) -> Result<Index<'_>, String> {
+    let capacity = tokens.len() / 16;
+    let mut file = Index {
+        source,
+        base,
         tokens,
-        names,
-        defs,
-        data,
-    })
+        ..Index::default()
+    };
+    file.names.reserve(capacity);
+    file.defs.reserve(capacity);
+    let mut signature = None;
+    for i in 1..file.tokens.len() {
+        let prev = file.tokens[i - 1].kind;
+        match file.tokens[i].kind {
+            Colon if prev == Ident => signature = Some(i - 1),
+            Arrow | KwIf if prev == RParen => {
+                // A parenthesized type before an arrow has no clause head.
+                if let Some(d) = head(&file.tokens[..i], file.tokens[i].kind == KwIf) {
+                    file.declare(d, signature.take())?;
+                }
+            }
+            _ => {}
+        }
+    }
+    if signature.is_some() {
+        return Err("signature without a definition".into());
+    }
+    if file.defs.is_empty() && file.tokens.len() != 1 {
+        return Err("unsupported declaration".into());
+    }
+    Ok(file)
 }
 
-// The arrow distinguishes a definition from a call. Walk back over its
-// parameter list, including any nested constructor patterns.
-fn head(tokens: &[Token], end: usize) -> Option<Def> {
+// Walk back over the parameter list, including constructor patterns.
+fn head(tokens: &[Token], guard: bool) -> Option<Def> {
     let mut arity = 1;
     let mut depth = 0;
     for (i, token) in tokens.iter().enumerate().rev() {
@@ -77,14 +73,17 @@ fn head(tokens: &[Token], end: usize) -> Option<Def> {
             RParen => depth += 1,
             CallParen if depth == 1 => {
                 let start = i.checked_sub(1)?;
-                // Ordinary Faun functions need at least one argument.
+                // In `then f(x) if ...`, the call belongs to the previous
+                // guard. A new head can only follow a complete expression.
+                if guard && start > 0 {
+                    let prev = tokens[start - 1].kind;
+                    matches!(prev, Ident | TypeIdent | Number | RParen | RBracket).then_some(())?;
+                }
                 (tokens[i + 1].kind != RParen).then_some(())?;
                 return matches!(tokens[start].kind, Ident | EffectIdent).then_some(Def {
                     start,
-                    end,
                     arity,
-                    second: 0,
-                    result: 0,
+                    ..Def::default()
                 });
             }
             Comma if depth == 1 && tokens[i + 1].kind != RParen => arity += 1,
@@ -96,27 +95,86 @@ fn head(tokens: &[Token], end: usize) -> Option<Def> {
     None
 }
 
-fn declaration(source: &str) -> Option<Data<'_>> {
-    let ast = faun_syntax::parse(source).ok()?;
-    let [Item::Data(d)] = ast.items[..] else {
-        return None;
-    };
-    Data::read(source, &ast.tree, 0, d).ok()
-}
+impl<'a> Index<'a> {
+    pub(crate) fn text(&self, start: usize, end: usize) -> &'a str {
+        let first = self.tokens[start].span();
+        first.through(self.tokens[end - 1].span()).text(self.source)
+    }
 
-impl Index<'_> {
-    // Uncalled functions must still parse. Validate just those ranges, without
-    // retaining their syntax or introducing constraints for their callees.
-    pub(super) fn check_unused(&self, source: &str) -> Option<()> {
-        for group in self.defs.split(|d| d.result != 0).filter(|g| !g.is_empty()) {
-            let start = usize::try_from(self.tokens[group.first()?.start].start).ok()?;
-            let end = usize::try_from(self.tokens[group.last()?.end].start).ok()?;
-            let ast = faun_syntax::parse(&source[start..end]).ok()?;
-            if ast.items.len() != group.len()
-                || !ast.items.iter().all(|item| matches!(item, Item::Clause(_)))
-            {
-                return None;
+    fn declare(&mut self, mut d: Def, signature: Option<usize>) -> Result<(), String> {
+        let name = self.tokens[d.start].text(self.source);
+        let first = signature.unwrap_or(d.start);
+        if let Some(prev) = self.defs.last_mut() {
+            if self.tokens[prev.start].text(self.source) == name {
+                (signature.is_none()
+                    && prev.second == 0
+                    && prev.arity == d.arity
+                    && self.tokens[prev.start + 2].kind == TypeIdent)
+                    .then_some(())
+                    .ok_or_else(|| format!("duplicate or incompatible clause for {name}"))?;
+                prev.second = d.start;
+                return Ok(());
             }
+            prev.end = first;
+        } else if first > 0 {
+            let text = self.text(0, first);
+            let ast = faun_syntax::parse(text).map_err(|_| "unsupported declaration")?;
+            let [Item::Data(decl)] = ast.items[..] else {
+                return Err("expected one data declaration".into());
+            };
+            self.data = Some(Data::read(text, &ast.tree, decl)?);
+        }
+        if let Some(start) = signature {
+            (start + 2 < d.start && self.tokens[start].text(self.source) == name)
+                .then_some(())
+                .ok_or_else(|| format!("signature does not match {name}"))?;
+            self.signatures.push((start, OnceCell::new()));
+            d.signature = self.signatures.len();
+        }
+        let id = self.base + self.defs.len();
+        if self.names.insert(name, id).is_some() {
+            return Err(format!("duplicate definition of {name}"));
+        }
+        d.end = self.tokens.len() - 1;
+        self.defs.push(d);
+        Ok(())
+    }
+
+    // Check syntax on uncalled bodies, leaving their types unconstrained.
+    pub(super) fn check_unused(&self, visited: &[usize]) -> Option<()> {
+        let mut i = 0;
+        while let Some(first) = self.defs.get(i) {
+            if visited[self.base + i] != 0 {
+                i += 1;
+                continue;
+            }
+            let begin = i;
+            while i < self.defs.len() && visited[self.base + i] == 0 {
+                i += 1;
+            }
+            let group = &self.defs[begin..i];
+            let start = if first.signature == 0 {
+                first.start
+            } else {
+                self.signatures[first.signature - 1].0
+            };
+            let ast = faun_syntax::parse(self.text(start, group.last()?.end)).ok()?;
+            let mut items = ast
+                .items
+                .iter()
+                .filter(|i| !matches!(i, Item::Import(_) | Item::Exports(_)));
+            for d in group {
+                if d.signature != 0 {
+                    let Item::Signature(sig) = items.next()? else {
+                        return None;
+                    };
+                    d.check(*sig)?;
+                }
+                for _ in 0..=usize::from(d.second != 0) {
+                    matches!(items.next()?, Item::Clause(_)).then_some(())?;
+                }
+            }
+            items.next().is_none().then_some(())?;
         }
         Some(())
     }

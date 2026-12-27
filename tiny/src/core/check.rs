@@ -1,4 +1,4 @@
-//! Scalar and recursive type constraints shared by both parsers.
+//! Scalar and recursive type constraints for a compilation.
 use super::Bin;
 
 pub(super) const INT: usize = 0;
@@ -6,55 +6,61 @@ pub(super) const BOOL: usize = 1;
 pub(super) const RANGE: usize = 2;
 pub(super) const ITEMS: usize = 3;
 pub(super) const DATA: usize = 4;
-pub(super) struct Types(Vec<usize>);
+pub(super) struct Types {
+    parent: Vec<usize>,
+    pub(super) error: Option<String>,
+}
 impl Types {
     pub(super) fn new() -> Self {
-        Self(vec![INT, BOOL, RANGE, ITEMS, DATA])
+        Self {
+            parent: vec![INT, BOOL, RANGE, ITEMS, DATA],
+            error: None,
+        }
     }
-    pub(super) fn fresh(&mut self, arity: usize) -> usize {
-        let result = self.0.len();
-        self.0.extend(result..=result + arity);
+    pub(super) fn fresh(&mut self) -> usize {
+        let result = self.parent.len();
+        self.parent.push(result);
         result
     }
     pub(super) fn root(&mut self, mut t: usize) -> usize {
-        while self.0[t] != t {
-            self.0[t] = self.0[self.0[t]];
-            t = self.0[t];
+        while self.parent[t] != t {
+            self.parent[t] = self.parent[self.parent[t]];
+            t = self.parent[t];
         }
         t
     }
 
-    pub(super) fn unify(&mut self, a: usize, b: usize) -> Result<(), String> {
+    #[cold]
+    pub(super) fn fail<T>(&mut self, message: impl Into<String>) -> Option<T> {
+        self.error = Some(message.into());
+        None
+    }
+
+    pub(super) fn unify(&mut self, a: usize, b: usize) -> Option<()> {
         let a = self.root(a);
         let b = self.root(b);
         if a != b {
             match a.max(b) {
-                DATA => return Err("incompatible recursive type".into()),
-                RANGE..=ITEMS => return Err("incompatible list types".into()),
-                BOOL => return Err("cannot mix Bool and integer".into()),
-                var => self.0[var] = a.min(b),
+                DATA => return self.fail("incompatible recursive type"),
+                RANGE..=ITEMS => return self.fail("incompatible list types"),
+                BOOL => return self.fail("cannot mix Bool and integer"),
+                var => self.parent[var] = a.min(b),
             }
         }
-        Ok(())
+        Some(())
     }
 
-    pub(super) fn binary(
-        &mut self,
-        op: Bin,
-        a: usize,
-        b: usize,
-        has_data: bool,
-    ) -> Result<usize, String> {
+    pub(super) fn binary(&mut self, op: Bin, a: usize, b: usize, has_data: bool) -> Option<usize> {
         self.unify(a, b)?;
         if (RANGE..=DATA).contains(&self.root(a)) {
-            return Err("expected scalar operands".into());
+            return self.fail("expected scalar operands");
         }
         if !matches!(op, Bin::Eq | Bin::Ne) {
             self.unify(a, INT)?;
         } else if has_data && self.root(a) > BOOL {
-            return Err("comparison requires known scalar types".into());
+            return self.fail("comparison requires known scalar types");
         }
-        Ok(if matches!(op, Bin::Add | Bin::Sub | Bin::Mul) {
+        Some(if matches!(op, Bin::Add | Bin::Sub | Bin::Mul) {
             INT
         } else {
             BOOL

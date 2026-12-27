@@ -20,7 +20,7 @@ pub(super) enum Fact {
 }
 use Fact::{Accumulate, Chain, Fold, Head, Offset, Progression, Repeat, Select, Uniform};
 
-impl Front<'_, '_> {
+impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     pub(super) fn fact(&self, id: usize, arity: usize, body: usize) -> Option<Fact> {
         let data = self.data?;
         let e = &self.out.exprs;
@@ -59,7 +59,7 @@ impl Front<'_, '_> {
             _ => return,
         };
         let e = &mut self.out.exprs;
-        match (self.instances[id].fact, &e[body]) {
+        match (self.facts[id], &e[body]) {
             (Some(Uniform), Expr::If(_, _, step)) => {
                 let step = *step;
                 if let Node(fields, _) = &e[step] {
@@ -95,7 +95,7 @@ impl Front<'_, '_> {
         let e = &self.out.exprs;
         let child = |v: usize| matches!(&e[v],Resolved(f,args) if *f==id && decrement(e,args[0]));
         match &e[step] {
-            Resolved(f, args) => matches!(self.instances[*f].fact, Some(Repeat)) && child(args[0]),
+            Resolved(f, args) => matches!(self.facts[*f], Some(Repeat)) && child(args[0]),
             Node(args, mask) => args.iter().enumerate().all(|(i, &v)| {
                 if mask & (1 << i) == 0 {
                     matches!(e[v], Param(0))
@@ -139,14 +139,13 @@ impl Front<'_, '_> {
         let Resolved(target, args) = &e[v] else {
             return None;
         };
-        let Fold(width, a, b) = self.instances[*target].fact? else {
+        let Fold(width, a, b) = self.facts[*target]? else {
             return None;
         };
         match &e[args[0]] {
             Param(0) => Some(Fold(width, a, b)),
             Resolved(map, fields)
-                if matches!(self.instances[*map].fact, Some(Offset))
-                    && matches!(e[fields[0]], Param(0)) =>
+                if matches!(self.facts[*map], Some(Offset)) && matches!(e[fields[0]], Param(0)) =>
             {
                 let Num(shift) = e[fields[1]] else {
                     return None;
@@ -163,7 +162,7 @@ impl Front<'_, '_> {
         let Resolved(builder, inputs) = &e[value] else {
             return None;
         };
-        let Uniform = self.instances[*builder].fact? else {
+        let Uniform = self.facts[*builder]? else {
             return None;
         };
         let atom = |i: usize| matches!(e[i], Param(_) | Num(_) | Expr::Argc);
@@ -172,12 +171,12 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn fuse(&mut self, target: usize, args: &[usize]) -> Option<Expr> {
-        let action = self.instances[target].fact?;
+        let action = self.facts[target]?;
         let e = &self.out.exprs;
         let Resolved(builder, inputs) = &e[*args.first()?] else {
             return None;
         };
-        let builder = self.instances[*builder].fact?;
+        let builder = self.facts[*builder]?;
         if let (Fold(width, weight, bias), Select(left, right)) = (action, builder) {
             let Node(fields, _) = &e[inputs[0]] else {
                 return None;

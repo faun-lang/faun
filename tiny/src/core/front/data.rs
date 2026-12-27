@@ -1,11 +1,12 @@
 //! One recursive sum type with a nullary tag and a payload tag.
 
-use super::{Arg, DATA, Expr, File, Frame, Front, INT, Item, Pattern, Result, ast};
+use super::{DATA, INT};
+use faun_syntax::ast;
+type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Data<'a> {
-    file: usize,
-    pub(super) name: &'a str,
+    pub(crate) name: &'a str,
     pub(crate) empty: &'a str,
     pub(crate) node: &'a str,
     pub(crate) mask: u8,
@@ -13,12 +14,7 @@ pub(crate) struct Data<'a> {
 }
 
 impl<'a> Data<'a> {
-    pub(crate) fn read(
-        text: &'a str,
-        tree: &ast::Tree,
-        index: usize,
-        decl: ast::DataDecl,
-    ) -> Result<Self> {
+    pub(crate) fn read(text: &'a str, tree: &ast::Tree, decl: ast::DataDecl) -> Result<Self> {
         let name = decl.name.text(text);
         let [mut empty, mut node] = tree[decl.constructors()] else {
             return Err("expected a type with two constructors".into());
@@ -45,7 +41,6 @@ impl<'a> Data<'a> {
             return Err("expected distinct tags of a recursive type".into());
         }
         Ok(Self {
-            file: index,
             name,
             empty,
             node,
@@ -81,143 +76,6 @@ impl<'a> Data<'a> {
             INT
         } else {
             DATA
-        }
-    }
-}
-
-impl<'a> Front<'a, '_> {
-    pub(super) fn local_data(&self, file: usize) -> Option<Data<'a>> {
-        self.data.filter(|d| d.file == file)
-    }
-
-    pub(super) fn owned(&mut self, id: usize) -> Result<u64> {
-        if self.data.is_none() {
-            return Ok(0);
-        }
-        let mut owned = 0;
-        let mut index = 0;
-        for &arg in &self.instances[id].args {
-            if let Arg::Data(ty) = arg {
-                let ty = self.types.root(ty);
-                if index >= 64 || ty > DATA {
-                    return Err("expected up to 64 parameters with known types".into());
-                }
-                if ty == DATA {
-                    owned |= 1 << index;
-                }
-                index += 1;
-            }
-        }
-        Ok(owned)
-    }
-
-    fn check_match(&mut self, id: usize) -> Result<()> {
-        let instance = &self.instances[id];
-        let Some(&Arg::Data(ty)) = instance.args.first() else {
-            return Err("expected a recursive first parameter".into());
-        };
-        self.types.unify(ty, DATA)?;
-        for &arg in &instance.args[1..] {
-            if let Arg::Data(t) = arg
-                && self.types.root(t) > super::BOOL
-            {
-                return Err("expected scalar arguments after the case pattern".into());
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn clauses(
-        &mut self,
-        m: usize,
-        i: usize,
-        id: usize,
-        first: ast::Clause,
-    ) -> Result<usize> {
-        let file = &self.files[m];
-        let mut params = Vec::with_capacity(first.patterns.len());
-        let name = first.name.text(&file.source);
-        if let Some(Item::Clause(second)) = file.ast.items.get(i + 1)
-            && second.name.text(&file.source) == name
-        {
-            self.check_match(id)?;
-            let data = self.local_data(m).ok_or("expected one function clause")?;
-            let mut arms = [None, None];
-            for clause in [first, *second] {
-                if clause.patterns.len() != first.patterns.len() {
-                    return Err("clauses differ in arity".into());
-                }
-                params.clear();
-                let node = data.pattern(file, clause, &mut params, &arms)?;
-                let slot = &mut arms[usize::from(node)];
-                if slot.is_some() {
-                    return Err("repeated constructor pattern".into());
-                }
-                *slot = Some(self.clause(m, id, clause, &params)?);
-            }
-            let value = self.add(Expr::Case {
-                empty: arms[0].unwrap(),
-                node: arms[1].unwrap(),
-                mask: data.mask,
-                fields: data.fields,
-            });
-            return Ok(value);
-        }
-        file.parameters(&file.ast.tree[first.patterns], &mut params)?;
-        self.clause(m, id, first, &params)
-    }
-
-    fn clause(
-        &mut self,
-        m: usize,
-        id: usize,
-        clause: ast::Clause,
-        params: &[&'a str],
-    ) -> Result<usize> {
-        let frame = Frame {
-            file: m,
-            params,
-            element: None,
-            instance: id,
-        };
-        self.body(&frame, clause.results, self.instances[id].result)
-    }
-}
-
-impl<'a> Data<'a> {
-    fn pattern(
-        self,
-        file: &'a File,
-        clause: ast::Clause,
-        params: &mut Vec<&'a str>,
-        arms: &[Option<usize>; 2],
-    ) -> Result<bool> {
-        let tree = &file.ast.tree;
-        let (&tag, rest) = tree[clause.patterns]
-            .split_first()
-            .ok_or("missing match parameter")?;
-        params.push("");
-        file.parameters(rest, params)?;
-        // Field bindings follow the source parameters and never become arguments.
-        match tree[tree.bare_pattern(tag)] {
-            Pattern::Constructor {
-                qualifier: None,
-                name,
-                fields,
-                ..
-            } => {
-                let name = name.text(&file.source);
-                if name == self.node && fields.len() == usize::from(self.fields) {
-                    file.parameters(&tree[fields], params)?;
-                    Ok(true)
-                } else if name == self.empty && fields.is_empty() {
-                    Ok(false)
-                } else {
-                    Err(format!("invalid pattern {name}"))
-                }
-            }
-            Pattern::Wild(_) if *arms != [None, None] => Ok(arms[0].is_some()),
-            _ => Err("expected exhaustive constructor patterns".into()),
         }
     }
 }

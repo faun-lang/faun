@@ -1,0 +1,91 @@
+//! Resolve concrete parameter types once, even when many callbacks specialize a clause.
+use super::{Def, Index, Item};
+use crate::check::{BOOL, DATA, INT};
+use faun_syntax::{ast, lex::Kind};
+
+pub(crate) struct Signature {
+    pub(crate) args: Vec<Type>,
+    pub(crate) result: usize,
+}
+
+pub(crate) enum Type {
+    Data(usize),
+    Callback(Vec<usize>, usize),
+}
+
+impl Def {
+    pub(super) fn check(self, sig: ast::SignatureDecl) -> Option<()> {
+        (sig.ty.parameters.len() == self.arity
+            && sig.constraints.is_empty()
+            && sig.ty.arrow() == ast::Arrow::Pure)
+            .then_some(())
+    }
+}
+
+impl Index<'_> {
+    pub(crate) fn signature(&self, d: Def) -> Option<&Signature> {
+        let (start, cell) = self.signatures.get(d.signature.checked_sub(1)?)?;
+        cell.get_or_init(|| self.read(*start, d)).as_ref()
+    }
+
+    fn scalar(&self, name: &str) -> Option<usize> {
+        match name {
+            "Int" | "Nat" => Some(INT),
+            "Bool" => Some(BOOL),
+            _ if self.data?.name == name => Some(DATA),
+            _ => None,
+        }
+    }
+
+    fn read(&self, start: usize, d: Def) -> Option<Signature> {
+        if let [a, arrow, b] = self.tokens[start + 2..d.start]
+            && arrow.kind == Kind::Arrow
+            && d.arity == 1
+        {
+            return Some(Signature {
+                args: vec![Type::Data(self.scalar(a.text(self.source))?)],
+                result: self.scalar(b.text(self.source))?,
+            });
+        }
+        let text = self.text(start, d.start);
+        let ast = faun_syntax::parse(text).ok()?;
+        let [Item::Signature(sig)] = ast.items[..] else {
+            return None;
+        };
+        d.check(sig)?;
+        self.types(text, &ast.tree, sig)
+    }
+
+    fn types(&self, text: &str, tree: &ast::Tree, sig: ast::SignatureDecl) -> Option<Signature> {
+        let scalar = |id: ast::TypeId| {
+            let ast::Type::Named {
+                name, arguments, ..
+            } = tree[id]
+            else {
+                return None;
+            };
+            arguments.is_empty().then_some(())?;
+            self.scalar(name.text(text))
+        };
+        let mut args = Vec::with_capacity(sig.ty.parameters.len());
+        for &id in &tree[sig.ty.parameters] {
+            let arg = match tree[id] {
+                ast::Type::Function {
+                    parameters,
+                    result,
+                    arrow: ast::Arrow::Pure,
+                    ..
+                } => {
+                    let inputs = tree[parameters].iter().copied().map(scalar);
+                    Type::Callback(inputs.collect::<Option<_>>()?, scalar(result)?)
+                }
+                _ => Type::Data(scalar(id)?),
+            };
+            args.push(arg);
+        }
+        Some(Signature {
+            args,
+            result: scalar(sig.ty.result)?,
+        })
+    }
+}

@@ -47,9 +47,9 @@ fn term(e: &[Expr], v: usize, left: &mut usize) -> Option<Term> {
     })
 }
 
-impl Front<'_, '_> {
+impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     pub(super) fn summarize(&mut self, id: usize, body: usize, owned: u64, arity: usize) {
-        self.instances[id].fact = self.fact(id, arity, body);
+        self.facts[id] = self.fact(id, arity, body);
         let e = &self.out.exprs;
         let result = self.types.root(self.instances[id].result);
         if result == DATA
@@ -105,11 +105,7 @@ impl Front<'_, '_> {
             .keys()
             .find(|(_, join)| matches!(join, Join::Call(_)))?;
         for (i, fun) in plan.funs.into_iter().enumerate() {
-            if let Some(send) = &mut self.sink {
-                send(base + i, &self.out, &fun);
-            } else {
-                self.out.funs.push(fun);
-            }
+            self.finish(base + i, fun);
         }
         Some(result)
     }

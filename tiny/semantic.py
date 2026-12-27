@@ -1,4 +1,4 @@
-"""Compare the production parser + tiny semantic pass with stock Faun on Linux."""
+"""Compare tiny-core schedules with stock Faun on Linux."""
 from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
@@ -7,26 +7,36 @@ import sys
 
 stock, tiny = sys.argv[1:]
 here = Path(__file__).parent
-modes = ("front-ssa", "front-stream", "demand")
+modes = ("front-ssa", "front-stream", "demand", "ssa")
 
 
-def check(source, folder, cases):
-    executables = []
+def check(source, folder, cases, direct=True):
+    images = []
     for mode in ("build", *modes):
+        if mode == "ssa" and not direct:
+            continue
         image = folder / mode
         compiler = stock if mode == "build" else tiny
         p = run([compiler, mode, source, "-o", image], capture_output=True,
                 env=dict(os.environ, TINY_TIME="1", FAUN_CACHE=str(folder / "cache")))
         assert p.returncode == 0, (source, mode, p.stderr)
-        if mode in modes and source.name == "main.fn":
-            # main!, score, increment, double, two identities, two apply instances.
-            assert int(p.stderr.split()[-1]) == 8, p.stderr
-        executables.append(image)
+        if mode in modes and source.name in ("main.fn", "score.fn"):
+            assert int(p.stderr.split()[-1]) == 8, (source, mode, p.stderr)
+        images.append(image)
     for count in cases:
-        outputs = [run([exe] + ["x"] * count, capture_output=True, timeout=5)
-                   for exe in executables]
+        outputs = [run([exe] + ["x"] * count, capture_output=True, timeout=5) for exe in images]
         assert outputs[0].returncode >= 0
         assert len({(p.returncode, p.stdout, p.stderr) for p in outputs}) == 1, (source, outputs)
+
+
+def reject(source):
+    image = source.with_suffix(".out")
+    errors = {}
+    for mode in modes:
+        p = run([tiny, mode, source, "-o", image], capture_output=True, timeout=5)
+        assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, (source, mode, p)
+        errors[mode] = p.stderr
+    assert errors["front-stream"] == errors["demand"], errors
 
 
 for path in [*sorted((here / "cases").glob("*.fn")), here / "semantic/main.fn",
@@ -34,7 +44,8 @@ for path in [*sorted((here / "cases").glob("*.fn")), here / "semantic/main.fn",
     if path.name == "inputs.fn":
         continue
     with TemporaryDirectory() as work:
-        check(path, Path(work), [0, 1, 2, 3, 6, 10])
+        direct = path.parent.name != "stream" or path.name == "typed.fn"
+        check(path, Path(work), [0, 1, 2, 3, 6, 10], direct)
         print(path, "ok")
 
 with TemporaryDirectory() as work:
@@ -48,32 +59,44 @@ with TemporaryDirectory() as work:
         names = "private" if call == "private(2)" else "apply, identity"
         source.write_text(f"import ops {{{names}}}\nadd(x) -> x + 1\n"
                           f"main!(h) -> h.exit!(U8.wrap({call}))\n")
-        for mode in modes:
-            out = folder / "invalid"
-            p = run([tiny, mode, source, "-o", out], capture_output=True)
-            assert p.returncode == 1 and not out.exists() and b"panicked" not in p.stderr, (call, p)
-    print("import, callback, arity and type errors ok")
-
-# A failed check after a callee was emitted must leave no partial executable.
-with TemporaryDirectory() as work:
-    folder = Path(work)
-    source = folder / "late.fn"
-    source.write_text("twice(x) -> x * 2\nmain!(h) -> h.exit!(U8.wrap(twice(1) + False))\n")
-    image = folder / "late"
-    for mode in modes:
-        p = run([tiny, mode, source, "-o", image], capture_output=True)
-        assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
-
+        reject(source)
     for invalid in ("f() -> 1 main!(h) -> h.exit!(U8.wrap(f()))",
                     "unused(x) -> x + main!(h) -> h.exit!(1)",
+                    "twice(x) -> x * 2 main!(h) -> h.exit!(U8.wrap(twice(1) + False))",
                     "main!(h) -> h.exit!(U8.wrap(f(1))) f(x) -> True"):
         source.write_text(invalid)
-        errors = []
-        for mode in ("front-stream", "demand"):
-            p = run([tiny, mode, source, "-o", image], capture_output=True)
-            assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr
-            errors.append(p.stderr)
-        assert errors[0] == errors[1]
+        reject(source)
+    print("import, callback, arity and type errors ok")
+
+with TemporaryDirectory() as work:
+    folder = Path(work)
+    source = folder / "score.fn"
+    # Each module passes a different private step to the same recursive function.
+    (folder / "loop.fn").write_text("""export {repeat}
+repeat : (Nat -> Nat, Nat, Nat) -> Nat
+repeat(f, n, x) -> if n == 0 then x else repeat(f, n - 1, f(x))
+""")
+    (folder / "lib.fn").write_text("""export {base}
+import loop {repeat}
+step(x) -> x + 1
+base(n) -> repeat(step, n, 2)
+""")
+    program = """import loop {repeat: apply}
+import lib {base}
+step(x) -> x * 2
+wait(n) -> if n == 0 then False else wait(n)
+score(n) if n == 0 & wait(n) then 0
+         if n > 0 | wait(n) then apply(step, n, base(n))
+         else 1
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))
+"""
+    source.write_text(program)
+    check(source, folder, [0, 2, 5])
+    for old, new in [("repeat: apply", "repeat: step"), ("{base}", "{base, step}"),
+                     ("x * 2", "x == 2"), ("step(x)", "step(x, y)")]:
+        source.write_text(program.replace(old, new))
+        reject(source)
+    print("recursive callbacks, module scopes and short-circuit guards ok")
 
 with TemporaryDirectory() as work:
     folder = Path(work)
@@ -84,27 +107,24 @@ with TemporaryDirectory() as work:
     for decl in ["inc : Bool -> Nat", "inc : Nat -> Bool", "inc : (Nat, Nat) -> Nat",
                  "bad : Nat -> Nat", "inc : Missing -> Nat"]:
         (folder / "lib.fn").write_text(f"export {{inc}}\n{decl}\ninc(n) -> n + 1\n")
-        for mode in modes:
-            image = folder / "invalid"
-            p = run([tiny, mode, source, "-o", image], capture_output=True)
-            assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
-    print("imported signatures ok")
+        reject(source)
+    (folder / "lib.fn").write_text("export {main!} main!(h) -> h.exit!(1)")
+    source.write_text("import lib {main!} f(x) -> x")
+    reject(source)
+    print("imported signatures and local entry point ok")
 
-# A declared result lets the caller finish first. An error in a delayed
-# callee must still prevent publication of an executable.
+# A delayed error must still prevent publication of an executable.
 with TemporaryDirectory() as work:
     root = Path(work)
     source = root / "deep.fn"
     n = 1024
     calls = "".join(f"f{i} : Nat -> Nat\nf{i}(x) -> f{i+1}(x + 1)\n" for i in range(n))
     calls += f"main!(h) -> h.exit!(U8.wrap(f0(h.args!().size())))\nf{n} : Nat -> Nat\n"
-    for bad in (False, True):
-        source.write_text(calls + f"f{n}(x) -> " + ("True" if bad else "x + 7") + "\n")
-        for mode in modes:
-            image = root / (mode + str(bad))
-            p = run([tiny, mode, source, "-o", image], capture_output=True)
-            if bad:
-                assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
-            else:
-                assert p.returncode == 0 and run([image]).returncode == (n + 8) % 256, p
+    source.write_text(calls + f"f{n}(x) -> True\n")
+    reject(source)
+    source.write_text(calls + f"f{n}(x) -> x + 7\n")
+    for mode in modes:
+        image = root / mode
+        p = run([tiny, mode, source, "-o", image], capture_output=True)
+        assert p.returncode == 0 and run([image]).returncode == (n + 8) % 256, p
     print("deep typed calls and late rejection ok")

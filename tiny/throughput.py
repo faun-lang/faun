@@ -41,7 +41,7 @@ def compare(args, writer, name, workload, parameter):
     text, status = workload
     lines = len(text.splitlines())
     ref = None
-    modes = ["front-ssa", "front-stream", "demand"]
+    modes = ["front-ssa", "front-stream", "ssa", "demand"]
     rng = Random(174)
     for kind, source in (("inferred", text), ("declared", annotate(text, parameter))):
         samples = {mode: [] for mode in modes}

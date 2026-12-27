@@ -1,0 +1,491 @@
+//! Read a clause once per specialization. Values are SSA numbers during
+//! direct emission and expression indices when a caller needs a summary.
+use super::{Arg, BOOL, Bin, DATA, Data, Def, Expr, Front, INT, Value};
+use crate::{Inst, lower};
+use faun_syntax::lex::Kind::{
+    self, Amp, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, EqEq, Ge, Gt, Ident, KwElse, KwIf,
+    KwThen, LBracket, LParen, Le, Lt, Minus, Ne, Number, Plus, RParen, Star, TypeIdent, Wild,
+};
+
+impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
+    pub(super) fn kind(&self) -> Kind {
+        self.frame.file.tokens[self.frame.at].kind
+    }
+
+    #[inline]
+    pub(super) fn take(&mut self, k: Kind) -> Option<&'a str> {
+        let f = &mut self.frame;
+        let token = f.file.tokens[f.at];
+        if token.kind != k {
+            return None;
+        }
+        f.at += 1;
+        Some(token.text(f.file.source))
+    }
+
+    // In direct mode the operands are already SSA values.
+    #[inline]
+    fn emit(&mut self, e: Expr) -> usize {
+        if !DIRECT {
+            return self.add(e);
+        }
+        let inst = match e {
+            Expr::Num(n) => Inst::Num(n),
+            Expr::Bool(b) => Inst::Num(i64::from(b)),
+            Expr::Empty => Inst::Num(0),
+            Expr::Argc => Inst::Argc,
+            Expr::Param(i) => return i,
+            Expr::Field(i) => return self.frame.arity + i,
+            Expr::Binary(op, a, b) => Inst::Binary(op, a, b),
+            Expr::Node(v, m) => Inst::Alloc(v, m),
+            Expr::Resolved(id, args) => Inst::Call(id, args),
+            _ => unreachable!(),
+        };
+        self.ssa.bind(inst)
+    }
+
+    pub(super) fn clauses(&mut self, d: Def) -> Option<Value> {
+        if self.frame.id == 0 {
+            let v = self.entry()?;
+            return (d.second == 0 && self.frame.at == d.end).then_some(v);
+        }
+        if self.frame.file.tokens[d.start].kind != Ident {
+            return None;
+        }
+        if d.second != 0 {
+            return self.case(d, self.frame.file.data?);
+        }
+        self.params(0)?;
+        self.body(d.end)
+    }
+
+    fn params(&mut self, start: usize) -> Option<()> {
+        let id = self.frame.id;
+        let mut slot = start;
+        let range = self.instances[id].args.clone();
+        for i in start..range.len() {
+            let arg = self.args[range.start + i];
+            self.local(i, arg, slot)?;
+            slot += usize::from(matches!(arg, Arg::Data(_)));
+        }
+        Some(())
+    }
+
+    fn local(&mut self, i: usize, arg: Arg, slot: usize) -> Option<()> {
+        if i > 0 {
+            self.take(Comma)?;
+        }
+        let name = if self.take(Wild).is_some() {
+            ""
+        } else {
+            let name = self.take(Ident)?;
+            if self.locals[self.frame.base..].iter().any(|p| p.0 == name) {
+                return self.types.fail(format!("duplicate parameter {name}"));
+            }
+            name
+        };
+        self.locals.push((name, arg, slot));
+        Some(())
+    }
+
+    fn body(&mut self, end: usize) -> Option<Value> {
+        self.take(RParen)?;
+        let result = if self.take(Arrow).is_some() {
+            self.expr(0, if DIRECT { 128 } else { 512 })?
+        } else {
+            self.branch(128)?
+        };
+        (self.frame.at == end).then_some(result)
+    }
+
+    pub(super) fn method(&mut self, kind: Kind, name: &str) -> Option<()> {
+        self.take(Dot)?;
+        (self.take(kind)? == name).then_some(())?;
+        self.take(CallParen)?;
+        Some(())
+    }
+
+    fn entry(&mut self) -> Option<Value> {
+        let host = self.take(Ident)?;
+        self.frame.host = Some(host);
+        self.take(RParen)?;
+        self.take(Arrow)?;
+        let mut closing = 1;
+        while self.take(LParen).is_some() {
+            closing += 1;
+        }
+        (self.take(Ident)? == host).then_some(())?;
+        self.method(EffectIdent, "exit!")?;
+        let result = if let Some(n) = self.take(Number) {
+            (self.emit(Expr::Num(n.parse::<u8>().ok()?.into())), INT)
+        } else {
+            (self.take(TypeIdent)? == "U8").then_some(())?;
+            self.method(Ident, "wrap")?;
+            closing += 1;
+            self.expr(0, if DIRECT { 128 } else { 512 })?
+        };
+        for _ in 0..closing {
+            self.take(RParen)?;
+        }
+        Some(result)
+    }
+
+    fn case(&mut self, d: Def, data: Data<'a>) -> Option<Value> {
+        let id = self.frame.id;
+        let args = &self.args[self.instances[id].args.clone()];
+        let Arg::Data(t) = args[0] else {
+            return None;
+        };
+        self.types.unify(t, DATA)?;
+        for a in &args[1..] {
+            if let Arg::Data(t) = *a
+                && self.types.root(t) > BOOL
+            {
+                return None;
+            }
+        }
+        let first = (d.start + 2, d.second);
+        let second = (d.second + 2, d.end);
+        let node_first = self.frame.file.tokens[first.0].text(self.frame.file.source) == data.node;
+        let (present, absent) = if node_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let yes = self.start();
+        if DIRECT {
+            lower::unpack(&mut self.ssa, data.fields);
+        }
+        let (node, t) = self.arm(present, d.second, data, true)?;
+        let no = self.start();
+        let (empty, u) = self.arm(absent, d.second, data, false)?;
+        self.types.unify(t, u)?;
+        let v = if DIRECT {
+            self.ssa.join(0, yes, node, no, empty)
+        } else {
+            self.add(Expr::Case {
+                empty,
+                node,
+                mask: data.mask,
+                fields: data.fields,
+            })
+        };
+        Some((v, t))
+    }
+
+    fn arm(
+        &mut self,
+        (start, end): (usize, usize),
+        second: usize,
+        data: Data<'a>,
+        node: bool,
+    ) -> Option<Value> {
+        self.frame.at = start;
+        self.locals.truncate(self.frame.base);
+        if start != second + 2 || self.take(Wild).is_none() {
+            let tag = if node { data.node } else { data.empty };
+            (self.take(TypeIdent)? == tag).then_some(())?;
+            if node {
+                self.take(CallParen)?;
+                for i in 0..usize::from(data.fields) {
+                    self.local(i, Arg::Data(data.field(i)), self.frame.arity + i)?;
+                }
+                self.take(RParen)?;
+            }
+        }
+        self.params(1)?;
+        self.body(end)
+    }
+
+    #[inline]
+    fn atom(&mut self, next: u16) -> Option<Value> {
+        Some(match self.kind() {
+            Number | Minus => {
+                let text = if self.take(Minus).is_some() {
+                    let start = self.frame.at - 1;
+                    self.take(Number)?;
+                    self.frame.file.text(start, self.frame.at)
+                } else {
+                    self.take(Number)?
+                };
+                let Ok(n) = text.parse() else {
+                    return self.types.fail("expected a decimal integer literal");
+                };
+                (self.emit(Expr::Num(n)), INT)
+            }
+            Ident => self.name(next)?,
+            TypeIdent => self.tag(next)?,
+            LBracket => self.literal()?,
+            LParen => {
+                self.frame.at += 1;
+                let v = self.expr(0, next)?;
+                self.take(RParen)?;
+                v
+            }
+            _ => return None,
+        })
+    }
+
+    pub(super) fn expr(&mut self, min: u8, limit: u16) -> Option<Value> {
+        let next = limit.checked_sub(1)?;
+        if self.kind() == KwIf && min == 0 {
+            return self.branch(next);
+        }
+        let mut v = self.atom(next)?;
+        if self.kind() == Dot {
+            v = self.sequence(v, next)?;
+        }
+        let mut remaining = next.min(254);
+        let mut comparison = false;
+        while let Some((prec, op)) = operator(self.kind()) {
+            if prec < min {
+                break;
+            }
+            remaining = remaining.checked_sub(1)?;
+            self.frame.at += 1;
+            if let Some(op) = op {
+                if prec == 3 && comparison {
+                    return None;
+                }
+                let (b, t) = self.expr(prec + 1, next)?;
+                let ty = self.types.binary(op, v.1, t, self.data.is_some())?;
+                v = (self.emit(Expr::Binary(op, v.0, b)), ty);
+            } else {
+                v = self.logical(v, prec, next)?;
+            }
+            comparison = prec == 3;
+        }
+        Some(v)
+    }
+
+    fn start(&mut self) -> usize {
+        if DIRECT { self.ssa.start(None) } else { 0 }
+    }
+
+    fn join(&mut self, test: usize, yes: usize, a: Value, no: usize, b: Value) -> Option<Value> {
+        self.types.unify(a.1, b.1)?;
+        let id = if DIRECT {
+            self.ssa.join(test, yes, a.0, no, b.0)
+        } else {
+            self.add(Expr::If(test, a.0, b.0))
+        };
+        Some((id, a.1))
+    }
+
+    fn branch(&mut self, limit: u16) -> Option<Value> {
+        let next = limit.checked_sub(1)?;
+        self.take(KwIf)?;
+        let (test, ty) = self.expr(1, next)?;
+        self.types.unify(ty, BOOL)?;
+        self.take(KwThen)?;
+        let yes = self.start();
+        let a = self.expr(1, next)?;
+        let no = self.start();
+        let b = if self.kind() == KwIf {
+            self.branch(next)?
+        } else {
+            self.take(KwElse)?;
+            self.expr(1, next)?
+        };
+        self.join(test, yes, a, no, b)
+    }
+
+    fn logical(&mut self, (test, t): Value, prec: u8, next: u16) -> Option<Value> {
+        self.types.unify(t, BOOL)?;
+        let or = prec == 1;
+        let yes = self.start();
+        let a = if or {
+            (self.emit(Expr::Bool(true)), BOOL)
+        } else {
+            self.expr(prec + 1, next)?
+        };
+        let no = self.start();
+        let b = if or {
+            self.expr(prec + 1, next)?
+        } else {
+            (self.emit(Expr::Bool(false)), BOOL)
+        };
+        self.join(test, yes, a, no, b)
+    }
+
+    pub(super) fn lookup(&self, name: &str) -> Option<(Arg, usize)> {
+        if self.frame.element == Some(name) || self.frame.host == Some(name) {
+            return None;
+        }
+        if let Some(&(_, arg, v)) = self.locals[self.frame.base..].iter().find(|p| p.0 == name) {
+            return Some((arg, v));
+        }
+        Some((Arg::Callback(*self.frame.file.names.get(name)?), 0))
+    }
+
+    fn name(&mut self, next: u16) -> Option<Value> {
+        let name = self.take(Ident)?;
+        if self.frame.host == Some(name) {
+            self.method(EffectIdent, "args!")?;
+            self.take(RParen)?;
+            self.method(Ident, "size")?;
+            self.take(RParen)?;
+            return Some((self.emit(Expr::Argc), INT));
+        }
+        if self.frame.element == Some(name) {
+            return Some((self.add(Expr::Element), INT));
+        }
+        let Some((arg, v)) = self.lookup(name) else {
+            return self.types.fail(format!("unknown name {name}"));
+        };
+        match arg {
+            Arg::Data(t) => {
+                if self.frame.element.is_some() && self.data.is_some() && self.types.root(t) >= DATA
+                {
+                    return self
+                        .types
+                        .fail("cannot capture an owned value in a list callback");
+                }
+                let e = if v < self.frame.arity {
+                    Expr::Param(v)
+                } else {
+                    Expr::Field(v - self.frame.arity)
+                };
+                Some((self.emit(e), t))
+            }
+            Arg::Callback(def) => self.call(def, next),
+        }
+    }
+
+    #[inline]
+    fn argument(&mut self, next: u16, values: &mut Vec<usize>) -> Option<Arg> {
+        let f = &self.frame;
+        if self.kind() == Ident
+            && matches!(f.file.tokens[f.at + 1].kind, Comma | RParen)
+            && let Some((arg @ Arg::Callback(_), _)) =
+                self.lookup(f.file.tokens[f.at].text(f.file.source))
+        {
+            self.frame.at += 1;
+            return Some(arg);
+        }
+        let (v, t) = self.expr(0, next)?;
+        values.push(v);
+        Some(Arg::Data(self.types.root(t)))
+    }
+
+    fn call(&mut self, def: usize, next: u16) -> Option<Value> {
+        self.take(CallParen)?;
+        let arity = self.definition(def).1.arity;
+        let mut values = Vec::with_capacity(arity);
+        let first = self.argument(next, &mut values)?;
+        let mut many = Vec::new();
+        let args = if arity == 1 {
+            std::slice::from_ref(&first)
+        } else {
+            many.push(first);
+            for _ in 1..arity {
+                self.take(Comma)?;
+                many.push(self.argument(next, &mut values)?);
+            }
+            &many
+        };
+        self.take(RParen)?;
+        // Recursive consumers can fuse with their producers.
+        if DIRECT
+            && self.fuse
+            && def == self.instances[self.frame.id].def
+            && values.len() == arity
+            && args.contains(&Arg::Data(DATA))
+        {
+            return None;
+        }
+        let (id, t) = self.instance(def, args)?;
+        if !DIRECT
+            && self.fuse
+            && self.frame.element.is_none()
+            && let Some(expr) = self.fuse(id, &values)
+        {
+            return Some((self.add(expr), t));
+        }
+        Some((self.emit(Expr::Resolved(id, values)), t))
+    }
+
+    fn tag(&mut self, next: u16) -> Option<Value> {
+        let tag = self.take(TypeIdent)?;
+        if matches!(tag, "True" | "False") {
+            return Some((self.emit(Expr::Bool(tag == "True")), BOOL));
+        }
+        if tag == "List" {
+            return self.range(next);
+        }
+        let data = self.frame.file.data?;
+        if tag == data.empty {
+            return Some((self.emit(Expr::Empty), DATA));
+        }
+        (tag == data.node).then_some(())?;
+        self.take(CallParen)?;
+        self.node(data, next)
+    }
+
+    fn node(&mut self, data: Data<'a>, next: u16) -> Option<Value> {
+        let mut fields = Vec::with_capacity(data.fields.into());
+        let mut child = None;
+        for i in 0..usize::from(data.fields) {
+            if i > 0 {
+                self.take(Comma)?;
+            }
+            let ty = data.field(i);
+            if DIRECT
+                && ty == DATA
+                && let Some((start, end, v)) = child
+                && self.repeat(start, end)
+            {
+                self.ssa.bind(Inst::Retain(v));
+                fields.push(v);
+                continue;
+            }
+            let start = self.frame.at;
+            let (v, t) = self.expr(0, next)?;
+            self.types.unify(ty, t)?;
+            if DIRECT
+                && ty == DATA
+                && v >= self.frame.arity
+                && self.definition(self.instances[self.frame.id].def).1.second == 0
+            {
+                child = Some((start, self.frame.at, v));
+            }
+            fields.push(v);
+        }
+        self.take(RParen)?;
+        Some((self.emit(Expr::Node(fields, data.mask)), DATA))
+    }
+    // Constructor arguments are pure. Share identical computed children.
+    // The ownership pass already handles repeated parameters and fields.
+    fn repeat(&mut self, start: usize, end: usize) -> bool {
+        let tokens = &self.frame.file.tokens;
+        let after = self.frame.at + (end - start);
+        if after >= tokens.len() || !matches!(tokens[after].kind, Comma | RParen) {
+            return false;
+        }
+        for (a, b) in tokens[start..end].iter().zip(&tokens[self.frame.at..after]) {
+            if a.kind != b.kind || a.text(self.frame.file.source) != b.text(self.frame.file.source)
+            {
+                return false;
+            }
+        }
+        self.frame.at = after;
+        true
+    }
+}
+
+const fn operator(k: Kind) -> Option<(u8, Option<Bin>)> {
+    Some(match k {
+        Bar => (1, None),
+        Amp => (2, None),
+        EqEq => (3, Some(Bin::Eq)),
+        Ne => (3, Some(Bin::Ne)),
+        Lt => (3, Some(Bin::Lt)),
+        Le => (3, Some(Bin::Le)),
+        Gt => (3, Some(Bin::Gt)),
+        Ge => (3, Some(Bin::Ge)),
+        Plus => (4, Some(Bin::Add)),
+        Minus => (4, Some(Bin::Sub)),
+        Star => (5, Some(Bin::Mul)),
+        _ => return None,
+    })
+}
