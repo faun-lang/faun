@@ -70,6 +70,7 @@ mod bounds;
 mod branch_bounds;
 mod builder;
 pub mod byte_lanes;
+mod calls;
 mod cell;
 pub mod census;
 mod chain;
@@ -145,7 +146,6 @@ mod validate;
 mod whole_rounds;
 pub mod word_rotates;
 mod word_sums;
-mod words;
 
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;

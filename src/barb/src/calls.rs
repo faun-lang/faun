@@ -98,6 +98,7 @@ pub(super) struct Graph {
     /// The functions that each function calls. One that it calls twice is listed
     /// twice.
     pub(super) calls: Lists,
+    callers: std::cell::OnceCell<Vec<Vec<FnId>>>,
     /// The rounds, in the order that [`rounds`] returns them.
     pub(super) rounds: Lists,
 }
@@ -119,7 +120,38 @@ impl Graph {
                 rounds.finish(start);
             },
         );
-        Self { calls, rounds }
+        Self {
+            calls,
+            rounds,
+            callers: std::cell::OnceCell::new(),
+        }
+    }
+
+    pub(super) fn calls_itself(&self, id: FnId) -> bool {
+        self.calls[id.index()].contains(&id)
+    }
+
+    /// Each caller once, in declaration order. Only build this index for
+    /// passes that work backwards from a callee.
+    pub(super) fn callers(&self, id: FnId) -> &[FnId] {
+        let callers = self.callers.get_or_init(|| {
+            let mut incoming = vec![Vec::new(); self.calls.len()];
+            for (at, calls) in self.calls.iter().enumerate() {
+                let caller = FnId::at(at);
+                for callee in calls {
+                    let list = &mut incoming[callee.index()];
+                    if list.last() != Some(&caller) {
+                        list.push(caller);
+                    }
+                }
+            }
+            incoming
+        });
+        &callers[id.index()]
+    }
+
+    pub(super) fn outside(&self, id: FnId) -> impl Iterator<Item = FnId> {
+        self.callers(id).iter().copied().filter(move |&x| x != id)
     }
 
     /// Every function, after all the functions that it calls. Functions in one round
@@ -133,7 +165,7 @@ impl Graph {
         let mut recursive = vec![false; self.calls.len()];
         for round in self.rounds.iter() {
             for &id in round {
-                recursive[id.index()] = round.len() > 1 || self.calls[id.index()].contains(&id);
+                recursive[id.index()] = round.len() > 1 || self.calls_itself(id);
             }
         }
         recursive
@@ -373,13 +405,15 @@ mod tests {
     fn finds_what_the_entry_reaches_and_what_runs_once() {
         let [entry, setup, helper, walk, step] = [0, 1, 2, 3, 4].map(FnId::at);
         let graph = graph(&[
-            &[setup, walk, helper], // entry
-            &[helper],              // setup
-            &[],                    // helper, which is called twice
-            &[step, walk],          // walk, which is a loop
-            &[],                    // step, which the loop calls
-            &[setup],               // a function that nothing calls
+            &[setup, walk, helper, helper], // entry
+            &[helper],                      // setup
+            &[],                            // helper, called twice by entry
+            &[step, walk],                  // walk, which is a loop
+            &[],                            // step, which the loop calls
+            &[setup],                       // a function that nothing calls
         ]);
+        assert_eq!(graph.callers(helper), [entry, setup]);
+        assert_eq!(graph.callers(walk), [entry, walk]);
         let functions = |which: Vec<bool>| -> Vec<_> {
             (which.iter().enumerate())
                 .filter(|&(_, &is)| is)

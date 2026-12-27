@@ -77,55 +77,41 @@ pub fn calls_of(program: &Program, body: Body, id: FnId) -> Vec<ExprId> {
 /// declaration order.
 #[must_use]
 pub fn unbounded_callers(program: &Program, facts: &Facts, callee: FnId) -> Vec<FnId> {
+    use crate::scoped::{self, Origin};
     let mut callers = Vec::new();
-    for (id, function) in program.function_ids().zip(program.functions()) {
-        let Some(body) = function.body() else {
+    for &caller in program.graph().callers(callee) {
+        let Some(body) = program.function(caller).body() else {
             continue;
         };
-        let locals = facts.parameter_bounds(id).to_vec();
-        if passes_unbounded_value(program, facts, callee, body, locals) {
-            callers.push(id);
+        let bounded = scoped::all(
+            program,
+            body,
+            &mut scoped::parameters(program, caller),
+            &mut |expr, origins, _| {
+                let Expr::Call(id, args) = program.expr(expr) else {
+                    return true;
+                };
+                id != callee
+                    || program.atoms(args).iter().all(|atom| {
+                        let level = atom.0.index();
+                        let bounds = match origins[level] {
+                            Origin::Parameter => facts
+                                .parameter_bounds(caller)
+                                .get(level)
+                                .copied()
+                                .unwrap_or(Bounds::ANY),
+                            Origin::Binding(wrote) => facts.expression_bounds(wrote),
+                            Origin::Field { ctor, at, .. } => facts.field_bounds(program, ctor, at),
+                        };
+                        bounds.high.is_some()
+                    })
+            },
+        );
+        if !bounded {
+            callers.push(caller);
         }
     }
     callers
-}
-
-/// Returns whether `body` calls `callee` with an argument that has no known
-/// upper bound. `locals` has the bounds of the locals in scope.
-fn passes_unbounded_value(
-    program: &Program,
-    facts: &Facts,
-    callee: FnId,
-    body: Body,
-    mut locals: Vec<Bounds>,
-) -> bool {
-    let unbounded = |locals: &[Bounds], args| {
-        program.atoms(args).iter().any(|atom| {
-            locals
-                .get(atom.0.index())
-                .is_none_or(|bounds| bounds.high.is_none())
-        })
-    };
-    for expr in program.expressions(body) {
-        match program.expr(expr) {
-            Expr::Call(id, args) if id == callee && unbounded(&locals, args) => return true,
-            Expr::Match(_, arms) => {
-                for arm in program.arms(arms) {
-                    let mut inner = locals.clone();
-                    inner.extend(
-                        (0..program.ctor(arm.ctor).fields.len())
-                            .map(|field| facts.field_bounds(program, arm.ctor, field)),
-                    );
-                    if passes_unbounded_value(program, facts, callee, arm.body, inner) {
-                        return true;
-                    }
-                }
-            }
-            _ => {}
-        }
-        locals.push(facts.expression_bounds(expr));
-    }
-    false
 }
 
 /// Returns the calls of `id` in `body` that are in tail position.

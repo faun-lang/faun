@@ -329,9 +329,9 @@ impl Compiler<'_> {
 
     fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<BodyId, StepError> {
         let body = tested_body(body, self.prelude, self.symbols);
-        let body = self.joins.hoist(body, self.symbols);
-        let body = exported(body);
-        let body = self.joined(body, key)?;
+        let mut body = self.joins.hoist(body, self.symbols);
+        export(&mut body);
+        self.join_branches(&mut body, key)?;
         self.selected(body, key.signature.result)
     }
 
@@ -1098,7 +1098,7 @@ impl Compiler<'_> {
 
 mod scrutinees;
 use scrutinees::{
-    binds, branches_leave, exported, free_in_body, free_in_rows, guard_tests, hoisted, live_in,
+    binds, branches_leave, export, free_in_body, free_in_rows, guard_tests, hoisted, live_in,
     tested, tested_body,
 };
 

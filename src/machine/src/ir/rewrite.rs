@@ -448,7 +448,8 @@ impl<'a> Rebuild<'a> {
 
     /// Writes `op` with its operands renamed. Its results keep their classes,
     /// except that a buffer that extends another one takes that buffer's class.
-    fn verbatim(&self, b: &mut Builder, mut op: Op, results: &[ValueId]) {
+    // Copy the instruction at the current builder location, including inside a fused map.
+    pub(super) fn verbatim(&self, b: &mut Builder, mut op: Op, results: &[ValueId]) {
         match op.reads() {
             Reads::Inline(values) => {
                 for value in values.into_iter().flatten() {

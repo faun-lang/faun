@@ -48,7 +48,7 @@ impl Pass<'_> {
     pub(super) fn map(&self, b: &mut Builder, body: RegionId, params: &[ValueId], map: &Map) {
         let source = self.source;
         let old = source.params(body);
-        self.bind(old, params);
+        self.rename.stand(old, params);
         let input = BufferSlice::read(params);
         let zero = b.constant(Class::Word, 0);
         let empty = b.compare(Relation::Equal, input.len, zero);
@@ -84,7 +84,7 @@ impl Pass<'_> {
 
     fn map_round(&self, b: &mut Builder, walk: &Walk, state: &[ValueId]) {
         let original = self.source.params(walk.map.round);
-        self.bind(original, state);
+        self.rename.stand(original, state);
         let zero = b.constant(Class::Word, 0);
         let done = b.compare(Relation::Equal, state[2], zero);
         b.exit_if(done, |b| b.break_(&walk.map.outputs(state)));
@@ -110,13 +110,14 @@ impl Pass<'_> {
                 Op::Call { args, function, .. }
                     if self.source.values(args).first() == Some(&map.child) =>
                 {
-                    self.bind(
+                    self.rename.stand(
                         results,
                         &self.map_child(b, walk, function, self.source.values(args), results),
                     );
                 }
                 Op::BufferAppend { operands, .. } => {
-                    self.bind(results, &self.map_write(b, walk, slot, operands, results));
+                    self.rename
+                        .stand(results, &self.map_write(b, walk, slot, operands, results));
                 }
                 _ => self.op(b, *op, results),
             }
@@ -144,7 +145,7 @@ impl Pass<'_> {
         // claim. Any other empty list goes through the call, which releases its
         // buffer.
         let vacant = self.shapes.empty(b, walk.map.shape);
-        let empty = b.compare(Relation::Equal, self.value(args[0]), vacant);
+        let empty = b.compare(Relation::Equal, self.rename.value(args[0]), vacant);
         let classes: Vec<_> = results
             .iter()
             .map(|&v| super::representation(self.source.class(v)))
@@ -157,7 +158,7 @@ impl Pass<'_> {
                     .map
                     .outputs(args)
                     .into_iter()
-                    .map(|v| self.value(v))
+                    .map(|v| self.rename.value(v))
                     .collect();
                 b.yield_(&values);
             },
@@ -198,7 +199,7 @@ impl Pass<'_> {
                 let units = packed.units.iter().filter(|unit| {
                     !unit.all(|leaf| map.unchanged[leaf] || walk.private && leaf < 3)
                 });
-                Self::store_units(b, slot, units, |index| self.value(old[3 + index]));
+                Self::store_units(b, slot, units, |index| self.rename.value(old[3 + index]));
                 b.yield_(&[walk.input.buffer, walk.input.start]);
             },
             |b| {
@@ -209,7 +210,7 @@ impl Pass<'_> {
                 let saved = self.reload_unchanged(b, walk, slot, &old[3..]);
                 let appended = self.insert(b, super::End::Back, operands, map.shape, results[0]);
                 for (value, previous) in saved.into_iter().rev() {
-                    self.values[value.index()].set(Some(previous));
+                    self.rename.stands_for(value, previous);
                 }
                 b.yield_(&appended);
             },
@@ -237,9 +238,8 @@ impl Pass<'_> {
             {
                 let index = u32::try_from(at).expect("checked leaf index");
                 let loaded = slot.load(b, layout, index, self.source.class(value));
-                let previous = self.values[value.index()]
-                    .replace(Some(loaded))
-                    .expect("a mapped field");
+                let previous = self.rename.standing(value).expect("a mapped field");
+                self.rename.stands_for(value, loaded);
                 saved.push((value, previous));
             }
         }

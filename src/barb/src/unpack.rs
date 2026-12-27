@@ -19,10 +19,11 @@ use super::{Scope, copy};
 
 pub(crate) fn products(program: &mut Program) {
     let entry = program.entry();
+    let graph = program.graph();
     let recognised = program.recognised();
     let found: Vec<(FnId, Vec<Option<CtorId>>)> = program
         .function_ids()
-        .filter(|&id| id != entry && !recognised.is_recognised(id))
+        .filter(|&id| id != entry && !recognised.is_recognised(id) && graph.calls_itself(id))
         .filter_map(|id| Some((id, destructured_products(program, id)?)))
         .collect();
     if found.is_empty() {
@@ -40,7 +41,7 @@ pub(crate) fn products(program: &mut Program) {
         let body = copied(program, unpacking, &unpacked);
         program.replace_body(unpacking.fields, body);
     }
-    redirect_callers(program, &unpacked);
+    redirect_callers(program, &graph, &unpacked);
     // Only simplify the copies. The callers have an extra match that costs a
     // field read, but simplifying large callers again made some compiles a
     // tenth slower.
@@ -51,19 +52,21 @@ pub(crate) fn products(program: &mut Program) {
 
 /// Changes every call of an unpacked definition in the rest of the program to
 /// call its copy.
-fn redirect_callers(program: &mut Program, unpacked: &[Unpacked]) {
-    let callers: Vec<FnId> = program
-        .function_ids()
-        .filter(|&id| !unpacked.iter().any(|u| u.original == id || u.fields == id))
-        .filter(|&id| {
-            program.function(id).body().is_some_and(|body| {
-                unpacked
-                    .iter()
-                    .any(|u| super::walk::calls(program, body, u.original))
-            })
-        })
-        .collect();
-    for &caller in &callers {
+fn redirect_callers(program: &mut Program, graph: &super::calls::Graph, unpacked: &[Unpacked]) {
+    // Copies already redirect calls to one another.
+    let mut redirect_body = vec![false; graph.calls.len()];
+    for u in unpacked {
+        for caller in graph.outside(u.original) {
+            redirect_body[caller.index()] = true;
+        }
+    }
+    for u in unpacked {
+        redirect_body[u.original.index()] = false;
+    }
+    for (caller, change) in program.function_ids().zip(redirect_body) {
+        if !change {
+            continue;
+        }
         let body = program
             .function(caller)
             .body()
@@ -89,9 +92,6 @@ struct Unpacked {
 /// destructures it.
 fn destructured_products(program: &Program, id: FnId) -> Option<Vec<Option<CtorId>>> {
     let body = program.function(id).body()?;
-    if !super::walk::calls(program, body, id) {
-        return None;
-    }
     let products: Vec<Option<CtorId>> = program
         .params(id)
         .iter()

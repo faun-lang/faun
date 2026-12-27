@@ -194,40 +194,11 @@ impl Collector<'_> {
             ExprKind::If(..) | ExprKind::Is(..) | ExprKind::Match(..) => {
                 unreachable!("pattern compiling binds each `if` on its own")
             }
-            ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_) => {}
-            ExprKind::Construct(_, fields)
-            | ExprKind::DirectCall(_, fields)
-            | ExprKind::Tuple(fields) => {
-                for field in fields {
-                    self.collect_expr(field, result_type)?;
-                }
-            }
-            ExprKind::List(elements, rest) => {
-                for element in elements.iter().chain(rest.as_deref()) {
-                    self.collect_expr(element, result_type)?;
-                }
-            }
-            ExprKind::Connective(_, left, right) => {
-                self.collect_expr(left, result_type)?;
-                self.collect_expr(right, result_type)?;
-            }
-            ExprKind::Record(fields) => {
-                for (_, field) in fields {
-                    self.collect_expr(field, result_type)?;
-                }
-            }
-            ExprKind::Update(base, fields) => {
-                self.collect_expr(base, result_type)?;
-                for (_, field) in fields {
-                    self.collect_expr(field, result_type)?;
-                }
-            }
-            ExprKind::Project(value, _) | ExprKind::Return(value) => {
-                self.collect_expr(value, result_type)?;
-            }
+            _ => expression.try_for_each_child(|child| self.collect_expr(child, result_type))?,
+        }
+        match &expression.kind {
             // An early `Error` may need widening to the function's result type.
             ExprKind::Try(value) => {
-                self.collect_expr(value, result_type)?;
                 if let (TypeKind::Named(_, taken), TypeKind::Named(_, result_types)) =
                     (value.ty.kind(), result_type.kind())
                     && let ([_, from], [_, to]) = (taken.as_slice(), result_types.as_slice())
@@ -237,9 +208,9 @@ impl Collector<'_> {
                 }
             }
             ExprKind::Widen(value) => {
-                self.collect_expr(value, result_type)?;
                 self.collect_widening(value.ty, expression.ty)?;
             }
+            _ => {}
         }
         Ok(())
     }

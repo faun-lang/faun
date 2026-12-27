@@ -191,7 +191,7 @@ pub(super) struct Pass<'a> {
     // Mapping is monotonic across functions and sibling regions, not path-local.
     // Cells let the builder's two sequential branch callbacks share this table
     // without cloning it or borrowing a whole Pass mutably.
-    pub(super) values: Vec<Cell<Option<ValueId>>>,
+    pub(super) rename: crate::ir::rewrite::Rebuild<'a>,
     /// Which replacements write a buffer nothing else holds, and which
     /// loops make theirs one on entry.
     pub(super) unique: crate::ir::uniqueness::Unique,
@@ -295,7 +295,7 @@ impl Pass<'_> {
             left,
             right,
         } = compared;
-        let (x, y) = (self.value(left), self.value(right));
+        let (x, y) = (self.rename.value(left), self.rename.value(right));
         if let Some(immediate) = self.immediate(left, right) {
             self.library
                 .compare_with_immediate(b, relation, x, y, immediate)
@@ -439,12 +439,6 @@ impl Pass<'_> {
         b.ret(&[copy]);
     }
 
-    pub(super) fn value(&self, old: ValueId) -> ValueId {
-        self.values[old.index()]
-            .get()
-            .expect("validated SSA operand has been rebuilt")
-    }
-
     fn classes(&self, results: &[ValueId]) -> Vec<Class> {
         results
             .iter()
@@ -452,27 +446,18 @@ impl Pass<'_> {
             .collect()
     }
 
-    fn values(&self, old: &[ValueId]) -> Vec<ValueId> {
-        old.iter().map(|&value| self.value(value)).collect()
-    }
-
     /// Keep buffer identity separate from the two word-sized coordinates.
     fn slice(&self, b: &mut Builder, slice: BufferSlice) -> BufferSlice {
-        let [start, len] = [slice.start, slice.len].map(|id| word(b, self.value(id)));
-        BufferSlice::new(self.value(slice.buffer), start, len)
-    }
-
-    fn bind(&self, old: &[ValueId], fresh: &[ValueId]) {
-        for (&old, &new) in old.iter().zip(fresh) {
-            self.mapped(old, new);
-        }
+        let [start, len] = [slice.start, slice.len].map(|id| word(b, self.rename.value(id)));
+        BufferSlice::new(self.rename.value(slice.buffer), start, len)
     }
 
     fn mapped(&self, old: ValueId, new: ValueId) {
         assert!(
-            self.values[old.index()].replace(Some(new)).is_none(),
+            self.rename.standing(old).is_none(),
             "each SSA definition is rebuilt once"
         );
+        self.rename.stands_for(old, new);
     }
 
     /// A loop parameter carrying a region's root releases the same chunks.
@@ -497,7 +482,12 @@ impl Pass<'_> {
         } else {
             let family = self.families.find(old);
             let code = self.code_of(old);
-            self.release(b, self.source.class(old), self.value(old), (family, code));
+            self.release(
+                b,
+                self.source.class(old),
+                self.rename.value(old),
+                (family, code),
+            );
         }
     }
 
@@ -506,7 +496,7 @@ impl Pass<'_> {
         if self.byte_borrows.contains(old) {
             return;
         }
-        let value = self.value(old);
+        let value = self.rename.value(old);
         match class {
             Class::Natural => {
                 self.library.retain_value(b, value);
@@ -574,7 +564,7 @@ impl Pass<'_> {
         self.record(b, Storage::Room);
         let allocate = self.cell_library().allocate;
         let size = self.shapes.packed(shape).size;
-        let count = word(b, self.value(count));
+        let count = word(b, self.rename.value(count));
         if self.shapes.packed(shape).managed().next().is_some() {
             let element = self.element(result, shape);
             return self.sequence_library().empty_room(b, element, count);
@@ -781,7 +771,7 @@ impl Pass<'_> {
         fields: &[ValueId],
     ) -> ValueId {
         let shape = constructor.built.shape;
-        let claimed = self.values(fields);
+        let claimed = self.rename.values(fields);
         let read = self.fields.borrow();
         let lies = |index: usize| {
             read.get(&fields[index]).is_some_and(|field| {
@@ -835,7 +825,7 @@ impl Pass<'_> {
         let block = self
             .shapes
             .header
-            .block(b, self.value(cell), self.code_of(cell));
+            .block(b, self.rename.value(cell), self.code_of(cell));
         Payload::new(block.at, block.bytes(self.fields_at()))
     }
 
@@ -870,7 +860,7 @@ impl Pass<'_> {
         let BufferInsertion { slice, fields } = BufferInsertion::read(self.source.values(operands));
         let root = slice.buffer;
         let mut sequence = self.slice(b, slice);
-        let claimed = self.values(fields);
+        let claimed = self.rename.values(fields);
         let batch = self.reserved.batches.get(&result).copied();
         let written = self.reserved.written.contains(&result);
         let reserved = match end {
@@ -946,8 +936,8 @@ impl Pass<'_> {
         result: ValueId,
     ) -> [ValueId; 2] {
         let sequence = self.slice(b, slice);
-        let index = word(b, self.value(index));
-        let claimed = self.values(fields);
+        let index = word(b, self.rename.value(index));
+        let claimed = self.rename.values(fields);
         let packed = self.shapes.packed(shape);
         let sequences = self.sequence_library();
         let kept = self.unique.kept.get(&result).map_or(&[][..], Vec::as_slice);
@@ -1404,7 +1394,7 @@ impl Pass<'_> {
         let packed = self.shapes.packed(shape);
         let payload = if self.plan.nullable.cells.contains_key(&cell) {
             let fields = self.chunks.expect("region reader").payload_offset;
-            Payload::new(self.value(cell), fields)
+            Payload::new(self.rename.value(cell), fields)
         } else {
             self.payload(b, cell)
         };
@@ -1476,7 +1466,7 @@ impl Pass<'_> {
     fn enter(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
         let old = self.source.region(region);
         b.ends(old.termination);
-        self.bind(self.source.values(old.params), params);
+        self.rename.stand(self.source.values(old.params), params);
         self.free_unused(b, region);
     }
 
@@ -1660,7 +1650,7 @@ impl Pass<'_> {
         let element = self.element(first.values[0], first.shape);
         let out = s.place(b, element, base, &parts, End::Back);
         let last = &run.pieces[run.pieces.len() - 1];
-        self.bind(last.results, &out);
+        self.rename.stand(last.results, &out);
         for piece in &run.pieces {
             let value = piece.values[3];
             if !piece.borrowed
@@ -1690,7 +1680,7 @@ impl Pass<'_> {
         if element.form != super::ListForm::Slice || element.packed.size != 1 {
             return false;
         }
-        let number = word(b, self.value(magnitude));
+        let number = word(b, self.rename.value(magnitude));
         let digits = b.call_one(plan.length, &[number]);
         let first = self.slice(b, BufferSlice::read(values));
         let sequences = self.sequence_library();
@@ -1705,9 +1695,12 @@ impl Pass<'_> {
     fn write_sum(&self, b: &mut Builder, ops: &[Op], results: &[ValueId]) -> Option<usize> {
         let helper = self.take_sum?;
         let sum = self.sum_inputs(ops)?;
-        let value = self
-            .library
-            .take_sum(b, helper, self.value(sum.left), self.value(sum.right));
+        let value = self.library.take_sum(
+            b,
+            helper,
+            self.rename.value(sum.left),
+            self.rename.value(sum.right),
+        );
         self.mapped(results[0], value);
         Some(sum.releases)
     }
@@ -1849,14 +1842,14 @@ impl Pass<'_> {
     /// The address of the block of `cell`.
     fn block_of(&self, b: &mut Builder, cell: ValueId) -> ValueId {
         let header = self.shapes.header;
-        let value = self.value(cell);
+        let value = self.rename.value(cell);
         let code = self.code_of(cell);
         header.counted(b, value, code, true).passed
     }
 
     /// The tag of `cell`, read as `result`.
     fn cell_tag(&self, b: &mut Builder, cell: ValueId, result: ValueId) -> ValueId {
-        let value = self.value(cell);
+        let value = self.rename.value(cell);
         if let Some(tags) = self.plan.nullable.cells.get(&cell) {
             return tags.read(b, value);
         }
@@ -1881,7 +1874,7 @@ impl Pass<'_> {
         {
             return code.equals(b, tag);
         }
-        b.compare(relation, self.value(left), self.value(right))
+        b.compare(relation, self.rename.value(left), self.rename.value(right))
     }
 
     /// Write `region`, knowing the tag of a cell where `known` says.
@@ -2017,7 +2010,7 @@ impl Pass<'_> {
                 .or_default()
                 .push(code.expect("cells in runs hold their tags in their addresses"));
         }
-        let value = self.value(cell);
+        let value = self.rename.value(cell);
         let sizes: Vec<(u64, Vec<u64>)> = sizes.into_iter().collect();
         Self::free_by_code(b, runs, (object, value), &sizes, self.shapes.header);
     }
@@ -2074,16 +2067,16 @@ impl Pass<'_> {
         for &value in claimed {
             match self.source.class(value) {
                 Class::Natural => {
-                    self.library.retain_value(b, self.value(value));
+                    self.library.retain_value(b, self.rename.value(value));
                 }
                 Class::Cell(_) => {
-                    let field = self.value(value);
+                    let field = self.rename.value(value);
                     let code = self.code_of(value);
                     let block = self.shapes.header.counted(b, field, code, true).passed;
                     b.call(self.library.retain, &[block]);
                 }
                 _ => {
-                    b.call(self.library.retain, &[self.value(value)]);
+                    b.call(self.library.retain, &[self.rename.value(value)]);
                 }
             }
         }
@@ -2127,7 +2120,7 @@ impl Pass<'_> {
 
     fn exit(&self, b: &mut Builder, region: RegionId, terminator: Terminator) {
         let leaving = self.source.values(terminator.values);
-        let outgoing = leaving.iter().map(|&old| self.value(old));
+        let outgoing = leaving.iter().map(|&old| self.rename.value(old));
         if terminator.exit == Exit::Yield
             && let Some(places) = self.merging.borrow().get(&region)
         {
@@ -2147,7 +2140,7 @@ impl Pass<'_> {
         olds: &[ValueId],
         results: &[ValueId],
     ) -> Range {
-        let args = olds.iter().map(|&old| self.value(old));
+        let args = olds.iter().map(|&old| self.rename.value(old));
         let passed = |old: &ValueId| self.root_heads.borrow().get(old).copied();
         let Some(&root) = results.iter().find(|root| self.plan.roots.contains(root)) else {
             let fresh = b.call_run(function, args);
@@ -2193,7 +2186,7 @@ impl Pass<'_> {
             Some((cell, self.shapes.codes.other(family, tag)?))
         });
         let op = b.branch(
-            self.value(condition),
+            self.rename.value(condition),
             |b| self.region_knowing(b, arms[0], tested),
             |b| self.region_knowing(b, arms[1], otherwise),
         );
@@ -2202,7 +2195,7 @@ impl Pass<'_> {
             classes.chain(std::iter::repeat_n(Class::Word, roots.len())),
         );
         let (fresh, heads) = b.values(written).split_at(results.len());
-        self.bind(results, fresh);
+        self.rename.stand(results, fresh);
         if !heads.is_empty() {
             self.root_heads.borrow_mut().extend(
                 roots
@@ -2230,7 +2223,7 @@ impl Pass<'_> {
     }
 
     fn as_natural(&self, b: &mut Builder, old: ValueId) -> ValueId {
-        let value = self.value(old);
+        let value = self.rename.value(old);
         let class = self.source.class(old);
         if class == Class::Natural {
             return value;
@@ -2252,13 +2245,15 @@ impl Pass<'_> {
         right: ValueId,
     ) -> ValueId {
         let library = &self.library;
-        let a = self.value(left);
+        let a = self.rename.value(left);
         let function = || library.require(helper_for(op, right, &self.divisors));
         match op {
-            Binary::Add => library.inline(b, Inline::Add, a, self.value(right)),
-            Binary::Sub | Binary::Monus => library.inline(b, Inline::Monus, a, self.value(right)),
+            Binary::Add => library.inline(b, Inline::Add, a, self.rename.value(right)),
+            Binary::Sub | Binary::Monus => {
+                library.inline(b, Inline::Monus, a, self.rename.value(right))
+            }
             Binary::Mul => {
-                let other = self.value(right);
+                let other = self.rename.value(right);
                 for (factor, value) in [(right, a), (left, other)] {
                     if let Some(&Word::Constant(n)) = self.divisors.get(&factor) {
                         return library.scaled(b, a, other, value, n);
@@ -2278,13 +2273,13 @@ impl Pass<'_> {
             }
             Binary::Div | Binary::Mod if let Some(&known) = self.divisors.get(&right) => {
                 let divisor = match known {
-                    Word::Scalar(value) => word(b, self.value(value)),
+                    Word::Scalar(value) => word(b, self.rename.value(value)),
                     Word::Constant(value) => b.constant(Class::Word, value),
                 };
                 let small = self.remainder_class(op, known);
                 library.by_word(b, op, function(), a, divisor, small)
             }
-            _ => b.call_one(function(), &[a, self.value(right)]),
+            _ => b.call_one(function(), &[a, self.rename.value(right)]),
         }
     }
 
@@ -2321,22 +2316,24 @@ impl Pass<'_> {
                 if self.source.fitted.contains(&result)
                     && always_small(class, self.word_bits()) =>
             {
-                let number = natural::unwrapped(b, self.value(value));
+                let number = natural::unwrapped(b, self.rename.value(value));
                 b.fit_word(class, number)
             }
-            _ if self.source.fitted.contains(&result) => b.fit_word(class, self.value(value)),
-            (Class::Cell(_), Class::Cell(_)) => self.value(value),
+            _ if self.source.fitted.contains(&result) => {
+                b.fit_word(class, self.rename.value(value))
+            }
+            (Class::Cell(_), Class::Cell(_)) => self.rename.value(value),
             (_, Class::Natural) => self.as_natural(b, value),
             (Class::Natural, _) => {
                 let helper = self.library.require(Helper::ToWord);
-                let word = self.library.narrowed(b, helper, self.value(value));
+                let word = self.library.narrowed(b, helper, self.rename.value(value));
                 if class == Class::Word {
                     word
                 } else {
                     b.convert(class, word)
                 }
             }
-            _ => b.convert(class, self.value(value)),
+            _ => b.convert(class, self.rename.value(value)),
         }
     }
 
@@ -2345,8 +2342,8 @@ impl Pass<'_> {
         reason = "exhaustive operation dispatch keeps scalar cloning beside each representation rewrite"
     )]
     fn op(&self, b: &mut Builder, op: Op, results: &[ValueId]) {
-        let v = |old| self.value(old);
-        let bind = |fresh: &[ValueId]| self.bind(results, fresh);
+        let v = |old| self.rename.value(old);
+        let bind = |fresh: &[ValueId]| self.rename.stand(results, fresh);
         let result_class = || self.source.class(results[0]);
         let one = match op {
             Op::Constant { .. } | Op::NaturalConstant(_) if result_class() == Class::Natural => {
@@ -2381,7 +2378,7 @@ impl Pass<'_> {
                 self.construct_in(b, block, constructor, self.source.values(fields))
             }
             Op::Cell { tag, fields, shape } => {
-                let claimed = self.values(self.source.values(fields));
+                let claimed = self.rename.values(self.source.values(fields));
                 let constructor = self.constructor(results[0], tag, shape);
                 self.construct_cell(b, constructor, &claimed)
             }
@@ -2398,7 +2395,7 @@ impl Pass<'_> {
                 self.record(b, Storage::Repeat);
                 let operands = self.source.values(operands);
                 let count = word(b, v(operands[0]));
-                let fields = self.values(&operands[1..]);
+                let fields = self.rename.values(&operands[1..]);
                 let zero = operands[1..]
                     .iter()
                     .all(|&field| self.source.constant_value(field) == Some(0));
@@ -2518,9 +2515,12 @@ impl Pass<'_> {
             Op::Binary { op, left, right } if self.source.class(left) == Class::Natural => {
                 self.natural_binary(b, op, left, right)
             }
-            Op::Binary { op, left, right } => b.binary_at(result_class(), op, v(left), v(right)),
+            // These instructions already have their final representation.
+            Op::Binary { .. } | Op::Shift { .. } | Op::Load { .. } | Op::Store { .. } => {
+                return self.rename.verbatim(b, op, results);
+            }
             Op::Float { float, operands } => {
-                let operands = self.values(self.source.values(operands));
+                let operands = self.rename.values(self.source.values(operands));
                 b.float(float, &operands)
             }
             Op::Count { count, value } => b.count(count, v(value)),
@@ -2529,19 +2529,12 @@ impl Pass<'_> {
                 b.truncate_at(representation(result_class()), format, v(value))
             }
             Op::Block { block, operands } => {
-                let operands = self.values(self.source.values(operands));
+                let operands = self.rename.values(self.source.values(operands));
                 match b.block(block, &operands) {
                     Some(index) => index,
                     None => return,
                 }
             }
-            // A shift is never over a natural, so there is no helper for it
-            // and nothing to choose between here.
-            Op::Shift {
-                direction,
-                value,
-                by,
-            } => b.shift(result_class(), direction, v(value), by),
             Op::Compare {
                 relation,
                 left,
@@ -2560,20 +2553,6 @@ impl Pass<'_> {
                 right,
             } => self.compare(b, relation, left, right),
             Op::Convert { value } => self.converted(b, value, results[0]),
-            Op::Load {
-                width,
-                address,
-                offset,
-            } => b.load_as(width, v(address), offset, result_class()),
-            Op::Store {
-                width,
-                address,
-                offset,
-                value,
-            } => {
-                b.store(width, v(address), offset, v(value));
-                return;
-            }
             Op::Call {
                 function,
                 args: operands,

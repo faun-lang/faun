@@ -29,7 +29,6 @@ use super::packing::{Packed, Unit};
 use super::region::{self, Chunks, Plan};
 use super::reuse::{Maps, Reuse, Rules};
 use super::sequence::{self, ByteConcat, Growth, Library as SequenceLibrary};
-use super::words::{Word, word_values};
 use super::{
     Binary, Builder, Class, DataId, Exit, Offset, Op, Origin, Program, RegionId, ShapeId,
     Terminator, ValueId, Width, validate_between_passes,
@@ -69,47 +68,29 @@ pub(crate) fn legalize_reporting(
         return Err("natural representation needs a 16, 32, or 64 bit word".into());
     }
     source.check_layout(config.layout())?;
-    let divisors = word_values(source, config.word_bits);
-    let needs = inspect(source, config, &divisors)?;
+    let runtime = inspect(source, config.word_bits)?;
     if let Some(report) = &mut report {
         report.contracts(source);
     }
-    let has_naturals = has_class(source, |class| class == Class::Natural);
-    let has_cells = has_class(source, Class::is_object);
-    if !has_naturals && !has_cells {
+    if !runtime.naturals && !runtime.cells {
         if let Some(report) = report {
             report.summarize(source, None);
         }
         return Ok(placed);
     }
 
-    let mut output = skeleton(source);
-    output.runtime_cells |= has_cells;
-    output.runtime_naturals |= has_naturals;
-    legalize_objects(
-        source,
-        output,
-        config,
-        needs,
-        Legalization { divisors, report },
-    )
-}
-
-struct Legalization<'a> {
-    divisors: BTreeMap<ValueId, Word>,
-    report: Option<&'a mut super::Report>,
+    legalize_objects(source, config, runtime, report)
 }
 
 fn legalize_objects(
     source: &Program,
-    mut output: Program,
     config: Config,
-    needs: Needs,
-    Legalization {
-        divisors,
-        mut report,
-    }: Legalization<'_>,
+    runtime: Runtime,
+    mut report: Option<&mut super::Report>,
 ) -> Result<Program, String> {
+    let mut output = skeleton(source);
+    output.runtime_cells |= runtime.cells;
+    output.runtime_naturals |= runtime.naturals;
     // Recognition names regions in this exact program. Share it within
     // legalization, after claim placement has rebuilt the regions.
     let maps = super::reuse::maps(source);
@@ -122,19 +103,20 @@ fn legalize_objects(
         .as_ref()
         .ok()
         .map(|_| output.declare("cell.sweep", &[], &[Class::Word]));
-    let runtime = mapped_where_buffers(source, config);
-    let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep)?;
+    let mut allocation = config;
+    if !runtime.buffers {
+        allocation.heap = config.heap.unmapped();
+    }
+    let library = natural::append(
+        &mut output,
+        allocation,
+        runtime.needs,
+        cells.size_word(),
+        sweep,
+    )?;
     let runs = sweep.map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
     let planned = cells.lay_out(source, &mut output, config.word_bits, runs)?;
-    let mut pass = prepare_pass(
-        source,
-        &mut output,
-        library,
-        planned,
-        maps,
-        config,
-        divisors,
-    )?;
+    let mut pass = prepare_pass(source, &mut output, library, planned, maps, config, runtime)?;
     if let Some(report) = report.as_deref_mut() {
         report.note_unshared(source, &pass.unique);
     }
@@ -169,11 +151,11 @@ fn prepare_pass<'a>(
     }: Planned,
     maps: Maps,
     config: Config,
-    divisors: BTreeMap<ValueId, Word>,
+    runtime: Runtime,
 ) -> Result<Pass<'a>, String> {
     let storage = shapes.cells(&families);
     let ManagedRuntime { cells, sequences } =
-        managed_runtime(output, source, &library, config, storage);
+        managed_runtime(output, source, &library, config, storage, &runtime);
     Ok(Pass {
         digits: super::fronts::DecimalAppends::plan(source, output, config.word_bits),
         uses: std::cell::OnceCell::new(),
@@ -207,8 +189,8 @@ fn prepare_pass<'a>(
         families,
         word_bytes: u64::from(config.word_bits / 8),
         sequences,
-        divisors,
-        values: vec![Cell::new(None); source.values_count()],
+        divisors: runtime.divisors,
+        rename: super::rewrite::Rebuild::new(source),
     })
 }
 
@@ -264,16 +246,6 @@ pub(super) fn immortal(source: &Program) -> Vec<bool> {
 }
 
 /// Only a sequence's buffer is ever as large as a mapping.
-fn mapped_where_buffers(source: &Program, config: Config) -> Config {
-    if has_class(source, |class| matches!(class, Class::Buffer(_))) {
-        return config;
-    }
-    Config {
-        heap: config.heap.unmapped(),
-        ..config
-    }
-}
-
 struct ManagedRuntime {
     cells: Option<CellLibrary>,
     sequences: Option<SequenceLibrary>,
@@ -287,11 +259,10 @@ fn managed_runtime(
     library: &Library,
     config: Config,
     runtime: cell::Cells<'_>,
+    plan: &Runtime,
 ) -> ManagedRuntime {
-    let has_buffers = has_class(source, Class::is_buffer);
-    let has_cells = has_class(source, Class::is_object);
-    let cells = has_cells.then(|| cell::append(output, library, runtime));
-    let sequences = cells.as_ref().filter(|_| has_buffers).map(|cells| {
+    let cells = plan.cells.then(|| cell::append(output, library, runtime));
+    let sequences = cells.as_ref().filter(|_| plan.buffers).map(|cells| {
         let objects = sequence::Objects {
             families: runtime.families,
             releases: &cells.releases,
@@ -345,16 +316,6 @@ fn concat_check(source: &Program, word_bits: u16) -> Option<ByteConcat> {
             sequence::DECIMAL_TAG
         }),
     })
-}
-
-/// Whether any value or signature in `source` is held at a class `is`
-/// accepts.
-fn has_class(source: &Program, is: impl Fn(Class) -> bool) -> bool {
-    source
-        .classes
-        .iter()
-        .chain(&source.signature)
-        .any(|&class| is(class))
 }
 
 fn skeleton(source: &Program) -> Program {
@@ -619,8 +580,28 @@ const fn representation(class: Class) -> Class {
     }
 }
 
-fn check_classes(source: &Program) -> Result<(), String> {
+/// Helper selection and rewriting must agree on which naturals fit a word.
+#[derive(Default)]
+struct Runtime {
+    naturals: bool,
+    cells: bool,
+    buffers: bool,
+    needs: Needs,
+    divisors: BTreeMap<ValueId, Word>,
+}
+
+#[derive(Clone, Copy)]
+enum Word {
+    Scalar(ValueId),
+    Constant(u64),
+}
+
+fn inspect(source: &Program, word_bits: u16) -> Result<Runtime, String> {
+    let mut runtime = Runtime::default();
     for class in source.classes.iter().chain(&source.signature) {
+        runtime.naturals |= *class == Class::Natural;
+        runtime.cells |= class.is_object();
+        runtime.buffers |= class.is_buffer();
         if let Some(bits) = class.width()
             && bits > 64
         {
@@ -644,7 +625,76 @@ fn check_classes(source: &Program) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    if runtime.cells {
+        runtime.needs.insert(Helper::Allocate);
+    }
+    for body in source.bodies() {
+        for (op, results) in source.walk_within(body) {
+            runtime.record(source, op, results, word_bits)?;
+        }
+    }
+    Ok(runtime)
+}
+
+impl Runtime {
+    fn record(
+        &mut self,
+        source: &Program,
+        op: &Op,
+        results: &[ValueId],
+        word_bits: u16,
+    ) -> Result<(), String> {
+        match *op {
+            Op::Binary { op, left, right } if source.class(left) == Class::Natural => {
+                self.needs.insert(helper_for(op, right, &self.divisors));
+                // A shift's distance may be a machine value, read as a
+                // natural to be passed in.
+                if matches!(op, Binary::ShiftUp | Binary::ShiftDown)
+                    && source.class(right) != Class::Natural
+                    && !always_small(source.class(right), word_bits)
+                {
+                    self.needs.insert(Helper::FromWord);
+                }
+            }
+            Op::Compare { left, .. } if source.class(left) == Class::Natural => {
+                self.needs.insert(Helper::Compare);
+            }
+            Op::Constant { value }
+                if source.class(results[0]) == Class::Natural
+                    && value.bit_width() <= u32::from(word_bits) =>
+            {
+                self.divisors.insert(results[0], Word::Constant(value));
+            }
+            Op::Convert { value } => self.convert(source, value, results[0], word_bits)?,
+            Op::Store { value, .. } if managed(source.class(value)) => {
+                return Err("storing a managed value has no scalar memory representation".into());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn convert(
+        &mut self,
+        source: &Program,
+        value: ValueId,
+        result: ValueId,
+        word_bits: u16,
+    ) -> Result<(), String> {
+        let from = source.class(value);
+        let to = source.class(result);
+        if to == Class::Natural && from != Class::Natural {
+            if let Some(n) = source.constant_value(value) {
+                self.divisors.insert(result, Word::Constant(n));
+            } else if from == Class::Word || from.width().is_some_and(|bits| bits <= word_bits) {
+                self.divisors.insert(result, Word::Scalar(value));
+            }
+        }
+        if let Some(helper) = conversion(from, to, word_bits)? {
+            self.needs.insert(helper);
+        }
+        Ok(())
+    }
 }
 
 /// Division and remainder use a smaller helper for a word-sized divisor.
@@ -654,52 +704,6 @@ fn helper_for(op: Binary, right: ValueId, divisors: &BTreeMap<ValueId, Word>) ->
         Binary::Mod if divisors.contains_key(&right) => Helper::ModWord,
         _ => Helper::arithmetic(op),
     }
-}
-
-fn inspect(
-    source: &Program,
-    config: Config,
-    divisors: &BTreeMap<ValueId, Word>,
-) -> Result<Needs, String> {
-    check_classes(source)?;
-    let mut needs = Needs::default();
-    if has_class(source, Class::is_object) {
-        needs.insert(Helper::Allocate);
-    }
-    for body in source.functions().iter().filter_map(super::Function::body) {
-        for (op, results) in source.walk_within(body) {
-            match *op {
-                Op::Binary { op, left, right } if source.class(left) == Class::Natural => {
-                    needs.insert(helper_for(op, right, divisors));
-                    // A shift's distance may be a machine value, read as a
-                    // natural to be passed in.
-                    if matches!(op, Binary::ShiftUp | Binary::ShiftDown)
-                        && source.class(right) != Class::Natural
-                        && !always_small(source.class(right), config.word_bits)
-                    {
-                        needs.insert(Helper::FromWord);
-                    }
-                }
-                Op::Compare { left, .. } if source.class(left) == Class::Natural => {
-                    needs.insert(Helper::Compare);
-                }
-                Op::Convert { value } => {
-                    let from = source.class(value);
-                    let to = source.class(results[0]);
-                    if let Some(helper) = conversion(from, to, config.word_bits)? {
-                        needs.insert(helper);
-                    }
-                }
-                Op::Store { value, .. } if managed(source.class(value)) => {
-                    return Err(
-                        "storing a managed value has no scalar memory representation".into(),
-                    );
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(needs)
 }
 
 /// The helper converting a value of one class to another asks for, if any.
