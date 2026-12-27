@@ -65,6 +65,16 @@ change(xs, n) -> xs.swap(0, n).append(n)
   ))
   zs = change(a, 1)
   "${zs.sum()} ${b.sum()} ${b.size()}"''', change)
+    check(stock, tiny, '''groups = count([1, 1, 2, 1])
+  prefix = List.range(n).keep_while(|i| i < 4)
+  row = [1, 2].fold(List.range(n), |xs, x| xs.append(x))
+  "${groups} ${prefix.sum()} ${row.size()} ${row.last().ok_or(0)}"''', '''count : List(U8) -> Nat
+count(text is [x, *]) -> (
+  run = text.keep_while(|y| x == y)
+  1 + count(text.drop(run.size()))
+)
+count([]) -> 0
+''')
     check(stock, tiny, '''xs = List.range(n).map(|x| x + 2)
   (state, ys) = xs.map_with_state(3, |s, x| (s + x, s * 2 + x))
   a = xs.any(|x| x > 10)
@@ -156,6 +166,7 @@ total(points) -> points.map(|p| p.left + p.right).sum()
         check(stock, tiny, '''"${scale(F64.round_of_nat(n)).to_fixed(12)}"''',
               "scale : F64 -> F64\nscale(x) -> (\n" + steps + "  x\n)\n")
     for expr in ("List.range(n).keep_if(|x| x).size()",
+                 "List.range(n).keep_while(|x| x).size()",
                  "List.range(n).fold(0, |s, i| True)",
                  "n.times((0, 1), |(x, y)| x)",
                  "List.repeat(1, n).get(0).ok_or(True)",

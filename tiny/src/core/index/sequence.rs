@@ -44,4 +44,7 @@ fn require_the_complete_traversal_and_matching_signature() {
     );
     assert_eq!(operation(&format!("len : List(a) -> Bool\n{body}")), None);
     assert_eq!(operation(&format!("{body}\nlen(_) -> 3")), None);
+    let prefix = "take([x, *xs], p) if p(x) then [x, *take(xs, p)]\ntake(_, _) -> []";
+    assert_eq!(operation(prefix), Some(Op::KeepWhile));
+    assert_eq!(operation(&prefix.replace("[]", "[1]")), None);
 }
