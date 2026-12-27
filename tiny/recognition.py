@@ -1,4 +1,5 @@
 """A traversal written in a program should compile like its library equivalent."""
+import os
 import sys
 from pathlib import Path
 from subprocess import run
@@ -66,35 +67,57 @@ for local, method, arg in [
     library = library.replace(f"{local}({arg})", f"{arg}.{method}()")
 
 stock, tiny = sys.argv[1:]
+inputs = (0, 1, 2, 3, 7, 11, 25)
 with TemporaryDirectory() as folder:
     root = Path(folder) / "main.fn"
-    root.write_text(functions + main)
+    image = root.with_name("tiny")
     baseline = root.with_name("stock")
-    run([stock, "build", root, "-o", baseline], check=True)
-    for mode in ("ssa", "demand"):
-        for name, text in [("user", functions + main), ("library", library)]:
-            root.write_text(text)
-            image = root.with_name(mode + name)
-            run([tiny, mode, root, "-o", image], check=True)
-        assert root.with_name(mode + "user").read_bytes() == image.read_bytes()
-        for n in (0, 1, 2, 3, 7, 11, 25):
-            assert output(image, n) == output(baseline, n), (mode, n)
-        for old, new in [
-            ("1 + length(more)", "2 + length(more)"),
-            ("-> False", "-> True"),
-            ("[g(x),", "[g(g(x)),"),
-            ("g(x, y)", "g(y, x)"),
-            ("else retain(xs, p)", "else []"),
-            ("g(s, x), g", "g(x, s), g"),
-            ("p(x) | find", "p(x) & find"),
-            ("last, [v, *vs]", "next, [v, *vs]"),
-            ("scan(xs, step, g)", "scan(xs, s, g)"),
-            ("List(a) -> Nat", "List(a) -> Bool"),
-        ]:
-            assert old in functions
-            root.write_text(functions.replace(old, new) + main)
-            rejected = root.with_name("rejected")
-            p = run([tiny, mode, root, "-o", rejected], capture_output=True)
-            assert p.returncode == 1 and not rejected.exists() and b"panicked" not in p.stderr, old
 
-print("nine list traversals match stock output and produce identical code to library calls")
+    def compare(text, valid=True):
+        root.write_text(text)
+        result = run([stock, "build", root, "-o", baseline], capture_output=True)
+        assert (result.returncode == 0) == valid, (text, result.stderr)
+        if valid:
+            expected = [output(baseline, n) for n in inputs]
+            baseline.unlink()
+        for mode in ("ssa", "demand"):
+            for enabled in (True, False):
+                env = os.environ.copy()
+                if not enabled:
+                    env["TINY_NO_RECOGNITION"] = "1"
+                result = run([tiny, mode, root, "-o", image], capture_output=True, env=env)
+                if valid:
+                    assert result.returncode == 0, (mode, enabled, text, result.stderr)
+                    assert [output(image, n) for n in inputs] == expected, (mode, enabled, text)
+                    if mode == "ssa" and enabled:
+                        optimized = image.read_bytes()
+                    if not enabled:
+                        assert image.read_bytes() != optimized
+                    image.unlink()
+                else:
+                    assert result.returncode == 1 and not image.exists() and b"panicked" not in result.stderr, text
+        return optimized if valid else None
+
+    assert compare(functions + main) == compare(library)
+    for old, new in [
+        ("1 + length(more)", "2 + length(more)"),
+        ("-> False", "-> True"),
+        ("g(x, y)", "g(y, x)"),
+        ("else retain(xs, p)", "else []"),
+        ("p(x) | find", "p(x) & find"),
+        ("last, [v, *vs]", "next, [v, *vs]"),
+        ("scan(xs, step, g)", "scan(xs, s, g)"),
+    ]:
+        assert old in functions
+        compare(functions.replace(old, new) + main)
+    compare(source('''xs = [3, 5, 7].append(n).reverse().drop(1)
+  "${xs.first().ok_or(0)} ${xs.size()} ${Nat.gcd(18, n)} ${n.times(1, |x| x + 2)}"'''))
+    for old, new in [
+        ("[g(x),", "[g(g(x)),"),
+        ("g(s, x), g", "g(x, s), g"),
+        ("List(a) -> Nat", "List(a) -> Bool"),
+        ("length([]) -> 0", ""),
+    ]:
+        compare(functions.replace(old, new) + main, False)
+
+print("nine traversals, changed bodies, ordinary methods and invalid clauses checked with and without recognition")

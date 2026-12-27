@@ -30,6 +30,19 @@ impl Entry {
         )
     }
 
+    pub(crate) fn optimized(&self, recognize: bool) -> Option<Op> {
+        use Op::*;
+        let op = self.op?;
+        match op {
+            Size | IsEmpty | Map | Map2 | KeepIf | Fold | RunningFold | MapWithState | Any
+            | All | Count | Append | Range | Repeat | Times | Select
+                if !recognize =>
+            {
+                None
+            }
+            _ => Some(op),
+        }
+    }
     fn recipe(&self) -> String {
         match self.op {
             Some(op) => format!("{op:?}"),

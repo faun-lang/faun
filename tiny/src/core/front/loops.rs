@@ -33,8 +33,7 @@ pub(super) fn list_of(t: usize) -> Option<usize> {
 }
 
 impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
-    pub(super) fn list(&mut self, next: u16) -> Option<Value> {
-        let op = self.method(ty::LIST)?;
+    pub(super) fn list(&mut self, op: Op, next: u16) -> Option<Value> {
         if op == Range {
             let n = self.typed(INT, next)?;
             self.end_args()?;
@@ -72,27 +71,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             .or_else(|| self.take(faun_syntax::lex::Kind::EffectIdent))?;
         self.take(faun_syntax::lex::Kind::CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
-        if let Some(op) = entry.op
-            && (self.recognize
-                || !matches!(
-                    op,
-                    Size | IsEmpty
-                        | Map
-                        | Map2
-                        | KeepIf
-                        | Fold
-                        | RunningFold
-                        | MapWithState
-                        | Any
-                        | Append
-                        | Count
-                        | All
-                ))
-            && v.1 != EMPTY
+        if let Some(op) = entry.optimized(self.recognize)
+            && self.types.root(v.1) != EMPTY
         {
             return self.sequence_call(v, op, next);
         }
-        entry.pure.then_some(())?;
         let def = self.library_def(entry)?;
         self.call(def, Some(v), next)
     }
@@ -353,11 +336,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     fn state_type(&mut self, init: usize, step: usize) -> Option<usize> {
-        let t = self.types.root(step);
-        if init == EMPTY && matches!(t, WORDS..=LONGS) {
-            return Some(t);
-        }
-        self.types.common(init, t)
+        self.types.common(init, step)
     }
 
     fn apply(&mut self, args: &[Value], next: u16) -> Option<Value> {

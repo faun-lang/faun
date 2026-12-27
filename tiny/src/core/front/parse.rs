@@ -619,7 +619,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if receiver.is_none() {
             self.take(CallParen)?;
         }
-        let d = self.definition(def).1;
+        let (file, d) = self.definition(def);
         if DIRECT
             && let Some(op) = d.op
             && self.recognize
@@ -632,6 +632,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return self.sequence_call(v, op, next);
         }
         let arity = d.arity;
+        if arity == 0 {
+            return None;
+        }
         let mut values = Vec::with_capacity(arity);
         let mut first = if let Some(v) = receiver {
             self.pass(v, &mut values)
@@ -654,7 +657,14 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         } else {
             &mut many
         };
-        let eager = DIRECT && (d.matched || self.depth > 0 || receiver.is_some());
+        let eager = DIRECT
+            && (d.matched
+                || self.depth > 0
+                || receiver.is_some()
+                || self
+                    .loaded
+                    .first()
+                    .is_some_and(|(_, f)| file.base >= f.base));
         if eager {
             let mut pos = 0;
             for arg in args.iter_mut() {
@@ -778,21 +788,22 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if matches!(tag, ty::TRUE | ty::FALSE) {
             return Some((self.emit(Expr::Bool(tag == ty::TRUE)), BOOL));
         }
-        if tag == ty::LIST {
-            return if DIRECT {
-                self.list(next)
-            } else {
-                self.range(next)
+        if DIRECT
+            && matches!(
+                tag,
+                ty::LIST | ty::NAT | ty::INT | ty::BOOL | ty::U64 | ty::F64 | ty::U8
+            )
+        {
+            self.take(Dot)?;
+            let entry = crate::standard::lookup(tag, self.take(Ident)?)?;
+            let Some(op) = entry.optimized(self.recognize) else {
+                let def = self.library_def(entry)?;
+                return self.call(def, None, next);
             };
-        }
-        if DIRECT && tag == ty::OK {
             self.take(CallParen)?;
-            let v = self.typed(BOOL, next)?;
-            self.end_args()?;
-            return Some((v, crate::check::FOUND));
-        }
-        if DIRECT && matches!(tag, ty::F64 | ty::INT | ty::U8 | ty::U64) {
-            let op = self.method(tag)?;
+            if tag == ty::LIST {
+                return self.list(op, next);
+            }
             let a = self.expr(0, next)?;
             self.end_args()?;
             if op == Op::Wrap && tag == ty::U8 {
@@ -805,6 +816,15 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 Op::Round => Some((self.emit(Expr::Binary(Bin::Float, a.0, a.0)), F64)),
                 _ => None,
             };
+        }
+        if !DIRECT && tag == ty::LIST {
+            return self.range(next);
+        }
+        if DIRECT && tag == ty::OK {
+            self.take(CallParen)?;
+            let v = self.typed(BOOL, next)?;
+            self.end_args()?;
+            return Some((v, crate::check::FOUND));
         }
         if tag == ty::U64 {
             self.expect_method(ty::U64, Op::Wrap)?;
@@ -841,17 +861,15 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             _ => return None,
         };
         let entry = crate::standard::lookup(owner, name)?;
-        if (entry.op.is_none() || !self.recognize && matches!(entry.op, Some(Times | Select)))
-            && entry.pure
-        {
+        let Some(op) = entry.optimized(self.recognize) else {
             let def = self.library_def(entry)?;
             return self.call(def, Some((v, t)), next);
-        }
-        let result = match entry.op {
-            Some(Times) => return self.sequence_call((v, ty), Times, next),
-            Some(ToNat | OfNat) => (v, INT),
-            Some(Sqrt) => (self.emit(Expr::Binary(Bin::Sqrt, v, v)), F64),
-            Some(Select) => {
+        };
+        let result = match op {
+            Times => return self.sequence_call((v, ty), Times, next),
+            ToNat | OfNat => (v, INT),
+            Sqrt => (self.emit(Expr::Binary(Bin::Sqrt, v, v)), F64),
+            Select => {
                 let a = self.expr(0, next)?;
                 self.take(Comma)?;
                 let b = self.expr(0, next)?;
@@ -859,7 +877,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let no = self.start();
                 self.join(v, yes, a, no, b)?
             }
-            Some(op @ (Min | Max)) => {
+            op @ (Min | Max) => {
                 let (b, u) = self.expr(0, next)?;
                 let cmp = if op == Max { Bin::Gt } else { Bin::Lt };
                 let (test, _) = self.types.binary(cmp, ty, u)?;
@@ -868,7 +886,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let no = self.start();
                 self.join(cond, yes, (v, t), no, (b, u))?
             }
-            Some(op @ (Add | Sub | Mul)) => {
+            op @ (Add | Sub | Mul) => {
                 let b = self.typed(INT, next)?;
                 (self.natural_arithmetic(op, v, b)?, INT)
             }

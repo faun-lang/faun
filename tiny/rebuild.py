@@ -45,6 +45,7 @@ def change_library(repo, work, change_bodies):
             text = text.replace("to_nat(False) -> 0", "to_nat(False) -> 1")
             text = text.replace("to_nat(True) -> 1", "to_nat(True) -> 0")
         if path.name == "list.fn":
+            text = text.replace("1 + size(tail)", "2 + size(tail)")
             text = text.replace("first([head, *]) -> Ok(head)", "first([*, only]) -> Ok(only)")
             text = text.replace("with_index_from(tail, at + 1)", "with_index_from(tail, at + 2)")
         target.write_text(rename(text))
@@ -81,7 +82,7 @@ def images(work, transform):
     if len(sys.argv) == 1:
         return []
     result = []
-    for program in "fibonacci primes iterators matmul jacobi-2d spectral-norm blur mandelbrot".split():
+    for program in "fibonacci primes iterators matmul jacobi-2d spectral-norm blur mandelbrot quicksort varint".split():
         original = Path(sys.argv[1]) / "programs" / program / "main.fn"
         root = work / "main.fn"
         root.write_text(transform(original.read_text()))
@@ -125,7 +126,7 @@ with TemporaryDirectory() as folder:
     for name in ("True", "False"):
         check(work, rename(new).replace("New" + name, name), None)
     extra = source('"${n.times(1, |x| x + 2)} ${List.range(n).size()} ${U64.wrap(n).to_nat()}"')
-    check(work, rename(extra), b"9 4 4\n")
+    check(work, rename(extra), b"9 8 4\n")
     check(work, "main!(h) -> h.exit!(U8.wrap(List.range(4).map(|x| x + 1).sum()))", None)
     for name in methods:
         text = rename(extra if name in ("times", "size", "wrap") else program)

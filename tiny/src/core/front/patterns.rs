@@ -17,6 +17,7 @@ pub(super) struct Library(OnceCell<Vec<OnceCell<Box<Index<'static>>>>>);
 
 impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     pub(super) fn library_def(&mut self, entry: &'static Entry) -> Option<usize> {
+        (entry.pure && entry.arity > 0 && entry.clauses > 0).then_some(())?;
         if let Some((_, f)) = self.loaded.iter().find(|(e, _)| std::ptr::eq(*e, entry)) {
             return Some(f.base);
         }
