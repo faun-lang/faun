@@ -12,7 +12,7 @@ mod records;
 mod reduce;
 mod tree;
 
-use super::check::{BOOL, DATA, INT, ITEMS, Types};
+use super::check::{BOOL, DATA, EMPTY, INT, ITEMS, LONGS, PAIR, Types, U64, WORDS};
 use super::index::{Def, Index, Type};
 use super::{Bin, Expr, Fun, Module, Ssa};
 pub(crate) use data::Data;
@@ -24,7 +24,18 @@ type Sink<'s> = &'s mut dyn FnMut(usize, &Ssa);
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Arg {
     Data(usize),
+    Pair(usize, usize),
     Callback(usize),
+}
+
+impl Arg {
+    const fn slots(self) -> usize {
+        match self {
+            Self::Data(_) => 1,
+            Self::Pair(..) => 2,
+            Self::Callback(_) => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,6 +88,7 @@ struct Front<'a, 's, const DIRECT: bool> {
     pending: Vec<usize>,
     data: Option<Data<'a>>,
     fuse: bool,
+    recognize: bool,
     flags: u128,
     pairs: Vec<(Value, Value)>,
     bounds: FxHashMap<usize, usize>, // numeric list SSA value to its length
@@ -116,6 +128,7 @@ pub(super) fn check<const DIRECT: bool>(
         pairs: vec![],
         bounds: FxHashMap::default(),
         fuse: data.is_some() && std::env::var_os("TINY_MATERIALIZE").is_none(),
+        recognize: std::env::var_os("TINY_NO_RECOGNITION").is_none(),
         facts: vec![],
         lengths: vec![],
         folds: reduce::Folds::default(),
@@ -272,11 +285,20 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     fn constrain(&mut self, id: usize, sig: &super::index::Signature) -> Option<()> {
-        self.types.unify(self.instances[id].result, sig.result)?;
+        let result = match sig.result {
+            Type::Data(t) => t,
+            Type::Pair(..) if DIRECT => PAIR,
+            _ => return None,
+        };
+        self.types.unify(self.instances[id].result, result)?;
         for (p, ty) in sig.args.iter().enumerate() {
-            match (self.args[self.instances[id].args.start + p], ty) {
-                (Arg::Data(INT), Type::Data(crate::check::U64)) => {
-                    self.args[self.instances[id].args.start + p] = Arg::Data(crate::check::U64);
+            let arg = &mut self.args[self.instances[id].args.start + p];
+            match (*arg, ty) {
+                (Arg::Data(INT), Type::Data(t @ U64))
+                | (Arg::Data(EMPTY), Type::Data(t @ WORDS..=LONGS)) => *arg = Arg::Data(*t),
+                (Arg::Pair(a, b), Type::Pair(x, y)) => {
+                    self.types.unify(a, *x)?;
+                    self.types.unify(b, *y)?;
                 }
                 (Arg::Data(t), Type::Data(u)) => self.types.unify(t, *u)?,
                 (Arg::Callback(def), Type::Callback(params, result)) => {
@@ -294,10 +316,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let old = self.frame;
         let inst = &self.instances[id];
         let (file, d) = self.definition(inst.def);
-        let arity = self.args[inst.args.clone()]
-            .iter()
-            .filter(|a| matches!(a, Arg::Data(_)))
-            .count();
+        let arity = self.args[inst.args.clone()].iter().map(|a| a.slots()).sum();
         self.frame = Frame::new(file, d.start + 2, id, self.locals.len(), arity);
         if DIRECT {
             self.pairs.clear();
@@ -307,9 +326,6 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let start = self.out.exprs.len();
         let (body, ty) = self.clauses(d)?;
         let result = self.instances[id].result;
-        if ty == crate::check::PAIR {
-            return self.types.fail("a pair cannot escape its function");
-        }
         self.types.unify(result, ty)?;
         let owned = self.owned(id)?;
         if DIRECT {
@@ -317,7 +333,15 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 .data
                 .filter(|_| d.second != 0)
                 .map(|t| (t.mask, t.fields));
-            self.ssa.finish(crate::End::Return(body), owned, pattern);
+            let end = if let Some(((a, t), (b, u))) = self.split((body, ty)) {
+                let (x, y) = self.pair_result(id)?;
+                self.types.unify(t, x)?;
+                self.types.unify(u, y)?;
+                crate::End::ReturnPair(a, b)
+            } else {
+                crate::End::Return(body)
+            };
+            self.ssa.finish(end, owned, pattern);
             if self.flags != 0 {
                 self.check_flags()?;
                 self.flags = 0;
@@ -376,8 +400,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 if ty == DATA {
                     owned |= 1 << index;
                 }
-                index += 1;
             }
+            index += arg.slots();
         }
         Some(owned)
     }

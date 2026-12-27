@@ -79,7 +79,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         for i in start..range.len() {
             let arg = self.args[range.start + i];
             self.local(i, arg, slot)?;
-            slot += usize::from(matches!(arg, Arg::Data(_)));
+            slot += arg.slots();
         }
         Some(())
     }
@@ -87,6 +87,16 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     fn local(&mut self, i: usize, arg: Arg, slot: usize) -> Option<()> {
         if i > 0 {
             self.take(Comma)?;
+        }
+        if let Arg::Pair(a, b) = arg {
+            let v = self.pair((slot, a), (slot + 1, b))?;
+            return self.pattern(v);
+        }
+        if DIRECT
+            && self.kind() == Kind::LBrace
+            && let Arg::Data(t) = arg
+        {
+            return self.record_pattern((slot, t));
         }
         let name = if self.take(Wild).is_some() {
             ""
@@ -363,7 +373,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     fn join(&mut self, test: usize, yes: usize, a: Value, no: usize, b: Value) -> Option<Value> {
         let ty = self.types.common(a.1, b.1)?;
         if ty == crate::check::PAIR {
-            return None;
+            let ((first, x), (second, y)) = self.split(a)?;
+            let ((c, t), (d, u)) = self.split(b)?;
+            let x = self.types.common(x, t)?;
+            let y = self.types.common(y, u)?;
+            let v = self.ssa.join_pair(test, yes, (first, second), no, (c, d));
+            return self.pair((v, x), (v + 1, y));
         }
         let id = if DIRECT {
             self.ssa.join(test, yes, a.0, no, b.0)
@@ -505,6 +520,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 Some((self.emit(e), t))
             }
             Arg::Callback(def) => self.call(def, next),
+            Arg::Pair(..) => unreachable!("pair parameters are bound as locals"),
         }
     }
 
@@ -525,18 +541,17 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             self.frame.at += 1;
             return Some(arg);
         }
-        let (v, t) = self.expr(0, next)?;
-        if t == crate::check::PAIR {
-            return None;
-        }
-        values.push(v);
-        Some(Arg::Data(self.types.root(t)))
+        let value = self.expr(0, next)?;
+        Some(self.pass(value, values))
     }
 
     fn call(&mut self, def: usize, next: u16) -> Option<Value> {
         self.take(CallParen)?;
         let d = self.definition(def).1;
-        if DIRECT && let Some(op) = d.op {
+        if DIRECT
+            && let Some(op) = d.op
+            && self.recognize
+        {
             let v = self.expr(0, next)?;
             if d.arity > 1 {
                 self.take(Comma)?;
@@ -610,7 +625,17 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         {
             return Some((self.add(expr), t));
         }
-        Some((self.emit(Expr::Resolved(id, values)), t))
+        self.invoke(id, t, values)
+    }
+
+    pub(super) fn invoke(&mut self, id: usize, t: usize, values: Vec<usize>) -> Option<Value> {
+        let v = self.emit(Expr::Resolved(id, values));
+        if DIRECT && self.types.root(t) == crate::check::PAIR {
+            let (x, y) = self.pair_result(id)?;
+            let w = self.ssa.bind(Inst::Second);
+            return self.pair((v, x), (w, y));
+        }
+        Some((v, t))
     }
 
     fn tag(&mut self, next: u16) -> Option<Value> {

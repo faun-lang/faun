@@ -187,6 +187,24 @@ impl Ssa {
         self.join(test, yes, a, no, b)
     }
 
+    pub(super) fn join_pair(
+        &mut self,
+        test: usize,
+        yes: usize,
+        a: (usize, usize),
+        no: usize,
+        b: (usize, usize),
+    ) -> usize {
+        let right = self.blocks.len() - 1;
+        let result = self.values;
+        self.values += 2;
+        let join = self.start(Some(result));
+        self.blocks[yes - 1].end = End::Branch(test, yes, no);
+        self.blocks[no - 1].end = End::Pair(join, a.0, a.1);
+        self.blocks[right].end = End::Pair(join, b.0, b.1);
+        result
+    }
+
     pub(super) fn join(&mut self, test: usize, yes: usize, a: usize, no: usize, b: usize) -> usize {
         let right = self.blocks.len() - 1;
         let result = self.values;

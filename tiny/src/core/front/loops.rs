@@ -341,9 +341,6 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             self.locals.truncate(base);
             return Some(result);
         }
-        if args.iter().any(|v| v.1 == PAIR) {
-            return None;
-        }
         if let [v] = args {
             if self.kind() == Dot {
                 return self.numeric_method(*v, next);
@@ -357,14 +354,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let (Arg::Callback(def), _) = self.lookup(name)? else {
             return None;
         };
+        let mut values = Vec::with_capacity(args.len());
         let types = args
             .iter()
-            .map(|v| Arg::Data(self.types.root(v.1)))
+            .map(|&v| self.pass(v, &mut values))
             .collect::<Vec<_>>();
         let (id, t) = self.instance(def, &types)?;
-        let result = self
-            .ssa
-            .bind(Inst::Call(id, args.iter().map(|v| v.0).collect()));
-        Some((result, t))
+        self.invoke(id, t, values)
     }
 }

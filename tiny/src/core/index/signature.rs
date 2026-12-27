@@ -6,11 +6,12 @@ use faun_syntax::{ast, lex::Kind};
 
 pub(crate) struct Signature {
     pub(crate) args: Vec<Type>,
-    pub(crate) result: usize,
+    pub(crate) result: Type,
 }
 
 pub(crate) enum Type {
     Data(usize),
+    Pair(usize, usize),
     Callback(Vec<usize>, usize),
 }
 
@@ -44,7 +45,7 @@ impl Index<'_> {
         {
             return Some(Signature {
                 args: vec![Type::Data(self.scalar(a.text(self.source))?)],
-                result: self.scalar(b.text(self.source))?,
+                result: Type::Data(self.scalar(b.text(self.source))?),
             });
         }
         let text = self.text(start, d.start);
@@ -88,6 +89,13 @@ impl Index<'_> {
             arguments.is_empty().then_some(())?;
             self.scalar(name.text(text))
         };
+        let value = |id| match tree[id] {
+            ast::Type::Tuple { members, .. } => {
+                let [a, b] = tree[members] else { return None };
+                Some(Type::Pair(scalar(a)?, scalar(b)?))
+            }
+            _ => Some(Type::Data(scalar(id)?)),
+        };
         let mut args = Vec::with_capacity(sig.ty.parameters.len());
         for &id in &tree[sig.ty.parameters] {
             let arg = match tree[id] {
@@ -100,13 +108,13 @@ impl Index<'_> {
                     let inputs = tree[parameters].iter().copied().map(scalar);
                     Type::Callback(inputs.collect::<Option<_>>()?, scalar(result)?)
                 }
-                _ => Type::Data(scalar(id)?),
+                _ => value(id)?,
             };
             args.push(arg);
         }
         Some(Signature {
             args,
-            result: scalar(sig.ty.result)?,
+            result: value(sig.ty.result)?,
         })
     }
 }
