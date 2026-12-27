@@ -40,7 +40,7 @@ grow:
   xor edi, edi
   mov esi, 65536
   mov edx, 3
-  mov r10d, 34
+  mov r10d, 0x8022  # MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE
   mov r8, -1
   xor r9d, r9d
   syscall
@@ -60,6 +60,15 @@ grow:
 
 # Opening a unique node transfers its children. For a shared node,
 # each extracted child needs another reference.
+.macro copy_ref
+  test rax, rax
+  jz 1f
+  cmp dword ptr [rax], 0
+  je invalid
+  add dword ptr [rax], 1
+  jc invalid
+1:
+.endm
 recycle:
   sub dword ptr [rax], 1
   jb invalid
@@ -69,18 +78,12 @@ recycle:
     test byte ptr [r14+4], (1<<\i)
     jz 1f
     mov rax, [r14+8+8*\i]
-    call retain
+    copy_ref
   1:
   .endr
   ret
 retain:
-  test rax, rax
-  jz 1f
-  cmp dword ptr [rax], 0
-  je invalid
-  add dword ptr [rax], 1
-  jc invalid
-1:
+  copy_ref
   ret
 invalid:
   ud2
