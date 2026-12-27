@@ -4,16 +4,7 @@ use super::definitions::NamedFunction;
 use super::fixes::Fix;
 use crate::diagnostic::{Advised, Message};
 
-include!(concat!(env!("OUT_DIR"), "/blocks.rs"));
-
-/// A block in braces. `line` is its code if that is a single value.
-pub fn block_in_braces(line: Option<&str>) -> Message {
-    let error = Message::new("this block needs parentheses, not braces");
-    match line {
-        Some(line) => error.help(format!("write `({line})`")),
-        None => error.help("write its lines in parentheses: `( … )`"),
-    }
-}
+pub use super::catalog::blocks::*;
 
 pub fn discarded_value(fix: Fix) -> Message {
     let error = Message::new("this expression's result is discarded").label("unused");
@@ -54,15 +45,6 @@ pub fn lambda_with_name(function: NamedFunction<'_>, read: &[&str], calls_effect
         .note("a lambda can only be an argument of a call")
         .help(format!(
             "write it in the call, or as a function outside the block{passed}: `{name}{mark}({parameters}) -> {body}`"
-        ))
-}
-
-pub fn expect_in_block(condition: Option<&str>) -> Message {
-    let condition = condition.unwrap_or("condition");
-    Message::new("this `expect` cannot be inside a body")
-        .help("move it below the definition")
-        .help(format!(
-            "return early where a condition is false: `{condition} else return …`"
         ))
 }
 

@@ -1,7 +1,7 @@
 //! Explains loops, which Faun doesn't have, and lambdas that change a
 //! variable outside them.
 
-use super::{Message, Part, SyntaxError, Unexpected, suggestion};
+use super::{Message, Part, SyntaxError, Unexpected, require, suggestion};
 use crate::lex::Kind::{Bar, CallParen, Comma, Dot, Ident, KwIf, LBrace, LBracket, RParen};
 use faun_diagnostics::syntax::fixes::{self, Loop};
 use faun_diagnostics::syntax::foreign;
@@ -19,36 +19,32 @@ impl Unexpected<'_> {
     /// `for(…)` as a call and stops in it or at the `{`.
     pub(super) fn loop_with_a_header(&self) -> Option<SyntaxError> {
         let open = if self.kind(0) == LBrace && self.kind(-1) == RParen {
-            self.code.opening_of(self.at - 1)?
+            self.opening_of(self.at - 1)?
         } else {
             self.opener()?
         };
-        let keyword = open.checked_sub(1).filter(|&at| at > self.code.line)?;
-        if self.code.kind_at(open) != CallParen || !self.code.begins_row(keyword) {
-            return None;
-        }
-        let word = self.code.text_at(keyword);
+        let keyword = open.checked_sub(1).filter(|&at| at > self.line)?;
+        require(self.kind_at(open) == CallParen && self.begins_row(keyword))?;
+        let word = self.text_at(keyword);
         let fix = match word {
             "for" => fixes::map_or_fold(None),
             "while" => fixes::write_recursion(),
             _ => return None,
         };
         Some(SyntaxError::new(
-            self.code.tokens[keyword].span(),
+            self.tokens[keyword].span(),
             foreign::unknown_loop(word, fix),
         ))
     }
 
     /// Returns `x` and `xs` for the first `x` of `x in xs`.
     pub(super) fn loop_after(&self, item: usize) -> Option<Loop<'_>> {
-        if self.code.kind_at(item) != Ident || self.code.text_at(item + 1) != "in" {
-            return None;
-        }
-        let list = self.code.operand_from(item + 2)?;
-        let is_range = self.code.kind_at(list.end) == Dot
-            || self.code.text_at(list.first) == "range" && !self.code.defines("range");
+        require(self.kind_at(item) == Ident && self.text_at(item + 1) == "in")?;
+        let list = self.operand_from(item + 2)?;
+        let is_range = self.kind_at(list.end) == Dot
+            || self.text_at(list.first) == "range" && !self.defines("range");
         Some(Loop {
-            item: self.code.text_at(item),
+            item: self.text_at(item),
             list: if is_range {
                 self.numbers_from(list)?
             } else {
@@ -60,14 +56,14 @@ impl Unexpected<'_> {
     /// Returns `List.range(n)` for `0..n`, `range(n)` and `range(0, n)`. In
     /// most languages, these end at `n - 1`, as `List.range` does.
     fn numbers_from(&self, list: Part<'_>) -> Option<String> {
-        let is_range = [list.end, list.end + 1].map(|at| self.code.kind_at(at)) == [Dot; 2];
-        let is_call = self.code.text_at(list.first) == "range"
-            && self.code.closing_of(list.first + 1) == Some(list.end - 1);
+        let is_range = self.kinds(list.end) == [Dot; 2];
+        let is_call = self.text_at(list.first) == "range"
+            && self.closing_of(list.first + 1) == Some(list.end - 1);
         let (start, end) = if is_range {
-            let end = self.code.operand_from(list.end + 2)?;
+            let end = self.operand_from(list.end + 2)?;
             (list.shown()?, end.shown()?)
         } else if is_call {
-            match self.code.inside(list.first + 1)?.split(Comma)[..] {
+            match self.inside(list.first + 1)?.split(Comma)[..] {
                 [end] => ("0", end.shown()?),
                 [start, end] => (start.shown()?, end.shown()?),
                 _ => return None,
@@ -87,19 +83,17 @@ impl Unexpected<'_> {
     pub(super) fn mapped_list(&self) -> Option<String> {
         let open = self
             .opener()
-            .filter(|&open| self.code.kind_at(open) == LBracket)?;
-        let element = self.code.part(open + 1..self.at);
+            .filter(|&open| self.kind_at(open) == LBracket)?;
+        let element = self.part(open + 1..self.at);
         // The `for` is a name, so the expression includes it.
-        if self.code.expression_from(element.first)?.end < element.end {
-            return None;
-        }
+        require(self.expression_from(element.first)?.end >= element.end)?;
         let element = element.translated()?;
         let Loop { item, list } = self.loop_after(self.at + 1)?;
-        let end = self.code.operand_from(self.at + 3)?.end;
-        let close = self.code.closing_of(open)?;
-        let kept = match self.code.kind_at(end) {
+        let end = self.operand_from(self.at + 3)?.end;
+        let close = self.closing_of(open)?;
+        let kept = match self.kind_at(end) {
             KwIf => {
-                let condition = self.code.part(end + 1..close).value()?;
+                let condition = self.part(end + 1..close).value()?;
                 format!(".keep_if(|{item}| {condition})")
             }
             _ if end == close => String::new(),
@@ -117,25 +111,23 @@ impl Unexpected<'_> {
     /// which doesn't read `y`, so it was meant to bind a new name.
     pub(super) fn binding_in_lambda(&self) -> Option<Message> {
         let name = self.name_bound_in_lambda(self.at)?;
-        let value = self.code.expression_from(self.at + 1)?;
+        let value = self.expression_from(self.at + 1)?;
         let written = value.translated()?;
         let reads_itself = (value.first..value.end)
-            .any(|at| self.code.kind_at(at) == Ident && self.code.text_at(at) == name);
+            .any(|at| self.kind_at(at) == Ident && self.text_at(at) == name);
         reads_itself.then(|| self.lambda_changes(name, self.at, &written))
     }
 
     /// Returns `total` for the operator of `|x| total = …` and
     /// `|x| total += …`, unless the lambda has a parameter `total`.
     pub(super) fn name_bound_in_lambda(&self, operator: usize) -> Option<&str> {
-        let name = operator
-            .checked_sub(1)
-            .filter(|&name| name > self.code.line)?;
-        let is_parameter = (self.code.line..name - 1)
+        let name = operator.checked_sub(1).filter(|&name| name > self.line)?;
+        let is_parameter = (self.line..name - 1)
             .rev()
-            .take_while(|&at| self.code.kind_at(at) != Bar)
-            .any(|at| self.code.text_at(at) == self.code.text_at(name));
-        (self.code.kind_at(name) == Ident && self.code.is_lambda_bar(name - 1) && !is_parameter)
-            .then(|| self.code.text_at(name))
+            .take_while(|&at| self.kind_at(at) != Bar)
+            .any(|at| self.text_at(at) == self.text_at(name));
+        (self.kind_at(name) == Ident && self.is_lambda_bar(name - 1) && !is_parameter)
+            .then(|| self.text_at(name))
     }
 
     /// Explains `|x| name = value`, whose `=` or other operator is at
@@ -148,20 +140,16 @@ impl Unexpected<'_> {
     /// `xs.each!(|x| total = total + x)`.
     fn folded(&self, name: &str, operator: usize, value: &str) -> Option<String> {
         let close = operator.checked_sub(2)?;
-        let bar = (self.code.line..close)
-            .rev()
-            .find(|&at| self.code.kind_at(at) == Bar)?;
+        let bar = self.previous(close, Bar)?;
         let open = bar.checked_sub(1)?;
         let dot = bar.checked_sub(3)?;
-        let is_loop = self.code.kind_at(open) == CallParen
-            && LOOPS.contains(&self.code.text_at(dot + 1))
-            && self.code.kind_at(dot) == Dot
-            && self.code.begins_row(self.code.closing_of(open)? + 1);
-        let list = self.code.operand_before(dot)?;
-        let item = self.code.part(bar + 1..close).shown()?;
-        if !is_loop || !self.code.begins_row(list.first) || item == name || value.contains('…') {
-            return None;
-        }
+        let is_loop = self.kind_at(open) == CallParen
+            && LOOPS.contains(&self.text_at(dot + 1))
+            && self.kind_at(dot) == Dot
+            && self.begins_row(self.closing_of(open)? + 1);
+        let list = self.operand_before(dot)?;
+        let item = self.part(bar + 1..close).shown()?;
+        require(is_loop && self.begins_row(list.first) && item != name && !value.contains('…'))?;
         let list = list.shown()?;
         let written = format!("{name} = {list}.fold({name}, |{name}, {item}| {value})");
         (written.chars().count() <= LONGEST_LINE).then_some(written)

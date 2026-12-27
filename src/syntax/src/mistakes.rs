@@ -52,12 +52,58 @@ pub(crate) struct Unexpected<'a> {
     pub(crate) expected: &'a [&'static str],
 }
 
+// A matcher reads the complete file as well as tokens relative to the error.
+impl<'a> std::ops::Deref for Unexpected<'a> {
+    type Target = Code<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.code
+    }
+}
+
+/// A failed guard rejects only the current explanation.
+const fn require(condition: bool) -> Option<()> {
+    if condition { Some(()) } else { None }
+}
+
 /// A suggested rewrite must fit on a single short line.
 fn suggestion(written: String) -> Option<String> {
     is_short(&written).then_some(written)
 }
 
-impl Unexpected<'_> {
+/// An example containing several values is useful only when all can be shown.
+fn commas<T: std::borrow::Borrow<str>>(items: impl Iterator<Item = Option<T>>) -> Option<String> {
+    Some(items.collect::<Option<Vec<_>>>()?.join(", "))
+}
+
+impl<'a> Unexpected<'a> {
+    fn row(&self) -> Part<'a> {
+        self.row_from(self.at)
+    }
+
+    fn kinds<const N: usize>(&self, first: usize) -> [Kind; N] {
+        std::array::from_fn(|i| self.kind_at(first + i))
+    }
+
+    fn previous(&self, end: usize, kind: Kind) -> Option<usize> {
+        (self.line..end).rfind(|&at| self.kind_at(at) == kind)
+    }
+
+    fn operands(&self, operator: std::ops::Range<usize>) -> Option<[&'a str; 2]> {
+        Some([
+            self.operand_before(operator.start)?.shown()?,
+            self.operand_from(operator.end)?.shown()?,
+        ])
+    }
+
+    fn path_end(&self, first: usize) -> usize {
+        let mut end = first + 1;
+        while self.kinds(end) == [Kind::Dot, Kind::Ident] {
+            end += 2;
+        }
+        end
+    }
+
     pub(crate) fn error(&self) -> SyntaxError {
         self.known_mistake().unwrap_or_else(|| self.by_kind(None))
     }
@@ -74,14 +120,7 @@ impl Unexpected<'_> {
         self.unfinished_line()
             .or_else(|| self.braced_block())
             .or_else(|| self.continued_arm())
-            .or_else(|| self.foreign_syntax())
-            .or_else(|| self.misplaced_dot())
-            .or_else(|| self.decimal_in_another_base())
-            .or_else(|| self.unfinished_decimal())
-    }
-
-    fn foreign_syntax(&self) -> Option<SyntaxError> {
-        self.comment()
+            .or_else(|| self.comment())
             .or_else(|| self.declaration())
             .or_else(|| self.keyword())
             .or_else(|| self.loop_with_a_header())
@@ -91,6 +130,9 @@ impl Unexpected<'_> {
             .or_else(|| self.fat_arrow())
             .or_else(|| self.operator(self.at.checked_sub(1)?))
             .or_else(|| self.operator(self.at))
+            .or_else(|| self.misplaced_dot())
+            .or_else(|| self.decimal_in_another_base())
+            .or_else(|| self.unfinished_decimal())
     }
 
     /// Finds a mistake at a token that is valid elsewhere, such as the `=` of
@@ -133,7 +175,7 @@ impl Unexpected<'_> {
     /// Whether the token begins a new row, but the parser expected more of the
     /// row before it, as for the `b` in `x = (a`, a newline and `b`.
     fn ends_row_early(&self) -> bool {
-        self.follows_operand() && !self.kind(0).is_closing() && self.code.begins_row(self.at)
+        self.follows_operand() && !self.kind(0).is_closing() && self.begins_row(self.at)
     }
 
     fn end_of_row(&self) -> SyntaxError {
@@ -141,15 +183,15 @@ impl Unexpected<'_> {
         // `(` was never closed.
         if let Some(open) = self.opener()
             && self.expects("`,`")
-            && self.code.column(self.at) == 0
+            && self.column(self.at) == 0
         {
-            return unclosed(self.code.tokens[open], self.code.source);
+            return unclosed(self.tokens[open], self.source);
         }
         self.after_previous(self.with_comma(tokens::unexpected_end_of_line(self.expected)))
     }
 
     fn after_previous(&self, message: Message) -> SyntaxError {
-        let end = self.code.tokens[self.at.saturating_sub(1)].end;
+        let end = self.tokens[self.at.saturating_sub(1)].end;
         SyntaxError::new(Span { start: end, end }, message)
     }
 
@@ -177,9 +219,8 @@ impl Unexpected<'_> {
             return error;
         };
         let written = || {
-            let before = self.code.operand_before(self.at)?.shown()?;
-            let after = self.code.operand_from(self.at)?.shown()?;
-            (self.code.kind_at(open) != Kind::LBrace).then(|| format!("{before}, {after}"))
+            let [before, after] = self.operands(self.at..self.at)?;
+            (self.kind_at(open) != Kind::LBrace).then(|| format!("{before}, {after}"))
         };
         tokens::missing_comma(error, fixes::write_comma(written().as_deref()))
     }
@@ -187,7 +228,7 @@ impl Unexpected<'_> {
     /// Returns the innermost bracket that is open before the token, if it's on
     /// the same line.
     pub(crate) fn opener(&self) -> Option<usize> {
-        self.code.opener_before(self.at)
+        self.opener_before(self.at)
     }
 
     fn expects(&self, what: &str) -> bool {
@@ -199,13 +240,13 @@ impl Unexpected<'_> {
     fn kind(&self, offset: isize) -> Kind {
         self.at
             .checked_add_signed(offset)
-            .map_or(Kind::Eof, |at| self.code.kind_at(at))
+            .map_or(Kind::Eof, |at| self.kind_at(at))
     }
 
     fn text(&self, offset: isize) -> &str {
         self.at
             .checked_add_signed(offset)
-            .map_or("", |at| self.code.text_at(at))
+            .map_or("", |at| self.text_at(at))
     }
 
     /// Returns the span of several tokens: `span(-1, 0)` contains the token and
@@ -213,8 +254,8 @@ impl Unexpected<'_> {
     fn span(&self, first: isize, last: isize) -> Span {
         let token = |offset| {
             let at = self.at.checked_add_signed(offset);
-            at.and_then(|at| self.code.tokens.get(at))
-                .unwrap_or(&self.code.tokens[self.at])
+            at.and_then(|at| self.tokens.get(at))
+                .unwrap_or(&self.tokens[self.at])
         };
         token(first).span().through(token(last).span())
     }
@@ -228,11 +269,11 @@ impl Unexpected<'_> {
     }
 
     fn touches_previous(&self) -> bool {
-        self.at > 0 && self.code.touches_next(self.at - 1)
+        self.at > 0 && self.touches_next(self.at - 1)
     }
 
     fn follows_operand(&self) -> bool {
-        self.at > self.code.line && self.kind(-1).ends_operand()
+        self.at > self.line && self.kind(-1).ends_operand()
     }
 
     fn begins_operand(&self, offset: isize) -> bool {
@@ -242,6 +283,6 @@ impl Unexpected<'_> {
     fn ends_row(&self, offset: isize) -> bool {
         self.at
             .checked_add_signed(offset + 1)
-            .is_some_and(|next| self.kind(offset + 1) == Kind::Eof || self.code.begins_row(next))
+            .is_some_and(|next| self.kind(offset + 1) == Kind::Eof || self.begins_row(next))
     }
 }

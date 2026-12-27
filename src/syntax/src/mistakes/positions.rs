@@ -1,7 +1,7 @@
 //! Explains reading by position, such as `xs[0]` and `pair.0`.
 
 use super::records::{field_name, is_field_name};
-use super::{Message, Part, Span, SyntaxError, Unexpected, index, is_short, suggestion};
+use super::{Message, Part, SyntaxError, Unexpected, index, is_short, require, suggestion};
 use crate::lex::Kind::{
     Arrow, Bar, CallParen, Char, Colon, Comma, Dot, Eq, Ident, LParen, Minus, Nested, StrStart,
     Wild,
@@ -11,22 +11,15 @@ use faun_diagnostics::syntax::foreign::{self, Index};
 /// The names that an error suggests for the members of a tuple.
 const MEMBERS: [&str; 3] = ["first", "second", "third"];
 
-/// The parameters `(_, second)` and the body `second` of
-/// `|(_, second)| second`, which replaces `|p| p.1`.
-struct WithPattern {
-    parameters: String,
-    body: String,
-}
-
 impl<'a> Unexpected<'a> {
     /// Explains `xs[0]`, `xs[-1]`, `xs[1:3]`, `value["key"]` and `xs[0] = 1`,
     /// whose `[` is the token.
     pub(super) fn index_in_brackets(&self) -> SyntaxError {
-        let list = self.code.operand_before(self.at);
+        let list = self.operand_before(self.at);
         let value = list.and_then(|list| {
             let value = list.shown()?;
             // A string has no positions, but its bytes do.
-            Some(if self.code.kind_at(list.first) == StrStart {
+            Some(if self.kind_at(list.first) == StrStart {
                 format!("{value}.to_utf8()")
             } else {
                 value.to_owned()
@@ -36,13 +29,13 @@ impl<'a> Unexpected<'a> {
         if self.kind(1) == Nested {
             return self.key_in_interpolation(value);
         }
-        let Some(brackets) = self.code.group(self.at) else {
+        let Some(brackets) = self.group(self.at) else {
             return self.here(foreign::index_in_brackets(None, value, Index::Unknown));
         };
         let first = list.map_or(self.at, |list| list.first);
-        let whole = self.code.part(first..brackets.end);
+        let whole = self.part(first..brackets.end);
         let new = self.value_bound_to(whole);
-        let inside = self.code.part(self.at + 1..brackets.end - 1);
+        let inside = self.part(self.at + 1..brackets.end - 1);
         let written = self.single_index(inside);
         let index = self
             .slice(inside)
@@ -55,11 +48,10 @@ impl<'a> Unexpected<'a> {
     /// Returns `n + 1` for `n + 1`, and `None` for what isn't the index of one
     /// element, such as `1..3`, `-2` or `1, 2`.
     fn single_index(&self, inside: Part<'_>) -> Option<String> {
-        let index = self.code.whole_expression(inside.first)?;
-        let is_range = (index.first..index.end)
-            .any(|at| self.code.kind_at(at) == Dot && self.code.kind_at(at + 1) == Dot);
+        let index = self.whole_expression(inside.first)?;
+        let is_range = (index.first..index.end).any(|at| self.kinds(at) == [Dot; 2]);
         let written = index.translated()?;
-        let is_negative = self.code.kind_at(index.first) == Minus && written != "-1";
+        let is_negative = self.kind_at(index.first) == Minus && written != "-1";
         (index.end == inside.end && !is_range && !is_negative).then_some(written)
     }
 
@@ -86,9 +78,9 @@ impl<'a> Unexpected<'a> {
             return None;
         };
         let is_position = |part: Part<'_>| {
-            let operand = self.code.operand_from(part.first);
+            let operand = self.operand_from(part.first);
             part.is_empty()
-                || self.code.kind_at(part.first) != Minus
+                || self.kind_at(part.first) != Minus
                     && operand.is_some_and(|operand| operand.end == part.end)
         };
         (is_position(from) && is_position(to)).then(|| Index::Slice {
@@ -99,12 +91,11 @@ impl<'a> Unexpected<'a> {
 
     /// Returns `1` for a line `xs[0] = 1`, whose `xs[0]` is `element`.
     fn value_bound_to(&self, element: Part<'_>) -> Option<String> {
-        let is_bound = self.code.kind_at(element.end) == Eq
+        let is_bound = self.kind_at(element.end) == Eq
             && element.first + 1 == self.at
-            && self.code.begins_row(element.first);
+            && self.begins_row(element.first);
         is_bound.then(|| {
-            self.code
-                .value_after(element.end)
+            self.value_after(element.end)
                 .unwrap_or_else(|| "…".to_owned())
         })
     }
@@ -123,8 +114,8 @@ impl<'a> Unexpected<'a> {
     }
 
     fn interpolated_key(&self) -> Option<&str> {
-        let quote = self.code.tokens.get(self.at + 1)?;
-        let after = self.code.source.get(index(quote.end)..)?;
+        let quote = self.tokens.get(self.at + 1)?;
+        let after = self.source.get(index(quote.end)..)?;
         let (key, rest) = after.split_once('"')?;
         (is_short(key) && rest.starts_with(']')).then_some(key)
     }
@@ -132,12 +123,12 @@ impl<'a> Unexpected<'a> {
     /// Explains `pair.0`, whose `0` is the token.
     pub(super) fn tuple_position(&self) -> Option<Message> {
         let last = self.at.checked_sub(2)?;
-        let tuple = self.code.operand_before(self.at - 1);
+        let tuple = self.operand_before(self.at - 1);
         let is_variable =
-            self.code.kind_at(last) == Ident && tuple.is_some_and(|tuple| tuple.first == last);
+            self.kind_at(last) == Ident && tuple.is_some_and(|tuple| tuple.first == last);
         if is_variable {
-            let name = self.code.text_at(last);
-            let member = self.code.part(last..self.at + 1).shown();
+            let name = self.text_at(last);
+            let member = self.part(last..self.at + 1).shown();
             if let Some(lambda) = self.lambda_with_pattern(name) {
                 return Some(foreign::tuple_position_in_lambda(member?, &lambda));
             }
@@ -148,7 +139,7 @@ impl<'a> Unexpected<'a> {
         if let Some(message) = self.position_in_expectation() {
             return Some(message);
         }
-        let written = tuple.and_then(|tuple| self.code.part(tuple.first..self.at + 1).shown());
+        let written = tuple.and_then(|tuple| self.part(tuple.first..self.at + 1).shown());
         let tuple = tuple.and_then(Part::shown);
         Some(foreign::tuple_position(written, tuple, self.text(0)))
     }
@@ -157,76 +148,64 @@ impl<'a> Unexpected<'a> {
     /// token. `tuple` is `p`.
     fn lambda_with_pattern(&self, tuple: &str) -> Option<String> {
         let parameters = self.lambda_with(tuple)?;
-        let WithPattern { parameters, body } =
-            self.with_pattern(tuple, parameters, parameters.end + 1)?;
+        let (parameters, body) = self.with_pattern(tuple, parameters, parameters.end + 1)?;
         suggestion(format!("|{parameters}| {body}"))
     }
 
     /// Returns the parameters `p, q` of the lambda `|p, q| …` around the token.
     /// If there are several, it is the innermost with a parameter `name`.
     fn lambda_with(&self, name: &str) -> Option<Part<'a>> {
-        (self.code.line..self.at).rev().find_map(|close| {
-            if !self.code.is_lambda_bar(close) || self.code.begins_lambda(close) {
-                return None;
-            }
-            let open = (self.code.line..close)
-                .rev()
-                .find(|&open| self.code.kind_at(open) == Bar)?;
-            let has_name = (open + 1..close)
-                .any(|at| self.code.kind_at(at) == Ident && self.code.text_at(at) == name);
-            let body = self.code.expression_from(close + 1)?;
-            (has_name && self.at - 2 < body.end).then(|| self.code.part(open + 1..close))
+        (self.line..self.at).rev().find_map(|close| {
+            require(self.is_lambda_bar(close) && !self.begins_lambda(close))?;
+            let open = self.previous(close, Bar)?;
+            let has_name =
+                (open + 1..close).any(|at| self.kind_at(at) == Ident && self.text_at(at) == name);
+            let body = self.expression_from(close + 1)?;
+            (has_name && self.at - 2 < body.end).then(|| self.part(open + 1..close))
         })
     }
 
     /// Returns `f((_, second)) -> second` for the clause `f(p) -> p.1`, if it's
     /// on one row. `tuple` is `p`.
     fn clause_with_pattern(&self, tuple: &str) -> Option<String> {
-        let name = self.code.line;
+        let name = self.line;
         let open = name + 1;
-        if self.code.kind_at(name) != Ident || self.code.kind_at(open) != CallParen {
-            return None;
-        }
-        let parameters = self.code.inside(open)?;
+        require(self.kinds(name) == [Ident, CallParen])?;
+        let parameters = self.inside(open)?;
         let arrow = parameters.end + 1;
-        if self.code.kind_at(arrow) != Arrow || self.code.kind_at(arrow + 1) == LParen {
-            return None;
-        }
-        let WithPattern { parameters, body } = self.with_pattern(tuple, parameters, arrow + 1)?;
-        suggestion(format!(
-            "{}({parameters}) -> {body}",
-            self.code.text_at(name)
-        ))
+        require(self.kind_at(arrow) == Arrow && self.kind_at(arrow + 1) != LParen)?;
+        let (parameters, body) = self.with_pattern(tuple, parameters, arrow + 1)?;
+        suggestion(format!("{}({parameters}) -> {body}", self.text_at(name)))
     }
 
     /// Replaces the parameter `p` with `(_, second)`, and `p.1` in the body
     /// with `second`. `body` is the body's first token. Returns `None` if the
-    /// code already uses one of the [`MEMBERS`].
-    fn with_pattern(&self, tuple: &str, parameters: Part<'_>, body: usize) -> Option<WithPattern> {
-        let body = self.code.expression_from(body)?;
+    /// code already uses one of the [`MEMBERS`]. Returns the new parameters and body.
+    fn with_pattern(
+        &self,
+        tuple: &str,
+        parameters: Part<'_>,
+        body: usize,
+    ) -> Option<(String, String)> {
+        let body = self.expression_from(body)?;
         // `(p, q)` or `{x: p}` would need its brackets as well.
         let are_names = (parameters.first..parameters.end)
-            .all(|at| matches!(self.code.kind_at(at), Ident | Wild | Comma));
-        if !are_names {
-            return None;
-        }
-        let is_used =
-            (parameters.first..body.end).any(|at| MEMBERS.contains(&self.code.text_at(at)));
+            .all(|at| matches!(self.kind_at(at), Ident | Wild | Comma));
+        require(are_names)?;
+        let is_used = (parameters.first..body.end).any(|at| MEMBERS.contains(&self.text_at(at)));
         let mut names = ["_"; MEMBERS.len()];
         let body = self.name_members(tuple, body, &mut names)?;
         let count = names.iter().rposition(|name| *name != "_")? + 1;
         let pattern = format!("({})", names[..count.max(2)].join(", "));
         let written: Vec<&str> = (parameters.first..parameters.end)
-            .filter(|&at| self.code.kind_at(at) != Comma)
-            .map(|at| match self.code.text_at(at) {
+            .filter(|&at| self.kind_at(at) != Comma)
+            .map(|at| match self.text_at(at) {
                 name if name == tuple => pattern.as_str(),
                 other => other,
             })
             .collect();
-        (!is_used && written.contains(&pattern.as_str())).then(|| WithPattern {
-            parameters: written.join(", "),
-            body,
-        })
+        require(!is_used && written.contains(&pattern.as_str()))?;
+        Some((written.join(", "), body))
     }
 
     /// Returns `body` with `first` for `tuple.0`, and puts `first` in
@@ -238,28 +217,22 @@ impl<'a> Unexpected<'a> {
         names: &mut [&str; MEMBERS.len()],
     ) -> Option<String> {
         let mut written = String::new();
-        let mut end = self.code.tokens[body.first].start;
+        let mut end = self.tokens[body.first].start;
         let mut at = body.first;
         while at < body.end {
-            let start = self.code.tokens[at].start;
-            written.push_str(
-                Span {
-                    start: end,
-                    end: start,
-                }
-                .text(self.code.source),
-            );
-            if self.code.text_at(at) == tuple && self.code.kind_at(at - 1) != Dot {
-                let position: usize = self.code.text_at(at + 2).parse().ok()?;
-                let is_member = self.code.kind_at(at + 1) == Dot;
-                let name = MEMBERS.get(position).filter(|_| is_member)?;
+            let start = self.tokens[at].start;
+            written.push_str(&self.source[index(end)..index(start)]);
+            if self.text_at(at) == tuple && self.kind_at(at - 1) != Dot {
+                let position: usize = self.text_at(at + 2).parse().ok()?;
+                require(self.kind_at(at + 1) == Dot)?;
+                let name = MEMBERS.get(position)?;
                 names[position] = name;
                 written.push_str(name);
                 at += 2;
             } else {
-                written.push_str(self.code.text_at(at));
+                written.push_str(self.text_at(at));
             }
-            end = self.code.tokens[at].end;
+            end = self.tokens[at].end;
             at += 1;
         }
         Some(written)

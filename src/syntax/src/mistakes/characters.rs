@@ -3,7 +3,7 @@
 
 use super::numbers::unreadable_number;
 use super::operators::METHODS;
-use super::{Kind, Message, SyntaxError, Unexpected, index, is_short};
+use super::{Kind, Message, SyntaxError, Unexpected, index, is_short, require};
 use faun_diagnostics::syntax::{fixes, foreign, tokens};
 
 impl Unexpected<'_> {
@@ -11,15 +11,13 @@ impl Unexpected<'_> {
     /// `-- a b` as `-(-a)` and stops at the `b`, so this checks where the row
     /// begins too.
     pub(super) fn comment(&self) -> Option<SyntaxError> {
-        let row = (self.code.line..=self.at)
-            .rev()
-            .find(|&at| self.code.begins_row(at));
+        let row = (self.line..=self.at).rfind(|&at| self.begins_row(at));
         // `x -- text here` is read as `x - (-text)`, and stops at the `here`.
         let is_apart = |at: usize| {
-            self.code.text_at(at) == "-"
-                && !self.code.touches_next(at - 1)
-                && self.code.touches_next(at)
-                && !self.code.touches_next(at + 1)
+            self.text_at(at) == "-"
+                && !self.touches_next(at - 1)
+                && self.touches_next(at)
+                && !self.touches_next(at + 1)
         };
         let after_code = row.and_then(|row| (row + 1..self.at).find(|&at| is_apart(at)));
         let places = [self.at.checked_sub(1), Some(self.at), row, after_code];
@@ -28,13 +26,12 @@ impl Unexpected<'_> {
             let written = mark.shown()?;
             // `a // b` divides in Python.
             let is_comment =
-                matches!(written, "/*" | "--") || written == "//" && self.code.begins_row(at);
-            is_comment.then(|| {
-                Some(SyntaxError::new(
-                    mark.span()?,
-                    foreign::comment_mark(written),
-                ))
-            })?
+                matches!(written, "/*" | "--") || written == "//" && self.begins_row(at);
+            require(is_comment)?;
+            Some(SyntaxError::new(
+                mark.span()?,
+                foreign::comment_mark(written),
+            ))
         })
     }
 
@@ -64,16 +61,12 @@ impl Unexpected<'_> {
             return tokens::backtick(fixes::write_double_quotes(self.template()));
         }
         let function = self.text(1);
-        let operands = || {
-            let left = self.code.operand_before(self.at)?.shown()?;
-            Some([left, self.code.operand_from(self.at + 3)?.shown()?])
-        };
-        let [left, right] = operands().unwrap_or(["a", "b"]);
+        let [left, right] = self.operands(self.at..self.at + 3).unwrap_or(["a", "b"]);
         tokens::backtick(match function {
             "mod" | "rem" => fixes::write_remainder(Some(&format!("{left} % {right}"))),
             "div" => fixes::write_division(Some(&format!("{left} / {right}"))),
             "elem" => fixes::call_method(&format!("{right}.contains({left})")),
-            _ if METHODS.contains(&function) && !self.code.defines(function) => {
+            _ if METHODS.contains(&function) && !self.defines(function) => {
                 fixes::call_method(&format!("{left}.{function}({right})"))
             }
             _ => fixes::call_function(&format!("{function}({left}, {right})")),
@@ -82,8 +75,8 @@ impl Unexpected<'_> {
 
     /// Returns the text up to the next backtick, if a string can contain it.
     fn template(&self) -> Option<&str> {
-        let start = index(self.code.tokens[self.at].end);
-        let (text, _) = self.code.source.get(start..)?.split_once('`')?;
+        let start = index(self.tokens[self.at].end);
+        let (text, _) = self.source.get(start..)?.split_once('`')?;
         (is_short(text) && !text.contains(['"', '\\'])).then_some(text)
     }
 }

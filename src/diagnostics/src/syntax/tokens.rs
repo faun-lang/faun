@@ -5,12 +5,7 @@ use super::fixes::Fix;
 use crate::ERRORS_SHOWN;
 use crate::diagnostic::{Advised, Message};
 
-include!(concat!(env!("OUT_DIR"), "/tokens.rs"));
-
-pub fn nested_too_deeply(deepest: u32) -> Message {
-    Message::new(format!("this code nests more than {deepest} levels deep"))
-        .help("move part of it into a definition of its own")
-}
+pub use super::catalog::tokens::*;
 
 /// Adds a note to the first error of a file, which says that the compiler did
 /// not read the rest of the file.

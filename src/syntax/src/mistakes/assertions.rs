@@ -1,7 +1,7 @@
 //! Explains tests of other languages, such as `assert a == b`. In Faun an
 //! `expect a == b` is an item of the file.
 
-use super::{Message, Unexpected, suggestion};
+use super::{Message, Unexpected, require, suggestion};
 use crate::lex::Kind::{
     CallParen, Comma, Decimal, Eq, EqEq, Ident, KwExpect, LBrace, LParen, Ne, Number, StrStart,
 };
@@ -11,12 +11,10 @@ impl Unexpected<'_> {
     /// Explains a line `assert(a == b)`, `assert_eq!(a, b)` or
     /// `test("name", a == b)`.
     pub(crate) fn asserted(&self) -> Option<Message> {
-        let open = self.code.line + 1;
-        if self.code.kind_at(open) != CallParen {
-            return None;
-        }
-        let members = self.code.inside(open)?.split(Comma);
-        let written = match self.code.text_at(self.code.line) {
+        let open = self.line + 1;
+        require(self.kind_at(open) == CallParen)?;
+        let members = self.inside(open)?.split(Comma);
+        let written = match self.text_at(self.line) {
             "assert" | "assert!" => self.comparison_in(open),
             "assert_eq" | "assert_eq!" | "assertEqual" | "assertEquals" => match members[..] {
                 [left, right] => Some(format!("{} == {}", left.shown()?, right.shown()?)),
@@ -31,32 +29,32 @@ impl Unexpected<'_> {
     /// Whether `test …` or `assert …` is a test, as in `test a == b`.
     /// `test a = …` defines a function.
     pub(super) fn begins_test(&self) -> bool {
-        self.begins_operand(0) && !self.code.row_from(self.at).contains(Eq)
+        self.begins_operand(0) && !self.row().contains(Eq)
     }
 
     /// Returns `a == b` for `assert a == b`, `test name a == b` and
     /// `test "name" (a == b)`.
     pub(super) fn tested_condition(&self) -> Option<String> {
         if self.kind(0) == StrStart {
-            let open = self.code.closing_of(self.at)? + 1;
-            let is_grouped = matches!(self.code.kind_at(open), LParen | CallParen | LBrace);
+            let open = self.closing_of(self.at)? + 1;
+            let is_grouped = matches!(self.kind_at(open), LParen | CallParen | LBrace);
             return is_grouped.then(|| self.comparison_in(open)).flatten();
         }
         let is_named = self.text(-1) != "assert"
             && self.kind(0) == Ident
             && matches!(self.kind(1), Ident | Number);
         let before = self.at.checked_sub(1)?;
-        self.code.value_after(before + usize::from(is_named))
+        self.value_after(before + usize::from(is_named))
     }
 
     /// Returns `a == b` for the bracket of `(a == b)`, `{ assert a == b }` or
     /// `{ expect a == b }`.
     fn comparison_in(&self, open: usize) -> Option<String> {
-        let mut inside = self.code.inside(open)?;
-        let has_keyword = self.code.text_at(inside.first) == "assert"
-            || self.code.kind_at(inside.first) == KwExpect;
+        let mut inside = self.inside(open)?;
+        let has_keyword =
+            self.text_at(inside.first) == "assert" || self.kind_at(inside.first) == KwExpect;
         inside.first += usize::from(has_keyword);
-        let compares = (self.code.expression_from(inside.first)?)
+        let compares = (self.expression_from(inside.first)?)
             .operators()
             .any(|kind| matches!(kind, EqEq | Ne));
         compares.then(|| inside.value()).flatten()
@@ -65,14 +63,12 @@ impl Unexpected<'_> {
     /// Returns the error for `expect f(x).1 == 3`, whose `1` is the token. It
     /// suggests `expect f(x) is (_, 3)`.
     pub(super) fn position_in_expectation(&self) -> Option<Message> {
-        let tuple = self.code.operand_before(self.at - 1)?;
-        if self.code.kind_at(tuple.first.checked_sub(1)?) != KwExpect {
-            return None;
-        }
-        let member = self.code.part(tuple.first..self.at + 1).shown()?;
+        let tuple = self.operand_before(self.at - 1)?;
+        require(self.kind_at(tuple.first.checked_sub(1)?) == KwExpect)?;
+        let member = self.part(tuple.first..self.at + 1).shown()?;
         let written = || {
             let tuple = tuple.shown()?;
-            let rest = self.code.expression_from(self.at + 1)?;
+            let rest = self.expression_from(self.at + 1)?;
             let compares_number = self.kind(1) == EqEq
                 && rest.end == rest.first + 2
                 && matches!(self.kind(2), Number | Decimal);

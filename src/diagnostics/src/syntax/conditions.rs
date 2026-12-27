@@ -3,7 +3,7 @@
 
 use crate::diagnostic::{Advised, Message};
 
-include!(concat!(env!("OUT_DIR"), "/conditions.rs"));
+pub use super::catalog::conditions::*;
 
 /// What the conditions of an `if` choose the result of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,17 +119,6 @@ pub fn else_with_return(case: Case, written: Option<&str>) -> Message {
         Case::Arm | Case::Value => {
             error.help(case.early_return_help(written.unwrap_or("condition else return …")))
         }
-    }
-}
-
-/// `if a then name = b`, as `written` with the name first.
-pub fn if_binds_name(name: &str, written: Option<&str>) -> Message {
-    let error = Message::new(format!("this `if` cannot bind `{name}` in only one branch"));
-    match written {
-        Some(written) => error.help(format!("bind the result of the `if`: `{written}`")),
-        None => error.help(format!(
-            "bind the result of the `if`: `{name} = if … then … else {name}`"
-        )),
     }
 }
 

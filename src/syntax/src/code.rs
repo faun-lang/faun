@@ -35,6 +35,14 @@ pub(crate) struct Part<'a> {
 }
 
 impl<'a> Code<'a> {
+    pub(crate) const fn new(tokens: &'a [Token], source: &'a str, line: usize) -> Self {
+        Self {
+            tokens,
+            source,
+            line,
+        }
+    }
+
     pub(crate) fn kind_at(&self, at: usize) -> Kind {
         self.tokens.get(at).map_or(Kind::Eof, |token| token.kind)
     }
@@ -69,12 +77,9 @@ impl<'a> Code<'a> {
 
     /// Returns the number of bytes before the token on its row.
     pub(crate) fn column(&self, at: usize) -> usize {
-        self.source[..index(self.tokens[at].start)]
-            .trim_start_matches(BYTE_ORDER_MARK)
-            .bytes()
-            .rev()
-            .take_while(|&byte| byte != b'\n')
-            .count()
+        let before =
+            self.source[..index(self.tokens[at].start)].trim_start_matches(BYTE_ORDER_MARK);
+        before.rsplit('\n').next().unwrap_or_default().len()
     }
 
     pub(crate) fn touches_next(&self, at: usize) -> bool {
@@ -103,12 +108,12 @@ impl<'a> Code<'a> {
     /// Finds the first closing bracket at depth zero in the scan direction.
     fn partner_of(
         &self,
-        tokens: impl IntoIterator<Item = usize>,
+        mut tokens: impl Iterator<Item = usize>,
         mut depth: usize,
         begins: fn(Kind) -> bool,
         ends: fn(Kind) -> bool,
     ) -> Option<usize> {
-        tokens.into_iter().find(|&at| {
+        tokens.find(|&at| {
             let kind = self.kind_at(at);
             depth += usize::from(begins(kind));
             if ends(kind) {
@@ -214,15 +219,26 @@ impl<'a> Code<'a> {
         (first < end).then(|| self.part(first..end))
     }
 
-    /// Whether an expression stops at the token, as at a `then` or a comma.
+    /// A `then`, comma or closing bracket ends an expression. So does
+    /// `if`, to isolate `b` in the foreign syntax `b if a`.
     fn ends_expression(&self, at: usize) -> bool {
-        // The last `=` of `===` and `!==` is part of an operator of another
-        // language, so the expression continues.
-        let is_in_operator = self.kind_at(at) == Kind::Eq
-            && at > 0
-            && self.touches_next(at - 1)
-            && matches!(self.kind_at(at - 1), Kind::EqEq | Kind::Ne | Kind::Slash);
-        (ends_expression(self.kind_at(at)) || self.text_at(at) == ";") && !is_in_operator
+        use Kind::{
+            Arrow, Colon, Comma, Eof, Eq, EqEq, FatArrow, InterpolationEnd, InterpolationStart,
+            KwElse, KwExpect, KwExport, KwIf, KwImport, KwPackage, KwReturn, KwThen, KwWhere, Ne,
+            Slash,
+        };
+        match self.kind_at(at) {
+            // The last `=` of `===`, `!==` and `/=` belongs to the operator.
+            Eq => {
+                at == 0
+                    || !self.touches_next(at - 1)
+                    || !matches!(self.kind_at(at - 1), EqEq | Ne | Slash)
+            }
+            Eof | Colon | Comma | Arrow | FatArrow | InterpolationStart | InterpolationEnd
+            | KwIf | KwThen | KwElse | KwReturn | KwPackage | KwImport | KwExport | KwWhere
+            | KwExpect => true,
+            kind => kind.is_closing() || self.text_at(at) == ";",
+        }
     }
 
     /// Returns `-xs.first()?`, where `first` is the index of the `-` of
@@ -280,10 +296,9 @@ impl<'a> Code<'a> {
     /// Returns `x + 1`, where `at` is the index of the `=` of `y = x + 1`.
     /// Returns `None` if other code follows, as in `y = x + 1, 2`.
     pub(crate) fn value_after(&self, at: usize) -> Option<String> {
-        let value = self.whole_expression(at + 1)?;
-        (self.kind_at(value.end) != Kind::Comma)
-            .then(|| value.translated())
-            .flatten()
+        self.whole_expression(at + 1)
+            .filter(|v| self.kind_at(v.end) != Kind::Comma)?
+            .translated()
     }
 
     /// Returns `a & b & c`, where `operator` is the index of either `&&` of
@@ -346,40 +361,31 @@ impl<'a> Code<'a> {
         })
     }
 
-    /// Whether the token at `at` is the `not` of `not a` or the `in` of
-    /// `a in b`.
-    fn is_word_test(&self, at: usize) -> bool {
-        let follows_operand = at > 0 && self.kind_at(at - 1).ends_operand();
-        self.kind_at(at + 1).begins_expression()
-            && self.kind_at(at + 1) != Kind::CallParen
-            && match self.text_at(at) {
-                "not" => !follows_operand,
-                "in" => follows_operand,
-                _ => false,
+    /// What to write at `at`, and how many tokens it replaces. A foreign
+    /// operator may span two tokens. A word such as `in` may be a name.
+    fn translation(&self, at: usize) -> Option<(&'a str, usize)> {
+        let word = self.text_at(at);
+        let left = at > 0 && self.kind_at(at - 1).ends_operand();
+        if self.kind_at(at + 1).begins_expression() {
+            match word {
+                "and" if left => return Some(("&", 1)),
+                "or" if left => return Some(("|", 1)),
+                "not" if !left => return None,
+                "in" if left => return None,
+                _ => {}
             }
-    }
-
-    /// Returns the Faun operator for the one that begins at `at`, and how many
-    /// tokens that one has: `&` and 2 for `&&`, `&` and 1 for `and`.
-    fn operator_at(&self, at: usize) -> Option<(&'static str, usize)> {
-        let follows_operand = at > 0 && self.kind_at(at - 1).ends_operand();
-        let word = match self.text_at(at) {
-            "and" => Some("&"),
-            "or" => Some("|"),
-            _ => None,
-        };
-        if let Some(operator) = word {
-            let joins = follows_operand && self.kind_at(at + 1).begins_expression();
-            return joins.then_some((operator, 1));
         }
-        let operator = match self.part(at..at + 2).span()?.text(self.source) {
-            "&&" => "&",
-            "||" if follows_operand => "|",
-            "===" => "==",
-            "!==" | "<>" | "/=" => "!=",
-            _ => return None,
-        };
-        Some((operator, 2))
+        let pair = self
+            .part(at..at + 2)
+            .span()
+            .map(|span| span.text(self.source));
+        Some(match pair {
+            Some("&&") => ("&", 2),
+            Some("||") if left => ("|", 2),
+            Some("===") => ("==", 2),
+            Some("!==" | "<>" | "/=") => ("!=", 2),
+            _ => (word, 1),
+        })
     }
 }
 
@@ -397,12 +403,8 @@ impl<'a> Part<'a> {
     }
 
     pub(crate) fn span(self) -> Option<Span> {
-        if self.is_empty() {
-            return None;
-        }
-        let first = self.code.tokens.get(self.first)?;
-        let last = self.code.tokens.get(self.end - 1)?;
-        Some(first.span().through(last.span()))
+        let tokens = self.code.tokens.get(self.first..self.end)?;
+        Some(tokens.first()?.span().through(tokens.last()?.span()))
     }
 
     pub(crate) fn shown(self) -> Option<&'a str> {
@@ -413,22 +415,17 @@ impl<'a> Part<'a> {
     /// `a & b` for `a && b`. Returns `None` for `not a` and `a in b`, which need
     /// more than another operator.
     pub(crate) fn translated(self) -> Option<String> {
-        self.shown()?;
-        if self.code.text_at(self.first) == "not"
-            || (self.first..self.end).any(|at| self.code.is_word_test(at))
-        {
+        let original = self.shown()?;
+        if self.code.text_at(self.first) == "not" {
             return None;
         }
         let Code { tokens, source, .. } = self.code;
-        let mut written = String::new();
+        let mut written = String::with_capacity(original.len());
         let mut end = tokens[self.first].start;
         let mut at = self.first;
         while at < self.end {
             written.push_str(source.get(index(end)..index(tokens[at].start))?);
-            let (text, length) = self
-                .code
-                .operator_at(at)
-                .unwrap_or_else(|| (self.code.text_at(at), 1));
+            let (text, length) = self.code.translation(at)?;
             written.push_str(text);
             at += length;
             end = tokens[at - 1].end;
@@ -438,10 +435,10 @@ impl<'a> Part<'a> {
 
     /// Returns the translated code, if all of it is one expression.
     pub(crate) fn value(self) -> Option<String> {
-        let value = self.code.expression_from(self.first)?;
-        (value.end == self.end)
-            .then(|| value.translated())
-            .flatten()
+        self.code
+            .expression_from(self.first)
+            .filter(|v| v.end == self.end)?
+            .translated()
     }
 
     /// Returns `a, b` if the part contains only names and the commas between
@@ -449,7 +446,7 @@ impl<'a> Part<'a> {
     pub(crate) fn names(self) -> Option<&'a str> {
         let are_names = (self.first..self.end).all(|at| {
             let kind = self.code.kind_at(at);
-            kind.is_name() != (kind == Kind::Comma)
+            kind.is_name() || kind == Kind::Comma
         });
         are_names.then(|| self.shown()).flatten()
     }
@@ -546,30 +543,4 @@ const fn opens(kind: Kind) -> bool {
 
 const fn closes(kind: Kind) -> bool {
     kind.is_closing() || matches!(kind, Kind::StrEnd)
-}
-
-/// Whether an expression stops at a token of `kind`. It stops at an `if` too,
-/// so that the expression before the `if` of `b if a` is `b`.
-const fn ends_expression(kind: Kind) -> bool {
-    kind.is_closing()
-        || matches!(
-            kind,
-            Kind::Eof
-                | Kind::Comma
-                | Kind::Colon
-                | Kind::Eq
-                | Kind::Arrow
-                | Kind::FatArrow
-                | Kind::InterpolationStart
-                | Kind::InterpolationEnd
-                | Kind::KwIf
-                | Kind::KwThen
-                | Kind::KwElse
-                | Kind::KwReturn
-                | Kind::KwPackage
-                | Kind::KwImport
-                | Kind::KwExport
-                | Kind::KwWhere
-                | Kind::KwExpect
-        )
 }

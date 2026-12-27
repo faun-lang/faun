@@ -2,7 +2,7 @@
 //! `int x = 1`.
 
 use super::definitions::C_TYPES;
-use super::{Kind, Message, Part, Unexpected};
+use super::{Kind, Message, Part, Unexpected, require};
 use crate::lex::Kind::{
     Bar, Colon, Comma, Dot, Eq, Ident, Minus, Percent, Plus, RParen, Slash, Star, TypeIdent, Wild,
 };
@@ -17,8 +17,7 @@ impl Unexpected<'_> {
                 .or_else(|| self.type_before_name()),
             Eq | Comma => {
                 let names = self.bare_tuple(self.at)?;
-                let value = (self.code.row_from(self.at).find(Eq))
-                    .and_then(|equals| self.grouped_value(equals));
+                let value = (self.row().find(Eq)).and_then(|equals| self.grouped_value(equals));
                 let message = foreign::names_without_parentheses(&names, value.as_deref());
                 Some(message)
             }
@@ -29,7 +28,7 @@ impl Unexpected<'_> {
     /// Explains `Maybe a = Just a | Nothing`.
     fn type_with_variable(&self) -> Option<Message> {
         let is_type = self.kind(-1) == TypeIdent
-            && self.at == self.code.line + 1
+            && self.at == self.line + 1
             && self.kind(2) == TypeIdent
             && matches!(self.kind(3), Bar | Ident | TypeIdent);
         is_type.then(|| {
@@ -46,28 +45,27 @@ impl Unexpected<'_> {
             Ident => C_TYPES.contains(&self.text(-1)),
             _ => false,
         };
-        (is_type && self.code.begins_line(self.at - 1)).then(|| {
-            let value = self.code.value_after(self.at + 1);
+        (is_type && self.begins_line(self.at - 1)).then(|| {
+            let value = self.value_after(self.at + 1);
             foreign::type_before_name(self.text(-1), self.text(0), value.as_deref())
         })
     }
 
     /// Returns `(1, 2)` for the `=` of `a, b = 1, 2`.
     fn grouped_value(&self, equals: usize) -> Option<String> {
-        if let Some(value) = self.code.value_after(equals) {
+        if let Some(value) = self.value_after(equals) {
             return Some(value);
         }
-        let row = self.code.row_from(equals);
-        let mut value = self.code.part(equals + 1..row.end);
+        let row = self.row_from(equals);
+        let mut value = self.part(equals + 1..row.end);
         let last = value.end - 1;
         // The last `)` can be the block's.
-        if self.code.kind_at(last) == RParen && self.code.opening_of(last)? < equals {
+        if self.kind_at(last) == RParen && self.opening_of(last)? < equals {
             value.end = last;
         }
         let members = value.split(Comma);
         let are_values = members.iter().all(|member| {
-            self.code
-                .expression_from(member.first)
+            self.expression_from(member.first)
                 .is_some_and(|value| value.end == member.end)
         });
         let written = value.shown()?;
@@ -77,18 +75,13 @@ impl Unexpected<'_> {
     /// Returns `(a, b)` for a line `a, b = …` of a block, or for `a, b := …`.
     /// `at` is the index of a comma between the names, or of the operator.
     pub(super) fn bare_tuple(&self, at: usize) -> Option<String> {
-        let is_part = |at| matches!(self.code.kind_at(at), Ident | Wild | Comma);
-        let first = (self.code.line..=at)
-            .rev()
-            .find(|&at| self.code.begins_row(at) || !is_part(at - 1))?;
-        let end = (first..self.code.tokens.len()).find(|&at| !is_part(at))?;
-        let binds = self.code.kind_at(end) == Eq
-            || self.code.kind_at(end) == Colon && self.code.kind_at(end + 1) == Eq;
-        if self.opener().is_none() || !self.code.begins_row(first) || end < first + 3 || !binds {
-            return None;
-        }
-        let names = self.code.part(first..end).span()?;
-        Some(format!("({})", names.text(self.code.source)))
+        let is_part = |at| matches!(self.kind_at(at), Ident | Wild | Comma);
+        let first = (self.line..=at).rfind(|&at| self.begins_row(at) || !is_part(at - 1))?;
+        let end = (first..self.tokens.len()).find(|&at| !is_part(at))?;
+        let binds = self.kind_at(end) == Eq || self.kinds(end) == [Colon, Eq];
+        require(self.opener().is_some() && self.begins_row(first) && end >= first + 3 && binds)?;
+        let names = self.part(first..end).span()?;
+        Some(format!("({})", names.text(self.source)))
     }
 
     /// Returns the fix for `n += 1`. A `/=` inside an expression, as in
@@ -99,10 +92,9 @@ impl Unexpected<'_> {
                 .unwrap_or_else(|| "…".to_owned())
         });
         changed.or_else(|| {
-            let compared = self.code.expression_before(operator.first)?;
-            let is_compared =
-                operator.shown() == Some("/=") && !self.code.begins_line(compared.first);
-            let whole = self.code.expression_around(operator.first);
+            let compared = self.expression_before(operator.first)?;
+            let is_compared = operator.shown() == Some("/=") && !self.begins_line(compared.first);
+            let whole = self.expression_around(operator.first);
             is_compared.then(|| fixes::compare_unequal(whole.as_deref()))
         })
     }
@@ -114,11 +106,9 @@ impl Unexpected<'_> {
             .strip_suffix('=')
             .filter(|sign| matches!(*sign, "+" | "-" | "*" | "/" | "%"))?;
         let value = self
-            .code
             .value_after(operator.end - 1)
             .unwrap_or_else(|| "…".to_owned());
         let needs_group = self
-            .code
             .expression_from(operator.end)
             .is_some_and(|value| value.operators().any(|inner| !binds_tighter(inner, sign)));
         Some(if needs_group {
@@ -136,26 +126,19 @@ impl Unexpected<'_> {
         operator: Part<'_>,
         value: impl Fn(&str) -> String,
     ) -> Option<Fix> {
-        if operator.first <= self.code.line {
-            return None;
-        }
-        let changed = self.code.operand_before(operator.first)?;
+        require(operator.first > self.line)?;
+        let changed = self.operand_before(operator.first)?;
         // Outside a block, `n = n + 1` would define `n` with itself. In a block
         // that a lambda returns, it wouldn't change the `n` outside.
         let block = self.opener()?;
-        let is_local = (block..changed.first).any(|at| {
-            self.code.begins_line(at) && self.code.text_at(at) == self.code.text_at(changed.first)
-        });
-        if self.code.is_lambda_bar(block.saturating_sub(1)) && !is_local {
-            return None;
-        }
+        let is_local = (block..changed.first)
+            .any(|at| self.begins_line(at) && self.text_at(at) == self.text_at(changed.first));
+        require(!self.is_lambda_bar(block.saturating_sub(1)) || is_local)?;
         let is_path = (changed.first..changed.end).enumerate().all(|(place, at)| {
             let expected = if place % 2 == 0 { Ident } else { Dot };
-            self.code.kind_at(at) == expected
+            self.kind_at(at) == expected
         });
-        if !is_path || !self.code.begins_line(changed.first) {
-            return None;
-        }
+        require(is_path && self.begins_line(changed.first))?;
         let written = changed.shown()?;
         let value = value(written);
         Some(match written.split_once('.') {

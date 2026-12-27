@@ -4,7 +4,7 @@
 //! if `n` isn't a `Bool`, or because `A(n)` doesn't match every value. The
 //! frontend then shows this explanation.
 
-use super::ast::{ExprId, ExprKind, Name, Pattern, PatternId, Span, Tree};
+use super::ast::{ExprId, ExprKind, Name, Pattern, Span, Tree};
 use super::visit::{Visit, walk_expr, walk_module};
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::patterns;
@@ -26,7 +26,9 @@ impl Ungrouped {
     /// Whether `span` is one or more operands of the body, such as `C(n) | n`.
     #[must_use]
     pub fn explains(&self, span: Span) -> bool {
-        (self.operands.iter()).any(|operand| operand.start == span.start)
+        self.operands
+            .iter()
+            .any(|operand| operand.start == span.start)
             && self.operands.iter().any(|operand| operand.end == span.end)
     }
 
@@ -36,7 +38,12 @@ impl Ungrouped {
             return None;
         };
         let parameters = &tree[parameters];
-        let pattern = unnamed(tree, *parameters.last()?);
+        // Strip the binding from `x is A(n)`.
+        let last = *parameters.last()?;
+        let pattern = match tree[last] {
+            Pattern::As { pattern, .. } => pattern,
+            _ => last,
+        };
         let Pattern::Constructor { name: matched, .. } = tree[pattern] else {
             return None;
         };
@@ -53,9 +60,8 @@ impl Ungrouped {
             start: tree[*parameters.first()?].span().start,
             end: tree[pattern].span().start,
         };
-        let written: Vec<&str> = (alternatives.iter())
-            .map(|&alternative| span(alternative).text(source))
-            .collect();
+        let text = |&id| span(id).text(source);
+        let written: Vec<_> = alternatives.iter().map(text).collect();
         let message = patterns::ungrouped_in_lambda(
             before.text(source),
             tree[pattern].span().text(source),
@@ -97,14 +103,6 @@ pub fn find(source: &str, test: impl Fn(&Ungrouped) -> bool) -> Option<Ungrouped
     };
     walk_module(&mut search, &module);
     search.found
-}
-
-/// Returns the `A(n)` of the parameter `x is A(n)`.
-fn unnamed(tree: &Tree, pattern: PatternId) -> PatternId {
-    match tree[pattern] {
-        Pattern::As { pattern, .. } => pattern,
-        _ => pattern,
-    }
 }
 
 /// Whether `operand` is a constructor other than `matched`. `(B(n))` isn't, as

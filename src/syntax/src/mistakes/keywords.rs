@@ -1,6 +1,6 @@
 //! Explains keywords of other languages, such as `while` and `throw`.
 
-use super::{Part, SyntaxError, Unexpected};
+use super::{Part, SyntaxError, Unexpected, require};
 use crate::lex::Kind::{CallParen, Eq, Ident, KwIs, LBrace, LBracket, LParen, TypeIdent};
 use faun_diagnostics::syntax::fixes::{self, Fix};
 use faun_diagnostics::syntax::foreign;
@@ -9,11 +9,9 @@ impl Unexpected<'_> {
     /// Explains the `while` of `while x < 3`. The parser reads it as a name
     /// and stops at the token after it.
     pub(super) fn keyword(&self) -> Option<SyntaxError> {
-        if self.at == self.code.line || self.kind(-1) != Ident {
-            return None;
-        }
+        require(self.at != self.line && self.kind(-1) == Ident)?;
         let word = self.text(-1);
-        let declares = self.code.begins_line(self.at - 1);
+        let declares = self.begins_line(self.at - 1);
         let fix = declares
             .then(|| self.declaration_keyword(word))
             .flatten()
@@ -27,16 +25,14 @@ impl Unexpected<'_> {
     }
 
     fn expression_keyword(&self, word: &str) -> Option<Fix> {
-        if !self.begins_operand(0) {
-            return None;
-        }
-        let begins_line = self.code.begins_line(self.at - 1);
+        require(self.begins_operand(0))?;
+        let begins_line = self.begins_line(self.at - 1);
         let begins_value = begins_line || !self.kind(-2).ends_operand();
         let is_type = self.kind(0) == TypeIdent;
         let begins_group = matches!(self.kind(0), LBrace | LParen);
-        let operand = |first| self.code.operand_from(first).and_then(Part::shown);
+        let operand = |first| self.operand_from(first).and_then(Part::shown);
         Some(match word {
-            "not" if self.at > self.code.line + 1 && self.kind(-2) == KwIs => {
+            "not" if self.at > self.line + 1 && self.kind(-2) == KwIs => {
                 fixes::negate_test(self.negated_test().as_deref())
             }
             "not" => fixes::write_not(self.negated(self.at).as_deref()),
@@ -44,16 +40,12 @@ impl Unexpected<'_> {
             "let" | "var" | "val" | "const" if self.kind(1) == Eq => {
                 fixes::bind_in_block(self.bound_at(self.at))
             }
-            "try"
-                if begins_value
-                    && (is_type || self.kind(0) == Ident)
-                    && !self.code.defines(word) =>
-            {
+            "try" if begins_value && (is_type || self.kind(0) == Ident) && !self.defines(word) => {
                 // `try x = f(y)`
                 let is_binding = self.kind(1) == Eq;
                 fixes::return_early_after(operand(self.at + if is_binding { 2 } else { 0 }))
             }
-            "try" | "catch" if begins_value && begins_group && !self.code.defines(word) => {
+            "try" | "catch" if begins_value && begins_group && !self.defines(word) => {
                 fixes::match_result()
             }
             "new" if begins_value && is_type => fixes::remove_new(operand(self.at)),
@@ -63,7 +55,7 @@ impl Unexpected<'_> {
             "while" => fixes::write_recursion(),
             "throw" | "raise" if begins_value => fixes::return_error(self.thrown().as_deref()),
             "assert" if begins_value => {
-                fixes::write_expect(self.code.value_after(self.at - 1).as_deref())
+                fixes::write_expect(self.value_after(self.at - 1).as_deref())
             }
             _ => return None,
         })
@@ -73,19 +65,19 @@ impl Unexpected<'_> {
     /// missing comma is more likely than a loop.
     fn is_in_list(&self) -> bool {
         self.opener()
-            .is_some_and(|open| matches!(self.code.kind_at(open), CallParen | LBracket | LBrace))
+            .is_some_and(|open| matches!(self.kind_at(open), CallParen | LBracket | LBrace))
     }
 
     /// Returns `"text"` for `throw "text"` and `throw new Error("text")`.
     fn thrown(&self) -> Option<String> {
         let first = self.at + usize::from(self.text(0) == "new");
-        let name = self.code.text_at(first);
+        let name = self.text_at(first);
         let is_error = (name.ends_with("Error") || name.ends_with("Exception"))
-            && self.code.kind_at(first + 1) == CallParen;
+            && self.kind_at(first + 1) == CallParen;
         if is_error {
-            return self.code.inside(first + 1)?.translated();
+            return self.inside(first + 1)?.translated();
         }
-        let value = self.code.expression_from(first)?.translated()?;
+        let value = self.expression_from(first)?.translated()?;
         Some(ungrouped(&value).to_owned())
     }
 }

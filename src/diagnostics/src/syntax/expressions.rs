@@ -3,7 +3,7 @@
 use super::foreign::position_pattern;
 use crate::diagnostic::{Advised, Message};
 
-include!(concat!(env!("OUT_DIR"), "/expressions.rs"));
+pub use super::catalog::expressions::*;
 
 /// The three operands of two operators, where they are short enough to show.
 pub type Operands<'a> = Option<[&'a str; 3]>;
@@ -104,15 +104,6 @@ pub fn section_with_operator(operator: &str, lambda: Option<SectionLambda<'_>>) 
             "write its parameter: `|{parameter}| {parameter}{section}`"
         )),
         None => error.help("write its parameter: `|x| x.…`"),
-    }
-}
-
-/// `(a,)`, as a value or a type, where `alone` is `(a)`.
-pub fn tuple_of_one(alone: Option<&str>) -> Message {
-    let error = Message::new("this tuple has only one member");
-    match alone {
-        Some(alone) => error.help(format!("remove the comma: `{alone}`")),
-        None => error.help("remove the comma"),
     }
 }
 

@@ -25,7 +25,7 @@ impl Unexpected<'_> {
 
     /// Explains `()` as a value, and `f(() => 1)`.
     fn empty_parentheses(&self) -> Option<SyntaxError> {
-        let begins_argument = self.code.begins_argument(self.at - 1);
+        let begins_argument = self.begins_argument(self.at - 1);
         let message = match self.kind(1) {
             Arrow | FatArrow if begins_argument => expressions::lambda_needs_parameter(),
             Arrow | FatArrow => return None,
@@ -35,25 +35,25 @@ impl Unexpected<'_> {
     }
 
     fn is_closed_here(&self, open: usize) -> bool {
-        partner(self.code.tokens[open]) == self.text(0)
+        partner(self.tokens[open]) == self.text(0)
     }
 
     /// Returns the error for a wrong closing bracket. In `(a, b]`, the `]` is
     /// wrong. In `[f(a]`, it closes the `[`, so the `)` of the innermost
     /// bracket, `open`, is missing.
     fn mismatched(&self, open: usize) -> SyntaxError {
-        let outside = self.code.opener_before(open);
-        let bracket = self.code.tokens[open];
+        let outside = self.opener_before(open);
+        let bracket = self.tokens[open];
         if outside.is_some_and(|outside| self.is_closed_here(outside)) {
-            return unclosed(bracket, self.code.source);
+            return unclosed(bracket, self.source);
         }
-        let written = bracket.text(self.code.source);
+        let written = bracket.text(self.source);
         self.here(tokens::mismatched(written, self.text(0), partner(bracket)))
     }
 
     pub(super) fn end_of_file(&self) -> SyntaxError {
         if let Some(open) = self.opener() {
-            return unclosed(self.code.tokens[open], self.code.source);
+            return unclosed(self.tokens[open], self.source);
         }
         self.after_previous(tokens::unexpected_end_of_file(self.expected))
     }

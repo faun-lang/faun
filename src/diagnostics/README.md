@@ -10,32 +10,30 @@ messages about a topic, read the topic's file.
 
 ## Editing syntax errors and suggestions
 
-Start in [syntax.json](syntax.json). Each entry gives the wording for one
-function in [syntax](src/syntax). For example, this entry defines
+Start in [the catalog](src/syntax/catalog.rs). Each section gives the wording
+for one [syntax module](src/syntax). For example, this entry defines
 `blocks::binding_with_type(name: &str, value: Option<&str>)`.
 
-```json
-{
-  "id": "blocks.binding_with_type",
-  "args": ["name", ["value", "…"]],
-  "example": "`name : Type = value`.",
-  "text": "this binding cannot have a type",
-  "help": "remove the type: `{name} = {value}`"
-}
+```text
+/// `name : Type = value`.
+binding_with_type(name, value = "…") "this binding cannot have a type"
+    help "remove the type: `{name} = {value}`";
 ```
 
-- Keep arguments in call order. A pair gives an optional argument and
-  its fallback. Omit `args` for a message with no arguments.
+- Keep arguments in call order. A plain name takes a `&str`. A default
+  makes it an `Option<&str>`. Write other types explicitly, as in `limit: u32`.
 - Use `{name}` to insert an argument and `{{` or `}}` for literal braces.
-  A message can also have a `label`, a `note` and `help`. A `fixes` entry
-  gives just the suggestion in `text`. An `example` documents the function.
-- Keep messages that choose between sentences or inspect the source in
-  the corresponding Rust module. The parser supplies source locations.
+  Keep each sentence together. A message can have a `label`, a `note` and
+  one or more `help` lines. A `fixes` entry gives just the suggestion.
+- If the wording changes when an argument is missing, give its type as
+  `Option<&str>` and put the two wordings in parentheses, as in
+  `help (alone => "remove the comma: {alone}" | "remove the comma")`.
+- Use `///` to document the example. Keep messages that inspect the source
+  or depend on several choices in the corresponding Rust module.
 
-[build.rs](build.rs) reads the catalog at build time. Rust checks the
-generated calls and format strings. The compiler needs no JSON file at
-runtime. Run `cargo test -p faun --test refused` to check the printed
-diagnostics against the CLI fixtures.
+The `messages!` macro defines the functions. Rust checks their arguments
+and format strings. Run `cargo test -p faun --test refused` to check the
+printed diagnostics against the CLI fixtures.
 
 ## Adding a message in Rust
 

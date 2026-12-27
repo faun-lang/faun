@@ -2,7 +2,7 @@
 
 use crate::diagnostic::{Advised, Message};
 
-include!(concat!(env!("OUT_DIR"), "/patterns.rs"));
+pub use super::catalog::patterns::*;
 
 /// The longest expression that a message quotes.
 const LONGEST_SHOWN: usize = 48;

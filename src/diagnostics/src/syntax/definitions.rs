@@ -4,7 +4,7 @@
 use crate::diagnostic::{Advised, Message};
 use crate::programs::PROGRAM_SHAPE;
 
-include!(concat!(env!("OUT_DIR"), "/definitions.rs"));
+pub use super::catalog::definitions::*;
 
 /// The name that other languages give the function where a program starts.
 const MAIN: &str = "main";
@@ -42,16 +42,6 @@ pub fn arrow_needs_parameters(head: &str, body: Option<&str>) -> Message {
     error
         .help(format!("define a value: `{head} = {body}`"))
         .help(format!("define a function: `{head}(x) -> {body}`"))
-}
-
-/// `name! = …`, where `pure` is the name without its `!`.
-pub fn effect_as_value(effect: &str, pure: &str, value: Option<&str>) -> Message {
-    let value = value.unwrap_or("…");
-    Message::new(format!("value `{effect}` cannot be an effect"))
-        .help(format!("remove the `!`: `{pure} = {value}`"))
-        .help(format!(
-            "define an effect with parameters: `{effect}(host) -> …`"
-        ))
 }
 
 /// A function written as a lambda with a name, `f = (a, b) -> …` or `f = |a, b|

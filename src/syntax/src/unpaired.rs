@@ -16,6 +16,7 @@
 //! Indentation has no meaning in Faun, so this runs only after the parser has
 //! found an error.
 
+use super::ast::Span;
 use super::code::{Code, index};
 use super::error::SyntaxError;
 use super::grammar::operators;
@@ -27,103 +28,66 @@ use std::ops::RangeInclusive;
 /// Replaces the `errors` that unpaired brackets lead to with an error at each
 /// of these brackets. The errors are in the order of the file.
 pub(crate) fn correct(errors: &mut Vec<SyntaxError>, tokens: &[Token], source: &str) {
-    let mut rest = tokens;
-    while let Some(resumed) = correct_first(errors, rest, source) {
-        let next = rest.partition_point(|token| index(token.start) < resumed);
-        rest = &rest[next..];
+    let mut code = Code::new(tokens, source, 0);
+    while let Some(problem) = code.unpaired() {
+        let resumed = code.definition_after(problem.at);
+        problem.correct(errors, resumed);
+        let next = code
+            .tokens
+            .partition_point(|token| index(token.start) < resumed);
+        code.tokens = &code.tokens[next..];
     }
-}
-
-/// Corrects the errors of the first unpaired bracket in `tokens`. Returns where
-/// the next definition begins, and [`correct`] continues there.
-fn correct_first(errors: &mut Vec<SyntaxError>, tokens: &[Token], source: &str) -> Option<usize> {
-    let code = Code {
-        tokens,
-        source,
-        line: 0,
-    };
-    let Unpaired {
-        at,
-        mistake,
-        around,
-    } = code.unpaired()?;
-    let resumed = code.definition_after(at);
-    let last = mistake.as_ref().map_or_else(
-        || code.row_end_offset(at),
-        |mistake| *mistake.explained.end(),
-    );
-    // The errors before the bracket and after its definition have other causes.
-    // One at a bracket around it only says that this one isn't closed either.
-    let is_kept = |earlier: &SyntaxError| {
-        let start = index(earlier.span.start);
-        (start <= last || start >= resumed)
-            && !around.iter().any(|open| open.span() == earlier.span)
-    };
-    let Some(Mistake { error, explained }) = mistake else {
-        if errors.iter().any(is_kept) {
-            errors.retain(is_kept);
-        }
-        return Some(resumed);
-    };
-    let found = errors.len();
-    errors.retain(is_kept);
-    let is_explained = errors
-        .iter()
-        .any(|earlier| explained.contains(&index(earlier.span.start)));
-    if !is_explained {
-        // The parser found one error because of the bracket. If it wasn't among
-        // those removed, it is the next one, in the definition below.
-        let next = errors.partition_point(|earlier| index(earlier.span.start) <= last);
-        if errors.len() == found && next < found {
-            errors.remove(next);
-        }
-        let place = errors.partition_point(|earlier| earlier.span.start < error.span.start);
-        errors.insert(place, error);
-    }
-    Some(resumed)
 }
 
 struct Unpaired {
-    /// The index of the bracket's token.
     at: usize,
-    /// `None` for the `]` of `(a, b]`, which the parser has an error for.
-    mistake: Option<Mistake>,
-    /// The brackets that are open around it.
-    around: Vec<Token>,
+    /// A mismatch such as `(a, b]` already has a parser error.
+    error: Option<SyntaxError>,
+    /// Here a parser error can say more, as in `g(x y`.
+    explained: RangeInclusive<usize>,
+    around: Vec<Span>,
 }
 
 impl Unpaired {
-    const fn mismatched(at: usize) -> Self {
-        Self {
-            at,
-            mistake: None,
-            around: Vec::new(),
+    fn correct(self, errors: &mut Vec<SyntaxError>, resumed: usize) {
+        let last = *self.explained.end();
+        // Errors before the bracket and after its definition have other causes.
+        // An error at an enclosing bracket only says that it isn't closed either.
+        let keep = |error: &SyntaxError| {
+            let start = index(error.span.start);
+            (start <= last || start >= resumed) && !self.around.contains(&error.span)
+        };
+        let found = errors.len();
+        if self.error.is_some() || errors.iter().any(keep) {
+            errors.retain(keep);
         }
+        let Some(error) = self.error else {
+            return;
+        };
+        if errors
+            .iter()
+            .any(|e| self.explained.contains(&index(e.span.start)))
+        {
+            return;
+        }
+        // If nothing was removed, the bracket made the parser fail at
+        // the next definition.
+        if errors.len() == found {
+            let next = errors.partition_point(|e| index(e.span.start) <= last);
+            if next < found {
+                errors.remove(next);
+            }
+        }
+        let place = errors.partition_point(|e| e.span.start < error.span.start);
+        errors.insert(place, error);
     }
 }
 
-struct Mistake {
-    error: SyntaxError,
-    /// The part of the source where an error of the parser is about the same
-    /// mistake and says more, such as what is missing in `g(x y`.
-    explained: RangeInclusive<usize>,
-}
-
+/// A bracket's token and the indentation of its row.
 #[derive(Clone, Copy)]
 struct Open {
     at: usize,
-    /// The indentation of its row.
-    indentation: usize,
-    ends_row: bool,
-}
-
-/// A closing bracket whose partner was the last token on its row.
-#[derive(Clone, Copy)]
-struct Closed {
-    at: usize,
-    opened: Open,
-    /// How many brackets are open around it.
-    outside: usize,
+    indent: usize,
 }
 
 impl Code<'_> {
@@ -131,70 +95,55 @@ impl Code<'_> {
     fn unpaired(&self) -> Option<Unpaired> {
         let mut open: Vec<Open> = Vec::new();
         let mut left_over = None;
-        // The last bracket on this row that closes one at the end of a row.
-        let mut closed: Option<Closed> = None;
-        let mut indentation = 0;
+        // Last closing bracket on this row whose partner ended a row.
+        let mut closed = None;
+        let mut indent = 0;
         for (at, kind, begins_row) in self.rows_from(0) {
             // A missing quote can make the lexer read text as code.
             if matches!(kind, Kind::Error | Kind::Nested) {
                 return None;
             }
             if begins_row {
-                indentation = self.column(at);
-                left_over =
-                    left_over.or_else(|| self.closed_early(closed.take()?, at, indentation, &open));
-                if self.is_outside(at, indentation, &open) {
-                    return self.unclosed(&mut open);
+                indent = self.column(at);
+                if left_over.is_none()
+                    && let Some((close, opened, depth)) = closed.take()
+                    && open.len() <= depth
+                    && !continues_value(kind)
+                {
+                    left_over = self.closed_early(close, opened, indent, &open);
+                }
+                if self.is_outside(at, indent, &open) {
+                    return self.unclosed(&open);
                 }
             }
             if kind.is_opening() {
-                open.push(self.opening(at, indentation));
+                open.push(Open { at, indent });
             } else if kind.is_closing() {
                 let Some(opened) = open.pop() else {
                     return left_over.or_else(|| self.unopened(at, &open));
                 };
                 if left_over.is_none() && !pairs(self.kind_at(opened.at), kind) {
-                    return Some(Unpaired::mismatched(at));
+                    return Some(self.row_mistake(at, &[], None));
                 }
-                if opened.ends_row {
-                    closed = Some(Closed {
-                        at,
-                        opened,
-                        outside: open.len(),
-                    });
+                if self.begins_code_row(opened.at + 1) {
+                    closed = Some((at, opened, open.len()));
                 }
             }
         }
-        self.unclosed(&mut open)
+        self.unclosed(&open)
     }
 
-    fn opening(&self, at: usize, indentation: usize) -> Open {
-        Open {
-            at,
-            indentation,
-            ends_row: self.begins_code_row(at + 1),
-        }
-    }
-
-    /// Returns the mistake at `closed` if the row that begins at `at` is
-    /// indented as if it were still in the bracket.
+    /// The next row is indented as if `close` hadn't closed `opened`.
     fn closed_early(
         &self,
-        closed: Closed,
-        at: usize,
-        indentation: usize,
+        close: usize,
+        opened: Open,
+        indent: usize,
         open: &[Open],
     ) -> Option<Unpaired> {
-        let Closed {
-            at: close,
-            opened,
-            outside,
-        } = closed;
         // A closing bracket on its own row may line up with its opening.
-        if open.len() > outside
-            || indentation <= opened.indentation
-            || continues_value(self.kind_at(at))
-            || self.begins_code_row(close) && self.column(close) <= opened.indentation
+        if indent <= opened.indent
+            || self.begins_code_row(close) && self.column(close) <= opened.indent
         {
             return None;
         }
@@ -203,43 +152,32 @@ impl Code<'_> {
         }
         let token = self.tokens[close];
         let message = token_errors::closes_early(token.text(self.source));
-        Some(Unpaired {
-            at: close,
-            mistake: Some(Mistake {
-                error: SyntaxError::new(token.span(), message),
-                explained: index(self.tokens[opened.at].end)..=index(token.start),
-            }),
-            around: self.brackets(open),
-        })
+        let mut problem =
+            self.row_mistake(close, open, Some(SyntaxError::new(token.span(), message)));
+        problem.explained = index(self.tokens[opened.at].end)..=index(token.start);
+        Some(problem)
     }
 
-    /// Returns the innermost bracket of `open`, which is never closed.
-    fn unclosed(&self, open: &mut Vec<Open>) -> Option<Unpaired> {
-        let at = open.pop()?.at;
-        Some(self.row_mistake(at, open, unclosed(self.tokens[at], self.source)))
+    /// The innermost bracket left open.
+    fn unclosed(&self, open: &[Open]) -> Option<Unpaired> {
+        let (last, outer) = open.split_last()?;
+        let error = unclosed(self.tokens[last.at], self.source);
+        Some(self.row_mistake(last.at, outer, Some(error)))
     }
 
-    fn brackets(&self, open: &[Open]) -> Vec<Token> {
-        open.iter().map(|open| self.tokens[open.at]).collect()
-    }
-
-    fn row_mistake(&self, at: usize, open: &[Open], error: SyntaxError) -> Unpaired {
-        let start = self.source[..index(self.tokens[at].start)]
-            .rfind('\n')
-            .map_or(0, |newline| newline + 1);
-        let explained = start..=self.row_end_offset(at);
+    fn row_mistake(&self, at: usize, open: &[Open], error: Option<SyntaxError>) -> Unpaired {
+        let from = index(self.tokens[at].start);
+        let start = self.source[..from].rfind('\n').map_or(0, |i| i + 1);
+        let end = self.source[from..]
+            .find('\n')
+            .map_or(self.source.len(), |i| from + i);
+        let around = open.iter().map(|o| self.tokens[o.at].span()).collect();
         Unpaired {
             at,
-            mistake: Some(Mistake { error, explained }),
-            around: self.brackets(open),
+            error,
+            explained: start..=end,
+            around,
         }
-    }
-
-    fn row_end_offset(&self, at: usize) -> usize {
-        let start = index(self.tokens[at].start);
-        self.source[start..]
-            .find('\n')
-            .map_or(self.source.len(), |length| start + length)
     }
 
     /// Whether the row that begins at `at` is indented as if a bracket that is
@@ -251,10 +189,10 @@ impl Code<'_> {
         };
         let kind = self.kind_at(at);
         if kind.is_closing() {
-            innermost.indentation > indentation
-                && outer.iter().any(|outer| {
-                    outer.indentation == indentation && pairs(self.kind_at(outer.at), kind)
-                })
+            innermost.indent > indentation
+                && outer
+                    .iter()
+                    .any(|outer| outer.indent == indentation && pairs(self.kind_at(outer.at), kind))
         } else {
             indentation == 0 && self.begins_definition(at)
         }
@@ -287,13 +225,13 @@ impl Code<'_> {
     fn begins_definition(&self, at: usize) -> bool {
         match self.kind_at(at) {
             Kind::KwExpect | Kind::KwImport | Kind::KwExport => true,
-            kind if kind.is_name() => {
-                matches!(
-                    self.kind_at(at + 1),
-                    Kind::Colon | Kind::Eq | Kind::CallParen
-                )
+            kind => {
+                kind.is_name()
+                    && matches!(
+                        self.kind_at(at + 1),
+                        Kind::Colon | Kind::Eq | Kind::CallParen
+                    )
             }
-            _ => false,
         }
     }
 
@@ -315,7 +253,7 @@ impl Code<'_> {
         );
         (needs_body && self.column(head) == outer).then(|| {
             let message = token_errors::unopened_body(last.text(self.source));
-            self.row_mistake(body - 1, open, SyntaxError::new(last.span(), message))
+            self.row_mistake(body - 1, open, Some(SyntaxError::new(last.span(), message)))
         })
     }
 
@@ -335,17 +273,11 @@ const fn pairs(open: Kind, close: Kind) -> bool {
 /// Whether a row that begins with a token of `kind`, such as `+`, continues the
 /// row above it.
 fn continues_value(kind: Kind) -> bool {
+    use Kind::{Arrow, Comma, Dot, Eq, KwElse, KwIf, KwThen, Question};
     kind.is_closing()
         || operators::level(kind).is_some()
         || matches!(
             kind,
-            Kind::Dot
-                | Kind::Comma
-                | Kind::Question
-                | Kind::KwIf
-                | Kind::KwThen
-                | Kind::KwElse
-                | Kind::Arrow
-                | Kind::Eq
+            Dot | Comma | Question | KwIf | KwThen | KwElse | Arrow | Eq
         )
 }

@@ -7,7 +7,7 @@ use super::definitions::RowKind;
 use super::fixes::Fix;
 use crate::diagnostic::{Advised, Message};
 
-include!(concat!(env!("OUT_DIR"), "/foreign.rs"));
+pub use super::catalog::foreign::*;
 
 /// `//`, `/*` or `--`, where a comment begins.
 pub fn comment_mark(mark: &str) -> Message {
@@ -67,17 +67,6 @@ pub fn condition_without_then(found: &str, chosen: Chosen<'_>) -> Message {
     }
 }
 
-/// `value is pattern then result`, whose arms have no parentheses.
-pub fn arms_without_parentheses(test: Option<&str>) -> Message {
-    let error = Message::new("these arms need parentheses");
-    match test {
-        Some(value) => error.help(format!(
-            "write them after `is`: `{value} is (pattern then result …)`"
-        )),
-        None => error.help("write them after `is`: `value is (pattern then result …)`"),
-    }
-}
-
 /// The position of a comma after an arm's result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmComma {
@@ -90,35 +79,6 @@ pub fn arm_with_comma(comma: ArmComma) -> Message {
         ArmComma::EndsLine => "remove the comma",
         ArmComma::BeforeArm => "remove the comma, and write each arm on its own line",
     })
-}
-
-// Imports and exports.
-
-/// `import {a, b}`, or `import {a, b} from module`.
-pub fn import_without_module(module: Option<&str>, names: Option<&str>) -> Message {
-    let (module, names) = (module.unwrap_or("…"), names.unwrap_or("…"));
-    Message::new("this import needs its module before the braces")
-        .help(format!("write `import {module} {{{names}}}`"))
-}
-
-/// `import "module.fn"`.
-pub fn import_of_string(module: Option<&str>) -> Message {
-    let error = Message::new("this import needs a module's name, not a string");
-    match module {
-        Some(module) => error.help(format!("write `import {module} {{…}}`")),
-        None => error.help("write its name without quotes: `import … {…}`"),
-    }
-}
-
-/// `import ./module` or `import package/module`. `module` is the path with
-/// dots.
-pub fn import_of_path(module: Option<&str>, names: Option<&str>) -> Message {
-    let names = names.unwrap_or("…");
-    let error = Message::new("this import needs a module's name, not a path");
-    match module {
-        Some(module) => error.help(format!("write `import {module} {{{names}}}`")),
-        None => error.help("write a `.` between its names: `import package.module {…}`"),
-    }
 }
 
 // Definitions and bindings.
@@ -139,17 +99,6 @@ pub fn parameters_without_parentheses(
 
 // Types.
 
-/// `List<a>`, `List[a]` or `List a`.
-pub fn type_arguments_without_parentheses(name: &str, written: Option<&str>) -> Message {
-    let error = Message::new(format!(
-        "type `{name}` needs parentheses around its arguments"
-    ));
-    match written {
-        Some(written) => error.help(format!("write `{written}`")),
-        None => error.help(format!("write `{name}(…)`")),
-    }
-}
-
 /// `[A, *Other]` or `{x: A, *other}`.
 pub fn row_with_named_rest(row: RowKind, rest: &str) -> Message {
     let (noun, members) = (row.noun(), row.members());
@@ -158,57 +107,7 @@ pub fn row_with_named_rest(row: RowKind, rest: &str) -> Message {
     ))
 }
 
-// Calls and lambdas.
-
-/// `f (x)`.
-pub fn space_before_parenthesis(written: Option<&str>, name: &str) -> Message {
-    let error = Message::new("this `(` cannot have a space before it");
-    match written {
-        Some(written) => error.help(format!("remove the space: `{written}`")),
-        None => error.help(format!("remove the space: `{name}(…)`")),
-    }
-}
-
-/// `Tag(x: a)`, where the tag takes a record.
-pub fn named_field_of_tag(name: &str, call: Option<&str>) -> Message {
-    let error = Message::new(format!("this argument cannot be named `{name}`"));
-    match call {
-        Some(call) => error.help(format!("write a record: `{call}`")),
-        None => error.help("write a record: `{…}`"),
-    }
-}
-
-/// `f(name: a)` or `f(name = a)`. `call` is the call without the names.
-pub fn named_argument(name: &str, call: Option<&str>) -> Message {
-    let error = Message::new(format!("this argument cannot be named `{name}`"));
-    match call {
-        Some(call) => error.help(format!("write only the values, in order: `{call}`")),
-        None => error.help("write only its value"),
-    }
-}
-
-/// `|x| name = …`, where the value reads `name`. `fold` is the whole line,
-/// rewritten to call `fold`.
-pub fn lambda_changes_name(name: &str, fold: Option<&str>) -> Message {
-    let error = Message::new(format!("this lambda cannot change `{name}`"));
-    match fold {
-        Some(fold) => error.help(format!("bind it again with `fold`: `{fold}`")),
-        None => error.help(format!(
-            "bind it again with `fold`: `{name} = xs.fold({name}, |{name}, x| …)`"
-        )),
-    }
-}
-
 // Strings, lists, tuples and records.
-
-/// `f"text {name}"`. `written` is the string with Faun's `${name}`.
-pub fn string_with_prefix(written: Option<&str>) -> Message {
-    let error = Message::new("this string cannot have an `f` before it");
-    match written {
-        Some(written) => error.help(format!("write a value as `${{…}}`: `{written}`")),
-        None => error.help("remove the `f`, and write a value as `${…}`"),
-    }
-}
 
 /// The code between the brackets of `value[…]`.
 #[derive(Clone, Copy, Debug)]
@@ -325,36 +224,5 @@ pub fn position_pattern(position: &str) -> (&'static str, &'static str) {
         "1" => ("(_, second)", "second"),
         "2" => ("(_, _, third)", "third"),
         _ => ("(…)", "…"),
-    }
-}
-
-/// `[...xs]`, `[..xs]` or `{...record}`. `written` is the same code with a `*`.
-pub fn copy_with_dots(dots: &str, written: Option<&str>) -> Message {
-    let error = Message::new(format!("this copy needs `*`, not `{dots}`"));
-    match written {
-        Some(written) => error.help(format!("write `{written}`")),
-        None => error.help(format!("write `*` in place of `{dots}`")),
-    }
-}
-
-/// `{"key": value}` or `{1: value}`. `fields` is a record with the keys as
-/// field names, or `None` if they cannot be names.
-pub fn record_with_keys(key: &str, entries: Option<&str>, fields: Option<&str>) -> Message {
-    let error = Message::new(format!("this field cannot be named `{key}`"));
-    let entries = entries.unwrap_or("(…, …)");
-    match fields {
-        Some(fields) => error.help(format!(
-            "build a map: `Map.of_list([{entries}])`, or name the fields of a record: `{{{fields}}}`"
-        )),
-        None => error.help(format!("build a map: `Map.of_list([{entries}])`")),
-    }
-}
-
-/// `+a` or `&a`.
-pub fn sign_without_value(sign: &str, operand: Option<&str>) -> Message {
-    let error = Message::new(format!("this `{sign}` has no value before it"));
-    match operand {
-        Some(operand) => error.help(format!("remove the `{sign}`: `{operand}`")),
-        None => error.help(format!("remove the `{sign}`")),
     }
 }

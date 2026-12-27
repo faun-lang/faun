@@ -2,7 +2,7 @@
 
 use crate::diagnostic::{Advised, Message};
 
-include!(concat!(env!("OUT_DIR"), "/literals.rs"));
+pub use super::catalog::literals::*;
 
 pub fn unknown_escape(escaped: char) -> Message {
     unlisted_escape(escaped).help(r"write `\\` for a backslash")
@@ -33,26 +33,6 @@ pub fn backslash_character() -> Message {
     unclosed_character()
         .note(r"`\'` is a quote, not a backslash")
         .help(r"write a backslash as `'\\'`")
-}
-
-/// `limit` applies to both signs.
-pub fn exponent_outside_limit(limit: u32) -> Message {
-    Message::new(format!("this exponent is outside ±{limit}"))
-        .note("a float that far from 1 rounds to zero or infinity")
-}
-
-pub fn number_with_character(wrong: char) -> Message {
-    Message::new(format!("this number cannot contain `{wrong}`"))
-        .note("a number is written in base 10, in base 16 after `0x`, or in base 2 after `0b`")
-}
-
-/// `0x1.8`, which is `decimal` in base 10.
-pub fn decimal_in_another_base(decimal: Option<&str>) -> Message {
-    let error = Message::new("this number cannot contain `.`");
-    match decimal {
-        Some(decimal) => error.help(format!("write a decimal in base 10: `{decimal}`")),
-        None => error.help("write a decimal in base 10"),
-    }
 }
 
 /// A quote that ends a string too early, as in `"a "b" c"`. `is_in_braces` is

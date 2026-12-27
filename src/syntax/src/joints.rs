@@ -65,15 +65,12 @@ impl Joints {
         tokens: &[Token],
         source: &str,
     ) -> SyntaxError {
-        if error.late == Some(LateCheck::Depth) {
-            return error;
-        }
         // The error is at the `let` of `let x = 1`, and the joint is at the `x`,
         // so the search has to go past the error.
-        let last = if error.late == Some(LateCheck::DiscardedValue) {
-            reached.start
-        } else {
-            error.span.start
+        let last = match error.late {
+            Some(LateCheck::Depth) => return error,
+            Some(LateCheck::DiscardedValue) => reached.start,
+            _ => error.span.start,
         };
         let after = tokens.partition_point(|token| token.start <= last);
         let at = after.saturating_sub(1);
@@ -81,11 +78,11 @@ impl Joints {
             return error;
         }
         let row = row_start(tokens, source, at);
-        let from = self.0.partition_point(|joint| joint.at <= row);
+        let from = self.0.partition_point(|j| j.at <= row);
         self.0[from..]
             .iter()
-            .take_while(|joint| joint.at < after)
-            .filter(|joint| !joint.is_meant)
+            .take_while(|j| j.at < after)
+            .filter(|j| !j.is_meant)
             .find_map(|joint| joint.mistake(&error, tokens, source))
             .unwrap_or(error)
     }
@@ -111,11 +108,7 @@ impl Joints {
 impl Joint {
     fn mistake(&self, error: &SyntaxError, tokens: &[Token], source: &str) -> Option<SyntaxError> {
         let unexpected = Unexpected {
-            code: Code {
-                tokens,
-                source,
-                line: self.line,
-            },
+            code: Code::new(tokens, source, self.line),
             at: self.at,
             expected: &["a new line"],
         };

@@ -2,7 +2,7 @@
 //! `f"a {b}"` of Python.
 
 use super::records::is_field_name;
-use super::{Kind, Part, Span, SyntaxError, Unexpected, index};
+use super::{Kind, Part, Span, SyntaxError, Unexpected, index, require};
 use crate::lex::Kind::{Ident, KwImport, Number, StrEnd, StrStart};
 use crate::literal::decode_text;
 use faun_diagnostics::syntax::{foreign, literals};
@@ -13,29 +13,26 @@ impl Unexpected<'_> {
             let is_code = kind.is_name() || matches!(kind, Number | StrStart);
             return is_code.then(|| self.code_after_string()).flatten();
         }
-        if kind != StrStart {
-            return None;
-        }
+        require(kind == StrStart)?;
         if self.kind(-1) == Ident && self.text(-1) == "f" && self.touches_previous() {
-            let string = self.code.group(self.at).and_then(Part::shown);
+            let string = self.group(self.at).and_then(Part::shown);
             let written = string.and_then(with_interpolations);
             return Some(self.error_at(-1, -1, foreign::string_with_prefix(written.as_deref())));
         }
-        let is_imported =
-            self.at == self.code.line + 1 && self.code.kind_at(self.code.line) == KwImport;
+        let is_imported = self.at == self.line + 1 && self.kind_at(self.line) == KwImport;
         is_imported.then(|| self.import_of_string())
     }
 
     /// Explains `"a "b" c"`, whose `b` is the token.
     fn code_after_string(&self) -> Option<SyntaxError> {
         let end = self.at - 1;
-        let start = self.code.opening_of(end)?;
-        let string = self.code.part(start..end + 1).span()?;
-        let text = string.text(self.code.source);
+        let start = self.opening_of(end)?;
+        let string = self.part(start..end + 1).span()?;
+        let text = string.text(self.source);
         // A closing quote is missing somewhere above, so this string began at
         // the quote that was meant to end the next one.
         if text.contains('\n') {
-            let quote = self.code.tokens[start].span();
+            let quote = self.tokens[start].span();
             return Some(SyntaxError::new(quote, literals::unclosed_string()));
         }
         let is_in_braces = text.rfind('{') > text.rfind('}');
@@ -44,16 +41,15 @@ impl Unexpected<'_> {
 
     pub(super) fn unterminated_string(&self) -> SyntaxError {
         let quote = (0..self.at)
-            .rev()
-            .find(|&at| self.code.kind_at(at) == StrStart)
+            .rfind(|&at| self.kind_at(at) == StrStart)
             .unwrap_or(self.at);
-        SyntaxError::new(self.code.tokens[quote].span(), literals::unclosed_string())
+        SyntaxError::new(self.tokens[quote].span(), literals::unclosed_string())
     }
 
     /// Explains `'`, `''`, `'ab'`, `'\'` and `'\q'`.
     pub(super) fn unreadable_character(&self) -> SyntaxError {
-        let start = index(self.code.tokens[self.at].start);
-        let row = self.code.source[start..].lines().next().unwrap_or_default();
+        let start = index(self.tokens[self.at].start);
+        let row = self.source[start..].lines().next().unwrap_or_default();
         let Some(length) = closing_quote(&row[1..]) else {
             return self.here(literals::unclosed_character());
         };
@@ -96,9 +92,7 @@ fn with_interpolations(string: &str) -> Option<String> {
     for part in parts {
         let (name, _) = part.split_once('}')?;
         let is_path = !name.is_empty() && name.split('.').all(is_field_name);
-        if !is_path {
-            return None;
-        }
+        require(is_path)?;
         written.push_str("${");
         written.push_str(part);
     }

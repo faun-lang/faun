@@ -1,7 +1,7 @@
 //! Explains numbers that are written as in other languages, such as `.5`,
 //! `1_000` and `5u8`.
 
-use super::{Kind, Message, SyntaxError, Unexpected};
+use super::{Kind, Message, SyntaxError, Unexpected, require};
 use faun_diagnostics::syntax::expressions::{self, Member};
 use faun_diagnostics::syntax::literals;
 
@@ -15,11 +15,9 @@ const NUMBER_TYPES: [&str; 20] = [
 impl Unexpected<'_> {
     /// Explains `.5`, and `.name` that isn't an argument.
     pub(super) fn misplaced_dot(&self) -> Option<SyntaxError> {
-        if self.kind(0) != Kind::Dot || self.follows_operand() {
-            return None;
-        }
+        require(self.kind(0) == Kind::Dot && !self.follows_operand())?;
         let name = self.text(1);
-        let message = if self.code.touches_next(self.at) && self.kind(1) == Kind::Number {
+        let message = if self.touches_next(self.at) && self.kind(1) == Kind::Number {
             literals::decimal_needs_whole(name)
         } else if !self.kind(1).is_name() {
             return None;
@@ -34,10 +32,8 @@ impl Unexpected<'_> {
     /// Explains `1.` without digits after it. In `1.max(2)`, the `max` is a
     /// method.
     pub(super) fn unfinished_decimal(&self) -> Option<SyntaxError> {
-        let is_member = self.kind(0).is_name() && !self.code.begins_row(self.at);
-        if is_member || !self.follows_number_and_dot() {
-            return None;
-        }
+        let is_member = self.kind(0).is_name() && !self.begins_row(self.at);
+        require(!is_member && self.follows_number_and_dot())?;
         let digits = self.text(-2);
         let message = if has_radix(digits) {
             literals::decimal_in_another_base(decimal_of(digits, "").as_deref())
@@ -64,7 +60,7 @@ impl Unexpected<'_> {
     fn follows_number_and_dot(&self) -> bool {
         self.kind(-1) == Kind::Dot
             && self.kind(-2) == Kind::Number
-            && self.code.touches_next(self.at - 2)
+            && self.touches_next(self.at - 2)
     }
 }
 
