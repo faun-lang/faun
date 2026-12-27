@@ -90,10 +90,10 @@ impl Simplify<'_> {
         limit: ValueId,
         sum: ValueId,
     ) -> Option<ValueId> {
-        if self.legalized
-            || self.uses[sum.index()] != 1
-            || self.wrote.source.class(sum) != Class::Natural
-        {
+        // A second use can be the conversion in the arm where the sum fits.
+        // Simplifying that conversion will drop its use of the natural sum.
+        let source = self.wrote.source;
+        if self.legalized || source.class(sum) != Class::Natural {
             return None;
         }
         let Op::Binary {
@@ -111,9 +111,8 @@ impl Simplify<'_> {
             let Op::Convert { value } = self.wrote.op(operand)? else {
                 return None;
             };
-            self.wrote
-                .source
-                .fits(self.wrote.source.class(value), Class::fixed(64))
+            let class = source.class(value);
+            (class == Class::Word || source.fits(class, Class::fixed(64)))
                 .then(|| rebuild.value(value))
         };
         let (left, right) = (bounded(left)?, bounded(right)?);

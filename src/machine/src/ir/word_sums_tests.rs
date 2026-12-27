@@ -11,7 +11,7 @@ fn opaque(b: &mut Builder, value: u64) -> ValueId {
 /// What a program does with a sum beside comparing it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
-    Overflow,
+    Saturated,
     Compared,
     Kept,
 }
@@ -31,9 +31,15 @@ fn compared(
         });
         let limit = limit(b);
         let sum = b.binary(Binary::Add, first, second);
-        if reading == Reading::Overflow {
+        if reading == Reading::Saturated {
             let overflow = b.compare(Relation::Less, limit, sum);
-            b.ret(&[overflow]);
+            let value = b.if_one(
+                overflow,
+                Class::Word,
+                |b| b.constant(Class::Word, u64::MAX),
+                |b| b.convert(Class::Word, sum),
+            );
+            b.ret(&[value]);
             return;
         }
         let mut answers = vec![
@@ -74,7 +80,7 @@ fn compares_a_sum_with_the_largest_word() {
         [max, max],
         [1 << 63, 1 << 63],
     ] {
-        let p = compared(addends, largest, Reading::Overflow);
+        let p = compared(addends, largest, Reading::Saturated);
         let test = optimize(&p, 64);
         validate(&test).unwrap();
         assert!(
