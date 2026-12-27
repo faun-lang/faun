@@ -31,6 +31,9 @@ pub(crate) fn report(key: Option<&str>) -> Result<(), String> {
             e.op,
             e.body
         );
+        if let Some(length) = e.op.and_then(Op::length) {
+            println!("result length {length:?}");
+        }
     } else {
         let compiled = STANDARD
             .iter()
@@ -48,4 +51,21 @@ pub(crate) fn report(key: Option<&str>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn all_definitions_are_addressable() {
+    for row in STANDARD {
+        let (owner, name) = row.key().rsplit_once('.').unwrap();
+        assert!(std::ptr::eq(lookup(owner, name).unwrap(), row));
+        if row.clauses == 0 {
+            assert!(row.op.is_none() && row.body.is_empty());
+        }
+        if !row.body.is_empty() {
+            assert!(row.pure && row.callbacks == 0 && row.clauses == 1);
+        }
+    }
+    assert!(lookup("List", "does_not_exist").is_none());
+    assert_eq!(lookup("List", "map").unwrap().op, Some(Op::Map));
+    assert_eq!(lookup("Nat", "times").unwrap().op, Some(Op::Times));
 }

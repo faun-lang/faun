@@ -79,6 +79,7 @@ struct Front<'a, 's, const DIRECT: bool> {
     fuse: bool,
     flags: u128,
     pairs: Vec<(Value, Value)>,
+    bounds: FxHashMap<usize, usize>, // numeric list SSA value to its length
     facts: Vec<Option<tree::Fact>>,
     lengths: Vec<Option<Length>>,
     folds: reduce::Folds,
@@ -113,6 +114,7 @@ pub(super) fn check<const DIRECT: bool>(
         data,
         flags: 0,
         pairs: vec![],
+        bounds: FxHashMap::default(),
         fuse: data.is_some() && std::env::var_os("TINY_MATERIALIZE").is_none(),
         facts: vec![],
         lengths: vec![],
@@ -299,6 +301,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         self.frame = Frame::new(file, d.start + 2, id, self.locals.len(), arity);
         if DIRECT {
             self.pairs.clear();
+            self.bounds.clear();
             self.ssa.begin(arity);
         }
         let start = self.out.exprs.len();

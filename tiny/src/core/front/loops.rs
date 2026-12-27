@@ -4,7 +4,7 @@ use crate::check::{BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, PAIR, RANGE, U6
 use crate::native::{ARG_NAT, REPEAT};
 use crate::{
     Bin, Inst,
-    facts::{Op, Op::*},
+    facts::{Length, Op, Op::*},
     standard,
 };
 use faun_syntax::lex::Kind::{Bar, CallParen, Comma, Dot, EffectIdent, Ident, RParen, TypeIdent};
@@ -53,7 +53,18 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         } else {
             (REPEAT_WORD, list_of(ty)?)
         };
-        Some((self.ssa.bind(Inst::Call(fun, vec![v, n])), out))
+        let list = self.ssa.bind(Inst::Call(fun, vec![v, n]));
+        if out != FLAGS {
+            self.bounds.insert(list, n);
+        }
+        Some((list, out))
+    }
+
+    fn bound(&mut self, list: usize) -> usize {
+        self.bounds
+            .get(&list)
+            .copied()
+            .unwrap_or_else(|| self.ssa.bind(Inst::Length(list)))
     }
 
     fn sequence_op(&mut self) -> Option<Op> {
@@ -74,7 +85,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let mut bound = if matches!(t, RANGE | INT) {
             v
         } else {
-            self.ssa.bind(Inst::Length(v))
+            self.bound(v)
         };
 
         let indexed = op == WithIndex;
@@ -138,7 +149,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     return None;
                 }
                 other = Some((p, item(u)?));
-                let n = self.ssa.bind(Inst::Length(p));
+                let n = self.bound(p);
                 let test = self.ssa.bind(Inst::Binary(Bin::Lt, n, bound));
                 bound = self.ssa.branch(test, |_, yes| if yes { n } else { bound });
                 (zero, INT)
@@ -148,11 +159,13 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             All | Any => (self.ssa.bind(Inst::Num(i64::from(op == All))), BOOL),
             _ => return None,
         };
-        let output = matches!(
-            op,
-            Map | KeepIf | Map2 | FlatMap | RunningFold | MapWithState
-        )
-        .then(|| self.ssa.bind(Inst::Call(ARRAY, vec![zero, bound])));
+        let output = op.length().map(|length| {
+            let dst = self.ssa.bind(Inst::Call(ARRAY, vec![zero, bound]));
+            if matches!(length, Length::Input | Length::Minimum) {
+                self.bounds.insert(dst, bound);
+            }
+            dst
+        });
         if matches!(op, RunningFold | MapWithState) && init.1 == PAIR {
             return None;
         }
@@ -210,6 +223,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
             let list = list_of(self.types.root(x.1))?;
             if let Some((test, yes)) = keep {
+                // A fused predicate invalidates the length of an earlier map.
+                self.bounds.remove(&dst);
                 self.ssa.bind(Inst::Store(dst, acc.0, x.0));
                 let one = self.ssa.bind(Inst::Num(1));
                 let len = self.ssa.bind(Inst::Binary(Bin::Add, acc.0, one));

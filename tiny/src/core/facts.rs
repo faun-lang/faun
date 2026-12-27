@@ -48,3 +48,25 @@ pub(crate) enum Step {
     Subtract,
     Choose,
 }
+
+// The list component of a traversal result. A filter may shorten a
+// fused chain. Flattening has an input-sized temporary, then a new list.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Length {
+    Input,
+    Minimum,
+    AtMostInput,
+    SumOfLengths,
+}
+
+impl Op {
+    pub(crate) fn length(self) -> Option<Length> {
+        match self {
+            Self::Map | Self::RunningFold | Self::MapWithState => Some(Length::Input),
+            Self::Map2 => Some(Length::Minimum),
+            Self::KeepIf => Some(Length::AtMostInput),
+            Self::FlatMap => Some(Length::SumOfLengths),
+            _ => None,
+        }
+    }
+}
