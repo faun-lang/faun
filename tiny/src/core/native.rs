@@ -10,8 +10,9 @@ use crate::{Bin, End, Inst, Ssa, wide};
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
 
-// Call targets reserved for the entries in host.s, in table order.
-pub(crate) const ARG_NAT: usize = usize::MAX - 32;
+// The last 256 function numbers refer to the tables in host.s and heap.s.
+pub(crate) const ARG_NAT: usize = 0xffff_ff00;
+const HEAP: usize = ARG_NAT + 128;
 pub(crate) const PRINT_NAT: usize = ARG_NAT + 1;
 pub(crate) const PRINT_INT: usize = ARG_NAT + 2;
 pub(crate) const PRINT_TEXT: usize = ARG_NAT + 3;
@@ -27,9 +28,8 @@ pub(crate) const PRINT_FIXED: usize = ARG_NAT + 9;
 #[derive(Default)]
 pub(crate) struct Code {
     out: Vec<u8>,
-    starts: Vec<usize>,
-    calls: Vec<(usize, usize)>,
-    heap: Vec<(usize, usize)>,
+    starts: Vec<u32>,
+    calls: Vec<u32>,
     labels: Vec<usize>,
     links: Vec<(usize, usize)>,
     returns: Vec<bool>,
@@ -48,12 +48,8 @@ fn patch(out: &mut [u8], at: usize, target: usize) {
     out[at..at + 4].copy_from_slice(&delta.to_le_bytes()[..4]);
 }
 
-fn offset(table: &[u8], index: usize) -> usize {
-    let start = 4 * index;
-    usize::try_from(u32::from_le_bytes(
-        table[start..start + 4].try_into().unwrap(),
-    ))
-    .unwrap()
+fn word(bytes: &[u8], at: usize) -> usize {
+    wide(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()))
 }
 
 fn field_offset(index: usize) -> u8 {
@@ -84,7 +80,7 @@ impl Code {
         if self.starts.len() <= id {
             self.starts.resize(id + 1, 0);
         }
-        self.starts[id] = self.out.len();
+        self.starts[id] = self.out.len().try_into().unwrap();
         self.xmm.clear();
         self.induction = 0;
         if matches!(f.arity, 1 | 3) && self.carry(id, f).is_some() {
@@ -103,28 +99,29 @@ impl Code {
     }
 
     pub(crate) fn finish(mut self) -> Vec<u8> {
+        const HOST_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host.bin"));
+        const HEAP_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/heap.bin"));
         let mut host = None;
-        for (at, target) in self.calls {
+        let mut heap = None;
+        for at in self.calls {
+            let at = wide(at);
+            let target = word(&self.out, at);
             let address = if target < ARG_NAT {
-                self.starts[target]
+                wide(self.starts[target])
             } else {
-                let helpers = include_bytes!(concat!(env!("OUT_DIR"), "/host.bin"));
-                let base = host.get_or_insert_with(|| {
-                    let start = self.out.len();
-                    self.out.extend(helpers);
+                let (pos, code, first, skip) = if target < HEAP {
+                    (&mut host, HOST_CODE, ARG_NAT, 0)
+                } else {
+                    (&mut heap, HEAP_CODE, HEAP, 16)
+                };
+                let base = pos.get_or_insert_with(|| {
+                    let start = self.out.len() - skip;
+                    self.out.extend_from_slice(&code[skip..]);
                     start
                 });
-                *base + offset(helpers, target - ARG_NAT)
+                *base + word(code, 4 * (target - first))
             };
             patch(&mut self.out, at, address);
-        }
-        if !self.heap.is_empty() {
-            let helpers = include_bytes!(concat!(env!("OUT_DIR"), "/heap.bin"));
-            let base = self.out.len();
-            for (at, op) in self.heap {
-                patch(&mut self.out, at, base + offset(helpers, op) - 16);
-            }
-            self.out.extend_from_slice(&helpers[16..]);
         }
         // Keep literal lists in the read-only image. Each LEA points to the
         // length word, so passing a list takes one register.
@@ -143,13 +140,8 @@ impl Code {
         self.out
     }
 
-    fn helper(&mut self, op: usize) {
-        self.heap.push((self.out.len() + 1, op));
-        self.out.extend([0xe8, 0, 0, 0, 0]);
-    }
-
     fn alloc(&mut self, fields: &[usize], mask: u8) {
-        self.helper(0);
+        self.external(0xe8, HEAP);
         self.out.extend([0x49, 0x89, 0xc6]); // r14 = cell
         self.out.extend([0x48, 0xc7, 0x00, 1, 0, 0, 0]); // one reference
         self.out.extend([0xc6, 0x40, 4, mask]);
@@ -161,16 +153,16 @@ impl Code {
     }
 
     fn external(&mut self, opcode: u8, target: usize) {
-        // Callees have usually been emitted already. Keep only forward references.
+        // Store an unresolved target directly in the displacement until patching.
         let at = self.out.len() + 1;
-        let target = match self.starts.get(target) {
-            Some(&start) if start != 0 => start,
+        let delta = match self.starts.get(target) {
+            Some(&start) if start != 0 => wide(start).wrapping_sub(at + 4),
             _ => {
-                self.calls.push((at, target));
-                0
+                self.calls.push(at.try_into().unwrap());
+                target
             }
         };
-        let [a, b, c, d, ..] = target.wrapping_sub(at + 4).to_le_bytes();
+        let [a, b, c, d, ..] = delta.to_le_bytes();
         self.out.extend([opcode, a, b, c, d]);
     }
 
@@ -285,7 +277,7 @@ impl Code {
                 match inst {
                     Inst::Retain(v) | Inst::Release(v) | Inst::Recycle(v) => {
                         self.slot(0x8b, *v);
-                        self.helper(inst.operation());
+                        self.external(0xe8, HEAP + inst.operation());
                         self.rax = None;
                         continue;
                     }
