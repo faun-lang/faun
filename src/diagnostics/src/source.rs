@@ -38,6 +38,7 @@ impl Span {
     ///
     /// Panics if the span did not come from `source`.
     #[must_use]
+    #[inline]
     pub fn text(self, source: &str) -> &str {
         let start = usize::try_from(self.start).expect("u32 fits usize");
         let end = usize::try_from(self.end).expect("u32 fits usize");

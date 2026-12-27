@@ -157,6 +157,7 @@ impl Token {
     }
 
     #[must_use]
+    #[inline]
     pub fn text(self, source: &str) -> &str {
         self.span().text(source)
     }
