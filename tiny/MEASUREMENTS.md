@@ -1,5 +1,110 @@
 # Native benchmark measurements
 
+## Text, stdin and word operations
+
+At `db4b8e6ad`, **20 of 81 unchanged roots** compiled and passed
+368 output comparisons with stock. The previous branch at `7a1c57d5a`
+built 13 roots. Four new programs read stdin. Run Length, Edit Distance
+and Sudoku transform lines. Shortest Path reads the whole input as bytes.
+CRC32, SHA-256 and BLAKE3 use the new word operations and list traversals.
+
+The benchmark checkout was `88f7d1bce`. We used the same separate
+stock build from main at `8035d5461`, Rust 1.99.1 and locked release
+builds on Linux x86-64. Run [benchmarks.py](benchmarks.py) with
+`--census` to check all roots and with `--runs 9` for the comparisons
+and timings. The harness checks each program's saved answer and compares
+additional inputs with stock. It generates stdin with the benchmark
+repository's own generators. In a separate run, Run Length and Edit
+Distance each matched stock at full size on two million lines. We did
+not test the other five additions at full size.
+
+### Cold compilation
+
+On the ten programs shared with the recovery, we shuffled the three
+compilers for each trial. We discarded one warm-up trial and kept 61
+per program. The table gives the median of the ten program medians.
+The pooled column takes the median of all 610 builds per compiler.
+Each build used a fresh process and output directory on one logical CPU.
+The OS page cache stayed warm. Every executable ran outside the build
+timer and produced the expected answer.
+
+| Revision | Median ms | Pooled ms | Physical lines | Release bytes |
+|---|---:|---:|---:|---:|
+| Recovered `0257056c4` | 1.194 | 1.196 | 8,814 | 2,530,736 |
+| Previous `7a1c57d5a` | 1.181 | 1.186 | 9,169 | 2,563,592 |
+| Current `db4b8e6ad` | 1.075 | 1.068 | 10,132 | 2,552,472 |
+
+The current compiler took 9% less time than the previous branch and
+10% less than the recovery. A repeat with another shuffle gave
+1.300 ms for the recovery, 1.317 ms for the previous branch and
+1.143 ms for the current compiler.
+
+The standalone syntax build no longer
+pulls in `libm`. The catalogue stores lookup keys together and indexes
+one table of lambda spans. Physical lines grew by 963 using the count
+below, including 276 in the host assembly.
+
+Across all 20 roots, nine fresh trials per program gave **1.210 ms
+for tiny and 35.694 ms for stock**, taking the median of program
+medians. Stock received a fresh cache directory for each build.
+The programs ranged from 0.998 to 1.867 ms for tiny and 22.340 to
+73.164 ms for stock. Generated code can still be slow. At check size
+Sudoku took 52.8 ms to run against 1.3 ms for stock and BLAKE3 took
+619 ms against 17.9 ms.
+
+### Generated workloads
+
+[throughput.py](throughput.py) ran the same three builds in shuffled
+order for 31 trials. Each row shows median wall milliseconds and the
+current rate in thousands of physical lines per second. Pass the
+recovered binary as the first `--baseline` and the previous branch as
+the second. Run once with no workload switch and once each with
+`--callbacks`, `--bindings` and `--lambdas`.
+
+| Workload | Lines | Previous | Recovered | Current | kLOC/s |
+|---|---:|---:|---:|---:|---:|
+| Scalar | 8,192 | 7.45 | 7.51 | 7.36 | 1,113 |
+| Scalar with signatures | 16,383 | 8.35 | 8.12 | 8.10 | 2,022 |
+| Tree | 16,385 | 10.96 | 11.50 | 10.97 | 1,494 |
+| Tree with signatures | 24,576 | 12.36 | 12.40 | 11.76 | 2,089 |
+| Named callbacks | 16,384 | 14.25 | 14.19 | 14.22 | 1,152 |
+| Named callbacks with signatures | 24,575 | 16.76 | 15.53 | 15.94 | 1,542 |
+| Local bindings | 8,192 | 10.38 | 10.57 | 10.39 | 788 |
+| Local bindings with signatures | 16,383 | 11.70 | 12.04 | 11.54 | 1,419 |
+| Capturing lambdas | 8,193 | 8.21 | 8.46 | 8.28 | 989 |
+| Capturing lambdas with signatures | 16,384 | 9.63 | 9.66 | 9.82 | 1,668 |
+
+Signature lines count toward the rate. Excluding them, the declared
+local binding case reached 710 kLOC/s and the declared capturing lambda
+case reached 834 kLOC/s. The small-program speedup did not carry over
+to every generated workload. Bodies still get read per specialization.
+
+### Correctness and limits
+
+All 70 Rust tests passed. Syntax counts matched on all 404 files.
+The separate audit of 181,530 token edits rejected all 160,571 edits
+that failed the full parser and emitted the same 4,119 programs as
+the previous revision. The semantic, list, recognition, natural,
+core, fusion, ADT and text suites passed. The semantic checks also
+passed with optional recognition disabled. Renaming 70 library methods
+in a private rebuild preserved all 20 images byte for byte. The checks
+for changes to method bodies and helper dependencies passed.
+
+[Text tests](text.py) compare stdout, stderr and exit status on raw
+bytes, malformed UTF-8, CRLF across buffer boundaries, long lines and
+a final line without a newline. One test exposed a wrong answer during
+development. Updating an array of three letters changed a string to
+`baa` when it should have stayed `aaa`. The ownership pass now treats
+both inputs to ASCII conversion as shared because it can return either.
+
+Of the remaining 61 roots, 13 first stop at more host I/O operations,
+including `fold_lines!`, `read_text!` and `print_lines!`. Ten stop at
+signatures and six at imports. These are first failures. Several
+programs also need nested collections, additional record layouts or
+more general pattern matching. Bytes still occupy a word each. Folds
+that might retain a list of strings can keep temporary arrays alive
+until the enclosing checkpoint or process exit.
+
 ## Deferred lambdas, numeric lists and record storage
 
 Compared the last verified revision `a2456cd31`, the recovered
