@@ -15,12 +15,12 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         (t == PAIR).then(|| self.pairs[v])
     }
 
-    pub(super) fn pass(&mut self, v: Value, values: &mut Vec<usize>) -> Arg {
+    pub(super) fn pass(&mut self, v: Value) -> Arg {
         if let Some(((a, x), (b, y))) = self.split(v) {
-            values.extend([a, b]);
+            self.inputs.extend([a, b]);
             Arg::Pair(self.types.root(x), self.types.root(y))
         } else {
-            values.push(v.0);
+            self.inputs.push(v.0);
             Arg::Data(self.types.root(v.1))
         }
     }

@@ -1,10 +1,7 @@
 use super::Data;
 use crate::standard::ty;
 use crate::{facts::Op, peano::classify};
-use faun_syntax::{
-    Module,
-    ast::{self, Arrow, Item, MethodItem as M, Type},
-};
+use faun_syntax::ast::{self, Arrow, MethodItem as M, Type};
 
 pub(crate) struct Natural<'a> {
     pub(crate) name: &'a str,
@@ -18,16 +15,7 @@ impl<'a> Natural<'a> {
         self.ops.get(name).copied().flatten()
     }
 
-    pub(crate) fn read(text: &'a str, module: &Module) -> Option<Self> {
-        let mut types = module.items.iter().filter_map(|item| match item {
-            Item::Data(d) => Some(*d),
-            _ => None,
-        });
-        let mut decl = types.next()?;
-        if decl.methods.is_empty() || types.next().is_some() {
-            return None;
-        }
-        let tree = &module.tree;
+    pub(crate) fn read(text: &'a str, tree: &ast::Tree, mut decl: ast::DataDecl) -> Option<Self> {
         let mut methods = tree[decl.methods].iter().copied().peekable();
         decl.methods = ast::Run::empty();
         let data = Data::read(text, tree, decl).ok()?;

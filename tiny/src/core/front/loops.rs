@@ -1,5 +1,6 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Value};
+use crate::check::Ty;
 use crate::check::{BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, PAIR, RANGE, U64, WORDS};
 use crate::native::host::{APPEND, ARRAY, CHECKPOINT, FLATTEN, REPEAT, REPEAT_WORD, RESTORE, SWAP};
 use crate::standard::ty;
@@ -9,7 +10,7 @@ use crate::{
 };
 use faun_syntax::lex::Kind::{Bar, Comma, Dot, Ident, RParen, TypeIdent};
 
-pub(super) fn item(t: usize) -> Option<usize> {
+pub(super) fn item(t: Ty) -> Option<Ty> {
     match t {
         RANGE | WORDS | INT => Some(INT),
         DOUBLES => Some(F64),
@@ -17,7 +18,7 @@ pub(super) fn item(t: usize) -> Option<usize> {
         _ => None,
     }
 }
-pub(super) fn list_of(t: usize) -> Option<usize> {
+pub(super) fn list_of(t: Ty) -> Option<Ty> {
     match t {
         INT => Some(WORDS),
         F64 => Some(DOUBLES),
@@ -326,15 +327,20 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some(value)
     }
 
-    fn state_type(&mut self, init: usize, step: usize) -> Option<usize> {
+    fn state_type(&mut self, init: Ty, step: Ty) -> Option<Ty> {
         self.types.common(init, step)
     }
 
-    fn apply(&mut self, args: &[Value], next: u16) -> Option<Value> {
+    fn apply<const N: usize>(&mut self, args: &[Value; N], next: u16) -> Option<Value> {
         self.apply_into(args, next, None)
     }
 
-    fn apply_into(&mut self, args: &[Value], next: u16, dest: Option<usize>) -> Option<Value> {
+    fn apply_into<const N: usize>(
+        &mut self,
+        args: &[Value; N],
+        next: u16,
+        dest: Option<usize>,
+    ) -> Option<Value> {
         if self.take(Bar).is_some() {
             let base = self.locals.len();
             for (i, &v) in args.iter().enumerate() {
@@ -352,7 +358,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             self.locals.truncate(base);
             return Some(result);
         }
-        if let [v] = args {
+        if let [v] = &args[..] {
             if self.kind() == Dot {
                 return self.numeric_method(*v, next);
             }
@@ -365,12 +371,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let (Arg::Callback(def), _) = self.lookup(name)? else {
             return None;
         };
-        let mut values = Vec::with_capacity(args.len());
-        let types = args
-            .iter()
-            .map(|&v| self.pass(v, &mut values))
-            .collect::<Vec<_>>();
+        let base = self.inputs.len();
+        let types = args.map(|v| self.pass(v));
         let (id, t) = self.instance(def, &types)?;
-        self.invoke(id, t, values)
+        self.invoke(id, t, base)
     }
 }

@@ -1,6 +1,7 @@
 //! One recursive sum type with a nullary tag and a payload tag.
 
 use super::{DATA, INT};
+use crate::check::Ty;
 use crate::standard::ty;
 use faun_syntax::ast;
 type Result<T> = std::result::Result<T, String>;
@@ -74,7 +75,7 @@ impl<'a> Data<'a> {
         Ok(mask)
     }
 
-    pub(crate) const fn field(self, index: usize) -> usize {
+    pub(crate) const fn field(self, index: usize) -> Ty {
         if self.mask & (1 << index) == 0 {
             INT
         } else {

@@ -87,7 +87,7 @@ pub(crate) struct Module {
     exprs: Vec<Expr>,
 }
 
-pub(crate) use ssa::Ssa;
+pub(crate) use ssa::{Ssa, ix as wide};
 
 use std::{
     env, fs,

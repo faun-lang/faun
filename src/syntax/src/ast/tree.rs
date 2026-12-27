@@ -119,7 +119,16 @@ macro_rules! pooled {
                 &mut tree.$field
             }
         }
-    )*};
+    )*
+        impl Tree {
+            pub(crate) fn clear(&mut self) {
+                self.exprs.clear();
+                self.patterns.clear();
+                self.types.clear();
+                $(self.$field.clear();)*
+            }
+        }
+    };
 }
 
 pooled! {

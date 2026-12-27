@@ -1,6 +1,7 @@
 //! Lower run! with an argument record and a final interpolated string.
 //! Each interpolation writes its value without allocating a string.
 use super::{Front, INT, Value};
+use crate::check::Ty;
 use crate::check::{BOOL, F64, U64};
 use crate::facts::Op;
 use crate::native::host::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT};
@@ -112,7 +113,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         Some((self.ssa.call(ARG_NAT, &[index, default]), INT))
     }
 
-    pub(super) fn typed(&mut self, ty: usize, next: u16) -> Option<usize> {
+    pub(super) fn typed(&mut self, ty: Ty, next: u16) -> Option<usize> {
         let (v, t) = self.expr(0, next)?;
         self.types.unify(t, ty)?;
         Some(v)

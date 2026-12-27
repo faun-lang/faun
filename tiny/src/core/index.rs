@@ -4,6 +4,7 @@ mod sequence;
 mod signature;
 
 pub(crate) use crate::front::Data;
+use crate::{check::Ty, wide};
 use faun_syntax::lex::Kind::{
     Arrow, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
     LBracket, Number, RBracket, RParen, TypeIdent, Wild,
@@ -15,20 +16,32 @@ use faun_syntax::{
 };
 use rustc_hash::FxHashMap;
 pub(crate) use signature::{Signature, Type};
-use std::cell::OnceCell;
+use std::{borrow::Cow, path::Path};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DefId(u32);
+
+impl DefId {
+    pub(crate) fn new(i: usize) -> Option<Self> {
+        u32::try_from(i).ok().map(Self)
+    }
+    pub(crate) fn index(self) -> usize {
+        wide(self.0)
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Index<'a> {
     pub(crate) source: &'a str,
     pub(crate) base: usize,
-    pub(crate) tokens: Vec<Token>,
-    pub(crate) names: FxHashMap<&'a str, usize>,
+    pub(crate) tokens: Cow<'a, [Token]>,
+    pub(crate) names: FxHashMap<&'a str, DefId>,
     pub(crate) defs: Vec<Def>,
     pub(crate) data: Option<Data<'a>>,
     pub(crate) natural: Option<peano::Natural<'a>>,
     pub(crate) record: Option<&'a str>,
-    pub(crate) fields: Vec<(&'a str, usize)>,
-    signatures: Vec<(usize, OnceCell<Option<Signature>>)>,
+    pub(crate) fields: Vec<(&'a str, Ty)>,
+    signatures: Vec<Type>,
     validated: bool,
 }
 
@@ -36,60 +49,61 @@ pub(crate) struct Index<'a> {
 pub(crate) struct Def {
     pub(crate) matched: bool,
     pub(crate) op: Option<crate::facts::Op>,
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) arity: usize,
-    pub(crate) second: usize,  // second constructor clause, or zero
+    start: u32,
+    end: u32,
+    arity: u16,
+    second: u32,               // second constructor clause, or zero
     pub(crate) signature: u32, // signature index plus one, or zero
 }
 
+impl Def {
+    pub(crate) fn start(self) -> usize {
+        wide(self.start)
+    }
+    pub(crate) fn end(self) -> usize {
+        wide(self.end)
+    }
+    pub(crate) fn second(self) -> usize {
+        wide(self.second)
+    }
+    pub(crate) fn arity(self) -> usize {
+        usize::from(self.arity)
+    }
+}
+
 // A file with more than simple heads can use the full parser.
-pub(crate) fn index(
-    source: &str,
-    tokens: Vec<Token>,
-    base: usize,
-) -> Result<Index<'_>, Vec<Token>> {
-    let capacity = tokens.len() / 16;
-    let mut file = Index {
-        source,
-        base,
-        tokens,
-        ..Index::default()
-    };
-    file.names.reserve(capacity);
-    file.defs.reserve(capacity);
+pub(crate) fn index<'a>(source: &'a str, tokens: &'a [Token], base: usize) -> Option<Index<'a>> {
+    let mut file = Index::new(source, tokens, base);
     let mut signature = None;
     let mut guarded = false;
     for i in 1..file.tokens.len() {
         let prev = file.tokens[i - 1].kind;
         match file.tokens[i].kind {
             Colon if prev == Ident => signature = Some(i - 1),
-            Colon if i != 1 => return Err(file.tokens),
-            Eq | KwExpect | KwWhere | LBrace => return Err(file.tokens),
-            LBracket if prev == CallParen => return Err(file.tokens),
+            Colon if i != 1 => return None,
+            Eq | KwExpect | KwWhere | LBrace => return None,
+            LBracket if prev == CallParen => return None,
             Arrow | KwIf if prev == RParen => {
                 // A parenthesized type before an arrow has no clause head.
                 if let Some(d) = head(&file.tokens[..i], file.tokens[i].kind == KwIf) {
-                    if file.declare(d, signature.take(), guarded).is_err() {
-                        return Err(file.tokens);
-                    }
+                    file.declare(d, signature.take(), guarded).ok()?;
                     guarded = file.tokens[i].kind == KwIf;
                 } else if file.tokens[i].kind == Arrow && signature.is_none() {
-                    return Err(file.tokens);
+                    return None;
                 }
             }
             _ => {}
         }
     }
     if signature.is_some() || file.defs.is_empty() && file.tokens.len() > 1 {
-        return Err(file.tokens);
+        return None;
     }
-    Ok(file)
+    Some(file)
 }
 
 // Walk back over the parameter list, including constructor patterns.
 fn head(tokens: &[Token], guard: bool) -> Option<Def> {
-    let mut arity = 1;
+    let mut arity = 1u16;
     let mut depth = 0;
     for (i, token) in tokens.iter().enumerate().rev() {
         match token.kind {
@@ -104,12 +118,12 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
                 }
                 (tokens[i + 1].kind != RParen).then_some(())?;
                 return matches!(tokens[start].kind, Ident | EffectIdent).then_some(Def {
-                    start,
+                    start: start.try_into().ok()?,
                     arity,
                     ..Def::default()
                 });
             }
-            Comma if depth == 1 && tokens[i + 1].kind != RParen => arity += 1,
+            Comma if depth == 1 && tokens[i + 1].kind != RParen => arity = arity.checked_add(1)?,
             CallParen | faun_syntax::lex::Kind::LParen if depth > 1 => depth -= 1,
             Ident | TypeIdent | Wild | Comma if depth > 0 => {}
             _ => break,
@@ -124,23 +138,55 @@ impl<'a> Index<'a> {
         first.through(self.tokens[end - 1].span()).text(self.source)
     }
 
-    pub(crate) fn parsed(
-        source: &'a str,
-        tokens: Vec<Token>,
-        base: usize,
-        module: &Module,
-    ) -> Result<Self, String> {
+    fn new(source: &'a str, tokens: &'a [Token], base: usize) -> Self {
         let mut file = Self {
             source,
-            tokens,
             base,
-            validated: true,
+            tokens: tokens.into(),
             ..Self::default()
         };
-        file.names.reserve(module.items.len());
-        file.defs.reserve(module.items.len());
-        let mut continues = false;
+        file.names.reserve(tokens.len() / 16);
+        file.defs.reserve(tokens.len() / 16);
+        file
+    }
+
+    pub(crate) fn parsed(
+        source: &'a str,
+        tokens: &'a [Token],
+        base: usize,
+        module: Option<&Module>,
+        path: &Path,
+    ) -> Result<Self, String> {
+        let mut file = Self::new(source, tokens, base);
+        file.validated = true;
         let mut cursor = 0;
+        let mut result = Ok(());
+        let callbacks = source.contains('|');
+        let mut data = 0;
+        let mut visit = |m: &Module| {
+            if result.is_ok() {
+                result = file.add(m, &mut cursor, &mut data, callbacks);
+            }
+        };
+        if let Some(m) = module {
+            visit(m);
+        } else {
+            faun_syntax::parse_batches(source, tokens, visit)
+                .map_err(|errors| crate::modules::diagnostic(path, &errors))?;
+        }
+        result?;
+        Ok(file)
+    }
+
+    fn add(
+        &mut self,
+        module: &Module,
+        cursor: &mut usize,
+        data: &mut usize,
+        callbacks: bool,
+    ) -> Result<(), String> {
+        let source = self.source;
+        let mut continues = false;
         let mut items = module.items.iter();
         while let Some(&item) = items.next() {
             let (clause, sig) = match item {
@@ -159,7 +205,7 @@ impl<'a> Index<'a> {
                             open: false,
                             ..
                         } = module.tree[alias.ty]
-                        && file.record.is_none()
+                        && self.record.is_none()
                         && fields.len() <= 14
                     {
                         let fields = module.tree[fields]
@@ -171,7 +217,7 @@ impl<'a> Index<'a> {
                                 else {
                                     return None;
                                 };
-                                let t = file.scalar(name.text(source))?;
+                                let t = self.scalar(name.text(source))?;
                                 (arguments.is_empty()
                                     && matches!(
                                         t,
@@ -184,42 +230,45 @@ impl<'a> Index<'a> {
                             })
                             .collect::<Option<Vec<_>>>();
                         if let Some(fields) = fields {
-                            file.record = Some(alias.name.text(source));
-                            file.fields = fields;
+                            self.record = Some(alias.name.text(source));
+                            self.fields = fields;
                         }
                     }
                     if let Item::Data(decl) = item
-                        && file.data.is_none()
+                        && self.data.is_none()
                     {
+                        // Natural recognition requires exactly one data declaration in the file.
+                        *data += 1;
+                        self.natural = None;
                         if decl.methods.is_empty() {
-                            file.data = Data::read(source, &module.tree, decl).ok();
-                        } else {
-                            file.natural = peano::Natural::read(source, module);
+                            self.data = Data::read(source, &module.tree, decl).ok();
+                        } else if *data == 1 {
+                            self.natural = peano::Natural::read(source, &module.tree, decl);
                         }
                     }
                     continues = false;
                     continue;
                 }
             };
-            continues = file.clause(module, &mut cursor, clause, sig, continues)?;
+            continues = self.clause(module, cursor, clause, sig, continues)?;
             if continues
                 && let Some(&p) = module.tree[clause.patterns].first()
                 && matches!(module.tree[p], Pattern::List { .. })
-                && let Some(def) = file.defs.last_mut()
-                && file.tokens[def.start].start == clause.span.start
+                && let Some(def) = self.defs.last_mut()
+                && self.tokens[def.start()].start == clause.span.start
             {
                 def.op = sequence::operation(source, &module.tree, sig, clause, items.as_slice());
             }
         }
-        if source.contains('|') {
-            file.callbacks(module);
+        if callbacks {
+            self.callbacks(module).ok_or("too many lambda parameters")?;
         }
-        Ok(file)
+        Ok(())
     }
 
     // A closed lambda passed as an argument can use the function work queue.
     // Index its validated span so specialization needs no delimiter scan.
-    fn callbacks(&mut self, module: &Module) {
+    fn callbacks(&mut self, module: &Module) -> Option<()> {
         let tree = &module.tree;
         let mut stack = Vec::new();
         for item in &module.items {
@@ -231,16 +280,17 @@ impl<'a> Index<'a> {
             tree.for_each_child(id, |child| stack.push(child));
             if let ExprKind::Lambda(params, _) = tree[id].kind {
                 let span = tree[id].span;
-                self.lambda(span.start, span.end, params.len());
+                self.lambda(span.start, span.end, params.len().try_into().ok()?);
             }
         }
+        Some(())
     }
 
-    fn lambda(&mut self, start: u32, end: u32, arity: usize) {
+    fn lambda(&mut self, start: u32, end: u32, arity: u16) {
         let at = |byte| self.tokens.partition_point(|t| t.start < byte);
         self.defs.push(Def {
-            start: at(start),
-            end: at(end),
+            start: at(start).try_into().unwrap(),
+            end: at(end).try_into().unwrap(),
             arity,
             ..Def::default()
         });
@@ -253,18 +303,19 @@ impl<'a> Index<'a> {
         let def = Def {
             matched: entry.matched,
             arity: entry.arity.into(),
-            end: tokens.len() - 1,
+            end: (tokens.len() - 1).try_into().ok()?,
             ..Def::default()
         };
         let mut file = Self {
             base,
             source,
-            tokens,
+            tokens: tokens.into(),
             validated: true,
             defs: vec![def],
             ..Self::default()
         };
-        file.names.insert(file.tokens.first()?.text(source), base);
+        file.names
+            .insert(file.tokens.first()?.text(source), DefId::new(base)?);
         for &(start, end, n) in entry.lambdas {
             file.lambda(start.into(), end.into(), n.into());
         }
@@ -299,7 +350,7 @@ impl<'a> Index<'a> {
             *cursor
         };
         let signature = sig.map(|s| token_at(s.span.start));
-        let d = Def {
+        let mut d = Def {
             matched: module.tree[clause.patterns]
                 .iter()
                 .any(|&p| match module.tree[p] {
@@ -312,16 +363,20 @@ impl<'a> Index<'a> {
                     ),
                     _ => false,
                 }),
-            start: token_at(clause.span.start),
-            end: token_at(clause.span.end),
-            arity: clause.patterns.len(),
+            start: token_at(clause.span.start).try_into().unwrap(),
+            end: token_at(clause.span.end).try_into().unwrap(),
+            arity: clause
+                .patterns
+                .len()
+                .try_into()
+                .map_err(|_| "too many parameters")?,
             ..Def::default()
         };
-        self.declare(d, signature, continues)?;
         if let Some(sig) = sig {
-            let resolved = self.types(self.source, &module.tree, sig);
-            self.signatures.last_mut().unwrap().1 = OnceCell::from(resolved);
+            // A signature outside the native subset only matters if called.
+            d.signature = self.types(&module.tree, sig).unwrap_or(u32::MAX);
         }
+        self.declare(d, signature, continues)?;
         Ok(clause.results.otherwise.is_none()
             || module.tree[clause.patterns]
                 .iter()
@@ -335,13 +390,13 @@ impl<'a> Index<'a> {
         continues: bool,
     ) -> Result<(), String> {
         if !self.validated {
-            d.end = self.tokens.len() - 1;
+            d.end = (self.tokens.len() - 1).try_into().unwrap();
         }
-        let name = self.tokens[d.start].text(self.source);
-        let first = signature.unwrap_or(d.start);
+        let name = self.tokens[d.start()].text(self.source);
+        let first = signature.unwrap_or(d.start());
         if let Some(prev) = self.defs.last_mut() {
-            if self.tokens[prev.start].text(self.source) == name {
-                let case = self.tokens[prev.start + 2].kind == TypeIdent;
+            if self.tokens[prev.start()].text(self.source) == name {
+                let case = self.tokens[prev.start() + 2].kind == TypeIdent;
                 if signature.is_some()
                     || prev.arity != d.arity
                     || !(continues || case && !self.validated && prev.second == 0)
@@ -355,19 +410,22 @@ impl<'a> Index<'a> {
                 return Ok(());
             }
             if !self.validated {
-                prev.end = first;
+                prev.end = first.try_into().unwrap();
             }
         } else if !self.validated && first > 0 {
             self.data = Some(self.leading_type(first)?);
         }
         if let Some(start) = signature {
-            (start + 2 < d.start && self.tokens[start].text(self.source) == name)
+            (start + 2 < d.start() && self.tokens[start].text(self.source) == name)
                 .then_some(())
                 .ok_or_else(|| format!("signature does not match {name}"))?;
-            self.signatures.push((start, OnceCell::new()));
-            d.signature = u32::try_from(self.signatures.len()).unwrap();
+            if !self.validated {
+                d.signature = self
+                    .simple_signature(start, d)
+                    .ok_or("expected a simple signature")?;
+            }
         }
-        let id = self.base + self.defs.len();
+        let id = DefId::new(self.base + self.defs.len()).ok_or("too many definitions")?;
         if self.names.insert(name, id).is_some() {
             return Err(format!("duplicate definition of {name}"));
         }
@@ -385,10 +443,9 @@ impl<'a> Index<'a> {
     }
 
     // Check syntax on uncalled bodies, leaving their types unconstrained.
-    pub(super) fn check_unused(&self, visited: &[usize]) -> Option<()> {
+    pub(super) fn check_unused(&self, visited: &[u32]) -> Option<()> {
         if !self.validated && visited[self.base..self.base + self.defs.len()].contains(&0) {
-            let (module, tokens) = faun_syntax::parse_with_tokens(self.source).ok()?;
-            Self::parsed(self.source, tokens, self.base, &module).ok()?;
+            Index::parsed(self.source, &self.tokens, self.base, None, Path::new("")).ok()?;
         }
         Some(())
     }

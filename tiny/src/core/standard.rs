@@ -22,7 +22,7 @@ pub(crate) fn by_op(owner: &str, op: Op) -> Option<&'static Entry> {
 impl Entry {
     pub(crate) fn code(&self) -> (&'static str, &'static str) {
         let start =
-            self.start as usize + usize::from(self.name_len) + usize::from(self.signature_len);
+            crate::wide(self.start) + usize::from(self.name_len) + usize::from(self.signature_len);
         let end = start + usize::from(self.module_len);
         (
             &TEXT[start..end],
@@ -105,8 +105,8 @@ fn packed_lambda_spans_point_into_their_own_clauses() {
     for entry in STANDARD.iter().filter(|e| !e.lambdas.is_empty()) {
         let file = crate::index::Index::library(entry, 0).unwrap();
         for d in &file.defs[1..] {
-            assert_eq!(file.tokens[d.start].kind, Bar, "{}", entry.key());
-            assert!(d.start < d.end && d.end <= file.defs[0].end);
+            assert_eq!(file.tokens[d.start()].kind, Bar, "{}", entry.key());
+            assert!(d.start() < d.end() && d.end() <= file.defs[0].end());
         }
     }
 }

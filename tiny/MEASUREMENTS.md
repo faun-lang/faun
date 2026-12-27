@@ -1,5 +1,123 @@
 # Native benchmark measurements
 
+## Compact indexing with the flat SSA and register allocator
+
+This merges `dc3e00a01` with the rebuilt SSA and code generator at `8a8812646`.
+The ten executables match those of `8a8812646` byte for byte. On the
+32,766-line scalar input, fresh strict builds on one thread took a minimum of
+23.0 ms at `dc3e00a01`, 34.4 ms at `8a8812646` and 25.6 ms merged, over 24
+interleaved runs. Parsing accounts for the improvement, 19.7 to 11.7 ms. The
+register allocator accounts for the rest of the difference: checking and code
+generation took 7.9, 11.3 and 10.6 ms. Quicksort built in about 1.7 ms with
+all three. The section below describes `dc3e00a01` alone, where blocks still
+held their own instruction vectors.
+
+## Smaller working sets for indexing and SSA
+
+This comparison uses `574722b43` before the refactor and `8e04a1d27`
+after it. Both schedules still compile **10 of 81** unchanged benchmark
+roots at `88f7d1bce`. For each schedule the ten executables, four synthetic
+executables and 71 failure diagnostics matched the previous build byte for
+byte. Each schedule passed 192 output checks against stock. The previous
+full-size results below apply to the same images. This run used the
+default check sizes.
+
+The Rust suites passed 61 tests. The grammar run matched on 404 files.
+A separate comparison of full and batched parsing used those files both
+as written and after 400 extra definitions, with five endings including
+four malformed ones. Item counts or error diagnostics matched on all
+4,040 inputs. Rebuilding with 44 library method names changed preserved
+20 benchmark images. Changes to library bodies and helper dependencies
+also passed the rebuild checks.
+
+### Single-threaded cold throughput
+
+Both versions used Rust 1.99.1 and the locked release profile on Linux
+x86-64. Three runs of `tiny/throughput.py --baseline` each interleaved
+27 measured trials per compiler and schedule on one CPU. Each trial
+compiled in a fresh process to a fresh path, then executed the output
+and checked its exit status. The table uses the median of all 81 wall
+times in each cell. Rates are thousands of physical lines per second.
+
+| Workload | Strict before | Strict after | Change | Demand before | Demand after | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scalar inferred | 338 | 380 | +12% | 492 | 536 | +9% |
+| Scalar declared | 616 | 766 | +24% | 965 | 1,129 | +17% |
+| Tree inferred | 449 | 586 | +30% | 780 | 871 | +12% |
+| Tree declared | 584 | 719 | +23% | 910 | 1,071 | +18% |
+
+The declared workloads add 8,191 signature lines each. Counting only
+body lines gives 383k and 479k lines/s for strict SSA on declared scalar
+and tree, and 564k and 714k for demand. The one-million figure depends on
+both the schedule and the input. Absolute timings varied substantially
+between runs. For example, the first 27 trials alone showed essentially
+no change for strict scalar inferred and a small loss for demand tree
+inferred.
+
+On the ten real roots, 41 interleaved fresh builds per compiler and
+schedule gave a median of per-program medians of **1.86 to 1.81 ms**
+for strict SSA and **1.81 to 1.88 ms** for demand. Individual demand
+medians rose as much as 16% for Blur. There is no consistent speedup
+on these short files. A separate 21-trial sample using `TINY_TIME=1`
+put the work from reading the input through closing the output at about
+0.42 ms for both compilers. Process startup and exit account for much
+of the wall time.
+
+In a separate nine-trial run of `tiny/benchmarks.py --runs 9`, stock
+from `main` at `8035d5461` built in 54.46 ms, strict SSA in 2.45 ms and
+demand in 2.18 ms by the same median measure. Stock used the same release
+settings, a separate worktree and a new cache directory for each build.
+Generated code is unchanged. At the default check sizes, Blur still took
+about 15 times as long as stock, Matmul 8 to 11 times and Jacobi-2D 4
+to 6 times. Variation between schedules on identical binaries gives an
+indication of timing noise.
+
+### Allocation and layout
+
+A separate instrumented copy counted Rust allocation and reallocation
+requests, including startup, through image construction. Peak live heap
+sums requested bytes, excluding allocator overhead. The probe checked
+each output against the corresponding uninstrumented binary. The table
+gives the request count and peak live heap in decimal MB.
+
+| Workload | Strict before | Strict after | Demand before | Demand after |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar inferred | 8,284 / 11.33 | 96 / 4.01 | 8,274 / 4.59 | 86 / 4.01 |
+| Scalar declared | 16,500 / 17.33 | 116 / 5.28 | 16,476 / 6.56 | 98 / 5.28 |
+| Tree inferred | 8,312 / 16.32 | 125 / 6.69 | 8,310 / 7.34 | 120 / 6.69 |
+| Tree declared | 16,527 / 17.43 | 140 / 8.42 | 16,512 / 9.77 | 132 / 8.42 |
+
+Median peak RSS fell 38–46% in strict SSA and 6–16% in demand.
+On Quicksort the request count went from 179 to 130, while peak heap
+changed little. On Matmul the peak grew slightly from 21.6 to 22.0 kB.
+
+| Record on x86-64 | Bytes before | Bytes after |
+| --- | ---: | ---: |
+| Definition | 40 | 20 |
+| Specialization | 40 | 16 |
+| Specialization argument | 24 | 12 |
+| Signature type | 32 | 8 |
+| Instruction | 40 | 16 |
+| Instruction with result number | 48 | 24 |
+
+[The layout](CORE.md#what-stays-live) keeps one token buffer and reuses
+syntax trees in batches. Reachable bodies still undergo grammar validation
+and a second token read in strict SSA. The recorded index time on declared
+scalar fell from 15.7 to 10.3 ms, compared with about 4.1 ms in demand.
+The remaining work includes token storage, direct checking and code
+emission. A full name interner would have little reuse in the measured
+global lookups. The inferred scalar workload looked up 8,191 distinct
+names in 8,191 probes and the ten real roots made only 71 probes combined.
+Local names and library lookups were excluded.
+
+The compiler grew from 8,381 to **8,579 physical lines** under the counting
+convention below. Shared syntax grew by another 110 net lines, including
+30 lines of tests. The release binary grew from 2,525,688 to 2,583,872 bytes.
+Per-block instruction vectors remain editable for ownership analysis.
+Extra specializations still use per-definition hash tables. A workload
+with many specializations of the same function would test that cost
+more directly than these balanced call trees.
+
 ## Ordinary calls and pair returns
 
 At `40291a4f4`, strict SSA and demand each compile **10 of 81** unchanged

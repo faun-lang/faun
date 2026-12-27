@@ -1,7 +1,7 @@
 // A list transformer takes ownership of its input. Other functions borrow it.
 // Copy by default, then remove the copy on a proven final use.
 use super::{Arg, Front, Type};
-use crate::check::{BOOL, F64, INT, LONGS, U64, WORDS};
+use crate::check::{BOOL, F64, INT, LONGS, Ty, U64, WORDS};
 use crate::{
     native::host::{ARG_NAT, COPY, COUNT, GET, RESTORE},
     ssa::{
@@ -16,12 +16,16 @@ const fn bit(v: u32) -> u128 {
 }
 
 impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
-    fn returns(&self, id: usize) -> Option<&Type> {
+    fn returns(&self, id: usize) -> Option<(Ty, Option<Ty>)> {
         let (file, d) = self.definition(self.instances[id].def);
-        Some(&file.signature(d)?.result)
+        match file.signature(d)?.result {
+            Type::Data(t) => Some((t.into(), None)),
+            Type::Pair(a, b) => Some((a.into(), Some(b.into()))),
+            _ => None,
+        }
     }
     pub(super) fn consumes(&self, id: usize) -> bool {
-        let args = &self.args[self.instances[id].args.clone()];
+        let args = &self.args[self.instances[id].args()];
         let [Arg::Data(WORDS..=LONGS), rest @ ..] = args else {
             return false;
         };
@@ -29,7 +33,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             .all(|a| matches!(a, Arg::Data(INT | U64 | F64 | BOOL)))
             && matches!(
                 self.returns(id),
-                Some(Type::Data(WORDS..=LONGS) | Type::Pair(WORDS..=LONGS, INT | U64 | BOOL | F64))
+                Some((WORDS..=LONGS, None | Some(INT | U64 | BOOL | F64)))
             )
     }
     pub(super) fn copy_list(&mut self, v: usize) -> usize {
@@ -50,10 +54,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                     Inst::Call(f, _) if ix(f) == RESTORE => continue,
                     Inst::Call(f, _) if ix(f) >= ARG_NAT || self.consumes(ix(f)) => fresh |= bit(v),
                     Inst::Call(f, _)
-                        if !matches!(
-                            self.returns(ix(f)),
-                            Some(Type::Data(INT | U64 | BOOL | F64))
-                        ) =>
+                        if !matches!(self.returns(ix(f)), Some((INT | U64 | BOOL | F64, None))) =>
                     {
                         ssa.inputs(inst, |x| shared |= bit(x));
                     }

@@ -49,35 +49,48 @@ type Parsed<T> = Result<T, SyntaxError>;
 pub const DEEPEST: u32 = 1000;
 
 pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
+    parse_batches(tokens, source, usize::MAX, |_| {})
+}
+
+pub(crate) fn parse_batches(
+    tokens: &[Token],
+    source: &str,
+    limit: usize,
+    mut visit: impl FnMut(&Module),
+) -> File {
     // Limit the initial allocation even if a large file fails on its first line.
-    let count = tokens.len().min(262_144);
-    let mut parser = Parser {
-        tokens,
-        source,
-        at: 0,
-        line: 0,
-        current: tokens[0],
-        expected: Vec::new(),
-        errors: Vec::new(),
-        tree: Tree::for_tokens(count),
-        stacks: Stacks::default(),
-        joints: Joints::default(),
-        depth: Depth::default(),
+    let count = tokens.len().min(262_144).min(limit);
+    let mut parser = Parser::new(tokens, source, count);
+    let mut module = Module {
+        items: Vec::with_capacity(count / 12),
+        tree: Tree::default(),
     };
-    let mut items = Vec::with_capacity(count / 12);
+    let mut start = 0;
     let mut builder = ItemBuilder::new(source);
     parser.lines(Enclosing::File, |parser, read| {
-        items.push(builder.item(&mut parser.tree, read));
+        let item = builder.item(&mut parser.tree, read);
+        module.items.push(item);
+        // Keep each signature with its clauses, including adjacent clauses
+        // with the same name. Only the next definition can start a new batch.
+        if parser.at - start >= limit
+            && let super::ast::Item::Clause(clause) = item
+            && parser.current.text(source) != clause.name.text(source)
+        {
+            std::mem::swap(&mut module.tree, &mut parser.tree);
+            visit(&module);
+            module.items.clear();
+            module.tree.clear();
+            std::mem::swap(&mut module.tree, &mut parser.tree);
+            start = parser.at;
+        }
     });
+    module.tree = parser.tree;
     if parser.errors.len() >= ERRORS_SHOWN {
         parser.errors.truncate(ERRORS_SHOWN);
         token_errors::note_reading_stopped(&mut parser.errors[0].message);
     }
     File {
-        module: Module {
-            items,
-            tree: parser.tree,
-        },
+        module,
         first_item_error: builder.into_first_error(),
         errors: parser.errors,
         joints: parser.joints,
@@ -121,7 +134,23 @@ struct Depth {
     reached: u32,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn new(tokens: &'a [Token], source: &'a str, count: usize) -> Self {
+        Self {
+            tokens,
+            source,
+            at: 0,
+            line: 0,
+            current: tokens[0],
+            expected: Vec::new(),
+            errors: Vec::new(),
+            tree: Tree::for_tokens(count),
+            stacks: Stacks::default(),
+            joints: Joints::default(),
+            depth: Depth::default(),
+        }
+    }
+
     const fn peek(&self) -> Kind {
         self.current.kind
     }
