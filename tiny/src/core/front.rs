@@ -97,7 +97,8 @@ struct Front<'a, 's> {
     fuse: bool,
     recognize: bool,
     flags: u128,
-    captures: FxHashMap<DefId, Vec<(&'a str, Ty)>>,
+    captures: Vec<std::ops::Range<usize>>,
+    environment: Vec<(&'a str, Ty)>,
     pairs: Vec<(Value, Value)>,
     results: FxHashMap<usize, (Ty, Ty)>,
     bounds: FxHashMap<usize, Length>, // numeric list SSA value to its length
@@ -134,7 +135,8 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         depth: 0,
         data,
         flags: 0,
-        captures: FxHashMap::default(),
+        captures: vec![],
+        environment: vec![],
         pairs: vec![],
         results: FxHashMap::default(),
         bounds: FxHashMap::default(),
@@ -407,7 +409,10 @@ impl<'a> Front<'a, '_> {
         match arg {
             Arg::Data(_) => 1,
             Arg::Pair(..) => 2,
-            Arg::Callback(def) => self.captures.get(&def).map_or(0, Vec::len),
+            Arg::Callback(def) => self
+                .captures
+                .get(def.index())
+                .map_or(0, ExactSizeIterator::len),
         }
     }
 

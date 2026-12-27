@@ -38,7 +38,8 @@ impl<'a> Front<'a, '_> {
             self.frame.at -= 1;
             self.params(0)?;
             self.take(Bar)?;
-            if let Some(env) = self.captures.get(&self.instances[self.frame.id].def) {
+            if let Some(env) = self.captures.get(self.instances[self.frame.id].def.index()) {
+                let env = &self.environment[env.clone()];
                 let first = self.frame.arity - env.len();
                 for (i, &(name, t)) in env.iter().enumerate() {
                     self.locals.push((name, Arg::Data(t), first + i));
@@ -481,28 +482,33 @@ impl<'a> Front<'a, '_> {
         let def = DefId::new(file.base + id)?;
         let tokens = &file.tokens[d.start() + 1..d.end()];
         let bar = tokens.iter().position(|t| t.kind == Bar)?;
-        let mut env = vec![];
+        let start = self.environment.len();
         for i in bar + 1..tokens.len() {
             if tokens[i].kind != Ident || tokens[i - 1].kind == Dot {
                 continue;
             }
             let name = tokens[i].text(file.source);
             if tokens[..bar].iter().any(|t| t.text(file.source) == name)
-                || env.iter().any(|&(n, _)| n == name)
+                || self.environment[start..].iter().any(|&(n, _)| n == name)
             {
                 continue;
             }
             if let Some((Arg::Data(t), v)) = self.lookup(name) {
                 self.types.field(t, true)?;
-                env.push((name, self.types.root(t)));
+                self.environment.push((name, self.types.root(t)));
                 self.inputs.push(v);
             }
         }
-        if !env.is_empty() {
-            if let Some(prior) = self.captures.get(&def) {
-                (prior == &env).then_some(())?;
+        if start < self.environment.len() {
+            if self.captures.len() <= def.index() {
+                self.captures.resize(self.heads.len(), 0..0);
+            }
+            let prior = &mut self.captures[def.index()];
+            if (*prior).is_empty() {
+                *prior = start..self.environment.len();
             } else {
-                self.captures.insert(def, env);
+                (self.environment[prior.clone()] == self.environment[start..]).then_some(())?;
+                self.environment.truncate(start);
             }
         }
         self.frame.at = d.end();
@@ -620,7 +626,7 @@ impl<'a> Front<'a, '_> {
         let inline = self.ssa.loops != 0
             && self.depth < 2
             && id != self.frame.id
-            && !self.captures.contains_key(&def)
+            && self.slots(Arg::Callback(def)) == 0
             && self.data.is_none()
             && matches!(self.types.root(t), INT | U64 | F64)
             && args
