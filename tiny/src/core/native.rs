@@ -1,11 +1,15 @@
 //! Private calling convention: first five arguments in registers, results in rax and r14, argc at [r15].
 //! Each value gets its own register or frame slot. The caller saves live registers.
 
+mod arith;
 mod carry;
-mod float;
+mod homes;
+mod x86;
 
 use crate::elf::{BASE, HEADERS, headers};
 use crate::{Bin, End, Inst, Ssa, wide};
+use homes::{Homes, Loc, argument};
+use x86::{LEA, LOAD, R14, R15, RAX, Rm, STORE};
 
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
@@ -36,15 +40,11 @@ pub(crate) struct Code {
     labels: Vec<usize>,
     links: Vec<(usize, usize)>,
     returns: Vec<bool>,
-    shared: Vec<usize>,
-    last: [usize; REGS.len()],
+    homes: Homes,
+    moves: Vec<(Loc, Loc)>,
     data: Vec<u8>,
     literals: Vec<u32>,
-    arity: usize,
     frame: bool,
-    rax: Option<usize>,
-    xmm: Vec<u8>,
-    induction: usize,
 }
 
 fn patch(out: &mut [u8], at: usize, target: usize) {
@@ -56,8 +56,8 @@ fn word(bytes: &[u8], at: usize) -> usize {
     wide(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()))
 }
 
-fn field_offset(index: usize) -> u8 {
-    u8::try_from(8 + 8 * index).unwrap()
+fn field(index: usize) -> i32 {
+    8 + 8 * i32::try_from(index).unwrap()
 }
 
 impl Code {
@@ -96,12 +96,11 @@ impl Code {
             self.constants.push(id);
         }
         self.starts[id] = self.out.len().try_into().unwrap();
-        self.xmm.clear();
-        self.induction = 0;
         if matches!(f.arity, 1 | 3) && self.carry(id, f).is_some() {
             return;
         }
-        let limit = self.analyze(id, f);
+        self.returns.resize(f.blocks.len(), false);
+        let limit = self.homes.assign(id, f, &mut self.returns);
         self.function(id, f, 0, limit);
         for (at, target) in self.links.drain(..) {
             patch(&mut self.out, at, self.labels[target]);
@@ -152,16 +151,15 @@ impl Code {
         self.out
     }
 
-    fn alloc(&mut self, fields: &[usize], mask: u8) {
+    fn alloc(&mut self, fields: &[usize], mask: u8, v: usize) {
         self.external(0xe8, HEAP);
-        self.out.extend([0x49, 0x89, 0xc6]); // r14 = cell
-        self.out.extend([0x48, 0xc7, 0x00, 1, 0, 0, 0]); // one reference
-        self.out.extend([0xc6, 0x40, 4, mask]);
-        for (index, &field) in fields.iter().enumerate() {
-            self.slot(0x8b, field);
-            self.out.extend([0x49, 0x89, 0x46, field_offset(index)]);
+        self.op(0xc7, 0, Rm::Mem(RAX, 0)); // one reference
+        self.out.extend([1, 0, 0, 0, 0xc6, 0x40, 4, mask]);
+        for (i, &x) in fields.iter().enumerate() {
+            let r = self.input(x, R14);
+            self.op(STORE, r, Rm::Mem(RAX, field(i)));
         }
-        self.out.extend([0x4c, 0x89, 0xf0]); // rax = cell
+        self.give(v, RAX);
     }
 
     fn external(&mut self, opcode: u8, target: usize) {
@@ -183,54 +181,37 @@ impl Code {
         self.out.extend([opcode, 0, 0, 0, 0]);
     }
 
-    fn register(&self, value: usize) -> Option<u8> {
-        if value >= ARGS && value < self.arity {
-            return None;
+    // Read memory into a value's home.
+    fn load(&mut self, v: usize, from: Rm) {
+        if let Loc::Xmm(x) = self.homes.loc(v) {
+            return self.sse(0xf2, 0x10, x, from);
         }
-        if self.induction >= REGS.len() {
-            if value == self.induction {
-                return REGS.last().copied();
-            }
-            if value == REGS.len() - 1 {
-                return None;
-            }
-        }
-        REGS.get(value).copied()
+        let r = self.output(v);
+        self.op(LOAD, r, from);
+        self.give(v, r);
     }
 
-    // Arguments start above the saved rbp and return address, locals below rbp.
-    // Only the two-operand multiply (0x0f 0xaf) has an extended opcode.
-    fn slot(&mut self, opcode: u8, value: usize) {
-        if let Some(r) = self.float_reg(value) {
-            self.movq(if opcode == 0x89 { 0x6e } else { 0x7e }, r);
-            return;
+    // The address of an item. Items follow the length word.
+    fn item(&mut self, list: usize, index: usize) -> Rm {
+        let list = self.input(list, RAX);
+        if let Loc::Num(n @ 0..1024) = self.homes.loc(index) {
+            return Rm::Mem(list, field(n as usize));
         }
-        if let Some(r) = self.register(value) {
-            let rex = 0x48 | (r >> 3);
-            let modrm = 0xc0 | (r & 7);
-            if opcode == 0xaf {
-                self.out.extend([rex, 0x0f, opcode, modrm]);
-            } else {
-                self.out.extend([rex, opcode, modrm]);
+        Rm::Index(list, self.input(index, R14), 3, 8)
+    }
+
+    fn store(&mut self, list: usize, index: usize, item: usize) {
+        let mut to = self.item(list, index);
+        let r = match self.homes.loc(item) {
+            Loc::Xmm(x) => return self.sse(0xf2, 0x11, x, to),
+            Loc::Reg(r) => r,
+            _ => {
+                self.op(LEA, R14, to);
+                to = Rm::Mem(R14, 0);
+                self.input(item, RAX)
             }
-            return;
-        }
-        let offset = if value < self.arity {
-            16 + 8 * i32::try_from(value - ARGS).unwrap()
-        } else {
-            -8 * i32::try_from(value + 1 - self.arity).unwrap()
         };
-        self.out.push(0x48);
-        if opcode == 0xaf {
-            self.out.push(0x0f);
-        }
-        self.out.push(opcode);
-        if let Ok(short) = i8::try_from(offset) {
-            self.out.extend([0x45, short.to_le_bytes()[0]]);
-        } else {
-            self.out.push(0x85);
-            self.out.extend(offset.to_le_bytes());
-        }
+        self.op(STORE, r, to);
     }
 
     #[expect(
@@ -239,12 +220,18 @@ impl Code {
     )]
     // Expand small recursive functions up to four levels before making a call.
     fn function(&mut self, id: usize, f: &Ssa, depth: usize, limit: usize) {
-        self.arity = f.arity;
-        self.frame = f.arity > ARGS || f.values > REGS.len();
+        self.frame = f.arity > ARGS || self.homes.frame != 0;
         if self.frame {
-            self.out.extend([0x55, 0x48, 0x89, 0xe5, 0x48, 0x81, 0xec]); // frame
-            self.out
-                .extend(&(8 * (f.values - f.arity)).to_le_bytes()[..4]);
+            self.out.extend([0x55, 0x48, 0x89, 0xe5]); // push rbp; mov rbp,rsp
+            if self.homes.frame != 0 {
+                self.group(5, Rm::Reg(4), self.homes.frame);
+            }
+        }
+        if depth == 0 {
+            for i in 0..f.arity {
+                self.queue(self.homes.loc(i), argument(i));
+            }
+            self.shuffle();
         }
         let start = self.labels.len();
         let finish = start + f.blocks.len();
@@ -262,191 +249,123 @@ impl Code {
             {
                 continue;
             }
-            if !returns
-                && block.code.is_empty()
-                && let End::Jump(to, v) = block.end
-                && let (target, slot) = destination(f, to)
-                && v == slot
-                && falls_through(f, index, target, slot)
-            {
-                continue;
-            }
             let operand = block.end.operand();
             let second = match block.end {
                 End::ReturnPair(_, b) | End::Pair(_, _, b) if returns => Some(b),
                 _ => None,
             };
-            let in_rax = second.is_none() && code.last().is_some_and(|(v, _)| *v == operand);
-            self.rax = None;
-            // An adjacent instruction can consume an immediate, flags or rax
-            // directly when no other user needs this value.
-            let mut immediate = None;
-            let mut branch = 0;
-            for (i, (value, inst)) in code.iter().enumerate() {
-                let once = self.shared.get(*value) == Some(&1);
-                let last = in_rax && *value == operand;
-                let next = code.get(i + 1).map(|(_, inst)| inst);
+            // A branch can use the flags directly when nothing else needs them.
+            let mut branch = None;
+            for (i, &(value, inst)) in code.iter().enumerate() {
                 match inst {
+                    Inst::Num(_) => {} // each use has the constant
                     Inst::Retain(v) | Inst::Release(v) | Inst::Recycle(v) => {
-                        self.slot(0x8b, *v);
+                        self.copy(Loc::Reg(RAX), self.homes.loc(v));
                         self.external(0xe8, HEAP + inst.operation());
-                        self.rax = None;
-                        continue;
                     }
-                    Inst::Field(base, field) => {
-                        self.slot(0x8b, *base);
-                        self.out
-                            .extend([0x48, 0x8b, 0x40, field_offset(wide(*field))]);
+                    Inst::Store(list, index, item) => {
+                        self.store(wide(list), wide(index), wide(item));
                     }
-                    Inst::Alloc(fields, mask) => self.alloc(fields.get(&f.operands), *mask),
-                    Inst::Literal(first, end) => {
-                        self.out.extend([0x48, 0x8d, 0x05]); // lea rax,[rip+disp32]
-                        let words = &f.literals[wide(*first)..wide(*end)];
-                        self.data.extend((-1i64).to_le_bytes()); // read-only list
-                        self.literals.push(self.out.len().try_into().unwrap());
-                        self.out.extend((self.data.len() as u32).to_le_bytes());
-                        self.data.extend(words.len().to_le_bytes());
-                        for word in words {
-                            self.data.extend(word.to_le_bytes());
-                        }
-                    }
-                    Inst::Length(ptr) => {
-                        self.slot(0x8b, *ptr);
-                        self.out.extend([0x48, 0x8b, 0]); // mov rax,[rax]
-                    }
-                    Inst::Read(ptr, index) => {
-                        self.slot(0x8b, wide(*index));
-                        self.out.extend([0x49, 0x89, 0xc6]); // mov r14,rax
-                        self.slot(0x8b, wide(*ptr));
-                        self.out.extend([0x4a, 0x8b, 0x44, 0xf0, 8]); // mov rax,[rax+r14*8+8]
-                    }
-                    Inst::Store(ptr, index, item) => {
-                        self.slot(0x8b, wide(*index));
-                        self.out.extend([0x49, 0x89, 0xc6]);
-                        self.slot(0x8b, wide(*ptr));
-                        self.out.extend([0x4e, 0x8d, 0x74, 0xf0, 8]); // lea r14,[rax+r14*8+8]
-                        self.slot(0x8b, wide(*item));
-                        self.out.extend([0x49, 0x89, 0x06]);
-                        self.rax = None;
-                        continue;
-                    }
-                    Inst::Num(_) if !last && self.float_reg(*value).is_some() => continue,
-                    Inst::Num(n) => {
-                        if let Some(Inst::Binary(op, _, b)) = next
-                            && !op.floating()
-                            && !matches!(
-                                op,
-                                Bin::Div
-                                    | Bin::Rem
-                                    | Bin::UDiv
-                                    | Bin::URem
-                                    | Bin::Xor
-                                    | Bin::And
-                                    | Bin::Or
-                            )
-                            && once
-                            && wide(*b) == *value
-                            && let Ok(n) = i32::try_from(*n)
-                        {
-                            immediate = Some(n);
-                            continue;
-                        }
-                        self.number(*n);
-                    }
-                    Inst::Global(slot) => {
-                        self.out.extend([0x49, 0x8b, 0x87]); // mov rax,[r15+disp32]
-                        self.out
-                            .extend((-8 * (HEAP_WORDS + i32::from(*slot))).to_le_bytes());
-                    }
-                    Inst::Argc => self.out.extend([0x49, 0x8b, 0x07]),
-                    Inst::Binary(op, a, b) if op.floating() => {
-                        if once
-                            && last
-                            && matches!(block.end, End::Branch(..))
-                            && let Bin::FCompare(code @ (1 | 2 | 5 | 6)) = *op
-                        {
-                            let (x, y) = if code > 4 { (*a, *b) } else { (*b, *a) };
-                            let left = self.input(wide(x), 0);
-                            let right = self.input(wide(y), 1);
-                            self.sse(0x2e, left, right); // ucomisd
-                            branch = if code & 1 != 0 { 0x86 } else { 0x82 };
-                            break;
-                        }
-                        if self.float(*op, wide(*a), wide(*b), *value, last) {
-                            self.rax = None;
-                            continue;
-                        }
-                    }
-                    // Division leaves its other result in r14. Adjacent / and %
-                    // with the same operands need only one divide.
-                    Inst::Binary(op @ (Bin::Div | Bin::Rem | Bin::UDiv | Bin::URem), a, b)
-                        if i > 0
-                            && matches!(code[i-1].1, Inst::Binary(prev,x,y)
-                            if (x,y)==(*a,*b) && matches!((prev,op),
-                                (Bin::Div,Bin::Rem) | (Bin::Rem,Bin::Div)
-                                | (Bin::UDiv,Bin::URem) | (Bin::URem,Bin::UDiv))) =>
-                    {
-                        self.out.extend([0x49, 0x96]); // xchg rax,r14
-                    }
-                    Inst::Binary(op, a, b) => {
-                        let cc = self.binary(*op, wide(*a), wide(*b), immediate.take());
-                        if cc != 0 {
-                            if once && last && matches!(block.end, End::Branch(..)) {
-                                branch = cc ^ 0x11; // setcc to the opposite near jump
-                                break;
-                            }
-                            self.out.extend([0x0f, cc, 0xc0, 0x0f, 0xb6, 0xc0]);
-                        }
-                    }
-                    Inst::Second => self.out.extend([0x4c, 0x89, 0xf0]), // mov rax,r14
-                    Inst::Call(fun, args) => {
+                    Inst::Call(target, args) => {
                         let args = args.get(&f.operands);
-                        let pair = second == Some(*value + 1)
-                            && *value == operand
-                            && matches!(next, Some(Inst::Second))
-                            && i + 2 == code.len();
+                        let mut rest = code[i + 1..]
+                            .iter()
+                            .filter(|c| !matches!(c.1, Inst::Num(_)));
                         let tail = returns
-                            && (last || pair)
+                            && value == operand
                             && args.len() <= f.arity
-                            && (depth == 0 || *fun == id);
-                        let mut saved = [0; REGS.len()];
-                        let mut count = 0;
-                        if !tail {
-                            for (v, &last) in self.last.iter().take(*value).enumerate() {
-                                if last > *value && (v < ARGS || v >= self.arity) {
-                                    saved[count] = REGS[v];
-                                    count += 1;
-                                }
+                            && (depth == 0 || target == id)
+                            && match (second, rest.next()) {
+                                (None, None) => true,
+                                (Some(b), Some((v, Inst::Second))) => b == *v,
+                                _ => false,
                             }
-                        }
-                        let inline = (!tail && !self.frame && *fun == id && depth < limit)
-                            .then_some((f, depth + 1, limit));
+                            && rest.next().is_none();
+                        let inline = !tail
+                            && !self.frame
+                            && f.values <= REGS.len()
+                            && target == id
+                            && depth < limit;
                         self.call(
-                            *fun,
+                            target,
                             args,
                             tail,
-                            (*fun == id).then_some(start),
-                            &saved[..count],
-                            inline,
+                            (target == id).then_some(start),
+                            if tail { 0 } else { self.homes.live(value) },
+                            inline.then_some((f, depth + 1, limit)),
                         );
                         if tail {
                             continue 'blocks;
                         }
+                        self.give(value, RAX);
+                    }
+                    // Every other instruction only computes its value.
+                    _ if self.homes.uses(value) == 0 => {}
+                    Inst::Second => self.give(value, R14),
+                    Inst::Global(slot) => {
+                        let offset = -8 * (HEAP_WORDS + i32::from(slot));
+                        self.load(value, Rm::Mem(R15, offset));
+                    }
+                    Inst::Argc => self.load(value, Rm::Mem(R15, 0)),
+                    Inst::Field(base, index) => {
+                        let base = self.input(base, RAX);
+                        self.load(value, Rm::Mem(base, field(wide(index))));
+                    }
+                    Inst::Alloc(fields, mask) => self.alloc(fields.get(&f.operands), mask, value),
+                    Inst::Literal(first, end) => {
+                        let r = self.output(value);
+                        self.data.extend((-1i64).to_le_bytes()); // read-only list
+                        self.op(LEA, r, Rm::Image);
+                        let words = &f.literals[wide(first)..wide(end)];
+                        self.data.extend(words.len().to_le_bytes());
+                        for word in words {
+                            self.data.extend(word.to_le_bytes());
+                        }
+                        self.give(value, r);
+                    }
+                    Inst::Length(list) => {
+                        let list = self.input(list, RAX);
+                        self.load(value, Rm::Mem(list, 0));
+                    }
+                    Inst::Read(list, index) => {
+                        let from = self.item(wide(list), wide(index));
+                        self.load(value, from);
+                    }
+                    Inst::Binary(op, a, b) => {
+                        let (a, b) = (wide(a), wide(b));
+                        if i + 1 == code.len()
+                            && matches!(block.end, End::Branch(v, ..) if v == value)
+                            && self.homes.uses(value) == 1
+                            && (op.condition().is_some()
+                                || matches!(op, Bin::FCompare(1 | 2 | 5 | 6)))
+                        {
+                            branch = Some(self.compare(op, a, b));
+                            break;
+                        }
+                        match op {
+                            _ if op.floating() => self.float(op, a, b, value),
+                            Bin::Shl | Bin::Shr => self.shift(op, a, b, value),
+                            Bin::Div | Bin::Rem | Bin::UDiv | Bin::URem => {
+                                // Adjacent / and % need only one divide.
+                                let ready = i > 0
+                                    && self.homes.uses(code[i - 1].0) != 0
+                                    && matches!(code[i - 1].1, Inst::Binary(prev, x, y)
+                                        if (wide(x), wide(y)) == (a, b) && matches!((prev, op),
+                                            (Bin::Div, Bin::Rem) | (Bin::Rem, Bin::Div)
+                                            | (Bin::UDiv, Bin::URem) | (Bin::URem, Bin::UDiv)));
+                                self.divide(op, a, b, value, ready);
+                            }
+                            _ => self.binary(op, a, b, value),
+                        }
                     }
                 }
-                self.rax = Some(*value);
-                let reuse = matches!(next, Some(Inst::Call(_,args)) if args.get(&f.operands)==std::slice::from_ref(value))
-                    || matches!(next,Some(Inst::Binary(Bin::Add|Bin::Mul,_,b)) if wide(*b)==*value);
-                if !once || (!reuse && !last) {
-                    self.slot(0x89, *value);
+            }
+            if returns {
+                if let Some(v) = second {
+                    self.queue(Loc::Reg(R14), self.homes.loc(v));
                 }
-            }
-            if let Some(v) = second {
-                self.slot(0x8b, v);
-                self.out.extend([0x49, 0x89, 0xc6]); // mov r14,rax
-            }
-            if !in_rax {
-                self.slot(0x8b, operand);
+                self.queue(Loc::Reg(RAX), self.homes.loc(operand));
+                self.shuffle();
             }
             if depth > 0 && returns {
                 self.link(0xe9, finish);
@@ -465,55 +384,31 @@ impl Code {
         self.labels[finish] = self.out.len();
     }
 
-    fn end(&mut self, f: &Ssa, index: usize, start: usize, returns: bool, mut branch: u8) {
+    fn end(&mut self, f: &Ssa, index: usize, start: usize, returns: bool, branch: Option<u8>) {
         match f.blocks[index].end {
-            End::Branch(_, yes, no) => {
-                if branch == 0 {
-                    self.out.extend([0x48, 0x85, 0xc0]);
-                    branch = 0x84;
-                }
+            End::Branch(test, yes, no) => {
+                let cc = branch.unwrap_or_else(|| {
+                    let r = self.input(test, RAX);
+                    self.op(0x85, r, Rm::Reg(r));
+                    5
+                });
                 self.out.push(0x0f);
-                self.link(branch, start + no);
+                self.link(0x80 | cc ^ 1, start + no);
                 if yes != index + 1 {
                     self.link(0xe9, start + yes);
                 }
             }
-            End::Pair(header, _, total) if !returns => {
-                self.loop_edge(f, index, start, header, total)
+            End::Jump(to, a) if !returns => {
+                self.edge(
+                    f,
+                    index,
+                    start,
+                    destination(f, to),
+                    [a, usize::MAX, usize::MAX],
+                );
             }
-            End::Triple(header, _, a, b) => {
-                // Read both fields before overwriting either one (a swap is legal).
-                let first = f.blocks[header].param.unwrap();
-                if let (Some(x), Some(y), Some(next_x), Some(next_y)) = (
-                    self.float_reg(first + 1),
-                    self.float_reg(first + 2),
-                    self.float_reg(a),
-                    self.float_reg(b),
-                ) && next_y != x
-                {
-                    self.sse(0x28, x, next_x);
-                    self.sse(0x28, y, next_y);
-                } else {
-                    self.out.push(0x50);
-                    self.slot(0x8b, a);
-                    self.out.extend([0x49, 0x89, 0xc6]); // r14 = a
-                    self.slot(0x8b, b);
-                    self.slot(0x89, first + 2);
-                    self.out.extend([0x4c, 0x89, 0xf0]);
-                    self.slot(0x89, first + 1);
-                    self.out.push(0x58);
-                }
-                self.loop_edge(f, index, start, header, first + 1);
-            }
-            End::Jump(to, value) if !returns => {
-                let (target, slot) = destination(f, to);
-                if value != slot {
-                    self.slot(0x89, slot);
-                }
-                if !falls_through(f, index, target, slot) {
-                    self.link(0xe9, start + target);
-                }
-            }
+            End::Pair(to, a, b) if !returns => self.edge(f, index, start, to, [a, b, usize::MAX]),
+            End::Triple(to, a, b, c) => self.edge(f, index, start, to, [a, b, c]),
             _ => {
                 if self.frame {
                     self.out.push(0xc9);
@@ -523,44 +418,23 @@ impl Code {
         }
     }
 
-    fn loop_edge(&mut self, f: &Ssa, index: usize, start: usize, header: usize, total: usize) {
-        let first = f.blocks[header].param.expect("loop header parameters");
-        if total == first {
-            self.out.push(0x50);
-            self.slot(0x8b, first);
-            self.slot(0x89, first + 1);
-            self.out.push(0x58);
+    fn edge(&mut self, f: &Ssa, index: usize, start: usize, to: usize, values: [usize; 3]) {
+        let first = f.blocks[to].param.expect("join parameter");
+        for (p, v) in (first..).zip(values).take_while(|x| x.1 != usize::MAX) {
+            self.queue(self.homes.loc(p), self.homes.loc(v));
         }
-        self.slot(0x89, first);
-        // Incoming jumps already put a final join's result in the
-        // accumulator. The increment only reads the index.
-        let copy = total != first && total != first + 1 && !forwards(f, index, header, total);
-        if copy {
-            self.slot(0x8b, total);
-            self.slot(0x89, first + 1);
-        }
-        if header > index + 1 {
-            self.link(0xe9, start + header);
-        } else if header < index {
-            // Rotate the loop. On the back edge the incremented
-            // index is still in rax and the exit follows the latch.
-            let [(_, Inst::Binary(Bin::Lt, _, bound))] = f.code[f.blocks[header].range()] else {
+        self.shuffle();
+        if to < index {
+            // Rotate the loop. The exit follows the latch.
+            let [(_, Inst::Binary(Bin::Lt, _, bound))] = f.code[f.blocks[to].range()] else {
                 unreachable!("expected a counted loop");
             };
-            if copy {
-                self.slot(0x8b, first);
-            }
-            self.slot(0x3b, wide(bound));
+            let cc = self.compare(Bin::Lt, first, wide(bound));
             self.out.push(0x0f);
-            self.link(0x8c, start + header + 1);
+            self.link(0x80 | cc, start + to + 1);
+        } else if !falls_through(f, index, to) {
+            self.link(0xe9, start + to);
         }
-    }
-
-    fn save(&mut self, reg: u8, opcode: u8) {
-        if reg >= 8 {
-            self.out.push(0x41);
-        }
-        self.out.push(opcode | (reg & 7));
     }
 
     #[expect(
@@ -573,44 +447,29 @@ impl Code {
         args: &[usize],
         tail: bool,
         restart: Option<usize>,
-        saved: &[u8],
+        saved: u32,
         inline: Option<(&Ssa, usize, usize)>,
     ) {
         if !tail {
-            for &r in saved {
-                self.save(r, 0x50);
+            self.save(saved);
+        }
+        if !tail {
+            for &arg in args.iter().skip(ARGS).rev() {
+                self.push_value(arg);
             }
         }
-        if args.len() <= ARGS && args.iter().enumerate().all(|(i, &v)| v >= i) {
-            for (i, &arg) in args.iter().enumerate() {
-                if arg != i || (i == 0 && self.rax == Some(arg)) {
-                    if !self.xmm.is_empty()
-                        && let (Some(a), Some(b)) = (self.float_reg(i), self.float_reg(arg))
-                    {
-                        self.sse(0x28, a, b);
-                        continue;
-                    }
-                    if self.rax != Some(arg) {
-                        self.slot(0x8b, arg);
-                        self.rax = Some(arg);
-                    }
-                    self.slot(0x89, i);
-                }
-            }
-        } else {
-            for &arg in args.iter().rev() {
-                self.slot(0x8b, arg);
-                self.out.push(0x50);
-            }
-            for i in 0..if tail {
-                args.len()
+        for (i, &arg) in args.iter().enumerate() {
+            // A copy of this function starts with its parameters in place.
+            let to = if inline.is_some() || (tail && restart.is_some()) {
+                self.homes.loc(i)
+            } else if tail || i < ARGS {
+                argument(i)
             } else {
-                args.len().min(ARGS)
-            } {
-                self.out.push(0x58);
-                self.slot(0x89, i);
-            }
+                break;
+            };
+            self.queue(to, self.homes.loc(arg));
         }
+        self.shuffle();
         if tail {
             if restart.is_none() && self.frame {
                 self.out.push(0xc9);
@@ -631,110 +490,18 @@ impl Code {
                 self.out
                     .extend(&(8 * (args.len() - ARGS)).to_le_bytes()[..4]);
             }
-            for &r in saved.iter().rev() {
-                self.save(r, 0x58);
-            }
+            self.restore(saved);
         }
     }
 
-    fn number(&mut self, n: i64) {
-        self.out.extend([0x48, 0xb8]);
-        self.out.extend(n.to_le_bytes());
-    }
-
-    fn immediate(&mut self, op: Bin, n: i32) {
-        if matches!(op, Bin::Mul) && matches!(n, 2 | 3 | 5 | 9) {
-            // x * (1 + scale) as lea rax,[rax + rax*scale].
-            let scale = (n - 1).trailing_zeros().to_le_bytes()[0];
-            self.out.extend([0x48, 0x8d, 0x04, scale << 6]);
-            return;
-        }
-        if let Ok(small) = i8::try_from(n) {
-            let byte = small.to_le_bytes()[0];
-            match op {
-                Bin::Add => self.out.extend([0x48, 0x83, 0xc0, byte]),
-                Bin::Sub | Bin::NatSub => self.out.extend([0x48, 0x83, 0xe8, byte]),
-                Bin::Mul => self.out.extend([0x48, 0x6b, 0xc0, byte]),
-                _ => self.out.extend([0x48, 0x83, 0xf8, byte]),
+    fn push_value(&mut self, v: usize) {
+        match self.homes.loc(v) {
+            loc @ Loc::Slot(_) => self.encode(0x40, 0xff, 6, self.rm(loc)),
+            _ => {
+                let r = self.input(v, R14);
+                self.stack(0x50, r);
             }
-            return;
         }
-        match op {
-            Bin::Add => self.out.extend([0x48, 0x05]),
-            Bin::Sub | Bin::NatSub => self.out.extend([0x48, 0x2d]),
-            Bin::Mul => self.out.extend([0x48, 0x69, 0xc0]),
-            _ => self.out.extend([0x48, 0x3d]),
-        }
-        self.out.extend(n.to_le_bytes());
-    }
-
-    fn binary(&mut self, op: Bin, a: usize, b: usize, imm: Option<i32>) -> u8 {
-        if matches!(op, Bin::Div | Bin::Rem | Bin::UDiv | Bin::URem) {
-            self.slot(0x8b, b);
-            self.out.extend([0x49, 0x89, 0xc6]); // r14 = divisor
-            self.slot(0x8b, a);
-            let signed = matches!(op, Bin::Div | Bin::Rem);
-            self.external(0xe8, ARG_NAT + if signed { 10 } else { 11 });
-            if matches!(op, Bin::Rem | Bin::URem) {
-                self.out.extend([0x49, 0x96]);
-            }
-            return 0;
-        }
-        if matches!(op, Bin::Shl | Bin::Shr) {
-            let shift = if op == Bin::Shl { 0xe0 } else { 0xe8 };
-            if let Some(n) = imm {
-                self.slot(0x8b, a);
-                if (0..64).contains(&n) {
-                    self.out.extend([0x48, 0xc1, shift, n.to_le_bytes()[0]]);
-                } else {
-                    self.out.extend([0x31, 0xc0]);
-                }
-            } else {
-                self.slot(0x8b, b);
-                self.out.extend([0x49, 0x89, 0xc6]); // r14 = amount
-                self.slot(0x8b, a);
-                self.out.extend([
-                    0x51, 0x4c, 0x89, 0xf1, 0x48, 0xd3, shift, 0x48, 0x83, 0xf9, 64, 0x72, 2, 0x31,
-                    0xc0, 0x59,
-                ]);
-            }
-            return 0;
-        }
-        let cc = match op {
-            Bin::Eq => 0x94,
-            Bin::Ne => 0x95,
-            Bin::Lt => 0x9c,
-            Bin::Le => 0x9e,
-            Bin::Gt => 0x9f,
-            Bin::Ge => 0x9d,
-            Bin::Ult => 0x92,
-            Bin::Ugt => 0x97,
-            Bin::Ule => 0x96,
-            Bin::Uge => 0x93,
-            _ => 0,
-        };
-        let flip = self.rax == Some(b) && matches!(op, Bin::Add | Bin::Mul);
-        if !flip && self.rax != Some(a) {
-            self.slot(0x8b, a);
-        }
-        if let Some(n) = imm {
-            self.immediate(op, n);
-        } else {
-            let code = match op {
-                Bin::And => 0x23,
-                Bin::Or => 0x0b,
-                Bin::Xor => 0x33,
-                Bin::Add => 3,
-                Bin::Sub | Bin::NatSub => 0x2b,
-                Bin::Mul => 0xaf,
-                _ => 0x3b,
-            };
-            self.slot(code, if flip { a } else { b });
-        }
-        if op == Bin::NatSub {
-            self.out.extend([0x73, 2, 0x31, 0xc0]); // jnc +2; xor eax,eax
-        }
-        cc
     }
 }
 
@@ -761,6 +528,7 @@ impl Inst {
         }
     }
 
+    #[inline]
     pub(crate) fn inputs(&self, operands: &[usize], mut mark: impl FnMut(usize)) {
         match self {
             Self::Store(a, b, c) => [*a, *b, *c].into_iter().for_each(|x| mark(wide(x))),
@@ -781,145 +549,44 @@ impl Inst {
     }
 }
 
-impl Code {
-    // Compute tail positions backwards. On a back edge, preserve every
-    // register across calls. A shared value needs its own slot.
-    fn analyze(&mut self, id: usize, f: &Ssa) -> usize {
-        self.returns.resize(f.blocks.len(), false);
-        let mut looping = false;
-        for (i, b) in f.blocks.iter().enumerate().rev() {
-            self.returns[i] = match b.end {
-                End::Return(_) | End::ReturnPair(..) => true,
-                End::Branch(..) => false,
-                End::Pair(to, ..) | End::Triple(to, ..) => {
-                    if to < i && f.arity <= ARGS {
-                        self.induction = f.blocks[to].param.unwrap();
-                    }
-                    looping |= to < i;
-                    let join = &f.blocks[to];
-                    to > i
-                        && self.returns[to]
-                        && join.code.is_empty()
-                        && matches!(join.end, End::ReturnPair(a, b) | End::Pair(_, a, b)
-                            if join.param == Some(a) && b == a + 1)
-                }
-                End::Jump(to, _) => {
-                    let join = &f.blocks[to];
-                    self.returns[to]
-                        && matches!(join.end, End::Return(_) | End::Jump(..))
-                        && join.code.is_empty()
-                        && join.param == Some(join.end.operand())
-                }
-            };
+// Whether a block returns once its jumps are followed. Later blocks are known.
+#[inline]
+fn returning(f: &Ssa, i: usize, returns: &[bool]) -> bool {
+    match f.blocks[i].end {
+        End::Return(_) | End::ReturnPair(..) => true,
+        End::Branch(..) | End::Triple(..) => false,
+        End::Pair(to, ..) => {
+            let join = &f.blocks[to];
+            to > i
+                && returns[to]
+                && join.code.is_empty()
+                && matches!(join.end, End::ReturnPair(a, b) | End::Pair(_, a, b)
+                    if join.param == Some(a) && b == a + 1)
         }
-        self.shared.clear();
-        self.shared.resize(f.values, 0);
-        self.last.fill(if looping { usize::MAX } else { 0 });
-        let (depth, mask) = Self::scan(id, f, &self.returns, |v, pos| {
-            self.shared[v] += 1;
-            if !looping && let Some(slot) = self.last.get_mut(v) {
-                *slot = pos;
-            }
-        });
-        if mask != 0 {
-            self.float_params(f, mask);
+        End::Jump(to, _) => {
+            let join = &f.blocks[to];
+            returns[to]
+                && matches!(join.end, End::Return(_) | End::Jump(..))
+                && join.code.is_empty()
+                && join.param == Some(join.end.operand())
         }
-        depth
-    }
-
-    fn scan(
-        id: usize,
-        f: &Ssa,
-        returns: &[bool],
-        mut mark: impl FnMut(usize, usize),
-    ) -> (usize, u64) {
-        // Expanding a recursive constructor would duplicate the allocation path.
-        let mut depth = 4;
-        let mut calls = 0;
-        let mut at = f.arity;
-        let mut leaf = f.arity <= ARGS && f.values <= 64;
-        let mut mask = 0;
-        let mut available = u64::MAX;
-        for (block, &tail) in f.blocks.iter().zip(returns) {
-            let code = &f.code[block.range()];
-            for (v, inst) in code {
-                let v = *v;
-                match inst {
-                    Inst::Field(..) | Inst::Alloc(..) => depth = 0,
-                    Inst::Call(target, _) => {
-                        if *target == id {
-                            calls += 1;
-                        }
-                        if *target >= ARG_NAT && *target != COUNT {
-                            // Host helpers preserve XMM. Leave the outgoing argument slots in GPRs.
-                            available = u64::MAX << ARGS;
-                        } else {
-                            leaf &= *target == id
-                                && tail
-                                && v == block.end.operand()
-                                && code.last().is_some_and(|last| last.0 == v);
-                        }
-                    }
-                    Inst::Binary(op, a, b) if leaf && op.floating() => {
-                        if *op != Bin::Float {
-                            mask |= 1 << a | 1 << b;
-                        }
-                        if !matches!(op, Bin::FCompare(_)) {
-                            mask |= 1 << v;
-                        }
-                    }
-                    _ => {}
-                }
-                if v != usize::MAX {
-                    at = v + 1;
-                }
-                inst.inputs(&f.operands, |n| {
-                    mark(n, if v == usize::MAX { at } else { v })
-                });
-            }
-            mark(block.end.operand(), at);
-            match block.end {
-                End::ReturnPair(_, total) | End::Pair(_, _, total) => mark(total, at),
-                End::Triple(_, _, a, b) => {
-                    mark(a, at);
-                    mark(b, at);
-                }
-                _ => {}
-            }
-        }
-        (
-            if calls > 2 { depth.min(1) } else { depth },
-            if leaf { mask & available } else { 0 },
-        )
     }
 }
 
-fn forwards(f: &Ssa, index: usize, header: usize, total: usize) -> bool {
-    let block = &f.blocks[index];
-    header < index && block.param == Some(total) && block.code.len() == 2
-}
-
-// Follow joins that only forward a value. The loop's last join feeds
-// its sum straight back to the header, so both can use the same slot.
-fn destination(f: &Ssa, mut target: usize) -> (usize, usize) {
+// Follow joins that only forward a value.
+fn destination(f: &Ssa, mut target: usize) -> usize {
     loop {
         let block = &f.blocks[target];
-        let param = block.param.expect("join parameter");
         match block.end {
-            End::Jump(next, v) if block.code.is_empty() && param == v => target = next,
-            End::Pair(header, _, total) if forwards(f, target, header, total) => {
-                return (target, f.blocks[header].param.unwrap() + 1);
-            }
-            _ => return (target, param),
+            End::Jump(next, v) if block.code.is_empty() && block.param == Some(v) => target = next,
+            _ => return target,
         }
     }
 }
 
-// No jump is needed when the following blocks only pass the same
-// accumulator to the same loop latch. Each label then lands on the latch.
-fn falls_through(f: &Ssa, index: usize, target: usize, slot: usize) -> bool {
-    f.blocks[index + 1..target].iter().all(|b| {
-        matches!(b.end,End::Jump(to,v) if b.code.is_empty()
-            && (b.param==Some(v) || v==slot) && destination(f,to)==(target,slot))
-    })
+// No jump is needed when the blocks in between have no code.
+fn falls_through(f: &Ssa, index: usize, target: usize) -> bool {
+    f.blocks[index + 1..target]
+        .iter()
+        .all(|b| matches!(b.end, End::Jump(_, v) if b.code.is_empty() && b.param == Some(v)))
 }

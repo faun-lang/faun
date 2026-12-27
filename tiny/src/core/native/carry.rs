@@ -1,6 +1,7 @@
 //! In a pure recurrence, earlier terms are available in registers. A step
 //! can combine them with wrapping arithmetic in any order.
-use super::{Bin, Code, End, FILL, Inst, REGS, SET, Ssa, patch, wide};
+use super::x86::{RAX, Rm};
+use super::{Bin, Code, End, FILL, Inst, Loc, REGS, SET, Ssa, patch, wide};
 
 type Operation = (Bin, usize, usize);
 
@@ -89,39 +90,41 @@ impl Code {
         {
             return None;
         }
-        self.arity = 3;
-        self.rax = None;
+        self.homes.fixed();
         self.frame = false;
         self.out.extend([0xb1, u8::try_from(*value).ok()?]); // mov cl,flag
-        self.call(FILL, &[list, wide(index), stride], true, None, &[], None);
+        self.call(FILL, &[list, wide(index), stride], true, None, 0, None);
         Some(())
     }
 
     fn emit_loop(&mut self, width: u8, constant: Option<i64>, ops: &[Operation], answer: usize) {
         // Slot zero counts steps left. Slot d holds the value d steps ago.
-        self.arity = 1;
-        self.rax = None;
-        self.out.extend([0x48, 0x8b, 0xc7]); // mov rax,rdi
-        if let Some(n) = constant {
-            self.number(n);
+        self.homes.fixed();
+        let slot = |d: usize| Loc::Reg(REGS[d]);
+        match constant {
+            Some(n) => self.number(RAX, n),
+            None => self.copy(Loc::Reg(RAX), slot(0)),
         }
-        self.out.extend([0x48, 0x83, 0xef, width, 0x73, 1, 0xc3]); // sub rdi,k and return on borrow
+        self.group(5, Rm::Reg(REGS[0]), i32::from(width));
+        self.out.extend([0x73, 1, 0xc3]); // return on borrow
         for d in 1..=width {
-            self.number(constant.unwrap_or_else(|| i64::from(width - d)));
-            self.slot(0x89, usize::from(d));
+            self.number(
+                REGS[usize::from(d)],
+                constant.unwrap_or_else(|| i64::from(width - d)),
+            );
         }
         let start = self.out.len();
+        let width = usize::from(width);
         for (i, (op, a, b)) in ops.iter().copied().enumerate() {
-            self.binary(op, a, b, None);
-            self.slot(0x89, usize::from(width) + 1 + i);
+            self.binary(op, a, b, width + 1 + i);
         }
-        for d in (2..=usize::from(width)).rev() {
-            self.slot(0x8b, d - 1);
-            self.slot(0x89, d);
+        self.copy(Loc::Reg(RAX), slot(answer));
+        for d in (2..=width).rev() {
+            self.copy(slot(d), slot(d - 1));
         }
-        self.slot(0x8b, answer);
-        self.slot(0x89, 1);
-        self.out.extend([0x48, 0x83, 0xef, 1, 0x0f, 0x83]); // sub rdi,1 and loop on no borrow
+        self.copy(slot(1), Loc::Reg(RAX));
+        self.group(5, Rm::Reg(REGS[0]), 1);
+        self.out.extend([0x0f, 0x83]); // loop on no borrow
         let at = self.out.len();
         self.out.extend([0, 0, 0, 0, 0xc3]);
         patch(&mut self.out, at, start);
