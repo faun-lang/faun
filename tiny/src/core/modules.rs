@@ -219,3 +219,44 @@ fn demand_matches_strict_on_reached_bodies() {
         assert_eq!(build("demand", &source).unwrap_err(), expected);
     }
 }
+
+#[test]
+fn mixed_files_defer_bodies_independently_of_their_signatures() {
+    let source = "a(x) -> x + 1
+                  b(x) -> (y = a(x) y * 2)
+                  c : (Int, Int) -> Int
+                  c(x, y) -> x + y
+                  unused(x) -> missing(x)
+                  main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
+    let mut package = load("test.fn", source, false).unwrap();
+    let files = package.index().unwrap();
+    let file = &files[0];
+    let (_, deferred) = file.unchecked.unwrap();
+    assert_eq!(deferred, 4);
+    assert_eq!(file.names["b"].index(), deferred);
+    assert_eq!(
+        file.signature(file.defs[file.names["c"].index()])
+            .unwrap()
+            .args
+            .len(),
+        2
+    );
+    let build = |mode, text: &str| {
+        crate::compile("test.fn", text, 1, mode, std::time::Instant::now()).map(|out| out.0)
+    };
+    assert_eq!(
+        build("demand", source).unwrap(),
+        build("ssa", source).unwrap()
+    );
+    for bad in [
+        source.replace("missing(x)", "(x + )"),
+        source.replace("y * 2", "y *"),
+        source.replace("(Int, Int)", "(Int, Int, Int)"),
+        source.replace("b(x)", "b(x) -> x b(x)"),
+    ] {
+        assert_eq!(
+            build("demand", &bad).unwrap_err(),
+            build("ssa", &bad).unwrap_err()
+        );
+    }
+}

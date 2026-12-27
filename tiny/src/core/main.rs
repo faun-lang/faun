@@ -268,23 +268,39 @@ fn checked(
         let Some((path, count)) = file.unchecked else {
             continue;
         };
-        let heads = match &result {
-            Ok((_, heads)) => &heads[file.base..file.base + count],
-            Err(_) => &[],
+        let full = || {
+            faun_syntax::parse_batches(file.source, &file.tokens, |_| {})
+                .map_err(|errors| modules::diagnostic(path, &errors))
         };
-        if heads.len() == count && !heads.contains(&0) {
+        let Ok((_, heads)) = &result else {
+            full()?;
+            continue;
+        };
+        let heads = &heads[file.base..file.base + count];
+        if !heads.contains(&0) {
             if count == file.defs.len() {
                 faun_syntax::validate_tokens(&file.tokens, file.source)
                     .map_err(|error| modules::diagnostic(path, &[error]))?;
             }
-        } else {
-            let checked = file
-                .defs
-                .iter()
-                .zip(heads)
-                .filter_map(|(def, &head)| (head != 0).then(|| def.range()));
-            faun_syntax::parse_remaining(file.source, &file.tokens, checked, |_| {})
-                .map_err(|errors| modules::diagnostic(path, &errors))?;
+            continue;
+        }
+        // Only unvisited bodies need a syntax check. Signatures and all
+        // definitions after the simple ones have already been checked.
+        let end = file.tokens.len() - 1;
+        let missing = file
+            .defs
+            .iter()
+            .zip(heads)
+            .filter(|(_, head)| **head == 0)
+            .map(|(d, _)| d.start()..d.end());
+        let mut start = 0;
+        let checked = missing.chain([end..end]).filter_map(|body| {
+            let skip = start..body.start;
+            start = body.end;
+            (!skip.is_empty()).then_some(skip)
+        });
+        if !faun_syntax::try_batches(file.source, &file.tokens, checked, |_| {}) {
+            full()?;
         }
     }
     result.map(|(module, _)| module)

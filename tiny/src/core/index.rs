@@ -57,21 +57,6 @@ pub(crate) struct Def {
 }
 
 impl Def {
-    // One token per nesting level bounds host calls and method chains.
-    fn simple(self) -> bool {
-        self.signature != u32::MAX && self.end - self.start <= faun_syntax::DEEPEST
-    }
-
-    pub(super) fn range(self) -> std::ops::Range<usize> {
-        // The only signature handled here is `f : A -> B`.
-        let start = if self.signature == 0 {
-            self.start()
-        } else {
-            self.start() - 5
-        };
-        start..self.end()
-    }
-
     pub(crate) fn start(self) -> usize {
         wide(self.start)
     }
@@ -95,7 +80,6 @@ pub(crate) fn index<'a>(
 ) -> Option<Index<'a>> {
     use faun_syntax::lex::Kind::{Amp, Caret, KwReturn, Shl, Shr};
     let mut file = Index::new(source, tokens, base);
-    file.unchecked = Some((path, 0));
     let mut depth = 0usize;
     let mut signature = None;
     let mut guarded = false;
@@ -106,12 +90,16 @@ pub(crate) fn index<'a>(
             faun_syntax::lex::Kind::KwElse => guarded = false,
             CallParen | faun_syntax::lex::Kind::LParen => depth += 1,
             RParen => depth = depth.checked_sub(1)?,
-            Colon if depth == 0 && prev == Ident => signature = Some(i - 1),
+            Colon if depth == 0 && prev == Ident => {
+                if signature.replace(i - 1).is_some() {
+                    return None;
+                }
+            }
             Colon if depth != 0 => {}
             Colon if i != 1 => return None,
             KwExpect | KwWhere => return None,
             Eq | LBrace | StrStart | Bar | KwReturn | Amp | Caret | Shl | Shr => {
-                file.defs.last_mut()?.signature = u32::MAX;
+                file.defs.last_mut()?.end = 0;
             }
             LBracket if prev == CallParen => return None,
             Arrow | KwIf if prev == RParen && depth == 0 => {
@@ -125,7 +113,7 @@ pub(crate) fn index<'a>(
                             tag == data.empty || tag == data.node
                         })
                     {
-                        file.defs.last_mut()?.signature = u32::MAX;
+                        file.defs.last_mut()?.end = 0;
                     }
                     guarded = file.tokens[i].kind == KwIf;
                 } else if file.tokens[i].kind == Arrow && signature.is_none() {
@@ -135,15 +123,30 @@ pub(crate) fn index<'a>(
             _ => {}
         }
     }
-    if signature.is_some() || file.defs.is_empty() || depth != 0 {
+    if signature.is_some() || depth != 0 {
         return None;
     }
-    let count = if file.defs.iter().all(|d| d.simple()) {
-        file.defs.len()
-    } else {
-        file.mixed()?
-    };
-    file.unchecked = Some((path, count));
+    // A zero end requests the grammar. A token per level also bounds deep
+    // host calls and method chains, which the expression budget doesn't see.
+    let mut mixed = false;
+    file.defs.retain(|d| {
+        let simple = d.end != 0 && d.end - d.start <= faun_syntax::DEEPEST;
+        mixed |= !simple || d.signature == u32::MAX;
+        simple
+    });
+    for (i, d) in file.defs.iter().enumerate() {
+        let name = tokens[d.start()].text(source);
+        if file.names.insert(name, DefId::new(base + i)?).is_some() {
+            return None;
+        }
+    }
+    if file.defs.is_empty() {
+        return None;
+    }
+    file.unchecked = Some((path, file.defs.len()));
+    if mixed {
+        file.read(tokens, None, path).ok()?;
+    }
     Some(file)
 }
 
@@ -196,36 +199,6 @@ impl<'a> Index<'a> {
         file
     }
 
-    fn mixed(&mut self) -> Option<usize> {
-        let mut ranges = Vec::new();
-        let source = self.source;
-        let tokens = match self.tokens {
-            Cow::Borrowed(t) => t,
-            _ => return None,
-        };
-        self.names.clear();
-        self.defs.retain(|d| {
-            if !d.simple() {
-                return false;
-            }
-            let name = tokens[d.start()].text(source);
-            self.names
-                .insert(name, DefId::new(self.base + ranges.len()).unwrap());
-            ranges.push(d.range());
-            true
-        });
-        self.unchecked = None;
-        let count = ranges.len();
-        let mut cursor = 0;
-        let mut data = 0;
-        let mut ok = true;
-        let callbacks = source.contains('|');
-        let valid = faun_syntax::try_batches(source, tokens, ranges.into_iter(), |m| {
-            ok = ok && self.add(m, &mut cursor, &mut data, callbacks).is_ok();
-        });
-        (ok && valid).then_some(count)
-    }
-
     pub(crate) fn parsed(
         source: &'a str,
         tokens: &'a [Token],
@@ -234,23 +207,53 @@ impl<'a> Index<'a> {
         path: &Path,
     ) -> Result<Self, String> {
         let mut file = Self::new(source, tokens, base);
+        file.read(tokens, module, path)?;
+        Ok(file)
+    }
+
+    fn read(
+        &mut self,
+        tokens: &[Token],
+        module: Option<&Module>,
+        path: &Path,
+    ) -> Result<(), String> {
+        let source = self.source;
+        // Store consecutive deferred definitions as a single token range.
+        let mut skip: Vec<std::ops::Range<usize>> = Vec::new();
+        for d in &self.defs {
+            // A simple signature is `f : A -> B`. Let the grammar read the rest.
+            let first = match d.signature {
+                0 | u32::MAX => d.start(),
+                _ => d.start() - 5,
+            };
+            if let Some(prev) = skip.last_mut()
+                && prev.end == first
+            {
+                prev.end = d.end();
+            } else {
+                skip.push(first..d.end());
+            }
+        }
         let mut cursor = 0;
         let mut result = Ok(());
         let callbacks = source.contains('|');
         let mut data = 0;
         let mut visit = |m: &Module| {
             if result.is_ok() {
-                result = file.add(m, &mut cursor, &mut data, callbacks);
+                result = self.add(m, &mut cursor, &mut data, callbacks);
             }
         };
         if let Some(m) = module {
             visit(m);
+        } else if !skip.is_empty() {
+            if !faun_syntax::try_batches(source, tokens, skip.into_iter(), visit) {
+                return Err("invalid definition boundary".into());
+            }
         } else {
             faun_syntax::parse_batches(source, tokens, visit)
                 .map_err(|errors| crate::modules::diagnostic(path, &errors))?;
         }
-        result?;
-        Ok(file)
+        result
     }
 
     fn add(
@@ -267,6 +270,23 @@ impl<'a> Index<'a> {
             let (clause, sig) = match item {
                 Item::Clause(clause) => (clause, None),
                 Item::Signature(sig) => {
+                    // A signature can need the grammar even when its body doesn't.
+                    if let Some((_, count)) = self.unchecked
+                        && let Some(id) = self.names.get(sig.name.text(source))
+                        && id.index() - self.base < count
+                    {
+                        let i = id.index() - self.base;
+                        let d = self.defs[i];
+                        if d.signature != u32::MAX
+                            || d.arity() != sig.ty.parameters.len()
+                            || d.start() == 0
+                            || self.tokens[d.start() - 1].end != sig.span.end
+                        {
+                            return Err("mismatched signature".into());
+                        }
+                        self.defs[i].signature = self.types(&module.tree, sig).unwrap_or(u32::MAX);
+                        continue;
+                    }
                     let Some(&Item::Clause(clause)) = items.next() else {
                         return Err("signature without a definition".into());
                     };
@@ -463,7 +483,8 @@ impl<'a> Index<'a> {
         signature: Option<usize>,
         continues: bool,
     ) -> Result<(), String> {
-        if self.unchecked.is_some() {
+        let scan = d.end == 0;
+        if scan {
             d.end = (self.tokens.len() - 1).try_into().unwrap();
         }
         let name = self.tokens[d.start()].text(self.source);
@@ -472,34 +493,39 @@ impl<'a> Index<'a> {
             if self.tokens[prev.start()].text(self.source) == name {
                 let case = self.tokens[prev.start() + 2].kind == TypeIdent;
                 if signature.is_some()
+                    || !scan && prev.end() != first
                     || prev.arity != d.arity
-                    || !(continues || case && self.unchecked.is_some() && prev.second == 0)
+                    || !(continues || case && scan && prev.second == 0)
                 {
                     return Err(format!("duplicate or incompatible clause for {name}"));
                 }
                 if case && prev.second == 0 {
                     prev.second = d.start;
                 }
-                prev.end = d.end;
+                if !scan {
+                    prev.end = d.end;
+                }
                 return Ok(());
             }
-            if self.unchecked.is_some() {
+            if scan && prev.end != 0 {
                 prev.end = first.try_into().unwrap();
             }
-        } else if self.unchecked.is_some() && first > 0 {
+        } else if scan && first > 0 {
             self.data = Some(self.leading_type(first)?);
         }
         if let Some(start) = signature {
             (start + 2 < d.start() && self.tokens[start].text(self.source) == name)
                 .then_some(())
                 .ok_or_else(|| format!("signature does not match {name}"))?;
-            if self.unchecked.is_some() {
+            if scan {
                 d.signature = self.simple_signature(start, d).unwrap_or(u32::MAX);
             }
         }
-        let id = DefId::new(self.base + self.defs.len()).ok_or("too many definitions")?;
-        if self.names.insert(name, id).is_some() {
-            return Err(format!("duplicate definition of {name}"));
+        if !scan {
+            let id = DefId::new(self.base + self.defs.len()).ok_or("too many definitions")?;
+            if self.names.insert(name, id).is_some() {
+                return Err(format!("duplicate definition of {name}"));
+            }
         }
         self.defs.push(d);
         Ok(())
