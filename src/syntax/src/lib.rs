@@ -226,6 +226,26 @@ pub fn parse_remaining(
     checked: impl Iterator<Item = std::ops::Range<usize>>,
     mut visit: impl FnMut(&Module),
 ) -> Result<(), Vec<SyntaxError>> {
+    if try_batches(source, tokens, checked, &mut visit) {
+        return Ok(());
+    }
+    // Recovery and discarded-value diagnostics need the full tree.
+    let (module, _) = parse_tokens(source, tokens.to_vec())?;
+    visit(&module);
+    Ok(())
+}
+
+/// Read items outside the supplied ranges. Discard the batches on failure
+/// and retry with the full parser if a range might split a definition.
+///
+/// # Panics
+/// Can panic if the tokens or ranges do not belong to this source.
+pub fn try_batches(
+    source: &str,
+    tokens: &[lex::Token],
+    checked: impl Iterator<Item = std::ops::Range<usize>>,
+    mut visit: impl FnMut(&Module),
+) -> bool {
     let mut valid = true;
     let mut batch = |m: &Module| {
         let mut unused = Vec::new();
@@ -237,15 +257,11 @@ pub fn parse_remaining(
         }
     };
     let file = grammar::parse_batches(tokens, source, 2048, checked, &mut batch);
-    if file.errors.is_empty() && file.first_item_error.is_none() {
-        batch(&file.module);
-        if valid {
-            return validate_tokens(tokens, source).map_err(|e| vec![e]);
-        }
+    if !file.errors.is_empty() || file.first_item_error.is_some() {
+        return false;
     }
-    // Recovery and discarded-value diagnostics need the full tree.
-    Err(parse_tokens(source, tokens.to_vec())
-        .expect_err("the full parser must report a failed syntax check"))
+    batch(&file.module);
+    valid && validate_tokens(tokens, source).is_ok()
 }
 
 fn parsed(source: &str, tokens: Vec<lex::Token>) -> ParsedFile<'_> {

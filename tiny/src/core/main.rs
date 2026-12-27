@@ -265,22 +265,24 @@ fn checked(
     result: Result<(Module, Vec<u32>), String>,
 ) -> Result<Module, String> {
     for file in files {
-        let Some(path) = file.unchecked else { continue };
+        let Some((path, count)) = file.unchecked else {
+            continue;
+        };
         let heads = match &result {
-            Ok((_, heads)) => &heads[file.base..file.base + file.defs.len()],
+            Ok((_, heads)) => &heads[file.base..file.base + count],
             Err(_) => &[],
         };
-        if !heads.is_empty() && !heads.contains(&0) {
-            faun_syntax::validate_tokens(&file.tokens, file.source)
-                .map_err(|error| modules::diagnostic(path, &[error]))?;
+        if heads.len() == count && !heads.contains(&0) {
+            if count == file.defs.len() {
+                faun_syntax::validate_tokens(&file.tokens, file.source)
+                    .map_err(|error| modules::diagnostic(path, &[error]))?;
+            }
         } else {
-            // Each end is the start of the next definition, including its signature.
-            let mut start = 0;
-            let checked = file.defs.iter().zip(heads).filter_map(|(def, &head)| {
-                let range = start..def.end();
-                start = range.end;
-                (head != 0).then_some(range)
-            });
+            let checked = file
+                .defs
+                .iter()
+                .zip(heads)
+                .filter_map(|(def, &head)| (head != 0).then(|| def.range()));
             faun_syntax::parse_remaining(file.source, &file.tokens, checked, |_| {})
                 .map_err(|errors| modules::diagnostic(path, &errors))?;
         }

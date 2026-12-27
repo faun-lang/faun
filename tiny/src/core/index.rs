@@ -42,7 +42,7 @@ pub(crate) struct Index<'a> {
     pub(crate) record: Option<&'a str>,
     pub(crate) fields: Vec<(&'a str, Ty)>,
     signatures: Vec<Type>,
-    pub(super) unchecked: Option<&'a Path>,
+    pub(super) unchecked: Option<(&'a Path, usize)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -57,6 +57,21 @@ pub(crate) struct Def {
 }
 
 impl Def {
+    // One token per nesting level bounds host calls and method chains.
+    fn simple(self) -> bool {
+        self.signature != u32::MAX && self.end - self.start <= faun_syntax::DEEPEST
+    }
+
+    pub(super) fn range(self) -> std::ops::Range<usize> {
+        // The only signature handled here is `f : A -> B`.
+        let start = if self.signature == 0 {
+            self.start()
+        } else {
+            self.start() - 5
+        };
+        start..self.end()
+    }
+
     pub(crate) fn start(self) -> usize {
         wide(self.start)
     }
@@ -71,7 +86,7 @@ impl Def {
     }
 }
 
-// A file with more than simple heads can use the full parser.
+// Keep simple definitions first. The grammar appends the rest, including lambdas.
 pub(crate) fn index<'a>(
     source: &'a str,
     tokens: &'a [Token],
@@ -80,7 +95,8 @@ pub(crate) fn index<'a>(
 ) -> Option<Index<'a>> {
     use faun_syntax::lex::Kind::{Amp, Caret, KwReturn, Shl, Shr};
     let mut file = Index::new(source, tokens, base);
-    file.unchecked = Some(path);
+    file.unchecked = Some((path, 0));
+    let mut depth = 0usize;
     let mut signature = None;
     let mut guarded = false;
     for i in 1..file.tokens.len() {
@@ -88,20 +104,28 @@ pub(crate) fn index<'a>(
         match file.tokens[i].kind {
             // A final else closes a guard. Let the grammar settle nested cases.
             faun_syntax::lex::Kind::KwElse => guarded = false,
-            Colon if prev == Ident => signature = Some(i - 1),
+            CallParen | faun_syntax::lex::Kind::LParen => depth += 1,
+            RParen => depth = depth.checked_sub(1)?,
+            Colon if depth == 0 && prev == Ident => signature = Some(i - 1),
+            Colon if depth != 0 => {}
             Colon if i != 1 => return None,
-            Eq | KwExpect | KwWhere | LBrace | StrStart | Bar => return None,
-            KwReturn | Amp | Caret | Shl | Shr => return None,
+            KwExpect | KwWhere => return None,
+            Eq | LBrace | StrStart | Bar | KwReturn | Amp | Caret | Shl | Shr => {
+                file.defs.last_mut()?.signature = u32::MAX;
+            }
             LBracket if prev == CallParen => return None,
-            Arrow | KwIf if prev == RParen => {
+            Arrow | KwIf if prev == RParen && depth == 0 => {
                 // A parenthesized type before an arrow has no clause head.
                 if let Some(d) = head(&file.tokens[..i], file.tokens[i].kind == KwIf) {
                     file.declare(d, signature.take(), guarded).ok()?;
                     let first = tokens[d.start() + 2];
-                    if first.kind == TypeIdent {
-                        let data = file.data?;
-                        let tag = first.text(source);
-                        (tag == data.empty || tag == data.node).then_some(())?;
+                    if first.kind == TypeIdent
+                        && !file.data.is_some_and(|data| {
+                            let tag = first.text(source);
+                            tag == data.empty || tag == data.node
+                        })
+                    {
+                        file.defs.last_mut()?.signature = u32::MAX;
                     }
                     guarded = file.tokens[i].kind == KwIf;
                 } else if file.tokens[i].kind == Arrow && signature.is_none() {
@@ -111,14 +135,16 @@ pub(crate) fn index<'a>(
             _ => {}
         }
     }
-    if signature.is_some() || file.defs.is_empty() && file.tokens.len() > 1 {
+    if signature.is_some() || file.defs.is_empty() || depth != 0 {
         return None;
     }
-    // A token bounds each level of nesting, including host calls and method chains.
-    file.defs
-        .iter()
-        .all(|d| d.end - d.start <= faun_syntax::DEEPEST)
-        .then_some(file)
+    let count = if file.defs.iter().all(|d| d.simple()) {
+        file.defs.len()
+    } else {
+        file.mixed()?
+    };
+    file.unchecked = Some((path, count));
+    Some(file)
 }
 
 // Walk back over the parameter list, including constructor patterns.
@@ -168,6 +194,36 @@ impl<'a> Index<'a> {
         file.names.reserve(tokens.len() / 16);
         file.defs.reserve(tokens.len() / 16);
         file
+    }
+
+    fn mixed(&mut self) -> Option<usize> {
+        let mut ranges = Vec::new();
+        let source = self.source;
+        let tokens = match self.tokens {
+            Cow::Borrowed(t) => t,
+            _ => return None,
+        };
+        self.names.clear();
+        self.defs.retain(|d| {
+            if !d.simple() {
+                return false;
+            }
+            let name = tokens[d.start()].text(source);
+            self.names
+                .insert(name, DefId::new(self.base + ranges.len()).unwrap());
+            ranges.push(d.range());
+            true
+        });
+        self.unchecked = None;
+        let count = ranges.len();
+        let mut cursor = 0;
+        let mut data = 0;
+        let mut ok = true;
+        let callbacks = source.contains('|');
+        let valid = faun_syntax::try_batches(source, tokens, ranges.into_iter(), |m| {
+            ok = ok && self.add(m, &mut cursor, &mut data, callbacks).is_ok();
+        });
+        (ok && valid).then_some(count)
     }
 
     pub(crate) fn parsed(
@@ -438,9 +494,7 @@ impl<'a> Index<'a> {
                 .then_some(())
                 .ok_or_else(|| format!("signature does not match {name}"))?;
             if self.unchecked.is_some() {
-                d.signature = self
-                    .simple_signature(start, d)
-                    .ok_or("expected a simple signature")?;
+                d.signature = self.simple_signature(start, d).unwrap_or(u32::MAX);
             }
         }
         let id = DefId::new(self.base + self.defs.len()).ok_or("too many definitions")?;
