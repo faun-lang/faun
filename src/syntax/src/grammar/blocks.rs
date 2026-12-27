@@ -87,11 +87,12 @@ impl Parser<'_> {
             let value = self.expr()?;
             return self.statement_after(value);
         }
+        let first = self.at;
         let keyword = self.bump();
         let condition = self.condition()?;
         if self.peek() != Kind::KwReturn {
             self.note("`return`");
-            let ternary = self.if_after(keyword, condition)?;
+            let ternary = self.if_after(first, condition)?;
             self.after_ternary(ternary)?;
             return Ok(Written::Value(ternary));
         }

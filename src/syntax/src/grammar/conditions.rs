@@ -10,31 +10,30 @@ use faun_diagnostics::syntax::conditions::{self, Case, NestedIf, OnlyBranch};
 
 impl Parser<'_> {
     pub(super) fn if_(&mut self) -> Parsed<ExprId> {
-        let keyword = self.bump();
+        let first = self.at;
+        self.bump();
         let condition = self.condition()?;
-        self.if_after(keyword, condition)
+        self.if_after(first, condition)
     }
 
-    pub(super) fn if_after(&mut self, keyword: Token, condition: ExprId) -> Parsed<ExprId> {
-        self.choice_from(keyword, keyword, condition)
+    pub(super) fn if_after(&mut self, first: usize, condition: ExprId) -> Parsed<ExprId> {
+        self.choice_from(first, self.tokens[first], condition)
     }
 
     /// Parses an `if` from its `then`. For the second condition of
     /// `if a then 1 if b then 2 else 3`, `first` is the `if` before `a` and
     /// `keyword` is the one before `b`. The second `if` is stored as the `else` of
     /// the first.
-    fn choice_from(&mut self, first: Token, keyword: Token, condition: ExprId) -> Parsed<ExprId> {
+    fn choice_from(&mut self, first: usize, keyword: Token, condition: ExprId) -> Parsed<ExprId> {
         // In `if a then 1 if b return c`, the second `if` is a new line of the
         // block, and the first has no `else`.
-        if first != keyword && self.peek() == Kind::KwReturn {
+        if self.tokens[first] != keyword && self.peek() == Kind::KwReturn {
             return Err(SyntaxError::new(
-                first.span(),
+                self.tokens[first].span(),
                 conditions::if_needs_else_before_return(OnlyBranch::Value, None),
             ));
         }
-        let is_body = self
-            .token_before(first)
-            .is_some_and(|before| before.kind == Kind::Arrow);
+        let is_body = first > 0 && self.tokens[first - 1].kind == Kind::Arrow;
         let case = if is_body { Case::Body } else { Case::Value };
         let yes = self.guarded_result(case)?;
         if let Some(next) = self.eat(Kind::KwIf) {
@@ -51,7 +50,7 @@ impl Parser<'_> {
             return Err(foreign.unwrap_or_else(|| self.if_without_else(first, condition, yes)));
         }
         if next == Kind::Eq
-            && let Some(error) = self.binding_in_branch(first, condition, yes)
+            && let Some(error) = self.binding_in_branch(self.tokens[first], condition, yes)
         {
             return Err(error);
         }
@@ -114,13 +113,12 @@ impl Parser<'_> {
 
     /// Returns the error for `if a then 1` with no `else`. `yes` is the result
     /// after the last `then`.
-    fn if_without_else(&self, first: Token, condition: ExprId, yes: ExprId) -> SyntaxError {
+    fn if_without_else(&self, start: usize, condition: ExprId, yes: ExprId) -> SyntaxError {
+        let first = self.tokens[start];
         if let Some((name, value)) = self.only_binding(yes) {
             return self.name_bound_in_branch(first, condition, name, self.short(value));
         }
-        let is_bound = self
-            .token_before(first)
-            .is_some_and(|before| before.kind == Kind::Eq);
+        let is_bound = start > 0 && self.tokens[start - 1].kind == Kind::Eq;
         let branch = if !is_bound && self.tree.is_unit_branch(yes, self.source) {
             OnlyBranch::Effect
         } else {
@@ -140,13 +138,6 @@ impl Parser<'_> {
             );
         }
         SyntaxError::new(first.span(), conditions::if_needs_else(branch, written))
-    }
-
-    fn token_before(&self, token: Token) -> Option<Token> {
-        let at = self
-            .tokens
-            .partition_point(|other| other.start < token.start);
-        Some(self.tokens[at.checked_sub(1)?])
     }
 
     /// Parses the guards of `f(x) if a then 1 if b then 2 else 3`, or of an arm.

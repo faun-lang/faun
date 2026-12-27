@@ -257,12 +257,10 @@ impl Parser<'_> {
             Results::unguarded(body)
         };
         self.no_binding_after()?;
-        let last = self.tree.branches(results).last();
-        let last = last.expect("a clause has a result").result;
         Ok(Line::Clause {
             head,
             results,
-            end: self.tree[last].span,
+            end: self.last_span(),
         })
     }
 

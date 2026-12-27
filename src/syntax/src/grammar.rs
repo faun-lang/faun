@@ -50,7 +50,7 @@ pub const DEEPEST: u32 = 1000;
 
 pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
     // Limit the initial allocation even if a large file fails on its first line.
-    let count = tokens.len().min(32_768);
+    let count = tokens.len().min(262_144);
     let mut parser = Parser {
         tokens,
         source,
@@ -64,7 +64,7 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
         joints: Joints::default(),
         depth: Depth::default(),
     };
-    let mut items = Vec::with_capacity(count / 32);
+    let mut items = Vec::with_capacity(count / 12);
     let mut builder = ItemBuilder::new(source);
     parser.lines(Enclosing::File, |parser, read| {
         items.push(builder.item(&mut parser.tree, read));
@@ -211,9 +211,9 @@ impl Parser<'_> {
         &mut self,
         stack: fn(&mut Stacks) -> &mut Vec<T>,
         empty: Empty,
-        begins: fn(Kind) -> bool,
+        begins: impl Fn(Kind) -> bool,
         what: &'static str,
-        item: fn(&mut Self) -> Parsed<T>,
+        item: impl Fn(&mut Self) -> Parsed<T>,
     ) -> Parsed<(Run<T>, bool)> {
         let mark = stack(&mut self.stacks).len();
         let trailing = self.listed(empty, begins, what, |parser| {
@@ -307,6 +307,7 @@ impl Parser<'_> {
         }
     }
 
+    #[inline]
     fn add(&mut self, span: Span, kind: ExprKind) -> ExprId {
         self.tree.add(Expr { span, kind })
     }

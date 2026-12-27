@@ -174,14 +174,16 @@ impl Tree {
     pub(crate) fn for_tokens(count: usize) -> Self {
         Self {
             exprs: Vec::with_capacity(count / 2),
-            expr_runs: Vec::with_capacity(count / 6),
-            patterns: Vec::with_capacity(count / 16),
+            expr_runs: Vec::with_capacity(count / 4),
+            patterns: Vec::with_capacity(count / 5),
+            pattern_runs: Vec::with_capacity(count / 5),
             statements: Vec::with_capacity(count / 32),
             types: Vec::with_capacity(count / 16),
             ..Self::default()
         }
     }
 
+    #[inline]
     pub(crate) fn add(&mut self, expr: Expr) -> ExprId {
         let id = ExprId(place(self.exprs.len()));
         self.exprs.push(expr);

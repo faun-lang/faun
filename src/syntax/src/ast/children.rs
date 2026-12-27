@@ -4,6 +4,7 @@ use super::{Branch, ExprId, ExprKind, Pattern, PatternId, Results, StringPart, T
 
 impl Tree {
     /// Returns the branches in the order in which they are tried.
+    #[inline]
     pub fn branches(&self, results: Results) -> impl Iterator<Item = Branch> {
         let guarded = self[results.guarded].iter().map(|guarded| Branch {
             guard: Some(guarded.condition),
