@@ -3,7 +3,7 @@ mod owned;
 
 use super::{Bin, Block, End, Expr, Fun, Inst, Module, Ssa};
 
-pub(crate) fn lower(module: &Module<'_>, fun: &Fun<'_>) -> Ssa {
+pub(crate) fn lower(module: &Module, fun: &Fun) -> Ssa {
     let mut ssa = Ssa::default();
     ssa.build(module, fun);
     ssa
@@ -16,14 +16,14 @@ fn twins(child: usize, mask: u8, count: u8, out: &mut Ssa) -> Inst {
     Inst::Alloc(fields.collect(), mask)
 }
 
-fn unpack(out: &mut Ssa, fields: u8) {
+pub(super) fn unpack(out: &mut Ssa, fields: u8) {
     for index in 0..usize::from(fields) {
         let id = out.bind(Inst::Field(0, index));
         debug_assert_eq!(id, out.arity + index);
     }
 }
 
-fn expression(module: &Module<'_>, id: usize, out: &mut Ssa, element: Option<usize>) -> usize {
+fn expression(module: &Module, id: usize, out: &mut Ssa, element: Option<usize>) -> usize {
     let mut emit = |id| expression(module, id, out, element);
     let inst = match &module.exprs[id] {
         Expr::Empty => Inst::Num(0),
@@ -50,7 +50,7 @@ fn expression(module: &Module<'_>, id: usize, out: &mut Ssa, element: Option<usi
         Expr::Param(n) => return *n,
         Expr::Num(n) => Inst::Num(*n),
         Expr::Bool(b) => Inst::Num(i64::from(*b)),
-        Expr::Argc(_) => Inst::Argc,
+        Expr::Argc => Inst::Argc,
         Expr::Binary(op, a, b) => Inst::Binary(*op, emit(*a), emit(*b)),
         Expr::Resolved(id, args) => Inst::Call(*id, args.iter().copied().map(emit).collect()),
         Expr::If(test, yes, no) => {
@@ -73,23 +73,35 @@ enum Source {
 impl Ssa {
     // A streaming job owns one builder. Reuse the instruction buffers in
     // block order, dropping all operands before compiling the next body.
-    pub(super) fn build(&mut self, module: &Module<'_>, fun: &Fun<'_>) {
+    pub(super) fn begin(&mut self, arity: usize) {
         self.spare
             .extend(self.blocks.drain(..).rev().map(|mut block| {
                 block.code.clear();
                 block.code
             }));
-        self.arity = fun.params.len();
+        self.arity = arity;
         self.values = self.arity;
         self.start(None);
+    }
+
+    pub(super) fn build(&mut self, module: &Module, fun: &Fun) {
+        self.begin(fun.arity);
         let result = expression(module, fun.body, self, None);
-        self.current().end = End::Return(result);
-        if fun.owned != 0 {
-            owned::insert(self, fun.owned, &module.exprs[fun.body]);
+        let pattern = match module.exprs[fun.body] {
+            Expr::Case { mask, fields, .. } => Some((mask, fields)),
+            _ => None,
+        };
+        self.finish(result, fun.owned, pattern);
+    }
+
+    pub(super) fn finish(&mut self, value: usize, owners: u64, pattern: Option<(u8, u8)>) {
+        self.current().end = End::Return(value);
+        if owners != 0 {
+            owned::insert(self, owners, pattern);
         }
     }
 
-    fn start(&mut self, param: Option<usize>) -> usize {
+    pub(super) fn start(&mut self, param: Option<usize>) -> usize {
         self.blocks.push(Block {
             param,
             code: self.spare.pop().unwrap_or_default(),
@@ -133,7 +145,7 @@ impl Ssa {
         acc
     }
 
-    fn bind(&mut self, inst: Inst) -> usize {
+    pub(super) fn bind(&mut self, inst: Inst) -> usize {
         let value = self.values;
         self.values += 1;
         self.current().code.push((value, inst));
@@ -141,18 +153,20 @@ impl Ssa {
     }
 
     fn branch(&mut self, test: usize, mut arm: impl FnMut(&mut Self, bool) -> usize) -> usize {
-        let source = self.blocks.len() - 1;
         let yes = self.start(None);
         let a = arm(self, true);
-        let left = self.blocks.len() - 1;
         let no = self.start(None);
         let b = arm(self, false);
+        self.join(test, yes, a, no, b)
+    }
+
+    pub(super) fn join(&mut self, test: usize, yes: usize, a: usize, no: usize, b: usize) -> usize {
         let right = self.blocks.len() - 1;
         let result = self.values;
         self.values += 1;
         let join = self.start(Some(result));
-        self.blocks[source].end = End::Branch(test, yes, no);
-        self.blocks[left].end = End::Jump(join, a);
+        self.blocks[yes - 1].end = End::Branch(test, yes, no);
+        self.blocks[no - 1].end = End::Jump(join, a);
         self.blocks[right].end = End::Jump(join, b);
         result
     }

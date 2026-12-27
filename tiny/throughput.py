@@ -1,4 +1,4 @@
-"""Fresh process comparison of the two SSA schedules on Linux x86-64."""
+"""Fresh process comparison of SSA schedules on Linux x86-64."""
 import argparse
 import csv
 import os
@@ -41,7 +41,7 @@ def compare(args, writer, name, workload, parameter):
     text, status = workload
     lines = len(text.splitlines())
     ref = None
-    modes = ["front-ssa", "front-stream"]
+    modes = ["front-ssa", "front-stream", "demand"]
     rng = Random(174)
     for kind, source in (("inferred", text), ("declared", annotate(text, parameter))):
         samples = {mode: [] for mode in modes}

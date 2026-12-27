@@ -20,7 +20,7 @@ pub(super) enum Fact {
 }
 use Fact::{Accumulate, Chain, Fold, Head, Offset, Progression, Repeat, Select, Uniform};
 
-impl<'a> Front<'a, '_> {
+impl Front<'_, '_> {
     pub(super) fn fact(&self, id: usize, arity: usize, body: usize) -> Option<Fact> {
         let data = self.data?;
         let e = &self.out.exprs;
@@ -166,12 +166,12 @@ impl<'a> Front<'a, '_> {
         let Uniform = self.instances[*builder].fact? else {
             return None;
         };
-        let atom = |i: usize| matches!(e[i], Param(_) | Num(_) | Expr::Argc(_));
+        let atom = |i: usize| matches!(e[i], Param(_) | Num(_) | Expr::Argc);
         let n = inputs[0];
         (atom(n) || matches!(e[n],Binary(_,a,b) if atom(a)&&atom(b))).then_some(n)
     }
 
-    pub(super) fn fuse(&mut self, target: usize, args: &[usize]) -> Option<Expr<'a>> {
+    pub(super) fn fuse(&mut self, target: usize, args: &[usize]) -> Option<Expr> {
         let action = self.instances[target].fact?;
         let e = &self.out.exprs;
         let Resolved(builder, inputs) = &e[*args.first()?] else {
@@ -200,7 +200,7 @@ impl<'a> Front<'a, '_> {
         self.series(action, builder, args)
     }
 
-    fn series(&mut self, action: Fact, builder: Fact, args: &[usize]) -> Option<Expr<'a>> {
+    fn series(&mut self, action: Fact, builder: Fact, args: &[usize]) -> Option<Expr> {
         let e = &self.out.exprs;
         let Resolved(_, inputs) = &e[args[0]] else {
             return None;
@@ -232,11 +232,11 @@ impl<'a> Front<'a, '_> {
     }
 }
 
-const fn decrement(e: &[Expr<'_>], v: usize) -> bool {
+const fn decrement(e: &[Expr], v: usize) -> bool {
     matches!(e[v], Binary(Sub,n,one) if matches!((&e[n],&e[one]),(Param(0),Num(1))))
 }
 
-fn reader(e: &[Expr<'_>], v: usize, id: usize, seen: &mut u8) -> Option<(i64, i64)> {
+fn reader(e: &[Expr], v: usize, id: usize, seen: &mut u8) -> Option<(i64, i64)> {
     match &e[v] {
         Binary(Add, left, right) => {
             let (a, b) = reader(e, *left, id, seen)?;
@@ -257,7 +257,7 @@ fn reader(e: &[Expr<'_>], v: usize, id: usize, seen: &mut u8) -> Option<(i64, i6
     }
 }
 
-fn offset(e: &[Expr<'_>], id: usize, node: usize, data: Data<'_>) -> bool {
+fn offset(e: &[Expr], id: usize, node: usize, data: Data<'_>) -> bool {
     let Node(args, _) = &e[node] else {
         return false;
     };
@@ -271,7 +271,7 @@ fn offset(e: &[Expr<'_>], id: usize, node: usize, data: Data<'_>) -> bool {
     })
 }
 
-fn accumulator(e: &[Expr<'_>], id: usize, node: usize, data: Data<'_>) -> bool {
+fn accumulator(e: &[Expr], id: usize, node: usize, data: Data<'_>) -> bool {
     let Resolved(target, args) = &e[node] else {
         return false;
     };
@@ -281,17 +281,15 @@ fn accumulator(e: &[Expr<'_>], id: usize, node: usize, data: Data<'_>) -> bool {
 }
 
 // The source recursion tests for zero. Linux argc fits a signed int.
-const fn positive(e: &[Expr<'_>], n: usize) -> bool {
+const fn positive(e: &[Expr], n: usize) -> bool {
     match e[n] {
-        Expr::Argc(_) | Num(1..) => true,
-        Binary(Mul, x, y) => {
-            matches!(e[x], Expr::Argc(_)) && matches!(e[y], Num(1..=2_147_483_647))
-        }
+        Expr::Argc | Num(1..) => true,
+        Binary(Mul, x, y) => matches!(e[x], Expr::Argc) && matches!(e[y], Num(1..=2_147_483_647)),
         _ => false,
     }
 }
 
-fn progression(e: &[Expr<'_>], id: usize, step: usize) -> Option<Fact> {
+fn progression(e: &[Expr], id: usize, step: usize) -> Option<Fact> {
     let Resolved(target, args) = &e[step] else {
         return None;
     };
@@ -316,7 +314,7 @@ fn progression(e: &[Expr<'_>], id: usize, step: usize) -> Option<Fact> {
 }
 
 fn case(
-    e: &[Expr<'_>],
+    e: &[Expr],
     data: Data<'_>,
     id: usize,
     arity: usize,

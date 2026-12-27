@@ -7,7 +7,7 @@ import sys
 
 stock, tiny = sys.argv[1:]
 here = Path(__file__).parent
-modes = ("front-ssa", "front-stream")
+modes = ("front-ssa", "front-stream", "demand")
 
 
 def check(source, folder, cases):
@@ -60,8 +60,20 @@ with TemporaryDirectory() as work:
     source = folder / "late.fn"
     source.write_text("twice(x) -> x * 2\nmain!(h) -> h.exit!(U8.wrap(twice(1) + False))\n")
     image = folder / "late"
-    p = run([tiny, "front-stream", source, "-o", image], capture_output=True)
-    assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
+    for mode in modes:
+        p = run([tiny, mode, source, "-o", image], capture_output=True)
+        assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
+
+    for invalid in ("f() -> 1 main!(h) -> h.exit!(U8.wrap(f()))",
+                    "unused(x) -> x + main!(h) -> h.exit!(1)",
+                    "main!(h) -> h.exit!(U8.wrap(f(1))) f(x) -> True"):
+        source.write_text(invalid)
+        errors = []
+        for mode in ("front-stream", "demand"):
+            p = run([tiny, mode, source, "-o", image], capture_output=True)
+            assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr
+            errors.append(p.stderr)
+        assert errors[0] == errors[1]
 
 with TemporaryDirectory() as work:
     folder = Path(work)

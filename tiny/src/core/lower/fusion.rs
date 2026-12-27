@@ -3,7 +3,7 @@
 use super::{Source, Ssa, expression};
 use crate::{Bin, Expr, Inst, Module};
 
-pub(super) fn sum(module: &Module<'_>, mut input: usize, out: &mut Ssa) -> usize {
+pub(super) fn sum(module: &Module, mut input: usize, out: &mut Ssa) -> usize {
     if let Expr::Levels(n, fanout, a, b) = module.exprs[input] {
         let limit = expression(module, n, out, None);
         return out.fold(Source::Range(limit), |out, i, acc| {
@@ -38,8 +38,8 @@ pub(super) fn sum(module: &Module<'_>, mut input: usize, out: &mut Ssa) -> usize
 }
 
 fn accumulate(
-    module: &Module<'_>,
-    mut steps: &[&Expr<'_>],
+    module: &Module,
+    mut steps: &[&Expr],
     out: &mut Ssa,
     mut item: usize,
     acc: usize,

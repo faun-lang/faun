@@ -28,7 +28,7 @@ enum Term {
     Call(usize, Vec<Self>),
 }
 
-fn term(e: &[Expr<'_>], v: usize, left: &mut usize) -> Option<Term> {
+fn term(e: &[Expr], v: usize, left: &mut usize) -> Option<Term> {
     *left = left.checked_sub(1)?;
     let mut sub = |i| term(e, i, left);
     Some(match &e[v] {
@@ -87,7 +87,7 @@ impl Front<'_, '_> {
         };
         if !inputs
             .iter()
-            .all(|&v| matches!(self.out.exprs[v], Num(_) | Expr::Argc(_)))
+            .all(|&v| matches!(self.out.exprs[v], Num(_) | Expr::Argc))
         {
             return None;
         }
@@ -115,7 +115,7 @@ impl Front<'_, '_> {
     }
 }
 
-fn reader(e: &[Expr<'_>], id: usize, node: usize, mask: u8, fields: u8) -> Option<Join> {
+fn reader(e: &[Expr], id: usize, node: usize, mask: u8, fields: u8) -> Option<Join> {
     let field = |v: usize| match &e[v] {
         Field(i) if mask & (1 << i) == 0 => Some(*i),
         Resolved(f, args)
@@ -144,16 +144,16 @@ fn reader(e: &[Expr<'_>], id: usize, node: usize, mask: u8, fields: u8) -> Optio
     }
 }
 
-struct Plan<'s, 'a> {
+struct Plan<'s> {
     folds: &'s Folds,
     base: usize,
     ids: HashMap<(usize, Join), usize>,
-    funs: Vec<Fun<'a>>,
-    e: &'s mut Vec<Expr<'a>>,
+    funs: Vec<Fun>,
+    e: &'s mut Vec<Expr>,
 }
 
-impl<'s, 'a> Plan<'s, 'a> {
-    fn new(folds: &'s Folds, base: usize, e: &'s mut Vec<Expr<'a>>) -> Self {
+impl<'s> Plan<'s> {
+    fn new(folds: &'s Folds, base: usize, e: &'s mut Vec<Expr>) -> Self {
         Self {
             folds,
             base,
@@ -163,7 +163,7 @@ impl<'s, 'a> Plan<'s, 'a> {
         }
     }
 
-    fn add(&mut self, expr: Expr<'a>) -> usize {
+    fn add(&mut self, expr: Expr) -> usize {
         self.e.push(expr);
         self.e.len() - 1
     }
@@ -197,8 +197,7 @@ impl<'s, 'a> Plan<'s, 'a> {
             let id = self.base + slot;
             self.ids.insert(key, id);
             self.funs.push(Fun {
-                name: "fold",
-                params: vec![""; *arity],
+                arity: *arity,
                 body: 0,
                 owned: 0,
             });

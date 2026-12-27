@@ -1,11 +1,12 @@
 mod check;
+mod demand;
 #[path = "../header.rs"]
 mod elf;
 mod front;
+mod index;
 mod lower;
 mod native;
 mod parallel;
-mod parse;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bin {
@@ -21,15 +22,12 @@ pub(crate) enum Bin {
 }
 
 #[derive(Debug)]
-pub(crate) enum Expr<'a> {
+pub(crate) enum Expr {
     Num(i64),
     Bool(bool),
-    Name(&'a str),
-    Call(&'a str, Vec<usize>),
     Binary(Bin, usize, usize),
     If(usize, usize, usize),
-    Argc(&'a str),
-    Exit(&'a str, usize, bool), // host, value, U8.wrap present
+    Argc,
     Param(usize),
     Resolved(usize, Vec<usize>),
     Range(usize),
@@ -52,16 +50,15 @@ pub(crate) enum Expr<'a> {
     Field(usize),
 }
 #[derive(Debug, Default)]
-pub(crate) struct Fun<'a> {
-    name: &'a str,
+pub(crate) struct Fun {
     owned: u64,
-    params: Vec<&'a str>,
+    arity: usize,
     body: usize,
 }
 #[derive(Debug, Default)]
-pub(crate) struct Module<'a> {
-    funs: Vec<Fun<'a>>,
-    exprs: Vec<Expr<'a>>,
+pub(crate) struct Module {
+    funs: Vec<Fun>,
+    exprs: Vec<Expr>,
 }
 
 // Entry block 0. Parameters occupy first arity values. Other blocks
@@ -103,13 +100,18 @@ pub(crate) enum End {
     Pair(usize, usize, usize), // header, index, accumulator
 }
 
-use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, time::Instant};
+use std::{
+    env, fs,
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    time::{Duration, Instant},
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let mode = args
         .next()
-        .ok_or("expected [front-]ssa, front-stream or parse")?;
+        .ok_or("expected demand, ssa, front-ssa, front-stream or parse")?;
     let jobs = env::var("TINY_JOBS").map_or(Ok(1), |v| v.parse::<usize>())?;
     if !(1..=64).contains(&jobs) {
         return Err("TINY_JOBS must be 1..64".into());
@@ -119,14 +121,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let files = read(&paths)?;
         for i in 0..=20 {
             let start = Instant::now();
-            let modules = parse_all(&files, jobs)?;
+            let counts = parallel::map(&files, jobs, |text| {
+                faun_syntax::parse(text)
+                    .map(|m| m.items.len())
+                    .map_err(|_| "invalid syntax")
+            });
+            let count = counts.into_iter().sum::<Result<usize, _>>()?;
             let elapsed = start.elapsed();
             if i > 0 {
-                println!(
-                    "{jobs},{i},{},{}",
-                    elapsed.as_nanos(),
-                    modules.iter().map(|m| m.funs.len()).sum::<usize>()
-                );
+                println!("{jobs},{i},{},{}", elapsed.as_nanos(), count);
             }
         }
         return Ok(());
@@ -146,100 +149,22 @@ fn build(
     jobs: usize,
     mode: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if !matches!(mode, "ssa" | "front-ssa" | "front-stream") {
-        return Err("expected [front-]ssa or front-stream".into());
-    }
     let start = Instant::now();
-    let files;
-    let package;
-    let (modules, reachable, read, parsed) = if mode.starts_with("front-") {
-        let [root] = inputs else {
-            return Err("expected one root source".into());
-        };
-        let text = fs::read_to_string(root)?;
-        let read = start.elapsed();
-        package = front::load(root, text)?;
-        let parsed = start.elapsed();
-        if mode.starts_with("front-stream") {
-            return stream(&package, path, start, [read, parsed]);
-        }
-        let module = front::check(&package, None)?;
-        let reachable = (0..module.funs.len()).map(|i| (0, i)).collect();
-        (vec![module], reachable, read, parsed)
-    } else {
-        files = read(inputs)?;
-        let read = start.elapsed();
-        let mut modules = parse_all(&files, jobs)?;
-        let parsed = start.elapsed();
-        let reachable = check::check(&mut modules)?;
-        (modules, reachable, read, parsed)
+    let root = &inputs[0];
+    let text = match (mode, inputs) {
+        ("ssa", [_, _, ..]) => read(inputs)?.join("\n"),
+        ("ssa" | "demand" | "front-ssa" | "front-stream", [_]) => fs::read_to_string(root)?,
+        _ => return Err("expected ssa, demand, front-ssa or front-stream and one root".into()),
     };
-    let checked = start.elapsed();
-    let functions = parallel::map(
-        &reachable,
-        if reachable.len() < 256 { 1 } else { jobs },
-        |&(m, i)| lower::lower(&modules[m], &modules[m].funs[i]),
-    );
-    emit(&functions, path, start, [read, parsed, checked])
-}
-
-fn stream(
-    files: &[front::File],
-    path: &str,
-    start: Instant,
-    [read, parsed]: [std::time::Duration; 2],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut code = native::Code::new(0);
-    let mut ssa = Ssa::default();
-    front::check(
-        files,
-        Some(&mut |id, module, fun| {
-            ssa.build(module, fun);
-            code.push(id, &ssa);
-        }),
-    )?;
-    let done = start.elapsed();
-    let count = code.count();
-    write_image(
-        &code.finish(),
-        count,
-        path,
-        start,
-        [read, parsed, done, done],
-    )
-}
-
-fn emit(
-    functions: &[Ssa],
-    path: &str,
-    start: Instant,
-    [read, parsed, checked]: [std::time::Duration; 3],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let lowered = start.elapsed();
-    let image = native::emit(functions, 0);
-    write_image(
-        &image,
-        functions.len(),
-        path,
-        start,
-        [read, parsed, checked, lowered],
-    )
-}
-
-fn write_image(
-    image: &[u8],
-    count: usize,
-    path: &str,
-    start: Instant,
-    [read, parsed, checked, lowered]: [std::time::Duration; 4],
-) -> Result<(), Box<dyn std::error::Error>> {
+    let read = start.elapsed();
+    let (image, count, [parsed, checked, lowered]) = compile(root, text, jobs, mode, start)?;
     let compiled = start.elapsed();
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o755)
         .open(path)?
-        .write_all(image)?;
+        .write_all(&image)?;
     let written = start.elapsed();
     if env::var_os("TINY_TIME").is_some() {
         eprintln!(
@@ -256,45 +181,62 @@ fn write_image(
     Ok(())
 }
 
+type Output = (Vec<u8>, usize, [Duration; 3]);
+
+fn compile(
+    root: &str,
+    text: String,
+    jobs: usize,
+    mode: &str,
+    start: Instant,
+) -> Result<Output, String> {
+    if matches!(mode, "demand" | "ssa")
+        && let Some(index) = index::index(&text)
+    {
+        let indexed = start.elapsed();
+        if let Some((code, count)) = demand::compile(&text, index) {
+            let done = start.elapsed();
+            return Ok((code.finish(), count, [indexed, done, done]));
+        }
+    }
+    if mode == "ssa" {
+        return Err("expected a well-typed first-order program".into());
+    }
+    let files = front::load(root, text)?;
+    let parsed = start.elapsed();
+    if mode == "front-ssa" {
+        let module = front::check(&files, None)?;
+        let checked = start.elapsed();
+        let workers = if module.funs.len() < 256 { 1 } else { jobs };
+        let functions = parallel::map(&module.funs, workers, |f| lower::lower(&module, f));
+        let lowered = start.elapsed();
+        return Ok((
+            native::emit(&functions, 0),
+            functions.len(),
+            [parsed, checked, lowered],
+        ));
+    }
+    let mut code = native::Code::new(0);
+    let mut ssa = Ssa::default();
+    front::check(
+        &files,
+        Some(&mut |id, module, fun| {
+            ssa.build(module, fun);
+            code.push(id, &ssa);
+        }),
+    )?;
+    let done = start.elapsed();
+    let count = code.count();
+    Ok((code.finish(), count, [parsed, done, done]))
+}
+
 fn read(paths: &[String]) -> std::io::Result<Vec<String>> {
     paths.iter().map(fs::read_to_string).collect()
 }
 
-fn parse_all(files: &[String], jobs: usize) -> Result<Vec<Module<'_>>, String> {
-    if let [source] = files
-        && jobs > 1
-        && source.len() >= 128 * 1024
-    {
-        // A line can split a definition. Only keep the split if every part
-        // parses as whole definitions. This grammar has no multiline strings.
-        let size = source.len().div_ceil(jobs).max(32 * 1024);
-        let mut rest = source.as_str();
-        let mut parts = Vec::new();
-        while rest.len() > size {
-            let at = rest.ceil_char_boundary(size);
-            let Some(end) = rest[at..].find('\n') else {
-                break;
-            };
-            let (head, tail) = rest.split_at(at + end + 1);
-            parts.push(head);
-            rest = tail;
-        }
-        parts.push(rest);
-        let parsed: Result<Vec<_>, _> = parallel::map(&parts, jobs, |&s| parse::parse(s))
-            .into_iter()
-            .collect();
-        if parsed.is_ok() {
-            return parsed;
-        }
-    }
-    parallel::map(files, jobs, |s| parse::parse(s))
-        .into_iter()
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Inst, front, lower, parse_all};
+    use super::{Inst, front, lower};
 
     #[test]
     fn keep_length_facts_after_releasing_the_callee() {
@@ -320,17 +262,5 @@ mod tests {
             assert!(module.exprs.is_empty() && module.funs.is_empty());
             assert_eq!(loads, expected, "{name}");
         }
-    }
-
-    #[test]
-    fn retry_when_a_chunk_ends_inside_a_definition() {
-        let files = [format!(
-            "#{}\nf(x) -> (\n x + 1)\n#{}",
-            "λ".repeat(32768),
-            "a".repeat(65527)
-        )];
-        let result = parse_all(&files, 2).unwrap();
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].funs[0].name, "f");
     }
 }

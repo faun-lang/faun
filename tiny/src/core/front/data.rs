@@ -3,19 +3,22 @@
 use super::{Arg, DATA, Expr, File, Frame, Front, INT, Item, Pattern, Result, ast};
 
 #[derive(Clone, Copy)]
-pub(super) struct Data<'a> {
+pub(crate) struct Data<'a> {
     file: usize,
     pub(super) name: &'a str,
-    pub(super) empty: &'a str,
-    pub(super) node: &'a str,
-    pub(super) mask: u8,
-    pub(super) fields: u8,
+    pub(crate) empty: &'a str,
+    pub(crate) node: &'a str,
+    pub(crate) mask: u8,
+    pub(crate) fields: u8,
 }
 
 impl<'a> Data<'a> {
-    pub(super) fn read(file: &'a File, index: usize, decl: ast::DataDecl) -> Result<Self> {
-        let tree = &file.ast.tree;
-        let text = &file.source;
+    pub(crate) fn read(
+        text: &'a str,
+        tree: &ast::Tree,
+        index: usize,
+        decl: ast::DataDecl,
+    ) -> Result<Self> {
         let name = decl.name.text(text);
         let [mut empty, mut node] = tree[decl.constructors()] else {
             return Err("expected a type with two constructors".into());
@@ -31,7 +34,7 @@ impl<'a> Data<'a> {
         {
             return Err("expected one empty constructor and one with 1 to 3 fields".into());
         }
-        let mask = Self::mask(file, name, &tree[node.fields])?;
+        let mask = Self::mask(text, tree, name, &tree[node.fields])?;
         let fields = u8::try_from(node.fields.len()).unwrap();
         let empty = empty.name.text(text);
         let node = node.name.text(text);
@@ -51,18 +54,18 @@ impl<'a> Data<'a> {
         })
     }
 
-    fn mask(file: &File, name: &str, fields: &[ast::TypeId]) -> Result<u8> {
+    fn mask(text: &str, tree: &ast::Tree, name: &str, fields: &[ast::TypeId]) -> Result<u8> {
         let mut mask = 0;
         for (i, &field) in fields.iter().enumerate() {
             let ast::Type::Named {
                 name: ty,
                 arguments,
                 ..
-            } = file.ast.tree[field]
+            } = tree[field]
             else {
                 return Err("expected a named field type".into());
             };
-            let ty = ty.text(&file.source);
+            let ty = ty.text(text);
             if !arguments.is_empty() || (ty != name && !matches!(ty, "Nat" | "Int")) {
                 return Err(format!("unsupported field type {ty}"));
             }
@@ -73,7 +76,7 @@ impl<'a> Data<'a> {
         Ok(mask)
     }
 
-    pub(super) const fn field(self, index: usize) -> usize {
+    pub(crate) const fn field(self, index: usize) -> usize {
         if self.mask & (1 << index) == 0 {
             INT
         } else {
@@ -130,7 +133,7 @@ impl<'a> Front<'a, '_> {
         i: usize,
         id: usize,
         first: ast::Clause,
-    ) -> Result<(Vec<&'a str>, usize)> {
+    ) -> Result<usize> {
         let file = &self.files[m];
         let mut params = Vec::with_capacity(first.patterns.len());
         let name = first.name.text(&file.source);
@@ -152,18 +155,16 @@ impl<'a> Front<'a, '_> {
                 }
                 *slot = Some(self.clause(m, id, clause, &params)?);
             }
-            params.truncate(first.patterns.len());
             let value = self.add(Expr::Case {
                 empty: arms[0].unwrap(),
                 node: arms[1].unwrap(),
                 mask: data.mask,
                 fields: data.fields,
             });
-            return Ok((params, value));
+            return Ok(value);
         }
         file.parameters(&file.ast.tree[first.patterns], &mut params)?;
-        let value = self.clause(m, id, first, &params)?;
-        Ok((params, value))
+        self.clause(m, id, first, &params)
     }
 
     fn clause(

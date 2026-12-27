@@ -13,7 +13,7 @@ from statistics import median
 from tempfile import TemporaryDirectory
 
 CASES = Path(__file__).with_name("adt")
-MODES = ("stock", "front-stream", "front-ssa")
+MODES = ("stock", "front-stream", "front-ssa", "demand")
 
 
 def scaled(levels):
@@ -172,7 +172,7 @@ def reject(args):
                 result = subprocess.run([args.tiny, mode, path, "-o", image], capture_output=True)
                 if result.returncode != 1 or image.exists() or b"panicked" in result.stderr:
                     raise ValueError(before, after, mode, result)
-    print("invalid programs rejected by both schedules")
+    print("invalid programs rejected by all three schedules")
 
 
 def check(args, writer):

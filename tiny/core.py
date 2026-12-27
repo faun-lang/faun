@@ -43,6 +43,13 @@ def check(root):
             assert len(set(values)) == 1, (src, n, values)
     bad = root / "bad.fn"
     for s in [
+        "f() -> 7 main!(h) -> h.exit!(U8.wrap(f()))",
+        "bad(x) -> x + main!(h) -> h.exit!(1)",
+        "f (x) -> x main!(h) -> h.exit!(U8.wrap(f(1)))",
+        "f(x) -> x<x<x main!(h) -> h.exit!(U8.wrap(f(1)))",
+        "f(x) -> f (x) main!(h) -> h.exit!(U8.wrap(f(1)))",
+        "Tree : [E, N(Tree)] main!(h) -> h.exit!(U8.wrap(if mk(1) == mk(1) then 1 else 0)) mk(n) -> E",
+        f"main!(h) -> h.exit!(U8.wrap({'1+' * 200}0))",
         "main!(h) -> h.exit!(256)", "main!(h) -> other.exit!(1)",
         "main!(h) -> h.exit!(U8.wrap(True))", "f(x) -> 1",
         "main!(h) -> h.exit!(U8.wrap(if 1 then 2 else 3))",
@@ -61,7 +68,19 @@ def check(root):
     out = root / "ssa"
     _, stages = build("ssa", [bad, CASES / "fib.fn"], out, jobs=2)
     assert stages[-1] == 2 and out.read_bytes() == (root / "fibssa").read_bytes()
-    print("Stock results, matching code, type errors and unused bodies checked")
+    # Two clauses, repeated computed children and operator precedence.
+    tree = root / "tree.fn"
+    tree.write_text("""Tree : [E, N(Tree, Nat, Tree)]
+root(N(_, x, _)) -> x
+root(E) -> 0
+build(n) -> if n == 0 then E else N(build(n-1), n, build(n - 1))
+main!(h) -> ((h.exit!(U8.wrap(root(build(18)) + 2 * 12))))
+""")
+    for mode in ("ssa", "demand"):
+        image = root / ("tree" + mode)
+        build(mode, [tree], image)
+        assert execute(image, 0) == 42
+    print("Stock results, matching code, type errors, unused syntax and shared children checked")
 
 
 def cold(root, runs):

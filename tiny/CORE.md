@@ -9,7 +9,7 @@ On Linux x86-64 run from the Faun root with Rust 1.99.1.
 ```sh
 out=$(mktemp -d)
 cargo build --release --locked -p faun-tiny --bin tiny-core
-target/release/tiny-core ssa tiny/cases/fib.fn -o "$out/fib"
+target/release/tiny-core demand tiny/cases/fib.fn -o "$out/fib"
 "$out/fib" a b
 echo $?
 ```
@@ -19,48 +19,61 @@ Building tiny-core uses the workspace syntax crate and GNU `as` and
 output path. The compiler writes the executable directly.
 The earlier Hello World tools are separate binaries.
 
-## The arithmetic subset (`ssa`)
+## Parsing on demand
 
-1. A lexer reads one token ahead. Names borrow the source. A loop over 16
-   bytes makes a mask of identifier characters. On this x86-64 build LLVM
-   generated packed byte comparisons and a bit scan. Short tails use the
-   scalar predicate. Each file has its own expression arena.
-2. The checker indexes definitions and queues `main!`. The first call to
-   a function creates type variables for the parameters and result, then
-   queues its body. All calls constrain the same variables. This works for
-   mutual recursion without recursing into callees in the checker. All files
-   must parse and have unique function names. Unreachable bodies can have
-   type errors.
-3. The SSA builder visits the resolved expressions, emits basic blocks
-   and passes each arm's result to a join.
-4. The native emitter writes ELF bytes directly. It saves live registers
-   across calls, reuses frames for eligible tail calls and bounds inlining
-   of small recursive functions. Calls with more than five parameters pass
-   extra arguments on the stack.
+Use `demand` for a single root. It tries the following path first.
+
+1. The Faun lexer keeps 12-byte tokens in source order. The index walks
+   back from each arrow over the parameter list to locate the definition.
+   Newlines have no special meaning. A leading recursive type declaration
+   uses the production parser.
+2. Starting at `main!`, the first call to each function reserves consecutive
+   type variables for its result and parameters and queues its body. Forward
+   calls and mutual recursion share those slots. Each function is checked
+   once. The queue also bounds stack use on long call chains.
+3. The expression parser checks types and builds SSA blocks as it reads
+   tokens. Branches pass their results to a join. Two constructor clauses
+   can unpack a recursive value. Repeated, identical child expressions
+   share their computed result with a retained reference. The ownership
+   pass handles parameters and extracted fields.
+4. The compiler emits each function into a private ELF image and reuses
+   the SSA storage. It checks unused ranges with the production syntax
+   parser, without checking their types. After all checks succeed it
+   patches calls and writes the executable.
+
+If a construct needs more information, `demand` discards the partial
+image and runs `front-stream` from the original source. This preserves
+diagnostics, specialization and optimizations such as recursive reader
+fusion. The extra work can cost time on files with many unused functions
+or late fallback. No compilation result is cached.
+
+Use `ssa` to require the direct path. This mode gives a generic error if
+the path declines a program. It also accepts multiple files in one
+namespace, joined with newlines. It is useful for detecting fallback
+when measuring throughput.
 
 ### Supported programs
 
-One namespace across the source files. Each definition has a single clause
-with named parameters and an expression body. The subset has nonnegative
-decimal literals, `True`, `False`, arithmetic with `+`, `-`, `*`, comparisons,
-parentheses, calls, and `if … then … else …`. Expressions have a depth limit
-of 128. Only the entry point may read `h.args!().size()`. It ends with
-`h.exit!(U8.wrap(expression))` or a literal byte exit. Identifiers are ASCII.
+The direct path handles monomorphic first-order functions with up to
+64 arguments, decimal integers, `True`, `False`, `+`, `-`, `*`, comparisons,
+parentheses, calls and `if … then … else …`. It limits expression nesting
+to 128. The entry point can read `h.args!().size()` and exits with
+`h.exit!(U8.wrap(expression))` or a literal byte. Machine arithmetic
+wraps at 64 bits. Full Faun can give different numeric results.
 
-All numbers use signed 64-bit machine arithmetic with wrapping overflow.
-Full Faun numeric inference and unbounded arithmetic can give different
-results. Functions are monomorphic. There are no imports, annotations,
-closures, general effects, containers or pattern matching in the input.
-The tests cover a common subset. Arbitrary Faun programs require stock Faun.
+One recursive type may have an empty tag and a tag with one to three
+integer or recursive fields. The direct path supports exhaustive
+two-clause matches on a single parameter. Self-recursive readers of owned
+values, unresolved ownership, imports, annotations, callbacks and list
+pipelines use the broader tiny front end. Arbitrary Faun programs still
+require the stock compiler.
 
 ### Workers and measurement
 
-`TINY_JOBS` sets the worker limit, from 1 (default) to 64. Workers take
-files or batches of functions as they become free. Results keep source
-order. Lowering starts workers at 256 reachable functions. Checking and
-emission are serial. A single input of at least 128 KiB can split at
-newlines. The subset has no multiline literals. If a chunk fails to parse
-as complete definitions the compiler retries the whole source.
+`TINY_JOBS` ranges from 1 (default) to 64. The direct path and
+`front-stream` are serial. The `parse` benchmark distributes whole files
+among workers. `front-ssa` can distribute lowering for at least 256
+reachable functions. Results keep source order.
 
 ```sh
 cargo build --locked --release -p faun-tiny --bin syntax-bench
@@ -82,7 +95,10 @@ runs the small cases only. Runtime tests include process startup.
 
 `TINY_TIME=1` prints cumulative nanoseconds through reading, parsing, checking,
 lowering, ELF emission and file close, followed by the reachable function
-count. File close does not wait for storage synchronization. The `parse`
+count. On the direct path the parse timestamp includes lexing and
+indexing. Checking and lowering both end after emitting all function
+bodies. ELF emission then resolves addresses and adds runtime helpers.
+File close does not wait for storage synchronization. The `parse`
 subcommand times repeated parses of preloaded files. The separate
 `syntax-bench` harness measures the full Faun lexer and validated parser
 over preloaded source, including destruction of tokens and trees. Its
@@ -182,7 +198,7 @@ It rotates the order of fresh processes on one
 CPU, with fresh source files, cache directories and outputs. The OS page
 cache stays warm. The three timed range programs each visit 8,000,240
 elements. A separate generated program has 4,093 pipelines in 8,186
-reachable functions. The harness times both schedules on that program
+reachable functions. The harness times all three schedules on that program
 and checks the results. In `front-ssa` rows of the CSV files, subtract
 `check_ns` from `lower_ns` to get the time spent lowering.
 
@@ -285,8 +301,13 @@ harness uses a fresh process and output path for each build. It checks
 the executable after stopping the timer. Each workload has two variants
 with the same executable behavior. The second adds a checked signature
 to every function in the balanced call graph. The harness prints rates
-with and without counting the extra lines.
+with and without counting the extra lines. The declared workloads
+exercise fallback in `demand`. To repeat the static compiler measurements,
+use the same Rust flags for each revision.
 
 ```sh
+cargo rustc --release --locked -p faun-tiny --bin tiny-core -- \
+    -C target-feature=+crt-static -C relocation-model=static -C codegen-units=1 \
+    -C panic=abort -C strip=symbols
 python3 tiny/throughput.py target/release/tiny-core /tmp/throughput.csv --runs 27
 ```

@@ -1,13 +1,13 @@
 //! Parameters and unpacked fields can have multiple uses. Every other
 //! pointer goes straight to a constructor, a call, a join or the caller.
 
-use super::{End, Expr, Inst, Ssa};
+use super::{End, Inst, Ssa};
 
 type Code = Vec<(usize, Inst)>;
 
-pub(super) fn insert(ssa: &mut Ssa, params: u64, body: &Expr<'_>) {
+pub(super) fn insert(ssa: &mut Ssa, params: u64, pattern: Option<(u8, u8)>) {
     let params = u128::from(params);
-    let children = unpack(ssa, body);
+    let children = unpack(ssa, pattern);
     let owned = params | children;
     let mut local = [0; 8];
     let mut spill;
@@ -21,7 +21,7 @@ pub(super) fn insert(ssa: &mut Ssa, params: u64, body: &Expr<'_>) {
         let mut needed = match ssa.blocks[i].end {
             End::Branch(_, yes, no) => {
                 release(&mut ssa.blocks[yes].code, 0, live[no] & !live[yes]);
-                let null = u128::from(i == 0 && matches!(body, Expr::Case { .. }));
+                let null = u128::from(i == 0 && pattern.is_some());
                 release(&mut ssa.blocks[no].code, 0, live[yes] & !live[no] & !null);
                 live[yes] | live[no]
             }
@@ -48,8 +48,8 @@ pub(super) fn insert(ssa: &mut Ssa, params: u64, body: &Expr<'_>) {
 }
 
 // A case starts the function. Its fields immediately follow the parameters.
-fn unpack(ssa: &mut Ssa, body: &Expr<'_>) -> u128 {
-    let Expr::Case { mask, fields, .. } = body else {
+fn unpack(ssa: &mut Ssa, pattern: Option<(u8, u8)>) -> u128 {
+    let Some((mask, fields)) = pattern else {
         return 0;
     };
     let End::Branch(0, node, _) = ssa.blocks[0].end else {
@@ -57,8 +57,8 @@ fn unpack(ssa: &mut Ssa, body: &Expr<'_>) -> u128 {
     };
     ssa.blocks[node]
         .code
-        .insert(usize::from(*fields), (usize::MAX, Inst::Recycle(0)));
-    u128::from(*mask) << ssa.arity
+        .insert(usize::from(fields), (usize::MAX, Inst::Recycle(0)));
+    u128::from(mask) << ssa.arity
 }
 
 fn scan(code: &mut Code, owned: u128, children: u128, live: &mut u128) {

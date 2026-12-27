@@ -8,7 +8,7 @@ mod tree;
 
 use super::check::{BOOL, DATA, INT, ITEMS, RANGE, Types};
 use super::{Bin, Expr, Fun, Module};
-use data::Data;
+pub(crate) use data::Data;
 use faun_syntax::ast::{self, BinaryOp as Op, ExprId, ExprKind as E, Imported, Item, Pattern};
 use std::{collections::HashMap, fs, path::Path};
 
@@ -88,7 +88,7 @@ struct Instance {
     previous: Option<usize>,
 }
 
-type Sink<'s> = &'s mut dyn FnMut(usize, &Module<'_>, &Fun<'_>);
+type Sink<'s> = &'s mut dyn FnMut(usize, &Module, &Fun);
 
 struct Front<'a, 's> {
     data: Option<Data<'a>>,
@@ -102,10 +102,10 @@ struct Front<'a, 's> {
     types: Types,
     pending: Vec<(Def, usize)>,
     nesting: usize,
-    out: Module<'a>,
+    out: Module,
 }
 
-pub(super) fn check<'a>(files: &'a [File], sink: Option<Sink<'_>>) -> Result<Module<'a>> {
+pub(super) fn check(files: &[File], sink: Option<Sink<'_>>) -> Result<Module> {
     let mut data = None;
     let mut names = vec![Scope::default(); files.len()];
     let mut exports = vec![Scope::default(); files.len()];
@@ -204,42 +204,34 @@ impl<'a> Front<'a, '_> {
 
     fn compile(&mut self, (m, i): Def, id: usize) -> Result<()> {
         let ty = self.instances[id].result;
-        let file = &self.files[m];
-        let Item::Clause(c) = file.ast.items[i] else {
+        let Item::Clause(c) = self.files[m].ast.items[i] else {
             unreachable!()
         };
-        let name = c.name.text(&file.source);
         let start = self.out.exprs.len();
-        let (mut params, mut body) = self.clauses(m, i, id, c)?;
+        let mut body = self.clauses(m, i, id, c)?;
         if id == 0 && self.fuse {
             body = self.reduce(body).unwrap_or(body);
         }
         // Parameters with known targets generate direct calls. Erase those parameters.
-        let mut kinds = self.instances[id].args.iter();
-        params.retain(|_| matches!(kinds.next(), Some(Arg::Data(_))));
+        let arity = self.instances[id]
+            .args
+            .iter()
+            .filter(|a| matches!(a, Arg::Data(_)))
+            .count();
         if self.types.root(ty) == ITEMS {
             self.instances[id].length = self.length(body);
         }
 
         let owned = self.owned(id)?;
         if self.fuse {
-            self.summarize(id, body, owned, params.len());
+            self.summarize(id, body, owned, arity);
             self.share(id, body);
         }
-        self.finish(
-            id,
-            start,
-            Fun {
-                name,
-                owned,
-                params,
-                body,
-            },
-        );
+        self.finish(id, start, Fun { owned, arity, body });
         Ok(())
     }
 
-    fn finish(&mut self, id: usize, start: usize, fun: Fun<'a>) {
+    fn finish(&mut self, id: usize, start: usize, fun: Fun) {
         if let Some(send) = &mut self.sink {
             send(id, &self.out, &fun);
             self.out.exprs.truncate(start);
@@ -289,7 +281,7 @@ impl<'a> Front<'a, '_> {
         Ok(value)
     }
 
-    fn add(&mut self, e: Expr<'a>) -> usize {
+    fn add(&mut self, e: Expr) -> usize {
         self.out.exprs.push(e);
         self.out.exprs.len() - 1
     }
@@ -347,10 +339,10 @@ impl<'a> Front<'a, '_> {
 
     // A range is represented by its bound. Intermediate lists stay in the
     // syntax tree until the selected lowering processes the consumer.
-    fn method(&mut self, f: &Frame<'_, 'a>, id: ExprId) -> Result<(Expr<'a>, usize)> {
+    fn method(&mut self, f: &Frame<'_, 'a>, id: ExprId) -> Result<(Expr, usize)> {
         let file = &self.files[f.file];
         if f.instance == 0 && file.argc(id, f.params[0]) {
-            return Ok((Expr::Argc(f.params[0]), INT));
+            return Ok((Expr::Argc, INT));
         }
         if let Some(&[limit]) = file.method(id, "List", "range") {
             let (bound, ty) = self.expr(f, limit)?;
@@ -440,7 +432,7 @@ impl<'a> Front<'a, '_> {
         }
     }
 
-    fn variable(&mut self, f: &Frame<'_, 'a>, name: &str) -> Result<(Expr<'a>, usize)> {
+    fn variable(&mut self, f: &Frame<'_, 'a>, name: &str) -> Result<(Expr, usize)> {
         if f.element == Some(name) {
             return Ok((Expr::Element, INT));
         }
@@ -485,7 +477,7 @@ impl<'a> Front<'a, '_> {
         op: Op,
         left: ExprId,
         right: ExprId,
-    ) -> Result<(Expr<'a>, usize)> {
+    ) -> Result<(Expr, usize)> {
         let (a, lhs) = self.expr(f, left)?;
         let (b, rhs) = self.expr(f, right)?;
         if matches!(op, Op::And | Op::Or) {
@@ -511,10 +503,7 @@ impl<'a> Front<'a, '_> {
             Op::NotEqual => Bin::Ne,
             _ => return Err("unsupported operator".into()),
         };
-        let ty = self.types.binary(op, lhs, rhs)?;
-        if self.data.is_some() && self.types.root(lhs) > BOOL {
-            return Err("comparison requires known scalar types".into());
-        }
+        let ty = self.types.binary(op, lhs, rhs, self.data.is_some())?;
         Ok((Expr::Binary(op, a, b), ty))
     }
 
@@ -523,7 +512,7 @@ impl<'a> Front<'a, '_> {
         f: &Frame<'_, 'a>,
         head: ExprId,
         arguments: &[ExprId],
-    ) -> Result<(Expr<'a>, usize)> {
+    ) -> Result<(Expr, usize)> {
         let file = &self.files[f.file];
         let tree = &file.ast.tree;
         let E::Name(n) = tree[tree.bare(head)].kind else {
@@ -552,7 +541,7 @@ impl<'a> Front<'a, '_> {
         f: &Frame<'_, 'a>,
         name: &str,
         arguments: &[ExprId],
-    ) -> Result<(Expr<'a>, usize)> {
+    ) -> Result<(Expr, usize)> {
         let file = &self.files[f.file];
         let tree = &file.ast.tree;
         let Some(Arg::Callback(def)) = self.binding(f, name) else {
@@ -691,7 +680,9 @@ impl File {
                     entry.or_insert((m, i));
                 }
                 Item::Signature(sig) => self.signature(i, *sig)?,
-                Item::Data(d) if data.is_none() => *data = Some(Data::read(self, m, *d)?),
+                Item::Data(d) if data.is_none() => {
+                    *data = Some(Data::read(&self.source, &self.ast.tree, m, *d)?);
+                }
                 Item::Data(_) => return Err("only one recursive type is supported".into()),
                 Item::Import(_) | Item::Exports(_) => {}
                 _ => return Err("expected a type, function, import or export".into()),
