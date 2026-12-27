@@ -1,6 +1,6 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Index};
-use crate::check::{BOOL, DATA, DOUBLES, F64, FLAGS, INT, LONGS, Ty, U64, WORDS};
+use crate::check::{BOOL, DATA, DOUBLES, F64, FLAGS, INT, LONGS, NAT, Ty, U64, WORDS};
 use crate::{standard::ty, wide};
 use faun_syntax::{ast, lex::Kind};
 
@@ -37,7 +37,8 @@ impl<'a> Index<'a> {
 
     pub(super) fn scalar(&self, name: &str) -> Option<Ty> {
         match name {
-            ty::INT | ty::NAT | ty::U8 => Some(INT),
+            ty::INT | ty::U8 => Some(INT),
+            ty::NAT => Some(NAT),
             ty::U64 => Some(U64),
             ty::F64 => Some(F64),
             ty::BOOL => Some(BOOL),
@@ -105,7 +106,7 @@ impl<'a> Index<'a> {
         let ty = match (list, self.scalar(name)?) {
             (false, t) => t,
             (true, BOOL) => FLAGS,
-            (true, INT) => WORDS,
+            (true, INT | NAT) => WORDS,
             (true, U64) => LONGS,
             (true, F64) => DOUBLES,
             (true, crate::check::RECORD) => crate::check::RECORDS,

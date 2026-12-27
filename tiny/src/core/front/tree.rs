@@ -101,7 +101,7 @@ impl Ssa {
     }
 
     fn decrement(&self, v: usize) -> bool {
-        matches!(self.inst(v), Some(Binary(Sub, 0, one)) if self.num(wide(one)) == Some(1))
+        matches!(self.inst(v), Some(Binary(Sub | Bin::NatSub, 0, one)) if self.num(wide(one)) == Some(1))
     }
 
     // The source recursion tests for zero. Linux argc fits a signed int.
@@ -152,7 +152,12 @@ impl Front<'_, '_> {
             return self.compose(body, &mut 64);
         }
         if let Some((empty, node)) = s.case(body) {
-            if arity == 1 && self.types.root(self.instances[id].result) != super::INT {
+            if arity == 1
+                && !matches!(
+                    self.types.root(self.instances[id].result),
+                    super::INT | super::NAT
+                )
+            {
                 return None;
             }
             return case(s, data, id, arity, empty, node);

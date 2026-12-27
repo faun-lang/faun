@@ -363,8 +363,8 @@ impl<'a> Index<'a> {
                                     return None;
                                 };
                                 let t = Ty::from(t);
-                                use crate::check::{BOOL, F64, INT, LONGS, U64, WORDS};
-                                matches!(t, INT | U64 | BOOL | F64 | WORDS..=LONGS)
+                                use crate::check::{BOOL, F64, INT, LONGS, NAT, U64, WORDS};
+                                matches!(t, INT | NAT | U64 | BOOL | F64 | WORDS..=LONGS)
                                     .then_some((f.name.text(source), t))
                             })
                             .collect::<Option<Vec<_>>>();

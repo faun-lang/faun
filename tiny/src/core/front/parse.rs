@@ -475,7 +475,7 @@ impl<'a> Front<'a, '_> {
             Op::Get => self.arg_nat(next),
             Op::Size => {
                 self.take(RParen)?;
-                Some((self.ssa.bind(Inst::Argc), INT))
+                Some((self.ssa.bind(Inst::Argc), NAT))
             }
             _ => None,
         }
@@ -929,7 +929,7 @@ impl<'a> Front<'a, '_> {
             }
             op @ (Add | Sub | Mul) => {
                 let b = self.typed(INT, next)?;
-                (self.natural_arithmetic(op, v, b)?, INT)
+                (self.natural_arithmetic(op, v, b)?, NAT)
             }
             _ => return None,
         };

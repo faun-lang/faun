@@ -352,7 +352,7 @@ impl<'a> Front<'a, '_> {
                 (Arg::Data(t), Type::Data(u))
                     if matches!(
                         (t, Ty::from(u)),
-                        (INT | NAT, U64) | (EMPTY, WORDS..=RECORDS)
+                        (INT, NAT) | (INT | NAT, U64) | (EMPTY, WORDS..=RECORDS)
                     ) =>
                 {
                     *arg = Arg::Data(u.into())
@@ -360,6 +360,7 @@ impl<'a> Front<'a, '_> {
                 (Arg::Pair(a, b), Type::Pair(x, y)) => {
                     self.types.unify(a, x.into())?;
                     self.types.unify(b, y.into())?;
+                    *arg = Arg::Pair(x.into(), y.into());
                 }
                 (Arg::Data(t), _) => {
                     let expected = resolve(ty, Some(self.types.root(t)))?;

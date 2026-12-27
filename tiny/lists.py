@@ -161,7 +161,6 @@ total(points) -> points.map(|p| p.left + p.right).sum()
                  "List.repeat(1, n).get(0).ok_or(True)",
                  "List.range(n).map(|(x, y)| x).size()"):
         reject(tiny, expr)
-    print("list, pair and numeric checks passed")
     check(stock, tiny, '''xs = List.repeat(7, 3)
   r = List.range(n).fold({a: xs, b: xs}, shift)
   "${r.a.sum()} ${r.b.sum()} ${xs.sum()}"''', '''Pair = {a: List(Nat), b: List(Nat)}
@@ -171,3 +170,10 @@ shift(pair, i) -> {a: pair.b, b: pair.a.map(|x| x + i)}
     check(stock, tiny, '''xs = List.range(n).map(|i| i - 7)
   ys = List.range(n).map(|i| Int.of_nat(i) - 7)
   "${xs.sum()} ${ys.sum()} ${n - 7} ${Int.of_nat(n) - 7}"''')
+    check(stock, tiny, '''"${less(3)} ${less(n)} ${signed(3)}"''',
+          '''less : Nat -> Nat
+less(x) -> x - 7
+signed : Int -> Int
+signed(x) -> x - 7
+''')
+    print("list, pair and numeric checks passed")

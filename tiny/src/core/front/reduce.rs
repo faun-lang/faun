@@ -33,7 +33,7 @@ impl Front<'_, '_> {
         {
             self.folds.builders.insert(id, s.clone());
         }
-        if result != INT || arity != 1 || owned != 1 || s.code.len() > 12 {
+        if !matches!(result, INT | super::NAT) || arity != 1 || owned != 1 || s.code.len() > 12 {
             return;
         }
         if let Some(join) = reader(s, self.data.unwrap(), id, body) {
