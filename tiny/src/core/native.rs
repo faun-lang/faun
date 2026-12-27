@@ -35,7 +35,8 @@ pub(crate) struct Code {
     returns: Vec<bool>,
     shared: Vec<usize>,
     last: [usize; REGS.len()],
-    data: Vec<(usize, Vec<i64>)>,
+    data: Vec<u8>,
+    literals: Vec<u32>,
     arity: usize,
     frame: bool,
     rax: Option<usize>,
@@ -125,15 +126,12 @@ impl Code {
         }
         // Keep literal lists in the read-only image. Each LEA points to the
         // length word, so passing a list takes one register.
-        for (at, items) in self.data {
-            self.out.extend((-1i64).to_le_bytes()); // read-only list
-            let offset = self.out.len() - at - 4;
-            self.out[at..at + 4].copy_from_slice(&offset.to_le_bytes()[..4]);
-            self.out.extend(items.len().to_le_bytes());
-            for item in items {
-                self.out.extend(item.to_le_bytes());
-            }
+        for at in self.literals {
+            let at = wide(at);
+            let target = self.out.len() + word(&self.out, at);
+            patch(&mut self.out, at, target);
         }
+        self.out.extend(self.data);
         headers(&mut self.out, BASE + HEADERS);
         self.out
     }
@@ -288,8 +286,13 @@ impl Code {
                     Inst::Literal(first, end) => {
                         self.out.extend([0x48, 0x8d, 0x05]); // lea rax,[rip+disp32]
                         let words = &f.literals[wide(*first)..wide(*end)];
-                        self.data.push((self.out.len(), words.to_vec()));
-                        self.out.extend([0; 4]);
+                        self.data.extend((-1i64).to_le_bytes()); // read-only list
+                        self.literals.push(self.out.len().try_into().unwrap());
+                        self.out.extend((self.data.len() as u32).to_le_bytes());
+                        self.data.extend(words.len().to_le_bytes());
+                        for word in words {
+                            self.data.extend(word.to_le_bytes());
+                        }
                     }
                     Inst::Length(ptr) => {
                         self.slot(0x8b, *ptr);

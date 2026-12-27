@@ -56,13 +56,13 @@ impl<'a> Front<'a, '_> {
     pub(super) fn literal_list(&mut self, next: u16) -> Option<Value> {
         self.take(LBracket)?;
         let start = self.ssa.code.len();
-        let mut values = vec![];
+        let base = self.inputs.len();
         let mut t = EMPTY;
         while self.kind() != RBracket && self.kind() != Star {
             let (x, u) = self.expr(next)?;
             let list = list_of(self.types.root(u))?;
             t = self.types.common(t, list)?;
-            values.push(x);
+            self.inputs.push(x);
             if self.take(Comma).is_none() {
                 break;
             }
@@ -76,22 +76,21 @@ impl<'a> Front<'a, '_> {
             None
         };
         self.take(RBracket)?;
-        if let [x] = values[..]
-            && let Some(tail) = tail
+        let values = &self.inputs[base..];
+        let len = values.len();
+        if let Some(tail) = tail
+            && len <= 1
         {
-            return Some((self.cons(x, tail), t));
-        }
-        if values.is_empty()
-            && let Some(tail) = tail
-        {
-            return Some((tail, t));
+            let head = values.first().copied();
+            self.inputs.truncate(base);
+            return Some((head.map_or(tail, |x| self.cons(x, tail)), t));
         }
         let code = &self.ssa.code[start..];
         if tail.is_none()
-            && code.len() == values.len()
+            && code.len() == len
             && code
                 .iter()
-                .zip(&values)
+                .zip(values)
                 .all(|((v, op), x)| v == x && matches!(op, Inst::Num(_)))
         {
             let words = code.iter().map(|(_, op)| match op {
@@ -101,20 +100,22 @@ impl<'a> Front<'a, '_> {
             let first = self.ssa.literals.len().try_into().ok()?;
             self.ssa.literals.extend(words);
             self.ssa.code.truncate(start);
-            self.ssa.values -= values.len();
+            self.inputs.truncate(base);
+            self.ssa.values -= len;
             let end = self.ssa.literals.len().try_into().ok()?;
             let dst = self.ssa.bind(Inst::Literal(first, end));
-            self.bounds.insert(dst, Length::Exact(values.len()));
+            self.bounds.insert(dst, Length::Exact(len));
             return Some((dst, t));
         }
         let zero = self.ssa.bind(Inst::Num(0));
-        let n = self.ssa.bind(Inst::Num(values.len().try_into().ok()?));
+        let n = self.ssa.bind(Inst::Num(len.try_into().ok()?));
         let dst = self.ssa.call(ARRAY, &[zero, n]);
-        self.bounds.insert(dst, Length::Exact(values.len()));
-        for (i, x) in values.into_iter().enumerate() {
+        self.bounds.insert(dst, Length::Exact(len));
+        for (i, &x) in values.iter().enumerate() {
             let at = self.ssa.bind(Inst::Num(i.try_into().ok()?));
             self.ssa.store(dst, at, x);
         }
+        self.inputs.truncate(base);
         Some((tail.map_or(dst, |v| self.concat(dst, v)), t))
     }
 }
