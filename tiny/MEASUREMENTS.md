@@ -1,5 +1,18 @@
 # Native benchmark measurements
 
+## The general compiler
+
+[`tiny-fast`](FAST.md) builds all 81 benchmark programs. The mean build took
+14.1 ms, against 63.3 ms with stock Faun, as the minimum of five and two runs
+of each program. Of the 14.1 ms the parser and checker took 10.1, everything
+after them 1.3 and writing the file 0.1. The rest is starting the process.
+
+The programs run slower. Of those that finished within six seconds at full size,
+46 programs took 3.6 times as long as with stock Faun, as a geometric mean.
+Another 32 had not finished by then. Three are left out: stock evaluates
+`binary-trees` and `fibonacci` while compiling, and `error-handling` was run
+with a path that stock can't open.
+
 ## Compact indexing with the flat SSA and register allocator
 
 This merges `dc3e00a01` with the rebuilt SSA and code generator at `8a8812646`.

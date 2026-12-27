@@ -14,6 +14,11 @@ name = "tiny-barb"
 path = "src/checked.rs"
 required-features = ["barb"]
 
+[[bin]]
+name = "tiny-fast"
+path = "src/fast/main.rs"
+required-features = ["barb"]
+
 [features]
 barb = ["dep:faun-barb", "dep:faun-frontend", "dep:faun-driver", "dep:mimalloc"]
 
