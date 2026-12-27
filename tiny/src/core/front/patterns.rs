@@ -1,0 +1,235 @@
+//! Ordinary calls to library definitions share the user's specialization queue.
+use super::{
+    Arg, Front, Index, Value,
+    loops::{ARRAY, item, list_of},
+};
+use crate::{
+    Bin, Inst,
+    check::*,
+    native::ARG_NAT,
+    standard::{Entry, STANDARD, ty},
+};
+use faun_syntax::lex::Kind::*;
+use std::cell::OnceCell;
+
+#[derive(Default)]
+pub(super) struct Library(OnceCell<Vec<OnceCell<Box<Index<'static>>>>>);
+
+impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
+    pub(super) fn library_def(&mut self, entry: &'static Entry) -> Option<usize> {
+        if let Some((_, f)) = self.loaded.iter().find(|(e, _)| std::ptr::eq(*e, entry)) {
+            return Some(f.base);
+        }
+        let slots = self
+            .library
+            .0
+            .get_or_init(|| (0..STANDARD.len()).map(|_| OnceCell::new()).collect());
+        let source = entry.code().1;
+        let (module, tokens) = faun_syntax::parse_with_tokens(source).ok()?;
+        let base = self.heads.len();
+        let file = Index::parsed(source, tokens, base, &module).ok()?;
+        file.defs.first()?;
+        self.heads.resize(base + file.defs.len(), 0);
+        let f = slots[self.loaded.len()].get_or_init(|| Box::new(file));
+        self.loaded.push((entry, f));
+        Some(base)
+    }
+
+    pub(super) fn cons(&mut self, x: usize, tail: usize) -> usize {
+        self.ssa.bind(Inst::Call(ARG_NAT + 18, vec![x, tail]))
+    }
+    pub(super) fn concat(&mut self, a: usize, b: usize) -> usize {
+        self.ssa.bind(Inst::Call(ARG_NAT + 19, vec![a, b]))
+    }
+
+    pub(super) fn materialize(&mut self, v: Value) -> Value {
+        if self.types.root(v.1) != RANGE {
+            return v;
+        }
+        let z = self.ssa.bind(Inst::Num(0));
+        let dst = self.ssa.bind(Inst::Call(ARRAY, vec![z, v.0]));
+        let (header, i) = self.ssa.loop_start(v.0, z, z, None);
+        self.ssa.bind(Inst::Store(dst, i, i));
+        self.ssa.loop_end(header, i, i + 1, None);
+        (dst, WORDS)
+    }
+
+    pub(super) fn literal_list(&mut self, next: u16) -> Option<Value> {
+        self.take(LBracket)?;
+        let mut values = vec![];
+        let mut t = EMPTY;
+        while self.kind() != RBracket && self.kind() != Star {
+            let (x, u) = self.expr(0, next)?;
+            let list = list_of(self.types.root(u))?;
+            t = self.types.common(t, list)?;
+            values.push(x);
+            if self.take(Comma).is_none() {
+                break;
+            }
+        }
+        let tail = if self.take(Star).is_some() {
+            let v = self.expr(0, next)?;
+            let (v, u) = self.materialize(v);
+            t = self.types.common(t, u)?;
+            Some(v)
+        } else {
+            None
+        };
+        self.take(RBracket)?;
+        if let [x] = values[..]
+            && let Some(tail) = tail
+        {
+            return Some((self.cons(x, tail), t));
+        }
+        if values.is_empty() {
+            return Some((
+                tail.unwrap_or_else(|| self.ssa.bind(Inst::Literal(vec![]))),
+                t,
+            ));
+        }
+        let zero = self.ssa.bind(Inst::Num(0));
+        let n = self.ssa.bind(Inst::Num(values.len().try_into().ok()?));
+        let dst = self.ssa.bind(Inst::Call(ARRAY, vec![zero, n]));
+        for (i, x) in values.into_iter().enumerate() {
+            let at = self.ssa.bind(Inst::Num(i.try_into().ok()?));
+            self.ssa.bind(Inst::Store(dst, at, x));
+        }
+        Some((tail.map_or(dst, |v| self.concat(dst, v)), t))
+    }
+}
+
+impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
+    // An unannotated callee can determine the representation used by the caller.
+    pub(super) fn force(&mut self, id: usize) -> Option<()> {
+        use std::mem::take;
+        if self.depth >= 96 {
+            return None;
+        }
+        let saved = (
+            take(&mut self.ssa),
+            take(&mut self.pairs),
+            take(&mut self.bounds),
+            take(&mut self.flags),
+        );
+        self.depth += 1;
+        self.function(id)?;
+        self.depth -= 1;
+        (self.ssa, self.pairs, self.bounds, self.flags) = saved;
+        Some(())
+    }
+
+    // Each bit represents one combination of empty/nonempty arguments.
+    // Only project the head and tail after all tests for the clause pass.
+    pub(super) fn matching(&mut self, end: usize, remaining: u64) -> Option<Value> {
+        let id = self.frame.id;
+        let mut slot = 0;
+        let mut test = None;
+        let mut covered = remaining;
+        let mut fields = vec![];
+        for (i, p) in self.instances[id].args.clone().enumerate() {
+            let arg = self.args[p];
+            let v = slot;
+            slot += self.slots(arg);
+            let at = self.frame.at;
+            if i != 0 {
+                self.take(Comma)?;
+            }
+            if matches!(self.kind(), Ident | Wild | LParen | LBrace) {
+                self.frame.at = at;
+                self.local(i, arg, v)?;
+                continue;
+            }
+            let Arg::Data(t) = arg else { return None };
+            let t = self.types.root(t);
+            let (x, nonempty) = if self.take(LBracket).is_some() {
+                let list = if t > LAST || t == EMPTY {
+                    self.types.common(t, WORDS)?
+                } else {
+                    t
+                };
+                let ty = item(list)?;
+                let more = self.kind() != RBracket;
+                if more {
+                    let head = self.take(Ident).or_else(|| self.take(Wild))?;
+                    self.take(Comma)?;
+                    self.take(Star)?;
+                    let tail = self.take(Ident).unwrap_or("_");
+                    fields.push((v, ty, list, head, tail));
+                }
+                self.take(RBracket)?;
+                (self.ssa.bind(Inst::Length(v)), more)
+            } else {
+                self.types.unify(t, INT)?;
+                if self.take(Number) == Some("0") {
+                    (v, false)
+                } else {
+                    (self.take(TypeIdent)? == ty::SUCC).then_some(())?;
+                    self.take(CallParen)?;
+                    let one = self.ssa.bind(Inst::Num(1));
+                    let n = self.ssa.bind(Inst::Binary(Bin::Sub, v, one));
+                    self.pattern((n, INT))?;
+                    self.end_args()?;
+                    (v, true)
+                }
+            };
+            let mask = *[
+                0xaaaa_aaaa_aaaa_aaaa,
+                0xcccc_cccc_cccc_cccc,
+                0xf0f0_f0f0_f0f0_f0f0,
+                0xff00_ff00_ff00_ff00,
+                0xffff_0000_ffff_0000,
+                0xffff_ffff_0000_0000u64,
+            ]
+            .get(i)?;
+            covered &= if nonempty { mask } else { !mask };
+            let zero = self.ssa.bind(Inst::Num(0));
+            let cmp = if nonempty { Bin::Ne } else { Bin::Eq };
+            let ok = self.ssa.bind(Inst::Binary(cmp, x, zero));
+            test = Some(test.map_or(ok, |a| self.ssa.bind(Inst::Binary(Bin::And, a, ok))));
+        }
+        self.end_args()?;
+        if covered == 0 {
+            return self.types.fail("unreachable clause");
+        }
+        let yes = if covered == remaining {
+            0
+        } else {
+            self.ssa.start(None)
+        };
+        for (v, t, list, head, tail) in fields {
+            if head != "_" {
+                let zero = self.ssa.bind(Inst::Num(0));
+                let x = self.ssa.bind(Inst::Read(v, zero));
+                self.locals.push((head, Arg::Data(t), x));
+            }
+            if tail != "_" {
+                let xs = self.ssa.bind(Inst::Call(ARG_NAT + 20, vec![v]));
+                self.locals.push((tail, Arg::Data(list), xs));
+            }
+        }
+        let a = if self.take(Arrow).is_some() {
+            self.expr(0, 128)?
+        } else {
+            self.guards(128, end)?
+        };
+        self.hint(id, a)?;
+        if matches!(self.types.root(a.1), WORDS..=LONGS) {
+            self.types.unify(self.instances[id].result, a.1)?;
+        }
+        if self.frame.at == end {
+            if covered != remaining {
+                return self.types.fail("missing clause");
+            }
+            return Some(a);
+        }
+        if yes == 0 {
+            return None;
+        }
+        self.take(Ident)?;
+        self.take(CallParen)?;
+        self.locals.truncate(self.frame.base);
+        let no = self.ssa.start(None);
+        let b = self.matching(end, remaining ^ covered)?;
+        self.join(test?, yes, a, no, b)
+    }
+}

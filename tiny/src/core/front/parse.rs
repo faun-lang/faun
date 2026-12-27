@@ -59,11 +59,20 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             self.frame.at -= 1;
             self.params(0)?;
             self.take(Bar)?;
+            if let Some(env) = self.captures.get(&self.instances[self.frame.id].def) {
+                let first = self.frame.arity - env.len();
+                for (i, &(name, t)) in env.iter().enumerate() {
+                    self.locals.push((name, Arg::Data(t), first + i));
+                }
+            }
             let body = self.expr(0, 128)?;
             return (self.frame.at == d.end).then_some(body);
         }
         if self.frame.file.tokens[d.start].kind != Ident {
             return None;
+        }
+        if DIRECT && d.matched {
+            return self.matching(d.end, u64::MAX);
         }
         if d.second != 0 {
             return self.case(d, self.frame.file.data?);
@@ -79,12 +88,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         for i in start..range.len() {
             let arg = self.args[range.start + i];
             self.local(i, arg, slot)?;
-            slot += arg.slots();
+            slot += self.slots(arg);
         }
         Some(())
     }
 
-    fn local(&mut self, i: usize, arg: Arg, slot: usize) -> Option<()> {
+    pub(super) fn local(&mut self, i: usize, arg: Arg, slot: usize) -> Option<()> {
         if i > 0 {
             self.take(Comma)?;
         }
@@ -299,11 +308,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
             Kind::LBrace if DIRECT => self.record(next, None)?,
-            LBracket if DIRECT => {
-                self.frame.at += 1;
-                self.take(Kind::RBracket)?;
-                (self.ssa.bind(Inst::Literal(vec![])), crate::check::EMPTY)
-            }
+            LBracket if DIRECT => self.literal_list(next)?,
             LBracket => self.literal()?,
             LParen => {
                 self.frame.at += 1;
@@ -336,7 +341,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 crate::check::NATURAL => self.peano_method(v, next)?,
                 crate::check::RECORD => self.project(v.0)?,
                 FLAGS => self.flags_method(v.0, next)?,
-                RANGE | WORDS..=LONGS => self.list_method(v, next)?,
+                crate::check::EMPTY | RANGE | WORDS..=LONGS => self.list_method(v, next)?,
                 F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => break,
                 _ => self.numeric_method(v, next)?,
             };
@@ -381,7 +386,14 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if DIRECT { self.ssa.start(None) } else { 0 }
     }
 
-    fn join(&mut self, test: usize, yes: usize, a: Value, no: usize, b: Value) -> Option<Value> {
+    pub(super) fn join(
+        &mut self,
+        test: usize,
+        yes: usize,
+        a: Value,
+        no: usize,
+        b: Value,
+    ) -> Option<Value> {
         let ty = self.types.common(a.1, b.1)?;
         if ty == crate::check::PAIR {
             let ((first, x), (second, y)) = self.split(a)?;
@@ -399,7 +411,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some((id, ty))
     }
 
-    fn guards(&mut self, limit: u16, end: usize) -> Option<Value> {
+    pub(super) fn guards(&mut self, limit: u16, end: usize) -> Option<Value> {
         let next = limit.checked_sub(1)?;
         self.take(KwIf)?;
         let (test, ty) = self.expr(1, next)?;
@@ -510,6 +522,18 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return Some((self.add(Expr::Element), INT));
         }
         let Some((arg, v)) = self.lookup(name) else {
+            if DIRECT
+                && let Some(&(entry, _)) = self
+                    .loaded
+                    .iter()
+                    .find(|(_, f)| f.base == self.frame.file.base)
+            {
+                let (owner, _) = entry.key().rsplit_once('.')?;
+                let e = crate::standard::lookup(owner, name)
+                    .or_else(|| crate::standard::lookup(entry.code().0, name))?;
+                let def = self.library_def(e)?;
+                return self.call(def, None, next);
+            }
             return self.types.fail(format!("unknown name {name}"));
         };
         match arg {
@@ -530,38 +554,76 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 };
                 Some((self.emit(e), t))
             }
-            Arg::Callback(def) => self.call(def, next),
+            Arg::Callback(def) => self.call(def, None, next),
             Arg::Pair(..) => unreachable!("pair parameters are bound as locals"),
         }
+    }
+
+    // A specialized callback is known statically. Only its free variables travel
+    // at run time, as consecutive arguments in the callback's position.
+    fn lambda(&mut self, values: &mut Vec<usize>) -> Option<Arg> {
+        let file = self.frame.file;
+        let id = file.defs.iter().rposition(|d| d.start == self.frame.at)?;
+        let d = file.defs[id];
+        let def = file.base + id;
+        let tokens = &file.tokens[d.start + 1..d.end];
+        let bar = tokens.iter().position(|t| t.kind == Bar)?;
+        let mut env = vec![];
+        for i in bar + 1..tokens.len() {
+            if tokens[i].kind != Ident || tokens[i - 1].kind == Dot {
+                continue;
+            }
+            let name = tokens[i].text(file.source);
+            if tokens[..bar].iter().any(|t| t.text(file.source) == name)
+                || env.iter().any(|&(n, _)| n == name)
+            {
+                continue;
+            }
+            if let Some((Arg::Data(t), v)) = self.lookup(name) {
+                self.types.field(t, true)?;
+                env.push((name, self.types.root(t)));
+                values.push(v);
+            }
+        }
+        if !env.is_empty() {
+            if let Some(prior) = self.captures.get(&def) {
+                (prior == &env).then_some(())?;
+            } else {
+                self.captures.insert(def, env);
+            }
+        }
+        self.frame.at = d.end;
+        Some(Arg::Callback(def))
     }
 
     #[inline]
     fn argument(&mut self, next: u16, values: &mut Vec<usize>) -> Option<Arg> {
         if DIRECT && self.kind() == Bar {
-            let file = self.frame.file;
-            let id = file.defs.iter().rposition(|d| d.start == self.frame.at)?;
-            self.frame.at = file.defs[id].end;
-            return Some(Arg::Callback(file.base + id));
+            return self.lambda(values);
         }
         let f = &self.frame;
         if self.kind() == Ident
             && matches!(f.file.tokens[f.at + 1].kind, Comma | RParen)
-            && let Some((arg @ Arg::Callback(_), _)) =
+            && let Some((arg @ Arg::Callback(_), slot)) =
                 self.lookup(f.file.tokens[f.at].text(f.file.source))
         {
             self.frame.at += 1;
+            values.extend(slot..slot + self.slots(arg));
             return Some(arg);
         }
         let value = self.expr(0, next)?;
         Some(self.pass(value, values))
     }
 
-    fn call(&mut self, def: usize, next: u16) -> Option<Value> {
-        self.take(CallParen)?;
+    pub(super) fn call(&mut self, def: usize, receiver: Option<Value>, next: u16) -> Option<Value> {
+        if receiver.is_none() {
+            self.take(CallParen)?;
+        }
         let d = self.definition(def).1;
         if DIRECT
             && let Some(op) = d.op
             && self.recognize
+            && receiver.is_none()
         {
             let v = self.expr(0, next)?;
             if d.arity > 1 {
@@ -571,19 +633,43 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         }
         let arity = d.arity;
         let mut values = Vec::with_capacity(arity);
-        let first = self.argument(next, &mut values)?;
-        let mut many = Vec::new();
-        let args = if arity == 1 {
-            std::slice::from_ref(&first)
+        let mut first = if let Some(v) = receiver {
+            self.pass(v, &mut values)
         } else {
+            self.argument(next, &mut values)?
+        };
+        let mut many = Vec::new();
+        if arity != 1 {
             many.push(first);
             for _ in 1..arity {
-                self.take(Comma)?;
+                if receiver.is_none() || many.len() > 1 {
+                    self.take(Comma)?;
+                }
                 many.push(self.argument(next, &mut values)?);
             }
-            &many
-        };
+        }
         self.end_args()?;
+        let args: &mut [Arg] = if arity == 1 {
+            std::slice::from_mut(&mut first)
+        } else {
+            &mut many
+        };
+        let eager = DIRECT && (d.matched || self.depth > 0 || receiver.is_some());
+        if eager {
+            let mut pos = 0;
+            for arg in args.iter_mut() {
+                if *arg == Arg::Data(crate::check::EMPTY) {
+                    *arg = Arg::Data(self.types.empty_list());
+                }
+                if *arg == Arg::Data(RANGE) {
+                    let v = self.materialize((values[pos], RANGE));
+                    values[pos] = v.0;
+                    *arg = Arg::Data(v.1);
+                }
+                pos += self.slots(*arg);
+            }
+        }
+
         // Recursive consumers can fuse with their producers.
         if DIRECT
             && self.fuse
@@ -593,7 +679,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         {
             return None;
         }
+        let fresh = self.instances.len();
         let (id, t) = self.instance(def, args)?;
+        if eager && id == fresh {
+            self.force(id)?;
+        }
         // Inline small array readers. A call inside a loop otherwise saves
         // every live register for each element.
         if DIRECT
@@ -639,7 +729,16 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         self.invoke(id, t, values)
     }
 
-    pub(super) fn invoke(&mut self, id: usize, t: usize, values: Vec<usize>) -> Option<Value> {
+    pub(super) fn invoke(&mut self, id: usize, t: usize, mut values: Vec<usize>) -> Option<Value> {
+        let callback = Arg::Callback(self.instances[id].def);
+        let count = self.slots(callback);
+        if count != 0 {
+            let &(_, _, slot) = self.locals[self.frame.base..]
+                .iter()
+                .rev()
+                .find(|p| p.1 == callback)?;
+            values.extend(slot..slot + count);
+        }
         let v = self.emit(Expr::Resolved(id, values));
         if DIRECT && self.types.root(t) == crate::check::PAIR {
             let &(x, y) = self.results.get(&id)?;
@@ -727,6 +826,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             _ => return None,
         };
         let entry = crate::standard::lookup(owner, name)?;
+        if entry.op.is_none() && entry.body.is_empty() && entry.pure {
+            let def = self.library_def(entry)?;
+            return self.call(def, Some((v, t)), next);
+        }
         let result = match entry.op {
             Some(Times) => return self.sequence_call((v, ty), Times, next),
             Some(ToNat | OfNat) => (v, INT),

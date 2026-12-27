@@ -34,6 +34,7 @@ pub(crate) struct Index<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Def {
+    pub(crate) matched: bool,
     pub(crate) op: Option<crate::facts::Op>,
     pub(crate) start: usize,
     pub(crate) end: usize,
@@ -261,6 +262,12 @@ impl<'a> Index<'a> {
         };
         let signature = sig.map(|s| token_at(s.span.start));
         let d = Def {
+            matched: module.tree[clause.patterns]
+                .iter()
+                .any(|&p| matches!(module.tree[p], Pattern::List { .. }))
+                || module.tree[clause.patterns]
+                    .iter()
+                    .any(|&p| matches!(module.tree[p], Pattern::Number { .. })),
             start: token_at(clause.span.start),
             end: token_at(clause.span.end),
             arity: clause.patterns.len(),

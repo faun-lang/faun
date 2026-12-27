@@ -20,6 +20,16 @@ pub(crate) fn by_op(owner: &str, op: Op) -> Option<&'static Entry> {
 }
 
 impl Entry {
+    pub(crate) fn code(&self) -> (&'static str, &'static str) {
+        let start =
+            self.start as usize + usize::from(self.name_len) + usize::from(self.signature_len);
+        let end = start + usize::from(self.module_len);
+        (
+            &TEXT[start..end],
+            &TEXT[end..end + usize::from(self.source_len)],
+        )
+    }
+
     fn recipe(&self) -> String {
         match self.op {
             Some(op) => format!("{op:?}"),

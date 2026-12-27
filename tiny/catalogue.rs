@@ -22,6 +22,7 @@ struct Row {
     module: String,
     signature: String,
     fields: String,
+    source: String,
 }
 
 struct Cost(usize);
@@ -264,6 +265,12 @@ pub(crate) fn generate() {
                 .signature
                 .map_or("", |s| s.span.text(&file.text))
                 .to_owned(),
+            source: def
+                .clauses
+                .iter()
+                .map(|c| c.span.text(&file.text))
+                .collect::<Vec<_>>()
+                .join("\n"),
             fields: fields(owner, name, &file.text, &file.ast.tree, &def, &rules),
         });
     }
@@ -283,20 +290,23 @@ pub(crate) fn generate() {
     let mut text = String::new();
     for row in rows {
         let (start, name_len, signature_len) = (text.len(), row.key.len(), row.signature.len());
+        let (module_len, source_len) = (row.module.len(), row.source.len());
         writeln!(
             source,
-            "Entry {{ start:0x{start:04x}, name_len:{name_len}, signature_len:{signature_len}, {} }},",
+            "Entry {{ start:0x{start:04x}, name_len:{name_len}, signature_len:{signature_len}, module_len:{module_len}, source_len:{source_len}, {} }},",
             row.fields
         )
         .unwrap();
         text.push_str(&row.key);
         text.push_str(&row.signature);
+        text.push_str(&row.module);
+        text.push_str(&row.source);
     }
     writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
     source.push_str("pub(crate) mod ty {\n");
     for role in [
-        "Nat", "List", "Int", "U8", "U64", "F64", "Bool", "True", "False", "Result", "Ok", "Host",
-        "Stdout",
+        "Nat", "Succ", "List", "Int", "U8", "U64", "F64", "Bool", "True", "False", "Result", "Ok",
+        "Host", "Stdout",
     ] {
         writeln!(
             source,
@@ -317,6 +327,8 @@ pub(crate) struct Entry {
     start: u32,
     name_len: u16,
     signature_len: u16,
+    module_len: u16,
+    source_len: u16,
     pub(crate) op: Option<Op>,
     pub(crate) body: &'static [Step],
     pub(crate) arity: u8,

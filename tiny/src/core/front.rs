@@ -7,6 +7,7 @@ mod lists;
 mod loops;
 mod pairs;
 mod parse;
+mod patterns;
 mod peano;
 mod records;
 mod reduce;
@@ -28,16 +29,6 @@ enum Arg {
     Callback(usize),
 }
 
-impl Arg {
-    const fn slots(self) -> usize {
-        match self {
-            Self::Data(_) => 1,
-            Self::Pair(..) => 2,
-            Self::Callback(_) => 0,
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Length {
     Exact(usize),
@@ -48,6 +39,7 @@ struct Instance {
     def: usize,
     args: std::ops::Range<usize>,
     result: usize,
+    emitted: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -80,6 +72,8 @@ struct Front<'a, 's, const DIRECT: bool> {
     frame: Frame<'a>,
     locals: Vec<(&'a str, Arg, usize)>,
     types: Types,
+    library: &'a patterns::Library,
+    loaded: Vec<(&'static crate::standard::Entry, &'a Index<'a>)>,
     heads: Vec<usize>, // first instance + 1, zero if unreachable
     extra: FxHashMap<usize, FxHashMap<Vec<Arg>, usize>>,
     args: Vec<Arg>,
@@ -90,7 +84,9 @@ struct Front<'a, 's, const DIRECT: bool> {
     fuse: bool,
     recognize: bool,
     flags: u128,
+    captures: FxHashMap<usize, Vec<(&'a str, usize)>>,
     pairs: Vec<(Value, Value)>,
+    results: FxHashMap<usize, (usize, usize)>,
     bounds: FxHashMap<usize, usize>, // numeric list SSA value to its length
     facts: Vec<Option<tree::Fact>>,
     lengths: Vec<Option<Length>>,
@@ -117,6 +113,8 @@ pub(super) fn check<const DIRECT: bool>(
         frame: Frame::new(file, 0, 0, 0, 0),
         locals: vec![],
         types: Types::new(),
+        library: &patterns::Library::default(),
+        loaded: vec![],
         heads: vec![0; n],
         extra: FxHashMap::default(),
         args: Vec::with_capacity(n),
@@ -125,7 +123,9 @@ pub(super) fn check<const DIRECT: bool>(
         pending: vec![],
         data,
         flags: 0,
+        captures: FxHashMap::default(),
         pairs: vec![],
+        results: FxHashMap::default(),
         bounds: FxHashMap::default(),
         fuse: data.is_some() && std::env::var_os("TINY_MATERIALIZE").is_none(),
         recognize: std::env::var_os("TINY_NO_RECOGNITION").is_none(),
@@ -164,7 +164,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if DIRECT {
             let mut id = 0;
             while id < self.instances.len() {
-                self.function(id)?;
+                if !self.instances[id].emitted {
+                    self.function(id)?;
+                }
                 id += 1;
             }
         }
@@ -182,9 +184,13 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     #[inline]
     fn definition(&self, def: usize) -> (&'a Index<'a>, Def) {
-        let file = match self.files {
-            [only] => only,
-            files => &files[files.partition_point(|f| f.base <= def) - 1],
+        let file = if let Some(&(_, f)) = self.loaded.iter().rev().find(|(_, f)| def >= f.base) {
+            f
+        } else {
+            match self.files {
+                [only] => only,
+                files => &files[files.partition_point(|f| f.base <= def) - 1],
+            }
         };
         (file, file.defs[def - file.base])
     }
@@ -249,6 +255,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             def,
             args: start..self.args.len(),
             result,
+            emitted: false,
         });
         if !DIRECT {
             // A signature can demand its callback before the caller runs.
@@ -287,7 +294,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     fn constrain(&mut self, id: usize, sig: &super::index::Signature) -> Option<()> {
         let result = match sig.result {
             Type::Data(t) => t,
-            Type::Pair(..) if DIRECT => PAIR,
+            Type::Pair(a, b) if DIRECT => {
+                self.results.insert(id, (a, b));
+                PAIR
+            }
             _ => return None,
         };
         self.types.unify(self.instances[id].result, result)?;
@@ -312,11 +322,23 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some(())
     }
 
+    fn slots(&self, arg: Arg) -> usize {
+        match arg {
+            Arg::Data(_) => 1,
+            Arg::Pair(..) => 2,
+            Arg::Callback(def) => self.captures.get(&def).map_or(0, Vec::len),
+        }
+    }
+
     fn function(&mut self, id: usize) -> Option<()> {
         let old = self.frame;
         let inst = &self.instances[id];
         let (file, d) = self.definition(inst.def);
-        let arity = self.args[inst.args.clone()].iter().map(|a| a.slots()).sum();
+        let arity = self.args[inst.args.clone()]
+            .iter()
+            .map(|&a| self.slots(a))
+            .sum::<usize>()
+            + self.slots(Arg::Callback(inst.def));
         self.frame = Frame::new(file, d.start + 2, id, self.locals.len(), arity);
         if DIRECT {
             self.pairs.clear();
@@ -333,10 +355,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 .data
                 .filter(|_| d.second != 0)
                 .map(|t| (t.mask, t.fields));
-            let end = if let Some(((a, t), (b, u))) = self.split((body, ty)) {
-                let (x, y) = self.pair_result(id)?;
-                self.types.unify(t, x)?;
-                self.types.unify(u, y)?;
+            let end = if let Some(((a, _), (b, _))) = self.split((body, ty)) {
+                self.hint(id, (body, ty))?;
                 crate::End::ReturnPair(a, b)
             } else {
                 crate::End::Return(body)
@@ -347,6 +367,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 self.flags = 0;
             }
             (self.sink.as_mut()?)(id, &self.ssa);
+            self.instances[id].emitted = true;
         } else {
             self.optimize(id, Fun { owned, arity, body });
             if self.sink.is_some() {
@@ -401,7 +422,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     owned |= 1 << index;
                 }
             }
-            index += arg.slots();
+            index += self.slots(*arg);
         }
         Some(owned)
     }

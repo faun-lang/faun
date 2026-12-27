@@ -66,8 +66,35 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     pub(super) fn list_method(&mut self, v: Value, next: u16) -> Option<Value> {
-        let op = self.method(ty::LIST)?;
-        self.sequence_call(v, op, next)
+        self.take(Dot)?;
+        let name = self
+            .take(Ident)
+            .or_else(|| self.take(faun_syntax::lex::Kind::EffectIdent))?;
+        self.take(faun_syntax::lex::Kind::CallParen)?;
+        let entry = crate::standard::lookup(ty::LIST, name)?;
+        if let Some(op) = entry.op
+            && (self.recognize
+                || !matches!(
+                    op,
+                    Size | IsEmpty
+                        | Map
+                        | Map2
+                        | KeepIf
+                        | Fold
+                        | RunningFold
+                        | MapWithState
+                        | Any
+                        | Append
+                        | Count
+                        | All
+                ))
+            && v.1 != EMPTY
+        {
+            return self.sequence_call(v, op, next);
+        }
+        entry.pure.then_some(())?;
+        let def = self.library_def(entry)?;
+        self.call(def, Some(v), next)
     }
 
     pub(super) fn sequence_call(&mut self, (v, t): Value, mut op: Op, next: u16) -> Option<Value> {

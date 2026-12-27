@@ -263,7 +263,7 @@ fn emit(
     if mode == "front-stream" {
         front::check::<false>(files, Some(&mut |id, f| code.push(id, f)))?;
     } else if let Err(error) = front::check::<true>(files, Some(&mut |id, f| code.push(id, f))) {
-        if mode == "ssa" {
+        if mode == "ssa" || env::var_os("TINY_NO_RECOGNITION").is_some() {
             return Err(error);
         }
         code = native::Code::new(0);

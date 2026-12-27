@@ -22,12 +22,14 @@ pub(super) const LAST: usize = NATURAL;
 
 pub(super) struct Types {
     parent: Vec<usize>,
+    empty: Vec<usize>,
     scalars: Vec<(usize, bool)>,
     pub(super) error: Option<String>,
 }
 impl Types {
     pub(super) fn new() -> Self {
         Self {
+            empty: vec![],
             parent: (0..=LAST).collect(),
             error: None,
             scalars: vec![],
@@ -37,6 +39,11 @@ impl Types {
         let result = self.parent.len();
         self.parent.push(result);
         result
+    }
+    pub(super) fn empty_list(&mut self) -> usize {
+        let t = self.fresh();
+        self.empty.push(t);
+        t
     }
     pub(super) fn root(&mut self, mut t: usize) -> usize {
         while t > LAST && self.parent[t] != t {
@@ -90,6 +97,11 @@ impl Types {
     }
 
     pub(super) fn finish(&mut self) -> Option<()> {
+        while let Some(t) = self.empty.pop() {
+            if !matches!(self.root(t), WORDS..=LONGS | EMPTY) {
+                return self.fail("expected a list");
+            }
+        }
         while let Some((var, lists)) = self.scalars.pop() {
             let ty = self.root(var);
             if ty <= LAST {
