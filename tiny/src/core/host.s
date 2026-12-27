@@ -13,7 +13,22 @@ table:
   .long from_ascii-table, number_text-table, split_text-table, read_line-table
 
   .org 4*48
-  .long hex_text-table, rotate_right-table, sublist-table
+  .long hex_text-table, rotate_right-table, sublist-table, freeze-table
+
+# Detach all allocations of this initializer, including lists inside records.
+# Like image literals they must be copied before any destructive update.
+freeze:
+  mov rcx, [r15-40]
+  mov qword ptr [r15-40], 0
+1:
+  jrcxz 2f
+  mov rdx, [rcx-8]
+  mov qword ptr [rcx-8], -1
+  mov rcx, rdx
+  and rcx, -2
+  jmp 1b
+2:
+  ret
 
 sublist:
   cmp rsi, [rdi]

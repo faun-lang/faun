@@ -75,6 +75,7 @@ impl Code {
         for id in std::mem::take(&mut self.constants) {
             self.external(0xe8, id);
             self.out.push(0x50); // push rax
+            self.external(0xe8, ARG_NAT + 51); // freeze
         }
         self.external(0xe8, 0);
         // A nonzero live node count at exit is a compiler bug.

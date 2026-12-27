@@ -1,5 +1,5 @@
 use super::{
-    Arg, BOOL, Bin, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, STARTED, Value,
+    Arg, BOOL, Bin, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, READY, STARTED, Value,
 };
 use crate::standard::ty;
 use crate::{
@@ -75,9 +75,7 @@ impl<'a> Front<'a, '_> {
     pub(super) fn forward(file: &super::Index, d: Def, args: &[Arg]) -> Option<u16> {
         let n = args.len();
         let tokens = &file.tokens[d.start()..d.end()];
-        if n >= usize::from(STARTED / FORWARD)
-            || tokens.len() != n * 4 + 3
-            || tokens[0].kind != Ident
+        if n >= usize::from(READY / FORWARD) || tokens.len() != n * 4 + 3 || tokens[0].kind != Ident
         {
             return None;
         }
@@ -103,7 +101,7 @@ impl<'a> Front<'a, '_> {
 
     fn forwarded(&self, def: DefId) -> Option<usize> {
         let first = wide(self.heads[def.index()].checked_sub(1)?);
-        let index = (self.instances[first].state & !STARTED) / FORWARD;
+        let index = (self.instances[first].state & !(STARTED | READY)) / FORWARD;
         Some(usize::from(index.checked_sub(1)?))
     }
 
@@ -491,7 +489,10 @@ impl<'a> Front<'a, '_> {
                 return self.types.fail("recursive constant");
             }
             if self.instances[id].state == 0 {
+                let prior = self.initializing;
+                self.initializing = true;
                 self.force(id)?;
+                self.initializing = prior;
                 // Constants have one instance. Its variant count stores the stack slot.
                 self.constants += 1;
                 (self.constants < STARTED).then_some(())?;
@@ -881,11 +882,20 @@ impl<'a> Front<'a, '_> {
     }
 
     fn call_bound(&mut self, id: usize, t: Ty, base: usize) -> Option<Value> {
-        if (self.ssa.loops != 0 || self.kind() == Dot)
-            && self.instances[id].state & STARTED == 0
-            && self.types.root(t) > crate::check::LAST
+        // Initializers must see all dependencies before claiming a global slot.
+        // A queued callee could still introduce another constant.
+        if self.instances[id].state & STARTED == 0
+            && (self.initializing
+                || (self.ssa.loops != 0 || self.kind() == Dot)
+                    && self.types.root(t) > crate::check::LAST)
         {
             self.force(id)?;
+        }
+        if id != self.frame.id && self.instances[id].state & READY == 0 {
+            if self.initializing {
+                return self.types.fail("unresolved constant dependency");
+            }
+            self.pending = true;
         }
         if self.consumes(id) {
             self.inputs[base] = self.copy_list(self.inputs[base]);

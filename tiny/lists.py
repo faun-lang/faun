@@ -43,6 +43,14 @@ def reject(tiny, expr):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''ys = pick([5]).set(0, n)
+  "${ys.sum()} ${items.sum()} ${base.sum()}"''', '''items = List.range(4).map(add)
+add : Nat -> Nat
+add(n) -> n + base.sum()
+base = List.repeat(3, 2)
+pick : List(Nat) -> List(Nat)
+pick(_) -> items
+''')
     check(stock, tiny, '''x = U32.wrap(n) + 0xffffffff
   (a, b, c, d) = (!x).rotate_right(n).to_be_bytes()
   (e, f, g, h) = (x * x).to_le_bytes()

@@ -40,6 +40,7 @@ enum Length {
 
 const EXPR_DEPTH: u16 = 512;
 const STARTED: u16 = 1 << 15;
+const READY: u16 = 1 << 14;
 const FORWARD: u16 = 1 << 9;
 
 struct Instance {
@@ -47,7 +48,7 @@ struct Instance {
     start: u32,
     result: Ty,
     count: u16,
-    state: u16, // STARTED, six bits for a forwarded callback, nine for extra variants
+    state: u16, // STARTED, READY, five bits for a forwarded callback, nine for extra variants
 }
 
 impl Instance {
@@ -100,6 +101,8 @@ struct Front<'a, 's> {
     fuse: bool,
     recognize: bool,
     constants: u16,
+    initializing: bool,
+    pending: bool,
     flags: u128,
     lambdas: Vec<DefId>,
     variants: Vec<(DefId, DefId)>, // extra lambda definition and its source
@@ -141,6 +144,8 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         depth: 0,
         data,
         constants: 0,
+        initializing: false,
+        pending: false,
         flags: 0,
         lambdas: vec![],
         variants: vec![],
@@ -491,6 +496,7 @@ impl<'a> Front<'a, '_> {
         self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
         self.pairs.clear();
         self.bounds.clear();
+        let pending = std::mem::take(&mut self.pending);
         self.ssa.begin(arity);
         self.ssa.constant =
             d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
@@ -555,6 +561,10 @@ impl<'a> Front<'a, '_> {
         if self.ssa.copies || self.flags != 0 {
             self.updates(id)?;
         }
+        if !self.pending && !self.ssa.constant {
+            self.instances[id].state |= READY;
+        }
+        self.pending = pending;
         (self.sink)(id, &self.ssa);
         self.locals.truncate(self.frame.base);
         self.frame = old;
