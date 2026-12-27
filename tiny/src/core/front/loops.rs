@@ -73,7 +73,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             op = self.sequence_op()?;
         }
         let times = op == "times";
-        if times != (t == INT) || (indexed && !matches!(op, "map" | "fold" | "flat_map")) {
+        if times != (t == INT)
+            || (indexed && !matches!(op, "map" | "fold" | "flat_map" | "keep_if"))
+        {
             return None;
         }
         if op == "size" {
@@ -84,7 +86,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             let at = self.typed(INT, next)?;
             self.end_args()?;
             self.method(Ident, "ok_or")?;
-            let fallback = self.typed(ty, next)?;
+            let (fallback, u) = self.expr(0, next)?;
+            if self.types.common(ty, u)? != ty {
+                return None;
+            }
             self.end_args()?;
             let test = self.ssa.bind(Inst::Binary(Bin::Ult, at, bound));
             let val = self.ssa.branch(test, |s, yes| {
@@ -119,11 +124,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 bound = self.ssa.branch(test, |_, yes| if yes { n } else { bound });
                 (zero, INT)
             }
-            "try_each!" | "map" | "flat_map" => (zero, INT),
+            "try_each!" | "map" | "flat_map" | "keep_if" => (zero, INT),
             "sum" => (zero, ty),
             _ => return None,
         };
-        let output = matches!(op, "map" | "map2" | "flat_map" | "running_fold")
+        let output = matches!(op, "map" | "keep_if" | "map2" | "flat_map" | "running_fold")
             .then(|| self.ssa.bind(Inst::Call(REPEAT_WORD, vec![zero, bound])));
         let (a, b) = self.split(init).map_or((init, None), |(a, b)| (a, Some(b)));
         let array = |t| matches!(t, WORDS..=LONGS | EMPTY);
@@ -145,13 +150,52 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if indexed {
             x = self.pair((i, INT), x)?;
         }
+        if matches!(op, "map" | "keep_if") {
+            let dst = output?;
+            let mut keep = None;
+            loop {
+                let y = self.apply(&[x], next)?;
+                self.end_args()?;
+                if op == "map" {
+                    x = y;
+                } else {
+                    self.types.unify(y.1, BOOL)?;
+                    keep = Some((y.0, self.ssa.start(None)));
+                }
+                let f = &self.frame;
+                if self.kind() != Dot {
+                    break;
+                }
+                match f.file.tokens[f.at + 1].text(f.file.source) {
+                    "map" => (),
+                    "keep_if" if keep.is_none() => (),
+                    _ => break,
+                }
+                op = self.sequence_op()?;
+            }
+            let list = list_of(self.types.root(x.1))?;
+            if let Some((test, yes)) = keep {
+                self.ssa.bind(Inst::Store(dst, acc.0, x.0));
+                let one = self.ssa.bind(Inst::Num(1));
+                let len = self.ssa.bind(Inst::Binary(Bin::Add, acc.0, one));
+                let no = self.ssa.start(None);
+                let count = self.ssa.join(test, yes, len, no, acc.0);
+                self.ssa.loop_end(header, i, count, None);
+                let length = self.ssa.bind(Inst::Num(-1));
+                self.ssa.bind(Inst::Store(dst, length, acc.0));
+            } else {
+                self.ssa.bind(Inst::Store(dst, i, x.0));
+                self.ssa.loop_end(header, i, acc.0, None);
+            }
+            return Some((dst, list));
+        }
         let result = match op {
             "sum" => {
                 let op = if ty == F64 { Bin::FAdd } else { Bin::Add };
                 (self.ssa.bind(Inst::Binary(op, acc.0, x.0)), ty)
             }
             "times" => self.apply(&[acc], next)?,
-            "try_each!" | "map" | "flat_map" => self.apply(&[x], next)?,
+            "try_each!" | "flat_map" => self.apply(&[x], next)?,
             "map2" => {
                 let (p, u) = other?;
                 let y = self.ssa.bind(Inst::Read(p, i));

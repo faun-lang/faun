@@ -360,15 +360,17 @@ allocate:
   syscall
   ret
 
-# Word arrays carry their length and a link to the preceding allocation.
+# Word arrays store the allocation size, previous array and element count.
 repeat_word:
   mov r12, rdi
   mov r13, rsi
   mov rax, rsi
   shr rax, 59
   jnz failed
-  lea rsi, [16+rsi*8]
+  lea rsi, [24+rsi*8]
   call allocate
+  mov [rdi], rsi
+  add rdi, 8
   mov rax, [r15-40]
   mov [rdi], rax
   add rdi, 8
@@ -408,9 +410,8 @@ restore:
   mov [r15-40], rax
   jmp 1b
 3:
-  lea rdi, [rax-8]
-  mov rcx, [rax]
-  lea rsi, [16+rcx*8]
+  lea rdi, [rax-16]
+  mov rsi, [rdi]
   mov eax, 11
   syscall
   jmp 1b
