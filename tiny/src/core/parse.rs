@@ -29,7 +29,12 @@ pub(crate) fn parse(src: &str) -> Result<Module<'_>, String> {
         } else {
             p.expr(0, LIMIT)?.0
         };
-        p.module.funs.push(Fun { name, params, body });
+        p.module.funs.push(Fun {
+            name,
+            params,
+            body,
+            owned: 0,
+        });
     }
     Ok(p.module)
 }

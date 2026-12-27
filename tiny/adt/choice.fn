@@ -1,0 +1,10 @@
+Tree : [Empty, Node(Tree, Tree)]
+
+tree(depth) -> if depth == 0 then Empty else Node(tree(depth - 1), tree(depth - 1))
+choose(Empty, _) -> Empty
+choose(Node(left, right), flag) -> if flag then left else right
+size(Empty) -> 0
+size(Node(left, right)) -> 1 + size(left) + size(right)
+score(n) -> size(choose(Node(tree(n), tree(n + 1)), n < 3))
+
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size())))

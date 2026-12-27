@@ -7,6 +7,7 @@ pub(super) const INT: usize = 0;
 pub(super) const BOOL: usize = 1;
 pub(super) const RANGE: usize = 2;
 pub(super) const ITEMS: usize = 3;
+pub(super) const DATA: usize = 4;
 type Source = (usize, usize);
 
 struct Check<'a> {
@@ -136,7 +137,7 @@ impl Check<'_> {
 pub(super) struct Types(Vec<usize>);
 impl Types {
     pub(super) fn new() -> Self {
-        Self(vec![INT, BOOL, RANGE, ITEMS])
+        Self(vec![INT, BOOL, RANGE, ITEMS, DATA])
     }
     pub(super) fn fresh(&mut self, arity: usize) -> usize {
         let result = self.0.len();
@@ -154,6 +155,9 @@ impl Types {
     pub(super) fn unify(&mut self, a: usize, b: usize) -> Result<(), String> {
         let a = self.root(a);
         let b = self.root(b);
+        if a != b && a.max(b) == DATA {
+            return Err("incompatible recursive type".into());
+        }
         if a != b && (RANGE..=ITEMS).contains(&a.max(b)) {
             return Err("incompatible list types".into());
         }
@@ -166,7 +170,7 @@ impl Types {
 
     pub(super) fn binary(&mut self, op: Bin, a: usize, b: usize) -> Result<usize, String> {
         self.unify(a, b)?;
-        if (RANGE..=ITEMS).contains(&self.root(a)) {
+        if (RANGE..=DATA).contains(&self.root(a)) {
             return Err("expected scalar operands".into());
         }
         if !matches!(op, Bin::Eq | Bin::Ne) {

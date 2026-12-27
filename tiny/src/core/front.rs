@@ -1,8 +1,11 @@
 //! Lower the production syntax tree directly to the tiny compiler's resolved
 //! expressions. Every call determines the data types and the callback targets
 //! of one instance. Only data arguments reach the machine calling convention.
-use super::check::{BOOL, INT, ITEMS, RANGE, Types};
+mod data;
+
+use super::check::{BOOL, DATA, INT, ITEMS, RANGE, Types};
 use super::{Bin, Expr, Fun, Module};
+use data::Data;
 use faun_syntax::ast::{self, BinaryOp as Op, ExprId, ExprKind as E, Imported, Item, Pattern};
 use std::{collections::HashMap, fs, path::Path};
 
@@ -84,6 +87,7 @@ struct Instance {
 type Sink<'s> = &'s mut dyn FnMut(usize, &Module<'_>, &Fun<'_>);
 
 struct Front<'a, 's> {
+    data: Option<Data<'a>>,
     sink: Option<Sink<'s>>,
     files: &'a [File],
     names: Vec<Scope<'a>>,
@@ -95,10 +99,11 @@ struct Front<'a, 's> {
 }
 
 pub(super) fn check<'a>(files: &'a [File], sink: Option<Sink<'_>>) -> Result<Module<'a>> {
+    let mut data = None;
     let mut names = vec![Scope::new(); files.len()];
     let mut exports = vec![Scope::new(); files.len()];
     for (m, file) in files.iter().enumerate() {
-        file.declare(m, &mut names[m], &mut exports[m])?;
+        file.declare(m, &mut data, &mut names[m], &mut exports[m])?;
     }
     for (file, scope) in files.iter().zip(&mut names) {
         file.link(scope, &exports)?;
@@ -108,6 +113,7 @@ pub(super) fn check<'a>(files: &'a [File], sink: Option<Sink<'_>>) -> Result<Mod
         .filter(|(m, _)| *m == 0)
         .ok_or("missing main!")?;
     let mut front = Front {
+        data,
         sink,
         files,
         names,
@@ -162,33 +168,33 @@ impl<'a> Front<'a, '_> {
             unreachable!()
         };
         let name = c.name.text(&file.source);
-        let mut params = file.parameters(c.patterns)?;
         let arity = self.instances[id].args.len() + usize::from(id == 0);
-        if params.len() != arity || (id != 0 && name.ends_with('!')) {
+        if c.patterns.len() != arity || (id != 0 && name.ends_with('!')) {
             return Err(format!("invalid call to {name}"));
         }
         let start = self.out.exprs.len();
         if self.sink.is_none() {
             self.out.funs.push(Fun {
                 name,
+                owned: 0,
                 params: vec![],
                 body: 0,
             });
         }
-        let frame = Frame {
-            file: m,
-            params: &params,
-            element: None,
-            instance: id,
-        };
-        let body = self.body(&frame, c.results, ty)?;
+        let (mut params, body) = self.clauses(m, i, id, c)?;
         // Parameters with known targets generate direct calls. Erase those parameters.
         let mut kinds = self.instances[id].args.iter();
         params.retain(|_| matches!(kinds.next(), Some(Arg::Data(_))));
         if self.types.root(ty) == ITEMS {
             self.instances[id].length = self.length(body);
         }
-        let fun = Fun { name, params, body };
+        let owned = self.owned(id)?;
+        let fun = Fun {
+            name,
+            owned,
+            params,
+            body,
+        };
         if let Some(send) = &mut self.sink {
             send(id, &self.out, &fun);
             self.out.exprs.truncate(start);
@@ -390,24 +396,43 @@ impl<'a> Front<'a, '_> {
         }
     }
 
-    fn variable(&self, f: &Frame<'_, 'a>, name: &str) -> Result<(Expr<'a>, usize)> {
-        Ok(match name {
-            _ if f.element == Some(name) => (Expr::Element, INT),
-            "True" | "False" => (Expr::Bool(name == "True"), BOOL),
-            _ => {
-                let Some(Arg::Data(ty)) = self.binding(f, name) else {
-                    return Err(format!("expected a value, found {name}"));
-                };
-                let index = f
-                    .params
+    fn variable(&mut self, f: &Frame<'_, 'a>, name: &str) -> Result<(Expr<'a>, usize)> {
+        if f.element == Some(name) {
+            return Ok((Expr::Element, INT));
+        }
+        if matches!(name, "True" | "False") {
+            return Ok((Expr::Bool(name == "True"), BOOL));
+        }
+        if self.local_data(f.file).is_some_and(|d| name == d.empty) {
+            return Ok((Expr::Empty, DATA));
+        }
+        let args = &self.instances[f.instance].args;
+        let i = f
+            .params
+            .iter()
+            .position(|p| *p == name)
+            .ok_or_else(|| format!("expected a value, found {name}"))?;
+        let value = match args.get(i) {
+            Some(Arg::Data(ty)) => {
+                let index = args[..i]
                     .iter()
-                    .zip(&self.instances[f.instance].args)
-                    .take_while(|(p, _)| **p != name)
-                    .filter(|(_, a)| matches!(a, Arg::Data(_)))
+                    .filter(|a| matches!(a, Arg::Data(_)))
                     .count();
-                (Expr::Param(index), ty)
+                (Expr::Param(index), *ty)
             }
-        })
+            None if f.instance != 0 => {
+                let field = i - args.len();
+                (
+                    Expr::Field(field),
+                    self.local_data(f.file).unwrap().field(field),
+                )
+            }
+            _ => return Err(format!("expected a value, found {name}")),
+        };
+        if f.element.is_some() && self.data.is_some() && self.types.root(value.1) >= DATA {
+            return Err("cannot capture an owned value in a list callback".into());
+        }
+        Ok(value)
     }
 
     fn binary(
@@ -442,7 +467,11 @@ impl<'a> Front<'a, '_> {
             Op::NotEqual => Bin::Ne,
             _ => return Err("unsupported operator".into()),
         };
-        Ok((Expr::Binary(op, a, b), self.types.binary(op, lhs, rhs)?))
+        let ty = self.types.binary(op, lhs, rhs)?;
+        if self.data.is_some() && self.types.root(lhs) > BOOL {
+            return Err("comparison requires known scalar types".into());
+        }
+        Ok((Expr::Binary(op, a, b), ty))
     }
 
     fn call(
@@ -459,6 +488,20 @@ impl<'a> Front<'a, '_> {
             return Err("expected named callee".into());
         };
         let name = n.text(text);
+        if let Some(data) = self.local_data(f.file)
+            && name == data.node
+        {
+            if arguments.len() != usize::from(data.fields) {
+                return Err(format!("wrong number of fields in {name}"));
+            }
+            let mut fields = Vec::with_capacity(arguments.len());
+            for (index, &arg) in arguments.iter().enumerate() {
+                let (value, ty) = self.expr(f, arg)?;
+                self.types.unify(ty, data.field(index))?;
+                fields.push(value);
+            }
+            return Ok((Expr::Node(fields, data.mask), DATA));
+        }
         let Some(Arg::Callback(def)) = self.binding(f, name) else {
             return Err(format!("unknown function {name}"));
         };
@@ -505,19 +548,23 @@ impl File {
                 .is_some_and(<[_]>::is_empty)
     }
 
-    fn parameters(&self, patterns: ast::Run<ast::PatternId>) -> Result<Vec<&str>> {
-        let mut params = Vec::with_capacity(patterns.len());
-        for &p in &self.ast.tree[patterns] {
-            let Pattern::Bind(param) = self.ast.tree[p] else {
-                return Err("expected a named parameter".into());
+    fn parameters<'a>(
+        &'a self,
+        patterns: &[ast::PatternId],
+        params: &mut Vec<&'a str>,
+    ) -> Result<()> {
+        for &p in patterns {
+            let name = match self.ast.tree[self.ast.tree.bare_pattern(p)] {
+                Pattern::Bind(param) => param.text(&self.source),
+                Pattern::Wild(_) => "",
+                _ => return Err("expected a named parameter or wildcard".into()),
             };
-            let p = param.text(&self.source);
-            if params.contains(&p) {
-                return Err(format!("duplicate parameter {p}"));
+            if !name.is_empty() && params.contains(&name) {
+                return Err(format!("duplicate parameter {name}"));
             }
-            params.push(p);
+            params.push(name);
         }
-        Ok(params)
+        Ok(())
     }
 
     fn method(&self, id: ExprId, host: &str, method: &str) -> Option<&[ExprId]> {
@@ -552,9 +599,20 @@ impl File {
         Err("expected a byte or U8.wrap(number)".into())
     }
 
+    fn starts_case(&self, index: usize) -> bool {
+        let tree = &self.ast.tree;
+        let Item::Clause(c) = self.ast.items[index] else {
+            return false;
+        };
+        tree[c.patterns]
+            .first()
+            .is_some_and(|&p| matches!(tree[tree.bare_pattern(p)], Pattern::Constructor { .. }))
+    }
+
     fn declare<'a>(
         &'a self,
         m: usize,
+        data: &mut Option<Data<'a>>,
         names: &mut Scope<'a>,
         exports: &mut Scope<'a>,
     ) -> Result<()> {
@@ -563,12 +621,18 @@ impl File {
             match item {
                 Item::Clause(c) => {
                     let name = c.name.text(&self.source);
-                    if names.insert(name, (m, i)).is_some() {
+                    if let Some(&(_, first)) = names.get(name) {
+                        if first + 1 == i && name != "main!" && self.starts_case(first) {
+                            continue;
+                        }
                         return Err(format!("duplicate definition of {name}"));
                     }
+                    names.insert(name, (m, i));
                 }
+                Item::Data(d) if data.is_none() => *data = Some(Data::read(self, m, *d)?),
+                Item::Data(_) => return Err("only one recursive type is supported".into()),
                 Item::Import(_) | Item::Exports(_) => {}
-                _ => return Err("expected a function, import or export".into()),
+                _ => return Err("expected a type, function, import or export".into()),
             }
         }
         for item in &self.ast.items {

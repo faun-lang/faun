@@ -1,4 +1,5 @@
 mod fusion;
+mod owned;
 
 use super::{Bin, Block, End, Expr, Fun, Inst, Module, Ssa};
 
@@ -14,18 +15,26 @@ pub(crate) fn lower(module: &Module<'_>, fun: &Fun<'_>, barb: bool) -> Ssa {
         let mut ir = Barb {
             terms: Vec::with_capacity(8),
             next: arity,
+            arity,
         };
         let result = expression(module, fun.body, &mut ir, None);
-        ir.terms.push(Term::Return(result));
+        ir.terms.push(Term::Return(result, 0));
+        if fun.owned != 0 {
+            owned::barb(&mut ir, fun.owned, &module.exprs[fun.body]);
+        }
         body(&mut ir.terms.into_iter(), &mut ssa)
     } else {
         expression(module, fun.body, &mut ssa, None)
     };
     ssa.current().end = End::Return(result);
+    if !barb && fun.owned != 0 {
+        owned::ssa(&mut ssa, fun.owned, &module.exprs[fun.body]);
+    }
     ssa
 }
 
 trait Build: Sized {
+    fn arity(&self) -> usize;
     fn fold(
         &mut self,
         source: Source,
@@ -43,6 +52,25 @@ fn expression(
 ) -> usize {
     let mut emit = |id| expression(module, id, out, element);
     let inst = match &module.exprs[id] {
+        Expr::Empty => Inst::Num(0),
+        Expr::Node(fields, mask) => Inst::Alloc(fields.iter().copied().map(emit).collect(), *mask),
+        Expr::Field(index) => return out.arity() + index,
+        Expr::Case {
+            empty,
+            node,
+            fields,
+            ..
+        } => {
+            return out.branch(0, |out, present| {
+                if present {
+                    for index in 0..usize::from(*fields) {
+                        let id = out.bind(Inst::Field(0, index));
+                        debug_assert_eq!(id, out.arity() + index);
+                    }
+                }
+                expression(module, if present { *node } else { *empty }, out, element)
+            });
+        }
         Expr::Sum(input) => return fusion::sum(module, *input, out),
         Expr::Element => return element.expect("inside a list callback"),
         Expr::Literal(data) => Inst::Literal(data.clone()),
@@ -70,15 +98,21 @@ enum Term {
     Fold(Source),
     Let(Inst),
     Match(usize),
-    Return(usize),
+    Return(usize, usize), // result and start of the body
+    Effect(Inst),
 }
 
 struct Barb {
     terms: Vec<Term>,
     next: usize,
+    arity: usize,
 }
 
 impl Build for Barb {
+    fn arity(&self) -> usize {
+        self.arity
+    }
+
     fn fold(
         &mut self,
         source: Source,
@@ -87,8 +121,9 @@ impl Build for Barb {
         let ids = Fold::new(self.next, source);
         self.terms.push(Term::Fold(source));
         self.next = ids.body_start;
+        let start = self.terms.len();
         let result = body(self, ids.item, ids.acc);
-        self.terms.push(Term::Return(result));
+        self.terms.push(Term::Return(result, start));
         self.next = ids.end(self.next);
         ids.acc
     }
@@ -102,8 +137,9 @@ impl Build for Barb {
     fn branch(&mut self, test: usize, mut arm: impl FnMut(&mut Self, bool) -> usize) -> usize {
         self.terms.push(Term::Match(test));
         for taken in [true, false] {
+            let start = self.terms.len();
             let result = arm(self, taken);
-            self.terms.push(Term::Return(result));
+            self.terms.push(Term::Return(result, start));
         }
         self.next += 1;
         self.next - 1
@@ -116,7 +152,11 @@ fn body(terms: &mut impl Iterator<Item = Term>, ssa: &mut Ssa) -> usize {
             Term::Fold(source) => ssa.fold(source, |out, _, _| body(terms, out)),
             Term::Let(inst) => ssa.bind(inst),
             Term::Match(test) => ssa.branch(test, |out, _| body(terms, out)),
-            Term::Return(result) => return result,
+            Term::Return(result, _) => return result,
+            Term::Effect(inst) => {
+                ssa.current().code.push((usize::MAX, inst));
+                continue;
+            }
         };
     }
 }
@@ -170,6 +210,10 @@ impl Ssa {
 }
 
 impl Build for Ssa {
+    fn arity(&self) -> usize {
+        self.arity
+    }
+
     fn fold(
         &mut self,
         source: Source,

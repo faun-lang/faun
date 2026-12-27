@@ -1,4 +1,4 @@
-//! Private calling convention: first five arguments in registers, result in rax, argc in r15.
+//! Private calling convention: first five arguments in registers, result in rax, argc at [r15].
 //! Each value gets its own register or frame slot. The caller saves live registers.
 
 use crate::elf::{BASE, HEADERS, headers};
@@ -20,6 +20,7 @@ pub(crate) struct Code {
     out: Vec<u8>,
     starts: Vec<usize>,
     calls: Vec<(usize, usize)>,
+    heap: Vec<(usize, usize)>,
     labels: Vec<usize>,
     links: Vec<(usize, usize)>,
     data: Vec<(usize, Vec<i64>)>,
@@ -33,14 +34,22 @@ fn patch(out: &mut [u8], at: usize, target: usize) {
     out[at..at + 4].copy_from_slice(&delta.to_le_bytes()[..4]);
 }
 
+fn field_offset(index: usize) -> u8 {
+    u8::try_from(8 + 8 * index).unwrap()
+}
+
 impl Code {
     pub(crate) fn new(entry: usize) -> Self {
         let mut code = Self {
             out: vec![0; HEADERS],
             ..Self::default()
         };
-        code.out.extend([0x41, 0x5f]); // pop r15
+        code.out.extend([0x49, 0x89, 0xe7]); // mov r15,rsp
+        code.out.extend([0x6a, 0].repeat(4)); // heap state below argc
         code.external(0xe8, entry);
+        // A nonzero live node count at exit is a compiler bug.
+        code.out
+            .extend([0x49, 0x83, 0x7f, 0xe0, 0, 0x74, 2, 0x0f, 0x0b]);
         code.out.extend([0x89, 0xc7, 0x6a, 60, 0x58, 0x0f, 0x05]); // exit(eax)
         code
     }
@@ -73,6 +82,19 @@ impl Code {
         for (at, target) in self.calls {
             patch(&mut self.out, at, self.starts[target]);
         }
+        if !self.heap.is_empty() {
+            let helpers = include_bytes!(concat!(env!("OUT_DIR"), "/heap.bin"));
+            let base = self.out.len();
+            for (at, op) in self.heap {
+                let offset = u32::from_le_bytes(helpers[4 * op..4 * op + 4].try_into().unwrap());
+                patch(
+                    &mut self.out,
+                    at,
+                    base + usize::try_from(offset).unwrap() - 16,
+                );
+            }
+            self.out.extend_from_slice(&helpers[16..]);
+        }
         // Keep literal lists in the read-only image. Each LEA points to the
         // length word, so passing a list takes one register.
         for (at, items) in self.data {
@@ -85,6 +107,24 @@ impl Code {
         }
         headers(&mut self.out, BASE + HEADERS);
         self.out
+    }
+
+    fn helper(&mut self, op: usize) {
+        self.out.push(0xe8);
+        self.heap.push((self.out.len(), op));
+        self.out.extend([0; 4]);
+    }
+
+    fn alloc(&mut self, fields: &[usize], mask: u8) {
+        self.helper(0);
+        self.out.extend([0x49, 0x89, 0xc6]); // r14 = cell
+        self.out.extend([0x48, 0xc7, 0x00, 1, 0, 0, 0]); // one reference
+        self.out.extend([0xc6, 0x40, 4, mask]);
+        for (index, &field) in fields.iter().enumerate() {
+            self.slot(&[0x8b], field);
+            self.out.extend([0x49, 0x89, 0x46, field_offset(index)]);
+        }
+        self.out.extend([0x4c, 0x89, 0xf0]); // rax = cell
     }
 
     fn external(&mut self, opcode: u8, target: usize) {
@@ -181,10 +221,21 @@ impl Code {
             let mut immediate = None;
             let mut branch = 0;
             for (i, (value, inst)) in block.code.iter().enumerate() {
-                let once = shared.is_empty() || shared[*value] == 1;
+                let once = shared.get(*value).is_none_or(|&n| n == 1);
                 let last = in_rax && *value == operand;
                 let next = block.code.get(i + 1).map(|(_, inst)| inst);
                 match inst {
+                    Inst::Retain(v) | Inst::Release(v) | Inst::Recycle(v) => {
+                        self.slot(&[0x8b], *v);
+                        self.helper(inst.operation());
+                        self.rax = None;
+                        continue;
+                    }
+                    Inst::Field(base, field) => {
+                        self.slot(&[0x8b], *base);
+                        self.out.extend([0x48, 0x8b, 0x40, field_offset(*field)]);
+                    }
+                    Inst::Alloc(fields, mask) => self.alloc(fields, *mask),
                     Inst::Literal(data) => {
                         self.out.extend([0x48, 0x8d, 0x05]); // lea rax,[rip+disp32]
                         self.data.push((self.out.len(), data.clone()));
@@ -212,7 +263,7 @@ impl Code {
                         self.out.extend([0x48, 0xb8]);
                         self.out.extend(n.to_le_bytes());
                     }
-                    Inst::Argc => self.out.extend([0x4c, 0x89, 0xf8]),
+                    Inst::Argc => self.out.extend([0x49, 0x8b, 0x07]),
                     Inst::Binary(op, a, b) => {
                         let cc = self.binary(*op, *a, *b, immediate.take());
                         if cc != 0 {
@@ -486,25 +537,49 @@ fn tail_positions(f: &Ssa) -> Vec<bool> {
     returns
 }
 
+impl Inst {
+    const fn operation(&self) -> usize {
+        match self {
+            Self::Retain(_) => 1,
+            Self::Release(_) => 2,
+            Self::Recycle(_) => 3,
+            _ => unreachable!(),
+        }
+    }
+
+    fn inputs(&self, mut mark: impl FnMut(usize)) {
+        match self {
+            Self::Read(a, b) | Self::Binary(_, a, b) => {
+                mark(*a);
+                mark(*b);
+            }
+            Self::Call(_, args) | Self::Alloc(args, _) => args.iter().copied().for_each(mark),
+            Self::Length(v)
+            | Self::Retain(v)
+            | Self::Release(v)
+            | Self::Recycle(v)
+            | Self::Field(v, _) => mark(*v),
+            _ => {}
+        }
+    }
+}
+
 fn last_uses(f: &Ssa) -> [usize; REGS.len()] {
     let mut uses = [0; REGS.len()];
     let mut at = f.arity;
     for block in &f.blocks {
         for &(v, ref inst) in &block.code {
-            at = v + 1;
-            let mut mark = |id: usize| {
-                if id < REGS.len() {
-                    uses[id] = v;
-                }
+            let pos = if v == usize::MAX {
+                at
+            } else {
+                at = v + 1;
+                v
             };
-            match inst {
-                Inst::Binary(_, a, b) => {
-                    mark(*a);
-                    mark(*b);
+            inst.inputs(|id| {
+                if id < REGS.len() {
+                    uses[id] = pos;
                 }
-                Inst::Call(_, args) => args.iter().copied().for_each(mark),
-                _ => {}
-            }
+            });
         }
         if let Some(last) = uses.get_mut(block.end.operand()) {
             *last = at;
@@ -522,19 +597,7 @@ fn loop_uses(f: &Ssa) -> Vec<usize> {
     let mut uses = vec![0; f.values];
     for b in &f.blocks {
         for (_, inst) in &b.code {
-            match inst {
-                Inst::Length(ptr) => uses[*ptr] += 1,
-                Inst::Read(a, b) | Inst::Binary(_, a, b) => {
-                    uses[*a] += 1;
-                    uses[*b] += 1;
-                }
-                Inst::Call(_, args) => {
-                    for &v in args {
-                        uses[v] += 1;
-                    }
-                }
-                _ => {}
-            }
+            inst.inputs(|v| uses[v] += 1);
         }
         uses[b.end.operand()] += 1;
         if let End::Pair(_, _, total) = b.end {

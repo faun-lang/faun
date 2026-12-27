@@ -39,10 +39,20 @@ pub(crate) enum Expr<'a> {
     Filter(usize, usize),
     Sum(usize),
     Element,
+    Empty,
+    Node(Vec<usize>, u8),
+    Case {
+        empty: usize,
+        node: usize,
+        mask: u8,
+        fields: u8,
+    },
+    Field(usize),
 }
 #[derive(Debug)]
 pub(crate) struct Fun<'a> {
     name: &'a str,
+    owned: u64,
     params: Vec<&'a str>,
     body: usize,
 }
@@ -69,6 +79,11 @@ pub(crate) struct Block {
 }
 #[derive(Debug)]
 pub(crate) enum Inst {
+    Alloc(Vec<usize>, u8),
+    Field(usize, usize),
+    Retain(usize),
+    Release(usize),
+    Recycle(usize),
     Literal(Vec<i64>),
     Length(usize),
     Read(usize, usize),

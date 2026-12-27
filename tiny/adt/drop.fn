@@ -1,0 +1,7 @@
+Chain : [End, Link(Nat, Chain)]
+
+chain(n, x, rest) -> if n == 0 then rest else chain(n - 1, x + 3, Link(x, rest))
+first(End) -> 0
+first(Link(x, _)) -> x
+
+main!(h) -> h.exit!(U8.wrap(first(chain(h.args!().size() * 10007, 3, End))))
