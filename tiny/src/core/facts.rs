@@ -25,7 +25,6 @@ pub(crate) enum Op {
     Sub,
     Mul,
     ToNat,
-    FromNat,
     Times,
     Range,
     Repeat,

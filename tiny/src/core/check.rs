@@ -21,15 +21,14 @@ pub(super) const RECORDS: Ty = 13;
 pub(super) const PAIR: Ty = 14;
 pub(super) const EMPTY: Ty = 15;
 pub(super) const RECORD: Ty = 16;
-pub(super) const NATURAL: Ty = 20;
-pub(super) const U32: Ty = 21;
-pub(super) const TUPLE: Ty = 22;
 pub(super) const TEXT: Ty = 17;
 pub(super) const TEXTS: Ty = 18;
 pub(super) const STATUS: Ty = 19;
+pub(super) const U32: Ty = 20;
+pub(super) const TUPLE: Ty = 21;
 // A missing index or list uses -1, outside the range of either payload.
-pub(super) const TRY_NAT: Ty = 23;
-pub(super) const TRY_WORDS: Ty = 24;
+pub(super) const TRY_NAT: Ty = 22;
+pub(super) const TRY_WORDS: Ty = 23;
 pub(super) const LAST: Ty = TRY_WORDS;
 
 pub(super) struct Types {
@@ -97,7 +96,6 @@ impl Types {
                 TEXT..=STATUS => return self.fail("incompatible text or stream type"),
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),
-                NATURAL => return self.fail("expected the local natural type"),
                 RECORD => return self.fail("expected a record"),
                 PAIR => return self.fail("expected a pair"),
                 RANGE..=FOUND | WORDS..=RECORDS | EMPTY => {
@@ -121,7 +119,7 @@ impl Types {
 
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
-            INT | NAT | BOOL | U32 | U64 | F64 | FOUND | NATURAL => (),
+            INT | NAT | BOOL | U32 | U64 | F64 | FOUND => (),
             WORDS..=RECORDS | EMPTY | RECORD | TEXT..=STATUS | TRY_NAT | TRY_WORDS if lists => (),
             RANGE..=DATA | WORDS..=RECORD | TUPLE | TRY_NAT | TRY_WORDS | TEXT..=STATUS => {
                 return self.fail("expected a scalar value");

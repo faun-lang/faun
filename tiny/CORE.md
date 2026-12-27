@@ -68,7 +68,7 @@ Each SSA value names one machine word and indexes one byte in a
 parallel array. That byte distinguishes a word, a double, a pointer
 and a pointer to doubles. A pending value keeps its type variable in
 a separate list until the checker finishes the function. It resolves
-these entries before saving a builder for fusion. A record still carries
+these entries at the end of the function. A record still carries
 a bitmap of pointer fields and the update pass tracks which calls can
 return an alias of their input.
 
@@ -203,14 +203,12 @@ the helper starts at the given value and advances by one. The caller
 must pass zero as the starting value. Renaming either function leaves
 the optimization available. Changing the step to two disables it.
 
-Set `TINY_NO_RECOGNITION=1` to exercise ordinary lowering for the
-nine user and library traversals tested below, plus library range,
-repeat, count, all, append, times and select. The switch also disables
-recursive summaries and fusion. It leaves required representation,
-host and primitive operations enabled. Some methods still need a specific
-implementation, including indexed access followed by `ok_or`, Boolean
-arrays, flattening and sums over a generic zero. The ordinary path can
-reject unsupported expressions even if a fast path exists.
+Some methods need a specific implementation, including indexed access
+followed by `ok_or`, Boolean arrays, flattening and sums over a generic
+zero. A traversal defined in a program uses ordinary lowering, even when
+it has the same body as a library method. The
+[traversal tests](traversals.py) compare nine of them against stock,
+with capturing callbacks, seven changed bodies and four invalid ones.
 
 Some floating-point and host operations
 still depend on specific lower-level helpers. The compiler assumes the
@@ -235,40 +233,18 @@ check or compile the entire library. A catalogue entry marked
 `ordinary body` means its source is available. It does not certify that
 the current checker can lower it.
 
-A top-level list pattern with a second clause is a candidate for the
-same traversal checks used to build the library. The checker compares
-the base case, bindings, calls and argument order. It accepts an omitted
-signature or the library's generic signature with the same type variable
-names. The [traversal tests](recognition.py) compare nine renamed
-definitions against the corresponding library calls. With recognition
-enabled they produce identical images. With it disabled the suite checks
-output against stock Faun, including capturing callbacks. It also checks
-seven valid mutations and four invalid definitions.
-
 The general clause path supports empty and head/rest lists, wildcards,
 Boolean tags, zero and successor. It tracks coverage for up to six
 argument positions. List patterns can project several arguments after
 testing their lengths. Taking a tail or constructing a nonempty list
 copies words. Repeatedly taking tails can therefore use quadratic time
-and space. Use small inputs when testing without recognition.
+and space, so call the library methods on long lists.
 
-[Tally](natural/main.fn) has a nullary constructor and a constructor
-taking one Tally. The compiler checks its pure method signatures and
-recurrences, then represents each value in one word. It can recognize
-construction, conversion, addition, subtraction, multiplication and
-repetition. Multiplication requires the expected addition method.
-This works for one such local type. Arithmetic has the same word limit
-as other numbers. The compiler can still reject ordinary calls outside
-the subset when a definition fails recognition.
-
-The index runs these checks automatically. Ordinary
-scalar functions skip them. To compare machine code, stock outputs and
-handling of changed definitions, run the following after building both
-compilers.
+To compare outputs with stock and test changes to the library, run the
+following after building both compilers.
 
 ```sh
-python3 tiny/recognition.py ../faun/target/release/faun target/release/tiny-core
-python3 tiny/natural.py ../faun/target/release/faun target/release/tiny-core
+python3 tiny/traversals.py ../faun/target/release/faun target/release/tiny-core
 python3 tiny/rebuild.py ../benchmarks
 ```
 

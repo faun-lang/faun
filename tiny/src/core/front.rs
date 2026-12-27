@@ -8,7 +8,6 @@ mod loops;
 mod pairs;
 mod parse;
 mod patterns;
-mod peano;
 mod records;
 mod update;
 
@@ -96,7 +95,6 @@ struct Front<'a, 's> {
     instances: Vec<Instance>,
     depth: usize,
     data: Option<Data<'a>>,
-    recognize: bool,
     constants: u16,
     initializing: bool,
     pending: bool,
@@ -122,7 +120,6 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         .get("main!")
         .filter(|&&id| id.index() < file.defs.len())
         .ok_or("missing main!")?;
-    let recognize = std::env::var_os("TINY_NO_RECOGNITION").is_none();
     let mut p = Front {
         files,
         frame: Frame::new(file, 0, 0, 0, 0),
@@ -149,7 +146,6 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         pairs: vec![],
         results: FxHashMap::default(),
         bounds: FxHashMap::default(),
-        recognize,
         lengths: vec![],
         ssa: Ssa::default(),
         sink,
@@ -308,7 +304,7 @@ impl<'a> Front<'a, '_> {
             start: start.try_into().ok()?,
             count: args.len().try_into().ok()?,
             result,
-            state: if args.len() > 1 && d.signature == 0 && self.recognize && self.data.is_none() {
+            state: if args.len() > 1 && d.signature == 0 && self.data.is_none() {
                 Self::forward(file, d, args).unwrap_or(0)
             } else {
                 0

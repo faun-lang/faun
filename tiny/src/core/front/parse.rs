@@ -378,7 +378,6 @@ impl<'a> Front<'a, '_> {
         let mut v = self.atom(next)?;
         while self.kind() == Dot {
             v = match self.types.root(v.1) {
-                crate::check::NATURAL => self.peano_method(v, next)?,
                 crate::check::RECORD => self.project(v.0)?,
                 TEXT => self.text_method(v.0, next)?,
                 t @ (TRY_NAT | TRY_WORDS) => self.result_method(v.0, t, next)?,
@@ -733,16 +732,6 @@ impl<'a> Front<'a, '_> {
             self.take(CallParen)?;
         }
         let (file, d) = self.definition(def);
-        if let Some(op) = d.op
-            && self.recognize
-            && receiver.is_none()
-        {
-            let v = self.expr(next)?;
-            if d.arity() > 1 {
-                self.take(Comma)?;
-            }
-            return self.sequence_call(v, op, next);
-        }
         let arity = d.arity();
         if arity == 0 {
             return None;
@@ -919,15 +908,6 @@ impl<'a> Front<'a, '_> {
 
     fn tag(&mut self, next: u16) -> Option<Value> {
         let tag = self.take(TypeIdent)?;
-        if self
-            .frame
-            .file
-            .natural
-            .as_ref()
-            .is_some_and(|n| [n.name, n.zero, n.succ].contains(&tag))
-        {
-            return self.peano_tag(tag, next);
-        }
         if matches!(tag, ty::TRUE | ty::FALSE) {
             return Some((
                 self.ssa.bind(Inst::Num(i64::from(tag == ty::TRUE)), BOOL),
@@ -948,7 +928,7 @@ impl<'a> Front<'a, '_> {
         ) {
             self.take(Dot)?;
             let entry = crate::standard::lookup(tag, self.take(Ident)?)?;
-            let Some(op) = entry.optimized(self.recognize) else {
+            let Some(op) = entry.op else {
                 let def = self.library_def(entry)?;
                 return self.call(def, None, next);
             };
@@ -1049,7 +1029,7 @@ impl<'a> Front<'a, '_> {
         let entry = crate::standard::lookup(owner, name).or_else(|| {
             crate::standard::lookup(ty::INT, name).filter(|e| ty == INT && e.op == Some(Op::Abs))
         })?;
-        let Some(op) = entry.optimized(self.recognize) else {
+        let Some(op) = entry.op else {
             let def = self.library_def(entry)?;
             return self.call(def, Some((v, t)), next);
         };
@@ -1122,9 +1102,14 @@ impl<'a> Front<'a, '_> {
                 let no = self.start();
                 self.join(cond, yes, (v, t), no, (b, u))?
             }
-            op @ (Add | Sub | Mul) => {
+            Add | Sub | Mul => {
                 let b = self.typed(INT, next)?;
-                (self.natural_arithmetic(op, v, b)?, NAT)
+                let bin = match op {
+                    Add => Bin::Add,
+                    Sub => Bin::NatSub,
+                    _ => Bin::Mul,
+                };
+                (self.ssa.binary(bin, v, b, NAT), NAT)
             }
             _ => return None,
         };
@@ -1282,9 +1267,6 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             return f.join(left.0, yes, a, no, b).ok_or(());
         }
         let b = rhs(f)?;
-        if f.frame.file.natural.is_some() && f.types.root(left.1) == crate::check::NATURAL {
-            return f.peano_binary(op, left, b).ok_or(());
-        }
         let (op, ty) = f.types.binary(op, left.1, b.1).ok_or(())?;
         let value = (f.ssa.binary(op, left.0, b.0, ty), ty);
         if ty == U32 && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Shl) {

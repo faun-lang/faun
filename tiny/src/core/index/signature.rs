@@ -44,9 +44,6 @@ impl<'a> Index<'a> {
             ty::U32 => Some(crate::check::U32),
             ty::F64 => Some(F64),
             ty::BOOL => Some(BOOL),
-            _ if self.natural.as_ref().is_some_and(|n| n.name == name) => {
-                Some(crate::check::NATURAL)
-            }
             _ if self.record == Some(name) => Some(crate::check::RECORD),
             _ if self.data.is_some_and(|d| d.name == name) => Some(DATA),
             _ => self.aliases.iter().find(|a| a.0 == name).map(|a| a.1),

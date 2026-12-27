@@ -18,7 +18,7 @@ def check(source, folder, cases):
                 env=dict(os.environ, TINY_TIME="1", FAUN_CACHE=str(folder / "cache")))
         assert p.returncode == 0, (source, mode, p.stderr)
         if mode == "demand" and source.name in ("main.fn", "score.fn"):
-            forward = source.name == "main.fn" and "TINY_NO_RECOGNITION" not in os.environ
+            forward = source.name == "main.fn"
             assert int(p.stderr.split()[-1]) == (7 if forward else 8), (source, mode, p.stderr)
         images.append(image)
     for count in cases:

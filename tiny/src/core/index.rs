@@ -1,6 +1,4 @@
 //! Index clause heads, retaining token ranges instead of parsed bodies.
-mod peano;
-mod sequence;
 mod signature;
 
 pub(crate) use crate::front::Data;
@@ -38,7 +36,6 @@ pub(crate) struct Index<'a> {
     pub(crate) names: FxHashMap<&'a str, DefId>,
     pub(crate) defs: Vec<Def>,
     pub(crate) data: Option<Data<'a>>,
-    pub(crate) natural: Option<peano::Natural<'a>>,
     pub(crate) record: Option<&'a str>,
     pub(crate) fields: Vec<(&'a str, Ty)>,
     aliases: Vec<(&'a str, Ty)>,
@@ -51,7 +48,6 @@ pub(crate) struct Index<'a> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Def {
     pub(crate) matched: bool,
-    pub(crate) op: Option<crate::facts::Op>,
     start: u32,
     end: u32,
     arity: u16,
@@ -284,10 +280,9 @@ impl<'a> Index<'a> {
         let mut result = Ok(());
         let callbacks = source.contains('|');
         let mut lambdas = Vec::new();
-        let mut data = 0;
         let mut visit = |m: &Module| {
             if result.is_ok() {
-                result = self.add(m, &mut cursor, &mut data);
+                result = self.add(m, &mut cursor);
                 if callbacks {
                     lambdas.extend(m.tree.lambdas());
                 }
@@ -316,7 +311,7 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    fn add(&mut self, module: &Module, cursor: &mut usize, data: &mut usize) -> Result<(), String> {
+    fn add(&mut self, module: &Module, cursor: &mut usize) -> Result<(), String> {
         let source = self.source;
         let mut continues = false;
         let mut items = module.items.iter();
@@ -390,28 +385,13 @@ impl<'a> Index<'a> {
                     if let Item::Data(decl) = item
                         && self.data.is_none()
                     {
-                        // Natural recognition requires exactly one data declaration in the file.
-                        *data += 1;
-                        self.natural = None;
-                        if decl.methods.is_empty() {
-                            self.data = Data::read(source, &module.tree, decl).ok();
-                        } else if *data == 1 {
-                            self.natural = peano::Natural::read(source, &module.tree, decl);
-                        }
+                        self.data = Data::read(source, &module.tree, decl).ok();
                     }
                     continues = false;
                     continue;
                 }
             };
             continues = self.clause(module, cursor, clause, sig, continues)?;
-            if continues
-                && let Some(&p) = module.tree[clause.patterns].first()
-                && matches!(module.tree[p], Pattern::List { .. })
-                && let Some(def) = self.defs.last_mut()
-                && self.tokens[def.start()].start == clause.span.start
-            {
-                def.op = sequence::operation(source, &module.tree, sig, clause, items.as_slice());
-            }
         }
         Ok(())
     }
