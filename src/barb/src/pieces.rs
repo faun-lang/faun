@@ -7,9 +7,8 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use super::{
-    Atom, Body, Constant, ConstantView, CtorId, Expr, FnId, Program, Range, SequenceOperation,
-};
+use super::partial::{self, Branch, Call, Domain};
+use super::{Arm, ConstId, ConstantView, CtorId, FnId, Program, SequenceOperation};
 use super::{TypeId, TypeShape, type_shape};
 
 #[cfg(test)]
@@ -113,17 +112,17 @@ impl Origin {
         }
     }
 
-    fn substitute(&self, args: &[Atom], locals: &[Self]) -> Self {
+    fn substitute(&self, args: &[Self]) -> Self {
         match self {
             Self::Parameter { at, whole } => {
-                let source = locals[args[*at].0.index()].buffer();
+                let source = args[*at].buffer();
                 if *whole { source } else { source.shortened() }
             }
             Self::Constructed(cases) => Self::Constructed(Rc::new(
                 cases
                     .iter()
                     .map(|(&ctor, fields)| {
-                        let fields = fields.iter().map(|f| f.substitute(args, locals)).collect();
+                        let fields = fields.iter().map(|f| f.substitute(args)).collect();
                         (ctor, fields)
                     })
                     .collect(),
@@ -134,9 +133,12 @@ impl Origin {
 
     // A recursive type could nest without end. If a type occurs again inside
     // its own fields, the inner value becomes unknown.
-    fn limit(&mut self, program: &Program, path: &mut Vec<TypeId>) {
+    // Sharing can also double the paths at each level of a product.
+    // Charge each visited field before copying its children.
+    fn limit(&mut self, program: &Program, path: &mut Vec<TypeId>, work: &mut usize) -> Option<()> {
+        *work = work.checked_sub(1)?;
         let Self::Constructed(cases) = self else {
-            return;
+            return Some(());
         };
         let (&first, _) = cases
             .first_key_value()
@@ -144,15 +146,16 @@ impl Origin {
         let ty = program.ctor(first).owner;
         if path.contains(&ty) {
             *self = Self::Unknown;
-            return;
+            return Some(());
         }
         path.push(ty);
         for fields in Rc::make_mut(cases).values_mut() {
             for field in fields {
-                field.limit(program, path);
+                field.limit(program, path, work)?;
             }
         }
         path.pop();
+        Some(())
     }
 
     fn pieces(&self) -> Vec<ReturnedPiece> {
@@ -203,9 +206,20 @@ struct Analysis<'a> {
 
 impl Analysis<'_> {
     fn solve(&mut self, round: &[FnId]) {
+        if let [id] = *round
+            && !self.program.graph().calls_itself(id)
+        {
+            self.results[id.index()] = self.function(id);
+            return;
+        }
         loop {
             let mut changed = false;
             for &id in round {
+                // A failed proof is final, even if a later round could
+                // traverse a smaller result within the work limit.
+                if matches!(self.results[id.index()], Origin::Unknown) {
+                    continue;
+                }
                 let result = self.function(id);
                 if result != self.results[id.index()] {
                     self.results[id.index()] = result;
@@ -218,7 +232,7 @@ impl Analysis<'_> {
         }
     }
 
-    fn function(&self, id: FnId) -> Origin {
+    fn function(&mut self, id: FnId) -> Origin {
         use super::SequenceOperation::{Drop, Take};
 
         if matches!((self.sequence_operation)(id), Some(Drop | Take)) {
@@ -230,119 +244,76 @@ impl Analysis<'_> {
         let Some(body) = self.program.function(id).body() else {
             return Origin::Unknown;
         };
-        let mut locals = self
-            .program
+        let p = self.program;
+        let args = p
             .params(id)
             .iter()
             .enumerate()
-            .map(|(at, &ty)| self.parameter(ty, at, &mut Vec::new()))
-            .collect();
-        self.body(body, &mut locals)
+            .map(|(at, &ty)| Self::parameter(p, ty, at, &mut Vec::new()));
+        partial::inspect(p, self, body, args).unwrap_or(Origin::Unknown)
     }
 
-    fn parameter(&self, ty: TypeId, at: usize, path: &mut Vec<TypeId>) -> Origin {
+    fn parameter(p: &Program, ty: TypeId, at: usize, path: &mut Vec<TypeId>) -> Origin {
         if path.contains(&ty) {
             return Origin::Unknown;
         }
-        match type_shape(self.program, ty) {
+        match type_shape(p, ty) {
             TypeShape::Sequence { .. } => Origin::Parameter { at, whole: true },
             TypeShape::Wrapper { constructor, field } => {
                 path.push(ty);
-                let source = self.parameter(field, at, path);
+                let source = Self::parameter(p, field, at, path);
                 path.pop();
                 Origin::constructed(constructor, vec![source])
             }
             _ => Origin::Unknown,
         }
     }
+}
 
-    fn body(&self, body: Body, locals: &mut Vec<Origin>) -> Origin {
-        let base = locals.len();
-        for &binding in self.program.bindings(body.bindings) {
-            let value = self.expression(binding, locals);
-            if value == Origin::Never {
-                locals.truncate(base);
-                return Origin::Never;
-            }
-            locals.push(value);
-        }
-        let result = self.expression(body.tail, locals);
-        locals.truncate(base);
-        result
+impl Domain for Analysis<'_> {
+    type Value = Origin;
+
+    fn stops(value: &Origin) -> bool {
+        matches!(value, Origin::Never)
     }
 
-    fn expression(&self, id: super::ExprId, locals: &mut Vec<Origin>) -> Origin {
-        match self.program.expr(id) {
-            Expr::Atom(atom) => locals[atom.0.index()].clone(),
-            Expr::Call(callee, args) => {
-                self.results[callee.index()].substitute(self.program.atoms(args), locals)
-            }
-            Expr::Con(ctor, args) => {
-                let fields = self
-                    .program
-                    .atoms(args)
-                    .iter()
-                    .map(|a| locals[a.0.index()].clone());
-                self.constructor(ctor, fields)
-            }
-            Expr::Static(value) => self.constant(self.program.constant(value)),
-            Expr::Match(on, arms) => self.matched(on, arms, locals),
-        }
+    fn call(&mut self, callee: FnId, args: Vec<Origin>, _: usize) -> Option<Call<Origin>> {
+        Some(Call::Return(self.results[callee.index()].substitute(&args)))
     }
 
-    fn constructor(&self, ctor: CtorId, fields: impl Iterator<Item = Origin>) -> Origin {
+    fn construct(&mut self, ctor: CtorId, fields: Vec<Origin>) -> Option<Origin> {
         let owner = self.program.ctor(ctor).owner;
         if super::sequence::sequence(self.program, owner).is_some() {
-            return Origin::Unknown;
+            return Some(Origin::Unknown);
         }
-        let mut value = Origin::constructed(ctor, fields.collect());
-        value.limit(self.program, &mut Vec::new());
-        value
+        let mut value = Origin::constructed(ctor, fields);
+        let mut work = partial::STEP_WORK;
+        value.limit(self.program, &mut Vec::new(), &mut work)?;
+        Some(value)
     }
 
-    fn constant(&self, value: Constant<'_>) -> Origin {
-        let ConstantView::Constructor(ctor) = value.view() else {
-            return Origin::Unknown;
+    fn constant(&mut self, id: ConstId) -> Option<Origin> {
+        let ConstantView::Constructor(value) = self.program.constant(id).view() else {
+            return Some(Origin::Unknown);
         };
-        let ctor = ctor.constructor();
-        self.constructor(
-            ctor,
-            self.program.fields(ctor).iter().map(|_| Origin::Unknown),
-        )
+        let ctor = value.constructor();
+        self.construct(ctor, vec![Origin::Unknown; self.program.fields(ctor).len()])
     }
 
-    fn matched(&self, on: Atom, arms: Range, locals: &mut Vec<Origin>) -> Origin {
-        let source = locals[on.0.index()].clone();
-        let base = locals.len();
-        let mut result = Origin::Never;
-        for arm in self.program.arms(arms) {
-            if self.bind_fields(arm.ctor, &source, locals) {
-                result.join(self.body(arm.body, locals));
-                locals.truncate(base);
-            }
-        }
-        result
+    fn branch(&mut self, _: &Origin, _: &[Arm]) -> Option<Branch<Origin>> {
+        Some(Branch::Join(Origin::Never, fields, Origin::join))
     }
+}
 
-    fn bind_fields(&self, ctor: CtorId, source: &Origin, locals: &mut Vec<Origin>) -> bool {
-        if let Origin::Constructed(cases) = source {
-            let Some(fields) = cases.get(&ctor) else {
-                return false;
-            };
-            locals.extend_from_slice(fields);
-            return true;
-        }
-        let owner = self.program.ctor(ctor).owner;
-        let tail = super::sequence::sequence(self.program, owner)
-            .filter(|shape| shape.push == ctor)
-            .map(|shape| shape.recursive);
-        locals.extend((0..self.program.fields(ctor).len()).map(|at| {
-            if tail == Some(at) {
-                source.clone().shortened()
-            } else {
-                Origin::Unknown
-            }
-        }));
-        true
+fn fields(p: &Program, source: &Origin, ctor: CtorId) -> Option<Vec<Origin>> {
+    if let Origin::Constructed(cases) = source {
+        return cases.get(&ctor).cloned();
     }
+    let mut fields = vec![Origin::Unknown; p.fields(ctor).len()];
+    if let Some(list) = super::sequence::sequence(p, p.ctor(ctor).owner)
+        && list.push == ctor
+    {
+        fields[list.recursive] = source.clone().shortened();
+    }
+    Some(fields)
 }

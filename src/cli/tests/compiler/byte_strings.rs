@@ -593,3 +593,34 @@ fn singleton_bytes_survive_validation_and_a_decimal_suffix() {
     assert_eq!(result.status, 0);
     assert_eq!(result.written, expected);
 }
+
+#[test]
+fn a_conditional_byte_preserves_an_ascii_seed_only() {
+    let source = r#"
+        letters : (Nat, List(U8)) -> List(U8)
+        letters(0, out) -> out
+        letters(n, out) -> (
+          byte = if n % 2 == 0 then U8.wrap(65 + n % 26) else U8.wrap(97 + n % 26)
+          letters(n - 1, [byte, *out])
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          n = input.stdin.size()
+          a = Str.from_ascii(letters(n, [])).ok_or("")
+          b = Str.from_ascii(letters(n, input.stdin)).ok_or("")
+          "${a.size()} ${b.size()}"
+        )
+        main!(host) -> host.run_stdin!(app)
+    "#;
+    assert_eq!(
+        Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Above)),
+        1
+    );
+    let package = Package::new("conditional-byte", source);
+    for (byte, expected) in [(127, "40 80"), (128, "40 0")] {
+        let result = crate::support::run_counting_calls(&package.entry(), &[byte; 40]);
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written.trim_end(), expected);
+    }
+}

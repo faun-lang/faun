@@ -2,10 +2,15 @@
 
 use std::cell::Cell;
 
+use super::partial::{self, Branch, Call, Domain};
 use super::recognised::Recognised;
-use crate::{Atom, Body, ByteSet, CtorId, Expr, ExprId, FnId, Operation, Range, TypeShape};
+use super::sequence::{SequenceConstructors as List, sequence};
+use crate::{
+    Arm, Atom, Body, ByteSet, ConstId, ConstantView, CtorId, Expr, ExprId, FnId, Operation, Range,
+    TypeShape,
+};
 
-use crate::{Facts, Program, scoped};
+use crate::{Facts, Program, scoped, walk};
 
 impl Facts {
     /// Prove that a call produces ASCII when its accumulator starts empty or ASCII.
@@ -171,6 +176,7 @@ enum Passed {
     Unwrapped(usize),
     /// A constructor without fields.
     Constructor(CtorId),
+    Continue(Step),
     Other,
 }
 
@@ -226,6 +232,8 @@ struct Round<'a> {
     ascii: &'a Ascii<'a>,
     function: FnId,
     pair: Option<&'a Pair<'a>>,
+    byte: u8,
+    through: u8,
 }
 
 /// Evaluates whether the next two elements of a walk are the bytes that it
@@ -275,77 +283,31 @@ impl Pair<'_> {
 }
 
 impl Round<'_> {
-    /// What the call to itself that `body` ends in passes, given what each
-    /// local is.
-    fn call_reached(&self, body: Body, known: &mut Vec<Passed>) -> Option<Vec<Passed>> {
-        let p = self.ascii.program;
-        for &binding in p.bindings(body.bindings) {
-            let passed = self.passed(binding, known)?;
-            known.push(passed);
-        }
-        match p.expr(body.tail) {
-            Expr::Call(callee, args) if callee == self.function => Some(
-                p.atoms(args)
-                    .iter()
-                    .map(|arg| known[arg.0.index()])
-                    .collect(),
-            ),
-            Expr::Match(on, arms) => {
-                let arm = self.chosen(on, arms, known)?;
-                self.call_reached(arm, known)
+    fn cell(&mut self, body: Body, fields: [Passed; 2]) -> Option<Step> {
+        let params = self.ascii.program.params(self.function).len();
+        let values = (0..params + 2).map(|at| {
+            if at < params {
+                Passed::Param(at)
+            } else {
+                fields[at - params]
             }
+        });
+        self.step(body, values)
+    }
+
+    fn step(&mut self, body: Body, args: impl ExactSizeIterator<Item = Passed>) -> Option<Step> {
+        match partial::inspect(self.ascii.program, self, body, args)? {
+            Passed::Continue(step) => Some(step),
             _ => None,
         }
     }
 
-    fn passed(&self, expr: ExprId, known: &mut Vec<Passed>) -> Option<Passed> {
-        let p = self.ascii.program;
-        match p.expr(expr) {
-            Expr::Atom(atom) => Some(known[atom.0.index()]),
-            Expr::Static(_) => scoped::literal(p, expr)
-                .map(Passed::Number)
-                .or_else(|| self.bare(expr)),
-            Expr::Con(_, fields) if fields.is_empty() => self.bare(expr),
-            Expr::Con(ctor, fields) => {
-                let [field] = p.operands(fields)?;
-                let Passed::Param(at) = known[field.0.index()] else {
-                    return None;
-                };
-                let ty = p.params(self.function)[at];
-                matches!(crate::type_shape(p, ty), TypeShape::Natural { push, .. } if push == ctor)
-                    .then_some(Passed::Next(at))
-            }
-            Expr::Call(callee, args) => self.computed(callee, p.atoms(args), known),
-            Expr::Match(on, arms) => {
-                let level = known.len();
-                let arm = self.chosen(on, arms, known)?;
-                for &binding in p.bindings(arm.bindings) {
-                    let passed = self.passed(binding, known)?;
-                    known.push(passed);
-                }
-                let passed = self.passed(arm.tail, known);
-                known.truncate(level);
-                passed
-            }
-        }
-    }
-
-    /// A constructor without fields.
-    fn bare(&self, expr: ExprId) -> Option<Passed> {
-        let ctor = self.ascii.program.constructor_of(expr)?;
-        (self.ascii.program.fields(ctor).is_empty()).then_some(Passed::Constructor(ctor))
-    }
-
-    fn computed(&self, callee: FnId, args: &[Atom], known: &[Passed]) -> Option<Passed> {
+    fn computed(&self, callee: FnId, args: &[Passed]) -> Option<Passed> {
         let &[left, right] = args else {
             return None;
         };
         let answer = |holds, yes, no| Some(Passed::Constructor(if holds { yes } else { no }));
-        match (
-            self.ascii.recognised.operation(callee)?,
-            known[left.0.index()],
-            known[right.0.index()],
-        ) {
+        match (self.ascii.recognised.operation(callee)?, left, right) {
             (Operation::Equals { yes, no }, Passed::Number(left), Passed::Number(right)) => {
                 answer(left == right, yes, no)
             }
@@ -363,41 +325,81 @@ impl Round<'_> {
             _ => None,
         }
     }
+}
 
-    /// Returns the arm that a constructor without fields, an element or the
-    /// rest of the list selects, and adds the arm's fields to `known`.
-    fn chosen(&self, on: Atom, arms: Range, known: &mut Vec<Passed>) -> Option<Body> {
-        let arms = self.ascii.program.arms(arms);
-        match known[on.0.index()] {
-            Passed::Constructor(ctor) => {
-                arms.iter().find(|arm| arm.ctor == ctor).map(|arm| arm.body)
+impl Domain for Round<'_> {
+    type Value = Passed;
+
+    fn constant(&mut self, id: ConstId) -> Option<Passed> {
+        let value = self.ascii.program.constant(id);
+        if let ConstantView::Natural(n) = value.view() {
+            let n = n.try_u64().ok()?;
+            // All bytes in this interval must compare the same way to
+            // every literal reached on this path, on either side of a test.
+            if let Ok(key) = u8::try_from(n)
+                && key >= self.byte
+            {
+                self.through = self
+                    .through
+                    .min(if key == self.byte { key } else { key - 1 });
             }
-            Passed::Wrapped(number) => {
-                let &[arm] = arms else { return None };
-                known.push(Passed::Number(number));
-                Some(arm.body)
-            }
-            Passed::Element(item) => {
-                let &[arm] = arms else { return None };
-                known.push(Passed::Item(item));
-                Some(arm.body)
-            }
-            Passed::Param(at) => {
-                let &[arm] = arms else { return None };
-                (Some(arm.ctor) == self.pair?.wrapper).then(|| {
-                    known.push(Passed::Unwrapped(at));
-                    arm.body
-                })
+            return Some(Passed::Number(n));
+        }
+        let ctor = value.constructor();
+        self.ascii
+            .program
+            .fields(ctor)
+            .is_empty()
+            .then_some(Passed::Constructor(ctor))
+    }
+
+    fn construct(&mut self, ctor: CtorId, fields: Vec<Passed>) -> Option<Passed> {
+        if fields.is_empty() {
+            return Some(Passed::Constructor(ctor));
+        }
+        let [Passed::Param(at)] = *fields else {
+            return None;
+        };
+        let p = self.ascii.program;
+        let ty = p.params(self.function)[at];
+        matches!(crate::type_shape(p, ty), TypeShape::Natural { push, .. } if push == ctor)
+            .then_some(Passed::Next(at))
+    }
+
+    fn call(&mut self, callee: FnId, args: Vec<Passed>, _: usize) -> Option<Call<Passed>> {
+        let value = if callee == self.function {
+            Passed::Continue(Step::of(&args)?)
+        } else {
+            self.computed(callee, &args)?
+        };
+        Some(Call::Return(value))
+    }
+
+    // Skipping a miss must skip exactly one tail call. An earlier call
+    // would also run, even if its result were unused.
+    fn bind(&mut self, _: ExprId, value: Passed) -> Option<Passed> {
+        (!matches!(value, Passed::Continue(_))).then_some(value)
+    }
+
+    fn branch(&mut self, &value: &Passed, arms: &[Arm]) -> Option<Branch<Passed>> {
+        let field = |value| {
+            let [arm] = arms else { return None };
+            Some(Branch::Take(arm.ctor, vec![value]))
+        };
+        match value {
+            Passed::Constructor(ctor) => Some(Branch::Take(ctor, vec![])),
+            Passed::Wrapped(n) => field(Passed::Number(n)),
+            Passed::Element(item) => field(Passed::Item(item)),
+            Passed::Param(at) if Some(arms.first()?.ctor) == self.pair?.wrapper => {
+                field(Passed::Unwrapped(at))
             }
             Passed::Rest => {
                 let pair = self.pair?;
-                let ctor = if pair.second.is_some() {
-                    known.extend(pair.fields(1, Passed::Other));
-                    pair.list.push
+                Some(if pair.second.is_some() {
+                    Branch::Take(pair.list.push, pair.fields(1, Passed::Other).to_vec())
                 } else {
-                    pair.list.empty
-                };
-                arms.iter().find(|arm| arm.ctor == ctor).map(|arm| arm.body)
+                    Branch::Take(pair.list.empty, vec![])
+                })
             }
             _ => None,
         }
@@ -423,7 +425,9 @@ impl Ascii<'_> {
                 second,
                 keys,
             };
-            self.pair_step(function, cons, &pair)
+            let mut round = self.round(function);
+            round.pair = Some(&pair);
+            round.cell(cons, pair.fields(0, Passed::Rest))
         };
         let miss = step((false, None))?;
         let misses = [
@@ -446,56 +450,51 @@ impl Ascii<'_> {
         })
     }
 
-    /// Returns the step that a walk takes for the next two elements.
-    fn pair_step(&self, function: FnId, cons: Body, pair: &Pair<'_>) -> Option<Step> {
-        let params = self.program.params(function).len();
-        let mut known: Vec<_> = (0..params).map(Passed::Param).collect();
-        known.extend(pair.fields(0, Passed::Rest));
-        let round = Round {
-            ascii: self,
-            function,
-            pair: Some(pair),
-        };
-        Step::of(&round.call_reached(cons, &mut known)?)
-    }
-
-    /// Recognizes a walk that takes the same step for most of ASCII. It
-    /// evaluates the walk for each byte, so the way its tests are written
-    /// doesn't matter.
+    /// A miss must take the same step for at least 88 of the 128 ASCII
+    /// bytes. Only one step can do that.
     fn search_among(&self, function: FnId) -> Option<Search> {
         let p = self.program;
         let params = p.params(function);
         let (list, wrapper) = self.number_list(*params.first()?)?;
         let top = p.function(function).body()?;
         let [_, cons] = self.ascii_arms(top, Atom::at(0), [list.empty, list.push])?;
-        let step = |byte: u8| {
-            let mut known: Vec<_> = (0..params.len()).map(Passed::Param).collect();
-            let head = if wrapper.is_some() {
+        let steps = self.steps(function, cons, &list, wrapper.is_some());
+        let ascii = &steps[..128];
+        let miss = ascii.iter().flatten().find(|&&step| {
+            ascii
+                .iter()
+                .filter(|&&s| s != Some(step))
+                .nth(MOST_STOPS)
+                .is_none()
+        })?;
+        let keys = ByteSet::of(|byte| steps[usize::from(byte)] != Some(*miss))?;
+        let found = steps.iter().filter(|&&s| s != Some(*miss)).count();
+        (found <= MOST_CHEAP_STOPS || !self.only_computes(function, cons)).then_some(Search {
+            key: SearchKey::Among(keys),
+            counter: miss.counter,
+        })
+    }
+
+    /// The only arithmetic accepted by Round is adding zero or counting
+    /// by one. Check those bytes individually. For the rest, the literals
+    /// read during evaluation bound the interval with the same outcome.
+    fn steps(&self, function: FnId, cons: Body, list: &List, wrapped: bool) -> Vec<Option<Step>> {
+        let mut steps = Vec::with_capacity(256);
+        while let Ok(byte) = u8::try_from(steps.len()) {
+            let mut round = self.round(function);
+            round.byte = byte;
+            round.through = if byte < 2 { byte } else { u8::MAX };
+            let head = if wrapped {
                 Passed::Wrapped(byte.into())
             } else {
                 Passed::Number(byte.into())
             };
             let mut fields = [head; 2];
             fields[list.recursive] = Passed::Rest;
-            known.extend(fields);
-            Step::of(&self.round(function).call_reached(cons, &mut known)?)
-        };
-        let steps: Vec<_> = (0..=u8::MAX).map(step).collect();
-        let (ascii, _) = steps.split_at(128);
-        let count = |step| ascii.iter().filter(|&&other| other == Some(step)).count();
-        let (misses, miss) = ascii
-            .iter()
-            .flatten()
-            .map(|&step| (count(step), step))
-            .max_by_key(|&(misses, _)| misses)?;
-        let keys = ByteSet::of(|byte| steps[usize::from(byte)] != Some(miss))?;
-        let found = (0..=u8::MAX).filter(|&byte| keys.contains(byte)).count();
-        let seldom = ascii.len() - misses <= MOST_STOPS
-            && (found <= MOST_CHEAP_STOPS || !self.only_computes(function, cons));
-        seldom.then_some(Search {
-            key: SearchKey::Among(keys),
-            counter: miss.counter,
-        })
+            let step = round.cell(cons, fields);
+            steps.resize(usize::from(round.through) + 1, step);
+        }
+        steps
     }
 
     const fn round(&self, function: FnId) -> Round<'_> {
@@ -503,6 +502,8 @@ impl Ascii<'_> {
             ascii: self,
             function,
             pair: None,
+            byte: 0,
+            through: 0,
         }
     }
 
@@ -510,27 +511,20 @@ impl Ascii<'_> {
     /// then continues to the next element.
     fn only_computes(&self, function: FnId, body: Body) -> bool {
         let p = self.program;
-        (p.bindings(body.bindings).iter()).all(|&expr| self.computes(expr))
+        let mut bindings = walk::nested(p, p.bindings(body.bindings).iter().copied());
+        let arithmetic = |expr| match p.expr(expr) {
+            Expr::Call(callee, _) => self.recognised.operation(callee).is_some(),
+            _ => true,
+        };
+        bindings.all(arithmetic)
             && match p.expr(body.tail) {
                 Expr::Call(callee, _) => callee == function,
-                Expr::Match(_, arms) => {
-                    (p.arms(arms).iter()).all(|arm| self.only_computes(function, arm.body))
-                }
+                Expr::Match(_, arms) => p
+                    .arms(arms)
+                    .iter()
+                    .all(|arm| self.only_computes(function, arm.body)),
                 _ => false,
             }
-    }
-
-    /// Returns whether `expr` calls nothing except arithmetic.
-    fn computes(&self, expr: ExprId) -> bool {
-        let p = self.program;
-        match p.expr(expr) {
-            Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => true,
-            Expr::Call(callee, _) => self.recognised.operation(callee).is_some(),
-            Expr::Match(_, arms) => p.arms(arms).iter().all(|arm| {
-                let bindings = p.bindings(arm.body.bindings);
-                bindings.iter().all(|&expr| self.computes(expr)) && self.computes(arm.body.tail)
-            }),
-        }
     }
 
     /// Returns the step that a walk takes for an element that isn't equal to
@@ -540,19 +534,13 @@ impl Ascii<'_> {
             return None;
         };
         let arity = self.program.params(scan.function).len();
-        let mut known: Vec<_> = (0..=scan.base)
-            .map(|at| match at {
-                _ if at < arity => Passed::Param(at),
-                _ if Atom::at(at) == scan.rest => Passed::Rest,
-                _ => Passed::Other,
-            })
-            .collect();
-        known.push(Passed::Constructor(no));
-        Step::of(
-            &self
-                .round(scan.function)
-                .call_reached(scan.branch, &mut known)?,
-        )
+        let known = (0..scan.base + 2).map(|at| match at {
+            _ if at < arity => Passed::Param(at),
+            _ if Atom::at(at) == scan.rest => Passed::Rest,
+            _ if at == scan.base + 1 => Passed::Constructor(no),
+            _ => Passed::Other,
+        });
+        self.round(scan.function).step(scan.branch, known)
     }
 
     // Match the list and any wrapper around its head. Only the comparison
@@ -690,40 +678,18 @@ impl Ascii<'_> {
     }
 
     fn number_list(&self, ty: crate::TypeId) -> Option<(List, Option<CtorId>)> {
-        let TypeShape::Sequence {
-            empty,
-            push,
-            recursive,
-            element,
-        } = crate::type_shape(self.program, ty)
-        else {
-            return None;
-        };
+        let list = sequence(self.program, ty)?;
+        let element = self.program.fields(list.push)[1 - list.recursive];
         let (wrapper, field) = crate::single_field(self.program, element)
             .map_or((None, element), |single| {
                 (Some(single.constructor), single.field)
             });
-        if !matches!(
+        matches!(
             crate::type_shape(self.program, field),
             TypeShape::Natural { .. }
-        ) {
-            return None;
-        }
-        Some((
-            List {
-                empty,
-                push,
-                recursive,
-            },
-            wrapper,
-        ))
+        )
+        .then_some((list, wrapper))
     }
-}
-
-struct List {
-    empty: CtorId,
-    push: CtorId,
-    recursive: usize,
 }
 
 struct Writer<'a, 'b> {
@@ -735,10 +701,12 @@ struct Writer<'a, 'b> {
     seed: usize,
 }
 
-#[derive(Clone, Copy, Default)]
-struct Written {
-    expr: Option<ExprId>,
-    ascii: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Written {
+    Other,
+    Below128,
+    Byte,
+    List,
 }
 
 impl<'a, 'b> Writer<'a, 'b> {
@@ -764,72 +732,73 @@ impl<'a, 'b> Writer<'a, 'b> {
         })
     }
 
-    fn proves(&self) -> bool {
-        let program = self.analysis.program;
-        let Some(body) = program.function(self.function).body() else {
+    fn proves(mut self) -> bool {
+        let p = self.analysis.program;
+        let Some(body) = p.function(self.function).body() else {
             return false;
         };
-        let mut locals = vec![Written::default(); program.params(self.function).len()];
-        locals[self.seed].ascii = true;
-        self.body(body, &mut locals)
-    }
-
-    fn body(&self, body: Body, locals: &mut Vec<Written>) -> bool {
-        let start = locals.len();
-        for &expr in self.analysis.program.bindings(body.bindings) {
-            let ascii = self.writes(expr, locals);
-            locals.push(Written {
-                expr: Some(expr),
-                ascii,
-            });
-        }
-        let ascii = self.writes(body.tail, locals);
-        locals.truncate(start);
-        ascii
-    }
-
-    fn writes(&self, expr: ExprId, locals: &mut Vec<Written>) -> bool {
-        let program = self.analysis.program;
-        let ascii = |atom: Atom| locals[atom.0.index()].ascii;
-        match program.expr(expr) {
-            Expr::Atom(atom) => ascii(atom),
-            Expr::Static(value) => program.constant(value).constructor() == self.list.empty,
-            Expr::Con(ctor, args) if ctor == self.list.push => {
-                let args = program.atoms(args);
-                ascii(args[self.list.recursive])
-                    && self.ascii_byte(locals, args[1 - self.list.recursive])
+        let seed = self.seed;
+        let args = (0..p.params(self.function).len()).map(|at| {
+            if at == seed {
+                Written::List
+            } else {
+                Written::Other
             }
-            Expr::Call(callee, args) if callee == self.function => {
-                ascii(program.atoms(args)[self.seed])
-            }
-            Expr::Match(_, arms) => program.arms(arms).iter().all(|arm| {
-                let outer = locals.len();
-                locals.resize(outer + program.fields(arm.ctor).len(), Written::default());
-                let ascii = self.body(arm.body, locals);
-                locals.truncate(outer);
-                ascii
-            }),
-            _ => false,
-        }
+        });
+        partial::inspect(p, &mut self, body, args) == Some(Written::List)
+    }
+}
+
+impl Domain for Writer<'_, '_> {
+    type Value = Written;
+
+    fn bind(&mut self, id: ExprId, value: Written) -> Option<Written> {
+        Some(
+            if value == Written::Other
+                && matches!(self.facts.expression_bounds(id).high, Some(0..128))
+            {
+                Written::Below128
+            } else {
+                value
+            },
+        )
     }
 
-    fn ascii_byte(&self, locals: &[Written], atom: Atom) -> bool {
-        let program = self.analysis.program;
-        let Some(expr) = locals[atom.0.index()].expr else {
-            return false;
+    fn constant(&mut self, id: ConstId) -> Option<Written> {
+        let ctor = self.analysis.program.constant(id).constructor();
+        Some(if ctor == self.list.empty {
+            Written::List
+        } else {
+            Written::Other
+        })
+    }
+
+    fn construct(&mut self, ctor: CtorId, fields: Vec<Written>) -> Option<Written> {
+        let tail = self.list.recursive;
+        Some(if ctor == self.byte && fields == [Written::Below128] {
+            Written::Byte
+        } else if ctor == self.list.empty
+            || ctor == self.list.push
+                && fields[tail] == Written::List
+                && fields[1 - tail] == Written::Byte
+        {
+            Written::List
+        } else {
+            Written::Other
+        })
+    }
+
+    fn call(&mut self, callee: FnId, args: Vec<Written>, _: usize) -> Option<Call<Written>> {
+        let value = if callee == self.function {
+            args[self.seed]
+        } else {
+            Written::Other
         };
-        let Expr::Con(ctor, args) = program.expr(expr) else {
-            return false;
-        };
-        ctor == self.byte
-            && locals[program.atoms(args)[0].0.index()]
-                .expr
-                .is_some_and(|expr| {
-                    self.facts
-                        .expression_bounds(expr)
-                        .high
-                        .is_some_and(|high| high < 128)
-                })
+        Some(Call::Return(value))
+    }
+
+    fn branch(&mut self, _: &Written, _: &[Arm]) -> Option<Branch<Written>> {
+        Some(Branch::agree(|_| Written::Other))
     }
 }
 
@@ -841,3 +810,6 @@ fn after(body: Body, count: usize) -> Body {
         tail: body.tail,
     }
 }
+
+#[cfg(test)]
+mod tests;
