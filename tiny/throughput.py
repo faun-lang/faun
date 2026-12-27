@@ -50,10 +50,15 @@ def annotate(text, parameter):
 
 def compare(args, writer, name, workload, parameter):
     text, status = workload
+    if args.unused:
+        name += "-unused"
+        text += "".join(f"\np_unused{i}(x) -> missing(x + {i})" for i in range(text.count("\n")))
     lines = len(text.splitlines())
     ref = None
-    if args.baseline:
-        baseline = argparse.Namespace(timer=args.timer, tiny=args.baseline)
+    baseline = argparse.Namespace(timer=args.timer, tiny=args.baseline or args.tiny)
+    if args.grammar:
+        modes = [("ssa", baseline), ("demand", baseline), ("grammar", args)]
+    elif args.baseline:
         modes = [("base-ssa", baseline), ("base-demand", baseline), ("ssa", args), ("demand", args)]
     else:
         modes = [(mode, args) for mode in ("front-ssa", "front-stream", "ssa", "demand")]
@@ -86,7 +91,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tiny", type=Path)
     parser.add_argument("csv", type=Path)
-    parser.add_argument("--baseline", type=Path, help="interleave ssa and demand for two tiny-core builds")
+    parser.add_argument("--baseline", type=Path, help="run ssa and demand with this tiny-core as the baseline")
+    parser.add_argument("--grammar", action="store_true", help="interleave ssa, demand and grammar")
+    parser.add_argument("--unused", action="store_true", help="add one unused definition per body line before main!")
     parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
     parser.add_argument("--levels", type=int, choices=range(1, 17), default=13)
     parser.add_argument("--callbacks", action="store_true", help="exercise two calls per specialization of apply")
