@@ -13,9 +13,9 @@ pub(super) const REPEAT_WORD: usize = ARG_NAT + 12;
 const CHECKPOINT: usize = ARG_NAT + 13;
 const RESTORE: usize = ARG_NAT + 14;
 const FLATTEN: usize = ARG_NAT + 15;
-const ARRAY: usize = ARG_NAT + 17;
+pub(super) const ARRAY: usize = ARG_NAT + 17;
 
-fn item(t: usize) -> Option<usize> {
+pub(super) fn item(t: usize) -> Option<usize> {
     match t {
         RANGE | WORDS | INT => Some(INT),
         DOUBLES => Some(F64),
@@ -23,7 +23,7 @@ fn item(t: usize) -> Option<usize> {
         _ => None,
     }
 }
-fn list_of(t: usize) -> Option<usize> {
+pub(super) fn list_of(t: usize) -> Option<usize> {
     match t {
         INT => Some(WORDS),
         F64 => Some(DOUBLES),
@@ -73,6 +73,20 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     pub(super) fn sequence_call(&mut self, (v, t): Value, mut op: Op, next: u16) -> Option<Value> {
         let t = self.types.root(t);
         let ty = item(t)?;
+        if matches!(op, Swap | Append) && matches!(t, WORDS..=LONGS) {
+            let update = if op == Swap {
+                let i = self.typed(INT, next)?;
+                self.take(Comma)?;
+                let j = self.typed(INT, next)?;
+                Inst::Call(ARG_NAT + 21, vec![v, i, j])
+            } else {
+                let (x, u) = self.expr(0, next)?;
+                (self.types.common(ty, u)? == ty).then_some(())?;
+                Inst::Call(ARG_NAT + 22, vec![v, x])
+            };
+            self.end_args()?;
+            return Some((self.ssa.bind(update), t));
+        }
         let mut bound = if matches!(t, RANGE | INT) {
             v
         } else {

@@ -40,6 +40,8 @@ pub(crate) enum Op {
     OfNat,
     Round,
     Set,
+    Append,
+    Swap,
     TryMap,
     OkOr,
     FromUtf8,

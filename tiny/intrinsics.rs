@@ -125,7 +125,11 @@ impl<'a> Rules<'a> {
             ("List", "", Some(Get), "f(x,i) -> r_head(r_skip(x,i))"),
             ("List", "", Some(First), "f([]) -> Error(Empty); f([x,*]) -> Ok(x)"),
             ("List", "", Some(Last), "f([]) -> Error(Empty); f([*,x]) -> Ok(x)"),
-            ("List", "", Some(Set), "f([],_,_) -> []; f([_,*t],0,x) -> [x,*t]; f([x,*t],Succ(i),y) -> [x,*f(t,i,y)]"),
+            ("List", "set", Some(Set), "f([],_,_) -> []; f([_,*t],0,x) -> [x,*t]; f([x,*t],Succ(i),y) -> [x,*f(t,i,y)]"),
+            ("List", "", Some(Append), "f(a,b) -> r_append(a,[b])"),
+            ("List", "", Some(Swap), "f(a,i,j) -> r_skip(a,i) is (
+                [x,*] then r_skip(a,j) is ([y,*] then r_set(a,i,y).r_set(j,x) [] then a)
+                [] then a)"),
             ("List", "", Some(Count), "f(x,p) -> r_tally(x,p,0)"),
             ("List", "", Some(WithIndex), "f(x) -> r_enumerate(x,0)"),
             ("List", "", Some(FlatMap), "f(x,g) -> r_flat(x,g,[])"),
