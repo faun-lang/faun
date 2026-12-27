@@ -417,3 +417,27 @@ fn powers_pass_below_their_least() {
         }
     }
 }
+
+#[test]
+fn exact_subtraction_can_narrow_after_reading_both_operands() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let byte = b.constant(Class::fixed(8), 57);
+        let zero = b.constant(Class::fixed(8), 48);
+        let digit = Class::Bounded(barb::Bounds::new(0, Some(9)));
+        let value = b.word().exact(b, barb::Operation::Monus, digit, byte, zero);
+        assert_eq!(b.class(value), digit);
+        let answer = b.convert(Class::Word, value);
+        b.ret(&[answer]);
+    });
+    validate(&p).unwrap();
+    assert_eq!(test_support::returned(&p, main), [BigUint::from(9u8)]);
+    let body = p.function(main).body().unwrap();
+    assert!(p.every(body).any(|op| matches!(
+        op,
+        Op::Binary {
+            op: Binary::Sub,
+            ..
+        }
+    )));
+}
