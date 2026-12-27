@@ -204,10 +204,27 @@ impl<'a> Front<'a, '_> {
 
     fn run(&mut self, entry: DefId) -> Option<()> {
         self.instance(entry, &[])?;
+        let mut spare = Ssa::default();
         let mut id = 0;
         while id < self.instances.len() {
             if self.instances[id].state & STARTED == 0 {
+                let first = self.instances.len();
                 self.function(id)?;
+                // Try the new callees before retaining another caller.
+                if self.deferred.last().is_some_and(|p| p.0 == id) {
+                    self.ssa = std::mem::take(&mut spare);
+                    for callee in first..self.instances.len() {
+                        if self.instances[callee].state & STARTED == 0 {
+                            self.function(callee)?;
+                        }
+                    }
+                    while let Some((id, body)) = self.deferred.last_mut()
+                        && body.resolve(&mut self.types, false)
+                    {
+                        (self.sink)(*id, body);
+                        spare = self.deferred.pop().unwrap().1;
+                    }
+                }
             }
             id += 1;
         }
