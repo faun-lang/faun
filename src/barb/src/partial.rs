@@ -17,7 +17,7 @@ use super::{
 
 /// Eight steps and a final case, as for a fold over eight elements.
 pub(super) const MAX_CALLS: usize = 9;
-const STEP_WORK: usize = 1024;
+pub(super) const STEP_WORK: usize = 1024;
 
 /// A packed tail must be small enough for normalization to open.
 pub(super) const LONG_REST: usize = 1024;
@@ -76,6 +76,9 @@ pub(super) enum Branch<V> {
     /// Inspect reachable arms for calls. The tag can be known even
     /// when the fields bound by its arm are all unknown.
     Visit(Option<CtorId>, V),
+    /// Combine the results of reachable arms. A missing set of fields
+    /// means that this constructor cannot reach the match.
+    Join(V, fn(&Program, &V, CtorId) -> Option<Vec<V>>, fn(&mut V, V)),
     /// Keep a fact about a match only if every arm returns it.
     Agree {
         field: fn(TypeId) -> V,
@@ -91,6 +94,16 @@ impl<V: PartialEq> Branch<V> {
 
 pub(super) trait Domain {
     type Value: Clone;
+
+    /// A domain can distinguish a local binding from a tail result.
+    fn bind(&mut self, _: ExprId, value: Self::Value) -> Option<Self::Value> {
+        Some(value)
+    }
+
+    /// A nonreturning binding ends its arm. Other arms can still return.
+    fn stops(_: &Self::Value) -> bool {
+        false
+    }
 
     /// Trees charge for copying their nodes. Shared values copy a reference.
     fn read(&mut self, value: &Self::Value, remaining: &mut usize) -> Option<Self::Value> {
@@ -154,7 +167,10 @@ impl<'a, D: Domain> Evaluation<'a, D> {
     fn body(&mut self, body: Body, scope: &mut Vec<D::Value>) -> Option<D::Value> {
         for &id in self.program.bindings(body.bindings) {
             let value = self.expr(id, scope)?;
-            scope.push(value);
+            if D::stops(&value) {
+                return Some(value);
+            }
+            scope.push(self.domain.bind(id, value)?);
         }
         self.expr(body.tail, scope)
     }
@@ -213,41 +229,59 @@ impl<'a, D: Domain> Evaluation<'a, D> {
         result
     }
 
+    fn cases(
+        &mut self,
+        arms: &[Arm],
+        scope: &mut Vec<D::Value>,
+    ) -> Option<Vec<(CtorId, D::Value)>> {
+        let mut cases = Vec::new();
+        for arm in arms {
+            self.program.fields(arm.ctor).is_empty().then_some(())?;
+            let body = self.arm(arm, scope, std::iter::empty())?;
+            cases.push((arm.ctor, body));
+        }
+        Some(cases)
+    }
+
     fn matched(&mut self, on: Atom, arms: Range, scope: &mut Vec<D::Value>) -> Option<D::Value> {
         let value = &scope[on.0.index()];
         let p = self.program;
-        let selected = |ctor| p.arm(arms, ctor);
         let fields = |arm: &Arm| p.fields(arm.ctor).iter().copied();
-        let arms = p.arms(arms);
-        match self.domain.branch(value, arms)? {
-            Branch::Take(ctor, values) => self.arm(selected(ctor)?, scope, values.into_iter()),
+        let cases = p.arms(arms);
+        match self.domain.branch(value, cases)? {
+            Branch::Take(ctor, values) => self.arm(p.arm(arms, ctor)?, scope, values.into_iter()),
             Branch::Visit(Some(tag), unknown) => {
-                let arm = selected(tag)?;
+                let arm = p.arm(arms, tag)?;
                 self.arm(arm, scope, fields(arm).map(|_| unknown.clone()))
             }
             Branch::Visit(None, unknown) => {
-                for arm in arms {
+                for arm in cases {
                     self.arm(arm, scope, fields(arm).map(|_| unknown.clone()))?;
                 }
                 Some(unknown)
             }
             Branch::Agree { field, same } => {
-                let (first, rest) = arms.split_first()?;
+                let (first, rest) = cases.split_first()?;
                 let value = self.arm(first, scope, fields(first).map(field))?;
                 for arm in rest {
                     same(&value, &self.arm(arm, scope, fields(arm).map(field))?).then_some(())?;
                 }
                 Some(value)
             }
+            Branch::Join(mut initial, fields, join) => {
+                let source = value.clone();
+                for arm in cases {
+                    self.remaining = self.remaining.checked_sub(1)?;
+                    (p.fields(arm.ctor).len() <= self.remaining).then_some(())?;
+                    if let Some(args) = fields(p, &source, arm.ctor) {
+                        join(&mut initial, self.arm(arm, scope, args.into_iter())?);
+                    }
+                }
+                Some(initial)
+            }
             Branch::Cases(build) => {
                 let subject = Box::new(self.domain.read(value, &mut self.remaining)?);
-                let mut cases = Vec::new();
-                for arm in arms {
-                    p.fields(arm.ctor).is_empty().then_some(())?;
-                    let body = self.arm(arm, scope, std::iter::empty())?;
-                    cases.push((arm.ctor, body));
-                }
-                Some(build(subject, cases))
+                Some(build(subject, self.cases(cases, scope)?))
             }
         }
     }

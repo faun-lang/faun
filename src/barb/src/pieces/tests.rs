@@ -173,3 +173,53 @@ fn merges_disagreeing_fields_independently() {
         }]
     );
 }
+
+#[test]
+fn only_returning_paths_contribute_a_slice() {
+    let mut lists = Lists::new();
+    let (p, list) = (&mut lists.program, lists.list);
+    let spin = p.declare("spin", &[list], list);
+    p.define(spin, |b, args| b.call(spin, args));
+    let choose = p.declare("choose", &[list, list], list);
+    p.define(choose, |b, args| {
+        b.match_(args[0], list, |b, ctor, fields| {
+            if ctor == lists.empty {
+                b.call(spin, &[args[1]]);
+                args[1]
+            } else {
+                fields[1]
+            }
+        })
+    });
+    assert_eq!(
+        lists.pieces(choose),
+        [ReturnedPiece {
+            fields: Box::new([]),
+            parameter: 0,
+            whole: false
+        }]
+    );
+}
+
+#[test]
+fn a_shared_product_can_exceed_the_work_limit() {
+    let mut lists = Lists::new();
+    let (p, list) = (&mut lists.program, lists.list);
+    let mut ty = list;
+    let mut ctors = vec![];
+    for level in 0..20 {
+        let pair = p.declare_type(&format!("Pair{level}"));
+        p.define_type(pair, &[constructor("Pair", &[ty, ty])]);
+        ctors.push(p.ctor_at(pair, 0));
+        ty = pair;
+    }
+    let double = p.declare("double", &[list], ty);
+    p.define(double, |b, args| {
+        ctors
+            .iter()
+            .fold(args[0], |both, &ctor| b.con(ctor, &[both, both]))
+    });
+    p.set_entry(double);
+    let pieces = analyze(p, &|_| None);
+    assert!(pieces[double.index()].is_empty());
+}
