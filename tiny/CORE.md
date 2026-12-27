@@ -26,11 +26,12 @@ It accepts one root with explicit sibling imports or multiple inputs
 joined with newlines in one namespace.
 
 1. The Faun parser returns a validated module and its original 12-byte
-   tokens. The index records clause and signature ranges from source spans.
-   After indexing, the compiler drops the syntax tree. The loader links
+   tokens. The index reads signatures and a closed record layout from the
+   tree and records clause and lambda spans. The checker can then queue
+   a closed callback by its definition number. The tree is dropped. The loader links
    imports after indexing every file so functions can refer to each other.
 2. Starting at `main!`, each new combination of definition, argument types
-   and named callbacks gets a result type and a place in the work queue.
+   and callback targets gets a result type and a place in the work queue.
    Recursive calls can use the result before its type is known.
 3. The checker reads the tokens of each reachable body and emits SSA.
    A failed guard can continue into the next clause, which binds its own
@@ -41,7 +42,9 @@ joined with newlines in one namespace.
 
 `demand` takes one root. For simple files it indexes heads by walking
 back from arrows and guards, skipping the full syntax tree. Files with
-strings, bindings or more complex declarations can use the full parser.
+strings or a vertical bar use the full parser, as can bindings and other
+declarations. Both modes read reachable bodies from tokens. Small typed
+array readers can also be expanded at their call sites.
 Unused definitions get syntax checks even when the compiler skips their
 types. If direct checking fails, `demand` can retry with the same index in
 `front-stream` mode for list and recursive reader fusion. Each invocation
@@ -54,16 +57,15 @@ including EOF and top-level item count. Use it to distinguish grammar
 coverage from support for compiling the reachable code.
 
 The direct path supports named functions and callbacks, concrete pure
-signatures, local bindings, guards, decimal integers, Booleans, arithmetic with `+`,
-`-` and `*`, comparisons, short-circuit `&` and `|`, parentheses, calls
-and `if … then … else …`. The entry can read `h.args!().size()` and
+signatures, local bindings, guards, conditional returns, decimal and
+hexadecimal integers, Booleans, arithmetic, shifts, comparisons,
+short-circuit `&` and `|`, parentheses, calls and `if … then … else …`. The entry can read `h.args!().size()` and
 exit with `h.exit!(U8.wrap(expression))` or a literal byte. Machine
 arithmetic wraps at 64 bits. Full Faun can give different numeric results.
 
 One recursive type may have an empty tag and a tag with one to three
 integer or recursive fields. Direct checking supports two-clause matches
-on the first parameter. List pipelines and some recursive readers need
-callee summaries. General packages, effects, escaping lambdas and
+on the first parameter. Some recursive readers need callee summaries. General packages, effects, escaping lambdas and
 general patterns still require the stock compiler.
 
 ### Unchanged benchmark programs
@@ -73,20 +75,53 @@ beside this repository, run the following from the Faun root.
 
 ```sh
 cargo build --release --locked -p faun-tiny --bin tiny-core
-cargo build --release --locked -p faun --bin faun
+(cd ../faun && cargo build --release --locked -p faun --bin faun)
+stock=../faun/target/release/faun
 tiny=target/release/tiny-core
 "$tiny" syntax ../benchmarks/programs/*/main.fn
 "$tiny" ssa ../benchmarks/programs/primes/main.fn -o "$out/primes"
 "$out/primes" 1000
-python3 tiny/benchmarks.py target/release/faun "$tiny" ../benchmarks --full
+python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --census
+python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --full
+python3 tiny/lists.py "$stock" "$tiny"
 ```
 
-The test compares Fibonacci and Primes with the checked-in answers and
-stock Faun. Both read a decimal command-line argument in `host.run!`
-and print an interpolated string. The prototype lowers a callback taking
-`{args}` with a final string literal. It supports the
-`get`, `try_map(Nat.from_utf8)`, `ok_or` chain and prints integer
-interpolations and UTF-8 text in order.
+Here `../faun` is a separate checkout of main. The census prints the
+first failure for each root, with a caret at the reported byte offset.
+The output checks cover Fibonacci, Primes, Blur, Iterators, Jacobi-2D,
+Mandelbrot, Matmul and Spectral Norm. They use both modes, the checked-in
+answers and stock Faun. See [measurements](MEASUREMENTS.md).
+
+An entry can read a decimal argument with
+`get`, `try_map(Nat.from_utf8)`, `ok_or` and print integer or fixed-point
+interpolations. Fixed precision takes a literal from 0 through 255.
+`host.run!` appends a newline. Direct host calls can print text and
+write a list of bytes to standard output.
+
+### Arrays and fold state
+
+A range travels as its exclusive bound. Other numeric lists use a length
+and one machine word per element. The checker expands callbacks into the
+loop body for `map`, `map2`, `keep_if`, `fold`, `running_fold`,
+`flat_map` and `times`. A map can share a loop with one filter and
+further maps. A `get` followed by `ok_or` selects the fallback when the
+index is outside the list.
+
+A local pair names two SSA values. The loop header takes both along with
+the index, so a step can swap the two inputs. Pairs cannot cross a
+function boundary. One closed record alias can have up to 14 scalar
+fields. A fold that returns a record literal evaluates all its fields
+before writing them to a reusable buffer.
+
+For an array or record accumulator the compiler saves the allocation
+list before entering the loop. Each step can retain newly allocated
+arrays only through the next state. The runtime reclaims the other
+arrays allocated since that point. It reuses equal-sized buffers.
+Other temporary arrays can live until process exit.
+
+`Nat`, `Int` and bytes share a machine representation. Byte wrapping is
+explicit, and natural subtraction can go negative. The prototype lacks
+full numeric inference, general closures and general ownership analysis.
 
 For a pure unsigned recurrence whose step combines earlier values with
 wrapping arithmetic, the emitter can keep a bounded window of results
@@ -311,8 +346,8 @@ the sharing rewrite. SSA ownership analysis remains active.
 
 A signature immediately before a definition can specify concrete inputs,
 a result and pure callback types. See [typed.fn](stream/typed.fn). The
-supported types are `Bool`, `Nat`, `Int`, `U64`, `List(Bool)` and the local
-recursive type. `U64` uses unsigned comparisons. `Nat` and `Int` share
+supported types are `Bool`, `Nat`, `Int`, `U64`, `U8`, `F64`, lists of these scalar types, one closed
+record alias and the local recursive type. `U64` uses unsigned comparisons. `Nat` and `Int` share
 the same signed machine representation. This subset
 does not implement generic constraints or effect signatures.
 
