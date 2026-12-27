@@ -91,11 +91,11 @@ impl Ssa {
             Expr::Case { mask, fields, .. } => Some((mask, fields)),
             _ => None,
         };
-        self.finish(result, fun.owned, pattern);
+        self.finish(End::Return(result), fun.owned, pattern);
     }
 
-    pub(super) fn finish(&mut self, value: usize, owners: u64, pattern: Option<(u8, u8)>) {
-        self.current().end = End::Return(value);
+    pub(super) fn finish(&mut self, end: End, owners: u64, pattern: Option<(u8, u8)>) {
+        self.current().end = end;
         if owners != 0 {
             owned::insert(self, owners, pattern);
         }

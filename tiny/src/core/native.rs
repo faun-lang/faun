@@ -1,4 +1,4 @@
-//! Private calling convention: first five arguments in registers, result in rax, argc at [r15].
+//! Private calling convention: first five arguments in registers, results in rax and r14, argc at [r15].
 //! Each value gets its own register or frame slot. The caller saves live registers.
 
 mod carry;
@@ -267,7 +267,11 @@ impl Code {
                 continue;
             }
             let operand = block.end.operand();
-            let in_rax = block.code.last().is_some_and(|(v, _)| *v == operand);
+            let second = match block.end {
+                End::ReturnPair(_, b) | End::Pair(_, _, b) if returns => Some(b),
+                _ => None,
+            };
+            let in_rax = second.is_none() && block.code.last().is_some_and(|(v, _)| *v == operand);
             self.rax = None;
             // An adjacent instruction can consume an immediate, flags or rax
             // directly when no other user needs this value.
@@ -370,9 +374,16 @@ impl Code {
                             self.out.extend([0x0f, cc, 0xc0, 0x0f, 0xb6, 0xc0]);
                         }
                     }
+                    Inst::Second => self.out.extend([0x4c, 0x89, 0xf0]), // mov rax,r14
                     Inst::Call(fun, args) => {
-                        let tail =
-                            returns && last && args.len() <= f.arity && (depth == 0 || *fun == id);
+                        let pair = second == Some(*value + 1)
+                            && *value == operand
+                            && matches!(next, Some(Inst::Second))
+                            && i + 2 == block.code.len();
+                        let tail = returns
+                            && (last || pair)
+                            && args.len() <= f.arity
+                            && (depth == 0 || *fun == id);
                         let mut saved = [0; REGS.len()];
                         let mut count = 0;
                         if !tail {
@@ -407,6 +418,10 @@ impl Code {
                     self.slot(0x89, *value);
                 }
             }
+            if let Some(v) = second {
+                self.slot(0x8b, v);
+                self.out.extend([0x49, 0x89, 0xc6]); // mov r14,rax
+            }
             if !in_rax {
                 self.slot(0x8b, operand);
             }
@@ -440,7 +455,9 @@ impl Code {
                     self.link(0xe9, start + yes);
                 }
             }
-            End::Pair(header, _, total) => self.loop_edge(f, index, start, header, total),
+            End::Pair(header, _, total) if !returns => {
+                self.loop_edge(f, index, start, header, total)
+            }
             End::Triple(header, _, a, b) => {
                 // Read both fields before overwriting either one (a swap is legal).
                 let first = f.blocks[header].param.unwrap();
@@ -491,7 +508,9 @@ impl Code {
             self.slot(0x8b, total);
             self.slot(0x89, first + 1);
         }
-        if header < index {
+        if header > index + 1 {
+            self.link(0xe9, start + header);
+        } else if header < index {
             // Rotate the loop. On the back edge the incremented
             // index is still in rax and the exit follows the latch.
             let [(_, Inst::Binary(Bin::Lt, _, bound))] = f.blocks[header].code[..] else {
@@ -687,6 +706,7 @@ impl End {
     const fn operand(&self) -> usize {
         match *self {
             Self::Return(v)
+            | Self::ReturnPair(v, _)
             | Self::Jump(_, v)
             | Self::Pair(_, v, _)
             | Self::Triple(_, v, ..)
@@ -731,15 +751,19 @@ impl Code {
         let mut looping = false;
         for (i, b) in f.blocks.iter().enumerate().rev() {
             self.returns[i] = match b.end {
-                End::Return(_) => true,
+                End::Return(_) | End::ReturnPair(..) => true,
                 End::Branch(..) => false,
-                End::Pair(..) | End::Triple(..) => {
-                    looping = true;
-                    false
+                End::Pair(to, ..) | End::Triple(to, ..) => {
+                    looping |= to < i;
+                    let join = &f.blocks[to];
+                    join.code.is_empty()
+                        && matches!(join.end,
+                        End::ReturnPair(a, b) if join.param == Some(a) && b == a + 1)
                 }
                 End::Jump(to, _) => {
                     let join = &f.blocks[to];
                     self.returns[to]
+                        && matches!(join.end, End::Return(_) | End::Jump(..))
                         && join.code.is_empty()
                         && join.param == Some(join.end.operand())
                 }
@@ -801,7 +825,7 @@ impl Code {
             }
             mark(block.end.operand(), at);
             match block.end {
-                End::Pair(_, _, total) => mark(total, at),
+                End::ReturnPair(_, total) | End::Pair(_, _, total) => mark(total, at),
                 End::Triple(_, _, a, b) => {
                     mark(a, at);
                     mark(b, at);

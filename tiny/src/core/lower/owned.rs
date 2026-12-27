@@ -26,6 +26,8 @@ pub(super) fn insert(ssa: &mut Ssa, params: u64, pattern: Option<(u8, u8)>) {
                 live[yes] | live[no]
             }
             End::Return(v) => bit(v, owned),
+            End::ReturnPair(..) => 0, // pair fields cannot own recursive values
+            End::Pair(to, ..) if to > i => live[to],
             End::Jump(next, v) => {
                 let mut needed = live[next];
                 let code = &mut ssa.blocks[i].code;

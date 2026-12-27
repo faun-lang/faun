@@ -115,14 +115,16 @@ pub(crate) enum Inst {
     Argc,
     Binary(Bin, usize, usize),
     Call(usize, Vec<usize>),
+    Second, // second result of the preceding call
 }
 #[derive(Debug)]
 pub(crate) enum End {
     Return(usize),
+    ReturnPair(usize, usize),
     Branch(usize, usize, usize),
     Jump(usize, usize), // target, value
     Triple(usize, usize, usize, usize),
-    Pair(usize, usize, usize), // header, index, accumulator
+    Pair(usize, usize, usize), // target, two values
 }
 
 use std::{

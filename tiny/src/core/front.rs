@@ -317,7 +317,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 .data
                 .filter(|_| d.second != 0)
                 .map(|t| (t.mask, t.fields));
-            self.ssa.finish(body, owned, pattern);
+            self.ssa.finish(crate::End::Return(body), owned, pattern);
             if self.flags != 0 {
                 self.check_flags()?;
                 self.flags = 0;
