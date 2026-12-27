@@ -1,5 +1,5 @@
-//! Keep floating intermediates in XMM registers across tail calls in leaf functions.
-use super::{Bin, Code, REGS};
+//! Keep floating intermediates in XMM registers across loops and tail calls.
+use super::{Bin, Code, Inst, REGS, Ssa};
 
 impl Bin {
     pub(super) fn floating(self) -> bool {
@@ -17,21 +17,56 @@ impl Bin {
 }
 
 impl Code {
-    pub(super) fn float_params(&mut self, arity: usize) {
-        for (i, &arg) in REGS.iter().take(arity).enumerate() {
-            if let Some(r) = self.float_reg(i) {
+    // Inputs and constants stay live across loops. Reuse the left operand
+    // of an arithmetic instruction only when it dies in its defining block.
+    pub(super) fn float_params(&mut self, f: &Ssa, mask: u64) {
+        self.xmm.resize(f.values, 0);
+        let mut registers = 2..16;
+        let mut allocate = || registers.next().unwrap_or(0);
+        for (i, &arg) in REGS.iter().take(f.arity).enumerate() {
+            if mask >> i & 1 != 0 {
+                self.xmm[i] = allocate();
                 self.out.extend([0x48, 0x8b, 0xc0 | arg]);
-                self.movq(0x6e, r);
+                self.movq(0x6e, self.xmm[i]);
+            }
+        }
+        let mut start = f.arity;
+        for b in &f.blocks {
+            let mut temps = 0u64;
+            for &(v, ref inst) in &b.code {
+                if v >= f.values {
+                    continue;
+                }
+                // Gaps between instructions are block parameters.
+                for p in start..v {
+                    if mask >> p & 1 != 0 {
+                        self.xmm[p] = allocate();
+                    }
+                }
+                start = v + 1;
+                if mask >> v & 1 == 0 {
+                    continue;
+                }
+                self.xmm[v] = match *inst {
+                    Inst::Binary(_, a, _) if temps >> a & 1 != 0 && self.shared[a] == 1 => {
+                        self.xmm[a]
+                    }
+                    _ => allocate(),
+                };
+                if let Inst::Num(n) = *inst {
+                    if let Some(r) = self.float_reg(v) {
+                        self.number(n);
+                        self.movq(0x6e, r);
+                    }
+                } else {
+                    temps |= 1 << v;
+                }
             }
         }
     }
 
     pub(super) fn float_reg(&self, v: usize) -> Option<u8> {
-        if self.xmm == 0 || v >= 64 || self.xmm >> v & 1 == 0 {
-            return None;
-        }
-        let r = 2 + (self.xmm & ((1 << v) - 1)).count_ones().to_le_bytes()[0];
-        (r < 16).then_some(r)
+        self.xmm.get(v).copied().filter(|&r| r != 0)
     }
 
     pub(super) fn movq(&mut self, op: u8, r: u8) {

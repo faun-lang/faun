@@ -47,7 +47,8 @@ pub(crate) struct Code {
     arity: usize,
     frame: bool,
     rax: Option<usize>,
-    xmm: u64,
+    xmm: Vec<u8>,
+    induction: usize,
 }
 
 fn patch(out: &mut [u8], at: usize, target: usize) {
@@ -92,14 +93,12 @@ impl Code {
             self.starts.resize(id + 1, 0);
         }
         self.starts[id] = self.out.len();
-        self.xmm = 0;
+        self.xmm.clear();
+        self.induction = 0;
         if matches!(f.arity, 1 | 3) && self.carry(id, f).is_some() {
             return;
         }
         let limit = self.analyze(id, f);
-        if self.xmm != 0 {
-            self.float_params(f.arity);
-        }
         self.function(id, f, 0, limit);
         for (at, target) in self.links.drain(..) {
             patch(&mut self.out, at, self.labels[target]);
@@ -189,15 +188,21 @@ impl Code {
         if value >= ARGS && value < self.arity {
             return None;
         }
+        if self.induction >= REGS.len() {
+            if value == self.induction {
+                return REGS.last().copied();
+            }
+            if value == REGS.len() - 1 {
+                return None;
+            }
+        }
         REGS.get(value).copied()
     }
 
     // Arguments start above the saved rbp and return address, locals below rbp.
     // Only the two-operand multiply (0x0f 0xaf) has an extended opcode.
     fn slot(&mut self, opcode: u8, value: usize) {
-        if self.xmm != 0
-            && let Some(r) = self.float_reg(value)
-        {
+        if let Some(r) = self.float_reg(value) {
             self.movq(if opcode == 0x89 { 0x6e } else { 0x7e }, r);
             return;
         }
@@ -318,6 +323,7 @@ impl Code {
                         self.rax = None;
                         continue;
                     }
+                    Inst::Num(_) if !last && self.float_reg(*value).is_some() => continue,
                     Inst::Num(n) => {
                         if let Some(Inst::Binary(op, _, b)) = next
                             && !op.floating()
@@ -394,10 +400,8 @@ impl Code {
                         let mut count = 0;
                         if !tail {
                             for (v, &last) in self.last.iter().take(*value).enumerate() {
-                                if last > *value
-                                    && let Some(reg) = self.register(v)
-                                {
-                                    saved[count] = reg;
+                                if last > *value && (v < ARGS || v >= self.arity) {
+                                    saved[count] = REGS[v];
                                     count += 1;
                                 }
                             }
@@ -467,18 +471,26 @@ impl Code {
             End::Triple(header, _, a, b) => {
                 // Read both fields before overwriting either one (a swap is legal).
                 let first = f.blocks[header].param.unwrap();
-                self.out.push(0x50);
-                self.slot(0x8b, a);
-                self.out.extend([0x49, 0x89, 0xc6]); // r14 = a
-                self.slot(0x8b, b);
-                self.slot(0x89, first + 2);
-                self.out.extend([0x4c, 0x89, 0xf0]);
-                self.slot(0x89, first + 1);
-                self.out.push(0x58);
-                self.slot(0x89, first);
-                if header < index {
-                    self.link(0xe9, start + header);
+                if let (Some(x), Some(y), Some(next_x), Some(next_y)) = (
+                    self.float_reg(first + 1),
+                    self.float_reg(first + 2),
+                    self.float_reg(a),
+                    self.float_reg(b),
+                ) && next_y != x
+                {
+                    self.sse(0x28, x, next_x);
+                    self.sse(0x28, y, next_y);
+                } else {
+                    self.out.push(0x50);
+                    self.slot(0x8b, a);
+                    self.out.extend([0x49, 0x89, 0xc6]); // r14 = a
+                    self.slot(0x8b, b);
+                    self.slot(0x89, first + 2);
+                    self.out.extend([0x4c, 0x89, 0xf0]);
+                    self.slot(0x89, first + 1);
+                    self.out.push(0x58);
                 }
+                self.loop_edge(f, index, start, header, first + 1);
             }
             End::Jump(to, value) if !returns => {
                 let (target, slot) = destination(f, to);
@@ -559,7 +571,7 @@ impl Code {
         if args.len() <= ARGS && args.iter().enumerate().all(|(i, &v)| v >= i) {
             for (i, &arg) in args.iter().enumerate() {
                 if arg != i || (i == 0 && self.rax == Some(arg)) {
-                    if self.xmm != 0
+                    if !self.xmm.is_empty()
                         && let (Some(a), Some(b)) = (self.float_reg(i), self.float_reg(arg))
                     {
                         self.sse(0x28, a, b);
@@ -761,6 +773,9 @@ impl Code {
                 End::Return(_) | End::ReturnPair(..) => true,
                 End::Branch(..) => false,
                 End::Pair(to, ..) | End::Triple(to, ..) => {
+                    if to < i && f.arity <= ARGS {
+                        self.induction = f.blocks[to].param.unwrap();
+                    }
                     looping |= to < i;
                     let join = &f.blocks[to];
                     join.code.is_empty()
@@ -785,7 +800,9 @@ impl Code {
                 *slot = pos;
             }
         });
-        self.xmm = mask;
+        if mask != 0 {
+            self.float_params(f, mask);
+        }
         depth
     }
 
@@ -801,6 +818,7 @@ impl Code {
         let mut at = f.arity;
         let mut leaf = f.arity <= ARGS && f.values <= 64;
         let mut mask = 0;
+        let mut available = u64::MAX;
         for (block, &tail) in f.blocks.iter().zip(returns) {
             for (v, inst) in &block.code {
                 let v = *v;
@@ -810,10 +828,15 @@ impl Code {
                         if *target == id {
                             calls += 1;
                         }
-                        leaf &= *target == id
-                            && tail
-                            && v == block.end.operand()
-                            && block.code.last().is_some_and(|last| last.0 == v);
+                        if *target >= ARG_NAT && *target != COUNT {
+                            // Host helpers preserve XMM. Leave the outgoing argument slots in GPRs.
+                            available = u64::MAX << ARGS;
+                        } else {
+                            leaf &= *target == id
+                                && tail
+                                && v == block.end.operand()
+                                && block.code.last().is_some_and(|last| last.0 == v);
+                        }
                     }
                     Inst::Binary(op, a, b) if leaf && op.floating() => {
                         if *op != Bin::Float {
@@ -842,7 +865,7 @@ impl Code {
         }
         (
             if calls > 2 { depth.min(1) } else { depth },
-            if leaf { mask } else { 0 },
+            if leaf { mask & available } else { 0 },
         )
     }
 }
