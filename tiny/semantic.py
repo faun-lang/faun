@@ -216,3 +216,17 @@ main!(h) -> h.exit!(U8.wrap(choose(3, 7, |n| n + 1, h.args!().size() > 1)))
     for name in ("x", "y"):
         source.write_text(valid.replace(f"f({name})", name))
         reject(source)
+
+for callback in ("|v| v + 1", "|v| v + a + b"):
+    with TemporaryDirectory() as work:
+        source = Path(work) / "capture.fn"
+        source.write_text(f"""f(n) -> n + 9
+apply(g, x) -> g(x)
+score(f, n) -> apply(|y| f(y) + n, 2)
+main!(h) -> (
+  a = h.args!().size()
+  b = a + 2
+  h.exit!(U8.wrap(score({callback}, 3)))
+)
+""")
+        check(source, Path(work), [0, 1, 5])

@@ -101,8 +101,8 @@ struct Front<'a, 's> {
     recognize: bool,
     flags: u128,
     lambdas: Vec<DefId>,
-    captures: Vec<std::ops::Range<usize>>,
-    environment: Vec<(&'a str, Ty)>,
+    captures: Vec<(std::ops::Range<u32>, u32)>, // environment range and runtime slot count
+    environment: Vec<(&'a str, Arg)>,
     pairs: Vec<(Value, Value)>,
     results: FxHashMap<usize, (Ty, Ty)>,
     bounds: FxHashMap<usize, Length>, // numeric list SSA value to its length
@@ -457,10 +457,7 @@ impl<'a> Front<'a, '_> {
         match arg {
             Arg::Data(_) => 1,
             Arg::Pair(..) => 2,
-            Arg::Callback(def) => self
-                .captures
-                .get(def.index())
-                .map_or(0, ExactSizeIterator::len),
+            Arg::Callback(def) => self.captures.get(def.index()).map_or(0, |c| wide(c.1)),
         }
     }
 

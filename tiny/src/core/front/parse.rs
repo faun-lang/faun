@@ -1,13 +1,12 @@
 use super::{
     Arg, BOOL, Bin, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, STARTED, Value,
 };
-use crate::check::Ty;
 use crate::standard::ty;
 use crate::{
     Inst,
-    check::{F64, FLAGS, LONGS, RANGE, U64, WORDS},
+    check::{F64, FLAGS, LONGS, RANGE, Ty, U64, WORDS},
     facts::Op,
-    lower,
+    lower, wide,
 };
 use faun_syntax::lex::Kind::{
     self, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, Ident, KwElse, KwIf, KwThen, LBracket,
@@ -38,11 +37,12 @@ impl<'a> Front<'a, '_> {
         }
         if self.frame.file.tokens[d.start()].kind == Bar {
             self.frame.at -= 1;
-            if let Some(env) = self.captures.get(self.instances[self.frame.id].def.index()) {
-                let env = &self.environment[env.clone()];
-                let first = self.frame.arity - env.len();
-                for (i, &(name, t)) in env.iter().enumerate() {
-                    self.locals.push((name, Arg::Data(t), first + i));
+            if let Some((env, slots)) = self.captures.get(self.instances[self.frame.id].def.index())
+            {
+                let mut slot = self.frame.arity - wide(*slots);
+                for &(name, arg) in &self.environment[wide(env.start)..wide(env.end)] {
+                    self.locals.push((name, arg, slot));
+                    slot += self.slots(arg);
                 }
             }
             self.frame.outer = self.locals.len();
@@ -95,7 +95,7 @@ impl<'a> Front<'a, '_> {
     }
 
     fn forwarded(&self, def: DefId) -> Option<usize> {
-        let first = crate::wide(self.heads[def.index()].checked_sub(1)?);
+        let first = wide(self.heads[def.index()].checked_sub(1)?);
         let index = (self.instances[first].state & !STARTED) / FORWARD;
         Some(usize::from(index.checked_sub(1)?))
     }
@@ -425,7 +425,7 @@ impl<'a> Front<'a, '_> {
         if self.frame.host == Some(name) {
             return None;
         }
-        if let Some(local) = self.lookup_local(name) {
+        if let Some(local) = self.binding(name) {
             return Some(local);
         }
         let def = *self.frame.file.names.get(name)?;
@@ -447,7 +447,7 @@ impl<'a> Front<'a, '_> {
         Some((Arg::Data(ty), v))
     }
 
-    fn lookup_local(&self, name: &str) -> Option<(Arg, usize)> {
+    fn binding(&self, name: &str) -> Option<(Arg, usize)> {
         let &(_, arg, v) = self.locals[self.frame.base..]
             .iter()
             .rev()
@@ -556,6 +556,7 @@ impl<'a> Front<'a, '_> {
             }
         }
         let start = self.environment.len();
+        let base = self.inputs.len();
         for i in bar + 1..tokens.len() {
             if tokens[i].kind != Ident || tokens[i - 1].kind == Dot {
                 continue;
@@ -566,21 +567,26 @@ impl<'a> Front<'a, '_> {
             {
                 continue;
             }
-            if let Some((Arg::Data(t), v)) = self.lookup_local(name) {
-                self.types.field(t, true)?;
-                self.environment.push((name, self.types.root(t)));
-                self.inputs.push(v);
+            if let Some((mut arg, v)) = self.binding(name) {
+                if let Arg::Data(t) = arg {
+                    self.types.field(t, true)?;
+                    arg = Arg::Data(self.types.root(t));
+                }
+                self.environment.push((name, arg));
+                self.inputs.extend(v..v + self.slots(arg));
             }
         }
         if start < self.environment.len() {
             if self.captures.len() <= def.index() {
-                self.captures.resize(self.heads.len(), 0..0);
+                self.captures.resize(self.heads.len(), (0..0, 0));
             }
-            let prior = &mut self.captures[def.index()];
+            let (prior, slots) = &mut self.captures[def.index()];
             if (*prior).is_empty() {
-                *prior = start..self.environment.len();
+                *prior = start.try_into().ok()?..self.environment.len().try_into().ok()?;
+                *slots = (self.inputs.len() - base).try_into().ok()?;
             } else {
-                (self.environment[prior.clone()] == self.environment[start..]).then_some(())?;
+                (self.environment[wide(prior.start)..wide(prior.end)] == self.environment[start..])
+                    .then_some(())?;
                 self.environment.truncate(start);
             }
         }
@@ -716,7 +722,10 @@ impl<'a> Front<'a, '_> {
         let inline = self.ssa.loops != 0
             && self.depth < 2
             && id != self.frame.id
-            && self.slots(Arg::Callback(def)) == 0
+            && self
+                .captures
+                .get(def.index())
+                .is_none_or(|c| c.0.is_empty())
             && self.data.is_none()
             && matches!(self.types.root(t), INT | U64 | F64)
             && args
