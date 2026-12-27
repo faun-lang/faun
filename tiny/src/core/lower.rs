@@ -137,6 +137,7 @@ impl Ssa {
         self.literals.clear();
         self.arity = arity;
         self.copies = false;
+        self.loops = 0;
         self.values = self.arity;
         self.start(None);
     }
@@ -204,6 +205,7 @@ impl Ssa {
         a: usize,
         b: Option<usize>,
     ) -> (usize, usize) {
+        self.loops += 1;
         let header = self.blocks.len();
         self.current().end = edge(header, zero, a, b);
         let index = self.values;
@@ -228,6 +230,7 @@ impl Ssa {
             unreachable!()
         };
         *exit = done;
+        self.loops -= 1;
     }
 
     pub(super) fn bind(&mut self, inst: Inst) -> usize {

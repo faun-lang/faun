@@ -168,11 +168,13 @@ def reject(args):
         for before, after in mutations:
             assert before in source
             path.write_text(source.replace(before, after))
-            for mode in MODES[1:]:
-                result = subprocess.run([args.tiny, mode, path, "-o", image], capture_output=True)
+            for mode in (*MODES[1:], "ssa"):
+                # Direct recursive consumers reach the loop when fusion is disabled.
+                env = dict(os.environ, TINY_MATERIALIZE="1") if mode == "ssa" else None
+                result = subprocess.run([args.tiny, mode, path, "-o", image], capture_output=True, env=env)
                 if result.returncode != 1 or image.exists() or b"panicked" in result.stderr:
                     raise ValueError(before, after, mode, result)
-    print("invalid programs rejected by all three schedules")
+    print("invalid programs rejected by all four schedules")
 
 
 def check(args, writer):

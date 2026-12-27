@@ -96,6 +96,7 @@ pub(crate) struct Ssa {
     operands: Vec<usize>,
     literals: Vec<i64>,
     copies: bool,
+    loops: u32,
     code: Vec<(usize, Inst)>,
     edits: Vec<(usize, Inst)>,
 }

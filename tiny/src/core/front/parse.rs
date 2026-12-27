@@ -532,11 +532,13 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         };
         match arg {
             Arg::Data(t) => {
-                if self.frame.element.is_some() && self.data.is_some() && self.types.root(t) >= DATA
-                {
-                    return self
-                        .types
-                        .fail("cannot capture an owned value in a list callback");
+                if self.data.is_some() && (self.frame.element.is_some() || self.ssa.loops != 0) {
+                    let ty = self.types.root(t);
+                    if ty == DATA || ty > crate::check::LAST {
+                        return self
+                            .types
+                            .fail("cannot capture an owned value in a list callback");
+                    }
                 }
                 if DIRECT && self.types.root(t) == FLAGS {
                     self.flags |= 1u128.checked_shl(u32::try_from(v).ok()?)?;
@@ -689,6 +691,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         }
         // Inline short numeric callbacks while a loop exit is still open.
         if DIRECT
+            && self.ssa.loops != 0
             && self.depth < 2
             && id != self.frame.id
             && !self.captures.contains_key(&def)
@@ -697,12 +700,6 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             && args
                 .iter()
                 .all(|a| matches!(a, Arg::Data(INT | U64 | F64 | WORDS..=LONGS)))
-            && self
-                .ssa
-                .blocks
-                .iter()
-                .rev()
-                .any(|b| matches!(b.end, crate::End::Branch(_, _, 0)))
         {
             let (file, d) = self.definition(def);
             let lambda = file.tokens[d.start()].kind == Bar;
