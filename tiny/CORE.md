@@ -290,8 +290,16 @@ tracks list bindings in the first 128 SSA slots of a function.
 
 ### Measurement
 
-Builds use one thread. Linking tiny-core statically saves about 0.3 ms per
-build, most of it spent loading and relocating the C library.
+Builds use one thread. The `tiny` profile and static linking make tiny-core
+itself faster. A small program then builds in about 0.93 ms instead of 1.24,
+of which an empty static process takes 0.83. Large files build 5 to 14%
+faster. The other commands here use the ordinary release build.
+
+```sh
+cargo rustc --profile tiny --locked -p faun-tiny --bin tiny-core -- \
+    -C target-feature=+crt-static -C relocation-model=static
+target/tiny/tiny-core demand tiny/cases/fib.fn -o "$out/fib"
+```
 
 ```sh
 cargo build --locked --release -p faun-tiny --bin syntax-bench

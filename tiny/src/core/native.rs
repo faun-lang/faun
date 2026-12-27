@@ -619,28 +619,25 @@ impl Code {
     }
 
     fn binary(&mut self, mut op: Bin, a: usize, b: usize, mut imm: Option<i32>) -> u8 {
-        // Rounding down makes division by a power of two a shift.
-        if op.divides()
-            && let Some(n) = imm
-        {
-            (op, imm) = match op {
-                Bin::Rem | Bin::URem => (Bin::And, Some(n - 1)),
-                _ => (
-                    if op == Bin::Div { Bin::Sar } else { Bin::Shr },
-                    Some(n.trailing_zeros().cast_signed()),
-                ),
-            };
-        }
         if op.divides() {
-            self.slot(0x8b, b);
-            self.out.extend([0x49, 0x89, 0xc6]); // r14 = divisor
-            self.slot(0x8b, a);
             let signed = matches!(op, Bin::Div | Bin::Rem);
-            self.external(0xe8, if signed { DIVIDE } else { UDIVIDE });
-            if matches!(op, Bin::Rem | Bin::URem) {
-                self.out.extend([0x49, 0x96]);
-            }
-            return 0;
+            let remainder = matches!(op, Bin::Rem | Bin::URem);
+            let Some(n) = imm else {
+                self.slot(0x8b, b);
+                self.out.extend([0x49, 0x89, 0xc6]); // r14 = divisor
+                self.slot(0x8b, a);
+                self.external(0xe8, if signed { DIVIDE } else { UDIVIDE });
+                if remainder {
+                    self.out.extend([0x49, 0x96]);
+                }
+                return 0;
+            };
+            // Rounding down makes division by a power of two a shift.
+            (op, imm) = match (remainder, signed) {
+                (true, _) => (Bin::And, Some(n - 1)),
+                (_, true) => (Bin::Sar, Some(n.trailing_zeros().cast_signed())),
+                _ => (Bin::Shr, Some(n.trailing_zeros().cast_signed())),
+            };
         }
         if matches!(op, Bin::Shl | Bin::Shr | Bin::Sar) {
             let shift = match op {
