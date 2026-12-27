@@ -1,5 +1,126 @@
 # Native benchmark measurements
 
+## Ordinary calls and pair returns
+
+At `40291a4f4`, strict SSA and demand each compile **10 of 81** unchanged
+roots at `faun-lang/benchmarks` revision `88f7d1b`. The additions since
+`ee5792307` are Quicksort and Varint. Each mode passed 192 default output
+checks and 10 more at the full sizes, including 10 million for both new
+programs. The two modes wrote identical executables for all ten programs.
+The grammar run agreed with the previous token and item counts on all
+404 files. The Rust suites passed 60 tests.
+
+The compiler has **8,381 physical lines**, up 793. This counts the files
+under `tiny/src/core` including assembly and unit tests, `tiny/src/header.rs`,
+`tiny/build.rs`, `tiny/catalogue.rs` and `tiny/intrinsics.rs`. The change to
+the shared syntax crate adds another 22 net lines outside that count.
+The release binary grew from 2,089,560 to 2,525,688 bytes. The build
+includes the library sources needed for ordinary calls.
+
+### What recognition buys
+
+The compiler has 1,790 library entries with 50 recognized operations.
+It no longer has a separate compiler and interpreter for scalar expressions.
+Nine list traversals written locally and as library calls generated
+identical optimized images. With `TINY_NO_RECOGNITION=1` both sets of
+calls ran the Faun clauses instead. Both modes matched stock on seven
+inputs with and without the optimization. Seven valid edits produced
+stock results. The checker rejected four invalid definitions, including
+two that mix independent generic callback types.
+
+The rebuild test changed 44 method names, 20 type and constructor names
+and one private helper. All 20 images were byte-identical after the
+renames. When the renamed length recurrence counted by twos, four
+elements produced eight. The changed implementation ran through ordinary
+calls. The Rust source stayed fixed across these builds.
+
+This switch covers a subset of operations. Host calls, low-level
+representations, several list operations and custom natural-number
+types still depend on recognition. Ordinary head/rest recursion copies
+tails and can be quadratic. See [the boundary](CORE.md#library-facts-and-user-definitions).
+
+### First failures in 71 programs
+
+| First obstacle in strict SSA | Roots |
+| --- | ---: |
+| Unsupported signatures | 14 |
+| Standard input | 13 |
+| Imports | 6 |
+| Record expressions | 5 |
+| Larger or nested tuples | 5 |
+| Top-level constants | 4 |
+| Printing lines | 4 |
+| Other expressions and calls | 20 |
+
+These groups describe the first reported location. They overlap in
+what a complete implementation would need. In particular, input support
+would also need strings, results and callbacks for most of the 13 roots.
+
+### Single-threaded measurements
+
+Both compilers used Rust 1.99.1 and Cargo's locked release profile on
+the same Linux x86-64 machine. Stock came from a separate worktree of
+`main` at `8035d5461`. The previous tiny compiler was `ee5792307`.
+Builds used fresh processes and paths, one CPU and no persistent cache.
+
+The table gives thousands of physical lines per second in 27 interleaved
+trials of each variant. Declared workloads include signature lines.
+
+| Workload | Previous SSA | SSA | Previous demand | Demand |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar inferred | 443 | 419 | 624 | 630 |
+| Scalar declared | 604 | 573 | 973 | 908 |
+| Tree inferred | 560 | 523 | 883 | 870 |
+| Tree declared | 698 | 724 | 1203 | 1051 |
+
+Across the ten programs the median of the per-program cold build
+medians was **1.76 ms** in strict SSA, **1.70 ms** in demand and
+**46.47 ms** in stock. The next table gives median times in milliseconds.
+There were nine trials for each program except Fibonacci, which had
+15. Full sizes were checked separately. Differences in run time
+between the two modes measure noise on identical binaries.
+
+| Program | Argument | Build stock | Build SSA | Build demand | Run stock | Run SSA | Run demand |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fibonacci | 45 | 29.183 | 1.310 | 1.544 | 0.216 | 0.191 | 0.184 |
+| primes | 10000000 | 48.380 | 2.389 | 1.708 | 23.321 | 41.778 | 27.733 |
+| iterators | 100000 | 38.144 | 1.642 | 1.828 | 10.487 | 21.911 | 22.897 |
+| quicksort | 100000 | 35.908 | 1.812 | 2.140 | 9.320 | 14.665 | 14.988 |
+| varint | 100000 | 39.020 | 1.863 | 1.659 | 4.739 | 17.186 | 17.484 |
+| matmul | 120 | 117.616 | 1.707 | 1.837 | 0.995 | 6.767 | 7.247 |
+| jacobi-2d | 120 | 83.215 | 1.602 | 1.683 | 1.891 | 34.275 | 35.655 |
+| spectral-norm | 120 | 88.710 | 1.709 | 1.555 | 0.830 | 1.340 | 1.371 |
+| blur | 120 | 44.566 | 2.452 | 1.828 | 0.688 | 33.703 | 30.702 |
+| mandelbrot | 512 | 73.723 | 1.966 | 1.673 | 26.628 | 26.675 | 27.396 |
+
+Fibonacci and Mandelbrot met the 10% runtime target in this sample.
+Quicksort ran at about 1.6 times the stock runtime and Varint at 3.6
+to 3.7 times. The largest gaps were Blur and Jacobi-2D. These small
+timing inputs can magnify startup costs. For example, the same Primes
+executable gave two medians of 41.8 and 27.7 ms.
+
+In a separate 13-trial comparison of the previous and current strict
+images at the same sizes, Spectral Norm fell from 6.28 to 1.27 ms.
+Mandelbrot and Matmul took 15% and 14% less time. Jacobi-2D fell 3%.
+Blur rose 9%, Primes 5% and Iterators 3%. Fibonacci rose from 0.254
+to 0.534 ms in that run, while its median in the comparison with stock
+was 0.191 ms. Sub-millisecond timings varied too much to draw a firm
+conclusion about the change. The emitter now keeps some numeric loop
+values in registers and uses scalar AVX on supported compiler hosts.
+The measured gaps leave room for better array layout, fewer bounds
+checks and vectorization.
+
+Demand now reuses the lexer buffer if indexing simple heads fails.
+Strict SSA still validates a tree and reads reachable expression tokens
+again. A separate ten-build profile of the declared tree workload gave
+19.1 ms for lexing, parsing and indexing in strict SSA and 5.3 ms in
+demand. Checking and emitting took 11.7 and 13.7 ms. The declared tree
+was the only new workload to clear one million lines per second, in
+demand mode. It fell 13% from the previous demand build. The other
+three demand rates changed by +1%, −7% and −1% in table order. Strict
+SSA changed by −5%, −5%, −7% and +4%. Any replacement for token
+lowering must preserve syntax diagnostics on unreachable code.
+
 ## Rebuilding after library edits
 
 At `296b059d8`, both modes compile 8 of the 81 unchanged benchmark
@@ -267,7 +388,7 @@ measure_programs() {
 }
 measure_programs --programs fibonacci --size 45 --runs 15
 measure_programs --programs primes --size 10000000 --runs 9
-measure_programs --programs iterators --size 100000 --runs 9
+measure_programs --programs iterators quicksort varint --size 100000 --runs 9
 measure_programs --programs matmul jacobi-2d spectral-norm blur --size 120 --runs 9
 measure_programs --programs mandelbrot --size 512 --runs 9
 ```
