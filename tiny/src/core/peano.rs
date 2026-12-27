@@ -93,17 +93,11 @@ pub(crate) fn classify(
         } if name.text(text) == succ && fields.len() == 1 => bind(tree[fields][0]),
         _ => None,
     };
-    let [z, rest @ ..] = &tree[first.patterns] else {
-        return None;
-    };
+    let (&z, rest) = tree[first.patterns].split_first()?;
     let step = clauses.last()?;
-    let [s, args @ ..] = &tree[step.patterns] else {
-        return None;
-    };
-    if !is_zero(*z) {
-        return None;
-    }
-    let x = pred(*s)?;
+    let (&s, args) = tree[step.patterns].split_first()?;
+    is_zero(z).then_some(())?;
+    let x = pred(s)?;
     let body = step.results.otherwise?;
     let recur = |e, y: &str, op, n: &str| {
         let pair = if name == n { binary(e, op) } else { None };

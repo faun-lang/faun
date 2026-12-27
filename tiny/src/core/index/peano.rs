@@ -18,12 +18,9 @@ impl<'a> Natural<'a> {
     }
 
     pub(crate) fn read(text: &'a str, module: &Module) -> Option<Self> {
-        let mut types = module.items.iter().filter_map(|item| {
-            if let Item::Data(d) = item {
-                Some(*d)
-            } else {
-                None
-            }
+        let mut types = module.items.iter().filter_map(|item| match item {
+            Item::Data(d) => Some(*d),
+            _ => None,
         });
         let mut decl = types.next()?;
         if decl.methods.is_empty() || types.next().is_some() {
@@ -50,39 +47,45 @@ impl<'a> Natural<'a> {
             succ,
             ops: Default::default(),
         };
+        let mut clauses = Vec::new();
+        let mut pending = None;
         while let Some(item) = methods.next() {
-            let (sig, first) = match item {
-                M::Expect(_) => continue,
-                M::Signature(sig) => {
-                    let M::Clause(c) = methods.next()? else {
-                        return None;
-                    };
-                    if c.name.text(text) != sig.name.text(text) {
-                        return None;
-                    }
-                    (Some(sig), c)
+            let first = match item {
+                M::Expect(_) if pending.is_none() => continue,
+                M::Signature(sig) if pending.is_none() => {
+                    pending = Some(sig);
+                    continue;
                 }
-                M::Clause(c) => (None, c),
-                M::Error(_) => return None,
+                M::Clause(c) => c,
+                _ => return None,
             };
             let key = first.name.text(text);
             if result.ops.insert(key, None).is_some() {
                 return None;
             }
-            let mut clauses = vec![first];
+            clauses.clear();
+            clauses.push(first);
             while let Some(M::Clause(c)) =
                 methods.next_if(|m| matches!(m,M::Clause(c) if c.name.text(text)==key))
             {
                 clauses.push(c);
             }
-            let Some(signature) = sig else { continue };
+            let Some(signature) = pending.take() else {
+                continue;
+            };
+            if signature.name.text(text) != key {
+                return None;
+            }
             if !signature.constraints.is_empty() || signature.ty.arrow() != Arrow::Pure {
                 continue;
             }
             let Some(op) = classify(text, tree, &clauses, zero, succ, false) else {
                 continue;
             };
-            let named = |id, t: &str| matches!(tree[id],Type::Named{name,arguments,..} if arguments.is_empty() && name.text(text)==t);
+            let named = |id, t: &str| {
+                matches!(tree[id], Type::Named{name,arguments,..}
+                    if arguments.is_empty() && name.text(text)==t)
+            };
             let ret = signature.ty.result;
             let valid = match (op, &tree[signature.ty.parameters]) {
                 (Op::ToNat, [a]) => named(*a, name) && named(ret, "Nat"),
@@ -98,11 +101,11 @@ impl<'a> Natural<'a> {
                         ..
                     } = tree[*f]
                     else {
-                        return None;
+                        continue;
                     };
-                    let [x] = tree[parameters] else { return None };
+                    let [x] = tree[parameters] else { continue };
                     let Type::Named { name: v, .. } = tree[*a] else {
-                        return None;
+                        continue;
                     };
                     let v = v.text(text);
                     v.starts_with(char::is_lowercase)
@@ -111,14 +114,13 @@ impl<'a> Natural<'a> {
                 }
                 _ => false,
             };
-            if !valid {
-                return None;
+            if valid {
+                result.ops.insert(key, Some(op));
             }
-            result.ops.insert(key, Some(op));
         }
         if result.get("add") != Some(Op::Add) {
             result.ops.retain(|_, op| *op != Some(Op::Mul));
         }
-        Some(result)
+        pending.is_none().then_some(result)
     }
 }
