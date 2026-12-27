@@ -21,6 +21,15 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         if group {
             self.bindings(128)?;
         }
+        self.print()?;
+        if group {
+            self.take(RParen)?;
+        }
+        self.write("\n");
+        Some(())
+    }
+
+    pub(super) fn print(&mut self) -> Option<()> {
         if self.kind() != StrStart {
             let v = self.typed(F64, 128)?;
             self.print_fixed(v)?;
@@ -48,10 +57,6 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                 }
             }
         }
-        if group {
-            self.take(RParen)?;
-        }
-        self.write("\n");
         Some(())
     }
 

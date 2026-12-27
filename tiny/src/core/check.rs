@@ -58,7 +58,9 @@ impl Types {
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),
                 PAIR => return self.fail("expected a pair"),
-                RANGE..=FOUND | WORDS..=LONGS | EMPTY => return self.fail("incompatible list types"),
+                RANGE..=FOUND | WORDS..=LONGS | EMPTY => {
+                    return self.fail("incompatible list types");
+                }
                 U64 => return self.fail("expected U64"),
                 BOOL => return self.fail("cannot mix Bool and integer"),
                 var => self.parent[var] = a.min(b),
@@ -102,6 +104,12 @@ impl Types {
         let operand = self.common(a, b)?;
         if operand == F64 {
             let op = match op {
+                Bin::Eq => return Some((Bin::FCompare(0), BOOL)),
+                Bin::Ne => return Some((Bin::FCompare(4), BOOL)),
+                Bin::Lt => return Some((Bin::FCompare(1), BOOL)),
+                Bin::Le => return Some((Bin::FCompare(2), BOOL)),
+                Bin::Gt => return Some((Bin::FCompare(5), BOOL)),
+                Bin::Ge => return Some((Bin::FCompare(6), BOOL)),
                 Bin::Add => Bin::FAdd,
                 Bin::Sub => Bin::FSub,
                 Bin::Mul => Bin::FMul,

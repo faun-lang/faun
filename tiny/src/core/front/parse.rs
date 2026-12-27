@@ -131,6 +131,19 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         while self.take(LParen).is_some() {
             groups += 1;
         }
+        if DIRECT && groups > 0 {
+            loop {
+                self.bindings(128)?;
+                let f = self.frame;
+                if f.file.tokens.get(f.at + 2)?.text(f.file.source) != "print!" {
+                    break;
+                }
+                (self.take(Ident)? == host).then_some(())?;
+                self.method(EffectIdent, "print!")?;
+                self.print()?;
+                self.end_args()?;
+            }
+        }
         (self.take(Ident)? == host).then_some(())?;
         self.take(Dot)?;
         let method = self.take(EffectIdent)?;
@@ -342,6 +355,14 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         self.take(KwIf)?;
         let (test, ty) = self.expr(1, next)?;
         self.types.unify(ty, BOOL)?;
+        if DIRECT && end == 0 && self.take(Kind::KwReturn).is_some() {
+            let yes = self.start();
+            let result = self.expr(0, next)?;
+            let no = self.start();
+            self.bindings(next)?;
+            let rest = self.expr(0, next)?;
+            return self.join(test, yes, result, no, rest);
+        }
         self.take(KwThen)?;
         let yes = self.start();
         let a = self.expr(1, next)?;
@@ -401,8 +422,39 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return self.arg_nat(next);
         }
         if self.frame.host == Some(name) {
+            if DIRECT
+                && self
+                    .frame
+                    .file
+                    .tokens
+                    .get(self.frame.at + 1)?
+                    .text(self.frame.file.source)
+                    == "stdout"
+            {
+                self.take(Dot)?;
+                self.take(Ident)?;
+                self.method(EffectIdent, "write!")?;
+                let bytes = self.typed(WORDS, next)?;
+                self.end_args()?;
+                return Some((
+                    self.ssa
+                        .bind(Inst::Call(crate::native::WRITE_BYTES, vec![bytes])),
+                    INT,
+                ));
+            }
             self.method(EffectIdent, "args!")?;
             self.take(RParen)?;
+            if DIRECT
+                && self
+                    .frame
+                    .file
+                    .tokens
+                    .get(self.frame.at + 1)?
+                    .text(self.frame.file.source)
+                    == "get"
+            {
+                return self.arg_nat(next);
+            }
             self.method(Ident, "size")?;
             self.take(RParen)?;
             return Some((self.emit(Expr::Argc), INT));
@@ -602,6 +654,14 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let result = match op {
             "to_nat" if matches!(ty, U64 | INT) => (v, INT),
             "sqrt" if ty == F64 => (self.emit(Expr::Binary(Bin::Sqrt, v, v)), F64),
+            "select" if ty == BOOL => {
+                let a = self.expr(0, next)?;
+                self.take(Comma)?;
+                let b = self.expr(0, next)?;
+                let yes = self.start();
+                let no = self.start();
+                self.join(v, yes, a, no, b)?
+            }
             "min" | "max" => {
                 let (b, u) = self.expr(0, next)?;
                 let cmp = if op == "max" { Bin::Gt } else { Bin::Lt };

@@ -21,6 +21,7 @@ pub(crate) enum Bin {
     And,
     Shl,
     Shr,
+    FCompare(u8),
     FAdd,
     FSub,
     FMul,

@@ -5,7 +5,7 @@ table:
   .long arg_nat-table, print_nat-table, print_int-table, print_text-table
   .long repeat_bool-table, set_bool-table, get_bool-table, count_true-table, fill-table
   .long print_fixed-table, signed_div-table, unsigned_div-table
-  .long repeat_word-table, checkpoint-table, restore-table, flatten-table
+  .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table
 
 # A leading plus is allowed. An absent or malformed argument uses the default.
 arg_nat:
@@ -443,4 +443,31 @@ flatten:
   add rbx, 8
   jmp 3b
 4:
+  ret
+
+# Pack one byte from each word. A shared list must survive the write.
+write_bytes:
+  mov r8, [rdi]
+  lea r9, [rdi+8]
+  sub rsp, 4096
+1:
+  xor edx, edx
+  test r8, r8
+  jz 3f
+2:
+  mov al, [r9]
+  add r9, 8
+  mov [rsp+rdx], al
+  inc edx
+  dec r8
+  jz 4f
+  cmp edx, 4096
+  jb 2b
+4:
+  mov rsi, rsp
+  call write_all
+  jmp 1b
+3:
+  add rsp, 4096
+  xor eax, eax
   ret

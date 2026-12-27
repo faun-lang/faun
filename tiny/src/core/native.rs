@@ -20,6 +20,7 @@ pub(crate) const GET: usize = ARG_NAT + 6;
 pub(crate) const COUNT: usize = ARG_NAT + 7;
 
 const FILL: usize = ARG_NAT + 8;
+pub(crate) const WRITE_BYTES: usize = ARG_NAT + 16;
 pub(crate) const PRINT_FIXED: usize = ARG_NAT + 9;
 
 pub(crate) fn emit(functions: &[Ssa], entry: usize) -> Vec<u8> {
@@ -639,7 +640,13 @@ impl Code {
         }
         if matches!(
             op,
-            Bin::FAdd | Bin::FSub | Bin::FMul | Bin::FDiv | Bin::Sqrt | Bin::Float
+            Bin::FCompare(_)
+                | Bin::FAdd
+                | Bin::FSub
+                | Bin::FMul
+                | Bin::FDiv
+                | Bin::Sqrt
+                | Bin::Float
         ) {
             // Floating values cross call boundaries and joins as machine words.
             if op == Bin::Float {
@@ -651,6 +658,28 @@ impl Code {
                 } else {
                     self.slot(0x8b, b);
                     self.out.extend([0x66, 0x48, 0x0f, 0x6e, 0xc8]);
+                    if let Bin::FCompare(code) = op {
+                        // Reverse both operands for > and >= so NaNs compare false.
+                        let operands = if matches!(code, 5 | 6) { 0xc8 } else { 0xc1 };
+                        self.out.extend([
+                            0xf2,
+                            0x0f,
+                            0xc2,
+                            operands,
+                            code & 3 | (code == 4) as u8 * 4,
+                        ]);
+                        self.out.extend([
+                            0x66,
+                            0x48,
+                            0x0f,
+                            0x7e,
+                            if operands == 0xc8 { 0xc8 } else { 0xc0 },
+                            0x48,
+                            0xf7,
+                            0xd8,
+                        ]);
+                        return 0;
+                    }
                     let opcode = match op {
                         Bin::FAdd => 0x58,
                         Bin::FSub => 0x5c,
