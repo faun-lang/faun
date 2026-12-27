@@ -100,6 +100,7 @@ struct Front<'a, 's> {
     heads: Vec<Vec<Option<usize>>>,
     instances: Vec<Instance>,
     types: Types,
+    pending: Vec<(Def, usize)>,
     nesting: usize,
     out: Module<'a>,
 }
@@ -131,11 +132,15 @@ pub(super) fn check<'a>(files: &'a [File], sink: Option<Sink<'_>>) -> Result<Mod
             .collect(),
         instances: Vec::with_capacity(files[0].ast.items.len()),
         types: Types::new(),
+        pending: vec![],
         nesting: 0,
         out: Module::default(),
     };
     let (_, ty) = front.instance(main, vec![])?;
     front.types.unify(ty, INT)?;
+    while let Some((def, id)) = front.pending.pop() {
+        front.compile(def, id)?;
+    }
     Ok(front.out)
 }
 
@@ -166,12 +171,11 @@ impl<'a> Front<'a, '_> {
             fact: None,
             previous: head.replace(id),
         });
-        self.compile((file, item), id)?;
+        self.schedule((file, item), id)?;
         Ok((id, self.instances[id].result))
     }
 
-    fn compile(&mut self, (m, i): Def, id: usize) -> Result<()> {
-        let ty = self.instances[id].result;
+    fn schedule(&mut self, (m, i): Def, id: usize) -> Result<()> {
         let file = &self.files[m];
         let Item::Clause(c) = file.ast.items[i] else {
             unreachable!()
@@ -181,11 +185,31 @@ impl<'a> Front<'a, '_> {
         if c.patterns.len() != arity || (id != 0 && name.ends_with('!')) {
             return Err(format!("invalid call to {name}"));
         }
-        let start = self.out.exprs.len();
         if self.sink.is_none() {
             self.out.funs.push(Fun::default());
         }
         self.constrain(m, i, id)?;
+        // A declared scalar return type lets us finish the caller without
+        // recursing through an entire chain of calls. Tree consumers still
+        // need the callee's structural summary before we emit the caller.
+        if self.data.is_none()
+            && self.nesting >= 32
+            && self.types.root(self.instances[id].result) <= BOOL
+        {
+            self.pending.push(((m, i), id));
+            return Ok(());
+        }
+        self.compile((m, i), id)
+    }
+
+    fn compile(&mut self, (m, i): Def, id: usize) -> Result<()> {
+        let ty = self.instances[id].result;
+        let file = &self.files[m];
+        let Item::Clause(c) = file.ast.items[i] else {
+            unreachable!()
+        };
+        let name = c.name.text(&file.source);
+        let start = self.out.exprs.len();
         let (mut params, mut body) = self.clauses(m, i, id, c)?;
         if id == 0 && self.fuse {
             body = self.reduce(body).unwrap_or(body);

@@ -77,3 +77,22 @@ with TemporaryDirectory() as work:
             p = run([tiny, mode, source, "-o", image], capture_output=True)
             assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
     print("imported signatures ok")
+
+# A declared result lets the caller finish first. An error in a delayed
+# callee must still prevent publication of an executable.
+with TemporaryDirectory() as work:
+    root = Path(work)
+    source = root / "deep.fn"
+    n = 1024
+    calls = "".join(f"f{i} : Nat -> Nat\nf{i}(x) -> f{i+1}(x + 1)\n" for i in range(n))
+    calls += f"main!(h) -> h.exit!(U8.wrap(f0(h.args!().size())))\nf{n} : Nat -> Nat\n"
+    for bad in (False, True):
+        source.write_text(calls + f"f{n}(x) -> " + ("True" if bad else "x + 7") + "\n")
+        for mode in modes:
+            image = root / (mode + str(bad))
+            p = run([tiny, mode, source, "-o", image], capture_output=True)
+            if bad:
+                assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
+            else:
+                assert p.returncode == 0 and run([image]).returncode == (n + 8) % 256, p
+    print("deep typed calls and late rejection ok")
