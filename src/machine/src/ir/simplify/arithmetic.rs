@@ -446,7 +446,8 @@ impl Simplify<'_> {
     }
 
     /// Matches `value ∸ bound == 0` and returns `value` and `bound`, if both
-    /// fit in a word and nothing else reads the condition or the difference.
+    /// fit in a word, the test feeds one branch and the difference only
+    /// feeds comparisons with constants.
     pub(super) fn left_nothing(&self, source: &Program, condition: ValueId) -> Option<BoundTest> {
         let [difference, right] = self.wrote.op(condition)?.compared(Relation::Equal)?;
         let [value, bound] = self.wrote.op(difference)?.binary_inputs(Binary::Monus)?;
@@ -456,7 +457,7 @@ impl Simplify<'_> {
         };
         (self.number(right) == Some(0)
             && self.uses[condition.index()] == 1
-            && self.uses[difference.index()] == 1
+            && (self.uses[difference.index()] == 1 || self.other_uses[difference.index()] == 0)
             && in_a_word(value)
             && in_a_word(bound))
         .then_some(BoundTest { value, bound })

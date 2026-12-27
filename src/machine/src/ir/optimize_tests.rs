@@ -4076,3 +4076,28 @@ fn pruning_follows_a_discarded_result_back_through_callers() {
     assert_eq!(returns(&pruned), BigUint::from(42_u8));
     assert_eq!(pruned.function(leaf).returns.classes().len(), 1);
 }
+
+#[test]
+fn shared_zero_tests_can_drop_the_saturating_difference() {
+    for at in [1, 5, 7] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let len = unknown(b, Class::Word, 5);
+            let at = unknown(b, Class::Word, at);
+            let rest = b.binary(Binary::Monus, len, at);
+            let [x, y] = [(); 2].map(|()| {
+                let zero = b.constant(Class::Word, 0);
+                let empty = b.compare(Relation::Equal, rest, zero);
+                arms(b, empty)
+            });
+            let sum = b.binary(Binary::Add, x, y);
+            b.ret(&[sum]);
+        });
+        let held = super::prune::prune(simplified(&p));
+        assert_eq!(returns(&held), returns(&p));
+        assert_eq!(
+            count(&held, |op| op.binary_inputs(Binary::Monus).is_some()),
+            0
+        );
+    }
+}
