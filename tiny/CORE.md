@@ -74,10 +74,30 @@ For `List.range(n).map(f).size()`, direct SSA reuses `n` after the
 loop. Inserting a filter can change the result length, so the checker
 then emits a load. In either case the program still evaluates `f`.
 
-`tiny/build.rs` parses the common, float, shared target and Linux x86-64
-library sources when Rust builds the compiler. It embeds a sorted table
-of declarations with offsets into one string. A cold compile looks up
-entries in place. It reads no library files and writes no cache.
+Cargo reruns [the build script](build.rs) when a file under `library`
+changes. It parses each common, float, shared target and Linux x86-64
+source once. The [catalogue](catalogue.rs) uses the prelude imports and
+data declarations to find the type and constructor names for native
+representations. The generated Rust table holds the names, signatures
+and facts. A cold compile looks up entries in place. It reads no library
+files and writes no cache.
+
+The [scalar compiler](recipes.rs) turns short, typed expressions into
+instructions for the SSA checker. Changing the definition of a method
+from a comparison to an addition changes those instructions. The
+[recognizers](intrinsics.rs) also check the clauses of operations with
+a native implementation. For example, `List.range` calls a helper.
+The checker uses the length alone to represent the result only when
+the helper starts at the given value and advances by one. The caller
+must pass zero as the starting value. Renaming either function leaves
+the optimization available. Changing the step to two disables it.
+
+The recognizers cover a subset of Faun. A missing match can leave a
+method without an implementation. Some floating-point and host operations
+still depend on specific lower-level helpers. The compiler assumes the
+current module layout, constructor order, host record fields and language
+operator conventions. It does not verify the entire dependency graph or
+support arbitrary user packages as a replacement for the prelude.
 
 ```sh
 target/release/tiny-core library
@@ -90,9 +110,9 @@ An entry records the signature when available, arity, clause count,
 number of callback parameters and number of expressions in the clauses.
 Purity comes from the arrow in a signature. For the two declarations
 without signatures, the build checks the name for a trailing `!`.
-Purity gives no guarantee of termination. The
-checker expands a recognized operation or a short scalar expression at
-the call site. For example, `Nat.distance` expands to a comparison, two
+Purity gives no guarantee of termination. The checker expands a recognized
+operation or a short scalar expression at the call site. For example,
+`Nat.distance` expands to a comparison, two
 subtractions and a selection. The entry for `Nat.gcd` has metadata only.
 The build does not type check or compile the entire library.
 
@@ -120,7 +140,13 @@ compilers.
 ```sh
 python3 tiny/recognition.py ../faun/target/release/faun target/release/tiny-core
 python3 tiny/natural.py ../faun/target/release/faun target/release/tiny-core
+python3 tiny/rebuild.py ../benchmarks
 ```
+
+The last command creates a private Cargo workspace, builds the original
+compiler, renames library declarations and rebuilds. It compares the
+catalogues and generated executables. A third build tests changes to
+the bodies. Omit the benchmark path to run just the library checks.
 
 ### Unchanged benchmark programs
 
@@ -158,8 +184,8 @@ A range travels as its exclusive bound. Other numeric lists use a length
 and one machine word per element. The checker expands callbacks into the
 loop body for `map`, `map2`, `keep_if`, `fold`, `running_fold`,
 `flat_map`, `map_with_state`, `count`, `any`, `all` and `times`. A map can share
-a loop with one filter and further maps. A `get`, `first` or `last` followed by `ok_or` selects the
-fallback when the index is outside the list.
+a loop with one filter and further maps. A `get`, `first` or `last` followed
+by `ok_or` selects the fallback when the index is outside the list.
 
 A local pair names two SSA values. The loop header takes both along with
 the index, so a step can swap the two inputs. Pairs cannot cross a
@@ -298,8 +324,7 @@ A successful test passes the sum plus the mapped value.
 
 The experiment supports up to 128 operations ending in `sum()`. A callback
 can be a named function or a unary lambda that reads scalar parameters.
-The prototype also accepts `filter` as an alias for `keep_if`. It assumes
-pure, terminating callbacks and signed 64-bit arithmetic. It cannot return
+It assumes pure, terminating callbacks and signed 64-bit arithmetic. It cannot return
 an intermediate mapped list or infer fusion from arbitrary library bodies.
 
 ```sh
@@ -308,8 +333,8 @@ python3 tiny/fusion.py target/release/faun target/release/tiny-core "$out/result
 ```
 
 Use `--runs 0` for correctness checks alone. The harness checks exit codes
-against independent sums and rejects invalid programs. It compares the
-code for `filter` with that for `keep_if` within each schedule.
+against independent sums and rejects invalid programs, including calls
+to the undeclared method `filter`.
 It rotates the order of fresh processes on one
 CPU, with fresh source files, cache directories and outputs. The OS page
 cache stays warm. The three timed range programs each visit 8,000,240

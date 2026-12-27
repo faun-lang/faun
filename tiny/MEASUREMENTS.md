@@ -1,5 +1,75 @@
 # Native benchmark measurements
 
+## Rebuilding after library edits
+
+At `296b059d8`, both modes compile 8 of the 81 unchanged benchmark
+roots and pass 164 output comparisons each. All 404 files still parse.
+The eight executables are byte-identical to the previous full-size
+checks at `49c10c276`. The compiler has 7,588 physical lines including
+assembly, tests under `tiny/src/core`, the header writer, the build
+script and its three modules `catalogue.rs`, `intrinsics.rs` and
+`recipes.rs`. That is 448 more lines than the previous build. The
+binary grew by 3,608 bytes to 2,089,560 bytes.
+
+The [library checks](rebuild.py) use a private copy of the workspace.
+After the first build, only Faun files change. The original catalogue
+contains 1,790 entries. It has 46 recognized operations and 11 compiled
+scalar expressions, including some identities. The other entries have
+metadata only. See [the supported subset](CORE.md#library-facts-and-user-definitions).
+
+The clean Cargo build took 25.08 seconds. In the second build we changed
+42 method names, 20 type and constructor names and one private helper.
+We left the language's `add`, `sub` and `mul` conventions in place. The
+rebuild took 5.52 seconds. All 57 catalogue recipes survived the renames.
+Both modes compiled copies of the eight programs with the corresponding
+call sites renamed. All 16 executables matched the originals byte for byte.
+
+The third build took 5.36 seconds. We changed the bodies of `Nat.min`,
+`List.first` and `Bool.to_nat`, added `Nat.mix` and changed the index
+step of a helper. Both modes followed the new arithmetic, Boolean and
+list behavior. The helper change disabled the original indexing loop.
+These tests check the prototype on edited sources. They do not certify
+the edited package against stock Faun or its own `expect` statements.
+
+In a separate test of the Cargo build script, running it 11 times
+produced identical tables. The median was 390 ms, including assembling
+the native helpers. This is part of building the Rust compiler. A
+fresh Faun program does not pay this cost.
+
+### Cold compilation and runtime
+
+The following figures use the same machine and flags for the compilers
+in each comparison. Stock is `8035d5461`. Before is the previous library
+build at `0a6afaf22`. These are thousands of physical lines per second
+in 27 interleaved single-threaded trials, including process startup and
+signature lines. Use the commands below with the previous compiler as
+`base`. Variation across workloads and repeated runs on this shared
+machine exceeds the change in the overall figures.
+
+| Workload | Before SSA | SSA | Before demand | Demand |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar inferred | 385 | 359 | 537 | 572 |
+| Scalar declared | 522 | 555 | 848 | 806 |
+| Tree inferred | 415 | 469 | 705 | 751 |
+| Tree declared | 583 | 595 | 886 | 851 |
+
+The median across eight per-program build medians was 2.73 ms in strict
+SSA, 3.04 ms in demand and 95.33 ms in stock. Times below are in ms for
+the same arguments and trial counts as the previous run. Timing
+differences between the two modes reflect noise on identical executables.
+Blur still takes over 40 times as long to run as stock.
+
+| Program | Argument | Build stock | Build SSA | Build demand | Run stock | Run SSA | Run demand |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci | 45 | 59.850 | 3.435 | 2.721 | 0.623 | 0.219 | 0.571 |
+| Primes | 10000000 | 59.692 | 2.942 | 3.093 | 43.230 | 47.697 | 45.621 |
+| Iterators | 100000 | 85.279 | 5.151 | 3.445 | 16.923 | 55.990 | 58.343 |
+| Matmul | 120 | 151.389 | 1.776 | 2.902 | 0.994 | 12.347 | 13.318 |
+| Jacobi-2D | 120 | 158.699 | 2.014 | 2.436 | 2.533 | 36.489 | 45.365 |
+| Spectral Norm | 120 | 122.960 | 2.514 | 3.447 | 1.534 | 10.773 | 9.114 |
+| Blur | 120 | 50.976 | 2.174 | 2.980 | 0.799 | 33.441 | 32.936 |
+| Mandelbrot | 512 | 105.375 | 3.448 | 3.951 | 32.220 | 41.341 | 39.485 |
+
 ## Library build and recognition
 
 At `49c10c276`, strict SSA and demand each compile 8 of 81 unchanged
