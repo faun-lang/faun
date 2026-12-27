@@ -25,7 +25,6 @@ pub(crate) enum Bin {
     Or,
     Shl,
     Shr,
-    Sar,
     FCompare(u8),
     FAdd,
     FSub,
