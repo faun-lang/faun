@@ -16,6 +16,7 @@ use faun_syntax::{
 };
 use rustc_hash::FxHashMap;
 pub(crate) use signature::{Signature, Type};
+use std::{borrow::Cow, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DefId(u32);
@@ -33,7 +34,7 @@ impl DefId {
 pub(crate) struct Index<'a> {
     pub(crate) source: &'a str,
     pub(crate) base: usize,
-    pub(crate) tokens: Vec<Token>,
+    pub(crate) tokens: Cow<'a, [Token]>,
     pub(crate) names: FxHashMap<&'a str, DefId>,
     pub(crate) defs: Vec<Def>,
     pub(crate) data: Option<Data<'a>>,
@@ -71,47 +72,33 @@ impl Def {
 }
 
 // A file with more than simple heads can use the full parser.
-pub(crate) fn index(
-    source: &str,
-    tokens: Vec<Token>,
-    base: usize,
-) -> Result<Index<'_>, Vec<Token>> {
-    let capacity = tokens.len() / 16;
-    let mut file = Index {
-        source,
-        base,
-        tokens,
-        ..Index::default()
-    };
-    file.names.reserve(capacity);
-    file.defs.reserve(capacity);
+pub(crate) fn index<'a>(source: &'a str, tokens: &'a [Token], base: usize) -> Option<Index<'a>> {
+    let mut file = Index::new(source, tokens, base);
     let mut signature = None;
     let mut guarded = false;
     for i in 1..file.tokens.len() {
         let prev = file.tokens[i - 1].kind;
         match file.tokens[i].kind {
             Colon if prev == Ident => signature = Some(i - 1),
-            Colon if i != 1 => return Err(file.tokens),
-            Eq | KwExpect | KwWhere | LBrace => return Err(file.tokens),
-            LBracket if prev == CallParen => return Err(file.tokens),
+            Colon if i != 1 => return None,
+            Eq | KwExpect | KwWhere | LBrace => return None,
+            LBracket if prev == CallParen => return None,
             Arrow | KwIf if prev == RParen => {
                 // A parenthesized type before an arrow has no clause head.
                 if let Some(d) = head(&file.tokens[..i], file.tokens[i].kind == KwIf) {
-                    if file.declare(d, signature.take(), guarded).is_err() {
-                        return Err(file.tokens);
-                    }
+                    file.declare(d, signature.take(), guarded).ok()?;
                     guarded = file.tokens[i].kind == KwIf;
                 } else if file.tokens[i].kind == Arrow && signature.is_none() {
-                    return Err(file.tokens);
+                    return None;
                 }
             }
             _ => {}
         }
     }
     if signature.is_some() || file.defs.is_empty() && file.tokens.len() > 1 {
-        return Err(file.tokens);
+        return None;
     }
-    Ok(file)
+    Some(file)
 }
 
 // Walk back over the parameter list, including constructor patterns.
@@ -151,28 +138,52 @@ impl<'a> Index<'a> {
         first.through(self.tokens[end - 1].span()).text(self.source)
     }
 
-    pub(crate) fn parsed(
-        source: &'a str,
-        tokens: Vec<Token>,
-        base: usize,
-        module: &Module,
-    ) -> Result<Self, String> {
+    fn new(source: &'a str, tokens: &'a [Token], base: usize) -> Self {
         let mut file = Self {
             source,
-            tokens,
             base,
-            validated: true,
+            tokens: tokens.into(),
             ..Self::default()
         };
-        let count = module
-            .items
-            .iter()
-            .filter(|item| matches!(item, Item::Clause(_)))
-            .count();
-        file.names.reserve(count);
-        file.defs.reserve(count);
-        let mut continues = false;
+        file.names.reserve(tokens.len() / 16);
+        file.defs.reserve(tokens.len() / 16);
+        file
+    }
+
+    pub(crate) fn parsed(
+        source: &'a str,
+        tokens: &'a [Token],
+        base: usize,
+        module: Option<&Module>,
+        path: &Path,
+    ) -> Result<Self, String> {
+        let mut file = Self::new(source, tokens, base);
+        file.validated = true;
         let mut cursor = 0;
+        let mut result = Ok(());
+        let callbacks = source.contains('|');
+        let mut data = 0;
+        let mut visit = |m: &Module| {
+            if result.is_ok() {
+                result = file.add(m, &mut cursor, &mut data);
+                if callbacks && result.is_ok() && file.callbacks(m).is_none() {
+                    result = Err("too many lambda parameters".into());
+                }
+            }
+        };
+        if let Some(m) = module {
+            visit(m);
+        } else {
+            faun_syntax::parse_batches(source, tokens, visit)
+                .map_err(|errors| crate::modules::diagnostic(path, &errors))?;
+        }
+        result?;
+        Ok(file)
+    }
+
+    fn add(&mut self, module: &Module, cursor: &mut usize, data: &mut usize) -> Result<(), String> {
+        let source = self.source;
+        let mut continues = false;
         let mut items = module.items.iter();
         while let Some(&item) = items.next() {
             let (clause, sig) = match item {
@@ -191,7 +202,7 @@ impl<'a> Index<'a> {
                             open: false,
                             ..
                         } = module.tree[alias.ty]
-                        && file.record.is_none()
+                        && self.record.is_none()
                         && fields.len() <= 14
                     {
                         let fields = module.tree[fields]
@@ -203,7 +214,7 @@ impl<'a> Index<'a> {
                                 else {
                                     return None;
                                 };
-                                let t = file.scalar(name.text(source))?;
+                                let t = self.scalar(name.text(source))?;
                                 (arguments.is_empty()
                                     && matches!(
                                         t,
@@ -216,37 +227,37 @@ impl<'a> Index<'a> {
                             })
                             .collect::<Option<Vec<_>>>();
                         if let Some(fields) = fields {
-                            file.record = Some(alias.name.text(source));
-                            file.fields = fields;
+                            self.record = Some(alias.name.text(source));
+                            self.fields = fields;
                         }
                     }
                     if let Item::Data(decl) = item
-                        && file.data.is_none()
+                        && self.data.is_none()
                     {
+                        // Natural recognition requires exactly one data declaration in the file.
+                        *data += 1;
+                        self.natural = None;
                         if decl.methods.is_empty() {
-                            file.data = Data::read(source, &module.tree, decl).ok();
-                        } else {
-                            file.natural = peano::Natural::read(source, module);
+                            self.data = Data::read(source, &module.tree, decl).ok();
+                        } else if *data == 1 {
+                            self.natural = peano::Natural::read(source, &module.tree, decl);
                         }
                     }
                     continues = false;
                     continue;
                 }
             };
-            continues = file.clause(module, &mut cursor, clause, sig, continues)?;
+            continues = self.clause(module, cursor, clause, sig, continues)?;
             if continues
                 && let Some(&p) = module.tree[clause.patterns].first()
                 && matches!(module.tree[p], Pattern::List { .. })
-                && let Some(def) = file.defs.last_mut()
-                && file.tokens[def.start()].start == clause.span.start
+                && let Some(def) = self.defs.last_mut()
+                && self.tokens[def.start()].start == clause.span.start
             {
                 def.op = sequence::operation(source, &module.tree, sig, clause, items.as_slice());
             }
         }
-        if source.contains('|') {
-            file.callbacks(module).ok_or("too many lambda parameters")?;
-        }
-        Ok(file)
+        Ok(())
     }
 
     // A closed lambda passed as an argument can use the function work queue.
@@ -292,7 +303,7 @@ impl<'a> Index<'a> {
         let mut file = Self {
             base,
             source,
-            tokens,
+            tokens: tokens.into(),
             validated: true,
             defs: vec![def],
             ..Self::default()
@@ -428,8 +439,7 @@ impl<'a> Index<'a> {
     // Check syntax on uncalled bodies, leaving their types unconstrained.
     pub(super) fn check_unused(&self, visited: &[u32]) -> Option<()> {
         if !self.validated && visited[self.base..self.base + self.defs.len()].contains(&0) {
-            let (module, tokens) = faun_syntax::parse_with_tokens(self.source).ok()?;
-            Self::parsed(self.source, tokens, self.base, &module).ok()?;
+            Index::parsed(self.source, &self.tokens, self.base, None, Path::new("")).ok()?;
         }
         Some(())
     }

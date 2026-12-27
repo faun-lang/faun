@@ -14,9 +14,11 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]
 pub(super) struct Package<'a> {
+    strict: bool,
     paths: Vec<PathBuf>,
     sources: Vec<Cow<'a, str>>,
-    inputs: Vec<(Vec<Token>, Option<Module>)>,
+    tokens: Vec<Vec<Token>>,
+    modules: Vec<Option<Module>>,
     imports: Vec<(usize, usize, Name, Exposure)>,
     exports: Vec<(usize, Export)>,
 }
@@ -25,38 +27,41 @@ pub(super) fn syntax(path: &Path, source: &str) -> Result<(Module, Vec<Token>)> 
     faun_syntax::parse_with_tokens(source).map_err(|errors| diagnostic(path, &errors))
 }
 
-fn diagnostic(path: &Path, errors: &[faun_syntax::SyntaxError]) -> String {
+pub(super) fn diagnostic(path: &Path, errors: &[faun_syntax::SyntaxError]) -> String {
     let error = &errors[0];
     let pos = error.span.start;
     format!("{} at byte {pos}: {}", path.display(), error.message.text)
 }
 
 pub(super) fn load<'a>(root: &str, text: &'a str, strict: bool) -> Result<Package<'a>> {
-    let mut package = Package::default();
+    let mut package = Package {
+        strict,
+        ..Package::default()
+    };
     package.paths.push(PathBuf::from(root));
-    package.add(Cow::Borrowed(text), strict)?;
+    package.add(Cow::Borrowed(text))?;
     while package.sources.len() < package.paths.len() {
         let path = &package.paths[package.sources.len()];
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        package.add(Cow::Owned(text), strict)?;
+        package.add(Cow::Owned(text))?;
     }
     Ok(package)
 }
 
 impl<'a> Package<'a> {
-    fn add(&mut self, source: Cow<'a, str>, strict: bool) -> Result<()> {
+    fn add(&mut self, source: Cow<'a, str>) -> Result<()> {
         let id = self.sources.len();
-        let (tokens, module) =
-            if strict || source.contains(['"', '|', '{']) || source.contains("import") {
-                let (module, tokens) = syntax(&self.paths[id], &source)?;
-                self.link_names(id, &source, &module)?;
-                (tokens, Some(module))
-            } else {
-                let tokens = lex::lex(&source).map_err(|e| e.to_string())?;
-                (tokens, None)
-            };
+        let (tokens, module) = if source.contains("import") || source.contains("export") {
+            let (module, tokens) = syntax(&self.paths[id], &source)?;
+            self.link_names(id, &source, &module)?;
+            (tokens, Some(module))
+        } else {
+            let tokens = lex::lex(&source).map_err(|e| e.to_string())?;
+            (tokens, None)
+        };
         self.sources.push(source);
-        self.inputs.push((tokens, module));
+        self.tokens.push(tokens);
+        self.modules.push(module);
         Ok(())
     }
 
@@ -91,16 +96,23 @@ impl<'a> Package<'a> {
     pub(super) fn index(&mut self) -> Result<Vec<Index<'_>>> {
         let mut scopes = Vec::with_capacity(self.sources.len());
         let mut base = 0;
-        for (source, (tokens, module)) in self.sources.iter().zip(std::mem::take(&mut self.inputs))
+        for ((source, tokens), module) in self
+            .sources
+            .iter()
+            .zip(&self.tokens)
+            .zip(std::mem::take(&mut self.modules))
         {
-            let scope = if let Some(module) = module {
-                Index::parsed(source, tokens, base, &module)?
+            let fast = !self.strict && module.is_none() && !source.contains(['"', '|', '{']);
+            let scope = if fast && let Some(scope) = index(source, tokens, base) {
+                scope
             } else {
-                index(source, tokens, base).or_else(|tokens| {
-                    let (module, tokens) = faun_syntax::parse_tokens(source, tokens)
-                        .map_err(|errors| diagnostic(&self.paths[scopes.len()], &errors))?;
-                    Index::parsed(source, tokens, base, &module)
-                })?
+                Index::parsed(
+                    source,
+                    tokens,
+                    base,
+                    module.as_ref(),
+                    &self.paths[scopes.len()],
+                )?
             };
             base += scope.defs.len();
             scopes.push(scope);
@@ -171,9 +183,8 @@ fn validate_unused_syntax_before_emitting() {
 fn list_pattern_fallback_keeps_the_lexers_tokens() {
     let source = "first([]) -> 0 first([x, *]) -> x main!(h) -> h.exit!(1)";
     let mut package = load("test.fn", source, false).unwrap();
-    let (tokens, module) = &package.inputs[0];
-    assert!(module.is_none());
-    let original = tokens.as_ptr();
+    assert!(package.modules[0].is_none());
+    let original = package.tokens[0].as_ptr();
     let files = package.index().unwrap();
     assert_eq!(files[0].tokens.as_ptr(), original);
     assert_eq!(files[0].defs.len(), 2);

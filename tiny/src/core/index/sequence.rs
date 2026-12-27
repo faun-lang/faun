@@ -32,8 +32,8 @@ pub(super) fn operation(
 #[test]
 fn require_the_complete_traversal_and_matching_signature() {
     let operation = |text: &str| {
-        let (module, tokens) = faun_syntax::parse_with_tokens(text).unwrap();
-        let file = super::Index::parsed(text, tokens, 0, &module).unwrap();
+        let tokens = faun_syntax::lex::lex(text).unwrap();
+        let file = super::Index::parsed(text, &tokens, 0, None, std::path::Path::new("")).unwrap();
         file.defs[0].op
     };
     let body = "len([]) -> 0\nlen([_, *xs]) -> 1 + len(xs)";
