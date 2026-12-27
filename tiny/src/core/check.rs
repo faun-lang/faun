@@ -57,6 +57,7 @@ impl Types {
         self.empty.push(t);
         t
     }
+    #[inline]
     pub(super) fn root(&mut self, mut t: Ty) -> Ty {
         while t > LAST {
             let i = wide(t);
@@ -84,6 +85,9 @@ impl Types {
     }
 
     pub(super) fn unify(&mut self, a: Ty, b: Ty) -> Option<()> {
+        if a == b {
+            return Some(());
+        }
         let a = self.root(a);
         let b = self.root(b);
         if a != b {
@@ -143,6 +147,9 @@ impl Types {
     }
 
     pub(super) fn common(&mut self, a: Ty, b: Ty) -> Option<Ty> {
+        if a == b && a <= LAST {
+            return Some(a);
+        }
         let (a, b) = (self.root(a), self.root(b));
         if matches!((a, b), (EMPTY, WORDS..=RECORDS) | (WORDS..=RECORDS, EMPTY)) {
             return Some(a.min(b));
@@ -198,7 +205,9 @@ impl Types {
         } else if operand == NAT {
             (if op == Bin::Sub { Bin::NatSub } else { op }, NAT)
         } else {
-            self.unify(operand, INT)?;
+            if operand != INT {
+                self.unify(operand, INT)?;
+            }
             (op, INT)
         };
         let arithmetic = !matches!(

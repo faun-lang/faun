@@ -488,12 +488,14 @@ impl<'a> Front<'a, '_> {
                 self.ssa.value(a);
                 self.ssa.value(b);
             }
-            Arg::Callback(def) => {
-                if let Some((env, _)) = self.captures.get(def.index()) {
-                    for i in env.clone() {
-                        self.parameter(self.environment[wide(i)].1);
-                    }
-                }
+            Arg::Callback(def) => self.capture_parameters(def),
+        }
+    }
+
+    fn capture_parameters(&mut self, def: DefId) {
+        if let Some((env, _)) = self.captures.get(def.index()) {
+            for i in env.clone() {
+                self.parameter(self.environment[wide(i)].1);
             }
         }
     }
@@ -508,7 +510,7 @@ impl<'a> Front<'a, '_> {
         for i in inst.args() {
             self.parameter(self.args[i]);
         }
-        self.parameter(Arg::Callback(def));
+        self.capture_parameters(def);
         let arity = self.ssa.repr.len();
         self.ssa.arity = arity;
         self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
