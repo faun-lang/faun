@@ -31,7 +31,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             return None;
         }
         self.expect_method(ty::LIST, Op::Range)?;
-        let (bound, ty) = self.expr(0, next)?;
+        let (bound, ty) = self.expr(next)?;
         self.types.unify(ty, INT)?;
         self.take(RParen)?;
         Some((self.add(Expr::Range(bound)), RANGE))
@@ -79,7 +79,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             let name = self.take(Ident)?;
             self.take(Bar)?;
             self.frame.element = Some(name);
-            let body = self.expr(0, next);
+            let body = self.expr(next);
             self.frame.element = None;
             return body;
         }

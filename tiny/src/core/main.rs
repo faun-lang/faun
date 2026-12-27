@@ -274,7 +274,10 @@ fn checked(
             Ok((_, heads)) => &heads[file.base..file.base + file.defs.len()],
             Err(_) => &[],
         };
-        if heads.is_empty() || heads.contains(&0) {
+        if !heads.is_empty() && !heads.contains(&0) {
+            faun_syntax::validate_tokens(&file.tokens, file.source)
+                .map_err(|error| modules::diagnostic(path, &[error]))?;
+        } else {
             // Each end is the start of the next definition, including its signature.
             let mut start = 0;
             let checked = file.defs.iter().zip(heads).filter_map(|(def, &head)| {

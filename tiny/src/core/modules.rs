@@ -161,7 +161,7 @@ impl<'a> Package<'a> {
 #[test]
 fn validate_unused_syntax_before_emitting() {
     let source = "Row = {value: Nat} first([]) -> 0 first([x, *]) -> x main!(h) -> h.exit!(1)";
-    for mode in ["ssa", "demand"] {
+    for mode in ["demand", "ssa", "grammar"] {
         let build =
             |text: &str| crate::compile("test.fn", text, 1, mode, std::time::Instant::now());
         assert_eq!(build(source).unwrap().1, 1);
@@ -183,7 +183,7 @@ fn list_pattern_fallback_keeps_the_lexers_tokens() {
 
 #[test]
 fn validate_skipped_clauses_and_prioritize_syntax_errors() {
-    for mode in ["demand", "ssa"] {
+    for mode in ["demand", "ssa", "grammar"] {
         let compile =
             |source| crate::compile("test.fn", source, 1, mode, std::time::Instant::now());
         let duplicate = "f(x) if True then x else 0 f(y) -> y main!(h) -> h.exit!(1)";
@@ -199,7 +199,7 @@ fn grammar_matches_strict_on_reached_bodies() {
     let build = |mode, source: &str| {
         crate::compile("test.fn", source, 1, mode, std::time::Instant::now()).map(|out| out.0)
     };
-    let pattern = "f(True) -> 1 f(False) -> 0 main!(h) -> h.exit!(U8.wrap(f(True)))";
+    let pattern = "Tree : [Empty, Node(Tree, Tree)] f(True) -> 1 f(False) -> 0 main!(h) -> h.exit!(U8.wrap(f(True)))";
     assert_eq!(
         build("grammar", pattern).unwrap(),
         build("ssa", pattern).unwrap()

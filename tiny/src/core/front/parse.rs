@@ -65,7 +65,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     self.locals.push((name, Arg::Data(t), first + i));
                 }
             }
-            let body = self.expr(0, 128)?;
+            let body = self.expr(128)?;
             return (self.frame.at == d.end()).then_some(body);
         }
         if self.frame.file.tokens[d.start()].kind != Ident {
@@ -123,7 +123,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     fn body(&mut self, end: usize, limit: u16) -> Option<Value> {
         self.end_args()?;
         let result = if self.take(Arrow).is_some() {
-            self.expr(0, if DIRECT { 128 } else { 512 })?
+            self.expr(if DIRECT { 128 } else { 512 })?
         } else {
             self.guards(limit, end)?
         };
@@ -194,7 +194,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             Op::Exit => {
                 (self.take(TypeIdent)? == ty::U8).then_some(())?;
                 self.expect_method(ty::U8, Op::Wrap)?;
-                let v = self.expr(0, if DIRECT { 128 } else { 512 })?;
+                let v = self.expr(if DIRECT { 128 } else { 512 })?;
                 self.types.scalar(v.1)?;
                 self.end_args()?;
                 v
@@ -315,9 +315,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 if DIRECT {
                     self.bindings(next)?;
                 }
-                let mut v = self.expr(0, next)?;
+                let mut v = self.expr(next)?;
                 if DIRECT && self.take(Comma).is_some() {
-                    let b = self.expr(0, next)?;
+                    let b = self.expr(next)?;
                     v = self.pair(v, b)?;
                 }
                 self.locals.truncate(base);
@@ -328,8 +328,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         })
     }
 
-    pub(super) fn expr(&mut self, min: u8, limit: u16) -> Option<Value> {
-        faun_syntax::expression(&mut Reader::new(self, limit), min == 0).ok()
+    pub(super) fn expr(&mut self, limit: u16) -> Option<Value> {
+        faun_syntax::expression(&mut Reader::new(self, limit)?, true).ok()
     }
 
     fn operand(&mut self, next: u16) -> Option<Value> {
@@ -377,27 +377,31 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some((id, ty))
     }
 
+    fn branch(&mut self, limit: u16) -> Option<Value> {
+        faun_syntax::expression(&mut Reader::new(self, limit)?, false).ok()
+    }
+
     pub(super) fn guards(&mut self, limit: u16, end: usize) -> Option<Value> {
         let next = limit.checked_sub(1)?;
         self.take(KwIf)?;
-        let (test, ty) = self.expr(1, next)?;
+        let (test, ty) = self.branch(next)?;
         self.types.unify(ty, BOOL)?;
         if DIRECT && end == 0 && self.take(Kind::KwReturn).is_some() {
             let yes = self.start();
-            let result = self.expr(0, next)?;
+            let result = self.expr(next)?;
             let no = self.start();
             self.bindings(next)?;
-            let rest = self.expr(0, next)?;
+            let rest = self.expr(next)?;
             return self.join(test, yes, result, no, rest);
         }
         self.take(KwThen)?;
         let yes = self.start();
-        let a = self.expr(1, next)?;
+        let a = self.branch(next)?;
         let no = self.start();
         let b = if self.kind() == KwIf {
             self.guards(next, end)?
         } else if self.take(KwElse).is_some() {
-            self.expr(1, next)?
+            self.branch(next)?
         } else if self.frame.at < end {
             // The next clause binds its own names to the same parameters.
             self.take(Ident)?;
@@ -557,7 +561,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             self.inputs.extend(slot..slot + self.slots(arg));
             return Some(arg);
         }
-        let value = self.expr(0, next)?;
+        let value = self.expr(next)?;
         Some(self.pass(value))
     }
 
@@ -571,7 +575,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             && self.recognize
             && receiver.is_none()
         {
-            let v = self.expr(0, next)?;
+            let v = self.expr(next)?;
             if d.arity() > 1 {
                 self.take(Comma)?;
             }
@@ -675,7 +679,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 self.depth += 1;
                 let v = if lambda {
                     self.take(Bar)?;
-                    self.expr(0, next)?
+                    self.expr(next)?
                 } else {
                     self.body(d.end(), next)?
                 };
@@ -753,7 +757,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             if tag == ty::LIST {
                 return self.list(op, next);
             }
-            let a = self.expr(0, next)?;
+            let a = self.expr(next)?;
             self.end_args()?;
             if op == Op::Wrap && tag == ty::U8 {
                 return self.wrap_byte(a);
@@ -819,15 +823,15 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             ToNat | OfNat => (v, INT),
             Sqrt => (self.emit(Expr::Binary(Bin::Sqrt, v, v)), F64),
             Select => {
-                let a = self.expr(0, next)?;
+                let a = self.expr(next)?;
                 self.take(Comma)?;
-                let b = self.expr(0, next)?;
+                let b = self.expr(next)?;
                 let yes = self.start();
                 let no = self.start();
                 self.join(v, yes, a, no, b)?
             }
             op @ (Min | Max) => {
-                let (b, u) = self.expr(0, next)?;
+                let (b, u) = self.expr(next)?;
                 let cmp = if op == Max { Bin::Gt } else { Bin::Lt };
                 let (test, _) = self.types.binary(cmp, ty, u)?;
                 let cond = self.emit(Expr::Binary(test, v, b));
@@ -863,7 +867,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 continue;
             }
             let start = self.frame.at;
-            let (v, t) = self.expr(0, next)?;
+            let (v, t) = self.expr(next)?;
             self.types.unify(ty, t)?;
             if DIRECT
                 && ty == DATA
@@ -911,48 +915,49 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 // Parsing a right operand can emit extra blocks, for example in a & b.
 struct Reader<'r, 'a, 's, const DIRECT: bool> {
     front: &'r mut Front<'a, 's, DIRECT>,
-    limit: u16,
+    next: u16,
     remaining: u16,
     comparison: bool,
 }
 
 impl<'r, 'a, 's, const DIRECT: bool> Reader<'r, 'a, 's, DIRECT> {
-    fn new(front: &'r mut Front<'a, 's, DIRECT>, limit: u16) -> Self {
-        Self {
+    fn new(front: &'r mut Front<'a, 's, DIRECT>, limit: u16) -> Option<Self> {
+        let next = limit.checked_sub(1)?;
+        Some(Self {
             front,
-            limit,
-            remaining: limit.min(255),
+            next,
+            remaining: next.min(254),
             comparison: false,
-        }
+        })
     }
 }
 
 impl<const DIRECT: bool> ExpressionParser for Reader<'_, '_, '_, DIRECT> {
     type Value = Value;
     type Error = ();
+    #[inline]
     fn look(&self) -> Kind {
         self.front.kind()
     }
 
+    #[inline]
     fn operand(&mut self) -> Result<Value, ()> {
-        self.front
-            .operand(self.limit.checked_sub(1).ok_or(())?)
-            .ok_or(())
+        self.front.operand(self.next).ok_or(())
     }
 
+    #[inline]
     fn conditional(&mut self) -> Result<Value, ()> {
-        self.front
-            .guards(self.limit.checked_sub(1).ok_or(())?, 0)
-            .ok_or(())
+        self.front.guards(self.next, 0).ok_or(())
     }
 
     fn is_pattern(&mut self, _: Value) -> Result<Value, ()> {
         Err(())
     }
 
+    #[inline]
     fn combine(&mut self, left: Value, infix: Infix) -> Result<Value, ()> {
         use BinaryOp as B;
-        if self.remaining <= 1 {
+        if self.remaining == 0 {
             return Err(());
         }
         self.front.frame.at += 1;
@@ -984,7 +989,8 @@ impl<const DIRECT: bool> ExpressionParser for Reader<'_, '_, '_, DIRECT> {
         self.comparison = comparison;
         self.remaining -= 1;
         let f = &mut *self.front;
-        let rhs = |f: &mut Front<'_, '_, DIRECT>| infix.right(&mut Reader::new(f, self.limit - 1));
+        let rhs =
+            |f: &mut Front<'_, '_, DIRECT>| infix.right(&mut Reader::new(f, self.next).ok_or(())?);
         if matches!(op, Bin::And | Bin::Or) && !matches!(f.types.root(left.1), INT | U64) {
             f.types.unify(left.1, BOOL).ok_or(())?;
             let yes = f.start();

@@ -78,11 +78,7 @@ pub(crate) fn index<'a>(
     base: usize,
     path: &'a Path,
 ) -> Option<Index<'a>> {
-    use faun_syntax::lex::Kind::{Amp, Caret, Char, Decimal, KwReturn, Shl, Shr};
-    // Direction controls in comments also require a whole-file check.
-    if source.as_bytes().contains(&0xe2) {
-        return None;
-    }
+    use faun_syntax::lex::Kind::{Amp, Caret, KwReturn, Shl, Shr};
     let mut file = Index::new(source, tokens, base);
     file.unchecked = Some(path);
     let mut signature = None;
@@ -95,7 +91,7 @@ pub(crate) fn index<'a>(
             Colon if prev == Ident => signature = Some(i - 1),
             Colon if i != 1 => return None,
             Eq | KwExpect | KwWhere | LBrace | StrStart | Bar => return None,
-            KwReturn | Char | Decimal | Amp | Caret | Shl | Shr => return None,
+            KwReturn | Amp | Caret | Shl | Shr => return None,
             LBracket if prev == CallParen => return None,
             Arrow | KwIf if prev == RParen => {
                 // A parenthesized type before an arrow has no clause head.

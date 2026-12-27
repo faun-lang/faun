@@ -41,7 +41,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return Some((n, RANGE));
         }
         (op == Repeat).then_some(())?;
-        let (v, t) = self.expr(0, next)?;
+        let (v, t) = self.expr(next)?;
         self.take(Comma)?;
         let n = self.typed(INT, next)?;
         self.end_args()?;
@@ -92,7 +92,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let list = self.copy_list(v);
                 self.ssa.call(ARG_NAT + 21, &[list, i, j])
             } else {
-                let (x, u) = self.expr(0, next)?;
+                let (x, u) = self.expr(next)?;
                 (self.types.common(ty, u)? == ty).then_some(())?;
                 let list = self.copy_list(v);
                 self.ssa.call(ARG_NAT + 22, &[list, x])
@@ -134,7 +134,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             };
             self.end_args()?;
             self.expect_method(ty::RESULT, OkOr)?;
-            let (fallback, u) = self.expr(0, next)?;
+            let (fallback, u) = self.expr(next)?;
             if self.types.common(ty, u)? != ty {
                 return None;
             }
@@ -155,12 +155,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let mut other = None;
         let init = match op {
             Fold | Times | RunningFold | MapWithState => {
-                let x = self.expr(0, next)?;
+                let x = self.expr(next)?;
                 self.take(Comma)?;
                 x
             }
             Map2 => {
-                let (p, u) = self.expr(0, next)?;
+                let (p, u) = self.expr(next)?;
                 self.take(Comma)?;
                 let u = self.types.root(u);
                 if !matches!(u, WORDS..=LONGS) {
@@ -361,7 +361,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             let result = if dest.is_some() && self.kind() == faun_syntax::lex::Kind::LBrace {
                 self.record(next, dest)?
             } else {
-                self.expr(0, next)?
+                self.expr(next)?
             };
             self.locals.truncate(base);
             return Some(result);

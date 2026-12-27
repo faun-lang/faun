@@ -27,7 +27,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             if self.take(Colon).is_none() {
                 self.frame.at -= 1; // A shorthand field reads the local of the same name.
             }
-            let (v, t) = self.expr(0, next)?;
+            let (v, t) = self.expr(next)?;
             if !(fields[i].1 == U64 && t == INT) {
                 self.types.unify(fields[i].1, t)?;
             }

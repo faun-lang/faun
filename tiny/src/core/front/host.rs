@@ -58,7 +58,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                     self.write(&faun_syntax::literal::decode_text(text).ok()?);
                 } else {
                     self.take(InterpolationStart)?;
-                    let (v, t) = self.expr(0, 128)?;
+                    let (v, t) = self.expr(128)?;
                     if self.types.root(t) == F64 {
                         self.print_fixed(v)?;
                         self.take(InterpolationEnd)?;
@@ -115,7 +115,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     }
 
     pub(super) fn typed(&mut self, ty: Ty, next: u16) -> Option<usize> {
-        let (v, t) = self.expr(0, next)?;
+        let (v, t) = self.expr(next)?;
         self.types.unify(t, ty)?;
         Some(v)
     }

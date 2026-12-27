@@ -7,13 +7,13 @@ import sys
 
 stock, tiny = sys.argv[1:]
 here = Path(__file__).parent
-modes = ("front-ssa", "front-stream", "demand", "ssa")
+modes = ("front-ssa", "front-stream", "demand", "ssa", "grammar")
 
 
 def check(source, folder, cases, direct=True):
     images = []
     for mode in ("build", *modes):
-        if mode == "ssa" and not direct:
+        if mode in ("ssa", "grammar") and not direct:
             continue
         image = folder / mode
         compiler = stock if mode == "build" else tiny
@@ -36,6 +36,7 @@ def reject(source):
         p = run([tiny, mode, source, "-o", image], capture_output=True, timeout=5)
         assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, (source, mode, p)
         errors[mode] = p.stderr
+    assert errors["grammar"] == errors["ssa"], errors
     assert errors["front-stream"] == errors["demand"], errors
 
 

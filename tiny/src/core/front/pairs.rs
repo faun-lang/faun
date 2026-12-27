@@ -81,7 +81,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                 break;
             }
             self.frame.at += width + 1;
-            let value = self.expr(0, next)?;
+            let value = self.expr(next)?;
             let end = self.frame.at;
             self.frame.at = start;
             self.pattern(value)?;

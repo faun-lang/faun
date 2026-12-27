@@ -57,7 +57,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let mut values = vec![];
         let mut t = EMPTY;
         while self.kind() != RBracket && self.kind() != Star {
-            let (x, u) = self.expr(0, next)?;
+            let (x, u) = self.expr(next)?;
             let list = list_of(self.types.root(u))?;
             t = self.types.common(t, list)?;
             values.push(x);
@@ -66,7 +66,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
         }
         let tail = if self.take(Star).is_some() {
-            let v = self.expr(0, next)?;
+            let v = self.expr(next)?;
             let (v, u) = self.materialize(v);
             t = self.types.common(t, u)?;
             Some(v)
@@ -210,7 +210,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             }
         }
         let a = if self.take(Arrow).is_some() {
-            self.expr(0, 128)?
+            self.expr(128)?
         } else {
             self.guards(128, end)?
         };

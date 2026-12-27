@@ -72,6 +72,7 @@ pub fn expression<P: ExpressionParser>(p: &mut P, allow_if: bool) -> Result<P::V
     binary_from(p, left, None)
 }
 
+#[inline]
 fn binary_from<P: ExpressionParser>(
     p: &mut P,
     mut left: P::Value,

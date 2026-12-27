@@ -298,7 +298,14 @@ fn validate_module(
     validate_tokens(tokens, source)
 }
 
-fn validate_tokens(tokens: &[lex::Token], source: &str) -> Result<(), SyntaxError> {
+/// Check literal values and directional controls after reading the grammar.
+///
+/// # Errors
+/// Returns the first error in a literal or a comment.
+///
+/// # Panics
+/// Can panic if the tokens do not belong to this source.
+pub fn validate_tokens(tokens: &[lex::Token], source: &str) -> Result<(), SyntaxError> {
     reordered::validate(tokens, source)?;
     literal::validate(tokens, source)
 }
