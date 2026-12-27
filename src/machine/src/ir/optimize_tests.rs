@@ -4093,7 +4093,8 @@ fn shared_zero_tests_can_drop_the_saturating_difference() {
             let sum = b.binary(Binary::Add, x, y);
             b.ret(&[sum]);
         });
-        let held = super::prune::prune(simplified(&p));
+        p.bind_word(WordWidth::new(64)).unwrap();
+        let held = super::prune::prune(legalized(&p, 0, false));
         assert_eq!(returns(&held), returns(&p));
         assert_eq!(
             count(&held, |op| op.binary_inputs(Binary::Monus).is_some()),

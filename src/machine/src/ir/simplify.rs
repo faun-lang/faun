@@ -945,9 +945,9 @@ impl<'a> Wrote<'a> {
         let [index, bound] = self.op(test)?.compared(Relation::Less)?;
         // Taking low bits never makes a number larger. So the chosen value is
         // at most the index, and the bound is at most the length.
-        let answers_smaller = self.is_part(source, yes, index)
-            && self.kept_from(source, no) == self.kept_from(source, len);
-        (answers_smaller && self.is_part(source, bound, len)).then_some(BranchTest {
+        let answers_smaller = self.is_part(yes, index)
+            && self.definitions.kept_from(no) == self.definitions.kept_from(len);
+        (answers_smaller && self.is_part(bound, len)).then_some(BranchTest {
             condition: test,
             order: ArmOrder::Reversed,
         })
@@ -955,10 +955,10 @@ impl<'a> Wrote<'a> {
 
     /// Returns whether `part` is `whole` or was converted from it. The
     /// conversions may have kept only the low bits.
-    fn is_part(&self, source: &Program, mut part: ValueId, whole: ValueId) -> bool {
-        let whole = self.kept_from(source, whole);
+    fn is_part(&self, mut part: ValueId, whole: ValueId) -> bool {
+        let whole = self.definitions.kept_from(whole);
         loop {
-            part = self.kept_from(source, part);
+            part = self.definitions.kept_from(part);
             if part == whole {
                 return true;
             }
@@ -967,25 +967,6 @@ impl<'a> Wrote<'a> {
             };
             part = value;
         }
-    }
-
-    /// Follows conversions back from `value` for as long as they keep the
-    /// number.
-    fn kept_from(&self, source: &Program, mut value: ValueId) -> ValueId {
-        while let Some(Op::Convert { value: from }) = self.op(value)
-            && self.keeps(source, value)
-        {
-            value = from;
-        }
-        value
-    }
-
-    /// Returns whether the conversion that wrote `result` keeps the number.
-    fn keeps(&self, source: &Program, result: ValueId) -> bool {
-        source.fitted.contains(&result)
-            || source.class(result) == Class::Natural
-            || matches!(self.op(result), Some(Op::Convert { value })
-                if source.class(value).fits(source.class(result), source.word()))
     }
 
     /// Returns whether an arm's result `at` is `expected`, or `None` if that

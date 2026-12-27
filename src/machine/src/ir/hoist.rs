@@ -140,19 +140,6 @@ impl Written<'_> {
         true
     }
 
-    /// Split a nonwrapping addition into a base and a constant offset.
-    fn offset(&self, value: ValueId) -> Option<(ValueId, u64)> {
-        let class = self.wrote.source.class(value);
-        if !matches!(class, Class::Bounded(_)) || class.wraps() {
-            return None;
-        }
-        let [a, b] = self.wrote.op(value)?.binary_inputs(Binary::Add)?;
-        let number = |v| self.wrote.source.constant_value(v);
-        number(b)
-            .map(|n| (a, n))
-            .or_else(|| number(a).map(|n| (b, n)))
-    }
-
     /// The sums and differences that make `value` from one of `counts` and
     /// what is `steady`, the first first, where none of them can wrap.
     fn sums_past(
@@ -163,10 +150,9 @@ impl Written<'_> {
     ) -> Option<Vec<(Op, Vec<ValueId>)>> {
         let mut sums = Vec::new();
         while !counts.contains(&value) {
-            let class = self.wrote.source.class(value);
             let op = self.wrote.op(value)?;
             let (kind, [left, right]) = op.binary()?;
-            if !matches!(class, Class::Bounded(_)) || class.wraps() {
+            if !self.wrote.exact(value) {
                 return None;
             }
             let rest = match kind {
@@ -232,10 +218,7 @@ impl Plan {
         for (at, &param) in source.params(body).iter().enumerate() {
             if rounds.iter().any(|r| r[at] != param) {
                 changing.insert(param);
-                if rounds
-                    .iter()
-                    .all(|r| written.offset(r[at]) == Some((param, 1)))
-                {
+                if rounds.iter().all(|r| written.wrote.one_past(r[at], param)) {
                     counts.insert(param);
                 }
             }
@@ -380,7 +363,7 @@ impl<'a> Alike<'a> {
             }
             if let Some(mut first) = written.sums_past(left, counts, |value| self.holds(value)) {
                 first.push((*op, results.to_vec()));
-                let (base, offset) = written.offset(left).unwrap_or((left, 0));
+                let (base, offset) = written.wrote.offset(left).unwrap_or((left, 0));
                 positions.insert((base, offset, right), carried.len());
                 carried.push(Carried {
                     remainder: results[0],

@@ -157,7 +157,7 @@ impl Simplify<'_> {
         let sum = source.class(more);
         (sum == class || matches!(sum, Class::Bounded(_)) && !sum.wraps())
             && self.number(right) == Some(1)
-            && self.wrote.kept_from(source, left) == self.wrote.kept_from(source, total)
+            && self.wrote.definitions.kept_from(left) == self.wrote.definitions.kept_from(total)
     }
 }
 

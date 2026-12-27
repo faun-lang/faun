@@ -373,7 +373,7 @@ impl Simplify<'_> {
         let source = rebuild.source();
         let mut value = start;
         while self.other_uses[value.index()] == 0 {
-            let difference = self.wrote.kept_from(source, value);
+            let difference = self.wrote.definitions.kept_from(value);
             let Some((Binary::Sub, [from, by])) = self.wrote.op(difference).and_then(Op::binary)
             else {
                 break;
@@ -457,7 +457,8 @@ impl Simplify<'_> {
         };
         (self.number(right) == Some(0)
             && self.uses[condition.index()] == 1
-            && (self.uses[difference.index()] == 1 || self.other_uses[difference.index()] == 0)
+            // Earlier passes can still combine branches on a shared difference.
+            && (self.uses[difference.index()] == 1 || self.legalized && self.other_uses[difference.index()] == 0)
             && in_a_word(value)
             && in_a_word(bound))
         .then_some(BoundTest { value, bound })

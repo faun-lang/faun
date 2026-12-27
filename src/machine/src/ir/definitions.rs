@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU32;
 
-use super::{Class, Op, Program, Range, RegionId, ValueId};
+use super::{Binary, Class, Op, Program, Range, RegionId, ValueId};
 
 /// Counts from one, so that an `Option` of it also fits in four bytes. A
 /// parameter has no instruction and uses `None`.
@@ -83,6 +83,52 @@ impl<'a> Definitions<'a> {
     pub(super) fn op(&self, value: ValueId) -> Option<Op> {
         let id = self.writers[value.index()]?;
         Some(self.source.ops[id.index()])
+    }
+
+    /// Follow conversions back only while they preserve the number.
+    pub(super) fn kept_from(&self, mut value: ValueId) -> ValueId {
+        let p = self.source;
+        while let Some(Op::Convert { value: from }) = self.op(value)
+            && (p.fitted.contains(&value)
+                || p.class(value) == Class::Natural
+                || p.class(from).fits(p.class(value), p.word()))
+        {
+            value = from;
+        }
+        value
+    }
+
+    /// Returns whether the bounds of `value` prove that calculating it drops no
+    /// bits.
+    pub(super) fn exact(&self, value: ValueId) -> bool {
+        let class = self.source.class(value);
+        matches!(class, Class::Bounded(_)) && !class.wraps()
+    }
+
+    fn exact_sum(&self, value: ValueId) -> Option<[ValueId; 2]> {
+        self.exact(value).then_some(())?;
+        self.op(value)?.binary_inputs(Binary::Add)
+    }
+
+    pub(super) fn added_to(&self, sum: ValueId, base: ValueId) -> Option<ValueId> {
+        let base = self.kept_from(base);
+        match self.exact_sum(self.kept_from(sum))? {
+            [x, y] | [y, x] if self.kept_from(x) == base => Some(y),
+            _ => None,
+        }
+    }
+
+    pub(super) fn one_past(&self, next: ValueId, base: ValueId) -> bool {
+        self.offset(next) == Some((base, 1))
+    }
+
+    /// Split a nonwrapping addition into a base and a constant offset.
+    pub(super) fn offset(&self, value: ValueId) -> Option<(ValueId, u64)> {
+        let [a, b] = self.exact_sum(value)?;
+        let number = |v| self.source.constant_value(v);
+        number(b)
+            .map(|n| (a, n))
+            .or_else(|| number(a).map(|n| (b, n)))
     }
 
     /// Returns the position in the program of the instruction that writes

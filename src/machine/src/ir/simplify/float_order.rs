@@ -399,7 +399,7 @@ impl Wrote<'_> {
         truth: [bool; 3],
     ) -> Option<Rank> {
         let Some((Binary::Monus | Binary::Sub, [left, seen])) =
-            self.op(self.kept_from(source, negative))?.binary()
+            self.op(self.definitions.kept_from(negative))?.binary()
         else {
             return None;
         };
