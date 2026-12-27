@@ -680,7 +680,7 @@ pub(super) fn in_place(
 }
 
 pub(super) const SMALL_BYTES: u64 = 256;
-const SCALAR_BUFFERS: u64 = 3;
+const SCALAR_BUFFERS: u64 = 5;
 
 /// Defines `seq.small`, which gives short scalar sequences one of a few fixed
 /// buffers outside the heap, or a heap block if all of them are in use.
