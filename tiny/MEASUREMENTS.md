@@ -1,5 +1,97 @@
 # Native benchmark measurements
 
+## Register allocation and typed SSA
+
+At `6b043bce4` all **20 of 81** previously supported benchmark roots
+still compile. The allocator, four-byte types, one-byte layouts and
+tuned compiler each passed **368 output comparisons** on unchanged
+programs. The syntax results for 404 files matched `825f8aac6`.
+We used benchmarks `88f7d1bce`, a separate build of main `8035d5461`
+and locked Rust 1.99.1 release builds on Linux x86-64.
+
+### What each change cost
+
+For each input we shuffled the builds, discarded one trial and kept
+31 per compiler on one logical CPU. Each compile used a new process
+and output directory with a warm OS page cache. The real column gives
+the median of the 20 program medians. The pooled column uses all 620
+builds per compiler. The generated column gives the median of the ten
+ratios of workload medians to the starting compiler. Physical lines
+include tests in the core, assembly and build machinery.
+
+| Change | Revision | Real ms | Pooled ms | Generated | Lines | Compiler bytes |
+|---|---|---:|---:|---:|---:|---:|
+| Starting compiler | `825f8aac6` | 1.027 | 1.044 | 1.000 | 10,132 | 2,552,472 |
+| Backward register allocator | `6fdb2b354` | 1.020 | 1.029 | 1.060 | 10,464 | 2,560,648 |
+| Four-byte SSA types | `78a424580` | 1.018 | 1.036 | 1.081 | 10,564 | 2,566,560 |
+| One-byte layouts | `4d11a4703` | 1.026 | 1.049 | 1.127 | 10,606 | 2,567,976 |
+| Resolve before fusion | `24a1830ab` | 1.017 | 1.033 | 1.090 | 10,613 | 2,569,936 |
+| Test verifier | `397d56f8a` | 1.017 | 1.033 | 1.090 | 10,722 | 2,569,936 |
+| Tuned | `6b043bce4` | 1.018 | 1.026 | 1.063 | 10,743 | 2,570,080 |
+
+The verifier produced a byte-identical release compiler, so the two
+rows share the same run. It checks register classes across 48 local
+programs and all 20 roots. The port fixes a filtered double sum whose
+join had an integer accumulator and a tree builder that fusion could
+save with unresolved classes.
+
+The one-byte form saves three bytes per value in the dense array.
+Pending values also need an eight-byte entry until the end of the
+function. The change alone cost 2.7% on generated sources, comparing
+each workload with four-byte types. Median peak RSS ratios barely
+changed. The allocator accounted for most of the remaining time.
+We cut its temporary value records from 20 to 16 bytes, moved single
+arguments directly, shortened lookups within a module and skipped
+repeated type checks. The real programs were too small to show a
+consistent difference between these builds.
+
+In a separate shuffle with stock, nine trials per root gave **1.162 ms
+for tuned tiny, 1.186 ms for the starting compiler and 36.166 ms for
+stock**. Each stock build had a fresh cache directory. The 31-fold
+speed ratio applies to this subset of the language and benchmark suite.
+
+The median executable shrank from 5,688 to 4,072 bytes. We checked
+the first four images per root against the saved answer at check size,
+outside the build timer, and required all later tiny images to match
+byte for byte. Across three timed runs per program the median ratio of
+new to old execution time was 0.86. Matmul fell from 2.99 to 1.87 ms
+and Particles from 24.33 to 16.89 ms. Shortest Path went from 0.29 to
+0.37 ms. These short runs give only a rough indication of runtime.
+
+### Generated workloads
+
+Run [throughput.py](throughput.py) once with the defaults and once
+each with `--callbacks`, `--bindings` and `--lambdas`. We used 31 trials
+with the other builds passed as repeated `--baseline` arguments. Each
+image ran with its expected exit status. The table shows milliseconds
+and thousands of physical lines per second including signature lines.
+
+| Workload | Start | Allocator | Four bytes | One byte | Resolved | Tuned | kLOC/s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Scalar | 7.266 | 7.904 | 7.872 | 8.460 | 8.105 | 7.731 | 1060 |
+| Scalar with signatures | 7.988 | 8.506 | 8.545 | 8.977 | 8.922 | 8.640 | 1896 |
+| Tree | 10.691 | 11.093 | 11.536 | 11.659 | 11.346 | 11.228 | 1459 |
+| Tree with signatures | 11.307 | 11.861 | 12.065 | 12.234 | 12.192 | 11.663 | 2107 |
+| Named callbacks | 13.476 | 14.221 | 14.787 | 15.209 | 14.687 | 15.263 | 1073 |
+| Named callbacks with signatures | 14.539 | 15.219 | 15.735 | 16.147 | 15.371 | 15.197 | 1617 |
+| Local bindings | 10.552 | 10.996 | 11.370 | 12.025 | 11.386 | 11.122 | 737 |
+| Local bindings with signatures | 10.750 | 11.541 | 11.474 | 12.486 | 12.041 | 11.809 | 1387 |
+| Capturing lambdas | 8.658 | 9.584 | 10.226 | 10.012 | 9.450 | 9.345 | 877 |
+| Capturing lambdas with signatures | 9.084 | 9.687 | 10.151 | 10.217 | 9.902 | 9.647 | 1698 |
+
+The largest remaining regression was 13.3% on inferred named callbacks.
+The checker still reads a body per specialization and the allocator
+visits the code to locate constants before its backward walk. Local
+bindings remain the slowest workload per line.
+
+The differential suites also passed with the new allocator. An extra
+stress run checked 292 programs on 17 inputs each against stock,
+including register spills, pair returns, tail calls and wide arguments.
+[lists.py](lists.py) keeps two of these cases. The stress inputs kept
+integer intermediates within one machine word. Squaring 4,294,967,296
+as an `Int` still gives zero where stock prints 18,446,744,073,709,551,616.
+We did not run the full-size benchmark inputs in this comparison.
+
 ## Text, stdin and word operations
 
 At `db4b8e6ad`, **20 of 81 unchanged roots** compiled and passed

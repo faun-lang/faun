@@ -65,11 +65,21 @@ way.
 
 The checker carries a value number and a type together while reading
 an expression. It checks argument types, joins and recursive results.
-After lowering, a value number names one machine word. The SSA arrays
-hold no Faun type per instruction. Operations that need layout or
-ownership information carry it separately. For example, a record has
-a bitmap of pointer fields and the update pass needs to know which
-calls can return an alias of their input.
+Each SSA value names one machine word and indexes one byte in a
+parallel array. That byte distinguishes a word, a double, a pointer
+and a pointer to doubles. A pending value keeps its type variable in
+a separate list until the checker finishes the function. It resolves
+these entries before saving a builder for fusion. A record still carries
+a bitmap of pointer fields and the update pass tracks which calls can
+return an alias of their input.
+
+The [verifier](src/core/verify.rs) keeps the completed functions in
+tests so it can compare register classes across calls and both result
+slots. It also checks arithmetic, list reads and jumps. Run it on
+another source tree with
+`CASES=../benchmarks/programs cargo test --release --locked -p faun-tiny --bin tiny-core verify:: -- --nocapture`.
+It checks programs that compile. Use `benchmarks.py --census` to
+check coverage separately.
 
 ### Choosing which bodies to parse
 
@@ -364,8 +374,15 @@ analysis.
 For a pure unsigned recurrence whose step combines earlier values with
 wrapping arithmetic, the emitter can keep a bounded window of results
 in registers. Other functions use the ordinary call sequence.
-Floating point code uses scalar AVX instructions on a compiler host
-with AVX and SSE2 otherwise. Run the output on a compatible CPU.
+
+The [register allocator](src/core/native/homes.rs) walks each function
+backwards. At the last use it chooses a register from a mask of free
+registers or assigns a stack slot. At the definition it frees the
+register. A value used inside a loop but defined outside needs a
+register that stays free for the whole loop. Calls pass the first five
+words in general registers. The caller saves live general registers.
+Doubles use SSE2 and live in XMM registers within a function. Those
+that survive a Faun call get stack slots.
 
 `List.repeat` with a Boolean value allocates a byte per element until
 process exit. Reads support `size`, `get` compared with `Ok` and `count`
