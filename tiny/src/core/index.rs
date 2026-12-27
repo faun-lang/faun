@@ -8,7 +8,7 @@ use faun_syntax::lex::Kind::{
 };
 use faun_syntax::{
     Module,
-    ast::{Clause, Item, Pattern, SignatureDecl},
+    ast::{Clause, ExprKind, Item, Pattern, SignatureDecl},
     lex::Token,
 };
 use rustc_hash::FxHashMap;
@@ -184,7 +184,35 @@ impl<'a> Index<'a> {
             };
             continues = file.clause(module, &mut cursor, clause, sig, continues)?;
         }
+        if source.contains('|') {
+            file.callbacks(module);
+        }
         Ok(file)
+    }
+
+    // A closed lambda passed as an argument can use the function work queue.
+    // Index its validated span so specialization needs no delimiter scan.
+    fn callbacks(&mut self, module: &Module) {
+        let tree = &module.tree;
+        let mut stack = Vec::new();
+        for item in &module.items {
+            if let Item::Clause(c) = item {
+                stack.extend(tree.branches(c.results).flat_map(|b| b.exprs()));
+            }
+        }
+        while let Some(id) = stack.pop() {
+            tree.for_each_child(id, |child| stack.push(child));
+            if let ExprKind::Lambda(params, _) = tree[id].kind {
+                let at = |byte| self.tokens.partition_point(|t| t.start < byte);
+                let span = tree[id].span;
+                self.defs.push(Def {
+                    start: at(span.start),
+                    end: at(span.end),
+                    arity: params.len(),
+                    ..Def::default()
+                });
+            }
+        }
     }
 
     fn clause(

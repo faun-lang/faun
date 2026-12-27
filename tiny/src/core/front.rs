@@ -68,7 +68,6 @@ struct Front<'a, 's, const DIRECT: bool> {
     frame: Frame<'a>,
     locals: Vec<(&'a str, Arg, usize)>,
     types: Types,
-    lambdas: Vec<(&'a Index<'a>, Def)>,
     heads: Vec<usize>, // first instance + 1, zero if unreachable
     extra: FxHashMap<usize, FxHashMap<Vec<Arg>, usize>>,
     args: Vec<Arg>,
@@ -104,7 +103,6 @@ pub(super) fn check<const DIRECT: bool>(
         frame: Frame::new(file, 0, 0, 0, 0),
         locals: vec![],
         types: Types::new(),
-        lambdas: vec![],
         heads: vec![0; n],
         extra: FxHashMap::default(),
         args: Vec::with_capacity(n),
@@ -168,9 +166,6 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     #[inline]
     fn definition(&self, def: usize) -> (&'a Index<'a>, Def) {
-        if !self.lambdas.is_empty() && def >= self.heads.len() - self.lambdas.len() {
-            return self.lambdas[def - (self.heads.len() - self.lambdas.len())];
-        }
         let file = match self.files {
             [only] => only,
             files => &files[files.partition_point(|f| f.base <= def) - 1],

@@ -48,7 +48,7 @@ pub(super) fn load<'a>(root: &str, text: &'a str, strict: bool) -> Result<Packag
 impl<'a> Package<'a> {
     fn add(&mut self, source: Cow<'a, str>, strict: bool) -> Result<()> {
         let id = self.sources.len();
-        let (tokens, module) = if strict || source.contains('"') {
+        let (tokens, module) = if strict || source.contains(['"', '|']) {
             let (module, tokens) = syntax(&self.paths[id], &source)?;
             self.link_names(id, &source, &module)?;
             (tokens, Some(module))

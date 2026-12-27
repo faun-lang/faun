@@ -493,7 +493,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     #[inline]
     fn argument(&mut self, next: u16, values: &mut Vec<usize>) -> Option<Arg> {
         if DIRECT && self.kind() == Bar {
-            return self.lambda();
+            let file = self.frame.file;
+            let id = file.defs.iter().rposition(|d| d.start == self.frame.at)?;
+            self.frame.at = file.defs[id].end;
+            return Some(Arg::Callback(file.base + id));
         }
         let f = &self.frame;
         if self.kind() == Ident
@@ -510,49 +513,6 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         }
         values.push(v);
         Some(Arg::Data(self.types.root(t)))
-    }
-
-    // A closed callback gets the same specialization key as a named function.
-    fn lambda(&mut self) -> Option<Arg> {
-        let start = self.frame.at;
-        self.take(Bar)?;
-        let mut arity = 0;
-        loop {
-            self.take(Ident).or_else(|| self.take(Wild))?;
-            arity += 1;
-            if self.take(Comma).is_none() {
-                break;
-            }
-        }
-        self.take(Bar)?;
-        let mut depth = 0;
-        loop {
-            match self.kind() {
-                RParen | Comma if depth == 0 => break,
-                CallParen | LParen => depth += 1,
-                RParen => depth -= 1,
-                Kind::Eof | Bar | LBracket | Kind::LBrace => return None,
-                _ => {}
-            }
-            self.frame.at += 1;
-        }
-        let file = self.frame.file;
-        if let Some(i) = self
-            .lambdas
-            .iter()
-            .position(|(f, d)| f.base == file.base && d.start == start)
-        {
-            return Some(Arg::Callback(self.heads.len() - self.lambdas.len() + i));
-        }
-        let def = Def {
-            start,
-            arity,
-            end: self.frame.at,
-            ..Def::default()
-        };
-        self.lambdas.push((file, def));
-        self.heads.push(0);
-        Some(Arg::Callback(self.heads.len() - 1))
     }
 
     fn call(&mut self, def: usize, next: u16) -> Option<Value> {
