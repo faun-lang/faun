@@ -73,46 +73,43 @@ struct Lexer<'a> {
 
 impl Lexer<'_> {
     fn run(mut self) -> Vec<Token> {
-        loop {
-            self.skip_space();
+        while let Some(first) = self.byte(0) {
             let start = self.at;
-            let Some(first) = self.byte(0) else {
-                self.push(Kind::Eof, start);
-                return self.tokens;
-            };
-            match first {
-                b'"' | b'{' | b'#' if self.in_interpolation => self.nested(first),
+            let kind = match first {
+                b' ' | b'\t' | b'\n' | b'\r' => {
+                    self.at += 1;
+                    continue;
+                }
+                b'"' | b'{' | b'#' if self.in_interpolation => {
+                    self.nested(first);
+                    continue;
+                }
+                b'#' => {
+                    self.eat_while(is_in_line);
+                    continue;
+                }
                 b'"' => {
                     self.at += 1;
                     self.push(Kind::StrStart, start);
                     self.string();
+                    continue;
                 }
                 b'}' if self.holds(Context::Interpolation) => {
                     self.at += 1;
                     self.push(Kind::InterpolationEnd, start);
                     self.in_interpolation = false;
                     self.string();
+                    continue;
                 }
-                _ => {
-                    let kind = self.token(first);
-                    self.push(kind, start);
-                }
-            }
+                b'\'' => self.character(),
+                b'0'..=b'9' => self.number(),
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.word(first),
+                _ => self.punctuation(first),
+            };
+            self.push(kind, start);
         }
-    }
-
-    /// Reads a token that begins with `first` and isn't part of a string.
-    fn token(&mut self, first: u8) -> Kind {
-        match first {
-            b'\'' => self.character(),
-            b'0'..=b'9' => self.number(),
-            b'a'..=b'z' | b'_' => self.word(),
-            b'A'..=b'Z' => {
-                self.eat_while(is_word_byte);
-                Kind::TypeIdent
-            }
-            _ => self.punctuation(first),
-        }
+        self.push(Kind::Eof, self.at);
+        self.tokens
     }
 
     /// Whether `rule` holds at the next byte.
@@ -157,18 +154,6 @@ impl Lexer<'_> {
         let next = self.source[self.at..].chars().next();
         self.at += next.map_or(0, char::len_utf8);
         next.is_some()
-    }
-
-    fn skip_space(&mut self) {
-        while let Some(byte) = self.byte(0) {
-            match byte {
-                b' ' | b'\t' | b'\n' | b'\r' => self.at += 1,
-                b'#' if !self.in_interpolation => {
-                    self.eat_while(is_in_line);
-                }
-                _ => return,
-            }
-        }
     }
 
     /// Reads a `"`, `{` or `#` in an interpolation, which can't contain one. A
@@ -306,11 +291,15 @@ impl Lexer<'_> {
         kind
     }
 
-    /// Reads a keyword, or a name that begins with a lowercase letter or `_`.
+    /// Reads a keyword, a name or a type identifier.
     #[inline]
-    fn word(&mut self) -> Kind {
+    fn word(&mut self, first: u8) -> Kind {
         let start = self.at;
+        self.at += 1;
         self.eat_while(is_word_byte);
+        if first.is_ascii_uppercase() {
+            return Kind::TypeIdent;
+        }
         match &self.source.as_bytes()[start..self.at] {
             b"_" => Kind::Wild,
             b"if" => Kind::KwIf,

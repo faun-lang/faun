@@ -170,6 +170,18 @@ impl Index<PatternId> for Tree {
 }
 
 impl Tree {
+    /// Estimate common node counts from the token count, including punctuation.
+    pub(crate) fn for_tokens(count: usize) -> Self {
+        Self {
+            exprs: Vec::with_capacity(count / 2),
+            expr_runs: Vec::with_capacity(count / 6),
+            patterns: Vec::with_capacity(count / 16),
+            statements: Vec::with_capacity(count / 32),
+            types: Vec::with_capacity(count / 16),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn blocks(&self) -> impl Iterator<Item = Run<Statement>> + '_ {
         self.exprs.iter().filter_map(|expr| match expr.kind {
             ExprKind::Block(lines) => Some(lines),

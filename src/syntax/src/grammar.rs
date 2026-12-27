@@ -49,6 +49,8 @@ type Parsed<T> = Result<T, SyntaxError>;
 pub const DEEPEST: u32 = 1000;
 
 pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
+    // Limit the initial allocation even if a large file fails on its first line.
+    let count = tokens.len().min(32_768);
     let mut parser = Parser {
         tokens,
         source,
@@ -57,12 +59,12 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
         current: tokens[0],
         expected: Vec::new(),
         errors: Vec::new(),
-        tree: Tree::default(),
+        tree: Tree::for_tokens(count),
         stacks: Stacks::default(),
         joints: Joints::default(),
         depth: Depth::default(),
     };
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(count / 32);
     let mut builder = ItemBuilder::new(source);
     parser.lines(Enclosing::File, |parser, read| {
         items.push(builder.item(&mut parser.tree, read));
@@ -290,6 +292,7 @@ impl Parser<'_> {
     }
 
     /// Returns the error for a next token that can't be there.
+    #[cold]
     fn fail(&self) -> SyntaxError {
         self.unexpected().error()
     }

@@ -24,6 +24,7 @@ impl Parser<'_> {
         })
     }
 
+    #[cold]
     fn unconditional_return(&self) -> SyntaxError {
         let before = self
             .at
@@ -270,7 +271,9 @@ impl Parser<'_> {
             _ => {}
         }
         let member = self.any_name()?;
-        self.not_an_exponent(before, value, member)?;
+        if before == Kind::Number {
+            self.not_an_exponent(value, member)?;
+        }
         let start = self.tree[value].span;
         if self.peek() != Kind::CallParen {
             return Ok(self.add(
@@ -293,16 +296,12 @@ impl Parser<'_> {
     }
 
     /// Rejects `1.e5`, which is read as the member `e5` of `1`.
-    fn not_an_exponent(&self, before: Kind, value: ExprId, member: Token) -> Parsed<()> {
+    fn not_an_exponent(&self, value: ExprId, member: Token) -> Parsed<()> {
         let digits = member.text(self.source).strip_prefix(['e', 'E']);
         let is_exponent = digits
             .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
         let Expr { span, kind } = self.tree[value];
-        if !is_exponent
-            || before != Kind::Number
-            || !matches!(kind, ExprKind::Number(_))
-            || span.end + 1 != member.start
-        {
+        if !is_exponent || !matches!(kind, ExprKind::Number(_)) || span.end + 1 != member.start {
             return Ok(());
         }
         let whole = span.text(self.source);
