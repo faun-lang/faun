@@ -810,16 +810,7 @@ impl<'a> Front<'a, '_> {
         }
 
         let (id, t) = self.instance(def, args)?;
-        // A recursive match can refer to thousands of independent readers.
-        // Keep those queued. Only wrappers need the child's summary now.
-        let summarize = self.fuse
-            && self.depth < 32
-            && self
-                .definition(self.instances[self.frame.id].def)
-                .1
-                .second()
-                == 0;
-        if (force || summarize) && self.instances[id].state & STARTED == 0 {
+        if force && self.instances[id].state & STARTED == 0 {
             self.force(id)?;
         }
         // Inline short numeric callbacks while a loop exit is still open.

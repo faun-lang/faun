@@ -35,9 +35,8 @@ unused syntax and skips type checking unreachable definitions.
 3. The checker reads the tokens of each reachable body and emits SSA.
    A failed guard can continue into the next clause, which binds its own
    names to the same arguments. Branches pass values to a join.
-4. As the checker reads a list pipeline it builds one SSA loop. Before
-   inserting ownership operations it can also summarize a recursive
-   function or rewrite calls using summaries of its callees.
+4. As the checker reads a list pipeline it builds one SSA loop. It
+   inserts ownership operations once the body is complete.
 5. The compiler emits each function into a private ELF image and reuses
    the SSA storage. It finishes any outstanding type checks, patches
    calls and writes the executable.
@@ -173,7 +172,7 @@ arithmetic wraps at 64 bits. Full Faun can give different numeric results.
 
 One recursive type may have an empty tag and a tag with one to three
 integer or recursive fields. Direct checking supports two-clause matches
-on the first parameter. Some recursive readers need callee summaries. General packages, effects, escaping lambdas and
+on the first parameter. General packages, effects, escaping lambdas and
 general patterns still require the stock compiler.
 
 ### Library facts and user definitions
@@ -557,26 +556,6 @@ a unique cell transfers its children. Opening a shared one retains them.
 The free list recycles cells until exit. The runtime traps on an invalid
 count or a nonzero live cell count at exit.
 
-[Tree summaries](src/core/front/tree.rs) inspect the completed SSA
-of small functions while a caller waits for their result. The matcher
-checks the branches, the arguments of recursive calls and the operations
-on their results. It limits the search to 64 values and checks for unused
-computations before replacing a traversal. A uniform tree and an additive
-reader can become a loop over depths. A reader of a partly shared binary
-tree can compare the child pointers and visit identical children once.
-
-[Irregular folds](src/core/front/reduce.rs) can specialize a builder for a
-reader at the entry point. The compiler keeps copies of eligible builders
-with at most 24 values and 16 blocks. It replaces constructors with the
-reader's combining operation and redirects recursive calls to the new
-specialization. It assigns the new function numbers after draining the
-ordinary work queue. A plan with more than 16 specializations is abandoned
-before any of them are emitted. A partial traversal can still compute an
-ignored child.
-
-An unrecognized producer and reader use the ordinary heap path. Previously
-emitted machine code can remain in the executable after fusion.
-
 With a release build of stock Faun, Python 3 and a C compiler for the
 process timer, run from the repository root on Linux x86-64.
 
@@ -585,16 +564,13 @@ out=$(mktemp -d)
 stock=target/release/faun
 tiny=target/release/tiny-core
 python3 tiny/adt.py "$stock" "$tiny" "$out/default" --runs 33
-TINY_MATERIALIZE=1 python3 tiny/adt.py "$stock" "$tiny" "$out/heap" --tiny-only --runs 13
 python3 tiny/adt.py "$stock" "$tiny" "$out/scale" --tiny-only --levels 13 --runs 27
 ```
 
 Use `--runs 0` for correctness checks. The harness rotates order on a
 single CPU, runs fresh compiler processes with new source paths, comments,
 cache directories and outputs, and checks exit status and output streams.
-Setting `TINY_MATERIALIZE` disables tree summaries, structural fusion and
-the reader sharing rewrite. Repeated constructor arguments can still
-share a child. SSA ownership analysis remains active.
+Repeated constructor arguments can share a child.
 
 ## Checking signatures and scheduling work
 
@@ -614,11 +590,7 @@ Checking identities across joins and arbitrary helper calls is incomplete.
 
 A use that needs a concrete representation can suspend its caller and
 check the callee immediately. Examples include calling a method on an
-inferred list and passing a call result to a specialization. To obtain
-recursive summaries the checker also follows calls from wrappers up to
-32 levels deep. Calls inside recursive matches normally stay queued.
-Those readers can be emitted without looking for a summary when there
-is no waiting caller.
+inferred list and passing a call result to a specialization.
 
 To measure single-threaded throughput, run the following on Linux. The
 harness uses a fresh process and output path for each build. It checks

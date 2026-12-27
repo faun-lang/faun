@@ -1,5 +1,5 @@
 //! One token parser. Ordinary calls queue their bodies and emit SSA immediately.
-//! Fusion needs callee summaries, so it finishes callees before their callers.
+//! A caller finishes a callee first when its result picks a representation.
 mod data;
 mod flags;
 mod host;
@@ -10,11 +10,9 @@ mod parse;
 mod patterns;
 mod peano;
 mod records;
-mod reduce;
-mod tree;
 mod update;
 
-use super::check::{BOOL, DATA, INT, LAST, NAT, PAIR, Types};
+use super::check::{BOOL, DATA, INT, LAST, PAIR, Types};
 use super::index::{Def, DefId, Index, Type};
 use super::{Bin, Ssa};
 use crate::{check::Ty, wide};
@@ -98,7 +96,6 @@ struct Front<'a, 's> {
     instances: Vec<Instance>,
     depth: usize,
     data: Option<Data<'a>>,
-    fuse: bool,
     recognize: bool,
     constants: u16,
     initializing: bool,
@@ -111,9 +108,7 @@ struct Front<'a, 's> {
     pairs: Vec<(Value, Value)>,
     results: FxHashMap<usize, (Ty, Ty)>,
     bounds: FxHashMap<usize, Length>, // numeric list SSA value to its length
-    facts: Vec<Option<tree::Fact>>,
     lengths: Vec<Option<Length>>,
-    folds: reduce::Folds,
     ssa: Ssa,
     sink: Sink<'s>,
 }
@@ -154,11 +149,8 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         pairs: vec![],
         results: FxHashMap::default(),
         bounds: FxHashMap::default(),
-        fuse: recognize && data.is_some() && std::env::var_os("TINY_MATERIALIZE").is_none(),
         recognize,
-        facts: vec![],
         lengths: vec![],
-        folds: reduce::Folds::default(),
         ssa: Ssa::default(),
         sink,
     };
@@ -196,22 +188,14 @@ impl<'a> Front<'a, '_> {
 
     fn run(&mut self, entry: DefId) -> Option<()> {
         self.instance(entry, &[])?;
-        self.function(0)?;
-        if !self.fuse {
-            self.drain()?;
-        }
-        self.types.finish()
-    }
-
-    fn drain(&mut self) -> Option<()> {
-        let mut id = 1;
+        let mut id = 0;
         while id < self.instances.len() {
             if self.instances[id].state & STARTED == 0 {
                 self.function(id)?;
             }
             id += 1;
         }
-        Some(())
+        self.types.finish()
     }
 
     #[inline]
@@ -544,15 +528,7 @@ impl<'a> Front<'a, '_> {
         {
             self.check_callbacks(id, body, file.signature(d)?)?;
         }
-        if self.fuse && id == 0 {
-            // Finish all reachable instances before assigning IDs to fused builders.
-            let entry = std::mem::take(&mut self.ssa);
-            let flags = std::mem::take(&mut self.flags);
-            self.drain()?;
-            self.ssa = entry;
-            self.flags = flags;
-        }
-        // Fusion can clone the builder. Resolve its register classes first.
+        // A later line can decide a type.
         for &(v, t) in self.ssa.open.iter().rev() {
             let slot = &mut self.ssa.repr[wide(v)];
             if *slot == crate::Repr::Pending {
@@ -560,27 +536,6 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.summarize_length(id, (body, ty));
-        // Only a suspended caller can use the summary of this body.
-        if self.fuse
-            && (id == 0 || self.depth != 0)
-            && matches!(self.ssa.blocks.last()?.end, crate::End::Return(_))
-        {
-            let new = if id == 0 {
-                self.fuse(body).or_else(|| self.reduce(body))
-            } else {
-                if let Some(fact) = self.fact(id, arity, body) {
-                    if self.facts.len() <= id {
-                        self.facts.resize(id + 1, None);
-                    }
-                    self.facts[id] = Some(fact);
-                }
-                self.summarize(id, body, owned, arity);
-                self.share(id, body).or_else(|| self.fuse(body))
-            };
-            if let Some(v) = new {
-                self.ssa.finish(crate::End::Return(v));
-            }
-        }
         if owned != 0 {
             crate::lower::owned::insert(&mut self.ssa, owned, pattern);
         }

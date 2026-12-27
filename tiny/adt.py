@@ -9,7 +9,6 @@ import os
 import subprocess
 from functools import cache
 from pathlib import Path
-from unittest.mock import patch
 from statistics import median
 from tempfile import TemporaryDirectory
 
@@ -188,10 +187,8 @@ def check(args, writer):
         name, text = source.stem, source.read_text()
         with TemporaryDirectory() as work:
             images = {m: compile_one(args, m, text, Path(work) / m)[0] for m in args.modes}
-            with patch.dict(os.environ, TINY_MATERIALIZE="1"):
-                plain = compile_one(args, "demand", text, Path(work) / "plain")[0]
             for count in (1, 2, 3, 4, 7, 9):
-                for image in (*images.values(), plain):
+                for image in images.values():
                     measure(args, [image] + ["x"] * (count - 1), expected(name, count))
             print(name, "ok", flush=True)
             if name in heavy:
