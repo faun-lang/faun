@@ -15,12 +15,95 @@ use faun_diagnostics::syntax::conditions::{self, NestedIf};
 use faun_diagnostics::syntax::expressions::{self, RangeEnd, SectionLambda};
 use faun_diagnostics::syntax::literals::{self, Padding};
 
+/// A consumer of the expression grammar. The right operand is a continuation
+/// so a short-circuit operator can open a block before reading it.
+pub trait ExpressionParser: Sized {
+    type Value;
+    type Error;
+    fn look(&self) -> Kind;
+    fn operand(&mut self) -> Result<Self::Value, Self::Error>;
+    fn conditional(&mut self) -> Result<Self::Value, Self::Error>;
+    fn is_pattern(&mut self, left: Self::Value) -> Result<Self::Value, Self::Error>;
+    fn combine(
+        &mut self,
+        left: Self::Value,
+        op: BinaryOp,
+        right: impl FnOnce(&mut Self) -> Result<Self::Value, Self::Error>,
+    ) -> Result<Self::Value, Self::Error>;
+}
+
+/// Parses one expression. A condition or a branch needs parentheses around a nested `if`.
+#[inline]
+pub fn expression<P: ExpressionParser>(p: &mut P, allow_if: bool) -> Result<P::Value, P::Error> {
+    if allow_if && p.look() == Kind::KwIf {
+        return p.conditional();
+    }
+    let left = p.operand()?;
+    binary_from(p, left, None)
+}
+
+fn binary_from<P: ExpressionParser>(
+    p: &mut P,
+    mut left: P::Value,
+    looser: Option<Level>,
+) -> Result<P::Value, P::Error> {
+    loop {
+        if p.look() == Kind::KwIs && Some(Level::Is) > looser {
+            left = p.is_pattern(left)?;
+            continue;
+        }
+        let Some((op, precedence)) = infix(p.look()).filter(|&(_, level)| Some(level) > looser)
+        else {
+            return Ok(left);
+        };
+        left = p.combine(left, op, |parser| {
+            let value = parser.operand()?;
+            // Leave an adjacent & or + for the diagnostic about missing parentheses.
+            match op {
+                BinaryOp::Xor => binary_from(parser, value, Some(Level::And)),
+                BinaryOp::ShiftLeft | BinaryOp::ShiftRight => Ok(value),
+                _ => binary_from(parser, value, Some(precedence)),
+            }
+        })?;
+    }
+}
+
+impl ExpressionParser for Parser<'_> {
+    type Value = ExprId;
+    type Error = SyntaxError;
+    fn look(&self) -> Kind {
+        self.peek()
+    }
+    fn operand(&mut self) -> Parsed<ExprId> {
+        self.operand()
+    }
+    fn conditional(&mut self) -> Parsed<ExprId> {
+        self.if_()
+    }
+    fn is_pattern(&mut self, left: ExprId) -> Parsed<ExprId> {
+        self.is(left)
+    }
+
+    fn combine(
+        &mut self,
+        left: ExprId,
+        op: BinaryOp,
+        right: impl FnOnce(&mut Self) -> Parsed<ExprId>,
+    ) -> Parsed<ExprId> {
+        self.wrap()?;
+        self.bump();
+        let right = self.nested(right)?;
+        self.ordered(left, op, right)?;
+        let span = self.tree[left].span.through(self.tree[right].span);
+        Ok(self.add(span, ExprKind::Binary { op, left, right }))
+    }
+}
+
 impl Parser<'_> {
     pub(super) fn expr(&mut self) -> Parsed<ExprId> {
         self.nested(|parser| match parser.peek() {
-            Kind::KwIf => parser.if_(),
             Kind::KwReturn => Err(parser.unconditional_return()),
-            _ => parser.binary(None),
+            _ => expression(parser, true),
         })
     }
 
@@ -54,39 +137,6 @@ impl Parser<'_> {
             && self.tokens[self.line..self.at]
                 .windows(2)
                 .any(|pair| pair[0].kind == Kind::Arrow && pair[1].kind == Kind::KwIf)
-    }
-
-    /// Parses an operand and the operators after it that bind tighter than
-    /// `looser`. `None` allows every operator.
-    fn binary(&mut self, looser: Option<Level>) -> Parsed<ExprId> {
-        let left = self.operand()?;
-        self.binary_from(left, looser)
-    }
-
-    fn binary_from(&mut self, mut left: ExprId, looser: Option<Level>) -> Parsed<ExprId> {
-        loop {
-            if self.peek() == Kind::KwIs && Some(Level::Is) > looser {
-                left = self.is(left)?;
-                continue;
-            }
-            let Some((op, precedence)) =
-                infix(self.peek()).filter(|&(_, level)| Some(level) > looser)
-            else {
-                return Ok(left);
-            };
-            self.wrap()?;
-            self.bump();
-            let right = self.nested(|parser| match op {
-                // Stop before `&` in `a ^ b & c` and before `+` in `a << b + c`
-                // so the next iteration reports the missing parentheses.
-                BinaryOp::Xor => parser.binary(Some(Level::And)),
-                BinaryOp::ShiftLeft | BinaryOp::ShiftRight => parser.operand(),
-                _ => parser.binary(Some(precedence)),
-            })?;
-            self.ordered(left, op, right)?;
-            let span = self.tree[left].span.through(self.tree[right].span);
-            left = self.add(span, ExprKind::Binary { op, left, right });
-        }
     }
 
     /// Rejects `left op right` if it needs parentheses, as `a ^ b & c` does.
@@ -433,7 +483,7 @@ impl Parser<'_> {
         let body = self.postfix(member)?;
         if level(self.peek()).is_some() {
             let operator = self.current;
-            let whole = self.binary_from(body, None).ok();
+            let whole = binary_from(self, body, None).ok();
             return Err(self.operator_after_section(operator, whole));
         }
         let span = dot.span().through(self.tree[body].span);

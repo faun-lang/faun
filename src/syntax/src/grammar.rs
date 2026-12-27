@@ -20,6 +20,7 @@ mod conditions;
 mod definitions;
 mod directives;
 mod expressions;
+pub use expressions::{ExpressionParser, expression};
 pub(super) mod operators;
 mod recovery;
 mod types;
