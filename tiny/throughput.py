@@ -73,9 +73,9 @@ def compare(args, writer, name, workload, parameter):
     lines = len(text.splitlines())
     images = {}
     modes = [("demand", args)]
-    if args.baseline:
-        baseline = argparse.Namespace(timer=args.timer, tiny=args.baseline)
-        modes.append(("base-demand", baseline))
+    for i, path in enumerate(args.baseline, 1):
+        label = "base-demand" if i == 1 else f"base{i}-demand"
+        modes.append((label, argparse.Namespace(timer=args.timer, tiny=path)))
     rng = Random(174)
     for kind, source in (("inferred", text), ("declared", annotate(text, parameter))):
         samples = {mode: [] for mode, _ in modes}
@@ -103,7 +103,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tiny", type=Path)
     parser.add_argument("csv", type=Path)
-    parser.add_argument("--baseline", type=Path, help="compare demand with this older tiny-core")
+    parser.add_argument("--baseline", type=Path, action="append", default=[],
+                        help="compare demand with this older tiny-core (repeat for more revisions)")
     parser.add_argument("--mixed", action="store_true", help="insert one unused function with a local binding")
     parser.add_argument("--unused", type=int, nargs="?", const=0, metavar="COUNT",
                         help="append unused definitions, by default one per body line before main!")
