@@ -60,7 +60,7 @@ pub(crate) enum Length {
 }
 
 impl Op {
-    pub(crate) fn length(self) -> Option<Length> {
+    pub(crate) const fn length(self) -> Option<Length> {
         match self {
             Self::Map | Self::RunningFold | Self::MapWithState => Some(Length::Input),
             Self::Map2 => Some(Length::Minimum),

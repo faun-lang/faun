@@ -1,5 +1,8 @@
 //! Immutable library facts. No library source or deserialization on startup.
-use crate::facts::{Op, Step, Step::*};
+use crate::facts::{
+    Op, Step,
+    Step::{Choose, LessEqual, Param, Subtract},
+};
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
@@ -7,10 +10,20 @@ pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
         .binary_search_by(|row| {
             row.key()
                 .bytes()
-                .cmp(owner.bytes().chain([b'.']).chain(name.bytes()))
+                .cmp(owner.bytes().chain(*b".").chain(name.bytes()))
         })
         .ok()?;
     Some(&STANDARD[i])
+}
+
+impl Entry {
+    fn recipe(&self) -> String {
+        match self.op {
+            Some(op) => format!("{op:?}"),
+            None if self.body.is_empty() => "metadata only".to_owned(),
+            None => format!("{:?}", self.body),
+        }
+    }
 }
 
 pub(crate) fn report(key: Option<&str>) -> Result<(), String> {
@@ -20,7 +33,7 @@ pub(crate) fn report(key: Option<&str>) -> Result<(), String> {
             .map_err(|_| format!("unknown library definition {key}"))?;
         let e = &STANDARD[i];
         println!(
-            "{}\n{}\narity {} clauses {} pure {} callbacks {} cost {}\n{:?} {:?}",
+            "{}\n{}\narity {} clauses {} pure {} callbacks {} cost {}\n{}",
             e.key(),
             e.signature(),
             e.arity,
@@ -28,8 +41,7 @@ pub(crate) fn report(key: Option<&str>) -> Result<(), String> {
             e.pure,
             e.callbacks,
             e.cost,
-            e.op,
-            e.body
+            e.recipe()
         );
         if let Some(length) = e.op.and_then(Op::length) {
             println!("result length {length:?}");
@@ -37,17 +49,14 @@ pub(crate) fn report(key: Option<&str>) -> Result<(), String> {
     } else {
         let compiled = STANDARD
             .iter()
-            .filter(|e| e.op.is_some() || !e.body.is_empty())
-            .count();
+            .filter(|e| e.op.is_some() || !e.body.is_empty());
         println!(
-            "{} definitions, {compiled} lowering recipes",
-            STANDARD.len()
+            "{} definitions, {} lowering recipes",
+            STANDARD.len(),
+            compiled.clone().count()
         );
-        for e in STANDARD
-            .iter()
-            .filter(|e| e.op.is_some() || !e.body.is_empty())
-        {
-            println!("{} {:?} {:?}", e.key(), e.op, e.body);
+        for e in compiled {
+            println!("{} {}", e.key(), e.recipe());
         }
     }
     Ok(())

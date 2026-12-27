@@ -4,6 +4,7 @@ use super::{Arg, BOOL, Bin, DATA, Data, Def, Expr, Front, INT, Value};
 use crate::{
     Inst,
     check::{F64, FLAGS, LONGS, RANGE, U64, WORDS},
+    facts::Op,
     lower,
 };
 use faun_syntax::lex::Kind::{
@@ -309,7 +310,6 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 crate::check::RECORD => self.project(v.0)?,
                 FLAGS => self.flags_method(v.0, next)?,
                 RANGE | WORDS..=LONGS => self.list_method(v, next)?,
-
                 F64 if method == "to_fixed" => break,
                 _ => self.numeric_method(v, next)?,
             };
@@ -633,7 +633,6 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         }
         if DIRECT && matches!(tag, "F64" | "Int" | "U8" | "U64") {
             self.take(Dot)?;
-            use crate::facts::Op;
             let op = crate::standard::lookup(tag, self.take(Ident)?)?.op?;
             self.take(CallParen)?;
             let a = self.expr(0, next)?;
@@ -671,7 +670,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     pub(super) fn numeric_method(&mut self, (v, t): Value, next: u16) -> Option<Value> {
-        use crate::facts::Op::*;
+        use Op::{Add, BoolToNat, Max, Min, Mul, Select, Sqrt, Sub, Times, ToNat};
         self.take(Dot)?;
         let name = self.take(Ident)?;
         self.take(CallParen)?;
@@ -733,7 +732,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         args: [usize; 2],
         ty: usize,
     ) -> Option<usize> {
-        use crate::facts::Step::*;
+        use crate::facts::Step::{Choose, LessEqual, Param, Subtract};
         let mut stack = [0; crate::facts::MAX_STEPS];
         let mut n = 0;
         for step in body {

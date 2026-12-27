@@ -26,7 +26,7 @@ impl Visit for Cost {
     }
 }
 
-fn fields(owner: &str, name: &str, text: &str, tree: &Tree, def: Definition) -> String {
+fn fields(owner: &str, name: &str, text: &str, tree: &Tree, def: &Definition) -> String {
     let sig = def.signature;
     let clauses = def.clauses.as_slice();
     let pure = sig.map_or_else(|| !name.ends_with('!'), |s| s.ty.arrow() == Arrow::Pure);
@@ -93,7 +93,7 @@ fn collect<'a>(text: &'a str, module: &'a str, ast: &'a faun_syntax::Module, row
             key: format!("{owner}.{name}"),
             module: module.to_owned(),
             signature: def.signature.map_or("", |s| s.span.text(text)).to_owned(),
-            fields: fields(owner, name, text, &ast.tree, def),
+            fields: fields(owner, name, text, &ast.tree, &def),
         });
     }
 }
@@ -104,7 +104,7 @@ pub(crate) fn generate() {
     for dir in ["", "float", "targets/shared", "targets/x86_64-linux"] {
         for file in fs::read_dir(format!("../library/{dir}")).unwrap() {
             let path = file.unwrap().path();
-            if !path.extension().is_some_and(|ext| ext == "fn") {
+            if path.extension().is_none_or(|ext| ext != "fn") {
                 continue;
             }
             let stem = path.file_stem().unwrap().to_str().unwrap();
@@ -137,7 +137,7 @@ pub(crate) fn generate() {
         let (start, name_len, signature_len) = (text.len(), row.key.len(), row.signature.len());
         writeln!(
             source,
-            "Entry {{ start:{start}, name_len:{name_len}, signature_len:{signature_len}, {} }},",
+            "Entry {{ start:0x{start:04x}, name_len:{name_len}, signature_len:{signature_len}, {} }},",
             row.fields
         )
         .unwrap();
@@ -157,7 +157,7 @@ pub(crate) struct Entry {
     signature_len: u16,
     pub(crate) op: Option<Op>,
     pub(crate) body: &'static [Step],
-    pub(crate) arity: usize,
+    pub(crate) arity: u8,
     pub(crate) clauses: u16,
     pub(crate) cost: u16,
     pub(crate) callbacks: u8,

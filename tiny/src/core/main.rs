@@ -136,7 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let mode = args
         .next()
-        .ok_or("expected demand, ssa, front-ssa, front-stream, syntax or parse")?;
+        .ok_or("expected demand, ssa, front-ssa, front-stream, syntax, library or parse")?;
     if mode == "library" {
         return Ok(standard::report(args.next().as_deref())?);
     }
@@ -284,26 +284,40 @@ mod tests {
         for (name, expected) in [("fixed", (0, 1)), ("varying", (1, 1)), ("empty", (0, 0))] {
             let path = format!("{}/stream/{name}.fn", env!("CARGO_MANIFEST_DIR"));
             let text = std::fs::read_to_string(&path).unwrap();
-            let mut package = modules::load(&path, &text, false).unwrap();
-            let files = package.index().unwrap();
-            let mut loads = (0, 0);
-            let module = front::check::<false>(
-                &files,
-                Some(&mut |_, fun| {
-                    for block in &fun.blocks {
-                        for (_, inst) in &block.code {
-                            match inst {
-                                Inst::Length(_) => loads.0 += 1,
-                                Inst::Read(..) => loads.1 += 1,
-                                _ => {}
-                            }
-                        }
-                    }
-                }),
-            )
-            .unwrap();
-            assert!(module.exprs.is_empty() && module.funs.is_empty());
+            let loads = loads::<false>(&path, &text);
             assert_eq!(loads, expected, "{name}");
         }
+    }
+
+    #[test]
+    fn reuse_map_lengths_until_a_filter_can_shorten_the_list() {
+        for (tail, expected) in [("", 0), (".keep_if(|x| x < 5)", 1)] {
+            let text =
+                format!("main!(h) -> h.exit!(U8.wrap(List.range(10).map(|x| x + 1){tail}.size()))");
+            assert_eq!(loads::<true>("main.fn", &text).0, expected);
+        }
+    }
+
+    fn loads<const DIRECT: bool>(path: &str, text: &str) -> (usize, usize) {
+        let mut package = modules::load(path, text, DIRECT).unwrap();
+        let files = package.index().unwrap();
+        let mut loads = (0, 0);
+        let module = front::check::<DIRECT>(
+            &files,
+            Some(&mut |_, fun| {
+                for block in &fun.blocks {
+                    for (_, inst) in &block.code {
+                        match inst {
+                            Inst::Length(_) => loads.0 += 1,
+                            Inst::Read(..) => loads.1 += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }),
+        )
+        .unwrap();
+        assert!(module.exprs.is_empty() && module.funs.is_empty());
+        loads
     }
 }
