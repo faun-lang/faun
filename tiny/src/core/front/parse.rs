@@ -413,6 +413,7 @@ impl<'a> Front<'a, '_> {
         b: Value,
     ) -> Option<Value> {
         let ty = self.types.common(a.1, b.1)?;
+        (ty != crate::check::TUPLE).then_some(())?;
         if ty == crate::check::PAIR {
             let ((first, x), (second, y)) = self.split(a)?;
             let ((c, t), (d, u)) = self.split(b)?;

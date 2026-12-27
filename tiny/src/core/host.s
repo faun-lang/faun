@@ -13,7 +13,24 @@ table:
   .long from_ascii-table, number_text-table, split_text-table, read_line-table
 
   .org 4*48
-  .long hex_text-table, rotate_right-table
+  .long hex_text-table, rotate_right-table, sublist-table
+
+sublist:
+  cmp rsi, [rdi]
+  cmova rsi, [rdi]
+  lea r12, [rdi+rsi*8+8]
+  mov rax, [rdi]
+  sub rax, rsi
+  cmp rdx, rax
+  cmovb rax, rdx
+  mov rsi, rax
+  call array
+  add rdi, 8
+  mov rsi, r12
+  mov rcx, r13
+  rep movsq
+  ret
+
 rotate_right:
   mov eax, edi
   mov ecx, esi

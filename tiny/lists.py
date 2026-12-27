@@ -43,6 +43,16 @@ def reject(tiny, expr):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''x = U32.wrap(n) + 0xffffffff
+  (a, b, c, d) = (!x).rotate_right(n).to_be_bytes()
+  (e, f, g, h) = (x * x).to_le_bytes()
+  Str.hex([a, b, c, d, e, f, g, h])''')
+    check(stock, tiny, '''xs = List.range(n).map(|i| i + 1)
+  zs = [*xs.keep(4), 8, *xs.slice(2, 3), *xs.drop(1024)]
+  total = zs.fold_right(0, |x, s| x + 2 * s)
+  paired = zs.zip([3, 2]).fold(0, |s, (x, y)| s + x * y)
+  complete = zs.blocks(n % 5).complete.fold(0, |s, block| s + block.sum())
+  "${total} ${paired} ${complete} ${zs.concat(xs).size()}"''')
     change = """change : (List(Nat), Nat) -> List(Nat)
 change(xs, n) -> xs.swap(0, n).append(n)
 """

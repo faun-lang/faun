@@ -55,6 +55,12 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn literal_list(&mut self, next: u16) -> Option<Value> {
         self.take(LBracket)?;
+        let list = self.list_items(next)?;
+        self.take(RBracket)?;
+        Some(list)
+    }
+
+    fn list_items(&mut self, next: u16) -> Option<Value> {
         let start = self.ssa.code.len();
         let base = self.inputs.len();
         let mut t = EMPTY;
@@ -71,11 +77,16 @@ impl<'a> Front<'a, '_> {
             let v = self.expr(next)?;
             let (v, u) = self.materialize(v);
             t = self.types.common(t, u)?;
-            Some(v)
+            if self.take(Comma).is_some() && self.kind() != RBracket {
+                let (rest, ty) = self.list_items(next.checked_sub(1)?)?;
+                t = self.types.common(t, ty)?;
+                Some(self.concat(v, rest))
+            } else {
+                Some(v)
+            }
         } else {
             None
         };
-        self.take(RBracket)?;
         let values = &self.inputs[base..];
         let len = values.len();
         if let Some(tail) = tail
@@ -97,6 +108,16 @@ impl<'a> Front<'a, '_> {
                 Inst::Num(n) => *n,
                 _ => unreachable!(),
             });
+            if self.ssa.constant
+                && t == WORDS
+                && self.types.root(self.instances[self.frame.id].result) == DWORDS
+            {
+                words
+                    .clone()
+                    .all(|n| u32::try_from(n).is_ok())
+                    .then_some(())?;
+                t = DWORDS;
+            }
             let first = self.ssa.literals.len().try_into().ok()?;
             self.ssa.literals.extend(words);
             self.ssa.code.truncate(start);

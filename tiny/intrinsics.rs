@@ -45,6 +45,7 @@ impl<'a> Rules<'a> {
             self.ops.insert((owner, name), op);
             let role = match op {
                 Fold => "fold",
+                Map2 => "map2",
                 Size => "size",
                 _ => return,
             };
@@ -116,9 +117,9 @@ impl<'a> Rules<'a> {
             ("list", "grow", None, "f(_,0) -> []; f(x,Succ(n)) -> [x,*f(x+1,n)]"),
             ("list", "fill", None, "f(_,0,b) -> b; f(x,Succ(n),b) -> f(x,n,[x,*b])"),
             ("list", "head", None, "f([]) -> Error(OutOfBounds); f([x,*]) -> Ok(x)"),
-            ("List", "skip", None, "f(x,0) -> x; f([],_) -> []; f([_,*t],Succ(n)) -> f(t,n)"),
+            ("List", "skip", Some(Drop), "f(x,0) -> x; f([],_) -> []; f([_,*t],Succ(n)) -> f(t,n)"),
             ("list", "reverse", None, "f([],b) -> b; f([x,*t],b) -> f(t,[x,*b])"),
-            ("List", "append", None, "f(a,b) -> r_reverse(r_reverse(a,[]),b)"),
+            ("List", "append", Some(Concat), "f(a,b) -> r_reverse(r_reverse(a,[]),b)"),
             ("list", "flat", None, "f([],_,b) -> b; f([x,*t],g,b) -> f(t,g,b.r_append(g(x)))"),
             ("list", "enumerate", None, "f([],_) -> []; f([x,*t],i) -> [(i,x),*f(t,i+1)]"),
             ("list", "tally", None, "f([],_,n) -> n; f([x,*t],p,n) if p(x) then f(t,p,n+1) else f(t,p,n)"),
@@ -129,7 +130,15 @@ impl<'a> Rules<'a> {
             ("List", "", Some(Last), "f([]) -> Error(Empty); f([*,x]) -> Ok(x)"),
             ("List", "set", Some(Set), "f([],_,_) -> []; f([_,*t],0,x) -> [x,*t]; f([x,*t],Succ(i),y) -> [x,*f(t,i,y)]"),
             ("List", "", Some(Update), "f(a,i,g) -> r_skip(a,i) is ([x,*] then r_set(a,i,g(x)) [] then a)"),
-            ("List", "", Some(Append), "f(a,b) -> r_append(a,[b])"),
+            ("List", "push", Some(Append), "f(a,b) -> r_append(a,[b])"),
+            ("list", "keep_into", None, "f([x,*t],Succ(n),b) -> f(t,n,[x,*b]); f(_,_,b) -> r_reverse(b,[])"),
+            ("List", "keep", Some(Keep), "f(x,n) -> r_keep_into(x,n,[])"),
+            ("List", "", Some(Slice), "f(x,i,n) -> x.r_skip(i).r_keep(n)"),
+            ("List", "", Some(Zip), "f(x,y) -> r_map2(x,y,|a,b| (a,b))"),
+            ("list", "back", None, "f([],s,_) -> s; f([x,*t],s,g) -> f(t,g(x,s),g)"),
+            ("List", "", Some(FoldRight), "f(x,s,g) -> r_back(r_reverse(x,[]),s,g)"),
+            ("list", "blocks", None, "f(x,n,complete) if x.r_size()<n then {complete,remainder:x}; f(x,n,b) -> f(x.r_skip(n),n,b.r_push(x.r_keep(n)))"),
+            ("List", "", Some(Blocks), "f(x,0) -> {complete:[],remainder:x}; f(x,n) -> r_blocks(x,n,[])"),
             ("List", "", Some(Swap), "f(a,i,j) -> r_skip(a,i) is (
                 [x,*] then r_skip(a,j) is ([y,*] then r_set(a,i,y).r_set(j,x) [] then a)
                 [] then a)"),
