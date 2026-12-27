@@ -81,7 +81,13 @@ pub fn parse(source: &str) -> Result<Module, Vec<SyntaxError>> {
 ///
 /// Returns the same syntax errors as [`parse`].
 pub fn parse_with_tokens(source: &str) -> Result<(Module, Vec<lex::Token>), Vec<SyntaxError>> {
-    match parse_file(source) {
+    checked(parse_file(source))
+}
+
+fn checked(
+    file: Result<ParsedFile<'_>, lex::SourceTooLarge>,
+) -> Result<(Module, Vec<lex::Token>), Vec<SyntaxError>> {
+    match file {
         Ok(file) if file.errors.is_empty() && file.discarded.is_empty() => {
             Ok((file.module, file.tokens))
         }
@@ -164,11 +170,27 @@ impl<'a> ParsedFile<'a> {
 /// Returns an error only if the file is too large for a [`Span`].
 pub fn parse_file(source: &str) -> Result<ParsedFile<'_>, lex::SourceTooLarge> {
     let tokens = lex::lex(source)?;
-    let syntax = grammar::parse(&tokens, source);
-    Ok(validate(syntax, tokens, source))
+    Ok(parsed(source, tokens))
 }
 
-fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> ParsedFile<'_> {
+/// Parses a file from the unmodified tokens returned by [`lex::lex`] for this source.
+///
+/// # Errors
+///
+/// Returns the same syntax errors as [`parse`].
+///
+/// # Panics
+///
+/// Can panic if the tokens do not belong to this source.
+pub fn parse_tokens(
+    source: &str,
+    tokens: Vec<lex::Token>,
+) -> Result<(Module, Vec<lex::Token>), Vec<SyntaxError>> {
+    checked(Ok(parsed(source, tokens)))
+}
+
+fn parsed(source: &str, tokens: Vec<lex::Token>) -> ParsedFile<'_> {
+    let file = grammar::parse(&tokens, source);
     let grammar::File {
         module,
         first_item_error,

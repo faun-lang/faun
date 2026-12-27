@@ -2,11 +2,7 @@
 //! cycles can refer to functions whose bodies have not yet been read.
 use crate::index::{Index, index};
 use faun_syntax::ast::{Export, Exposure, Imported, Item, Module, Name};
-use faun_syntax::lex::{
-    self,
-    Kind::{KwExport, KwImport, RBrace},
-    Token,
-};
+use faun_syntax::lex::{self, Token};
 use rustc_hash::FxHashMap;
 use std::{
     borrow::Cow,
@@ -26,11 +22,13 @@ pub(super) struct Package<'a> {
 }
 
 pub(super) fn syntax(path: &Path, source: &str) -> Result<(Module, Vec<Token>)> {
-    faun_syntax::parse_with_tokens(source).map_err(|errors| {
-        let error = &errors[0];
-        let pos = error.span.start;
-        format!("{} at byte {pos}: {}", path.display(), error.message.text)
-    })
+    faun_syntax::parse_with_tokens(source).map_err(|errors| diagnostic(path, &errors))
+}
+
+fn diagnostic(path: &Path, errors: &[faun_syntax::SyntaxError]) -> String {
+    let error = &errors[0];
+    let pos = error.span.start;
+    format!("{} at byte {pos}: {}", path.display(), error.message.text)
 }
 
 pub(super) fn load<'a>(root: &str, text: &'a str, strict: bool) -> Result<Package<'a>> {
@@ -48,35 +46,15 @@ pub(super) fn load<'a>(root: &str, text: &'a str, strict: bool) -> Result<Packag
 impl<'a> Package<'a> {
     fn add(&mut self, source: Cow<'a, str>, strict: bool) -> Result<()> {
         let id = self.sources.len();
-        let (tokens, module) = if strict || source.contains(['"', '|']) {
-            let (module, tokens) = syntax(&self.paths[id], &source)?;
-            self.link_names(id, &source, &module)?;
-            (tokens, Some(module))
-        } else {
-            let mut tokens = lex::lex(&source).map_err(|e| e.to_string())?;
-            if source.contains('{') || source.contains("import") {
-                // Only prefix directives can be removed without joining fragments
-                // of a clause. Interleaved directives need whole-file syntax.
-                let mut end = 0;
-                while matches!(tokens[end].kind, KwExport | KwImport) {
-                    end = (end..tokens.len())
-                        .find(|&i| tokens[i].kind == RBrace)
-                        .map_or(tokens.len() - 1, |i| i + 1);
-                }
-                if end == 0
-                    || tokens[end..]
-                        .iter()
-                        .any(|t| matches!(t.kind, KwImport | KwExport))
-                {
-                    return self.add(source, true);
-                }
-                let byte = usize::try_from(tokens[end].start).unwrap();
-                let (module, _) = syntax(&self.paths[id], &source[..byte])?;
+        let (tokens, module) =
+            if strict || source.contains(['"', '|', '{']) || source.contains("import") {
+                let (module, tokens) = syntax(&self.paths[id], &source)?;
                 self.link_names(id, &source, &module)?;
-                tokens.drain(..end);
-            }
-            (tokens, None)
-        };
+                (tokens, Some(module))
+            } else {
+                let tokens = lex::lex(&source).map_err(|e| e.to_string())?;
+                (tokens, None)
+            };
         self.sources.push(source);
         self.inputs.push((tokens, module));
         Ok(())
@@ -117,11 +95,12 @@ impl<'a> Package<'a> {
         {
             let scope = if let Some(module) = module {
                 Index::parsed(source, tokens, base, &module)?
-            } else if let Some(scope) = index(source, tokens, base) {
-                scope
             } else {
-                let (module, tokens) = syntax(&self.paths[scopes.len()], source)?;
-                Index::parsed(source, tokens, base, &module)?
+                index(source, tokens, base).or_else(|tokens| {
+                    let (module, tokens) = faun_syntax::parse_tokens(source, tokens)
+                        .map_err(|errors| diagnostic(&self.paths[scopes.len()], &errors))?;
+                    Index::parsed(source, tokens, base, &module)
+                })?
             };
             base += scope.defs.len();
             scopes.push(scope);
@@ -186,4 +165,16 @@ fn validate_unused_syntax_before_emitting() {
         assert!(build(&source.replace("[x, *]", "[x,")).is_err());
         assert!(build(&format!("{source} import missing")).is_err());
     }
+}
+
+#[test]
+fn list_pattern_fallback_keeps_the_lexers_tokens() {
+    let source = "first([]) -> 0 first([x, *]) -> x main!(h) -> h.exit!(1)";
+    let mut package = load("test.fn", source, false).unwrap();
+    let (tokens, module) = &package.inputs[0];
+    assert!(module.is_none());
+    let original = tokens.as_ptr();
+    let files = package.index().unwrap();
+    assert_eq!(files[0].tokens.as_ptr(), original);
+    assert_eq!(files[0].defs.len(), 2);
 }

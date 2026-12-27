@@ -44,7 +44,11 @@ pub(crate) struct Def {
 }
 
 // A file with more than simple heads can use the full parser.
-pub(crate) fn index(source: &str, tokens: Vec<Token>, base: usize) -> Option<Index<'_>> {
+pub(crate) fn index(
+    source: &str,
+    tokens: Vec<Token>,
+    base: usize,
+) -> Result<Index<'_>, Vec<Token>> {
     let capacity = tokens.len() / 16;
     let mut file = Index {
         source,
@@ -60,22 +64,27 @@ pub(crate) fn index(source: &str, tokens: Vec<Token>, base: usize) -> Option<Ind
         let prev = file.tokens[i - 1].kind;
         match file.tokens[i].kind {
             Colon if prev == Ident => signature = Some(i - 1),
-            Colon if i != 1 => return None,
-            Eq | KwExpect | KwWhere | LBrace => return None,
-            LBracket if prev == CallParen => return None,
+            Colon if i != 1 => return Err(file.tokens),
+            Eq | KwExpect | KwWhere | LBrace => return Err(file.tokens),
+            LBracket if prev == CallParen => return Err(file.tokens),
             Arrow | KwIf if prev == RParen => {
                 // A parenthesized type before an arrow has no clause head.
                 if let Some(d) = head(&file.tokens[..i], file.tokens[i].kind == KwIf) {
-                    file.declare(d, signature.take(), guarded).ok()?;
+                    if file.declare(d, signature.take(), guarded).is_err() {
+                        return Err(file.tokens);
+                    }
                     guarded = file.tokens[i].kind == KwIf;
                 } else if file.tokens[i].kind == Arrow && signature.is_none() {
-                    return None;
+                    return Err(file.tokens);
                 }
             }
             _ => {}
         }
     }
-    (signature.is_none() && (!file.defs.is_empty() || file.tokens.len() == 1)).then_some(file)
+    if signature.is_some() || file.defs.is_empty() && file.tokens.len() > 1 {
+        return Err(file.tokens);
+    }
+    Ok(file)
 }
 
 // Walk back over the parameter list, including constructor patterns.
