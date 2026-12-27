@@ -21,16 +21,17 @@ The earlier Hello World tools are separate binaries.
 
 ## Parsing on demand
 
-Use `ssa` to require full syntax checking and direct SSA emission.
-It accepts one root with explicit sibling imports or multiple inputs
-joined with newlines in one namespace.
+Use `demand` for native builds. Keep `ssa` as a reference for testing
+the index and direct SSA emission. Both accept one root with sibling
+imports or multiple inputs joined with newlines in one namespace.
+Both check unused syntax and skip type checking unused definitions.
 
-1. The loader keeps one array of 12-byte tokens per file. The Faun parser
-   visits batches of top-level items, reusing its tree storage after about
-   2,048 tokens at the next definition boundary. It keeps a signature and
-   its clauses together. The index saves type information, record layout
-   and clause and lambda spans. Import and export discovery still uses a
-   full tree. The loader links imports after indexing every file.
+1. The loader keeps one array of 12-byte tokens per file. It indexes
+   definitions, signatures and type layouts, then links imports. In
+   `demand`, the loader can defer parsing individual bodies. In `ssa`,
+   the syntax parser visits every definition in batches of about 2,048
+   tokens. It reuses the tree storage between batches. Import and export
+   discovery still uses a full tree.
 2. Starting at `main!`, each new combination of definition, argument types
    and callback targets gets a result type and a place in the work queue.
    Recursive calls can use the result before its type is known.
@@ -43,7 +44,6 @@ joined with newlines in one namespace.
 
 ### Emitting values from the grammar
 
-Run `tiny-core grammar source.fn -o program` to try direct emission.
 The syntax parser and the native checker use the same expression loop.
 In `x + y * z` the loop reads the right operand of `+` through the end
 of the multiplication. The syntax parser adds a node to the tree. The
@@ -55,20 +55,29 @@ still reads operands, calls, guards and patterns. Each specialization
 reads its own body. The compiler needs the argument types and callback
 targets before it can choose instructions.
 
-Both `grammar` and `demand` try to index heads by walking back from arrows
-and guards. On a simple file they can start emitting without first building
-a syntax tree for the bodies. A zero in the first-specialization table
-identifies an unused definition. The syntax parser visits those definitions
-in one pass, skipping token ranges already checked. It checks literals
-and directional controls across the whole file. A failed type check
-triggers full syntax validation so the first syntax error takes priority.
+### Choosing which bodies to parse
 
-Complex signatures, imports, strings, braces, lambdas and some operator
-combinations still require a full syntax pass for the file. This includes
-all ten supported benchmark roots. As in `ssa`, the native checker then
-reads reachable bodies from tokens. Only `demand` can retry direct
-emission failures through `front-stream` for list and recursive reader
-fusion. It takes one root. Each invocation starts from source.
+In Primes, the syntax parser reads the signature of `strike` and the
+callback in `main!`. The checker reads the two clauses of `strike`
+directly into SSA when the program calls it. A complex parameter type
+can need a syntax tree even when the function body doesn't.
+
+The index walks back from arrows and guards to identify heads. It keeps
+the deferred definitions together at the start of the file's definition
+array. The syntax parser skips consecutive runs of those bodies, adding
+the remaining definitions and lambdas after them. A zero in the table
+of first specializations identifies an unused definition. After checking,
+the parser visits any unused deferred bodies. Literal and directional
+control checks cover the whole file. If the checker fails, the parser
+checks all the syntax so the first syntax error takes priority.
+
+Blocks with bindings, lambdas, strings, some patterns and some operators
+still require a tree for their definition. The compiler uses full syntax
+indexing when it cannot identify boundaries, including some files with
+list patterns or type declarations. On direct emission failure, `demand`
+can retry with the same index through `front-stream` for list and recursive
+reader fusion. Strict SSA disables this retry. The experimental `grammar`
+command has been retired.
 
 ### What stays live
 
@@ -225,7 +234,7 @@ cargo build --release --locked -p faun-tiny --bin tiny-core
 stock=../faun/target/release/faun
 tiny=target/release/tiny-core
 "$tiny" syntax ../benchmarks/programs/*/main.fn
-"$tiny" ssa ../benchmarks/programs/primes/main.fn -o "$out/primes"
+"$tiny" demand ../benchmarks/programs/primes/main.fn -o "$out/primes"
 "$out/primes" 1000
 python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --census
 python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --full
@@ -236,8 +245,8 @@ Here `../faun` is a separate checkout of main. The census prints the
 first failure for each root, with a caret at the reported byte offset.
 The output checks cover Fibonacci, Primes, Blur, Iterators, Jacobi-2D,
 Mandelbrot, Matmul, Quicksort, Spectral Norm and Varint. They compare
-`ssa` and `demand` against the checked-in answers and stock Faun. Add
-`--grammar` to include the direct expression parser. See [measurements](MEASUREMENTS.md).
+`ssa` and `demand` against the checked-in answers and stock Faun. They
+also compare both executables byte for byte. See [measurements](MEASUREMENTS.md).
 
 An entry can read a decimal argument with
 `get`, `try_map(Nat.from_utf8)`, `ok_or` and print integer or fixed-point
@@ -527,8 +536,9 @@ with the same executable behavior. The second adds a checked signature
 to each `p` function in the balanced call graph. Use `--callbacks` to
 exercise 8,191 specializations of one function, each called twice.
 The harness prints rates with and without counting the extra lines.
-Use `--grammar --baseline /path/to/older/tiny-core` to compare direct
-emission against the older strict and demand schedules. Add `--unused 1`
+Use `--baseline /path/to/older/tiny-core` to compare both schedules
+across revisions. Use `--mixed` to insert one function containing a local
+binding halfway through the file. Add `--unused 1`
 for one unreachable function, or `--unused` for roughly half unused.
 Both variants must also pass in strict `ssa` mode. To repeat the static
 compiler measurements, use the same Rust flags for each revision.

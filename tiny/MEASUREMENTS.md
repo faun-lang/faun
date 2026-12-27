@@ -1,5 +1,110 @@
 # Native benchmark measurements
 
+## Per-function parsing
+
+The comparison runs from `51fd8ad7e` to `91f1b1b48`. Use `demand` for
+native builds. The `ssa` command runs the full syntax pass and disables
+the fusion retry. It provides a reference for changes to the index and
+direct code generation. Both use the same expression parser and SSA builder.
+The separate `grammar` command is retired. Older sections below describe
+the commands at the revisions measured.
+
+### Cold builds with a mix of definitions
+
+Inserting `rich(x) -> (y = x + 1 y)` in the middle of a file used to make
+the parser build temporary trees for all its functions. Now the parser
+visits that definition and skips the surrounding simple bodies. It can
+also read a complex signature separately from the body it describes.
+
+The table gives thousands of physical lines per second from median wall
+time, including signature lines. Each build ran on one CPU in a fresh
+process with a new source and output path. The harness interleaved the four
+builds, compared executable bytes and ran every image. There were 31
+trials per scalar and tree case and 21 per callback case. Both revisions
+used Rust 1.99.1 and the same locked release flags.
+
+| Mixed workload | Strict before | Strict after | Demand before | Demand after | Demand time change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Scalar inferred | 426 | 462 | 468 | 541 | −13% |
+| Scalar declared | 699 | 752 | 715 | 1,027 | −30% |
+| Tree inferred | 601 | 537 | 481 | 747 | −36% |
+| Tree declared | 777 | 826 | 772 | 1,158 | −33% |
+| Callbacks inferred | 311 | 335 | 368 | 399 | −8% |
+| Callbacks declared | 503 | 476 | 489 | 570 | −14% |
+
+Excluding signatures, the declared cases reached 513k, 772k and 380k
+body lines/s in demand. Adding an unused simple definition as well
+reduced demand time by 21–43% against the old build in 17 trials per
+scalar and tree case. The final syntax check can skip the bodies already
+visited during indexing and emission.
+
+With the binding removed, all bodies qualified for direct emission before
+and after the change. Results were mixed. In particular, inferred tree
+took 9% longer in demand and 10% longer in strict SSA.
+
+| Simple workload | Strict before | Strict after | Demand before | Demand after |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar inferred | 465 | 475 | 573 | 573 |
+| Scalar declared | 729 | 678 | 1,095 | 1,051 |
+| Tree inferred | 673 | 610 | 928 | 848 |
+| Tree declared | 813 | 824 | 1,162 | 1,256 |
+
+### Real programs
+
+The previous demand index needed a tree for every supported root.
+A probe now counted ten deferred bodies across six roots. Quicksort had
+four, Primes two, and Fibonacci, Blur, Spectral Norm and Jacobi-2D had
+one each. Across all ten programs, the probe counted 1,000 allocation
+and reallocation requests in demand and 992 in strict SSA.
+
+There was no clear speedup on small programs. Across 41 interleaved
+trials the median of per-program median cold build times rose from 2.01
+to 2.16 ms in demand. Strict SSA stayed near 2.06 ms. In a separate
+51-trial run with `TINY_TIME=1`, demand fell from 2.61 to 2.50 ms.
+Between reading the root and writing the image it took 179 µs before
+and 175 µs after. Process launch and I/O account for most of the time
+on these programs.
+
+The nine-trial stock comparison gave 58.39 ms for stock, 1.78 ms for
+strict SSA and 1.86 ms for demand. Both schedules compiled **10 of 81**
+unchanged roots at `88f7d1bce`. All ten images and 71 rejection messages
+matched their respective previous builds. Each schedule passed 192
+output checks against stock at `8035d5461`. At the default check sizes
+the largest runtime gaps in demand were Blur (19.3× stock), Matmul (6.7×),
+Varint (4.7×) and Jacobi-2D (3.9×). Short process timings varied
+considerably even for identical images.
+
+### Checks and size
+
+All 65 Rust tests passed and token and item counts matched on 404 files.
+Demand matched its previous build exactly on 3,094 mixed programs and
+on a separate suite of 4,726 generated inputs. On the mixed suite, both
+demand revisions accepted eight programs strict SSA rejected and differed
+from strict SSA in 138 error messages. The fusion retry can compile four
+of the stream fixtures that direct emission alone rejects.
+
+The native compiler grew from 8,714 to **8,849 physical lines**, including
+assembly, tests and build machinery. The regression test accounts for
+41 lines. The shared syntax crate shrank by four lines. The release
+executable grew from 2,589,336 to 2,601,176 bytes.
+
+### Repeating the comparison
+
+Save the previous locked release binary as `$base` and build the current
+checkout with the same flags. Keep benchmarks and a checkout of stock
+Faun beside this worktree.
+
+```sh
+cargo build --release --locked -p faun-tiny --bin tiny-core
+cargo test --release --locked -p faun-tiny -p faun-syntax
+tiny=target/release/tiny-core
+python3 tiny/throughput.py "$tiny" /tmp/mixed.csv --baseline "$base" --mixed --runs 31
+python3 tiny/throughput.py "$tiny" /tmp/simple.csv --baseline "$base" --runs 31
+python3 tiny/throughput.py "$tiny" /tmp/apply.csv --baseline "$base" --mixed --callbacks --runs 21
+python3 tiny/throughput.py "$tiny" /tmp/unused.csv --baseline "$base" --mixed --unused 1 --runs 17
+python3 tiny/benchmarks.py ../faun/target/release/faun "$tiny" ../benchmarks --runs 9
+```
+
 ## Direct emission from the expression grammar
 
 At `4fe0a6733`, `grammar` compiles the same **10 of 81** unchanged
