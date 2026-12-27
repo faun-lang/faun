@@ -117,6 +117,14 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# The compiler in tiny, which should start and finish quickly.
+[profile.tiny]
+inherits = "release"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
 # The playground's compiler, which a page downloads.
 [profile.playground]
 inherits = "release"
