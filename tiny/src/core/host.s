@@ -8,6 +8,60 @@ table:
   .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table, array-table
   .long cons-table, concat-table, slice-table
   .long swap-table, append-table, copy_list-table
+  .long round_word-table, integer_part-table
+
+# Above 2^63, halve with a sticky low bit so ties still round to even.
+round_word:
+  test rdi, rdi
+  jns 1f
+  mov rax, rdi
+  shr rdi, 1
+  and eax, 1
+  or rdi, rax
+  cvtsi2sd xmm0, rdi
+  addsd xmm0, xmm0
+  jmp 2f
+1:
+  cvtsi2sd xmm0, rdi
+2:
+  movq rax, xmm0
+  ret
+
+# Truncate the significand to a machine word. rdx requests a Nat result.
+integer_part:
+  xor eax, eax
+  mov rcx, rdi
+  shl rcx, 1
+  shr rcx, 53
+  cmp ecx, 2047
+  je fallback
+  sub ecx, 1023
+  js 3f
+  test rdi, rdi
+  jns 1f
+  test rdx, rdx
+  jnz fallback
+1:
+  sub ecx, 52
+  cmp ecx, 64
+  jge 3f
+  mov rax, rdi
+  shl rax, 12
+  shr rax, 12
+  bts rax, 52
+  test ecx, ecx
+  jns 2f
+  neg ecx
+  shr rax, cl
+  jmp 4f
+2:
+  shl rax, cl
+4:
+  test rdi, rdi
+  jns 3f
+  neg rax
+3:
+  ret
 
 # A leading plus is allowed. An absent or malformed argument uses the default.
 arg_nat:

@@ -807,6 +807,10 @@ impl<'a> Front<'a, '_> {
             if op == Op::Wrap && tag == ty::U8 {
                 return self.wrap_byte(a);
             }
+            if op == Op::RoundWord {
+                self.types.common(a.1, U64)?;
+                return Some((self.ssa.call(crate::native::ARG_NAT + 24, &[a.0]), F64));
+            }
             self.types.unify(a.1, INT)?;
             return match op {
                 Op::Wrap => Some((a.0, U64)),
@@ -863,6 +867,24 @@ impl<'a> Front<'a, '_> {
         let result = match op {
             Times => return self.sequence_call((v, ty), Times, next),
             ToNat | OfNat => (v, INT),
+            Op::IntegerPart => {
+                self.end_args()?;
+                let natural = self.peek_method(ty::RESULT) == Some(Op::TryMap);
+                if natural {
+                    self.expect_method(ty::RESULT, Op::TryMap)?;
+                    (self.take(TypeIdent)? == ty::NAT && self.reference(ty::NAT)? == Op::FromInt)
+                        .then_some(())?;
+                    self.end_args()?;
+                }
+                self.expect_method(ty::RESULT, Op::OkOr)?;
+                let default = self.typed(INT, next)?;
+                let flag = self.ssa.bind(Inst::Num(natural.into()));
+                (
+                    self.ssa
+                        .call(crate::native::ARG_NAT + 25, &[v, default, flag]),
+                    INT,
+                )
+            }
             Sqrt => (self.ssa.binary(Bin::Sqrt, v, v), F64),
             Select => {
                 let a = self.expr(next)?;
