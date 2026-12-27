@@ -203,7 +203,7 @@ impl<'a> Case<'a> {
         }
     }
 
-    fn equal(&mut self, left: Number, right: Number) -> bool {
+    const fn equal(&mut self, left: Number, right: Number) -> bool {
         if left.moves != right.moves {
             let (moving, still) = if left.moves {
                 (left, right)
