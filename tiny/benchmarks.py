@@ -11,8 +11,8 @@ from tempfile import TemporaryDirectory
 from adt import MEASURE, measure, order
 
 
-def execute(image, *args):
-    p = run([image, *args], capture_output=True, timeout=120, check=True)
+def execute(image, *args, timeout=120):
+    p = run([image, *args], capture_output=True, timeout=timeout, check=True)
     assert not p.stderr, p
     return p.stdout
 
@@ -57,12 +57,12 @@ def check(args, folder):
         assert execute(baseline, check_arg) == expected
         if size != check_arg:
             tests.append((size,))
-        outputs = {test: execute(baseline, *test) for test in tests}
+        outputs = {test: execute(baseline, *test, timeout=args.timeout) for test in tests}
         outputs[(check_arg,)] = expected
         image = Path(work) / "demand"
         run([args.tiny, "demand", source, "-o", image], check=True)
         for test, output in outputs.items():
-            actual = execute(image, *test)
+            actual = execute(image, *test, timeout=args.timeout)
             assert actual == output, (name, "demand", test, actual, output)
         print(name, "demand", len(outputs), "outputs match")
         if args.runs:
@@ -156,6 +156,7 @@ if __name__ == "__main__":
     sizes.add_argument("--full", action="store_true")
     sizes.add_argument("--size", type=int, help="additional argument to check and time")
     args = parser.parse_args()
+    args.timeout = 360 if args.full else 120
     if args.runs < 0:
         parser.error("--runs must be nonnegative")
     programs = args.repo / "programs"
@@ -171,7 +172,8 @@ if __name__ == "__main__":
             os.sched_setaffinity(0, {max(os.sched_getaffinity(0))})
             os.environ["TINY_JOBS"] = "1"
             args.timer = Path(work) / "timer"
-            run(["cc", "-O2", "-x", "c", "-", "-o", args.timer], input=MEASURE, text=True, check=True)
+            run(["cc", "-O2", f"-DTIMEOUT={args.timeout}", "-x", "c", "-", "-o", args.timer],
+                input=MEASURE, text=True, check=True)
         check_recurrence(args.stock, args.tiny)
         check_ownership(args.tiny)
         check_fill(args.tiny)

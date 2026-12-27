@@ -68,6 +68,10 @@ MEASURE = r"""
 #include <time.h>
 #include <unistd.h>
 
+#ifndef TIMEOUT
+#define TIMEOUT 60
+#endif
+
 static long long now(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -79,7 +83,7 @@ int main(int argc, char **argv) {
     long long start = now();
     pid_t child = fork();
     if (child == 0) {
-        alarm(60);
+        alarm(TIMEOUT);
         execvp(argv[1], argv + 1);
         _exit(127);
     }
