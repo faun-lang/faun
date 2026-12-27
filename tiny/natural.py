@@ -32,10 +32,10 @@ with TemporaryDirectory() as folder:
         definitions = text.split("main!(")[0]
         custom = definitions + source('''x = Tally.of_nat(n)
   y = More(More(None))
-  "${x.combine(y).amount()} ${(x * y + y).amount()}"''')
+  "${x.combine(y).amount()} ${(x * y + y).amount()} ${x.repeat(3, |v| v + 5)}"''')
         plain = source('''x = n
   y = 0 + 1 + 1
-  "${x + y} ${x * y + y}"''')
+  "${x + y} ${x * y + y} ${x.times(3, |v| v + 5)}"''')
         a = compile_source(custom, mode + "-custom")
         b = compile_source(plain, mode + "-plain")
         assert a.read_bytes() == b.read_bytes()
