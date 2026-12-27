@@ -7,7 +7,7 @@ table:
   .long print_fixed-table, signed_div-table, unsigned_div-table
   .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table, array-table
   .long cons-table, concat-table, slice-table
-  .long swap-table, append-table
+  .long swap-table, append-table, copy_list-table
 
 # A leading plus is allowed. An absent or malformed argument uses the default.
 arg_nat:
@@ -378,7 +378,8 @@ array:
   mov rax, rsi
   shr rax, 59
   jnz failed
-  lea rsi, [24+rsi*8]
+  lea rsi, [24+4095+rsi*8]
+  and rsi, -4096  # Reuse all words in the last mapped page.
   mov rdi, [r15-48]
   test rdi, rdi
   jz 1f
@@ -474,25 +475,33 @@ swap:
   jae 1f
   cmp rdx, [rdi]
   jae 1f
-  mov rbx, rsi
-  mov r14, rdx
-  mov rsi, [rdi]
-  call copy_words
-  mov rcx, [rax+rbx*8+8]
-  mov rdx, [rax+r14*8+8]
-  mov [rax+rbx*8+8], rdx
-  mov [rax+r14*8+8], rcx
+  mov rcx, [rax+rsi*8+8]
+  mov rdi, [rax+rdx*8+8]
+  mov [rax+rsi*8+8], rdi
+  mov [rax+rdx*8+8], rcx
 1:
   ret
 
 append:
   mov rbx, rsi
-  mov rsi, [rdi]
-  inc rsi
+  mov rcx, [rdi]
+  jrcxz 1f
+  lea rsi, [rcx*8+24]
+  cmp rsi, [rdi-16]
+  mov rax, rdi
+  jb 2f
+1:
+  lea rsi, [rcx*2+8]
   call copy_words
-  mov [rdi], rbx
+  mov rcx, [r12]
+2:
+  mov [rax+rcx*8+8], rbx
+  inc rcx
+  mov [rax], rcx
   ret
 
+copy_list:
+  mov rsi, [rdi]
 copy_words:
   mov r12, rdi
   call array

@@ -105,11 +105,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let i = self.typed(INT, next)?;
                 self.take(Comma)?;
                 let j = self.typed(INT, next)?;
-                Inst::Call(ARG_NAT + 21, vec![v, i, j])
+                Inst::Call(ARG_NAT + 21, vec![self.copy_list(v), i, j])
             } else {
                 let (x, u) = self.expr(0, next)?;
                 (self.types.common(ty, u)? == ty).then_some(())?;
-                Inst::Call(ARG_NAT + 22, vec![v, x])
+                Inst::Call(ARG_NAT + 22, vec![self.copy_list(v), x])
             };
             self.end_args()?;
             return Some((self.ssa.bind(update), t));

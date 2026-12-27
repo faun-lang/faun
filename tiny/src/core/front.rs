@@ -12,6 +12,7 @@ mod peano;
 mod records;
 mod reduce;
 mod tree;
+mod update;
 
 use super::check::{BOOL, DATA, EMPTY, INT, ITEMS, LONGS, PAIR, Types, U64, WORDS};
 use super::index::{Def, Index, Type};
@@ -390,6 +391,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 crate::End::Return(body)
             };
             self.ssa.finish(end, owned, pattern);
+            self.updates(id);
             if self.flags != 0 {
                 self.check_flags()?;
                 self.flags = 0;
