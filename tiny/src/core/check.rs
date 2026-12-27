@@ -1,29 +1,31 @@
 //! Scalar and recursive type constraints for a compilation.
 use super::Bin;
 
-pub(super) const INT: usize = 0;
-pub(super) const BOOL: usize = 1;
-pub(super) const U64: usize = 2;
-pub(super) const RANGE: usize = 3;
-pub(super) const ITEMS: usize = 4;
-pub(super) const FLAGS: usize = 5;
-pub(super) const FOUND: usize = 6;
-pub(super) const DATA: usize = 7;
+pub(crate) type Ty = u32;
 
-pub(super) const F64: usize = 8;
-pub(super) const WORDS: usize = 9;
-pub(super) const DOUBLES: usize = 10;
-pub(super) const LONGS: usize = 11;
-pub(super) const PAIR: usize = 12;
-pub(super) const EMPTY: usize = 13;
-pub(super) const RECORD: usize = 14;
-pub(super) const NATURAL: usize = 15;
-pub(super) const LAST: usize = NATURAL;
+pub(super) const INT: Ty = 0;
+pub(super) const BOOL: Ty = 1;
+pub(super) const U64: Ty = 2;
+pub(super) const RANGE: Ty = 3;
+pub(super) const ITEMS: Ty = 4;
+pub(super) const FLAGS: Ty = 5;
+pub(super) const FOUND: Ty = 6;
+pub(super) const DATA: Ty = 7;
+
+pub(super) const F64: Ty = 8;
+pub(super) const WORDS: Ty = 9;
+pub(super) const DOUBLES: Ty = 10;
+pub(super) const LONGS: Ty = 11;
+pub(super) const PAIR: Ty = 12;
+pub(super) const EMPTY: Ty = 13;
+pub(super) const RECORD: Ty = 14;
+pub(super) const NATURAL: Ty = 15;
+pub(super) const LAST: Ty = NATURAL;
 
 pub(super) struct Types {
-    parent: Vec<usize>,
-    empty: Vec<usize>,
-    scalars: Vec<(usize, bool)>,
+    parent: Vec<Ty>,
+    empty: Vec<Ty>,
+    scalars: Vec<(Ty, bool)>,
     pub(super) error: Option<String>,
 }
 impl Types {
@@ -35,20 +37,20 @@ impl Types {
             scalars: vec![],
         }
     }
-    pub(super) fn fresh(&mut self) -> usize {
-        let result = self.parent.len();
+    pub(super) fn fresh(&mut self) -> Ty {
+        let result = Ty::try_from(self.parent.len()).expect("too many type variables");
         self.parent.push(result);
         result
     }
-    pub(super) fn empty_list(&mut self) -> usize {
+    pub(super) fn empty_list(&mut self) -> Ty {
         let t = self.fresh();
         self.empty.push(t);
         t
     }
-    pub(super) fn root(&mut self, mut t: usize) -> usize {
-        while t > LAST && self.parent[t] != t {
-            self.parent[t] = self.parent[self.parent[t]];
-            t = self.parent[t];
+    pub(super) fn root(&mut self, mut t: Ty) -> Ty {
+        while t > LAST && self.parent[t as usize] != t {
+            self.parent[t as usize] = self.parent[self.parent[t as usize] as usize];
+            t = self.parent[t as usize];
         }
         t
     }
@@ -59,7 +61,7 @@ impl Types {
         None
     }
 
-    pub(super) fn unify(&mut self, a: usize, b: usize) -> Option<()> {
+    pub(super) fn unify(&mut self, a: Ty, b: Ty) -> Option<()> {
         let a = self.root(a);
         let b = self.root(b);
         if a != b {
@@ -74,7 +76,7 @@ impl Types {
                 }
                 U64 => return self.fail("expected U64"),
                 BOOL => return self.fail("cannot mix Bool and integer"),
-                var => self.parent[var] = a.min(b),
+                var => self.parent[var as usize] = a.min(b),
             }
         }
         Some(())
@@ -82,11 +84,11 @@ impl Types {
 
     // A forward call may produce a pointer. Check unresolved uses once
     // all bodies have supplied their result types.
-    pub(super) fn scalar(&mut self, ty: usize) -> Option<()> {
+    pub(super) fn scalar(&mut self, ty: Ty) -> Option<()> {
         self.field(ty, false)
     }
 
-    pub(super) fn field(&mut self, ty: usize, lists: bool) -> Option<()> {
+    pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
             INT | BOOL | U64 | F64 | FOUND | NATURAL => (),
             WORDS..=LONGS | EMPTY if lists => (),
@@ -111,7 +113,7 @@ impl Types {
         Some(())
     }
 
-    pub(super) fn common(&mut self, a: usize, b: usize) -> Option<usize> {
+    pub(super) fn common(&mut self, a: Ty, b: Ty) -> Option<Ty> {
         let (a, b) = (self.root(a), self.root(b));
         if matches!((a, b), (EMPTY, WORDS..=LONGS) | (WORDS..=LONGS, EMPTY)) {
             return Some(a.min(b));
@@ -125,7 +127,7 @@ impl Types {
         Some(a.min(b))
     }
 
-    pub(super) fn binary(&mut self, op: Bin, a: usize, b: usize) -> Option<(Bin, usize)> {
+    pub(super) fn binary(&mut self, op: Bin, a: Ty, b: Ty) -> Option<(Bin, Ty)> {
         let operand = self.common(a, b)?;
         if operand == F64 {
             let op = match op {

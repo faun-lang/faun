@@ -1,6 +1,6 @@
 //! Ordinary calls to library definitions share the user's specialization queue.
 use super::{
-    Arg, Front, Index, Value,
+    Arg, DefId, Front, Index, Value,
     loops::{ARRAY, item, list_of},
 };
 use crate::{
@@ -16,10 +16,10 @@ use std::cell::OnceCell;
 pub(super) struct Library(OnceCell<Vec<OnceCell<Box<Index<'static>>>>>);
 
 impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
-    pub(super) fn library_def(&mut self, entry: &'static Entry) -> Option<usize> {
+    pub(super) fn library_def(&mut self, entry: &'static Entry) -> Option<DefId> {
         (entry.pure && entry.arity > 0 && entry.clauses > 0).then_some(())?;
         if let Some((_, f)) = self.loaded.iter().find(|(e, _)| std::ptr::eq(*e, entry)) {
-            return Some(f.base);
+            return DefId::new(f.base);
         }
         let slots = self
             .library
@@ -30,7 +30,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         self.heads.resize(base + file.defs.len(), 0);
         let f = slots[self.loaded.len()].get_or_init(|| Box::new(file));
         self.loaded.push((entry, f));
-        Some(base)
+        DefId::new(base)
     }
 
     pub(super) fn cons(&mut self, x: usize, tail: usize) -> usize {
@@ -124,7 +124,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         let mut test = None;
         let mut covered = remaining;
         let mut fields = vec![];
-        for (i, p) in self.instances[id].args.clone().enumerate() {
+        for (i, p) in self.instances[id].args().enumerate() {
             let arg = self.args[p];
             let v = slot;
             slot += self.slots(arg);

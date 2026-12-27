@@ -2,6 +2,7 @@
 //! Each interpolation writes its value without allocating a string.
 use super::{Front, INT, Value};
 use crate::Inst;
+use crate::check::Ty;
 use crate::check::{BOOL, F64, U64};
 use crate::facts::Op;
 use crate::native::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT};
@@ -116,7 +117,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         ))
     }
 
-    pub(super) fn typed(&mut self, ty: usize, next: u16) -> Option<usize> {
+    pub(super) fn typed(&mut self, ty: Ty, next: u16) -> Option<usize> {
         let (v, t) = self.expr(0, next)?;
         self.types.unify(t, ty)?;
         Some(v)

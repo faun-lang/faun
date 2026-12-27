@@ -1,5 +1,6 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Value};
+use crate::check::Ty;
 use crate::check::{BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, PAIR, RANGE, U64, WORDS};
 use crate::native::{ARG_NAT, REPEAT};
 use crate::standard::ty;
@@ -15,7 +16,7 @@ pub(super) const RESTORE: usize = ARG_NAT + 14;
 const FLATTEN: usize = ARG_NAT + 15;
 pub(super) const ARRAY: usize = ARG_NAT + 17;
 
-pub(super) fn item(t: usize) -> Option<usize> {
+pub(super) fn item(t: Ty) -> Option<Ty> {
     match t {
         RANGE | WORDS | INT => Some(INT),
         DOUBLES => Some(F64),
@@ -23,7 +24,7 @@ pub(super) fn item(t: usize) -> Option<usize> {
         _ => None,
     }
 }
-pub(super) fn list_of(t: usize) -> Option<usize> {
+pub(super) fn list_of(t: Ty) -> Option<Ty> {
     match t {
         INT => Some(WORDS),
         F64 => Some(DOUBLES),
@@ -335,7 +336,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some(value)
     }
 
-    fn state_type(&mut self, init: usize, step: usize) -> Option<usize> {
+    fn state_type(&mut self, init: Ty, step: Ty) -> Option<Ty> {
         self.types.common(init, step)
     }
 

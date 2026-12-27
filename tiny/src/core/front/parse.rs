@@ -1,6 +1,7 @@
 //! Values are SSA numbers during
 //! direct emission and expression indices when a caller needs a summary.
-use super::{Arg, BOOL, Bin, DATA, Data, Def, Expr, Front, INT, Value};
+use super::{Arg, BOOL, Bin, DATA, Data, Def, DefId, Expr, Front, INT, Value};
+use crate::check::Ty;
 use crate::standard::ty;
 use crate::{
     Inst,
@@ -84,7 +85,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     fn params(&mut self, start: usize) -> Option<()> {
         let id = self.frame.id;
         let mut slot = start;
-        let range = self.instances[id].args.clone();
+        let range = self.instances[id].args();
         for i in start..range.len() {
             let arg = self.args[range.start + i];
             self.local(i, arg, slot)?;
@@ -210,7 +211,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     fn case(&mut self, d: Def, data: Data<'a>) -> Option<Value> {
         let id = self.frame.id;
-        let args = &self.args[self.instances[id].args.clone()];
+        let args = &self.args[self.instances[id].args()];
         let Arg::Data(t) = args[0] else {
             return None;
         };
@@ -564,7 +565,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let file = self.frame.file;
         let id = file.defs.iter().rposition(|d| d.start() == self.frame.at)?;
         let d = file.defs[id];
-        let def = file.base + id;
+        let def = DefId::new(file.base + id)?;
         let tokens = &file.tokens[d.start() + 1..d.end()];
         let bar = tokens.iter().position(|t| t.kind == Bar)?;
         let mut env = vec![];
@@ -614,7 +615,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some(self.pass(value, values))
     }
 
-    pub(super) fn call(&mut self, def: usize, receiver: Option<Value>, next: u16) -> Option<Value> {
+    pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
         if receiver.is_none() {
             self.take(CallParen)?;
         }
@@ -722,7 +723,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let caller = self.frame;
                 let at = d.start() + if lambda { 1 } else { 2 };
                 self.frame = super::Frame::new(file, at, id, self.locals.len(), 0);
-                let start = self.instances[id].args.start;
+                let start = self.instances[id].args().start;
                 for (p, &slot) in values.iter().enumerate() {
                     self.local(p, self.args[start + p], slot)?;
                 }
@@ -750,7 +751,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         self.invoke(id, t, values)
     }
 
-    pub(super) fn invoke(&mut self, id: usize, t: usize, mut values: Vec<usize>) -> Option<Value> {
+    pub(super) fn invoke(&mut self, id: usize, t: Ty, mut values: Vec<usize>) -> Option<Value> {
         let callback = Arg::Callback(self.instances[id].def);
         let count = self.slots(callback);
         if count != 0 {

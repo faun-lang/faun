@@ -1,4 +1,5 @@
 //! Index clause heads, retaining token ranges instead of parsed bodies.
+use crate::check::Ty;
 mod peano;
 mod sequence;
 mod signature;
@@ -17,17 +18,29 @@ use rustc_hash::FxHashMap;
 pub(crate) use signature::{Signature, Type};
 use std::cell::OnceCell;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DefId(u32);
+
+impl DefId {
+    pub(crate) fn new(i: usize) -> Option<Self> {
+        u32::try_from(i).ok().map(Self)
+    }
+    pub(crate) const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Index<'a> {
     pub(crate) source: &'a str,
     pub(crate) base: usize,
     pub(crate) tokens: Vec<Token>,
-    pub(crate) names: FxHashMap<&'a str, usize>,
+    pub(crate) names: FxHashMap<&'a str, DefId>,
     pub(crate) defs: Vec<Def>,
     pub(crate) data: Option<Data<'a>>,
     pub(crate) natural: Option<peano::Natural<'a>>,
     pub(crate) record: Option<&'a str>,
-    pub(crate) fields: Vec<(&'a str, usize)>,
+    pub(crate) fields: Vec<(&'a str, Ty)>,
     signatures: Vec<(usize, OnceCell<Option<Signature>>)>,
     validated: bool,
 }
@@ -285,7 +298,8 @@ impl<'a> Index<'a> {
             defs: vec![def],
             ..Self::default()
         };
-        file.names.insert(file.tokens.first()?.text(source), base);
+        file.names
+            .insert(file.tokens.first()?.text(source), DefId::new(base)?);
         for &(start, end, n) in entry.lambdas {
             file.lambda(start.into(), end.into(), n.into());
         }
@@ -392,7 +406,7 @@ impl<'a> Index<'a> {
             self.signatures.push((start, OnceCell::new()));
             d.signature = u32::try_from(self.signatures.len()).unwrap();
         }
-        let id = self.base + self.defs.len();
+        let id = DefId::new(self.base + self.defs.len()).ok_or("too many definitions")?;
         if self.names.insert(name, id).is_some() {
             return Err(format!("duplicate definition of {name}"));
         }
@@ -410,7 +424,7 @@ impl<'a> Index<'a> {
     }
 
     // Check syntax on uncalled bodies, leaving their types unconstrained.
-    pub(super) fn check_unused(&self, visited: &[usize]) -> Option<()> {
+    pub(super) fn check_unused(&self, visited: &[u32]) -> Option<()> {
         if !self.validated && visited[self.base..self.base + self.defs.len()].contains(&0) {
             let (module, tokens) = faun_syntax::parse_with_tokens(self.source).ok()?;
             Self::parsed(self.source, tokens, self.base, &module).ok()?;

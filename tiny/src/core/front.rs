@@ -15,19 +15,20 @@ mod tree;
 mod update;
 
 use super::check::{BOOL, DATA, EMPTY, INT, ITEMS, LONGS, PAIR, Types, U64, WORDS};
-use super::index::{Def, Index, Type};
+use super::index::{Def, DefId, Index, Type};
 use super::{Bin, Expr, Fun, Module, Ssa};
+use crate::check::Ty;
 pub(crate) use data::Data;
 use rustc_hash::FxHashMap;
 
-type Value = (usize, usize); // value and type
+type Value = (usize, Ty); // value and type
 type Sink<'s> = &'s mut dyn FnMut(usize, &Ssa);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Arg {
-    Data(usize),
-    Pair(usize, usize),
-    Callback(usize),
+    Data(Ty),
+    Pair(Ty, Ty),
+    Callback(DefId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,10 +38,18 @@ enum Length {
 }
 
 struct Instance {
-    def: usize,
-    args: std::ops::Range<usize>,
-    result: usize,
+    def: DefId,
+    start: u32,
+    result: Ty,
+    count: u16,
     emitted: bool,
+}
+
+impl Instance {
+    fn args(&self) -> std::ops::Range<usize> {
+        let start = self.start as usize;
+        start..start + usize::from(self.count)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -75,8 +84,8 @@ struct Front<'a, 's, const DIRECT: bool> {
     types: Types,
     library: &'a patterns::Library,
     loaded: Vec<(&'static crate::standard::Entry, &'a Index<'a>)>,
-    heads: Vec<usize>, // first instance + 1, zero if unreachable
-    extra: FxHashMap<usize, FxHashMap<Vec<Arg>, usize>>,
+    heads: Vec<u32>, // first instance + 1, zero if unreachable
+    extra: FxHashMap<DefId, FxHashMap<Vec<Arg>, usize>>,
     args: Vec<Arg>,
     instances: Vec<Instance>,
     depth: usize,
@@ -85,9 +94,9 @@ struct Front<'a, 's, const DIRECT: bool> {
     fuse: bool,
     recognize: bool,
     flags: u128,
-    captures: FxHashMap<usize, Vec<(&'a str, usize)>>,
+    captures: FxHashMap<DefId, Vec<(&'a str, Ty)>>,
     pairs: Vec<(Value, Value)>,
-    results: FxHashMap<usize, (usize, usize)>,
+    results: FxHashMap<usize, (Ty, Ty)>,
     bounds: FxHashMap<usize, usize>, // numeric list SSA value to its length
     facts: Vec<Option<tree::Fact>>,
     lengths: Vec<Option<Length>>,
@@ -107,7 +116,7 @@ pub(super) fn check<const DIRECT: bool>(
     let entry = *file
         .names
         .get("main!")
-        .filter(|&&id| id < file.defs.len())
+        .filter(|&&id| id.index() < file.defs.len())
         .ok_or("missing main!")?;
     let mut p = Front::<DIRECT> {
         files,
@@ -160,7 +169,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         format!("{reason} in {name} at byte {offset}")
     }
 
-    fn run(&mut self, entry: usize) -> Option<()> {
+    fn run(&mut self, entry: DefId) -> Option<()> {
         self.instance(entry, &[])?;
         if DIRECT {
             let mut id = 0;
@@ -184,7 +193,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     #[inline]
-    fn definition(&self, def: usize) -> (&'a Index<'a>, Def) {
+    fn definition(&self, def: DefId) -> (&'a Index<'a>, Def) {
+        let def = def.index();
         let file = if let Some(&(_, f)) = self.loaded.iter().rev().find(|(_, f)| def >= f.base) {
             f
         } else {
@@ -199,7 +209,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     fn recursive(&mut self, args: &[Arg]) -> Option<Value> {
         let id = self.frame.id;
         let current = &self.instances[id];
-        let prior = &self.args[current.args.clone()];
+        let prior = &self.args[current.args()];
         if prior.len() != args.len() {
             return None;
         }
@@ -215,14 +225,15 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     // The common case is one instance per definition. Only additional
     // specializations need a hash table keyed by types and callback targets.
-    fn instance(&mut self, def: usize, args: &[Arg]) -> Option<Value> {
+    fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<Value> {
         let id = self.instances.len();
-        if let Some(first) = self.heads[def].checked_sub(1) {
+        if let Some(first) = self.heads[def.index()].checked_sub(1) {
+            let first = first as usize;
             if self.instances[self.frame.id].def == def {
                 return self.recursive(args);
             }
             let initial = &self.instances[first];
-            if &self.args[initial.args.clone()] == args {
+            if &self.args[initial.args()] == args {
                 return Some((first, initial.result));
             }
             let variants = self.extra.entry(def).or_default();
@@ -236,12 +247,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
             variants.insert(args.to_vec(), id);
         } else {
-            self.heads[def] = id + 1;
+            self.heads[def.index()] = (id + 1).try_into().ok()?;
         }
         self.register(id, def, args)
     }
 
-    fn register(&mut self, id: usize, def: usize, args: &[Arg]) -> Option<Value> {
+    fn register(&mut self, id: usize, def: DefId, args: &[Arg]) -> Option<Value> {
         let (file, d) = self.definition(def);
         if d.arity() != args.len() + usize::from(id == 0) {
             return self.types.fail(format!(
@@ -254,7 +265,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         self.args.extend_from_slice(args);
         self.instances.push(Instance {
             def,
-            args: start..self.args.len(),
+            start: start.try_into().ok()?,
+            count: args.len().try_into().ok()?,
             result,
             emitted: false,
         });
@@ -278,7 +290,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some((id, result))
     }
 
-    fn schedule(&mut self, id: usize, result: usize) -> Option<()> {
+    fn schedule(&mut self, id: usize, result: Ty) -> Option<()> {
         if self.data.is_none() && self.depth >= 32 && self.types.root(result) <= BOOL {
             self.pending.push(id);
         } else {
@@ -294,7 +306,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     fn constrain<'b>(&mut self, id: usize, sig: &'b super::index::Signature) -> Option<()> {
         let mut bindings = FxHashMap::default();
-        let mut resolve = |ty: &'b Type, actual: Option<usize>| match ty {
+        let mut resolve = |ty: &'b Type, actual: Option<Ty>| match ty {
             Type::Data(t) => Some(*t),
             Type::Variable(name, list) => {
                 let value = if let Some(&t) = bindings.get(name) {
@@ -314,7 +326,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             _ => None,
         };
         for (p, ty) in sig.args.iter().enumerate() {
-            let arg = &mut self.args[self.instances[id].args.start + p];
+            let arg = &mut self.args[self.instances[id].args().start + p];
             match (*arg, ty) {
                 (Arg::Data(INT), Type::Data(t @ U64))
                 | (Arg::Data(EMPTY), Type::Data(t @ WORDS..=LONGS)) => *arg = Arg::Data(*t),
@@ -361,7 +373,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             };
             Some(name)
         }
-        let args = &self.args[self.instances[id].args.clone()];
+        let args = &self.args[self.instances[id].args()];
         if !sig.args.iter().any(|t| variable(t).is_some()) {
             return Some(());
         }
@@ -405,7 +417,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let old = self.frame;
         let inst = &self.instances[id];
         let (file, d) = self.definition(inst.def);
-        let arity = self.args[inst.args.clone()]
+        let arity = self.args[inst.args()]
             .iter()
             .map(|&a| self.slots(a))
             .sum::<usize>()
@@ -433,7 +445,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 crate::End::Return(body)
             };
             if d.signature != 0
-                && self.args[self.instances[id].args.clone()]
+                && self.args[self.instances[id].args()]
                     .iter()
                     .any(|a| matches!(a, Arg::Callback(_)))
             {
@@ -489,7 +501,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         }
         let mut owned = 0;
         let mut index = 0;
-        for arg in &self.args[self.instances[id].args.clone()] {
+        for arg in &self.args[self.instances[id].args()] {
             if let Arg::Data(t) = *arg {
                 let ty = self.types.root(t);
                 if index >= 64 || ty > DATA {

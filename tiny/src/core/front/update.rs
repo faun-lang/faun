@@ -21,7 +21,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         Some(&file.signature(d)?.result)
     }
     pub(super) fn consumes(&self, id: usize) -> bool {
-        let args = &self.args[self.instances[id].args.clone()];
+        let args = &self.args[self.instances[id].args()];
         let [Arg::Data(WORDS..=LONGS), rest @ ..] = args else {
             return false;
         };

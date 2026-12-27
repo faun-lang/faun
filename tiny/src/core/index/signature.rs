@@ -1,5 +1,6 @@
 //! Resolve concrete parameter types once, even when many callbacks specialize a clause.
 use super::{Def, Index, Item};
+use crate::check::Ty;
 use crate::check::{BOOL, DATA, DOUBLES, F64, FLAGS, INT, LONGS, U64, WORDS};
 use crate::standard::ty;
 use faun_syntax::{ast, lex::Kind};
@@ -10,8 +11,8 @@ pub(crate) struct Signature {
 }
 
 pub(crate) enum Type {
-    Data(usize),
-    Pair(usize, usize),
+    Data(Ty),
+    Pair(Ty, Ty),
     Variable(Box<str>, bool), // a or List(a)
     Callback(Vec<Self>, Box<Self>),
 }
@@ -24,7 +25,7 @@ impl Index<'_> {
         cell.get_or_init(|| self.read(*start, d)).as_ref()
     }
 
-    pub(super) fn scalar(&self, name: &str) -> Option<usize> {
+    pub(super) fn scalar(&self, name: &str) -> Option<Ty> {
         match name {
             ty::INT | ty::NAT | ty::U8 => Some(INT),
             ty::U64 => Some(U64),
