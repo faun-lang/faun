@@ -11,7 +11,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let n = self.frame.file.fields.len();
         let zero = self.ssa.bind(Inst::Num(0));
         let count = self.ssa.bind(Inst::Num(i64::try_from(n).ok()?));
-        Some(self.ssa.bind(Inst::Call(REPEAT_WORD, vec![zero, count])))
+        Some(self.ssa.call(REPEAT_WORD, &[zero, count]))
     }
 
     pub(super) fn record(&mut self, next: u16, dest: Option<usize>) -> Option<Value> {

@@ -34,10 +34,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     pub(super) fn cons(&mut self, x: usize, tail: usize) -> usize {
-        self.ssa.bind(Inst::Call(ARG_NAT + 18, vec![x, tail]))
+        self.ssa.call(ARG_NAT + 18, &[x, tail])
     }
     pub(super) fn concat(&mut self, a: usize, b: usize) -> usize {
-        self.ssa.bind(Inst::Call(ARG_NAT + 19, vec![a, b]))
+        self.ssa.call(ARG_NAT + 19, &[a, b])
     }
 
     pub(super) fn materialize(&mut self, v: Value) -> Value {
@@ -45,7 +45,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return v;
         }
         let z = self.ssa.bind(Inst::Num(0));
-        let dst = self.ssa.bind(Inst::Call(ARRAY, vec![z, v.0]));
+        let dst = self.ssa.call(ARRAY, &[z, v.0]);
         let (header, i) = self.ssa.loop_start(v.0, z, z, None);
         self.ssa.bind(Inst::Store(dst, i, i));
         self.ssa.loop_end(header, i, i + 1, None);
@@ -80,14 +80,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return Some((self.cons(x, tail), t));
         }
         if values.is_empty() {
-            return Some((
-                tail.unwrap_or_else(|| self.ssa.bind(Inst::Literal(vec![]))),
-                t,
-            ));
+            return Some((tail.unwrap_or_else(|| self.ssa.literal([])), t));
         }
         let zero = self.ssa.bind(Inst::Num(0));
         let n = self.ssa.bind(Inst::Num(values.len().try_into().ok()?));
-        let dst = self.ssa.bind(Inst::Call(ARRAY, vec![zero, n]));
+        let dst = self.ssa.call(ARRAY, &[zero, n]);
         for (i, x) in values.into_iter().enumerate() {
             let at = self.ssa.bind(Inst::Num(i.try_into().ok()?));
             self.ssa.bind(Inst::Store(dst, at, x));
@@ -208,7 +205,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                 self.locals.push((head, Arg::Data(t), x));
             }
             if tail != "_" {
-                let xs = self.ssa.bind(Inst::Call(ARG_NAT + 20, vec![v]));
+                let xs = self.ssa.call(ARG_NAT + 20, &[v]);
                 self.locals.push((tail, Arg::Data(list), xs));
             }
         }

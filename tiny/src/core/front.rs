@@ -80,6 +80,7 @@ impl<'a> Frame<'a> {
 struct Front<'a, 's, const DIRECT: bool> {
     files: &'a [Index<'a>],
     frame: Frame<'a>,
+    inputs: Vec<usize>,
     locals: Vec<(&'a str, Arg, usize)>,
     types: Types,
     library: &'a patterns::Library,
@@ -121,6 +122,7 @@ pub(super) fn check<const DIRECT: bool>(
     let mut p = Front::<DIRECT> {
         files,
         frame: Frame::new(file, 0, 0, 0, 0),
+        inputs: vec![],
         locals: vec![],
         types: Types::new(),
         library: &patterns::Library::default(),
@@ -398,7 +400,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 && let Type::Callback(start, n) = sig.args[p]
             {
                 let (params, output) = sig.callback(start, n);
-                for (&x, ty) in values.iter().zip(params) {
+                for (&x, ty) in values.get(&self.ssa.operands).iter().zip(params) {
                     if origin[x] != variable(ty) {
                         return self.types.fail("wrong generic callback argument");
                     }

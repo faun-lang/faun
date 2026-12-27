@@ -297,10 +297,11 @@ impl Code {
                         self.slot(0x8b, *base);
                         self.out.extend([0x48, 0x8b, 0x40, field_offset(*field)]);
                     }
-                    Inst::Alloc(fields, mask) => self.alloc(fields, *mask),
+                    Inst::Alloc(fields, mask) => self.alloc(fields.get(&f.operands), *mask),
                     Inst::Literal(data) => {
                         self.out.extend([0x48, 0x8d, 0x05]); // lea rax,[rip+disp32]
-                        self.data.push((self.out.len(), data.clone()));
+                        let words = &f.literals[data.start as usize..data.end as usize];
+                        self.data.push((self.out.len(), words.to_vec()));
                         self.out.extend([0; 4]);
                     }
                     Inst::Length(ptr) => {
@@ -388,6 +389,7 @@ impl Code {
                     }
                     Inst::Second => self.out.extend([0x4c, 0x89, 0xf0]), // mov rax,r14
                     Inst::Call(fun, args) => {
+                        let args = args.get(&f.operands);
                         let pair = second == Some(*value + 1)
                             && *value == operand
                             && matches!(next, Some(Inst::Second))
@@ -422,7 +424,7 @@ impl Code {
                     }
                 }
                 self.rax = Some(*value);
-                let reuse = matches!(next, Some(Inst::Call(_,args)) if args.first()==Some(value) && args.len()==1)
+                let reuse = matches!(next, Some(Inst::Call(_,args)) if args.get(&f.operands)==std::slice::from_ref(value))
                     || matches!(next,Some(Inst::Binary(Bin::Add|Bin::Mul,_,b)) if b==value);
                 if !once || (!reuse && !last) {
                     self.slot(0x89, *value);
@@ -745,14 +747,16 @@ impl Inst {
         }
     }
 
-    pub(crate) fn inputs(&self, mut mark: impl FnMut(usize)) {
+    pub(crate) fn inputs(&self, operands: &[usize], mut mark: impl FnMut(usize)) {
         match self {
             Self::Store(a, b, c) => [*a, *b, *c].into_iter().for_each(mark),
             Self::Read(a, b) | Self::Binary(_, a, b) => {
                 mark(*a);
                 mark(*b);
             }
-            Self::Call(_, args) | Self::Alloc(args, _) => args.iter().copied().for_each(mark),
+            Self::Call(_, args) | Self::Alloc(args, _) => {
+                args.get(operands).iter().copied().for_each(mark)
+            }
             Self::Length(v)
             | Self::Retain(v)
             | Self::Release(v)
@@ -854,7 +858,9 @@ impl Code {
                 if v != usize::MAX {
                     at = v + 1;
                 }
-                inst.inputs(|n| mark(n, if v == usize::MAX { at } else { v }));
+                inst.inputs(&f.operands, |n| {
+                    mark(n, if v == usize::MAX { at } else { v })
+                });
             }
             mark(block.end.operand(), at);
             match block.end {

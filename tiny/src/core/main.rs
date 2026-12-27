@@ -93,6 +93,8 @@ pub(crate) struct Ssa {
     arity: usize,
     values: usize,
     blocks: Vec<Block>,
+    operands: Vec<usize>,
+    literals: Vec<i64>,
     copies: bool,
     spare: Vec<Vec<(usize, Inst)>>,
 }
@@ -102,21 +104,24 @@ pub(crate) struct Block {
     code: Vec<(usize, Inst)>,
     end: End,
 }
+#[derive(Debug, Copy, Clone)]
+pub(crate) struct Args(u32);
+
 #[derive(Debug)]
 pub(crate) enum Inst {
-    Alloc(Vec<usize>, u8),
+    Alloc(Args, u8),
     Field(usize, usize),
     Retain(usize),
     Release(usize),
     Recycle(usize),
-    Literal(Vec<i64>),
+    Literal(std::ops::Range<u32>),
     Length(usize),
     Read(usize, usize),
     Store(usize, usize, usize),
     Num(i64),
     Argc,
     Binary(Bin, usize, usize),
-    Call(usize, Vec<usize>),
+    Call(usize, Args),
     Second, // second result of the preceding call
 }
 #[derive(Debug)]

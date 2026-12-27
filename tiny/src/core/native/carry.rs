@@ -73,6 +73,8 @@ impl Code {
         else {
             return None;
         };
+        let set = set.get(&body.operands);
+        let args = args.get(&body.operands);
         if test != condition
             || len != bound
             || xs != list
@@ -138,7 +140,9 @@ fn step(id: usize, body: &Ssa, width: usize, result: usize) -> Option<(Vec<Opera
             Inst::Num(n) => numbers[*value] = usize::try_from(*n).ok(),
             Inst::Binary(Bin::Sub, 0, x) => offsets[*value] = numbers[*x],
             Inst::Call(target, args) if *target == id => {
-                let [index] = args[..] else { return None };
+                let [index] = args.get(&body.operands)[..] else {
+                    return None;
+                };
                 let distance = offsets[index]?;
                 if !(1..=width).contains(&distance) {
                     return None;

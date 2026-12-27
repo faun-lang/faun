@@ -1,7 +1,7 @@
 mod fusion;
 mod owned;
 
-use super::{Bin, Block, End, Expr, Fun, Inst, Module, Ssa};
+use super::{Args, Bin, Block, End, Expr, Fun, Inst, Module, Ssa};
 
 pub(crate) fn lower(module: &Module, fun: &Fun) -> Ssa {
     let mut ssa = Ssa::default();
@@ -13,7 +13,7 @@ pub(crate) fn lower(module: &Module, fun: &Fun) -> Ssa {
 fn twins(child: usize, mask: u8, count: u8, out: &mut Ssa) -> Inst {
     out.bind(Inst::Retain(child));
     let fields = (0..count).map(|i| if mask & (1 << i) == 0 { 0 } else { child });
-    Inst::Alloc(fields.collect(), mask)
+    Inst::Alloc(out.arguments(fields), mask)
 }
 
 pub(super) fn unpack(out: &mut Ssa, fields: u8) {
@@ -27,7 +27,7 @@ fn expression(module: &Module, id: usize, out: &mut Ssa, element: Option<usize>)
     let mut emit = |id| expression(module, id, out, element);
     let inst = match &module.exprs[id] {
         Expr::Empty => Inst::Num(0),
-        Expr::Node(fields, mask) => Inst::Alloc(fields.iter().copied().map(emit).collect(), *mask),
+        Expr::Node(fields, mask) => Inst::Alloc(children(module, fields, out, element), *mask),
         Expr::Uniform(v, mask, count) => twins(emit(*v), *mask, *count, out),
         Expr::Field(index) => return out.arity + index,
         Expr::Case {
@@ -45,14 +45,14 @@ fn expression(module: &Module, id: usize, out: &mut Ssa, element: Option<usize>)
         }
         Expr::Sum(input) => return fusion::sum(module, *input, out),
         Expr::Element => return element.expect("inside a list callback"),
-        Expr::Literal(data) => Inst::Literal(data.clone()),
+        Expr::Literal(data) => return out.literal(data.iter().copied()),
         Expr::Range(limit) => return emit(*limit),
         Expr::Param(n) => return *n,
         Expr::Num(n) => Inst::Num(*n),
         Expr::Bool(b) => Inst::Num(i64::from(*b)),
         Expr::Argc => Inst::Argc,
         Expr::Binary(op, a, b) => Inst::Binary(*op, emit(*a), emit(*b)),
-        Expr::Resolved(id, args) => Inst::Call(*id, args.iter().copied().map(emit).collect()),
+        Expr::Resolved(id, args) => Inst::Call(*id, children(module, args, out, element)),
         Expr::If(test, yes, no) => {
             let test = emit(*test);
             return out.branch(test, |out, taken| {
@@ -64,13 +64,52 @@ fn expression(module: &Module, id: usize, out: &mut Ssa, element: Option<usize>)
     out.bind(inst)
 }
 
+// Reserve a contiguous run before nested calls append their own operands.
+fn children(module: &Module, args: &[usize], out: &mut Ssa, element: Option<usize>) -> Args {
+    let run = out.arguments(std::iter::repeat_n(0, args.len()));
+    for (i, &id) in args.iter().enumerate() {
+        out.operands[run.first() + i] = expression(module, id, out, element);
+    }
+    run
+}
+
 #[derive(Clone, Copy)]
 enum Source {
     Range(usize),                // exclusive bound
     Items(usize, Option<usize>), // pointer to length followed by signed words
 }
 
+// Each call or constructor points at its operand count followed by the values.
+impl Args {
+    pub(crate) fn first(self) -> usize {
+        self.0 as usize + 1
+    }
+    pub(crate) fn get(self, operands: &[usize]) -> &[usize] {
+        &operands[self.first()..][..operands[self.0 as usize]]
+    }
+}
+
 impl Ssa {
+    pub(crate) fn arguments(&mut self, args: impl ExactSizeIterator<Item = usize>) -> Args {
+        let at = Args(self.operands.len().try_into().unwrap());
+        self.operands.push(args.len());
+        self.operands.extend(args);
+        at
+    }
+
+    pub(crate) fn call(&mut self, id: usize, values: &[usize]) -> usize {
+        let args = self.arguments(values.iter().copied());
+        self.bind(Inst::Call(id, args))
+    }
+
+    pub(crate) fn literal(&mut self, words: impl IntoIterator<Item = i64>) -> usize {
+        let start = self.literals.len().try_into().unwrap();
+        self.literals.extend(words);
+        self.bind(Inst::Literal(
+            start..self.literals.len().try_into().unwrap(),
+        ))
+    }
+
     // A streaming job owns one builder. Reuse the instruction buffers in
     // block order, dropping all operands before compiling the next body.
     pub(super) fn begin(&mut self, arity: usize) {
@@ -79,6 +118,8 @@ impl Ssa {
                 block.code.clear();
                 block.code
             }));
+        self.operands.clear();
+        self.literals.clear();
         self.arity = arity;
         self.copies = false;
         self.values = self.arity;

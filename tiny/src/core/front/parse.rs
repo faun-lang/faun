@@ -44,8 +44,6 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             Expr::Param(i) => return i,
             Expr::Field(i) => return self.frame.arity + i,
             Expr::Binary(op, a, b) => Inst::Binary(op, a, b),
-            Expr::Node(v, m) => Inst::Alloc(v, m),
-            Expr::Resolved(id, args) => Inst::Call(id, args),
             _ => unreachable!(),
         };
         self.ssa.bind(inst)
@@ -508,11 +506,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 self.expect_method(ty::STDOUT, Op::Write)?;
                 let bytes = self.typed(WORDS, next)?;
                 self.end_args()?;
-                return Some((
-                    self.ssa
-                        .bind(Inst::Call(crate::native::WRITE_BYTES, vec![bytes])),
-                    INT,
-                ));
+                return Some((self.ssa.call(crate::native::WRITE_BYTES, &[bytes]), INT));
             }
             self.expect_method(ty::HOST, Op::Args)?;
             self.take(RParen)?;
@@ -561,7 +555,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     // A specialized callback is known statically. Only its free variables travel
     // at run time, as consecutive arguments in the callback's position.
-    fn lambda(&mut self, values: &mut Vec<usize>) -> Option<Arg> {
+    fn lambda(&mut self) -> Option<Arg> {
         let file = self.frame.file;
         let id = file.defs.iter().rposition(|d| d.start() == self.frame.at)?;
         let d = file.defs[id];
@@ -582,7 +576,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             if let Some((Arg::Data(t), v)) = self.lookup(name) {
                 self.types.field(t, true)?;
                 env.push((name, self.types.root(t)));
-                values.push(v);
+                self.inputs.push(v);
             }
         }
         if !env.is_empty() {
@@ -597,9 +591,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     #[inline]
-    fn argument(&mut self, next: u16, values: &mut Vec<usize>) -> Option<Arg> {
+    fn argument(&mut self, next: u16) -> Option<Arg> {
         if DIRECT && self.kind() == Bar {
-            return self.lambda(values);
+            return self.lambda();
         }
         let f = &self.frame;
         if self.kind() == Ident
@@ -608,11 +602,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 self.lookup(f.file.tokens[f.at].text(f.file.source))
         {
             self.frame.at += 1;
-            values.extend(slot..slot + self.slots(arg));
+            self.inputs.extend(slot..slot + self.slots(arg));
             return Some(arg);
         }
         let value = self.expr(0, next)?;
-        Some(self.pass(value, values))
+        Some(self.pass(value))
     }
 
     pub(super) fn call(&mut self, def: DefId, receiver: Option<Value>, next: u16) -> Option<Value> {
@@ -635,28 +629,27 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if arity == 0 {
             return None;
         }
-        let mut values = Vec::with_capacity(arity);
-        let mut first = if let Some(v) = receiver {
-            self.pass(v, &mut values)
+        let base = self.inputs.len();
+        let mut local = [Arg::Data(INT); 4];
+        let mut spill;
+        let args = if arity <= local.len() {
+            &mut local[..arity]
         } else {
-            self.argument(next, &mut values)?
+            spill = vec![Arg::Data(INT); arity];
+            &mut spill[..]
         };
-        let mut many = Vec::new();
-        if arity != 1 {
-            many.push(first);
-            for _ in 1..arity {
-                if receiver.is_none() || many.len() > 1 {
-                    self.take(Comma)?;
-                }
-                many.push(self.argument(next, &mut values)?);
+        args[0] = if let Some(v) = receiver {
+            self.pass(v)
+        } else {
+            self.argument(next)?
+        };
+        for (i, arg) in args.iter_mut().enumerate().skip(1) {
+            if receiver.is_none() || i > 1 {
+                self.take(Comma)?;
             }
+            *arg = self.argument(next)?;
         }
         self.end_args()?;
-        let args: &mut [Arg] = if arity == 1 {
-            std::slice::from_mut(&mut first)
-        } else {
-            &mut many
-        };
         let eager = DIRECT
             && (d.matched
                 || self.depth > 0
@@ -666,14 +659,14 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     .first()
                     .is_some_and(|(_, f)| file.base >= f.base));
         if eager {
-            let mut pos = 0;
+            let mut pos = base;
             for arg in args.iter_mut() {
                 if *arg == Arg::Data(crate::check::EMPTY) {
                     *arg = Arg::Data(self.types.empty_list());
                 }
                 if *arg == Arg::Data(RANGE) {
-                    let v = self.materialize((values[pos], RANGE));
-                    values[pos] = v.0;
+                    let v = self.materialize((self.inputs[pos], RANGE));
+                    self.inputs[pos] = v.0;
                     *arg = Arg::Data(v.1);
                 }
                 pos += self.slots(*arg);
@@ -684,7 +677,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if DIRECT
             && self.fuse
             && def == self.instances[self.frame.id].def
-            && values.len() == arity
+            && self.inputs.len() - base == arity
             && args.contains(&Arg::Data(DATA))
         {
             return None;
@@ -724,9 +717,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let at = d.start() + if lambda { 1 } else { 2 };
                 self.frame = super::Frame::new(file, at, id, self.locals.len(), 0);
                 let start = self.instances[id].args().start;
-                for (p, &slot) in values.iter().enumerate() {
-                    self.local(p, self.args[start + p], slot)?;
+                for p in 0..arity {
+                    self.local(p, self.args[start + p], self.inputs[base + p])?;
                 }
+                self.inputs.truncate(base);
                 self.depth += 1;
                 let v = if lambda {
                     self.take(Bar)?;
@@ -741,17 +735,20 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 return Some(v);
             }
         }
-        if !DIRECT
-            && self.fuse
-            && self.frame.element.is_none()
-            && let Some(expr) = self.fuse(id, &values)
-        {
-            return Some((self.add(expr), t));
-        }
-        self.invoke(id, t, values)
+        self.invoke(id, t, base)
     }
 
-    pub(super) fn invoke(&mut self, id: usize, t: Ty, mut values: Vec<usize>) -> Option<Value> {
+    pub(super) fn invoke(&mut self, id: usize, t: Ty, base: usize) -> Option<Value> {
+        if !DIRECT {
+            let args = self.inputs.split_off(base);
+            if self.fuse
+                && self.frame.element.is_none()
+                && let Some(expr) = self.fuse(id, &args)
+            {
+                return Some((self.add(expr), t));
+            }
+            return Some((self.add(Expr::Resolved(id, args)), t));
+        }
         let callback = Arg::Callback(self.instances[id].def);
         let count = self.slots(callback);
         if count != 0 {
@@ -759,13 +756,14 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 .iter()
                 .rev()
                 .find(|p| p.1 == callback)?;
-            values.extend(slot..slot + count);
+            self.inputs.extend(slot..slot + count);
         }
-        if DIRECT && self.consumes(id) {
-            values[0] = self.copy_list(values[0]);
+        if self.consumes(id) {
+            self.inputs[base] = self.copy_list(self.inputs[base]);
         }
-        let v = self.emit(Expr::Resolved(id, values));
-        if DIRECT && self.types.root(t) == crate::check::PAIR {
+        let v = self.ssa.call(id, &self.inputs[base..]);
+        self.inputs.truncate(base);
+        if self.types.root(t) == crate::check::PAIR {
             let &(x, y) = self.results.get(&id)?;
             let w = self.ssa.bind(Inst::Second);
             return self.pair((v, x), (w, y));
@@ -897,7 +895,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     fn node(&mut self, data: Data<'a>, next: u16) -> Option<Value> {
-        let mut fields = Vec::with_capacity(data.fields.into());
+        let base = self.inputs.len();
         let mut child = None;
         for i in 0..usize::from(data.fields) {
             if i > 0 {
@@ -910,7 +908,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 && self.repeat(start, end)
             {
                 self.ssa.bind(Inst::Retain(v));
-                fields.push(v);
+                self.inputs.push(v);
                 continue;
             }
             let start = self.frame.at;
@@ -927,10 +925,18 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             {
                 child = Some((start, self.frame.at, v));
             }
-            fields.push(v);
+            self.inputs.push(v);
         }
         self.end_args()?;
-        Some((self.emit(Expr::Node(fields, data.mask)), DATA))
+        let v = if DIRECT {
+            let args = self.ssa.arguments(self.inputs[base..].iter().copied());
+            self.inputs.truncate(base);
+            self.ssa.bind(Inst::Alloc(args, data.mask))
+        } else {
+            let fields = self.inputs.split_off(base);
+            self.add(Expr::Node(fields, data.mask))
+        };
+        Some((v, DATA))
     }
     // Constructor arguments are pure. Share identical computed children.
     // The ownership pass already handles repeated parameters and fields.

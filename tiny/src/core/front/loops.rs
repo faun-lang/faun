@@ -51,7 +51,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         } else {
             (REPEAT_WORD, list_of(ty)?)
         };
-        let list = self.ssa.bind(Inst::Call(fun, vec![v, n]));
+        let list = self.ssa.call(fun, &[v, n]);
         if out != FLAGS {
             self.bounds.insert(list, n);
         }
@@ -89,14 +89,16 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let i = self.typed(INT, next)?;
                 self.take(Comma)?;
                 let j = self.typed(INT, next)?;
-                Inst::Call(ARG_NAT + 21, vec![self.copy_list(v), i, j])
+                let list = self.copy_list(v);
+                self.ssa.call(ARG_NAT + 21, &[list, i, j])
             } else {
                 let (x, u) = self.expr(0, next)?;
                 (self.types.common(ty, u)? == ty).then_some(())?;
-                Inst::Call(ARG_NAT + 22, vec![self.copy_list(v), x])
+                let list = self.copy_list(v);
+                self.ssa.call(ARG_NAT + 22, &[list, x])
             };
             self.end_args()?;
-            return Some((self.ssa.bind(update), t));
+            return Some((update, t));
         }
         let mut bound = if matches!(t, RANGE | INT) {
             v
@@ -176,7 +178,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             _ => return None,
         };
         let output = op.length().map(|length| {
-            let dst = self.ssa.bind(Inst::Call(ARRAY, vec![zero, bound]));
+            let dst = self.ssa.call(ARRAY, &[zero, bound]);
             if matches!(length, Length::Input | Length::Minimum) {
                 self.bounds.insert(dst, bound);
             }
@@ -197,7 +199,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             || op == TryEach
             || array(self.types.root(a.1))
             || b.is_some_and(|b| array(self.types.root(b.1))))
-        .then(|| self.ssa.bind(Inst::Call(CHECKPOINT, vec![])));
+        .then(|| self.ssa.call(CHECKPOINT, &[]));
         let (header, i) = self.ssa.loop_start(bound, zero, a.0, b.map(|x| x.0));
         let acc = if let Some(b) = b {
             self.pair((i + 1, a.1), (i + 2, b.1))?
@@ -292,8 +294,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let list = list_of(self.types.root(value.1))?;
                 self.ssa.bind(Inst::Store(dst, i, value.0));
                 if let Some(mark) = checkpoint {
-                    self.ssa
-                        .bind(Inst::Call(RESTORE, vec![mark, state.0, zero]));
+                    self.ssa.call(RESTORE, &[mark, state.0, zero]);
                 }
                 self.ssa.loop_end(header, i, state.0, None);
                 return self.pair((i + 1, ty), (dst, list));
@@ -310,7 +311,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 if !matches!(ty, WORDS..=LONGS) {
                     return None;
                 }
-                return Some((self.ssa.bind(Inst::Call(FLATTEN, vec![dst])), ty));
+                return Some((self.ssa.call(FLATTEN, &[dst]), ty));
             }
             return Some((dst, list_of(ty)?));
         }
@@ -327,10 +328,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             _ => return None,
         };
         if let Some(mark) = checkpoint {
-            self.ssa.bind(Inst::Call(
-                RESTORE,
-                vec![mark, x.0, y.map_or(zero, |v| v.0)],
-            ));
+            self.ssa
+                .call(RESTORE, &[mark, x.0, y.map_or(zero, |v| v.0)]);
         }
         self.ssa.loop_end(header, i, x.0, y.map(|v| v.0));
         Some(value)
@@ -340,11 +339,16 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         self.types.common(init, step)
     }
 
-    fn apply(&mut self, args: &[Value], next: u16) -> Option<Value> {
+    fn apply<const N: usize>(&mut self, args: &[Value; N], next: u16) -> Option<Value> {
         self.apply_into(args, next, None)
     }
 
-    fn apply_into(&mut self, args: &[Value], next: u16, dest: Option<usize>) -> Option<Value> {
+    fn apply_into<const N: usize>(
+        &mut self,
+        args: &[Value; N],
+        next: u16,
+        dest: Option<usize>,
+    ) -> Option<Value> {
         if self.take(Bar).is_some() {
             let base = self.locals.len();
             for (i, &v) in args.iter().enumerate() {
@@ -362,7 +366,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             self.locals.truncate(base);
             return Some(result);
         }
-        if let [v] = args {
+        if let [v] = &args[..] {
             if self.kind() == Dot {
                 return self.numeric_method(*v, next);
             }
@@ -375,12 +379,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let (Arg::Callback(def), _) = self.lookup(name)? else {
             return None;
         };
-        let mut values = Vec::with_capacity(args.len());
-        let types = args
-            .iter()
-            .map(|&v| self.pass(v, &mut values))
-            .collect::<Vec<_>>();
+        let base = self.inputs.len();
+        let types = args.map(|v| self.pass(v));
         let (id, t) = self.instance(def, &types)?;
-        self.invoke(id, t, values)
+        self.invoke(id, t, base)
     }
 }

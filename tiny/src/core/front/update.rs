@@ -38,7 +38,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     }
     pub(super) fn copy_list(&mut self, v: usize) -> usize {
         self.ssa.copies = true;
-        self.ssa.bind(Inst::Call(COPY, vec![v]))
+        self.ssa.call(COPY, &[v])
     }
     // Keep the proof local. A pointer escaping to another aggregate, call
     // or join can have a hidden alias even after its own last visible use.
@@ -55,11 +55,11 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                     Inst::Call(f, _)
                         if !matches!(self.returns(*f), Some((INT | U64 | BOOL | F64, None))) =>
                     {
-                        inst.inputs(|x| shared |= bit(x));
+                        inst.inputs(&self.ssa.operands, |x| shared |= bit(x));
                     }
                     _ => (),
                 }
-                inst.inputs(|x| used |= bit(x));
+                inst.inputs(&self.ssa.operands, |x| used |= bit(x));
             }
             let (to, values) = match b.end {
                 Jump(to, x) => (to, [x, usize::MAX, usize::MAX]),
@@ -122,20 +122,20 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             for j in (0..code.len()).rev() {
                 let inst = &code[j].1;
                 if let Inst::Call(COPY, args) = inst
-                    && owners & !needed & bit(args[0]) != 0
+                    && owners & !needed & bit(self.ssa.operands[args.first()]) != 0
                 {
-                    let v = args[0];
+                    let v = self.ssa.operands[args.first()];
                     let Inst::Call(_, args) = &mut code[j + 1].1 else {
                         unreachable!()
                     };
-                    args[0] = v;
+                    self.ssa.operands[args.first()] = v;
                     needed |= bit(v);
                     code.remove(j);
                     continue;
                 }
                 let takes = matches!(inst, Inst::Call(f, _) if !matches!(*f, GET | COUNT));
                 let mut conflict = false;
-                inst.inputs(|x| {
+                inst.inputs(&self.ssa.operands, |x| {
                     conflict |= takes && flags & needed & bit(x) != 0;
                     needed |= bit(x);
                 });

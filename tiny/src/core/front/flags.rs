@@ -10,21 +10,24 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     pub(super) fn flags_method(&mut self, mut list: usize, next: u16) -> Option<Value> {
         while self.kind() == Dot {
             let op = self.method(ty::LIST)?;
-            let (inst, t) = match op {
-                Op::Size => (Inst::Length(list), INT),
-                Op::Get => (Inst::Call(GET, vec![list, self.typed(INT, next)?]), FOUND),
+            let (v, t) = match op {
+                Op::Size => (self.ssa.bind(Inst::Length(list)), INT),
+                Op::Get => {
+                    let at = self.typed(INT, next)?;
+                    (self.ssa.call(GET, &[list, at]), FOUND)
+                }
                 Op::Set => {
                     let at = self.typed(INT, next)?;
                     self.take(Comma)?;
                     let value = self.typed(BOOL, next)?;
-                    (Inst::Call(SET, vec![list, at, value]), FLAGS)
+                    (self.ssa.call(SET, &[list, at, value]), FLAGS)
                 }
                 Op::Count => {
                     self.take(Bar)?;
                     let name = self.take(Ident)?;
                     self.take(Bar)?;
                     (self.take(Ident)? == name).then_some(())?;
-                    (Inst::Call(COUNT, vec![list]), INT)
+                    (self.ssa.call(COUNT, &[list]), INT)
                 }
                 _ => return None,
             };
@@ -32,7 +35,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                 self.take(Comma);
             }
             self.take(RParen)?;
-            list = self.ssa.bind(inst);
+            list = v;
             if t != FLAGS {
                 return Some((list, t));
             }

@@ -43,7 +43,13 @@ pub(super) fn insert(ssa: &mut Ssa, params: u64, pattern: Option<(u8, u8)>) {
                 live[done]
             }
         };
-        scan(&mut ssa.blocks[i].code, owned, children, &mut needed);
+        scan(
+            &mut ssa.blocks[i].code,
+            &ssa.operands,
+            owned,
+            children,
+            &mut needed,
+        );
         live[i] = needed;
     }
     release(&mut ssa.blocks[0].code, 0, params & !live[0]);
@@ -63,10 +69,10 @@ fn unpack(ssa: &mut Ssa, pattern: Option<(u8, u8)>) -> u128 {
     u128::from(mask) << ssa.arity
 }
 
-fn scan(code: &mut Code, owned: u128, children: u128, live: &mut u128) {
+fn scan(code: &mut Code, operands: &[usize], owned: u128, children: u128, live: &mut u128) {
     for i in (0..code.len()).rev() {
         let retain = match &code[i].1 {
-            Inst::Alloc(args, _) | Inst::Call(_, args) => consume(live, owned, args),
+            Inst::Alloc(args, _) | Inst::Call(_, args) => consume(live, owned, args.get(operands)),
             Inst::Recycle(base) => {
                 let retain = consume(live, owned, &[*base]);
                 // Recycling transfers the node's references to its fields.
