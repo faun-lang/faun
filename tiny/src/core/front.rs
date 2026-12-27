@@ -37,12 +37,14 @@ enum Length {
     Parameter(usize),
 }
 
+const EMITTED: u16 = 1 << 15;
+
 struct Instance {
     def: DefId,
     start: u32,
     result: Ty,
     count: u16,
-    emitted: bool,
+    state: u16, // EMITTED and the number of extra variants, capped at 256
 }
 
 impl Instance {
@@ -86,7 +88,7 @@ struct Front<'a, 's, const DIRECT: bool> {
     library: &'a patterns::Library,
     loaded: Vec<(&'static crate::standard::Entry, &'a Index<'a>)>,
     heads: Vec<u32>, // first instance + 1, zero if unreachable
-    extra: FxHashMap<DefId, FxHashMap<Vec<Arg>, usize>>,
+    extra: FxHashMap<(DefId, u32, Arg), u32>,
     args: Vec<Arg>,
     instances: Vec<Instance>,
     depth: usize,
@@ -176,7 +178,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if DIRECT {
             let mut id = 0;
             while id < self.instances.len() {
-                if !self.instances[id].emitted {
+                if self.instances[id].state & EMITTED == 0 {
                     self.function(id)?;
                 }
                 id += 1;
@@ -228,20 +230,31 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             if self.instances[self.frame.id].def == def {
                 return self.recursive(args);
             }
-            let initial = &self.instances[first];
+            let initial = &mut self.instances[first];
             if &self.args[initial.args()] == args {
                 return Some((first, initial.result));
             }
-            let variants = self.extra.entry(def).or_default();
-            if let Some(&old) = variants.get(args) {
+            if initial.args().len() != args.len() {
+                return self.register(id, def, args);
+            }
+            // Each suffix has a number. The first argument completes the key.
+            let (head, tail) = args.split_first()?;
+            let mut suffix = 0;
+            for &arg in tail.iter().rev() {
+                let next = u32::try_from(self.extra.len() + 1).ok()?;
+                suffix = *self.extra.entry((def, suffix, arg)).or_insert(next);
+            }
+            let slot = self.extra.entry((def, suffix, *head));
+            let old = wide(*slot.or_insert(id.try_into().ok()?));
+            if old != id {
                 return Some((old, self.instances[old].result));
             }
             // Unresolved results in a mutual cycle can keep creating fresh keys.
-            if variants.len() >= 256 && args.iter().any(|a| matches!(a, Arg::Data(t) if *t > DATA))
-            {
+            if initial.state & !EMITTED < 256 {
+                initial.state += 1;
+            } else if args.iter().any(|a| matches!(a, Arg::Data(t) if *t > DATA)) {
                 return self.types.fail("too many unresolved specializations");
             }
-            variants.insert(args.to_vec(), id);
         } else {
             self.heads[def.index()] = (id + 1).try_into().ok()?;
         }
@@ -264,7 +277,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             start: start.try_into().ok()?,
             count: args.len().try_into().ok()?,
             result,
-            emitted: false,
+            state: 0,
         });
         if !DIRECT {
             // A signature can demand its callback before the caller runs.
@@ -456,7 +469,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 self.updates(id)?;
             }
             (self.sink.as_mut()?)(id, &self.ssa);
-            self.instances[id].emitted = true;
+            self.instances[id].state |= EMITTED;
         } else {
             self.optimize(id, Fun { owned, arity, body });
             if self.sink.is_some() {
