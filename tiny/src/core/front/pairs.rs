@@ -1,15 +1,12 @@
 // A pair names two SSA values. Its fields cross calls and branches separately.
-use super::{Arg, Front, Type, Value};
-use crate::check::{FLAGS, LONGS, PAIR, RANGE, WORDS};
+use super::{Arg, Front, Value};
+use crate::check::{FLAGS, PAIR, RANGE, RECORD};
 use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, Wild};
 
 impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     pub(super) fn pair(&mut self, a: Value, b: Value) -> Option<Value> {
-        for (_, t) in [a, b] {
-            if !matches!(self.types.root(t), WORDS..=LONGS | crate::check::EMPTY) {
-                self.types.scalar(t)?;
-            }
-        }
+        self.types.field(a.1, true)?;
+        self.types.field(b.1, true)?;
         self.pairs.push((a, b));
         Some((self.pairs.len() - 1, PAIR))
     }
@@ -28,12 +25,20 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         }
     }
 
-    pub(super) fn pair_result(&self, id: usize) -> Option<(usize, usize)> {
-        let (file, d) = self.definition(self.instances[id].def);
-        let Type::Pair(x, y) = file.signature(d)?.result else {
-            return None;
-        };
-        Some((x, y))
+    // A base clause can establish both result slots before a recursive call.
+    pub(super) fn hint(&mut self, id: usize, value: Value) -> Option<()> {
+        if let Some(((_, a), (_, b))) = self.split(value) {
+            self.types.unify(self.instances[id].result, PAIR)?;
+            if let Some((x, y)) = self.results.get_mut(&id) {
+                *x = self.types.common(*x, a)?;
+                *y = self.types.common(*y, b)?;
+            } else if self.depth > 0 {
+                self.results.insert(id, (a, b));
+            } else {
+                return self.types.fail("a forward pair return needs a signature");
+            }
+        }
+        Some(())
     }
 
     pub(super) fn pattern(&mut self, value: Value) -> Option<()> {
@@ -55,11 +60,8 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             return self.types.fail("unsupported local binding");
         }
         let ty = self.types.root(value.1);
-        if !matches!(
-            ty,
-            PAIR | RANGE | FLAGS | crate::check::EMPTY | crate::check::RECORD | WORDS..=LONGS
-        ) {
-            self.types.scalar(ty)?;
+        if !matches!(ty, PAIR | RANGE | FLAGS | RECORD) {
+            self.types.field(ty, true)?;
         }
         self.locals.push((name, Arg::Data(ty), value.0));
         Some(())

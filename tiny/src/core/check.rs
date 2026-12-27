@@ -22,7 +22,7 @@ pub(super) const LAST: usize = NATURAL;
 
 pub(super) struct Types {
     parent: Vec<usize>,
-    scalars: Vec<usize>,
+    scalars: Vec<(usize, bool)>,
     pub(super) error: Option<String>,
 }
 impl Types {
@@ -76,18 +76,24 @@ impl Types {
     // A forward call may produce a pointer. Check unresolved uses once
     // all bodies have supplied their result types.
     pub(super) fn scalar(&mut self, ty: usize) -> Option<()> {
-        match ty {
+        self.field(ty, false)
+    }
+
+    pub(super) fn field(&mut self, ty: usize, lists: bool) -> Option<()> {
+        match self.root(ty) {
             INT | BOOL | U64 | F64 | FOUND | NATURAL => (),
+            WORDS..=LONGS | EMPTY if lists => (),
             RANGE..=DATA | WORDS..=RECORD => return self.fail("expected a scalar value"),
-            _ => self.scalars.push(ty),
+            _ => self.scalars.push((ty, lists)),
         }
         Some(())
     }
 
     pub(super) fn finish(&mut self) -> Option<()> {
-        while let Some(var) = self.scalars.pop() {
-            if matches!(self.root(var), RANGE..=FLAGS | DATA | WORDS..=RECORD) {
-                return self.fail("a scalar value resolved to a list or recursive type");
+        while let Some((var, lists)) = self.scalars.pop() {
+            let ty = self.root(var);
+            if ty <= LAST {
+                self.field(ty, lists)?;
             }
         }
         Some(())
@@ -95,6 +101,9 @@ impl Types {
 
     pub(super) fn common(&mut self, a: usize, b: usize) -> Option<usize> {
         let (a, b) = (self.root(a), self.root(b));
+        if matches!((a, b), (EMPTY, WORDS..=LONGS) | (WORDS..=LONGS, EMPTY)) {
+            return Some(a.min(b));
+        }
         if matches!((a, b), (U64, INT) | (INT, U64)) {
             return Some(U64);
         }

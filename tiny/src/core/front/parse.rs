@@ -642,7 +642,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     pub(super) fn invoke(&mut self, id: usize, t: usize, values: Vec<usize>) -> Option<Value> {
         let v = self.emit(Expr::Resolved(id, values));
         if DIRECT && self.types.root(t) == crate::check::PAIR {
-            let (x, y) = self.pair_result(id)?;
+            let &(x, y) = self.results.get(&id)?;
             let w = self.ssa.bind(Inst::Second);
             return self.pair((v, x), (w, y));
         }
