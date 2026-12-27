@@ -250,11 +250,13 @@ impl<'a> Front<'a, '_> {
                 // A method call binds more tightly than unary minus.
                 if self.take(Minus).is_some()
                     && (!matches!(self.kind(), Number | Kind::Decimal)
-                        || self.frame.file.tokens[start + 2].kind == Dot
-                        || self.frame.file.tokens[start].end
-                            != self.frame.file.tokens[start + 1].start)
+                        || self.frame.file.tokens[start + 2].kind == Dot)
                 {
                     let (v, t) = self.operand(next.checked_sub(1)?)?;
+                    if self.types.root(t) == F64 {
+                        let sign = self.ssa.bind(Inst::Num(i64::MIN));
+                        return Some((self.ssa.binary(Bin::Xor, v, sign), F64));
+                    }
                     self.types.unify(t, INT)?;
                     let zero = self.ssa.bind(Inst::Num(0));
                     return Some((self.ssa.binary(Bin::Sub, zero, v), INT));

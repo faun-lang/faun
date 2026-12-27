@@ -54,6 +54,7 @@ pub const DEEPEST: u32 = 1000;
 ///
 /// # Panics
 /// The tokens must come from lexing this source.
+#[must_use]
 pub fn module_header(source: &str, tokens: &[Token]) -> Option<(Module, usize)> {
     use super::ast::Item;
     let mut parser = Parser::new(tokens, source, 0);

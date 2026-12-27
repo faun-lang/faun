@@ -146,7 +146,12 @@ with TemporaryDirectory() as work:
     source.write_text(f"f(x) -> {body}\nmain!(h) -> h.exit!(U8.wrap(f(1)))\n")
     check(source, Path(work), [0])
 
-for body in ("-1.max(2)", "(-1).max(2)", "-3.add(4)", "- 3"):
+with TemporaryDirectory() as work:
+    source = Path(work) / "nested.fn"
+    source.write_text("apply(f, x) -> f(x)\nmain!(h) -> h.exit!(U8.wrap(apply(|x| apply(|y| x + y, 2), 1)))")
+    check(source, Path(work), [0])
+
+for body in ("-1.max(2)", "(-1).max(2)", "-3.add(4)", "if -4.0.sqrt() < 0.0 then 1 else 2"):
     with TemporaryDirectory() as work:
         source = Path(work) / "negate.fn"
         source.write_text(f"main!(h) -> h.exit!(U8.wrap({body}))")
