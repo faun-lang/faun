@@ -1,10 +1,12 @@
 //! Index clause heads, retaining token ranges instead of parsed bodies.
+mod peano;
+mod sequence;
 mod signature;
 
 pub(crate) use crate::front::Data;
 use faun_syntax::lex::Kind::{
     Arrow, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
-    Number, RBracket, RParen, TypeIdent, Wild,
+    LBracket, Number, RBracket, RParen, TypeIdent, Wild,
 };
 use faun_syntax::{
     Module,
@@ -23,6 +25,7 @@ pub(crate) struct Index<'a> {
     pub(crate) names: FxHashMap<&'a str, usize>,
     pub(crate) defs: Vec<Def>,
     pub(crate) data: Option<Data<'a>>,
+    pub(crate) natural: Option<peano::Natural<'a>>,
     pub(crate) record: Option<&'a str>,
     pub(crate) fields: Vec<(&'a str, usize)>,
     signatures: Vec<(usize, OnceCell<Option<Signature>>)>,
@@ -31,6 +34,7 @@ pub(crate) struct Index<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Def {
+    pub(crate) op: Option<crate::facts::Op>,
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) arity: usize,
@@ -57,6 +61,7 @@ pub(crate) fn index(source: &str, tokens: Vec<Token>, base: usize) -> Option<Ind
             Colon if prev == Ident => signature = Some(i - 1),
             Colon if i != 1 => return None,
             Eq | KwExpect | KwWhere | LBrace => return None,
+            LBracket if prev == CallParen => return None,
             Arrow | KwIf if prev == RParen => {
                 // A parenthesized type before an arrow has no clause head.
                 if let Some(d) = head(&file.tokens[..i], file.tokens[i].kind == KwIf) {
@@ -126,12 +131,12 @@ impl<'a> Index<'a> {
         file.defs.reserve(module.items.len());
         let mut continues = false;
         let mut cursor = 0;
-        let mut items = module.items.iter().copied();
-        while let Some(item) = items.next() {
+        let mut items = module.items.iter();
+        while let Some(&item) = items.next() {
             let (clause, sig) = match item {
                 Item::Clause(clause) => (clause, None),
                 Item::Signature(sig) => {
-                    let Some(Item::Clause(clause)) = items.next() else {
+                    let Some(&Item::Clause(clause)) = items.next() else {
                         return Err("signature without a definition".into());
                     };
                     (clause, Some(sig))
@@ -176,13 +181,25 @@ impl<'a> Index<'a> {
                     if let Item::Data(decl) = item
                         && file.data.is_none()
                     {
-                        file.data = Data::read(source, &module.tree, decl).ok();
+                        if decl.methods.is_empty() {
+                            file.data = Data::read(source, &module.tree, decl).ok();
+                        } else {
+                            file.natural = peano::Natural::read(source, module);
+                        }
                     }
                     continues = false;
                     continue;
                 }
             };
             continues = file.clause(module, &mut cursor, clause, sig, continues)?;
+            if continues
+                && let Some(&p) = module.tree[clause.patterns].first()
+                && matches!(module.tree[p], Pattern::List { .. })
+                && let Some(def) = file.defs.last_mut()
+                && file.tokens[def.start].start == clause.span.start
+            {
+                def.op = sequence::operation(source, &module.tree, sig, clause, items.as_slice());
+            }
         }
         if source.contains('|') {
             file.callbacks(module);
