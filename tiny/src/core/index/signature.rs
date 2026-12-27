@@ -38,6 +38,7 @@ impl<'a> Index<'a> {
     pub(super) fn scalar(&self, name: &str) -> Option<Ty> {
         match name {
             ty::INT | ty::U8 => Some(INT),
+            ty::STR => Some(crate::check::TEXT),
             ty::NAT => Some(NAT),
             ty::U64 => Some(U64),
             ty::F64 => Some(F64),
@@ -109,6 +110,7 @@ impl<'a> Index<'a> {
             (true, INT | NAT) => WORDS,
             (true, U64) => LONGS,
             (true, F64) => DOUBLES,
+            (true, crate::check::TEXT) => crate::check::TEXTS,
             (true, crate::check::RECORD) => crate::check::RECORDS,
             _ => return None,
         };

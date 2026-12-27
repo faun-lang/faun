@@ -173,6 +173,7 @@ fn roles<'a>(
         "u8" => ("U8", &[]),
         "u64" => ("U64", &[]),
         "f64" => ("F64", &[]),
+        "str" => ("Str", &[]),
         "host" => ("Host", &[]),
         _ => return,
     };
@@ -213,13 +214,16 @@ fn roles<'a>(
             let Type::Record { fields, .. } = tree[id] else {
                 continue;
             };
-            let Some(f) = tree[fields].iter().find(|f| f.name.text(text) == "stdout") else {
-                continue;
-            };
-            let Type::Named { name, .. } = tree[f.ty] else {
-                continue;
-            };
-            rules.types.insert("Stdout", name.text(text));
+            for (field, role) in [("stdin", "Stdin"), ("stdout", "Stdout")] {
+                let f = tree[fields]
+                    .iter()
+                    .find(|f| f.name.text(text) == field)
+                    .unwrap();
+                let Type::Named { name, .. } = tree[f.ty] else {
+                    continue;
+                };
+                rules.types.insert(role, name.text(text));
+            }
         }
         assert!(
             rules.types.insert(role, d.name.text(text)).is_none(),
@@ -323,7 +327,7 @@ pub(crate) fn generate() {
     source.push_str("pub(crate) mod ty {\n");
     for role in [
         "Nat", "Succ", "List", "Int", "U8", "U64", "F64", "Bool", "True", "False", "Result", "Ok",
-        "Host", "Stdout",
+        "Host", "Stdout", "Stdin", "Str",
     ] {
         writeln!(
             source,

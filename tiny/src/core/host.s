@@ -10,6 +10,7 @@ table:
   .long swap-table, append-table, copy_list-table
   .long round_word-table, integer_part-table
   .long record-table, keep_record-table, keep_records-table, set_word-table
+  .long from_ascii-table, number_text-table, split_text-table, read_line-table
 
 # Above 2^63, halve with a sticky low bit so ties still round to even.
 round_word:
@@ -89,10 +90,19 @@ fallback:
   mov rax, rsi
   ret
 
+number_text:
+  mov r9d, 1
+  test rsi, rsi
+  jnz signed_decimal
+  jmp unsigned_decimal
 print_nat:
+  xor r9d, r9d
+unsigned_decimal:
   xor r8d, r8d
   jmp decimal
 print_int:
+  xor r9d, r9d
+signed_decimal:
   mov r8, rdi
   test rdi, rdi
   jns decimal
@@ -116,7 +126,19 @@ decimal:
 2:
   mov rdx, rsp
   sub rdx, rsi
-  jmp write_all
+  test r9d, r9d
+  jz write_all
+  mov r12, rsi
+  sub rsp, 32
+  mov rsi, rdx
+  call array
+  mov rcx, r13
+3:
+  movzx edx, byte ptr [r12+rcx-1]
+  mov [rax+rcx*8], rdx
+  loop 3b
+  add rsp, 32
+  ret
 
 # Skip the literal's word count. The second argument counts UTF-8 bytes.
 print_text:
@@ -732,4 +754,168 @@ keep_record:
   or byte ptr [rdx-8], 1
   jmp 1b
 3:
+  ret
+
+from_ascii:
+  mov rax, rdi
+  mov rcx, [rdi]
+  jrcxz 2f
+1:
+  cmp qword ptr [rdi+rcx*8], 128
+  jae fallback
+  dec rcx
+  jnz 1b
+2:
+  ret
+
+# Split left to right without overlap. Keep empty fields, including the last.
+split_text:
+  mov rbx, rsi
+  mov rsi, [rdi]
+  lea r12, [rdi+8]
+  lea r14, [r12+rsi*8]
+  inc rsi
+  call array
+  mov qword ptr [rax], 0
+  push rax
+1:
+  mov rdx, r12
+  cmp qword ptr [rbx], 0
+  je 4f
+2:
+  mov rcx, [rbx]
+  lea rdi, [rdx+rcx*8]
+  cmp rdi, r14
+  ja 4f
+  mov rdi, rdx
+  lea rsi, [rbx+8]
+  repe cmpsq
+  je 5f
+  add rdx, 8
+  jmp 2b
+4:
+  mov rdx, r14
+  xor edi, edi
+5:
+  push rdi
+  mov rsi, rdx
+  sub rsi, r12
+  shr rsi, 3
+  call array
+  mov rsi, r12
+  add rdi, 8
+  mov rcx, r13
+  rep movsq
+  pop r12
+  mov rdi, [rsp]
+  inc qword ptr [rdi]
+  mov rcx, [rdi]
+  mov [rdi+rcx*8], rax
+  test r12, r12
+  jnz 1b
+  pop rax
+  ret
+
+# The two cursors and the 8 KiB input buffer survive the line checkpoint.
+read_line:
+  push rdi
+  xor esi, esi
+  call array
+  mov r14, rax
+1:
+  mov rbx, [rsp]
+  mov rcx, [rbx+8]
+  cmp rcx, [rbx+16]
+  jb 3f
+2:
+  xor eax, eax
+  xor edi, edi
+  lea rsi, [rbx+24]
+  mov edx, 8192
+  syscall
+  cmp rax, -4
+  je 2b
+  test rax, rax
+  js bad_line
+  jz last_line
+  mov [rbx+16], rax
+  xor ecx, ecx
+3:
+  movzx esi, byte ptr [rbx+rcx+24]
+  inc rcx
+  mov [rbx+8], rcx
+  cmp esi, 10
+  je line_end
+  mov rdi, r14
+  call append
+  mov r14, rax
+  jmp 1b
+last_line:
+  cmp qword ptr [r14], 0
+  jne validate_line
+  pop rdi
+  ret
+line_end:
+  mov rcx, [r14]
+  cmp qword ptr [r14+rcx*8], 13
+  jne validate_line
+  dec qword ptr [r14]
+validate_line:
+  mov rcx, [r14]
+  lea rsi, [r14+8]
+  lea rdi, [rsi+rcx*8]
+1:
+  cmp rsi, rdi
+  je 5f
+  lodsq
+  cmp eax, 128
+  jb 1b
+  cmp eax, 0xc2
+  jb bad_line
+  cmp eax, 0xf4
+  ja bad_line
+  cmp rsi, rdi
+  je bad_line
+  mov dl, [rsi]
+  mov ecx, 1
+  cmp eax, 0xe0
+  jb 3f
+  jne 2f
+  cmp dl, 0xa0
+  jb bad_line
+2:
+  inc ecx
+  cmp eax, 0xed
+  jne 4f
+  cmp dl, 0xa0
+  jae bad_line
+4:
+  cmp eax, 0xf0
+  jb 3f
+  inc ecx
+  cmp eax, 0xf0
+  jne 6f
+  cmp dl, 0x90
+  jb bad_line
+6:
+  cmp eax, 0xf4
+  jne 3f
+  cmp dl, 0x90
+  jae bad_line
+3:
+  cmp rsi, rdi
+  je bad_line
+  lodsq
+  and al, 0xc0
+  cmp al, 0x80
+  jne bad_line
+  loop 3b
+  jmp 1b
+5:
+  mov rax, r14
+  pop rdi
+  ret
+bad_line:
+  mov rax, -1
+  pop rdi
   ret

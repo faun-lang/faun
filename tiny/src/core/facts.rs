@@ -57,6 +57,11 @@ pub(crate) enum Op {
     Exit,
     Args,
     Write,
+    ToUtf8,
+    FromAscii,
+    Split,
+    MapLines,
+    IsOk,
 }
 
 // The list component of a traversal result. A filter may shorten a

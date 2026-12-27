@@ -265,4 +265,48 @@ impl Front<'_, '_> {
         let b = self.matching(end, remaining ^ covered)?;
         self.join(test?, yes, a, no, b)
     }
+
+    // A fixed-length list pattern followed by a catch-all arm.
+    pub(super) fn match_list(&mut self, (v, t): Value, next: u16) -> Option<Value> {
+        let list = self.types.root(t);
+        let ty = item(list)?;
+        let (v, _) = self.materialize((v, list));
+        self.take(KwIs)?;
+        self.take(LParen)?;
+        self.take(LBracket)?;
+        let start = self.frame.at;
+        let mut n = 0;
+        while self.kind() != RBracket {
+            self.take(Ident).or_else(|| self.take(Wild))?;
+            n += 1;
+            if self.take(Comma).is_none() {
+                break;
+            }
+        }
+        let size = self.bound(v);
+        let count = self.ssa.bind(Inst::Num(n));
+        let test = self.ssa.binary(Bin::Eq, size, count);
+        let yes = self.ssa.start(None);
+        self.frame.at = start;
+        let base = self.locals.len();
+        let outer = self.frame.outer;
+        self.frame.outer = base;
+        for i in 0..n {
+            let at = self.ssa.bind(Inst::Num(i));
+            let x = self.ssa.read(v, at);
+            self.pattern((x, ty))?;
+            self.take(Comma);
+        }
+        self.take(RBracket)?;
+        self.take(KwThen)?;
+        let a = self.expr(next)?;
+        self.frame.outer = outer;
+        self.locals.truncate(base);
+        self.take(Wild)?;
+        self.take(KwThen)?;
+        let no = self.ssa.start(None);
+        let b = self.expr(next)?;
+        self.take(RParen)?;
+        self.join(test, yes, a, no, b)
+    }
 }

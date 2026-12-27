@@ -21,7 +21,10 @@ pub(super) const PAIR: Ty = 13;
 pub(super) const EMPTY: Ty = 14;
 pub(super) const RECORD: Ty = 15;
 pub(super) const NATURAL: Ty = 16;
-pub(super) const LAST: Ty = NATURAL;
+pub(super) const TEXT: Ty = 17;
+pub(super) const TEXTS: Ty = 18;
+pub(super) const STATUS: Ty = 19;
+pub(super) const LAST: Ty = STATUS;
 
 pub(super) struct Types {
     parent: Vec<Ty>,
@@ -73,6 +76,7 @@ impl Types {
         if a != b {
             match a.max(b) {
                 NAT if a.min(b) == INT => (),
+                TEXT..=STATUS => return self.fail("incompatible text or stream type"),
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),
                 NATURAL => return self.fail("expected the local natural type"),
@@ -98,8 +102,10 @@ impl Types {
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
             INT | NAT | BOOL | U64 | F64 | FOUND | NATURAL => (),
-            WORDS..=RECORDS | EMPTY | RECORD if lists => (),
-            RANGE..=DATA | WORDS..=RECORD => return self.fail("expected a scalar value"),
+            WORDS..=RECORDS | EMPTY | RECORD | TEXT..=STATUS if lists => (),
+            RANGE..=DATA | WORDS..=RECORD | TEXT..=STATUS => {
+                return self.fail("expected a scalar value");
+            }
             _ => self.scalars.push((ty, lists)),
         }
         Some(())

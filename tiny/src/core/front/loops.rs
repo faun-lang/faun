@@ -12,8 +12,8 @@ use crate::{
 };
 use faun_syntax::lex::Kind::{Bar, Comma, Dot, Ident, RParen, TypeIdent};
 
-const REPEAT_WORD: usize = ARG_NAT + 12;
-const CHECKPOINT: usize = ARG_NAT + 13;
+pub(super) const REPEAT_WORD: usize = ARG_NAT + 12;
+pub(super) const CHECKPOINT: usize = ARG_NAT + 13;
 pub(super) const RESTORE: usize = ARG_NAT + 14;
 const FLATTEN: usize = ARG_NAT + 15;
 pub(super) const ARRAY: usize = ARG_NAT + 17;
@@ -24,6 +24,7 @@ pub(super) fn item(t: Ty) -> Option<Ty> {
         WORDS | NAT | INT => Some(INT),
         DOUBLES => Some(F64),
         LONGS => Some(U64),
+        crate::check::TEXTS => Some(crate::check::TEXT),
         RECORDS => Some(RECORD),
         _ => None,
     }
@@ -33,6 +34,7 @@ pub(super) fn list_of(t: Ty) -> Option<Ty> {
         INT | NAT => Some(WORDS),
         F64 => Some(DOUBLES),
         U64 => Some(LONGS),
+        crate::check::TEXT => Some(crate::check::TEXTS),
         RECORD => Some(RECORDS),
         _ => None,
     }
@@ -402,7 +404,7 @@ impl Front<'_, '_> {
         self.ssa.call(RESTORE, &[mark, x.0, y.0]);
     }
 
-    fn apply<const N: usize>(&mut self, args: &[Value; N], next: u16) -> Option<Value> {
+    pub(super) fn apply<const N: usize>(&mut self, args: &[Value; N], next: u16) -> Option<Value> {
         if self.take(Bar).is_some() {
             let base = self.locals.len();
             let outer = self.frame.outer;

@@ -4,7 +4,7 @@ use super::{
 use crate::standard::ty;
 use crate::{
     Inst,
-    check::{F64, FLAGS, NAT, RANGE, RECORDS, Ty, U64, WORDS},
+    check::{F64, FLAGS, NAT, RANGE, RECORDS, STATUS, TEXT, TEXTS, Ty, U64, WORDS},
     facts::Op,
     lower, wide,
 };
@@ -223,6 +223,7 @@ impl<'a> Front<'a, '_> {
                 let n = self.take(Number)?.parse::<u8>().ok()?;
                 (self.ssa.bind(Inst::Num(n.into())), INT)
             }
+            Op::Exit if self.kind() == KwIf => (self.typed(INT, EXPR_DEPTH)?, INT),
             Op::Exit => {
                 (self.take(TypeIdent)? == ty::U8).then_some(())?;
                 self.expect_method(ty::U8, Op::Wrap)?;
@@ -319,6 +320,7 @@ impl<'a> Front<'a, '_> {
             }
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
+            Kind::StrStart => (self.string(next, false)?, TEXT),
             Kind::LBrace => self.record(next)?,
             LBracket => self.literal_list(next)?,
             LParen => {
@@ -351,8 +353,16 @@ impl<'a> Front<'a, '_> {
             v = match self.types.root(v.1) {
                 crate::check::NATURAL => self.peano_method(v, next)?,
                 crate::check::RECORD => self.project(v.0)?,
+                TEXT => self.text_method(v.0, next)?,
+                STATUS => {
+                    self.expect_method(ty::RESULT, Op::IsOk)?;
+                    self.end_args()?;
+                    (v.0, BOOL)
+                }
                 FLAGS => self.flags_method(v.0, next)?,
-                crate::check::EMPTY | RANGE | WORDS..=RECORDS => self.list_method(v, next)?,
+                crate::check::EMPTY | RANGE | WORDS..=RECORDS | TEXTS => {
+                    self.list_method(v, next)?
+                }
                 F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => break,
                 _ => self.numeric_method(v, next)?,
             };
@@ -506,14 +516,16 @@ impl<'a> Front<'a, '_> {
             return self.arguments(next);
         }
         if self.frame.host == Some(name) {
-            if self
+            let field = self
                 .frame
                 .file
                 .tokens
                 .get(self.frame.at + 1)?
-                .text(self.frame.file.source)
-                == "stdout"
-            {
+                .text(self.frame.file.source);
+            if field == "stdin" {
+                return self.stdin(name, next);
+            }
+            if field == "stdout" {
                 self.take(Dot)?;
                 self.take(Ident)?;
                 self.expect_method(ty::STDOUT, Op::Write)?;
@@ -863,7 +875,7 @@ impl<'a> Front<'a, '_> {
         }
         if matches!(
             tag,
-            ty::LIST | ty::NAT | ty::INT | ty::BOOL | ty::U64 | ty::F64 | ty::U8
+            ty::LIST | ty::NAT | ty::INT | ty::BOOL | ty::U64 | ty::F64 | ty::U8 | ty::STR
         ) {
             self.take(Dot)?;
             let entry = crate::standard::lookup(tag, self.take(Ident)?)?;
@@ -879,6 +891,16 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
             if op == Op::Wrap && tag == ty::U8 {
                 return self.wrap_byte(a);
+            }
+            if op == Op::FromAscii {
+                self.types.common(a.1, WORDS)?;
+                self.expect_method(ty::RESULT, Op::OkOr)?;
+                let fallback = self.typed(TEXT, next)?;
+                self.end_args()?;
+                return Some((
+                    self.ssa.call(crate::native::ARG_NAT + 30, &[a.0, fallback]),
+                    TEXT,
+                ));
             }
             if op == Op::RoundWord {
                 self.types.common(a.1, U64)?;
@@ -1086,8 +1108,8 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         self.front.guards(self.next, 0).ok_or(())
     }
 
-    fn is_pattern(&mut self, _: Value) -> Result<Value, ()> {
-        Err(())
+    fn is_pattern(&mut self, v: Value) -> Result<Value, ()> {
+        self.front.match_list(v, self.next).ok_or(())
     }
 
     #[inline]

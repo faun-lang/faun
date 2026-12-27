@@ -136,7 +136,7 @@ impl<'a> Rules<'a> {
             ("List", "", Some(FlatMap), "f(x,g) -> r_flat(x,g,[])"),
             ("List", "", Some(Sum), "f(x) -> x.r_fold(a.zero,|s,y|s+y)"),
             ("List", "", Some(TryEach), "f!([],_) -> Ok({}); f!([x,*t],g!) -> (g!(x)? f!(t,g!))"),
-            ("List", "", Some(All), "f([],_) -> True; f([x,*t],p) if p(x) then f(t,p); f(_,_) -> False"),
+            ("List", "all", Some(All), "f([],_) -> True; f([x,*t],p) if p(x) then f(t,p); f(_,_) -> False"),
             ("Result", "", Some(TryMap), "f(Ok(x),g) -> g(x); f(Error(e),_) -> Error(e)"),
             ("Result", "default", Some(OkOr), "f(Ok(x),_) -> x; f(Error(_),y) -> y"),
             ("Bool", "choose", Some(Select), "f(True,x,_) -> x; f(False,_,y) -> y"),
@@ -178,6 +178,12 @@ impl<'a> Rules<'a> {
             ("Host", "args!", Some(Args), "f!(_) -> arguments!(argument_count!({}),argument_byte!)"),
             ("Host", "", Some(Print), "f!(_,s) -> print_from!(s,U64.zero)"),
             ("Host", "", Some(Run), "f!(h,g) -> (args=h.r_args!() h.r_exit!(finish!(h.stdout,g({args}))))"),
+            ("Str", "", Some(ToUtf8), "f(Str(x)) -> x"),
+            ("Str", "", Some(Size), "f(Str(x)) -> x.r_size()"),
+            ("Str", "", Some(FromAscii), "f(x) if x.r_all(|y| y.r_byte() < 128) then Ok(Str(x)) else Error(NotAscii)"),
+            ("Str", "", Some(Split), "f(x,Str([])) -> [x]; f(Str(x),Str([y])) -> split_at_byte(x,y,[],[]); f(Str(x),Str([a,b,*t])) -> split_at_pair(x,a,b,t,[],[])"),
+            ("Result", "", Some(IsOk), "f(Ok(_)) -> True; f(Error(_)) -> False"),
+            ("Stdin", "", Some(MapLines), "f!(x,y,g) -> map_every_line!(x,y,g)"),
             ("Stdout", "", Some(Write), "f!(_,x) -> write_rest!(output,x,x.r_size())"),
         ] {
             self.rule(owner, label, clauses, op);

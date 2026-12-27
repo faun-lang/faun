@@ -1,15 +1,15 @@
 //! Lower run! with an argument record and a final interpolated string.
 //! Each interpolation writes its value without allocating a string.
 use super::{EXPR_DEPTH, Front, INT, Value};
-use crate::Inst;
 use crate::check::Ty;
-use crate::check::{BOOL, F64, NAT, U64};
+use crate::check::{BOOL, F64, NAT, STATUS, TEXT, TEXTS, U64, WORDS};
 use crate::facts::Op;
-use crate::native::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT};
+use crate::native::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT, WRITE_BYTES};
 use crate::standard::ty;
+use crate::{Bin, Inst};
 use faun_syntax::lex::Kind::{
-    Bar, Ident, InterpolationEnd, InterpolationStart, KwElse, KwIf, KwThen, LBrace, LParen, RBrace,
-    RParen, StrEnd, StrStart, StrText, TypeIdent,
+    Bar, Comma, Dot, Ident, InterpolationEnd, InterpolationStart, KwElse, KwIf, KwThen, LBrace,
+    LParen, RBrace, RParen, StrEnd, StrStart, StrText, TypeIdent,
 };
 
 impl Front<'_, '_> {
@@ -48,34 +48,113 @@ impl Front<'_, '_> {
     }
 
     fn print_value(&mut self) -> Option<()> {
-        if self.kind() != StrStart {
-            let v = self.typed(F64, EXPR_DEPTH)?;
-            self.print_fixed(v)?;
+        if self.kind() == StrStart {
+            self.string(EXPR_DEPTH, true)?;
         } else {
-            self.take(StrStart)?;
-            while self.take(StrEnd).is_none() {
-                if let Some(text) = self.take(StrText) {
-                    self.write(&faun_syntax::literal::decode_text(text).ok()?);
-                } else {
-                    self.take(InterpolationStart)?;
-                    let (v, t) = self.expr(EXPR_DEPTH)?;
-                    if self.types.root(t) == F64 {
-                        self.print_fixed(v)?;
-                        self.take(InterpolationEnd)?;
-                        continue;
-                    }
-                    let print = if self.types.root(t) == U64 {
-                        PRINT_NAT
-                    } else {
-                        self.types.unify(t, INT)?;
-                        PRINT_INT
-                    };
-                    self.take(InterpolationEnd)?;
-                    self.ssa.call(print, &[v]);
-                }
+            let (v, t) = self.expr(EXPR_DEPTH)?;
+            if self.types.root(t) == F64 {
+                self.print_fixed(v)?;
+            } else {
+                self.types.unify(t, TEXT)?;
+                self.ssa.call(WRITE_BYTES, &[v]);
             }
         }
         Some(())
+    }
+
+    // Print directly at the output boundary. Elsewhere a string is an immutable
+    // list of UTF-8 bytes, so to_utf8 needs no conversion.
+    pub(super) fn string(&mut self, next: u16, direct: bool) -> Option<usize> {
+        self.take(StrStart)?;
+        let mut result = None;
+        while self.take(StrEnd).is_none() {
+            let part = if let Some(text) = self.take(StrText) {
+                let text = faun_syntax::literal::decode_text(text).ok()?;
+                if direct {
+                    self.write(&text);
+                    continue;
+                }
+                self.ssa.literal(text.bytes().map(i64::from))
+            } else {
+                self.take(InterpolationStart)?;
+                let (v, t) = self.expr(next)?;
+                let t = self.types.root(t);
+                if direct && t == F64 {
+                    self.print_fixed(v)?;
+                    self.take(InterpolationEnd)?;
+                    continue;
+                }
+                self.take(InterpolationEnd)?;
+                let print = match t {
+                    TEXT => WRITE_BYTES,
+                    U64 => PRINT_NAT,
+                    _ => {
+                        self.types.unify(t, INT)?;
+                        PRINT_INT
+                    }
+                };
+                if direct {
+                    self.ssa.call(print, &[v]);
+                    continue;
+                }
+                if t == TEXT {
+                    v
+                } else {
+                    let signed = self.ssa.bind(Inst::Num(i64::from(t != U64)));
+                    self.ssa.call(ARG_NAT + 31, &[v, signed])
+                }
+            };
+            result = Some(result.map_or(part, |v| self.concat(v, part)));
+        }
+        Some(if direct {
+            0
+        } else {
+            result.unwrap_or_else(|| self.ssa.literal([]))
+        })
+    }
+
+    pub(super) fn text_method(&mut self, v: usize, next: u16) -> Option<Value> {
+        let value = match self.method(ty::STR)? {
+            Op::ToUtf8 => (v, WORDS),
+            Op::Size => (self.bound(v), NAT),
+            Op::Split => {
+                let sep = self.typed(TEXT, next)?;
+                (self.ssa.call(ARG_NAT + 32, &[v, sep]), TEXTS)
+            }
+            _ => return None,
+        };
+        self.end_args()?;
+        Some(value)
+    }
+
+    pub(super) fn stdin(&mut self, host: &str, next: u16) -> Option<Value> {
+        use super::loops::{CHECKPOINT, REPEAT_WORD, RESTORE};
+        self.take(Dot)?;
+        self.take(Ident)?;
+        self.expect_method(ty::STDIN, Op::MapLines)?;
+        (self.take(Ident)? == host).then_some(())?;
+        self.take(Dot)?;
+        (self.take(Ident)? == "stdout").then_some(())?;
+        self.take(Comma)?;
+        let zero = self.ssa.bind(Inst::Num(0));
+        let one = self.ssa.bind(Inst::Num(1));
+        let capacity = self.ssa.bind(Inst::Num(1026));
+        let stream = self.ssa.call(REPEAT_WORD, &[zero, capacity]);
+        let mark = self.ssa.call(CHECKPOINT, &[]);
+        // A positive pointer is a line. Zero is EOF and -1 is an input error.
+        let line = self.ssa.call(ARG_NAT + 33, &[stream]);
+        let done = self.ssa.binary(Bin::Le, line, zero);
+        let (header, i) = self.ssa.loop_start(one, done, line, None);
+        let (out, ty) = self.apply(&[(i + 1, TEXT)], next)?;
+        self.types.unify(ty, TEXT)?;
+        self.end_args()?;
+        self.ssa.call(WRITE_BYTES, &[out]);
+        self.write("\n");
+        self.ssa.call(RESTORE, &[mark, zero, zero]);
+        let line = self.ssa.call(ARG_NAT + 33, &[stream]);
+        let done = self.ssa.binary(Bin::Le, line, zero);
+        self.ssa.loop_jump(header, done, line, None);
+        Some((self.ssa.binary(Bin::Eq, i + 1, zero), STATUS))
     }
 
     fn print_fixed(&mut self, v: usize) -> Option<()> {
