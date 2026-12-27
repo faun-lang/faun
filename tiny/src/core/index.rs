@@ -475,9 +475,6 @@ impl<'a> Index<'a> {
                 clause.name.text(self.source)
             ));
         }
-        if clause.patterns.is_empty() {
-            return Ok(false);
-        }
         // Items are ordered. Each token is visited at most once.
         let mut token_at = |byte| {
             while self.tokens[*cursor].start < byte {

@@ -309,24 +309,9 @@ impl<'a> Front<'a, '_> {
                     let zero = self.ssa.bind(Inst::Num(0));
                     return Some((self.ssa.binary(Bin::Sub, zero, v), INT));
                 }
-                if self.take(Kind::Decimal).is_some() {
-                    let n = self
-                        .frame
-                        .file
-                        .text(start, self.frame.at)
-                        .parse::<f64>()
-                        .ok()?;
-                    (self.ssa.bind(Inst::Num(n.to_bits().cast_signed())), F64)
-                } else {
-                    self.take(Number)?;
-                    let text = self.frame.file.text(start, self.frame.at);
-                    if let Some(hex) = text.strip_prefix("0x") {
-                        let n = u64::from_str_radix(hex, 16).ok()?;
-                        (self.ssa.bind(Inst::Num(n.cast_signed())), U64)
-                    } else {
-                        (self.ssa.bind(Inst::Num(text.parse().ok()?)), INT)
-                    }
-                }
+                let kind = self.kind();
+                self.frame.at += 1;
+                self.literal(kind, self.frame.file.text(start, self.frame.at))?
             }
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
@@ -436,18 +421,53 @@ impl<'a> Front<'a, '_> {
         self.join(test, yes, a, no, b)
     }
 
-    pub(super) fn lookup(&self, name: &str) -> Option<(Arg, usize)> {
+    pub(super) fn lookup(&mut self, name: &str) -> Option<(Arg, usize)> {
         if self.frame.host == Some(name) {
             return None;
         }
-        if let Some(&(_, arg, v)) = self.locals[self.frame.base..]
+        if let Some(local) = self.lookup_local(name) {
+            return Some(local);
+        }
+        let def = *self.frame.file.names.get(name)?;
+        let (file, d) = self.definition(def);
+        if d.arity() != 0 {
+            return Some((Arg::Callback(def), 0));
+        }
+        let value = d.start() + 2;
+        (file.tokens[value - 1].kind == Kind::Eq && d.end() == value + 1).then_some(())?;
+        let token = file.tokens[value];
+        let (v, mut ty) = self.literal(token.kind, token.text(file.source))?;
+        if d.signature != 0 {
+            let super::Type::Data(t) = file.signature(d)?.result else {
+                return None;
+            };
+            (self.types.common(ty, t.into())? == Ty::from(t)).then_some(())?;
+            ty = t.into();
+        }
+        Some((Arg::Data(ty), v))
+    }
+
+    fn lookup_local(&self, name: &str) -> Option<(Arg, usize)> {
+        let &(_, arg, v) = self.locals[self.frame.base..]
             .iter()
             .rev()
-            .find(|p| p.0 == name)
-        {
-            return Some((arg, v));
-        }
-        Some((Arg::Callback(*self.frame.file.names.get(name)?), 0))
+            .find(|p| p.0 == name)?;
+        Some((arg, v))
+    }
+
+    fn literal(&mut self, kind: Kind, word: &str) -> Option<Value> {
+        let (bits, ty) = match kind {
+            Number if word.starts_with("0x") => {
+                (u64::from_str_radix(&word[2..], 16).ok()?.cast_signed(), U64)
+            }
+            Number => (word.parse().ok()?, INT),
+            Kind::Decimal => (word.parse::<f64>().ok()?.to_bits().cast_signed(), F64),
+            TypeIdent if matches!(word, ty::TRUE | ty::FALSE) => {
+                (i64::from(word == ty::TRUE), BOOL)
+            }
+            _ => return None,
+        };
+        Some((self.ssa.bind(Inst::Num(bits)), ty))
     }
 
     fn arguments(&mut self, next: u16) -> Option<Value> {
@@ -546,7 +566,7 @@ impl<'a> Front<'a, '_> {
             {
                 continue;
             }
-            if let Some((Arg::Data(t), v)) = self.lookup(name) {
+            if let Some((Arg::Data(t), v)) = self.lookup_local(name) {
                 self.types.field(t, true)?;
                 self.environment.push((name, self.types.root(t)));
                 self.inputs.push(v);
