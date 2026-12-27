@@ -50,9 +50,10 @@ def annotate(text, parameter):
 
 def compare(args, writer, name, workload, parameter):
     text, status = workload
-    if args.unused:
-        name += "-unused"
-        text += "".join(f"\np_unused{i}(x) -> missing(x + {i})" for i in range(text.count("\n")))
+    if args.unused is not None:
+        count = args.unused or text.count("\n")
+        name += f"-unused{count}"
+        text += "".join(f"\np_unused{i}(x) -> missing(x + {i})" for i in range(count))
     lines = len(text.splitlines())
     ref = None
     baseline = argparse.Namespace(timer=args.timer, tiny=args.baseline or args.tiny)
@@ -73,11 +74,11 @@ def compare(args, writer, name, workload, parameter):
                     schedule = mode.removeprefix("base-")
                     image, timing = compile_one(compiler, schedule, source, Path(work) / mode)
                     measure(args, [image], status)
-                    if mode == "front-stream":
+                    if args.grammar or mode == "front-stream":
                         if ref is None:
                             ref = Path(image).read_bytes()
                         elif ref != Path(image).read_bytes():
-                            raise ValueError("unexpected change in streaming code", name, kind)
+                            raise ValueError("unexpected change in generated code", name, kind)
                     if trial:
                         samples[mode].append(timing[0])
                         writer.writerow([name, kind, mode, trial, size, *timing])
@@ -93,12 +94,15 @@ def main():
     parser.add_argument("csv", type=Path)
     parser.add_argument("--baseline", type=Path, help="run ssa and demand with this tiny-core as the baseline")
     parser.add_argument("--grammar", action="store_true", help="interleave ssa, demand and grammar")
-    parser.add_argument("--unused", action="store_true", help="add one unused definition per body line before main!")
+    parser.add_argument("--unused", type=int, nargs="?", const=0, metavar="COUNT",
+                        help="append unused definitions, by default one per body line before main!")
     parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
     parser.add_argument("--levels", type=int, choices=range(1, 17), default=13)
     parser.add_argument("--callbacks", action="store_true", help="exercise two calls per specialization of apply")
     parser.add_argument("--runs", type=int, default=27)
     args = parser.parse_args()
+    if args.unused is not None and args.unused < 0:
+        parser.error("--unused requires a nonnegative count")
     if args.runs < 1:
         parser.error("--runs must be positive")
     os.sched_setaffinity(0, {args.cpu})
