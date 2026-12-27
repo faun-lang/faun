@@ -7,16 +7,14 @@
 //! constructor.
 //!
 //! A definition is recognized by running its body on each case. For a number,
-//! the run also finds the next greater number for which any comparison would
-//! turn out differently. If there is none, the result holds for all greater
-//! numbers too.
+//! the run also checks whether increasing the input could change any
+//! comparison. If none can change, the result holds for all greater inputs.
 
-use num_traits::ToPrimitive;
-
+use super::partial::{self, Branch, Call, Domain};
 use super::recognised::Recognised;
 use super::{
-    Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Operation, Program, TypeShape,
-    single_field, single_field_constant, type_shape,
+    Arm, Body, ConstId, ConstantView, CtorId, FnId, Operation, Program, TypeShape, single_field,
+    single_field_constant, type_shape,
 };
 
 /// The conversion that a definition computes.
@@ -65,18 +63,16 @@ pub(super) fn recognise(
     };
     if enumerates(from) {
         numbers(program, recognised, from, body)
-    } else if enumerates(to) && counts(program, from) {
+    } else if enumerates(to)
+        && matches!(
+            type_shape(program, super::peeled(program, from)?),
+            TypeShape::Natural { .. }
+        )
+    {
         constructors(program, recognised, to, body)
     } else {
         None
     }
-}
-
-fn counts(program: &Program, mut ty: super::TypeId) -> bool {
-    while let Some(single) = single_field(program, ty) {
-        ty = single.field;
-    }
-    matches!(type_shape(program, ty), TypeShape::Natural { .. })
 }
 
 fn numbers(
@@ -144,7 +140,7 @@ fn constructors(
             return None;
         };
         let tag = program.tag(ctor);
-        if case.end.is_none() {
+        if !case.varies {
             // This constructor may be at its own position as well as being the
             // one for all greater numbers.
             return Some(TagConversion::Constructor {
@@ -173,14 +169,12 @@ struct Number {
     moves: bool,
 }
 
-/// One run of a body. `end` is the smallest amount by which the argument can go
-/// up before a comparison in the run turns out differently. It is `None` if
-/// that never happens.
+/// A run only needs to know whether a comparison could change. The
+/// distance to that change can exceed a word even for word-sized operands.
 struct Case<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
-    end: Option<u64>,
-    work: usize,
+    varies: bool,
 }
 
 impl<'a> Case<'a> {
@@ -188,54 +182,12 @@ impl<'a> Case<'a> {
         Self {
             program,
             recognised,
-            end: None,
-            work: WORK,
+            varies: false,
         }
     }
 
-    fn body(&mut self, body: Body, mut scope: Vec<Value>) -> Option<Value> {
-        for &binding in self.program.bindings(body.bindings) {
-            let value = self.expr(binding, &scope)?;
-            scope.push(value);
-        }
-        self.expr(body.tail, &scope)
-    }
-
-    fn expr(&mut self, id: ExprId, scope: &[Value]) -> Option<Value> {
-        self.work = self.work.checked_sub(1)?;
-        let program = self.program;
-        let read = |atom: Atom| scope[atom.0.index()];
-        match program.expr(id) {
-            Expr::Atom(atom) => Some(read(atom)),
-            Expr::Static(known) => {
-                let known = single_field_constant(program, program.constant(known));
-                match known.view() {
-                    ConstantView::Natural(number) => Some(Value::Number(Number {
-                        at: number.to_biguint().to_u64()?,
-                        moves: false,
-                    })),
-                    _ => self.case(known.constructor()),
-                }
-            }
-            Expr::Con(ctor, fields) => match *program.atoms(fields) {
-                [] => self.case(ctor),
-                [field] => single_field(program, program.ctor(ctor).owner).map(|_| read(field)),
-                _ => None,
-            },
-            Expr::Call(callee, args) => {
-                let [left, right] = program.operands(args)?;
-                let (Value::Number(left), Value::Number(right)) = (read(left), read(right)) else {
-                    return None;
-                };
-                let (holds, yes, no) = match self.recognised.operation(callee)? {
-                    Operation::LessThan { yes, no } => (self.less(left, right), yes, no),
-                    Operation::Equals { yes, no } => (self.equal(left, right), yes, no),
-                    _ => return None,
-                };
-                Some(Value::Case(if holds { yes } else { no }))
-            }
-            Expr::Match(on, arms) => self.arm(read(on), program.arms(arms), scope),
-        }
+    fn body(&mut self, body: Body, args: Vec<Value>) -> Option<Value> {
+        partial::run(self.program, self, body, args, WORK, 0)
     }
 
     /// Returns the value of a constructor without fields, which is a case of an
@@ -251,68 +203,109 @@ impl<'a> Case<'a> {
         }
     }
 
-    fn arm(&mut self, on: Value, arms: &[super::Arm], scope: &[Value]) -> Option<Value> {
-        let mut scope = scope.to_vec();
-        if let [only] = arms {
-            single_field(self.program, self.program.ctor(only.ctor).owner)?;
-            scope.push(on);
-            return self.body(only.body, scope);
-        }
-        let taken = match on {
-            Value::Case(ctor) => ctor,
-            Value::Number(number) => {
-                let owner = self.program.ctor(arms.first()?.ctor).owner;
-                let TypeShape::Natural { empty, push, .. } = type_shape(self.program, owner) else {
-                    return None;
-                };
-                let zero = Number {
-                    at: 0,
-                    moves: false,
-                };
-                if self.equal(number, zero) {
-                    empty
-                } else {
-                    scope.push(Value::Number(Number {
-                        at: number.at - 1,
-                        ..number
-                    }));
-                    push
-                }
-            }
-        };
-        let arm = arms.iter().find(|arm| arm.ctor == taken)?;
-        self.body(arm.body, scope)
-    }
-
-    /// Returns whether `left` is below `right`, and records when that changes.
-    fn less(&mut self, left: Number, right: Number) -> bool {
-        let less = left.at < right.at;
-        match (left.moves, right.moves) {
-            (true, false) if less => self.changes_in(right.at - left.at),
-            (false, true) if !less => self.changes_in(left.at - right.at + 1),
-            _ => {}
-        }
-        less
-    }
-
-    fn equal(&mut self, left: Number, right: Number) -> bool {
-        let equal = left.at == right.at;
+    const fn equal(&mut self, left: Number, right: Number) -> bool {
         if left.moves != right.moves {
             let (moving, still) = if left.moves {
                 (left, right)
             } else {
                 (right, left)
             };
-            if equal {
-                self.changes_in(1);
-            } else if moving.at < still.at {
-                self.changes_in(still.at - moving.at);
-            }
+            self.varies |= moving.at <= still.at;
         }
-        equal
+        left.at == right.at
+    }
+}
+
+impl Domain for Case<'_> {
+    type Value = Value;
+
+    fn constant(&mut self, id: ConstId) -> Option<Value> {
+        let known = single_field_constant(self.program, self.program.constant(id));
+        match known.view() {
+            ConstantView::Natural(number) => Some(Value::Number(Number {
+                at: number.try_u64().ok()?,
+                moves: false,
+            })),
+            _ => self.case(known.constructor()),
+        }
     }
 
-    fn changes_in(&mut self, steps: u64) {
-        self.end = Some(self.end.map_or(steps, |end| end.min(steps)));
+    fn construct(&mut self, ctor: CtorId, fields: Vec<Value>) -> Option<Value> {
+        match fields.as_slice() {
+            [] => self.case(ctor),
+            [field] => single_field(self.program, self.program.ctor(ctor).owner).map(|_| *field),
+            _ => None,
+        }
     }
+
+    fn call(&mut self, callee: FnId, args: Vec<Value>, _: usize) -> Option<Call<Value>> {
+        let [Value::Number(left), Value::Number(right)] = *args.as_slice() else {
+            return None;
+        };
+        let (holds, yes, no) = match self.recognised.operation(callee)? {
+            Operation::LessThan { yes, no } => {
+                let less = left.at < right.at;
+                if left.moves != right.moves {
+                    self.varies |= if left.moves { less } else { !less };
+                }
+                (less, yes, no)
+            }
+            Operation::Equals { yes, no } => (self.equal(left, right), yes, no),
+            _ => return None,
+        };
+        Some(Call::Return(Value::Case(if holds { yes } else { no })))
+    }
+
+    fn branch(&mut self, on: &Value, arms: &[Arm]) -> Option<Branch<Value>> {
+        let owner = self.program.ctor(arms.first()?.ctor).owner;
+        if let [only] = arms {
+            single_field(self.program, owner)?;
+            return Some(Branch::Take(only.ctor, vec![*on]));
+        }
+        let number = match *on {
+            Value::Case(ctor) => return Some(Branch::Take(ctor, vec![])),
+            Value::Number(number) => number,
+        };
+        let TypeShape::Natural { empty, push, .. } = type_shape(self.program, owner) else {
+            return None;
+        };
+        if self.equal(
+            number,
+            Number {
+                at: 0,
+                moves: false,
+            },
+        ) {
+            Some(Branch::Take(empty, vec![]))
+        } else {
+            let pred = Number {
+                at: number.at - 1,
+                ..number
+            };
+            Some(Branch::Take(push, vec![Value::Number(pred)]))
+        }
+    }
+}
+
+#[test]
+fn a_change_beyond_the_last_word_still_counts() {
+    let mut l = crate::fixture::Library::new();
+    let limit = l.number(u64::MAX);
+    let p = &mut l.program;
+    let ty = p.declare_type("Tag");
+    p.define_type(
+        ty,
+        &["A", "B", "C", "D", "E", "F", "G", "H"].map(|name| crate::constructor(name, &[])),
+    );
+    let [a, b] = [0, 1].map(|i| p.ctor_at(ty, i));
+    let at = p.declare("at", &[l.nat], ty);
+    p.define(at, |build, args| {
+        let max = build.known(limit);
+        let beyond = build.call(l.less_than, &[max, args[0]]);
+        build.match_(beyond, l.bool_, |build, ctor, _| {
+            build.con(if ctor == l.true_ { b } else { a }, &[])
+        })
+    });
+    p.set_entry(at);
+    assert_eq!(p.recognised().tag_conversion(at), None);
 }

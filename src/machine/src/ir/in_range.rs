@@ -76,8 +76,8 @@ enum Before {
 
 /// The most rounds that the loop can run.
 enum Rounds {
-    /// The loop counts down to zero from this value.
-    Left(ValueId),
+    /// The number of rounds is already available before the loop.
+    Left(Before),
     /// The loop counts up from the first value to the second. The test before
     /// the loop also checks that the second isn't the smaller one.
     From(ValueId, Before),
@@ -224,10 +224,25 @@ impl<'a> Walked<'a> {
         let at = (*self.made.get(&count)?)?;
         let start = self.initial[at];
         if self.steps(at, Binary::Sub) && self.source.constant_value(end) == Some(0) {
-            return Some((Rounds::Left(start), self.high(start)?));
+            return Some((Rounds::Left(Before::Value(start)), self.high(start)?));
         }
         self.steps(at, Binary::Add).then_some(())?;
         let (end, most) = self.before(end)?;
+        if self
+            .source
+            .constant_value(self.definitions.kept_from(start))
+            == Some(0)
+        {
+            return Some((Rounds::Left(end), most));
+        }
+        // A loop from start to start + n runs n times. Only use the
+        // original length if the addition cannot wrap.
+        if let Before::Value(sum) = end
+            && let Some(length) = self.definitions.added_to(sum, start)
+            && let Some(high) = self.high(length)
+        {
+            return Some((Rounds::Left(Before::Value(length)), high.min(most)));
+        }
         Some((Rounds::From(start, end), most))
     }
 
@@ -238,15 +253,14 @@ impl<'a> Walked<'a> {
         self.rounds.iter().all(|round| {
             // A count of the rounds left was tested against zero, so
             // subtracting one can't wrap.
-            let exact = step == Binary::Sub || self.exact(round[at]);
-            exact
-                && matches!(
-                    self.definitions.op(round[at]),
-                    Some(Op::Binary { op, left, right })
-                        if op == step
-                            && left == param
-                            && self.source.constant_value(right) == Some(1)
-                )
+            if step == Binary::Add {
+                return self.definitions.one_past(round[at], param);
+            }
+            matches!(
+                self.definitions.op(round[at]),
+                Some(Op::Binary { op, left, right })
+                    if op == step && left == param && self.source.constant_value(right) == Some(1)
+            )
         })
     }
 
@@ -316,16 +330,9 @@ impl<'a> Walked<'a> {
         };
         // A conversion that drops bits still has a result within its class. So
         // the class only proves that a calculation is exact.
-        let calculated = matches!(op, Op::Binary { .. }) && self.exact(value);
+        let calculated = matches!(op, Op::Binary { .. }) && self.definitions.exact(value);
         let exact = calculated || self.holds(self.source.class(value), rising.high);
         (exact && self.holds(Class::Word, rising.last)).then_some(rising)
-    }
-
-    /// Returns whether the bounds of `value` prove that calculating it drops no
-    /// bits.
-    fn exact(&self, value: ValueId) -> bool {
-        let class = self.source.class(value);
-        matches!(class, Class::Bounded(_)) && !class.wraps()
     }
 
     /// Returns what `value` is before the loop and the most it can be, if no
@@ -484,7 +491,7 @@ impl Plan {
         let one = b.constant(Class::Word, 1);
         let mut within = None;
         let mut rounds = match &self.rounds {
-            Rounds::Left(left) => word(rebuild, b, &Before::Value(*left)),
+            Rounds::Left(left) => word(rebuild, b, left),
             Rounds::From(start, end) => {
                 let start = word(rebuild, b, &Before::Value(*start));
                 let end = word(rebuild, b, end);

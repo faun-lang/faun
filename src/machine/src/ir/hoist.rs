@@ -140,18 +140,6 @@ impl Written<'_> {
         true
     }
 
-    /// Whether `next` is one more than `count`, in a sum that cannot wrap.
-    fn is_one_past(&self, next: ValueId, count: ValueId) -> bool {
-        let class = self.wrote.source.class(next);
-        let Some((Binary::Add, [left, right])) = self.wrote.op(next).and_then(Op::binary) else {
-            return false;
-        };
-        matches!(class, Class::Bounded(_))
-            && !class.wraps()
-            && ((left == count && self.wrote.source.constant_value(right) == Some(1))
-                || (right == count && self.wrote.source.constant_value(left) == Some(1)))
-    }
-
     /// The sums and differences that make `value` from one of `counts` and
     /// what is `steady`, the first first, where none of them can wrap.
     fn sums_past(
@@ -162,10 +150,9 @@ impl Written<'_> {
     ) -> Option<Vec<(Op, Vec<ValueId>)>> {
         let mut sums = Vec::new();
         while !counts.contains(&value) {
-            let class = self.wrote.source.class(value);
             let op = self.wrote.op(value)?;
             let (kind, [left, right]) = op.binary()?;
-            if !matches!(class, Class::Bounded(_)) || class.wraps() {
+            if !self.wrote.exact(value) {
                 return None;
             }
             let rest = match kind {
@@ -185,10 +172,16 @@ impl Written<'_> {
 /// the loop carries and steps each round in place of dividing.
 struct Carried {
     remainder: ValueId,
-    divisor: ValueId,
+    next: Next,
     /// What works out the first round's: the sums from the count to what
     /// is divided, then the division.
     first: Vec<(Op, Vec<ValueId>)>,
+}
+
+#[derive(Clone, Copy)]
+enum Next {
+    Increment { divisor: ValueId },
+    Reuse { remainder: ValueId },
 }
 
 /// A test a round makes before its work: a region ending in a branch, one
@@ -225,7 +218,7 @@ impl Plan {
         for (at, &param) in source.params(body).iter().enumerate() {
             if rounds.iter().any(|r| r[at] != param) {
                 changing.insert(param);
-                if rounds.iter().all(|r| written.is_one_past(r[at], param)) {
+                if rounds.iter().all(|r| written.wrote.one_past(r[at], param)) {
                     counts.insert(param);
                 }
             }
@@ -353,6 +346,7 @@ impl<'a> Alike<'a> {
     ) -> Vec<Carried> {
         let source = self.source;
         let mut carried = Vec::new();
+        let mut positions = HashMap::default();
         for (op, results) in source.walk(work) {
             if !goes_on(source, op) {
                 break;
@@ -369,11 +363,24 @@ impl<'a> Alike<'a> {
             }
             if let Some(mut first) = written.sums_past(left, counts, |value| self.holds(value)) {
                 first.push((*op, results.to_vec()));
+                let (base, offset) = written.wrote.offset(left).unwrap_or((left, 0));
+                positions.insert((base, offset, right), carried.len());
                 carried.push(Carried {
                     remainder: results[0],
-                    divisor: right,
+                    next: Next::Increment { divisor: right },
                     first,
                 });
+            }
+        }
+        // Every dividend here advances by exactly one. So (i + k + 1) % d
+        // already gives the next (i + k) % d, including when d is zero.
+        for (&(base, offset, divisor), &at) in &positions {
+            if let Some(next) = offset.checked_add(1)
+                && let Some(&other) = positions.get(&(base, next, divisor))
+            {
+                carried[at].next = Next::Reuse {
+                    remainder: carried[other].remainder,
+                };
             }
         }
         carried
@@ -592,8 +599,8 @@ struct Hoist {
     /// What a loop being written carries for each remainder it steps.
     remainders: HashMap<ValueId, ValueId>,
     /// For each loop being written, the innermost last, what it carries
-    /// for each remainder and the old divisor.
-    loops: Vec<Vec<(ValueId, ValueId)>>,
+    /// for each remainder and how the next round gets it.
+    loops: Vec<Vec<(ValueId, Next)>>,
 }
 
 impl Hoist {
@@ -679,11 +686,8 @@ impl Hoist {
                     .clone()
                     .map(|(carried, &now)| (carried.remainder, now)),
             );
-            self.loops.push(
-                carried
-                    .map(|(carried, &now)| (now, carried.divisor))
-                    .collect(),
-            );
+            self.loops
+                .push(carried.map(|(carried, &now)| (now, carried.next)).collect());
             rebuild.region(b, body, params, self);
             self.loops.pop();
         });
@@ -770,9 +774,11 @@ impl Pass for Hoist {
             _ => return false,
         };
         let mut values = rebuild.args(terminator.values);
-        for &(now, divisor) in carried {
-            let divisor = rebuild.value(divisor);
-            values.push(one_past(b, now, divisor));
+        for &(now, next) in carried {
+            values.push(match next {
+                Next::Increment { divisor } => one_past(b, now, rebuild.value(divisor)),
+                Next::Reuse { remainder } => self.remainders[&remainder],
+            });
         }
         b.leave(Exit::Continue, &values);
         true

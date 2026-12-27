@@ -293,6 +293,7 @@ fn leaves_the_loops_of_a_small_word() {
 enum Remainder {
     /// The divisor is set before the loop, and the count goes up by one.
     Stepped,
+    Neighbors(u64),
     ByTwos,
     /// The divisor is the next count.
     ByTheCount,
@@ -330,7 +331,12 @@ fn remaining(b: &mut Builder, state: &[ValueId], divisor: ValueId, like: Remaind
         _ => divisor,
     };
     let mut digit = b.binary(Binary::Mod, past, by);
-    if !matches!(
+    if let Remainder::Neighbors(offset) = like {
+        let offset = b.constant(SMALL, offset);
+        let adjacent = b.binary_at(SMALL, Binary::Add, offset, index);
+        let other = b.binary(Binary::Mod, adjacent, by);
+        digit = b.binary(Binary::Add, digit, other);
+    } else if !matches!(
         like,
         Remainder::Stepped | Remainder::ByTwos | Remainder::ByTheCount
     ) {
@@ -472,5 +478,23 @@ fn hoists_past_a_test_that_leaves_with_an_empty_list() {
         validate(&hoisted).unwrap();
         assert_eq!(divided_each_round(&hoisted), 0);
         assert_eq!(returned(&hoisted, hoisted.entry()), returned(&p, p.entry()));
+    }
+}
+
+#[test]
+fn consecutive_remainders_need_only_one_update() {
+    for (offset, updates) in [(2, 1), (4, 1), (5, 2)] {
+        for divisor in [0, 1, 3, 7] {
+            let p = remainders(7, divisor, Remainder::Neighbors(offset));
+            let held = hoist(&p, 64).unwrap();
+            validate(&held).unwrap();
+            assert_eq!(returned(&held, held.entry()), returned(&p, p.entry()));
+            assert_eq!(each_round(&held, takes_a_remainder), 0);
+            // One loop exit test plus one wrap test per independent update.
+            assert_eq!(
+                each_round(&held, |op| matches!(op, Op::If { .. })),
+                1 + updates
+            );
+        }
     }
 }

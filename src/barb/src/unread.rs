@@ -33,6 +33,7 @@
 //! may leave out even where it would not have come back.
 
 use super::inert::Inert;
+use super::pure::Pure;
 use super::{Atom, Body, Expr, ExprId, FnId, Program};
 use super::{
     Scope,
@@ -42,23 +43,37 @@ use super::{
 /// Hand each parameter nothing reads its caller's own in place of the value
 /// evaluated for it.
 pub(crate) fn unread(program: &mut Program) {
-    let read = read(program);
+    let (read, pure) = read(program);
+    let known = program.recognised();
     program.rewrite_bodies(program.function_ids(), |program, id, body| {
-        if !super::walk::within(program, body).any(|expr| replaces(program, &read, id, expr)) {
-            return None;
+        let edited = replace(program, &read, id, body);
+        // Dropping the index update can expose a fixed increment. Prove it
+        // on the edited step while we still have its purity information.
+        if !known.is_recognised(id)
+            && let Some(sum) =
+                super::partial::sum(program, &known, &pure, id, edited.unwrap_or(body))
+        {
+            return Some(sum);
         }
-        let params = program.params(id).len();
-        let locals = (0..params).map(Atom::at).collect();
-        let mut edit = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
-            Expr::Call(callee, args) => {
-                let rewritten = rewrite_arguments(program, &read, id, callee, program.atoms(args));
-                Expr::Call(callee, program.terms.store_atoms(rewritten))
-            }
-            other => other,
-        };
-        let body = copy::body(program, body, locals, params, Some(&mut edit));
-        Some(without_unread_values(program, id, body))
+        edited
     });
+}
+
+fn replace(program: &mut Program, read: &[Vec<bool>], id: FnId, body: Body) -> Option<Body> {
+    if !super::walk::within(program, body).any(|expr| replaces(program, read, id, expr)) {
+        return None;
+    }
+    let params = program.params(id).len();
+    let locals = (0..params).map(Atom::at).collect();
+    let mut edit = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
+        Expr::Call(callee, args) => {
+            let rewritten = rewrite_arguments(program, read, id, callee, program.atoms(args));
+            Expr::Call(callee, program.terms.store_atoms(rewritten))
+        }
+        other => other,
+    };
+    let body = copy::body(program, body, locals, params, Some(&mut edit));
+    Some(without_unread_values(program, id, body))
 }
 
 /// Returns `body` without the values at its start that nothing reads. Later
@@ -134,7 +149,7 @@ fn replacement(
 }
 
 /// Which parameters of each definition are read, by definition.
-fn read(program: &Program) -> Vec<Vec<bool>> {
+fn read(program: &Program) -> (Vec<Vec<bool>>, Pure) {
     let known = program.recognised();
     let entry = program.entry();
     let mut reader = Reader {
@@ -170,7 +185,7 @@ fn read(program: &Program) -> Vec<Vec<bool>> {
             }
         }
         if !changed {
-            return reader.read;
+            return (reader.read, reader.inert.into_pure());
         }
     }
 }

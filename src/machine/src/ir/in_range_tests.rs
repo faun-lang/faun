@@ -36,6 +36,7 @@ enum Walk {
     CountingDown,
     /// Until the count equals the number of rounds.
     CountingTo,
+    ByLength,
     /// While the count is less than the number of rounds.
     CountingBelow,
     /// Until none of three rounds are left.
@@ -129,7 +130,7 @@ fn round(b: &mut Builder, state: &[ValueId], outside: Outside, asked: Index, wal
         let added = added(b, index, length);
         let sum = b.binary(Binary::Add, sum, added);
         let one = b.constant(COUNT, 1);
-        let at = b.binary_at(COUNT, Binary::Add, at, one);
+        let at = b.binary_at(b.class(at), Binary::Add, at, one);
         let left = b.binary_at(COUNT, Binary::Sub, left, one);
         let length = if walk == Walk::Shortening {
             b.binary_at(COUNT, Binary::Monus, length, one)
@@ -143,7 +144,7 @@ fn round(b: &mut Builder, state: &[ValueId], outside: Outside, asked: Index, wal
         b.if_(below, &[], go_on, leave);
         return;
     }
-    let done = if walk == Walk::CountingTo {
+    let done = if matches!(walk, Walk::CountingTo | Walk::ByLength) {
         b.compare(Relation::Equal, at, outside.rounds)
     } else {
         let zero = b.constant(COUNT, 0);
@@ -166,15 +167,14 @@ fn walks_of_any_word(asked: Index, walk: Walk, of: &[[u64; 3]]) -> Program {
     let walked = p.declare("walked", &[COUNT; 3], &[Class::Word]);
     p.define(walked, |b, args| {
         let [from, rounds, length] = [args[0], args[1], args[2]];
-        let outside = Outside { from, rounds, list };
-        let zero = b.constant(COUNT, 0);
+        let (start, outside) = limits(b, walk, from, rounds, list);
         let left = if matches!(walk, Walk::ThreeRounds | Walk::Appending) {
             b.constant(COUNT, 3)
         } else {
             rounds
         };
         let none = b.constant(Class::Word, 0);
-        let sum = b.loop_(&[zero, left, length, none], &[Class::Word], |b, state| {
+        let sum = b.loop_(&[start, left, length, none], &[Class::Word], |b, state| {
             round(b, state, outside, asked, walk);
         });
         b.ret(&sum);
@@ -304,4 +304,39 @@ fn asks_every_round_where_the_last_index_may_not_fit_a_word() {
     let mut p = walks_of_any_word(Index::Sum, Walk::CountingDown, &sums);
     p.bind_layout(Layout { word_bits: 16 }).unwrap();
     assert!(in_range(&p).is_none());
+}
+
+#[test]
+fn a_known_trip_count_needs_no_subtraction_of_the_start() {
+    let cases = [[5, 0, 3], [2, 4, 8], [3, 5, 10]];
+    for walk in [Walk::CountingTo, Walk::ByLength] {
+        let p = walks(Index::Sum, walk, &cases);
+        let once = in_range(&p).unwrap();
+        validate(&once).unwrap();
+        assert_eq!(returned(&once, once.entry()), returned(&p, p.entry()));
+        // Only the subtraction of one for the last index remains.
+        assert_eq!(
+            once.ops
+                .iter()
+                .filter(|op| op.binary_inputs(Binary::Monus).is_some())
+                .count(),
+            1
+        );
+    }
+}
+
+fn limits(
+    b: &mut Builder,
+    walk: Walk,
+    from: ValueId,
+    rounds: ValueId,
+    list: TypeId,
+) -> (ValueId, Outside) {
+    let mut outside = Outside { from, rounds, list };
+    if walk == Walk::ByLength {
+        outside.rounds = b.binary_at(Class::fixed(17), Binary::Add, rounds, from);
+        (b.convert(Class::fixed(17), from), outside)
+    } else {
+        (b.constant(COUNT, 0), outside)
+    }
 }
