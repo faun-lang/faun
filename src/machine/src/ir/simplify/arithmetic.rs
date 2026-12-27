@@ -81,6 +81,54 @@ struct Dividend {
 }
 
 impl Simplify<'_> {
+    /// Test whether a natural sum overflows without building a big integer.
+    /// Both addends fit in 64 bits, so MAX - a cannot underflow.
+    pub(super) fn overflows(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        limit: ValueId,
+        sum: ValueId,
+    ) -> Option<ValueId> {
+        if self.legalized
+            || self.uses[sum.index()] != 1
+            || self.wrote.source.class(sum) != Class::Natural
+        {
+            return None;
+        }
+        let Op::Binary {
+            op: Binary::Add,
+            left,
+            right,
+        } = self.wrote.op(sum)?
+        else {
+            return None;
+        };
+        if self.wrote.definitions.number(limit)? != u64::MAX {
+            return None;
+        }
+        let bounded = |operand| {
+            let Op::Convert { value } = self.wrote.op(operand)? else {
+                return None;
+            };
+            self.wrote
+                .source
+                .fits(self.wrote.source.class(value), Class::fixed(64))
+                .then(|| rebuild.value(value))
+        };
+        let (left, right) = (bounded(left)?, bounded(right)?);
+        let class = if self.word.bits() == 64 {
+            Class::Word
+        } else {
+            Class::fixed(64)
+        };
+        let max = b.constant(class, u64::MAX);
+        let left = b.convert(class, left);
+        let right = b.convert(class, right);
+        let room = b.binary_at(class, Binary::Monus, max, left);
+        Some(b.compare(Relation::Less, room, right))
+    }
+
     // Returns the operands of a sum of a value and a constant that can't wrap.
     // Adding the same offset to two values then preserves their order.
     pub(super) fn offset_sum(&self, value: ValueId) -> Option<(ValueId, u64)> {

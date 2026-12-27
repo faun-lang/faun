@@ -1,5 +1,5 @@
 use crate::ir::test_support::returned;
-use crate::ir::{Binary, Builder, Class, Program, Relation, ValueId, optimize, validate};
+use crate::ir::{Binary, Builder, Class, Op, Program, Relation, ValueId, optimize, validate};
 
 /// A word nothing knows the value of.
 fn opaque(b: &mut Builder, value: u64) -> ValueId {
@@ -11,6 +11,7 @@ fn opaque(b: &mut Builder, value: u64) -> ValueId {
 /// What a program does with a sum beside comparing it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
+    Overflow,
     Compared,
     Kept,
 }
@@ -30,6 +31,11 @@ fn compared(
         });
         let limit = limit(b);
         let sum = b.binary(Binary::Add, first, second);
+        if reading == Reading::Overflow {
+            let overflow = b.compare(Relation::Less, limit, sum);
+            b.ret(&[overflow]);
+            return;
+        }
         let mut answers = vec![
             b.compare(Relation::Less, sum, limit),
             b.compare(Relation::Less, limit, sum),
@@ -68,6 +74,15 @@ fn compares_a_sum_with_the_largest_word() {
         [max, max],
         [1 << 63, 1 << 63],
     ] {
+        let p = compared(addends, largest, Reading::Overflow);
+        let test = optimize(&p, 64);
+        validate(&test).unwrap();
+        assert!(
+            !test.ops.iter().any(
+                |op| matches!(op, Op::Compare {left, ..} if test.class(*left) == Class::Natural)
+            )
+        );
+        assert_eq!(returned(&test, test.entry()), returned(&p, p.entry()));
         let p = compared(addends, largest, Reading::Compared);
         let apart = optimize(&p, 64);
         validate(&apart).unwrap();
