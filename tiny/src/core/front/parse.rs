@@ -13,7 +13,7 @@ use faun_syntax::lex::Kind::{
     self, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, Ident, KwElse, KwIf, KwThen, LBracket,
     LParen, Minus, Number, RParen, TypeIdent, Wild,
 };
-use faun_syntax::{ExpressionParser, ast::BinaryOp};
+use faun_syntax::{ExpressionParser, Infix, ast::BinaryOp};
 
 impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     pub(super) fn kind(&self) -> Kind {
@@ -329,13 +329,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     pub(super) fn expr(&mut self, min: u8, limit: u16) -> Option<Value> {
-        let mut reader = Reader {
-            front: self,
-            limit,
-            remaining: limit.min(255),
-            comparison: false,
-        };
-        faun_syntax::expression(&mut reader, min == 0).ok()
+        faun_syntax::expression(&mut Reader::new(self, limit), min == 0).ok()
     }
 
     fn operand(&mut self, next: u16) -> Option<Value> {
@@ -922,6 +916,17 @@ struct Reader<'r, 'a, 's, const DIRECT: bool> {
     comparison: bool,
 }
 
+impl<'r, 'a, 's, const DIRECT: bool> Reader<'r, 'a, 's, DIRECT> {
+    fn new(front: &'r mut Front<'a, 's, DIRECT>, limit: u16) -> Self {
+        Self {
+            front,
+            limit,
+            remaining: limit.min(255),
+            comparison: false,
+        }
+    }
+}
+
 impl<const DIRECT: bool> ExpressionParser for Reader<'_, '_, '_, DIRECT> {
     type Value = Value;
     type Error = ();
@@ -945,18 +950,13 @@ impl<const DIRECT: bool> ExpressionParser for Reader<'_, '_, '_, DIRECT> {
         Err(())
     }
 
-    fn combine(
-        &mut self,
-        left: Value,
-        op: BinaryOp,
-        right: impl FnOnce(&mut Self) -> Result<Value, ()>,
-    ) -> Result<Value, ()> {
+    fn combine(&mut self, left: Value, infix: Infix) -> Result<Value, ()> {
         use BinaryOp as B;
         if self.remaining <= 1 {
             return Err(());
         }
         self.front.frame.at += 1;
-        let op = match op {
+        let op = match infix.op {
             B::Add => Bin::Add,
             B::Subtract => Bin::Sub,
             B::Multiply => Bin::Mul,
@@ -981,34 +981,22 @@ impl<const DIRECT: bool> ExpressionParser for Reader<'_, '_, '_, DIRECT> {
         if comparison && self.comparison {
             return Err(());
         }
-        let rhs = |p: &mut Self| {
-            let remaining = p.remaining - 1;
-            p.limit -= 1;
-            p.remaining = p.limit.min(255);
-            p.comparison = false;
-            let result = right(p)?;
-            p.limit += 1;
-            p.remaining = remaining;
-            p.comparison = comparison;
-            Ok(result)
-        };
-        if matches!(op, Bin::And | Bin::Or) && !matches!(self.front.types.root(left.1), INT | U64) {
-            self.front.types.unify(left.1, BOOL).ok_or(())?;
-            let yes = self.front.start();
-            let (a, no, b) = if op == Bin::Or {
-                let a = (self.front.emit(Expr::Bool(true)), BOOL);
-                (a, self.front.start(), rhs(self)?)
-            } else {
-                (
-                    rhs(self)?,
-                    self.front.start(),
-                    (self.front.emit(Expr::Bool(false)), BOOL),
-                )
-            };
-            return self.front.join(left.0, yes, a, no, b).ok_or(());
-        }
-        let b = rhs(self)?;
+        self.comparison = comparison;
+        self.remaining -= 1;
         let f = &mut *self.front;
+        let rhs = |f: &mut Front<'_, '_, DIRECT>| infix.right(&mut Reader::new(f, self.limit - 1));
+        if matches!(op, Bin::And | Bin::Or) && !matches!(f.types.root(left.1), INT | U64) {
+            f.types.unify(left.1, BOOL).ok_or(())?;
+            let yes = f.start();
+            let (a, no, b) = if op == Bin::Or {
+                let a = (f.emit(Expr::Bool(true)), BOOL);
+                (a, f.start(), rhs(f)?)
+            } else {
+                (rhs(f)?, f.start(), (f.emit(Expr::Bool(false)), BOOL))
+            };
+            return f.join(left.0, yes, a, no, b).ok_or(());
+        }
+        let b = rhs(f)?;
         if DIRECT && f.frame.file.natural.is_some() && f.types.root(left.1) == crate::check::NATURAL
         {
             return f.peano_binary(op, left, b).ok_or(());

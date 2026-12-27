@@ -15,24 +15,54 @@ use faun_diagnostics::syntax::conditions::{self, NestedIf};
 use faun_diagnostics::syntax::expressions::{self, RangeEnd, SectionLambda};
 use faun_diagnostics::syntax::literals::{self, Padding};
 
-/// A consumer of the expression grammar. The right operand is a continuation
-/// so a short-circuit operator can open a block before reading it.
+/// Builds a value as each part of an expression is read.
 pub trait ExpressionParser: Sized {
     type Value;
     type Error;
     fn look(&self) -> Kind;
+    /// # Errors
+    /// Returns an error for an invalid operand, including its suffixes.
     fn operand(&mut self) -> Result<Self::Value, Self::Error>;
+    /// # Errors
+    /// Returns an error for an invalid `if` expression.
     fn conditional(&mut self) -> Result<Self::Value, Self::Error>;
+    /// # Errors
+    /// Returns an error for an invalid pattern or match.
     fn is_pattern(&mut self, left: Self::Value) -> Result<Self::Value, Self::Error>;
-    fn combine(
-        &mut self,
-        left: Self::Value,
-        op: BinaryOp,
-        right: impl FnOnce(&mut Self) -> Result<Self::Value, Self::Error>,
-    ) -> Result<Self::Value, Self::Error>;
+    /// Consume the operator and call [`Infix::right`] to read its right operand.
+    /// This lets a short-circuit operator start a block before reading that operand.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid operation or operand.
+    fn combine(&mut self, left: Self::Value, infix: Infix) -> Result<Self::Value, Self::Error>;
 }
 
-/// Parses one expression. A condition or a branch needs parentheses around a nested `if`.
+/// An operator and the precedence needed to parse its right operand.
+#[derive(Debug)]
+pub struct Infix {
+    pub op: BinaryOp,
+    precedence: Level,
+}
+
+impl Infix {
+    /// # Errors
+    /// Propagates any errors encountered while reading the right operand.
+    #[inline]
+    pub fn right<P: ExpressionParser>(self, p: &mut P) -> Result<P::Value, P::Error> {
+        let value = p.operand()?;
+        // Leave an adjacent & or + for the diagnostic about missing parentheses.
+        match self.op {
+            BinaryOp::Xor => binary_from(p, value, Some(Level::And)),
+            BinaryOp::ShiftLeft | BinaryOp::ShiftRight => Ok(value),
+            _ => binary_from(p, value, Some(self.precedence)),
+        }
+    }
+}
+
+/// Parse one expression. A condition or a branch needs parentheses around a nested `if`.
+///
+/// # Errors
+/// Propagates any errors from the consumer.
 #[inline]
 pub fn expression<P: ExpressionParser>(p: &mut P, allow_if: bool) -> Result<P::Value, P::Error> {
     if allow_if && p.look() == Kind::KwIf {
@@ -56,15 +86,7 @@ fn binary_from<P: ExpressionParser>(
         else {
             return Ok(left);
         };
-        left = p.combine(left, op, |parser| {
-            let value = parser.operand()?;
-            // Leave an adjacent & or + for the diagnostic about missing parentheses.
-            match op {
-                BinaryOp::Xor => binary_from(parser, value, Some(Level::And)),
-                BinaryOp::ShiftLeft | BinaryOp::ShiftRight => Ok(value),
-                _ => binary_from(parser, value, Some(precedence)),
-            }
-        })?;
+        left = p.combine(left, Infix { op, precedence })?;
     }
 }
 
@@ -84,15 +106,11 @@ impl ExpressionParser for Parser<'_> {
         self.is(left)
     }
 
-    fn combine(
-        &mut self,
-        left: ExprId,
-        op: BinaryOp,
-        right: impl FnOnce(&mut Self) -> Parsed<ExprId>,
-    ) -> Parsed<ExprId> {
+    fn combine(&mut self, left: ExprId, infix: Infix) -> Parsed<ExprId> {
+        let op = infix.op;
         self.wrap()?;
         self.bump();
-        let right = self.nested(right)?;
+        let right = self.nested(|p| infix.right(p))?;
         self.ordered(left, op, right)?;
         let span = self.tree[left].span.through(self.tree[right].span);
         Ok(self.add(span, ExprKind::Binary { op, left, right }))

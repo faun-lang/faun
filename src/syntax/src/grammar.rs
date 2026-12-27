@@ -20,7 +20,7 @@ mod conditions;
 mod definitions;
 mod directives;
 mod expressions;
-pub use expressions::{ExpressionParser, expression};
+pub use expressions::{ExpressionParser, Infix, expression};
 pub(super) mod operators;
 mod recovery;
 mod types;
@@ -68,12 +68,7 @@ pub(crate) fn parse_batches(
         tree: Tree::default(),
     };
     let mut checked = checked.peekable();
-    let mut skip = |parser: &mut Parser<'_>| {
-        while let Some(range) = checked.next_if(|range| range.start == parser.at) {
-            parser.seek(range.end);
-        }
-    };
-    skip(&mut parser);
+    parser.skip_checked(&mut checked);
     let mut start = parser.at;
     let mut builder = ItemBuilder::new(source);
     parser.lines(Enclosing::File, |parser, read| {
@@ -92,7 +87,7 @@ pub(crate) fn parse_batches(
             std::mem::swap(&mut module.tree, &mut parser.tree);
             start = parser.at;
         }
-        skip(parser);
+        parser.skip_checked(&mut checked);
     });
     module.tree = parser.tree;
     if parser.errors.len() >= ERRORS_SHOWN {
@@ -163,6 +158,15 @@ impl<'a> Parser<'a> {
 
     const fn peek(&self) -> Kind {
         self.current.kind
+    }
+
+    fn skip_checked(
+        &mut self,
+        checked: &mut std::iter::Peekable<impl Iterator<Item = std::ops::Range<usize>>>,
+    ) {
+        while let Some(range) = checked.next_if(|range| range.start == self.at) {
+            self.seek(range.end);
+        }
     }
 
     const fn seek(&mut self, at: usize) {

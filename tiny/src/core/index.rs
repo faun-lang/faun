@@ -101,8 +101,11 @@ pub(crate) fn index<'a>(
                 // A parenthesized type before an arrow has no clause head.
                 if let Some(d) = head(&file.tokens[..i], file.tokens[i].kind == KwIf) {
                     file.declare(d, signature.take(), guarded).ok()?;
-                    if file.data.is_none() && tokens[d.start() + 2].kind == TypeIdent {
-                        return None;
+                    let first = tokens[d.start() + 2];
+                    if first.kind == TypeIdent {
+                        let data = file.data?;
+                        let tag = first.text(source);
+                        (tag == data.empty || tag == data.node).then_some(())?;
                     }
                     guarded = file.tokens[i].kind == KwIf;
                 } else if file.tokens[i].kind == Arrow && signature.is_none() {
