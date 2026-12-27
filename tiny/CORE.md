@@ -25,12 +25,12 @@ Use `ssa` to require full syntax checking and direct SSA emission.
 It accepts one root with explicit sibling imports or multiple inputs
 joined with newlines in one namespace.
 
-1. The Faun parser returns a validated module and its original 12-byte
-   tokens. The index reads signatures and a closed record layout from the
-   tree and records clause and lambda spans. The checker can then queue
-   a callback by its definition number. Captured scalar and numeric list
-   values travel in extra argument slots. The tree is dropped. The loader links
-   imports after indexing every file so functions can refer to each other.
+1. The loader keeps one array of 12-byte tokens per file. The Faun parser
+   visits batches of top-level items, reusing its tree storage after about
+   2,048 tokens at the next definition boundary. It keeps a signature and
+   its clauses together. The index saves type information, record layout
+   and clause and lambda spans. Import and export discovery still uses a
+   full tree. The loader links imports after indexing every file.
 2. Starting at `main!`, each new combination of definition, argument types
    and callback targets gets a result type and a place in the work queue.
    Recursive calls can use the result before its type is known.
@@ -42,15 +42,38 @@ joined with newlines in one namespace.
    calls and writes the executable.
 
 `demand` takes one root. For simple files it indexes heads by walking
-back from arrows and guards, skipping the full syntax tree. Files with
-strings, braces, imports or a vertical bar use the full parser. When
-the simple index fails, the grammar parser takes its original tokens.
-This removes a second lex in that case. Both modes read reachable bodies from tokens. Small typed
-array readers can also be expanded at their call sites.
-Unused definitions get syntax checks even when the compiler skips their
-types. If direct checking fails, `demand` can retry with the same index in
-`front-stream` mode for list and recursive reader fusion. Each invocation
-starts from source.
+back from arrows and guards. It reads unary scalar signatures in place.
+Complex signatures, strings, braces, imports, exports and vertical bars
+take the grammar path. If the simple index fails or leaves unvisited
+definitions, the syntax check uses the same tokens. Unused definitions
+get syntax checks even when the compiler skips their types.
+
+Both modes still read reachable bodies from tokens. Strict SSA pays for
+both grammar validation and this second read. On syntax errors the parser
+can rebuild a full tree for diagnostics. If direct checking fails, `demand`
+can retry with the same index in `front-stream` mode for list and recursive
+reader fusion. Each invocation starts from source.
+
+### What stays live
+
+On x86-64 a definition occupies 20 bytes. Its token positions and signature
+offset are 32 bits. The parameter count is limited to 65,535. Each file
+stores its signatures as one array of 8-byte types. Parameters precede the
+result. A callback refers to another run in the same array. Generic variables
+have local numbers in order of first use.
+
+A definition number indexes its first specialization directly. The checker
+keeps 16-byte instance records, a shared array of 12-byte arguments and
+32-bit type variables. Only additional specializations need hash tables.
+Global names borrow source slices and locals use a short reverse scan.
+
+Each SSA instruction occupies 16 bytes, or 24 with its result number.
+Calls and constructors index the function's operand array. Each run begins
+with its length. Numeric literals for lists live together in a separate
+array. Nested calls push their inputs onto one scratch stack. Up to four
+logical argument types fit in a local array. Wider calls use a temporary
+vector. Each block still has an editable instruction vector for ownership
+insertion. The next function reuses the buffers.
 
 ### Supported programs
 
