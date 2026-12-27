@@ -732,6 +732,30 @@ fn a_call_that_returns_its_arguments_is_those_read() {
 }
 
 #[test]
+fn constant_subscripts_select_numeric_fields_in_packed_rows() {
+    use super::{Known, KnownLeaves};
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let shape = b.shape(&[Class::Word, Class::Word]);
+        let table = b.known(
+            Known {
+                tag: None,
+                shape,
+                count: 2,
+                leaves: KnownLeaves::numbers(&[11, 22, 33, 0x1234]),
+            },
+            test_support::BUFFERS,
+        );
+        let one = b.constant(Class::Word, 1);
+        let value = b.buffer_field(Class::Word, shape, [table, one].into(), 1);
+        b.ret(&[value]);
+    });
+    let folded = super::prune::prune(simplified(&p));
+    assert_eq!(count(&folded, |op| matches!(op, Op::BufferField { .. })), 0);
+    assert_eq!(returns(&folded), BigUint::from(0x1234u16));
+}
+
+#[test]
 fn runs_optimization_stages_independently() {
     let p = tagged([1, 0]);
     let fused = simplified(&p);
