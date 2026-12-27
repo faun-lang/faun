@@ -170,4 +170,4 @@ if __name__ == "__main__":
         if args.runs:
             scale(args.results,Path(d),min(20,args.runs))
             cold(args.results,args.runs)
-            runtime(args.results, Path(d), min(args.runs, 25))
+            runtime(args.results, Path(d), max(args.runs, 50))

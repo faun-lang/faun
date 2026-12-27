@@ -194,9 +194,11 @@ mod tests {
     fn retry_when_a_chunk_ends_inside_a_definition() {
         let files = [format!(
             "#{}\nf(x) -> (\n x + 1)\n#{}",
-            "λ".repeat(32760),
-            "a".repeat(65550)
+            "λ".repeat(32768),
+            "a".repeat(65527)
         )];
-        assert_eq!(parse_all(&files, 2).unwrap()[0].funs[0].name, "f");
+        let result = parse_all(&files, 2).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].funs[0].name, "f");
     }
 }
