@@ -179,6 +179,14 @@ impl Index<PatternId> for Tree {
 }
 
 impl Tree {
+    /// The source range and number of parameters of each lambda.
+    pub fn lambdas(&self) -> impl Iterator<Item = (Span, usize)> + '_ {
+        self.exprs.iter().filter_map(|e| match e.kind {
+            super::ExprKind::Lambda(params, _) => Some((e.span, params.len())),
+            _ => None,
+        })
+    }
+
     /// Estimate common node counts from the token count, including punctuation.
     pub(crate) fn for_tokens(count: usize) -> Self {
         Self {

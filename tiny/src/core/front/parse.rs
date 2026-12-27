@@ -474,7 +474,7 @@ impl<'a> Front<'a, '_> {
     // at run time, as consecutive arguments in the callback's position.
     fn lambda(&mut self) -> Option<Arg> {
         let file = self.frame.file;
-        let id = file.defs.iter().rposition(|d| d.start() == self.frame.at)?;
+        let id = file.callback(self.frame.at)?;
         let d = file.defs[id];
         let def = DefId::new(file.base + id)?;
         let tokens = &file.tokens[d.start() + 1..d.end()];

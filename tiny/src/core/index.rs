@@ -11,7 +11,7 @@ use faun_syntax::lex::Kind::{
 };
 use faun_syntax::{
     Module,
-    ast::{Clause, ExprKind, Item, Pattern, SignatureDecl},
+    ast::{Clause, Item, Pattern, SignatureDecl},
     lex::Token,
 };
 use rustc_hash::FxHashMap;
@@ -42,6 +42,7 @@ pub(crate) struct Index<'a> {
     pub(crate) record: Option<&'a str>,
     pub(crate) fields: Vec<(&'a str, Ty)>,
     signatures: Vec<Type>,
+    lambda_start: usize,
     pub(super) unchecked: Option<(&'a Path, usize)>,
 }
 
@@ -238,10 +239,14 @@ impl<'a> Index<'a> {
         let mut cursor = 0;
         let mut result = Ok(());
         let callbacks = source.contains('|');
+        let mut lambdas = Vec::new();
         let mut data = 0;
         let mut visit = |m: &Module| {
             if result.is_ok() {
-                result = self.add(m, &mut cursor, &mut data, callbacks);
+                result = self.add(m, &mut cursor, &mut data);
+                if callbacks {
+                    lambdas.extend(m.tree.lambdas());
+                }
             }
         };
         if let Some(m) = module {
@@ -254,16 +259,20 @@ impl<'a> Index<'a> {
             faun_syntax::parse_batches(source, tokens, visit)
                 .map_err(|errors| crate::modules::diagnostic(path, &errors))?;
         }
-        result
+        result?;
+        self.lambda_start = self.defs.len();
+        lambdas.sort_unstable_by_key(|(span, _)| span.start);
+        for (span, n) in lambdas {
+            self.lambda(
+                span.start,
+                span.end,
+                n.try_into().map_err(|_| "too many lambda parameters")?,
+            );
+        }
+        Ok(())
     }
 
-    fn add(
-        &mut self,
-        module: &Module,
-        cursor: &mut usize,
-        data: &mut usize,
-        callbacks: bool,
-    ) -> Result<(), String> {
+    fn add(&mut self, module: &Module, cursor: &mut usize, data: &mut usize) -> Result<(), String> {
         let source = self.source;
         let mut continues = false;
         let mut items = module.items.iter();
@@ -356,30 +365,14 @@ impl<'a> Index<'a> {
                 def.op = sequence::operation(source, &module.tree, sig, clause, items.as_slice());
             }
         }
-        if callbacks {
-            self.callbacks(module).ok_or("too many lambda parameters")?;
-        }
         Ok(())
     }
 
-    // A closed lambda passed as an argument can use the function work queue.
-    // Index its validated span so specialization needs no delimiter scan.
-    fn callbacks(&mut self, module: &Module) -> Option<()> {
-        let tree = &module.tree;
-        let mut stack = Vec::new();
-        for item in &module.items {
-            if let Item::Clause(c) = item {
-                stack.extend(tree.branches(c.results).flat_map(|b| b.exprs()));
-            }
-        }
-        while let Some(id) = stack.pop() {
-            tree.for_each_child(id, |child| stack.push(child));
-            if let ExprKind::Lambda(params, _) = tree[id].kind {
-                let span = tree[id].span;
-                self.lambda(span.start, span.end, params.len().try_into().ok()?);
-            }
-        }
-        Some(())
+    pub(crate) fn callback(&self, start: usize) -> Option<usize> {
+        let i = self.defs[self.lambda_start..]
+            .binary_search_by_key(&start, |d| d.start())
+            .ok()?;
+        Some(self.lambda_start + i)
     }
 
     fn lambda(&mut self, start: u32, end: u32, arity: u16) {
@@ -407,6 +400,7 @@ impl<'a> Index<'a> {
             source,
             tokens: tokens.into(),
             defs: vec![def],
+            lambda_start: 1,
             ..Self::default()
         };
         file.names
@@ -414,6 +408,7 @@ impl<'a> Index<'a> {
         for &(start, end, n) in entry.lambdas {
             file.lambda(start.into(), end.into(), n.into());
         }
+        file.defs[1..].sort_unstable_by_key(|d| d.start);
         Some(file)
     }
 
