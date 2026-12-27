@@ -230,3 +230,23 @@ main!(h) -> (
 )
 """)
         check(source, Path(work), [0, 1, 5])
+
+for term in ("x + f(x)", "f(x) + y + n"):
+    with TemporaryDirectory() as work:
+        source = Path(work) / "recursive.fn"
+        source.write_text(f"""apply(g, x) -> g(x)
+f(n) -> List.range(n).map(|x| apply(|y| {term}, 3)).sum()
+main!(h) -> h.exit!(U8.wrap(f(4)))
+""")
+        check(source, Path(work), [0])
+
+with TemporaryDirectory() as work:
+    source = Path(work) / "targets.fn"
+    source.write_text("""apply(g, x) -> g(x)
+score(f, n) -> apply(|y| f(y) + n, 2)
+main!(h) -> (
+  a = h.args!().size()
+  h.exit!(U8.wrap(score(|x| x + a, 1) + score(|x| x * 2, 3)))
+)
+""")
+    check(source, Path(work), [0, 3, 7])

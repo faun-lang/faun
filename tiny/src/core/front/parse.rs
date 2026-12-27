@@ -568,8 +568,7 @@ impl<'a> Front<'a, '_> {
         let file = self.frame.file;
         let id = file.callback(self.frame.at)?;
         let d = file.defs[id];
-        let def = DefId::new(file.base + id)?;
-        self.lambdas.push(def);
+        let mut def = DefId::new(file.base + id)?;
         let tokens = &file.tokens[d.start() + 1..d.end()];
         let bar = tokens.iter().position(|t| t.kind == Bar)?;
         for t in &tokens[..bar] {
@@ -599,21 +598,45 @@ impl<'a> Front<'a, '_> {
             }
         }
         if start < self.environment.len() {
-            if self.captures.len() <= def.index() {
-                self.captures.resize(self.heads.len(), (0..0, 0));
-            }
-            let (prior, slots) = &mut self.captures[def.index()];
-            if (*prior).is_empty() {
-                *prior = start.try_into().ok()?..self.environment.len().try_into().ok()?;
-                *slots = (self.inputs.len() - base).try_into().ok()?;
-            } else {
-                (self.environment[wide(prior.start)..wide(prior.end)] == self.environment[start..])
-                    .then_some(())?;
-                self.environment.truncate(start);
-            }
+            def = self.capture(def, start, self.inputs.len() - base)?;
         }
+        self.lambdas.push(def);
         self.frame.at = d.end();
         Some(Arg::Callback(def))
+    }
+
+    // The same lambda can close over different values in different specializations.
+    fn capture(&mut self, source: DefId, start: usize, slots: usize) -> Option<DefId> {
+        let mut def = source;
+        if let Some((prior, _)) = self.captures.get(source.index())
+            && !prior.is_empty()
+        {
+            let mut variants = 0;
+            for id in std::iter::once(source).chain(
+                self.variants
+                    .iter()
+                    .filter_map(|&(id, d)| (d == source).then_some(id)),
+            ) {
+                let (r, _) = &self.captures[id.index()];
+                if self.environment[wide(r.start)..wide(r.end)] == self.environment[start..] {
+                    self.environment.truncate(start);
+                    return Some(id);
+                }
+                variants += 1;
+            }
+            if variants >= 256 {
+                return self.types.fail("too many capture variants");
+            }
+            def = DefId::new(self.heads.len())?;
+            self.heads.push(0);
+            self.variants.push((def, source));
+        }
+        if self.captures.len() <= def.index() {
+            self.captures.resize(self.heads.len(), (0..0, 0));
+        }
+        let range = start.try_into().ok()?..self.environment.len().try_into().ok()?;
+        self.captures[def.index()] = (range, slots.try_into().ok()?);
+        Some(def)
     }
 
     #[inline]

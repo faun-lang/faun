@@ -101,6 +101,7 @@ struct Front<'a, 's> {
     recognize: bool,
     flags: u128,
     lambdas: Vec<DefId>,
+    variants: Vec<(DefId, DefId)>, // extra lambda definition and its source
     captures: Vec<(std::ops::Range<u32>, u32)>, // environment range and runtime slot count
     environment: Vec<(&'a str, Arg)>,
     pairs: Vec<(Value, Value)>,
@@ -140,6 +141,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         data,
         flags: 0,
         lambdas: vec![],
+        variants: vec![],
         captures: vec![],
         environment: vec![],
         pairs: vec![],
@@ -216,7 +218,13 @@ impl<'a> Front<'a, '_> {
                 files => &files[files.partition_point(|f| f.base <= def) - 1],
             }
         };
-        (file, file.defs[def - file.base])
+        match file.defs.get(def - file.base) {
+            Some(&d) => (file, d),
+            None => {
+                let i = self.variants.partition_point(|(id, _)| id.index() < def);
+                self.definition(self.variants[i].1)
+            }
+        }
     }
 
     fn recursive(&mut self, args: &[Arg]) -> Option<Value> {

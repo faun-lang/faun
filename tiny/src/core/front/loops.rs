@@ -253,6 +253,10 @@ impl Front<'_, '_> {
                 }
                 op = self.method(ty::LIST)?;
             }
+            // A recursive sum can reach its own result before its input is known.
+            if op == Sum && self.types.root(x.1) > crate::check::LAST {
+                self.types.unify(x.1, INT)?;
+            }
             let ty = self.types.root(x.1);
             let list = list_of(ty)?;
             let filtered = !filters.is_empty();
