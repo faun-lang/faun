@@ -9,6 +9,7 @@ cargo build --release -p faun -p faun-fuzz
 faun-fuzz run --seconds 300             # five minutes from seed 0
 faun-fuzz run --seed 3094 --count 1     # replay one seed
 faun-fuzz run --incumbent OLD/faun      # against another compiler
+faun-fuzz check --size 7 PROGRAM.fn     # one program written by hand
 faun-fuzz show 3094                     # print a seed's program
 ```
 
@@ -33,13 +34,18 @@ small size.
 | Live       | a heap block still claimed at exit                        |
 | Unchecked  | the frontend or the reference failed on the program       |
 
-Every generated program ends, and uses each value it binds. Its library calls
-come from the table in `src/library.rs`. To test a new library function, add
-an entry there. Reference counts are easiest to get wrong when values are
-shared, so some programs share cells and drop them in different orders, or
-append to a list that is still used elsewhere. Others print from inside
-arguments, conditions, arms, callbacks and helpers that fail, so an effect that
-was moved, repeated or dropped changes the output.
+**A program** always ends, uses every value it binds, and draws library calls
+from the tables in `src/library.rs` and `src/library/`. A new library function
+is one entry there. Its helpers match nested patterns, return early, pass
+through states that call each other, and walk lists, texts and bytes; some are
+generic and used at two types. Some programs bind scenes that share and drop
+cells, or grow lists that something else still holds, since that is where
+counts go wrong. About a third use maps and sets, and a quarter use floats, so
+that the rest stay small enough for the 6502. A test in `src/generate.rs` lists
+the shapes that the first 400 seeds must contain.
+
+Types are written only in signatures, so about one program in a thousand
+leaves a type that the frontend cannot infer, and is reported as Unchecked.
 
 Each finding is a directory under `fuzz-findings`. `original.fn` is the
 program, `minimized.fn` is a smaller one that fails the same way, and

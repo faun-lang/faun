@@ -8,7 +8,9 @@
 //! A step can remove a name that is still used. The program then fails to
 //! compile, the test reports that the failure is gone, and the step is undone.
 
-use crate::program::{Arm, Binding, Declared, Expr, Kind, Program, Statement};
+use crate::program::{
+    Arm, Binding, Declared, Expr, Kind, Leave, Line, ListPattern, Pattern, Program, Statement,
+};
 
 /// Reduces `program` until no step gives a smaller program that still fails.
 /// Stops early if `fails` returns `None`.
@@ -24,6 +26,7 @@ pub(crate) fn shrink(
             without_helpers,
             without_clauses,
             with_smaller_exprs,
+            with_smaller_patterns,
             without_types,
         ] {
             match pass(&smallest, fails) {
@@ -132,6 +135,72 @@ fn with_smaller_exprs(program: &Program, fails: Test<'_>) -> Option<Program> {
     Some(smallest)
 }
 
+fn with_smaller_patterns(program: &Program, fails: Test<'_>) -> Option<Program> {
+    let mut smallest = program.clone();
+    let mut index = 0;
+    while let Some(found) = nth_pattern(&smallest, index) {
+        let mut shrunk = false;
+        for candidate in simpler(&found) {
+            let mut trial = smallest.clone();
+            let mut at = 0;
+            visit_patterns(&mut trial, &mut |pattern| {
+                if at == index {
+                    *pattern = candidate.clone();
+                }
+                at += 1;
+            });
+            if fails(&trial)? {
+                smallest = trial;
+                shrunk = true;
+                break;
+            }
+        }
+        index += usize::from(!shrunk);
+    }
+    Some(smallest)
+}
+
+fn nth_pattern(program: &Program, index: usize) -> Option<Pattern> {
+    let mut patterns = Vec::new();
+    visit_patterns(&mut program.clone(), &mut |pattern| {
+        patterns.push(pattern.clone());
+    });
+    patterns.into_iter().nth(index)
+}
+
+/// What to try in place of `pattern`, the simplest first.
+fn simpler(pattern: &Pattern) -> Vec<Pattern> {
+    match pattern {
+        // A name nothing reads is as simple as no name.
+        Pattern::Wildcard | Pattern::Bind(_) => Vec::new(),
+        Pattern::Number(0) => vec![Pattern::Wildcard],
+        Pattern::Number(value) => vec![
+            Pattern::Wildcard,
+            Pattern::Number(0),
+            Pattern::Number(value / 2),
+        ],
+        Pattern::Whole(name, pattern) => vec![Pattern::Bind(name.clone()), (**pattern).clone()],
+        Pattern::Either(patterns) => patterns.clone(),
+        Pattern::List(list) => {
+            let mut lists = vec![Pattern::Wildcard];
+            for dropped in 0..list.front.len() {
+                lists.push(Pattern::List(ListPattern {
+                    front: without(&list.front, dropped),
+                    ..list.clone()
+                }));
+            }
+            for dropped in 0..list.back.len() {
+                lists.push(Pattern::List(ListPattern {
+                    back: without(&list.back, dropped),
+                    ..list.clone()
+                }));
+            }
+            lists
+        }
+        _ => vec![Pattern::Wildcard],
+    }
+}
+
 /// Returns smaller expressions of the same type to try in place of `expr`,
 /// starting with the smallest.
 fn candidates(expr: &Expr, types: &[Declared]) -> Vec<Expr> {
@@ -171,11 +240,11 @@ fn with_part_dropped(expr: &Expr) -> Vec<Expr> {
                     .map(|dropped| with(Kind::Match(value.clone(), without(arms, dropped)))),
             );
         }
-        Kind::Block(bindings, result) => {
+        Kind::Block(lines, result) => {
             smaller.extend(
-                (0..bindings.len())
+                (0..lines.len())
                     .rev()
-                    .map(|dropped| with(Kind::Block(without(bindings, dropped), result.clone()))),
+                    .map(|dropped| with(Kind::Block(without(lines, dropped), result.clone()))),
             );
         }
         Kind::List(elements) => {
@@ -194,10 +263,11 @@ fn without<T: Clone>(items: &[T], dropped: usize) -> Vec<T> {
     kept
 }
 
-fn children(expr: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(expr: &Expr) -> Vec<&Expr> {
     match &expr.kind {
         Kind::Number(_) | Kind::Truth(_) | Kind::Text(_) | Kind::Var(_) => Vec::new(),
-        Kind::Apply(_, parts)
+        Kind::Template(_, parts)
+        | Kind::Apply(_, parts)
         | Kind::Call(_, parts)
         | Kind::Tuple(parts)
         | Kind::Record(parts)
@@ -210,9 +280,13 @@ fn children(expr: &Expr) -> Vec<&Expr> {
                     .flat_map(|arm| arm.guard.iter().chain([&arm.body])),
             )
             .collect(),
-        Kind::Block(bindings, result) => bindings
+        Kind::Is(value, _) => vec![value],
+        Kind::Block(lines, result) => lines
             .iter()
-            .map(|binding| &binding.value)
+            .flat_map(|line| match line {
+                Line::Bind(binding) => vec![&binding.value],
+                Line::Leave(Leave { test, value, .. }) => vec![test, value],
+            })
             .chain([&**result])
             .collect(),
         Kind::Lambda(_, body) => vec![body],
@@ -222,7 +296,8 @@ fn children(expr: &Expr) -> Vec<&Expr> {
 fn children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
     match &mut expr.kind {
         Kind::Number(_) | Kind::Truth(_) | Kind::Text(_) | Kind::Var(_) => Vec::new(),
-        Kind::Apply(_, parts)
+        Kind::Template(_, parts)
+        | Kind::Apply(_, parts)
         | Kind::Call(_, parts)
         | Kind::Tuple(parts)
         | Kind::Record(parts)
@@ -232,9 +307,13 @@ fn children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
         Kind::Match(value, arms) => std::iter::once(&mut **value)
             .chain(arms.iter_mut().flat_map(arm_exprs))
             .collect(),
-        Kind::Block(bindings, result) => bindings
+        Kind::Is(value, _) => vec![value],
+        Kind::Block(lines, result) => lines
             .iter_mut()
-            .map(|binding: &mut Binding| &mut binding.value)
+            .flat_map(|line| match line {
+                Line::Bind(binding) => vec![&mut binding.value],
+                Line::Leave(Leave { test, value, .. }) => vec![test, value],
+            })
             .chain([&mut **result])
             .collect(),
         Kind::Lambda(_, body) => vec![body],
@@ -256,7 +335,8 @@ fn visit_all(program: &mut Program, visit: &mut dyn FnMut(&mut Expr)) {
         Statement::Bind(binding) => &mut binding.value,
         Statement::Print(value) | Statement::Exit(value) => value,
     });
-    for root in clauses.map(|clause| &mut clause.body).chain(statements) {
+    let clauses = clauses.flat_map(|clause| clause.guard.iter_mut().chain([&mut clause.body]));
+    for root in clauses.chain(statements) {
         visit_within(root, visit);
     }
 }
@@ -265,6 +345,60 @@ fn visit_within(expr: &mut Expr, visit: &mut dyn FnMut(&mut Expr)) {
     visit(expr);
     for child in children_mut(expr) {
         visit_within(child, visit);
+    }
+}
+
+/// Calls `visit` on every pattern of `program`, each before its parts.
+fn visit_patterns(program: &mut Program, visit: &mut dyn FnMut(&mut Pattern)) {
+    for helper in &mut program.helpers {
+        for clause in &mut helper.clauses {
+            for pattern in &mut clause.patterns {
+                visit_pattern(pattern, visit);
+            }
+        }
+    }
+    visit_all(program, &mut |expr| match &mut expr.kind {
+        Kind::Match(_, arms) => {
+            for arm in arms {
+                visit_pattern(&mut arm.pattern, visit);
+            }
+        }
+        Kind::Is(_, pattern) => visit_pattern(pattern, visit),
+        Kind::Block(lines, _) => {
+            for line in lines {
+                if let Line::Bind(Binding { pattern, .. }) = line {
+                    visit_pattern(pattern, visit);
+                }
+            }
+        }
+        Kind::Lambda(parameters, _) => {
+            for pattern in parameters {
+                visit_pattern(pattern, visit);
+            }
+        }
+        _ => {}
+    });
+}
+
+fn visit_pattern(pattern: &mut Pattern, visit: &mut dyn FnMut(&mut Pattern)) {
+    visit(pattern);
+    match pattern {
+        Pattern::Tuple(parts)
+        | Pattern::Record(parts)
+        | Pattern::Construct(_, parts)
+        | Pattern::Either(parts) => {
+            for part in parts {
+                visit_pattern(part, visit);
+            }
+        }
+        Pattern::List(ListPattern { front, rest, back }) => {
+            let rest = rest.iter_mut().map(|rest| &mut **rest);
+            for part in front.iter_mut().chain(rest).chain(back) {
+                visit_pattern(part, visit);
+            }
+        }
+        Pattern::Whole(_, pattern) => visit_pattern(pattern, visit),
+        _ => {}
     }
 }
 

@@ -7,11 +7,12 @@ use std::cell::Cell;
 use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
 use faun_machine::ir::natural::live_objects;
-use faun_machine::targets::{self, Accepted, SymbolTable, Target};
+use faun_machine::targets::{self, Accepted, Instructions, SymbolTable, Target};
 use faun_x86_64::X86_64_LINUX;
 use num_bigint::BigUint;
 
@@ -35,6 +36,22 @@ impl Schedule {
             Self::RunAt32 => "run32",
         }
     }
+
+    /// The schedule [`Self::spelled`] as `name`.
+    pub(crate) fn named(name: &str) -> Self {
+        match name {
+            "run" => Self::Run,
+            "run32" => Self::RunAt32,
+            _ => Self::Skipped,
+        }
+    }
+
+    pub(crate) fn target(self) -> &'static dyn Target {
+        match self {
+            Self::RunAt32 => &Word32,
+            Self::Skipped | Self::Run => &X86_64_LINUX,
+        }
+    }
 }
 
 /// x86-64's routines on a 32-bit word, which the interpreter can run.
@@ -54,13 +71,20 @@ impl Target for Word32 {
         X86_64_LINUX.provides(routine)
     }
 
+    fn instructions(&self) -> Instructions {
+        Instructions {
+            frame_slots: true,
+            ..Instructions::default()
+        }
+    }
+
     fn emit(&self, _: Accepted<'_>, _: SymbolTable) -> Result<Vec<u8>, String> {
         unreachable!("the interpreter runs a 32-bit program; nothing emits one")
     }
 }
 
 /// A program checked and lowered to Barb.
-pub(crate) struct Lowered(barb::Program);
+pub(crate) struct Lowered(pub(crate) barb::Program);
 
 /// The interpreter's steps and the bytes a program may print: past either
 /// a run is over its limit, not wrong.
@@ -91,7 +115,7 @@ pub(crate) fn prepare() {
     }));
 }
 
-fn catching<T>(work: impl FnOnce() -> T) -> std::thread::Result<T> {
+pub(crate) fn catching<T>(work: impl FnOnce() -> T) -> std::thread::Result<T> {
     CAUGHT.set(true);
     let result = catch_unwind(AssertUnwindSafe(work));
     CAUGHT.set(false);
@@ -116,6 +140,23 @@ pub(crate) struct Evaluated {
     pub(crate) live: Option<usize>,
 }
 
+/// This command run again to do `work` on the program at `source`.
+pub(crate) fn evaluator(
+    work: &str,
+    source: &Path,
+    schedule: Schedule,
+    size: u64,
+    limits: Limits,
+) -> Command {
+    // The running binary itself, which stays there when a build of the
+    // checkout replaces the file it was started from.
+    let this = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
+    let mut command = limited(&this, BUILD_MEMORY);
+    command.arg(work).arg(source).arg(schedule.spelled());
+    command.args([size, limits.fuel].map(|number| number.to_string()));
+    command
+}
+
 /// What the program at `source` prints and exits with, given `size` as its
 /// argument: evaluated by this command run again, so that a compiler that
 /// never ends, or takes all the memory there is, is stopped and reported.
@@ -130,12 +171,7 @@ pub(crate) fn observed(
         observation,
         live: None,
     };
-    // The running binary itself, which stays there when a build of the
-    // checkout replaces the file it was started from.
-    let this = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
-    let mut command = limited(&this, BUILD_MEMORY);
-    command.arg("interpret").arg(source).arg(schedule.spelled());
-    command.args([size, limits.fuel].map(|number| number.to_string()));
+    let mut command = evaluator("interpret", source, schedule, size, limits);
     let Some(done) = finished(&mut command, patience) else {
         return observation(Observation::TimedOut);
     };
@@ -200,7 +236,7 @@ fn run(lowered: &Lowered, schedule: Schedule, size: u64, limits: Limits) -> Eval
     })
 }
 
-fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     let message = panic
         .downcast_ref::<String>()
         .map(String::as_str)
@@ -210,20 +246,26 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
 }
 
 fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits) -> Evaluated {
+    let target = schedule.target();
+    match prepared(barb, schedule, target) {
+        Ok(prepared) => executed(&prepared, target.word(), size, limits),
+        Err(error) => Evaluated {
+            observation: Observation::Crashed(format!("{NOT_LOWERED}: {error}")),
+            live: None,
+        },
+    }
+}
+
+/// What the interpreter makes of `prepared`, which any pass may have left.
+pub(crate) fn executed(
+    prepared: &faun_machine::ir::Program,
+    word_bits: u16,
+    size: u64,
+    limits: Limits,
+) -> Evaluated {
     let observation = |observation| Evaluated {
         observation,
         live: None,
-    };
-    let target: &dyn Target = match schedule {
-        Schedule::RunAt32 => &Word32,
-        Schedule::Skipped | Schedule::Run => &X86_64_LINUX,
-    };
-    let prepared = prepared(barb, schedule, target);
-    let prepared = match prepared {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            return observation(Observation::Crashed(format!("{NOT_LOWERED}: {error}")));
-        }
     };
     let mut streams = Streams {
         arguments: [b"program\0".to_vec(), format!("{size}\0").into_bytes()],
@@ -231,13 +273,13 @@ fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits)
         limit: limits.output,
     };
     let config = evaluate::Config {
-        word_bits: target.word(),
+        word_bits,
         fuel: limits.fuel,
         ..evaluate::Config::default()
     };
-    match evaluate::evaluate(&prepared, prepared.entry(), &[], config, &mut streams) {
+    match evaluate::evaluate(prepared, prepared.entry(), &[], config, &mut streams) {
         Ok(evaluation) => Evaluated {
-            live: live_objects(&prepared, &evaluation),
+            live: live_objects(prepared, &evaluation),
             observation: exited(&evaluation, streams.output),
         },
         Err(Error::FuelExhausted | Error::SizeLimit) => observation(Observation::OverLimit),

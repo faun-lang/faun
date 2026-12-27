@@ -2,7 +2,7 @@
 //! what it was passed, so that one run early, twice or never is seen.
 
 use crate::program::{
-    Arm, Binding, Clause, Expr, Helper, Kind, Pattern, Program, SIZE, Statement, Ty,
+    Arm, Binding, Clause, Expr, Helper, Kind, Line, Pattern, Program, SIZE, Statement, Ty,
 };
 use crate::rng::Rng;
 
@@ -114,6 +114,7 @@ impl Generator<'_> {
         let body = self.step(&effect);
         let clause = |count, body| Clause {
             patterns: vec![count, named("b")],
+            guard: None,
             body,
         };
         Helper {
@@ -145,10 +146,7 @@ impl Generator<'_> {
                 effect.returned(after)
             }
             _ => {
-                bindings.push(Binding {
-                    pattern: Pattern::Wildcard,
-                    value: effect.again("{0} - 1", "x"),
-                });
+                bindings.push(discarded(effect.again("{0} - 1", "x")));
                 effect.again("{0} - 2", "b")
             }
         };
@@ -159,7 +157,13 @@ impl Generator<'_> {
             let arms = Kind::If(Box::new(test), Box::new(failure), Box::new(last));
             last = Expr::new(effect.result.clone(), arms);
         }
-        Expr::new(effect.result.clone(), Kind::Block(bindings, Box::new(last)))
+        Expr::new(
+            effect.result.clone(),
+            Kind::Block(
+                bindings.into_iter().map(Line::Bind).collect(),
+                Box::new(last),
+            ),
+        )
     }
 
     /// An effect that prints `value` and returns the number after it.
@@ -255,10 +259,7 @@ impl Generator<'_> {
         for _ in 0..=self.rng.below(3) {
             let value = self.expr(&scope, depth);
             if self.rng.chance(25) {
-                bindings.push(Binding {
-                    pattern: Pattern::Wildcard,
-                    value,
-                });
+                bindings.push(discarded(value));
             } else {
                 let name = self.name();
                 bindings.push(bound(&name, value));
@@ -266,7 +267,13 @@ impl Generator<'_> {
             }
         }
         let result = self.expr(&scope, depth);
-        Expr::new(Ty::Nat, Kind::Block(bindings, Box::new(result)))
+        Expr::new(
+            Ty::Nat,
+            Kind::Block(
+                bindings.into_iter().map(Line::Bind).collect(),
+                Box::new(result),
+            ),
+        )
     }
 
     /// A match of an effect's result, by a numeral, a guard and the rest.
@@ -360,8 +367,16 @@ fn say() -> Helper {
         result: Ty::Nat,
         clauses: vec![Clause {
             patterns: vec![named("effect"), named("value")],
+            guard: None,
             body: Expr::apply(Ty::Nat, printed, vec![]),
         }],
+    }
+}
+
+const fn discarded(value: Expr) -> Binding {
+    Binding {
+        pattern: Pattern::Wildcard,
+        value,
     }
 }
 

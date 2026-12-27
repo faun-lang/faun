@@ -2,6 +2,7 @@
 //! them the old tree is used again afterwards, or each node has the same child
 //! twice.
 
+use super::loops::block;
 use crate::program::{
     Binding, Clause, Declared, Expr, Helper, Kind, Pattern, Program, SIZE, Statement, Ty, Word,
 };
@@ -66,10 +67,7 @@ fn builder(sharing: Sharing) -> Helper {
         key.clone(),
         key,
     );
-    let body = Expr::new(
-        tree(),
-        Kind::Block(vec![binding("left", left)], Box::new(branch)),
-    );
+    let body = block(vec![(name("left"), left)], branch);
     Helper {
         name: "build".into(),
         parameters: vec![Ty::Nat, Ty::Word(Word::U32)],
@@ -77,10 +75,12 @@ fn builder(sharing: Sharing) -> Helper {
         clauses: vec![
             Clause {
                 patterns: vec![Pattern::Number(0), name("key")],
+                guard: None,
                 body: leaf,
             },
             Clause {
                 patterns: vec![name("depth"), name("key")],
+                guard: None,
                 body,
             },
         ],
@@ -112,6 +112,7 @@ fn update_function() -> Helper {
         result: tree(),
         clauses: vec![Clause {
             patterns: vec![node_pattern(), name("delta")],
+            guard: None,
             body: node(children, Expr::var("fixed", Ty::Word(Word::U32)), key),
         }],
     }
@@ -129,6 +130,7 @@ fn weigh() -> Helper {
         result: Ty::Word(Word::U32),
         clauses: vec![Clause {
             patterns: vec![node_pattern()],
+            guard: None,
             body: Expr::apply(
                 Ty::Word(Word::U32),
                 "{0} + {1} + {2}",

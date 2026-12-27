@@ -7,7 +7,7 @@
 //! twice.
 
 use super::{DEEPEST_LOOP, Generator, Parameter, Scope, Signature};
-use crate::program::{Arm, Binding, Expr, Kind, Pattern, Ty, constructor_name};
+use crate::program::{Arm, Binding, Expr, Kind, Line, Pattern, Ty, constructor_name};
 
 impl Generator {
     /// Returns the next value of `carried`, a variable of type `ty`. `scope`
@@ -21,6 +21,12 @@ impl Generator {
             return passed;
         }
         match ty {
+            // A sum of steps passes any width, and grows no faster than the
+            // loop runs.
+            Ty::Nat if self.rng.chance(12) => {
+                let added = Expr::number(Ty::Nat, self.number(ty));
+                Expr::apply(Ty::Nat, "({0} + {1})", vec![unchanged, added])
+            }
             Ty::Nat => {
                 let next = self.expr(ty, &seeing, depth);
                 self.bounded(next)
@@ -30,12 +36,16 @@ impl Generator {
                 let bound = Expr::number(Ty::Int, 65_521);
                 Expr::apply(Ty::Int, "({0} % {1})", vec![next, bound])
             }
-            Ty::Word(_) | Ty::Bool | Ty::Fault => self.expr(ty, &seeing, depth),
+            Ty::Word(_) | Ty::Float(_) | Ty::Bool | Ty::Fault | Ty::Open => {
+                self.expr(ty, &seeing, depth)
+            }
             Ty::Str => self.step_text(&unchanged, scope, depth),
             Ty::Tuple(_) | Ty::Record(_) => self.step_parts(unchanged, scope, depth),
             Ty::Result(value) => self.step_value(value, unchanged, scope, depth),
             Ty::List(element) => self.step_list(element, &unchanged, scope, depth),
             Ty::Named(declared) => self.step_tree(*declared, &unchanged, scope, depth),
+            Ty::Map(_, key, value) => self.step_map(key, value, &unchanged, scope, depth),
+            Ty::Set(_, key) => self.step_set(key, &unchanged, scope, depth),
         }
     }
 
@@ -95,7 +105,7 @@ impl Generator {
             value: carried,
         };
         let next = Expr::new(ty.clone(), next);
-        Expr::new(ty, Kind::Block(vec![taken], Box::new(next)))
+        Expr::new(ty, Kind::Block(vec![Line::Bind(taken)], Box::new(next)))
     }
 
     fn step_value(&mut self, value: &Ty, carried: Expr, scope: &Scope, depth: usize) -> Expr {
@@ -169,6 +179,60 @@ impl Generator {
         };
         let operands = std::iter::once(carried.clone()).chain(operands).collect();
         Expr::apply(ty, template, operands)
+    }
+
+    /// A map carried round, an entry put in it, changed or removed.
+    fn step_map(
+        &mut self,
+        key: &Ty,
+        value: &Ty,
+        carried: &Expr,
+        scope: &Scope,
+        depth: usize,
+    ) -> Expr {
+        let inner = depth.saturating_sub(1);
+        let ty = carried.ty.clone();
+        let at = self.element(key, carried, scope, inner);
+        let (template, operands) = match self.rng.below(if depth == 0 { 6 } else { 7 }) {
+            0 => return carried.clone(),
+            1 | 2 => {
+                let put = self.element(value, carried, scope, inner);
+                ("{0}.insert({1}, {2})", vec![at, put])
+            }
+            3 => {
+                let missing = self.element(value, carried, scope, inner);
+                let changed = self.step_held(value, scope, inner);
+                ("{0}.update_or({1}, {2}, {3})", vec![at, missing, changed])
+            }
+            4 => {
+                let changed = self.step_held(value, scope, inner);
+                ("{0}.update({1}, {2})", vec![at, changed])
+            }
+            5 => ("{0}.remove({1})", vec![at]),
+            _ => return self.step_either(carried, scope, inner),
+        };
+        let operands = std::iter::once(carried.clone()).chain(operands).collect();
+        Expr::apply(ty, template, operands)
+    }
+
+    /// A lambda that steps the value one entry holds.
+    fn step_held(&mut self, value: &Ty, scope: &Scope, depth: usize) -> Expr {
+        let name = self.name("y");
+        let next = self.step(value, &name, scope, depth);
+        let parameters = vec![Pattern::Bind(name)];
+        Expr::new(value.clone(), Kind::Lambda(parameters, Box::new(next)))
+    }
+
+    fn step_set(&mut self, key: &Ty, carried: &Expr, scope: &Scope, depth: usize) -> Expr {
+        let inner = depth.saturating_sub(1);
+        let template = match self.rng.below(if depth == 0 { 5 } else { 6 }) {
+            0 => return carried.clone(),
+            1..=3 => "{0}.insert({1})",
+            4 => "{0}.remove({1})",
+            _ => return self.step_either(carried, scope, inner),
+        };
+        let key = self.element(key, carried, scope, inner);
+        Expr::apply(carried.ty.clone(), template, vec![carried.clone(), key])
     }
 
     /// The next value of a carried string. It's kept, replaced, cut, or joined
@@ -314,6 +378,9 @@ impl Generator {
             pattern: Pattern::Bind(whole),
             value: joined,
         };
-        Expr::new(ty.clone(), Kind::Block(vec![bound], Box::new(next)))
+        Expr::new(
+            ty.clone(),
+            Kind::Block(vec![Line::Bind(bound)], Box::new(next)),
+        )
     }
 }

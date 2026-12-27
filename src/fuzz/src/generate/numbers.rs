@@ -2,10 +2,10 @@
 //! numbers that a program uses as list lengths and positions.
 
 use super::{Generator, Scope, texts};
-use crate::program::{Expr, Kind, Ty};
+use crate::program::{Expr, Float, Kind, Ty, Word};
 
-/// The powers of two at which the representation of a number changes.
-const EDGES: [u32; 9] = [8, 16, 31, 32, 47, 48, 63, 64, 100];
+/// The powers of two a representation changes at.
+const EDGES: [u32; 13] = [7, 8, 15, 16, 31, 32, 47, 48, 63, 64, 100, 126, 127];
 
 /// Strings with lengths near those at which a buffer grows. One has letters of
 /// two bytes.
@@ -36,7 +36,7 @@ const GROWN: [u128; 18] = [
     2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 129,
 ];
 
-const MODULI: [u128; 12] = [
+const MODULI: [u128; 15] = [
     251,
     256,
     65521,
@@ -49,6 +49,56 @@ const MODULI: [u128; 12] = [
     (1 << 64) - 1,
     1 << 64,
     (1 << 64) + 13,
+    1 << 127,
+    u128::MAX - 158,
+    u128::MAX,
+];
+
+/// Numbers past what two words hold.
+const HUGE: [&str; 4] = [
+    "340282366920938463463374607431768211455",
+    "340282366920938463463374607431768211456",
+    "340282366920938463463374607431768211473",
+    "6277101735386680763835789423207666416102355444464034512896",
+];
+
+/// Floats as an `F64` rounds them.
+const DECIMALS: [&str; 12] = [
+    "0.0",
+    "(-0.0)",
+    "1.0",
+    "(-1.5)",
+    "0.1",
+    "2.5",
+    "0.30000000000000004",
+    "1.0e16",
+    "16777217.0",
+    "4294967296.0",
+    "9007199254740993.0",
+    "(-1.0e300)",
+];
+/// Some an `F32` tells apart.
+const NARROW_DECIMALS: [&str; 8] = [
+    "(-0.0)",
+    "1.0",
+    "(-1.5)",
+    "0.1",
+    "2.5",
+    "16777217.0",
+    "4294967296.0",
+    "1.0e-40",
+];
+
+const NAMED_FLOATS: [&str; 9] = [
+    "{T}.nan",
+    "{T}.infinity",
+    "(-{T}.infinity)",
+    "{T}.largest",
+    "{T}.epsilon",
+    "{T}.smallest_normal",
+    "{T}.smallest_subnormal",
+    "(-{T}.smallest_subnormal)",
+    "{T}.pi",
 ];
 
 impl Generator {
@@ -68,6 +118,62 @@ impl Generator {
             Ty::Word(word) => value & ((1 << word.bits()) - 1),
             _ => value,
         }
+    }
+
+    /// A float at an edge of its format or a plain one, a tenth of which no
+    /// format holds exactly, or any pattern of bits.
+    pub(super) fn float(&mut self, float: Float) -> Expr {
+        let ty = Ty::Float(float);
+        match (self.rng.below(10), float) {
+            (0..=3, _) => Expr::apply(ty, self.rng.pick(&NAMED_FLOATS), Vec::new()),
+            (4, _) => {
+                let word = match float {
+                    Float::F32 => Word::U32,
+                    Float::F64 => Word::U64,
+                };
+                let bits = u128::from(self.rng.next()) & ((1 << word.bits()) - 1);
+                let bits = Expr::number(Ty::Word(word), bits);
+                Expr::apply(ty, "{T}.of_bits({0})", vec![bits])
+            }
+            (_, Float::F64) => Expr::apply(ty, self.rng.pick(&DECIMALS), Vec::new()),
+            (_, Float::F32) => {
+                let near = Expr::apply(
+                    Ty::Float(Float::F64),
+                    self.rng.pick(&NARROW_DECIMALS),
+                    Vec::new(),
+                );
+                Expr::apply(ty, "F32.round_of_f64({0})", vec![near])
+            }
+        }
+    }
+
+    /// A number the program's size takes to either side of an edge, so that
+    /// no pass knows which.
+    pub(super) fn near_edge(&mut self, ty: &Ty, scope: &Scope) -> Option<Expr> {
+        let small = self.small_variable(scope)?;
+        let template = *self.rng.pick(&[
+            "({0} + {1})",
+            "({1} - {0})",
+            "({1} / ({0} + 1))",
+            "(if {0} % 2 == 0 then {0} + {1} else {0})",
+            "(if {0} % 3 == 1 then {0} else {1} - {0})",
+        ]);
+        let edge = if self.rng.chance(15) {
+            Expr::apply(Ty::Nat, self.rng.pick(&HUGE), Vec::new())
+        } else {
+            let edge = 1_u128 << *self.rng.pick(&EDGES);
+            let below = u128::from(self.rng.next() % 8);
+            Expr::number(Ty::Nat, edge - below)
+        };
+        let edge = Expr::apply(Ty::Nat, template, vec![small, edge]);
+        Some(match ty {
+            Ty::Word(_) => Expr::apply(ty.clone(), "{T}.wrap({0})", vec![edge]),
+            Ty::Int if self.rng.chance(50) => {
+                Expr::apply(Ty::Int, "(-Int.of_nat({0}))", vec![edge])
+            }
+            Ty::Int => Expr::apply(Ty::Int, "Int.of_nat({0})", vec![edge]),
+            _ => edge,
+        })
     }
 
     /// Half of these strings are near the length that a list's slot can hold
@@ -102,7 +208,8 @@ impl Generator {
             "({0} % {1})",
             "{0}.max({1})",
         ];
-        let narrow = self.word_sized(scope, depth.saturating_sub(1));
+        // Either operand may be the right side of `&` or `|`.
+        let narrow = self.word_sized(&scope.guard(), depth.saturating_sub(1));
         let wide = Expr::number(Ty::Nat, *self.rng.pick(&WIDE));
         let mut operands = vec![wide, narrow];
         if self.rng.chance(30) {

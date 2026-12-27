@@ -8,22 +8,30 @@
 //! is reduced at each step, and a list or a tree gains at most a few elements.
 
 mod cells;
+mod coverage;
 mod digest;
 mod effects;
+mod exits;
 mod forests;
+mod generic;
 mod helpers;
+mod loops;
 mod numbers;
+mod patterns;
 mod recursive_map;
+mod states;
 mod steps;
 mod texts;
 
 use std::collections::HashMap;
 
-use crate::library::{ENTRIES, Entry, Growth, Replaces, Slot, Types};
+use crate::library::{Entry, Growth, Palette, Replaces, Slot, Types, any_entry};
 use crate::program::{
-    Arm, Binding, Declared, Expr, Kind, Pattern, Program, SIZE, Statement, Ty, constructor_name,
+    Arm, Binding, Declared, Expr, Kind, Line, Pattern, Program, SIZE, Statement, Ty,
+    constructor_name, of_list,
 };
 use crate::rng::Rng;
+use patterns::{Row, Taken};
 
 /// Loops nest at most this deep, so a program's work is at most cubic in
 /// its size.
@@ -49,23 +57,22 @@ pub(crate) fn generate(seed: u64) -> Program {
     } else {
         Profile::Printed
     };
-    let mut generator = Generator {
+    let palette = Palette {
+        containers: rng.chance(35),
+        floats: rng.chance(25),
+        open: false,
+    };
+    let generator = Generator {
         rng,
         profile,
+        palette,
         types: Vec::new(),
         signatures: Vec::new(),
         names: 0,
         deepest: 0,
         overwritten: HashMap::new(),
     };
-    generator.declare_types();
-    let helpers = generator.helpers();
-    let main = generator.main();
-    Program {
-        types: generator.types,
-        helpers,
-        main,
-    }
+    generator.program()
 }
 
 /// The parts of a helper that its callers need.
@@ -75,6 +82,20 @@ struct Signature {
     result: Ty,
     /// The depth of the nested loops that the helper runs.
     loops: usize,
+    /// Whether it is generic.
+    is_open: bool,
+}
+
+/// Whether no `Result` is written in `ty`: a value of one may have tags whose
+/// row nothing says, and a generic helper's bounds need it.
+fn has_plain_errors(ty: &Ty) -> bool {
+    match ty {
+        Ty::Result(_) | Ty::Fault => false,
+        Ty::List(part) | Ty::Set(_, part) => has_plain_errors(part),
+        Ty::Tuple(parts) | Ty::Record(parts) => parts.iter().all(has_plain_errors),
+        Ty::Map(_, _, value) => has_plain_errors(value),
+        _ => true,
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -110,6 +131,7 @@ struct Generator {
     profile: Profile,
     types: Vec<Declared>,
     signatures: Vec<Signature>,
+    palette: Palette,
     names: usize,
     /// The deepest nesting of loops so far in the definition being generated.
     deepest: usize,
@@ -117,27 +139,57 @@ struct Generator {
     overwritten: HashMap<Ty, Overwritten>,
 }
 
-/// The value that a match examines.
-struct Taken {
-    ty: Ty,
-    /// Whether the source declares the value's type, as it does for a helper's
-    /// result. If so, the error type of a `Result` includes every tag.
-    typed: bool,
-}
-
 #[derive(Clone, Default)]
 struct Scope {
     variables: Vec<(String, Ty)>,
     /// The `Nat` variables no larger than the program's size.
     small: Vec<String>,
+    /// The variables whose types a signature writes.
+    typed: Vec<String>,
     /// How many loops enclose this place.
     loops: usize,
+    /// What the clause or the lambda around this place returns, where
+    /// returning early keeps the program's work bounded.
+    returns: Option<Ty>,
+    /// Whether this place's value is a body's, a line's or a binding's, so
+    /// that a block here may have a line that returns.
+    is_line: bool,
 }
 
 impl Scope {
+    /// Where a body returning a `ty` begins.
+    fn returning(ty: &Ty) -> Self {
+        Self {
+            returns: Some(ty.clone()),
+            is_line: true,
+            ..Self::default()
+        }
+    }
+
+    /// The same names, for an operand of what stands here.
+    fn operand(&self) -> Self {
+        let mut scope = self.clone();
+        scope.is_line = false;
+        scope
+    }
+
+    /// The same names, for what cannot return early: a guard, or the side
+    /// of `&` and `|` that may not run.
+    fn guard(&self) -> Self {
+        let mut scope = self.operand();
+        scope.returns = None;
+        scope
+    }
+
     fn with(&self, name: &str, ty: &Ty) -> Self {
         let mut scope = self.clone();
         scope.variables.push((name.to_owned(), ty.clone()));
+        scope
+    }
+
+    fn with_typed(&self, name: &str, ty: &Ty) -> Self {
+        let mut scope = self.with(name, ty);
+        scope.typed.push(name.to_owned());
         scope
     }
 
@@ -150,20 +202,34 @@ impl Scope {
     fn inside_loop(&self) -> Self {
         let mut scope = self.clone();
         scope.loops += 1;
+        scope.returns = None;
+        scope.is_line = false;
         scope
     }
 }
 
 impl Generator {
+    fn program(mut self) -> Program {
+        self.declare_types();
+        let helpers = self.helpers();
+        let main = self.main();
+        Program {
+            types: self.types,
+            helpers,
+            main,
+        }
+    }
+
     fn name(&mut self, prefix: &str) -> String {
         self.names += 1;
         format!("{prefix}{}", self.names)
     }
 
-    const fn types(&mut self) -> Types<'_> {
+    fn types(&mut self) -> Types<'_> {
         Types {
             rng: &mut self.rng,
-            declared: self.types.len(),
+            declared: &self.types,
+            palette: self.palette,
         }
     }
 
@@ -203,11 +269,7 @@ impl Generator {
                 if variant > 0 && self.rng.chance(35) {
                     self.holding(declared)
                 } else {
-                    Types {
-                        rng: &mut self.rng,
-                        declared,
-                    }
-                    .any(1)
+                    self.types().any(1)
                 }
             })
             .collect()
@@ -248,7 +310,7 @@ impl Generator {
             for (name, value) in scene.bindings {
                 statements.push(Statement::Bind(Binding {
                     pattern: Pattern::Bind(name),
-                    value,
+                    value: value.typed(&self.types),
                 }));
             }
             for (name, ty) in scene.shown {
@@ -284,25 +346,42 @@ impl Generator {
         if depth == 0 {
             return self.leaf(ty, scope);
         }
-        if *ty == Ty::Nat && self.rng.chance(4) {
-            return self.wide_with_word(scope, depth);
+        let operand = &scope.operand();
+        if let Some(made) = self.of_its_own(ty, operand, depth) {
+            return made;
         }
         for _ in 0..3 {
-            let made = match self.rng.weighted(&[20, 36, 12, 6, 8, 6, 7, 5]) {
+            let made = match self.rng.weighted(&[20, 36, 12, 6, 8, 6, 7, 5, 6]) {
                 0 => self.variable(ty, scope),
-                1 => self.library(ty, scope, depth),
-                2 => self.call(ty, scope, depth),
+                1 => self.library(ty, operand, depth),
+                2 => self.call(ty, operand, depth),
                 3 => Some(self.condition(ty, scope, depth)),
-                4 => self.matched(ty, scope, depth),
+                4 => Some(self.matched(ty, scope, depth)),
                 5 => Some(self.block(ty, scope, depth)),
-                6 => self.folded(ty, scope, depth),
-                _ => Some(self.constructed(ty, scope, depth)),
+                6 => self.folded(ty, operand, depth),
+                8 => self.looped(ty, operand, depth),
+                _ => Some(self.constructed(ty, operand, depth)),
             };
             if let Some(made) = made {
                 return made;
             }
         }
-        self.constructed(ty, scope, depth)
+        self.constructed(ty, operand, depth)
+    }
+
+    /// Now and then, what only some types or places have: a number at an
+    /// edge, a string with values in it, or a value an error returns past.
+    fn of_its_own(&mut self, ty: &Ty, scope: &Scope, depth: usize) -> Option<Expr> {
+        if *ty == Ty::Nat && self.rng.chance(4) {
+            return Some(self.wide_with_word(scope, depth));
+        }
+        if (ty.is_number() || *ty == Ty::Int) && self.rng.chance(6) {
+            return self.near_edge(ty, scope);
+        }
+        if matches!(scope.returns, Some(Ty::Result(_))) && self.rng.chance(12) {
+            return Some(self.tried(ty, scope, depth));
+        }
+        (*ty == Ty::Str && self.rng.chance(20)).then(|| self.template(scope, depth))
     }
 
     /// Returns an expression that computes something, if a few tries find one.
@@ -353,6 +432,8 @@ impl Generator {
         let kind = match ty {
             Ty::Nat | Ty::Int | Ty::Word(_) => Kind::Number(self.number(ty)),
             Ty::Bool => Kind::Truth(self.rng.chance(50)),
+            Ty::Float(float) => return self.float(*float),
+            Ty::Open => return Expr::least(ty, &self.types),
             Ty::Str => Kind::Text(self.text()),
             Ty::List(element) => return self.listed(element, scope, depth),
             Ty::Tuple(parts) => Kind::Tuple(
@@ -364,20 +445,10 @@ impl Generator {
             Ty::Record(fields) => Kind::Record(
                 fields
                     .iter()
-                    .map(|field| self.expr(field, scope, inner).bare())
+                    .map(|field| self.expr(field, scope, inner))
                     .collect(),
             ),
-            Ty::Result(value) if self.rng.chance(70) => {
-                Kind::Construct("Ok".to_owned(), vec![self.expr(value, scope, inner)])
-            }
-            Ty::Result(_) => Kind::Construct(
-                "Error".to_owned(),
-                vec![self.expr(&Ty::Fault, scope, inner)],
-            ),
-            Ty::Fault if self.rng.chance(50) => Kind::Construct("Bad".to_owned(), Vec::new()),
-            Ty::Fault => {
-                Kind::Construct("Worse".to_owned(), vec![self.expr(&Ty::Nat, scope, inner)])
-            }
+            Ty::Result(_) | Ty::Fault => self.tagged(ty, scope, inner),
             Ty::Named(declared) => {
                 let variants = self.types[*declared].variants.len();
                 let variant = if depth == 0 {
@@ -387,8 +458,23 @@ impl Generator {
                 };
                 return self.variant(*declared, variant, scope, inner);
             }
+            Ty::Map(..) | Ty::Set(..) => {
+                let entries = self.expr(&ty.entries(), scope, inner);
+                Kind::Apply(of_list(ty), vec![entries])
+            }
         };
         Expr::new(ty.clone(), kind)
+    }
+
+    /// A `Result` or a fault.
+    fn tagged(&mut self, ty: &Ty, scope: &Scope, depth: usize) -> Kind {
+        let (name, field) = match ty {
+            Ty::Result(value) if self.rng.chance(70) => ("Ok", &**value),
+            Ty::Result(_) => ("Error", &Ty::Fault),
+            _ if self.rng.chance(50) => return Kind::Construct("Bad".to_owned(), Vec::new()),
+            _ => ("Worse", &Ty::Nat),
+        };
+        Kind::Construct(name.to_owned(), vec![self.expr(field, scope, depth)])
     }
 
     /// A list built to a length, or its elements written out.
@@ -433,15 +519,26 @@ impl Generator {
     }
 
     fn library(&mut self, ty: &Ty, scope: &Scope, depth: usize) -> Option<Expr> {
-        for _ in 0..12 {
-            let entry = &ENTRIES[self.rng.below(ENTRIES.len())];
+        for _ in 0..30 {
+            let entry = any_entry(&mut self.rng);
             let Some(slots) = (entry.operands)(ty, &mut self.types()) else {
                 continue;
             };
             if Self::is_allowed(entry, &slots, scope) && self.may_replace(entry, &slots) {
+                let skips = ["({0} & {1})", "({0} | {1})"].contains(&entry.template);
+                let guard = skips.then(|| scope.guard());
                 let operands = slots
                     .iter()
-                    .map(|slot| self.operand(slot, scope, depth - 1))
+                    .enumerate()
+                    .map(|(at, slot)| {
+                        let scope = guard.as_ref().filter(|_| at == 1).unwrap_or(scope);
+                        let operand = self.operand(slot, scope, depth - 1);
+                        if at == 0 && matches!(operand.ty, Ty::Result(_)) {
+                            operand.typed(&self.types)
+                        } else {
+                            operand
+                        }
+                    })
                     .collect();
                 let made = Expr::apply(ty.clone(), entry.template, operands);
                 return Some(self.kept_small(made));
@@ -480,12 +577,16 @@ impl Generator {
 
     fn lambda(&mut self, parameters: &[Ty], result: &Ty, scope: &Scope, depth: usize) -> Expr {
         let mut inner = self.enter_loop(scope);
-        let mut patterns = Vec::new();
-        for parameter in parameters {
-            let name = self.name("x");
-            inner = inner.with(&name, parameter);
-            patterns.push(Pattern::Bind(name));
-        }
+        let patterns = (parameters.iter())
+            .map(|parameter| self.total_pattern(parameter, "x"))
+            .collect::<Vec<_>>();
+        let taken = Taken {
+            tys: parameters.to_vec(),
+            typed: false,
+        };
+        inner = self.binding(&patterns, &taken, &inner);
+        inner.returns = Some(result.clone());
+        inner.is_line = true;
         let body = self.expr(result, &inner, depth);
         Expr::new(result.clone(), Kind::Lambda(patterns, Box::new(body)))
     }
@@ -500,7 +601,13 @@ impl Generator {
         let fitting: Vec<usize> = (0..self.signatures.len())
             .filter(|&index| {
                 let signature = &self.signatures[index];
-                signature.result == *ty && scope.loops + signature.loops <= DEEPEST_LOOP
+                let is_fitting = if signature.is_open {
+                    let chosen = signature.result.chosen_for(ty);
+                    chosen.map_or(signature.result == *ty, |chosen| has_plain_errors(&chosen))
+                } else {
+                    signature.result == *ty
+                };
+                is_fitting && scope.loops + signature.loops <= DEEPEST_LOOP
             })
             .collect();
         if fitting.is_empty() {
@@ -508,10 +615,14 @@ impl Generator {
         }
         let signature = &self.signatures[*self.rng.pick(&fitting)];
         let (name, parameters) = (signature.name.clone(), signature.parameters.clone());
+        let (is_open, chosen) = (signature.is_open, signature.result.chosen_for(ty));
         self.deepest = self.deepest.max(scope.loops + signature.loops);
+        let chosen = chosen.unwrap_or_else(|| self.any_choice());
         let operands = parameters
             .iter()
             .map(|parameter| match parameter {
+                // No signature says what the open type is.
+                Parameter::Value(ty) if is_open => self.expr(&ty.closed(&chosen), scope, depth - 1),
                 Parameter::Value(ty) | Parameter::Carried(ty) => {
                     self.expr(ty, scope, depth - 1).bare()
                 }
@@ -521,9 +632,15 @@ impl Generator {
         Some(Expr::new(ty.clone(), Kind::Call(name, operands)))
     }
 
+    /// A type for a generic helper to be called with.
+    fn any_choice(&mut self) -> Ty {
+        let ty = self.types().any(1);
+        if has_plain_errors(&ty) { ty } else { Ty::Nat }
+    }
+
     fn condition(&mut self, ty: &Ty, scope: &Scope, depth: usize) -> Expr {
-        let test = self.expr(&Ty::Bool, scope, depth - 1);
-        let yes = self.expr(ty, scope, depth - 1);
+        let (test, passed) = self.test(scope, depth - 1);
+        let yes = self.expr(ty, &passed, depth - 1);
         let no = self.expr(ty, scope, depth - 1);
         Expr::new(
             ty.clone(),
@@ -533,164 +650,89 @@ impl Generator {
 
     fn block(&mut self, ty: &Ty, scope: &Scope, depth: usize) -> Expr {
         let mut scope = scope.clone();
-        let mut bindings = Vec::new();
+        let mut lines = Vec::new();
         for _ in 0..=self.rng.below(3) {
+            if scope.is_line && self.rng.chance(35) {
+                let (leave, passed) = self.leave(&scope, depth - 1);
+                lines.push(Line::Leave(leave));
+                scope = passed;
+            }
             let bound = self.types().any(2);
-            let name = self.name("b");
             let value = self.expr(&bound, &scope, depth - 1);
-            scope = scope.with(&name, &bound);
-            bindings.push(Binding {
-                pattern: Pattern::Bind(name),
-                value,
-            });
+            let pattern = self.total_pattern(&bound, "b");
+            let taken = Taken {
+                tys: vec![bound],
+                typed: false,
+            };
+            scope = self.binding(std::slice::from_ref(&pattern), &taken, &scope);
+            lines.push(Line::Bind(Binding { pattern, value }));
         }
         let result = self.expr(ty, &scope, depth - 1);
-        Expr::new(ty.clone(), Kind::Block(bindings, Box::new(result)))
+        Expr::new(ty.clone(), Kind::Block(lines, Box::new(result)))
     }
 
-    /// A match on a variable in scope, or on an expression made for it.
-    fn matched(&mut self, ty: &Ty, scope: &Scope, depth: usize) -> Option<Expr> {
-        let taken: Vec<_> = scope
-            .variables
-            .iter()
-            .filter(|(_, found)| !matches!(found, Ty::Bool | Ty::Fault | Ty::Int | Ty::Str))
-            .collect();
-        let value = if !taken.is_empty() && self.rng.chance(65) {
-            let (name, found) = self.rng.pick(&taken);
-            Expr::var(name, found.clone())
-        } else {
-            let made = self.types().any(1);
-            if matches!(made, Ty::Bool | Ty::Int | Ty::Str) {
-                return None;
-            }
-            self.expr(&made, scope, depth - 1)
-        };
-        let typed = matches!(value.kind, Kind::Call(..));
+    /// A match on a value in scope, or on one made for it.
+    fn matched(&mut self, ty: &Ty, scope: &Scope, depth: usize) -> Expr {
+        let value = self.matched_value(&scope.operand(), depth - 1);
+        let typed = Self::is_typed(&value, scope);
         let taken = Taken {
-            ty: value.ty.clone(),
+            tys: vec![value.ty.clone()],
             typed,
         };
-        let arms = self.arms(&taken, ty, scope, depth - 1);
-        Some(Expr::new(ty.clone(), Kind::Match(Box::new(value), arms)))
-    }
-
-    /// Returns arms that match a value of type `taken` and return a `ty`. They
-    /// name the tags of a `Fault` only if the value's type is known to include
-    /// them all.
-    fn arms(&mut self, taken: &Taken, ty: &Ty, scope: &Scope, depth: usize) -> Vec<Arm> {
-        let Taken { ty: taken, typed } = taken;
-        let patterns = self.patterns(taken, *typed);
-        let mut arms = Vec::new();
-        let mut covered = true;
-        for (pattern, total) in patterns {
-            if !total && self.rng.chance(15) {
-                covered = false;
-                continue;
-            }
-            let inner = bound_by(&pattern, taken, &self.types, scope);
-            let guard = self
-                .rng
-                .chance(15)
-                .then(|| self.expr(&Ty::Bool, &inner, depth.min(2)));
-            let body = self.expr(ty, &inner, depth);
-            let ends = total && guard.is_none();
-            covered &= guard.is_none();
-            arms.push(Arm {
-                pattern,
-                guard,
-                body,
-            });
-            if ends {
-                return arms;
-            }
-        }
-        if !covered || arms.is_empty() {
-            arms.push(Arm {
-                pattern: Pattern::Wildcard,
-                guard: None,
-                body: self.expr(ty, scope, depth),
-            });
-        }
-        arms
-    }
-
-    /// Returns patterns that together cover `taken`. Each comes with whether it
-    /// matches every value by itself.
-    fn patterns(&mut self, taken: &Ty, typed: bool) -> Vec<(Pattern, bool)> {
-        match taken {
-            Ty::Nat | Ty::Word(_) => self.numerals(taken),
-            Ty::Bool | Ty::Fault | Ty::Int | Ty::Str => vec![(Pattern::Wildcard, true)],
-            Ty::List(_) => {
-                let first = Pattern::Bind(self.name("e"));
-                let rest = Pattern::Bind(self.name("t"));
-                let front = Pattern::Front(Box::new(first), Box::new(rest));
-                vec![(Pattern::Empty, false), (front, false)]
-            }
-            Ty::Tuple(parts) => {
-                let parts = parts
-                    .iter()
-                    .map(|_| Pattern::Bind(self.name("c")))
-                    .collect();
-                vec![(Pattern::Tuple(parts), true)]
-            }
-            Ty::Record(fields) => {
-                let fields = fields
-                    .iter()
-                    .map(|_| Pattern::Bind(self.name("c")))
-                    .collect();
-                vec![(Pattern::Record(fields), true)]
-            }
-            Ty::Result(_) => self.outcomes(typed),
-            Ty::Named(declared) => {
-                let variants = self.types[*declared].variants.clone();
-                let single = variants.len() == 1;
-                (0..variants.len())
-                    .map(|variant| {
-                        let fields = variants[variant]
-                            .iter()
-                            .map(|_| Pattern::Bind(self.name("f")))
-                            .collect();
-                        let name = constructor_name(*declared, variant);
-                        (Pattern::Construct(name, fields), single)
-                    })
-                    .collect()
-            }
-        }
-    }
-
-    /// Returns a few numerals, then a name that matches every other number. The
-    /// caller can leave out arms for the numerals, and the match still covers
-    /// everything.
-    fn numerals(&mut self, taken: &Ty) -> Vec<(Pattern, bool)> {
-        let mut numerals: Vec<u128> = (0..=self.rng.below(3))
-            .map(|_| self.number(taken))
+        let rows = self.rows(&taken, scope).into_iter();
+        let arms = rows
+            .map(
+                |Row {
+                     patterns,
+                     is_guarded,
+                 }| {
+                    let inner = self.binding(&patterns, &taken, scope);
+                    let guard = is_guarded
+                        .then(|| self.expr(&Ty::Bool, &inner.guard(), (depth - 1).min(2)));
+                    let [pattern] =
+                        <[Pattern; 1]>::try_from(patterns).expect("one value is matched");
+                    Arm {
+                        pattern,
+                        guard,
+                        body: self.expr(ty, &inner, depth - 1),
+                    }
+                },
+            )
             .collect();
-        numerals.sort_unstable();
-        numerals.dedup();
-        let mut patterns: Vec<_> = numerals
-            .into_iter()
-            .map(|numeral| (Pattern::Number(numeral), false))
-            .collect();
-        patterns.push((Pattern::Bind(self.name("m")), true));
-        patterns
+        Expr::new(ty.clone(), Kind::Match(Box::new(value), arms))
     }
 
-    fn outcomes(&mut self, typed: bool) -> Vec<(Pattern, bool)> {
-        let construct = |name: &str, fields| Pattern::Construct(name.to_owned(), fields);
-        let ok = construct("Ok", vec![Pattern::Bind(self.name("k"))]);
-        if !typed || self.rng.chance(50) {
-            return vec![
-                (ok, false),
-                (construct("Error", vec![Pattern::Wildcard]), false),
-            ];
+    /// A value in scope or a new one, to match on.
+    fn matched_value(&mut self, scope: &Scope, depth: usize) -> Expr {
+        if !scope.variables.is_empty() && self.rng.chance(65) {
+            let (name, found) = self.rng.pick(&scope.variables);
+            return Expr::var(name, found.clone());
         }
-        let worse = construct("Worse", vec![Pattern::Bind(self.name("w"))]);
-        let bad = construct("Bad", Vec::new());
-        vec![
-            (ok, false),
-            (construct("Error", vec![bad]), false),
-            (construct("Error", vec![worse]), false),
-        ]
+        let made = self.types().any(1);
+        self.expr(&made, scope, depth).typed(&self.types)
+    }
+
+    /// Whether a signature writes the type of `value`.
+    fn is_typed(value: &Expr, scope: &Scope) -> bool {
+        match &value.kind {
+            Kind::Call(..) => true,
+            Kind::Var(name) => scope.typed.contains(name),
+            _ => false,
+        }
+    }
+
+    /// `scope` with the names `patterns` bind in what is taken.
+    fn binding(&self, patterns: &[Pattern], taken: &Taken, scope: &Scope) -> Scope {
+        let mut scope = scope.clone();
+        for (pattern, ty) in patterns.iter().zip(&taken.tys) {
+            for (name, ty) in patterns::bindings(pattern, ty, &self.types) {
+                if taken.typed {
+                    scope.typed.push(name.clone());
+                }
+                scope.variables.push((name, ty));
+            }
+        }
+        scope
     }
 
     /// A fold over a list. [`Self::step`] limits how the carried value can
@@ -700,60 +742,40 @@ impl Generator {
             return None;
         }
         let element = self.types().element();
-        let list = self.expr(&Ty::list(element.clone()), scope, depth - 1);
+        let mut source = Ty::list(element.clone());
+        let mut each = vec![element];
+        if self.palette.containers && self.rng.chance(30) {
+            let container = self.types().container();
+            let key = self.types().key(container);
+            each = vec![key.clone()];
+            source = Ty::set(container, key.clone());
+            if self.rng.chance(60) {
+                let value = self.types().any(1);
+                each.push(value.clone());
+                source = Ty::map(container, key, value);
+            }
+        }
+        let is_list = matches!(source, Ty::List(_));
+        let source = self.expr(&source, scope, depth - 1);
         let start = self.expr(ty, scope, depth - 1).typed(&self.types);
-        let (carried, each) = (self.name("a"), self.name("x"));
-        let inner = self.enter_loop(scope).with(&each, &element);
+        let carried = self.name("a");
+        let mut parameters = vec![Pattern::Bind(carried.clone())];
+        let mut inner = self.enter_loop(scope);
+        for each in each {
+            let name = self.name("x");
+            inner = inner.with(&name, &each);
+            parameters.push(Pattern::Bind(name));
+        }
         let body = self.step(ty, &carried, &inner, depth - 1);
-        let mut parameters = vec![Pattern::Bind(carried), Pattern::Bind(each)];
-        let template = if self.rng.chance(80) {
+        let template = if !is_list || self.rng.chance(80) {
             "{0}.fold({1}, {2})"
         } else {
             parameters.reverse();
             "{0}.fold_right({1}, {2})"
         };
         let step = Expr::new(ty.clone(), Kind::Lambda(parameters, Box::new(body)));
-        Some(Expr::apply(ty.clone(), template, vec![list, start, step]))
+        Some(Expr::apply(ty.clone(), template, vec![source, start, step]))
     }
-}
-
-/// `scope` with the names `pattern` binds in a value of type `taken`.
-fn bound_by(pattern: &Pattern, taken: &Ty, types: &[Declared], scope: &Scope) -> Scope {
-    match (pattern, taken) {
-        (Pattern::Bind(name), _) => scope.with(name, taken),
-        (Pattern::Tuple(parts), Ty::Tuple(tys)) | (Pattern::Record(parts), Ty::Record(tys)) => {
-            bound_by_all(parts, tys, types, scope)
-        }
-        (Pattern::Front(first, rest), Ty::List(element)) => {
-            bound_by(rest, taken, types, &bound_by(first, element, types, scope))
-        }
-        (Pattern::Construct(name, fields), Ty::Result(value)) if name == "Ok" => {
-            bound_by_all(fields, std::slice::from_ref(value), types, scope)
-        }
-        (Pattern::Construct(name, fields), Ty::Result(_)) if name == "Error" => {
-            bound_by_all(fields, &[Ty::Fault], types, scope)
-        }
-        (Pattern::Construct(name, fields), Ty::Fault) if name == "Worse" => {
-            bound_by_all(fields, &[Ty::Nat], types, scope)
-        }
-        (Pattern::Construct(name, fields), Ty::Named(declared)) => {
-            let variants = &types[*declared].variants;
-            let variant = (0..variants.len())
-                .find(|&variant| constructor_name(*declared, variant) == *name)
-                .expect("a constructor of the type");
-            bound_by_all(fields, &variants[variant], types, scope)
-        }
-        _ => scope.clone(),
-    }
-}
-
-fn bound_by_all(patterns: &[Pattern], tys: &[Ty], types: &[Declared], scope: &Scope) -> Scope {
-    patterns
-        .iter()
-        .zip(tys)
-        .fold(scope.clone(), |scope, (pattern, ty)| {
-            bound_by(pattern, ty, types, &scope)
-        })
 }
 
 #[cfg(test)]
@@ -761,9 +783,58 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{Generator, Overwritten, Profile, Scope, generate};
-    use crate::library::{ENTRIES, Replaces};
+    use crate::library::{Palette, Replaces, TABLES};
     use crate::program::{Expr, Kind, Program, SIZE, Ty};
     use crate::rng::Rng;
+    use crate::shrink::children;
+
+    /// What a program holds, and a text it then has.
+    const SHAPES: [(&str, &str); 41] = [
+        ("a status", "host.exit!(U8.wrap("),
+        ("a deep tree", "(n * 300)"),
+        ("a shared tree", "  s"),
+        ("a kept element", "  l"),
+        ("a held list grown", ").fold(l"),
+        ("strings near the inline limit", "  q"),
+        ("a short piece grown by one byte", ".append('!')"),
+        ("a record taken apart", "{a: c"),
+        ("a list open at its front", "[*"),
+        ("a list open between its ends", ", *_, "),
+        ("a string in a pattern", "\" then "),
+        ("a character in a pattern", "'z'"),
+        ("a range", "_.."),
+        ("alternatives", " | "),
+        ("a value matched and bound whole", "(w"),
+        ("a part compared with a variable", ", =="),
+        ("a clause with a guard", ")\n  if "),
+        ("a return on a test", " return "),
+        ("a return but for a test", " else return "),
+        ("an error returned", ")? "),
+        ("a test that binds names", "if (("),
+        ("a string with values in it", "}\")"),
+        ("a parameter taken apart", "|("),
+        ("a map changed where it has a key", ".update_or("),
+        ("sets joined", ".union("),
+        ("a map in another value", "(Map("),
+        ("a float that is no number", ".nan"),
+        ("a float below zero", "(-0.0"),
+        ("a float written out", ".to_fixed("),
+        ("a fold that may fail", ".try_fold("),
+        ("a map with a state", ".map_with_state("),
+        ("a word written as bytes", ".to_be_bytes()"),
+        ("a word read from bytes", ".of_le_bytes("),
+        ("a list sorted by a key", ".sort_on("),
+        ("windows", ".windows("),
+        ("a checked difference", ".checked_sub("),
+        ("a number either side of an edge", " % 2 == 0 then n + "),
+        (
+            "a number past two words",
+            "340282366920938463463374607431768211456",
+        ),
+        ("states that call each other", "s1(k"),
+        ("a helper of any type", "List(a)"),
+        ("a word of a list's first bytes", ".of_be_bytes(e"),
+    ];
 
     #[test]
     fn same_seed_gives_same_program() {
@@ -771,27 +842,20 @@ mod tests {
         assert_ne!(generate(41).render(), generate(42).render());
     }
 
+    /// Each shape is in a few of the first programs at least.
     #[test]
-    fn covers_each_shape_within_200_seeds() {
-        let programs: Vec<Program> = (0..200).map(generate).collect();
+    fn covers_each_shape_within_400_seeds() {
+        let programs: Vec<Program> = (0..400).map(generate).collect();
         let rendered: Vec<String> = programs.iter().map(Program::render).collect();
-        let shapes = [
-            ("a status", "host.exit!(U8.wrap("),
-            ("a deep tree", "(n * 300)"),
-            ("a shared tree", "  s"),
-            ("a kept element", "  l"),
-            ("a held list grown", ").fold(l"),
-            ("strings near the inline limit", "  q"),
-            ("a short piece grown by one byte", ".append('!')"),
-            ("a record taken apart", "{a: c"),
-        ];
-        for (shape, text) in shapes {
-            let count = rendered
-                .iter()
-                .filter(|program| program.contains(text))
-                .count();
-            assert!(count >= 3, "{count} programs have {shape}");
-        }
+        let rare: Vec<_> = SHAPES
+            .into_iter()
+            .map(|(shape, text)| {
+                let having = rendered.iter().filter(|program| program.contains(text));
+                (shape, having.count())
+            })
+            .filter(|(_, count)| *count < 3)
+            .collect();
+        assert!(rare.is_empty(), "too few programs have {rare:?}");
         let one_variant = programs
             .iter()
             .filter(|program| program.types.iter().any(|ty| ty.variants.len() == 1));
@@ -804,6 +868,7 @@ mod tests {
         let mut generator = Generator {
             rng: Rng::new(5),
             profile: Profile::Printed,
+            palette: Palette::default(),
             types: Vec::new(),
             signatures: Vec::new(),
             names: 0,
@@ -819,41 +884,19 @@ mod tests {
 
     fn replaces_in(expr: &Expr, list: &Ty) -> bool {
         let replacing = |template: &str| {
-            ENTRIES
+            TABLES
                 .iter()
+                .copied()
+                .flatten()
                 .any(|entry| entry.template == template && entry.replaces == Replaces::Element)
         };
-        let (here, parts): (bool, Vec<&Expr>) = match &expr.kind {
-            Kind::Apply(template, operands) => (
-                replacing(template) && operands.first().is_some_and(|first| first.ty == *list),
-                operands.iter().collect(),
-            ),
-            Kind::Call(_, parts)
-            | Kind::Tuple(parts)
-            | Kind::Record(parts)
-            | Kind::List(parts)
-            | Kind::Construct(_, parts) => (false, parts.iter().collect()),
-            Kind::If(test, yes, no) => (false, vec![test, yes, no]),
-            Kind::Match(value, arms) => (
-                false,
-                std::iter::once(&**value)
-                    .chain(
-                        arms.iter()
-                            .flat_map(|arm| arm.guard.iter().chain([&arm.body])),
-                    )
-                    .collect(),
-            ),
-            Kind::Block(bindings, result) => (
-                false,
-                bindings
-                    .iter()
-                    .map(|binding| &binding.value)
-                    .chain([&**result])
-                    .collect(),
-            ),
-            Kind::Lambda(_, body) => (false, vec![body]),
-            Kind::Number(_) | Kind::Truth(_) | Kind::Text(_) | Kind::Var(_) => (false, Vec::new()),
+        let here = match &expr.kind {
+            Kind::Apply(template, operands) => {
+                replacing(template) && operands.first().is_some_and(|first| first.ty == *list)
+            }
+            _ => false,
         };
+        let parts = children(expr);
         here || parts.into_iter().any(|part| replaces_in(part, list))
     }
 }

@@ -1,6 +1,7 @@
 //! The `faun-fuzz` command. It generates random Faun programs, runs each one in
 //! every configuration, and writes down those whose results disagree.
 
+mod blame;
 mod campaign;
 mod compare;
 mod findings;
@@ -19,11 +20,13 @@ use std::time::{Duration, Instant};
 
 use campaign::{Campaign, Known, Seeds, Summary};
 use compare::{Comparison, find_measurer};
-use oracle::{Machine, Oracle};
+use oracle::{Configuration, Machine, Oracle, Sizes};
+use reference::Schedule;
 
 const USAGE: &str = "usage:
   faun-fuzz run [--targets x86_64-linux,wasm32-wasi,mos6502-sim65] [--faun PATH] [--known DIR] [SEEDS]
   faun-fuzz run --incumbent FAUN [--faun PATH] [--size N] [--factor N] [SEEDS]
+  faun-fuzz check [--faun PATH] [--targets NAMES] [--size N] [--memory-mb N] PROGRAM
   faun-fuzz show SEED
 SEEDS: [--seed N] [--count N] [--seconds N] [--jobs N] [--findings DIR] [--work DIR]
        [--shrink-seconds N] [--memory-mb N]";
@@ -34,6 +37,12 @@ fn main() -> ExitCode {
         Some((command, [seed])) if command == "show" => show(seed),
         Some((command, [source, schedule, size, fuel])) if command == "interpret" => {
             interpret(source, schedule, size, fuel)
+        }
+        Some((command, [source, schedule, size, fuel])) if command == "blame" => {
+            blame(source, schedule, size, fuel)
+        }
+        Some((command, [options @ .., source])) if command == "check" => {
+            Options::read(options).and_then(|options| check_program(options, source.as_ref()))
         }
         Some((command, options)) if command == "run" => Options::read(options).and_then(run),
         _ => Err(USAGE.to_owned()),
@@ -55,12 +64,15 @@ fn show(seed: &str) -> Result<ExitCode, String> {
 /// Evaluates one program. A run starts this command as a separate process, so
 /// that it can stop an evaluation that hangs or takes too much memory.
 fn interpret(source: &str, schedule: &str, size: &str, fuel: &str) -> Result<ExitCode, String> {
-    let schedule = match schedule {
-        "run" => reference::Schedule::Run,
-        "run32" => reference::Schedule::RunAt32,
-        _ => reference::Schedule::Skipped,
-    };
+    let schedule = Schedule::named(schedule);
     reference::interpret(source.as_ref(), schedule, number(size)?, number(fuel)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What `check` starts to find a pass at fault apart from itself.
+fn blame(source: &str, schedule: &str, size: &str, fuel: &str) -> Result<ExitCode, String> {
+    let schedule = Schedule::named(schedule);
+    blame::blame(source.as_ref(), schedule, number(size)?, number(fuel)?);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -103,8 +115,38 @@ impl Options {
         self.take(name).map(PathBuf::from)
     }
 
+    /// The compiler named, or the one beside this command.
+    fn faun(&mut self) -> Result<PathBuf, String> {
+        let beside = std::env::current_exe().map_err(|error| error.to_string())?;
+        Ok(self
+            .path("--faun")
+            .unwrap_or_else(|| beside.with_file_name("faun")))
+    }
+
+    /// The directory named, or one of this run's own.
+    fn work(&mut self) -> PathBuf {
+        self.path("--work").unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("faun-fuzz-{}", std::process::id()))
+        })
+    }
+
+    /// What checks a program every way, with a copy of `faun` in `work`.
+    fn oracle(&mut self, faun: &Path, work: &Path) -> Result<Oracle, String> {
+        let machines = self.take("--targets");
+        Ok(Oracle {
+            faun: kept(faun, work, "faun")?,
+            machines: machines.map_or_else(|| Ok(Machine::ALL.to_vec()), |names| named(&names))?,
+            limits: reference::Limits {
+                fuel: 20_000_000,
+                output: reference::Limits::OUTPUT,
+            },
+            patience: Duration::from_mins(1),
+            held_at_exit: Some(0),
+            memory: self.memory()?,
+        })
+    }
+
     fn seeds(&mut self) -> Result<Seeds, String> {
-        let scratch = std::env::temp_dir().join(format!("faun-fuzz-{}", std::process::id()));
         Ok(Seeds {
             first: self.number("--seed", 0)?,
             count: self.number("--count", u64::MAX)?,
@@ -115,7 +157,7 @@ impl Options {
             findings: self
                 .path("--findings")
                 .unwrap_or_else(|| "fuzz-findings".into()),
-            work: self.path("--work").unwrap_or(scratch),
+            work: self.work(),
             shrinking: Duration::from_secs(self.number("--shrink-seconds", 120)?),
         })
     }
@@ -129,13 +171,48 @@ impl Options {
     }
 }
 
+/// Runs a program written by hand every way, and names the first pass that
+/// changes what it does.
+fn check_program(mut options: Options, source: &Path) -> Result<ExitCode, String> {
+    let text = std::fs::read_to_string(source)
+        .map_err(|error| format!("{} cannot be read: {error}", source.display()))?;
+    let faun = options.faun()?;
+    let size = options.number("--size", 3)?;
+    let work = options.work();
+    let oracle = Oracle {
+        held_at_exit: None,
+        ..options.oracle(&faun, &work)?
+    };
+    options.finish()?;
+    let report = oracle.check(&work, &text, Sizes::one(size));
+    for skip in &report.skips {
+        println!("skipped: {skip:?}");
+    }
+    for found in &report.disagreements {
+        println!(
+            "{}\n== {}\n{}\n== {}\n{}",
+            found.way(),
+            found.reference,
+            found.expected,
+            found.configuration,
+            found.observed
+        );
+        if let Configuration::Interpreted(schedule) = found.configuration {
+            println!("== passes\n{}", oracle.blamed(source, schedule, size));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    if report.disagreements.is_empty() {
+        println!("{} runs agree", report.compared);
+        return Ok(ExitCode::SUCCESS);
+    }
+    Ok(ExitCode::FAILURE)
+}
+
 /// Checks the compiler's targets against the reference. With `--incumbent`,
 /// compares the compiler with another one instead.
 fn run(mut options: Options) -> Result<ExitCode, String> {
-    let beside = std::env::current_exe().map_err(|error| error.to_string())?;
-    let faun = options
-        .path("--faun")
-        .unwrap_or_else(|| beside.with_file_name("faun"));
+    let faun = options.faun()?;
     match options.path("--incumbent") {
         Some(incumbent) => compare(options, &faun, &incumbent),
         None => check(options, &faun),
@@ -153,20 +230,9 @@ fn kept(faun: &Path, work: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 fn check(mut options: Options, faun: &Path) -> Result<ExitCode, String> {
-    let machines = options.take("--targets");
     let seeds = options.seeds()?;
     let campaign = Campaign {
-        oracle: Oracle {
-            faun: kept(faun, &seeds.work, "faun")?,
-            machines: machines.map_or_else(|| Ok(Machine::ALL.to_vec()), |names| named(&names))?,
-            limits: reference::Limits {
-                fuel: 20_000_000,
-                output: reference::Limits::OUTPUT,
-            },
-            patience: Duration::from_mins(1),
-            held_at_exit: Some(0),
-            memory: options.memory()?,
-        },
+        oracle: options.oracle(faun, &seeds.work)?,
         seeds,
         known: Known::read(
             &options

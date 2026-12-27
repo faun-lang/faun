@@ -4,8 +4,9 @@
 //! gets smaller at each call, so they end. There are also pairs that walk a
 //! list together, where each tail-calls the other with the rest of the list.
 
+use super::patterns::Taken;
 use super::{Generator, Parameter, Profile, Scope, Signature};
-use crate::program::{Binding, Clause, Expr, Helper, Kind, Pattern, Ty, constructor_name};
+use crate::program::{Binding, Clause, Expr, Helper, Kind, Line, Pattern, Ty, constructor_name};
 
 /// The parameters of a recursive helper, without the value it recurses on and
 /// the value it carries.
@@ -31,7 +32,7 @@ impl Rest {
         self.names
             .iter()
             .zip(&self.tys)
-            .fold(scope, |scope, (name, ty)| scope.with(name, ty))
+            .fold(scope, |scope, (name, ty)| scope.with_typed(name, ty))
     }
 }
 
@@ -45,18 +46,26 @@ impl Generator {
             .flat_map(|index| {
                 let name = format!("h{index}");
                 self.deepest = 0;
-                let mut turning = None;
-                let (helper, parameters) = match self.rng.below(10) {
-                    0..=3 => self.plain(name),
+                let mut turning = Vec::new();
+                let (helper, parameters) = match self.rng.below(14) {
+                    0 | 1 => self.plain(name),
+                    2 | 3 => self.choosing(name),
                     4 if self.rng.chance(50) => {
                         let (first, second, parameters) = self.walks_by_turns(name);
-                        turning = Some(second);
+                        turning.push(second);
                         (first, parameters)
                     }
                     4 => self.walk_carrying(name),
                     5 => self.walk_returning(name),
                     6 | 7 => self.descent(name),
                     8 => self.count_carrying(name),
+                    10 | 11 => {
+                        let (first, others, parameters) = self.states(&name);
+                        turning = others;
+                        (first, parameters)
+                    }
+                    12 => self.generic(name),
+                    13 => self.walk_by_bytes(name),
                     _ => self.count_returning(name),
                 };
                 self.signatures.push(Signature {
@@ -64,6 +73,7 @@ impl Generator {
                     parameters,
                     result: helper.result.clone(),
                     loops: self.deepest,
+                    is_open: helper.parameters.iter().any(Ty::is_open),
                 });
                 std::iter::once(helper).chain(turning)
             })
@@ -82,23 +92,61 @@ impl Generator {
         let parameters: Vec<Ty> = (0..=self.rng.below(3))
             .map(|_| self.types().any(2))
             .collect();
-        let result = self.types().any(2);
+        let result = self.outcome();
         let names: Vec<String> = parameters.iter().map(|_| self.name("p")).collect();
         let scope = names
             .iter()
             .zip(&parameters)
-            .fold(Scope::default(), |scope, (name, ty)| scope.with(name, ty));
+            .fold(Scope::returning(&result), |scope, (name, ty)| {
+                scope.with_typed(name, ty)
+            });
         let depth = 3 + self.rng.below(2);
-        let mut body = self.worked(&result, &scope, depth);
-        if result == Ty::Nat && self.rng.chance(60) {
-            body = self.bounded(body);
-        }
+        let body = self.body(&result, &scope, depth);
         let clause = Clause {
             patterns: names.into_iter().map(Pattern::Bind).collect(),
+            guard: None,
             body,
         };
         let values = parameters.iter().cloned().map(Parameter::Value).collect();
         (helper(name, parameters, result, vec![clause]), values)
+    }
+
+    pub(super) fn body(&mut self, result: &Ty, scope: &Scope, depth: usize) -> Expr {
+        if *result == Ty::Nat && self.rng.chance(60) {
+            let body = self.worked(result, &scope.operand(), depth);
+            self.bounded(body)
+        } else {
+            self.worked(result, scope, depth)
+        }
+    }
+
+    /// A clause for each of a few shapes of its parameters.
+    fn choosing(&mut self, name: String) -> (Helper, Vec<Parameter>) {
+        let parameters: Vec<Ty> = (0..=self.rng.below(3))
+            .map(|_| self.types().any(2))
+            .collect();
+        let result = self.outcome();
+        let taken = Taken {
+            tys: parameters.clone(),
+            typed: true,
+        };
+        let clauses = self
+            .rows(&taken, &Scope::default())
+            .into_iter()
+            .map(|row| {
+                let scope = self.binding(&row.patterns, &taken, &Scope::returning(&result));
+                let guard = row
+                    .is_guarded
+                    .then(|| self.expr(&Ty::Bool, &scope.guard(), 2));
+                let body = self.body(&result, &scope, 3);
+                Clause {
+                    patterns: row.patterns,
+                    guard,
+                    body,
+                }
+            })
+            .collect();
+        finished(name, parameters, result, clauses)
     }
 
     /// Walks a list with a carried value, which it returns at the end.
@@ -107,20 +155,21 @@ impl Generator {
         let (first, tail, carried) = (self.name("e"), self.name("t"), self.name("a"));
         let list = Ty::list(element.clone());
         let scope = rest.scope().with(&first, &element);
-        let next = self.step(&result, &carried, &scope, 3);
-        let front = Pattern::Front(
-            Box::new(Pattern::Bind(first)),
-            Box::new(Pattern::Bind(tail.clone())),
-        );
-        let again = std::iter::once(Expr::var(&tail, list.clone()))
-            .chain([next])
-            .chain(rest.operands())
-            .collect();
+        let front = Pattern::front(Pattern::Bind(first), Pattern::Bind(tail.clone()));
+        let body = self.leaving(&result, &scope, |generator, scope| {
+            let next = generator.step(&result, &carried, scope, 3);
+            let again = std::iter::once(Expr::var(&tail, list.clone()))
+                .chain([next])
+                .chain(rest.operands())
+                .collect();
+            Expr::new(result.clone(), Kind::Call(name.clone(), again))
+        });
         let clauses = vec![
-            self.returning_carried(Pattern::Empty, &result, &rest),
+            self.returning_carried(Pattern::EMPTY, &result, &rest),
             Clause {
                 patterns: clause_patterns(front, Some(&carried), &rest),
-                body: Expr::new(result.clone(), Kind::Call(name.clone(), again)),
+                guard: None,
+                body,
             },
         ];
         let parameters = [list, result.clone()].into_iter().chain(rest.tys).collect();
@@ -174,14 +223,12 @@ impl Generator {
             Expr::new(result.clone(), Kind::Call(callee.to_owned(), operands))
         };
         let (yes, no) = (call(next[0]), call(next[1]));
-        let front = Pattern::Front(
-            Box::new(Pattern::Bind(first)),
-            Box::new(Pattern::Bind(tail)),
-        );
+        let front = Pattern::front(Pattern::Bind(first), Pattern::Bind(tail));
         vec![
-            self.returning_carried(Pattern::Empty, result, rest),
+            self.returning_carried(Pattern::EMPTY, result, rest),
             Clause {
                 patterns: clause_patterns(front, Some(&carried), rest),
+                guard: None,
                 body: Expr::new(
                     result.clone(),
                     Kind::If(Box::new(test), Box::new(yes), Box::new(no)),
@@ -194,6 +241,7 @@ impl Generator {
         let carried = self.name("a");
         Clause {
             patterns: clause_patterns(end, Some(&carried), rest),
+            guard: None,
             body: Expr::var(&carried, result.clone()),
         }
     }
@@ -201,30 +249,40 @@ impl Generator {
     /// Walks a list. Each call computes its result from the result of the call
     /// for the rest of the list.
     fn walk_returning(&mut self, name: String) -> (Helper, Vec<Parameter>) {
-        let (element, result, rest) = (self.types().element(), self.types().any(2), self.rest());
+        let (element, result, rest) = (self.types().element(), self.outcome(), self.rest());
         let (first, tail) = (self.name("e"), self.name("t"));
         let list = Ty::list(element.clone());
         let scope = rest.scope().with(&first, &element);
         let below = std::iter::once(Expr::var(&tail, list.clone()))
             .chain(rest.operands())
             .collect();
-        let body = self.returned_from(&name, &result, vec![below], &scope);
-        let front = Pattern::Front(
-            Box::new(Pattern::Bind(first)),
-            Box::new(Pattern::Bind(tail)),
-        );
+        let body = self.leaving(&result, &scope, |generator, scope| {
+            generator.returned_from(&name, &result, vec![below], scope)
+        });
+        let front = Pattern::front(Pattern::Bind(first), Pattern::Bind(tail));
         let clauses = vec![
             Clause {
-                patterns: clause_patterns(Pattern::Empty, None, &rest),
+                patterns: clause_patterns(Pattern::EMPTY, None, &rest),
+                guard: None,
                 body: self.end(&result, &rest),
             },
             Clause {
                 patterns: clause_patterns(front, None, &rest),
+                guard: None,
                 body,
             },
         ];
         let parameters = std::iter::once(list).chain(rest.tys).collect();
         finished(name, parameters, result, clauses)
+    }
+
+    /// What a helper returns: often a `Result`, which it can leave early with.
+    pub(super) fn outcome(&mut self) -> Ty {
+        if self.rng.chance(20) {
+            Ty::result(self.types().any(1))
+        } else {
+            self.types().any(2)
+        }
     }
 
     /// The result of a recursion where it ends.
@@ -247,16 +305,33 @@ impl Generator {
         scope: &Scope,
     ) -> Expr {
         let results: Vec<String> = calls.iter().map(|_| self.name("r")).collect();
-        let bindings = results
+        // Where a call may fail, now and then only what it holds is combined.
+        let held = match result {
+            Ty::Result(value) if self.rng.chance(60) => Some(&**value),
+            _ => None,
+        };
+        let lines = results
             .iter()
             .zip(calls)
-            .map(|(bound, operands)| Binding {
-                pattern: Pattern::Bind(bound.clone()),
-                value: Expr::new(result.clone(), Kind::Call(name.to_owned(), operands)),
+            .map(|(bound, operands)| {
+                let call = Expr::new(result.clone(), Kind::Call(name.to_owned(), operands));
+                Line::Bind(Binding {
+                    pattern: Pattern::Bind(bound.clone()),
+                    value: match held {
+                        Some(held) => Expr::apply(held.clone(), "{0}?", vec![call]),
+                        None => call,
+                    },
+                })
             })
             .collect();
-        let combined = self.combined(result, &results, scope, 3);
-        Expr::new(result.clone(), Kind::Block(bindings, Box::new(combined)))
+        let mut combined = self.combined(held.unwrap_or(result), &results, scope, 3);
+        if held.is_some() {
+            combined = Expr::new(
+                result.clone(),
+                Kind::Construct("Ok".to_owned(), vec![combined]),
+            );
+        }
+        Expr::new(result.clone(), Kind::Block(lines, Box::new(combined)))
     }
 
     /// Walks a tree of a declared type. Each variant has a clause, which calls
@@ -280,6 +355,7 @@ impl Generator {
                 let body = self.descended(&name, declared, &result, (&names, fields), &rest);
                 Clause {
                     patterns: clause_patterns(pattern, None, &rest),
+                    guard: None,
                     body,
                 }
             })
@@ -344,6 +420,7 @@ impl Generator {
             self.returning_carried(Pattern::Number(0), &result, &rest),
             Clause {
                 patterns: clause_patterns(successor(left), Some(&carried), &rest),
+                guard: None,
                 body: Expr::new(result.clone(), Kind::Call(name.clone(), again)),
             },
         ];
@@ -360,20 +437,24 @@ impl Generator {
     /// Counts down. Each call computes its result from the result of the call
     /// below it.
     fn count_returning(&mut self, name: String) -> (Helper, Vec<Parameter>) {
-        let (result, rest) = (self.types().any(2), self.rest());
+        let (result, rest) = (self.outcome(), self.rest());
         let left = self.name("k");
         let scope = rest.scope().with_small(&left);
         let below = std::iter::once(Expr::var(&left, Ty::Nat))
             .chain(rest.operands())
             .collect();
-        let body = self.returned_from(&name, &result, vec![below], &scope);
+        let body = self.leaving(&result, &scope, |generator, scope| {
+            generator.returned_from(&name, &result, vec![below], scope)
+        });
         let clauses = vec![
             Clause {
                 patterns: clause_patterns(Pattern::Number(0), None, &rest),
+                guard: None,
                 body: self.end(&result, &rest),
             },
             Clause {
                 patterns: clause_patterns(successor(left), None, &rest),
+                guard: None,
                 body,
             },
         ];
