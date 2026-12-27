@@ -62,7 +62,6 @@
 mod accumulate;
 mod accumulators;
 mod agreed;
-mod append_arms;
 mod arithmetic;
 mod arm_sums;
 pub mod block;
@@ -86,7 +85,6 @@ mod echoes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
 mod fit;
-mod flat_rows;
 mod float_reads;
 mod frame;
 mod frame_calls;
@@ -98,7 +96,6 @@ mod in_range;
 mod inactive;
 mod index_sums;
 mod joined_loads;
-mod late_release;
 mod late_steps;
 mod layout;
 mod legalize;
@@ -122,7 +119,6 @@ mod residue;
 mod reuse;
 mod rewrite;
 mod rotate;
-mod select_compare;
 mod selects;
 mod sequence;
 mod shifts;
@@ -139,13 +135,11 @@ mod thread;
 mod types;
 mod unbuilt_joins;
 mod uniqueness;
-mod unnest_joins;
 mod unread_params;
 mod unroll;
 mod validate;
 mod whole_rounds;
 pub mod word_rotates;
-mod word_sums;
 
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;
@@ -171,7 +165,6 @@ pub use frame::{Alignment, FRAME_LIMIT, FrameLayout, Slot};
 pub(crate) use frame_calls::pass_in_frames;
 pub use high_products::expand_high_products;
 pub(crate) use joined_loads::{Reads, join_loads};
-pub(crate) use late_release::late_releases;
 pub(crate) use late_steps::late_steps;
 pub use layout::Layout;
 pub use legalize::legalize;
@@ -319,3 +312,6 @@ mod zero_width_tests;
 mod float_compare_tests;
 #[cfg(test)]
 mod float_reads_tests;
+
+#[cfg(test)]
+mod word_sums_tests;

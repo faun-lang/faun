@@ -508,6 +508,14 @@ impl rewrite::Pass for Simplify<'_> {
                 left,
                 right,
             } => {
+                if self.uses[left.index()] == 1
+                    && let Some(value) = self.wrote.unclamped(left, right)
+                {
+                    let equal =
+                        b.compare(Relation::Equal, rebuild.value(value), rebuild.value(right));
+                    rebuild.stands_for(results[0], equal);
+                    return true;
+                }
                 self.divisible(rebuild, b, left, right, results[0])
                     || self.equal_before_difference(rebuild, b, left, right, results[0])
             }
@@ -758,6 +766,25 @@ struct Choice {
 }
 
 impl<'a> Wrote<'a> {
+    /// Comparing `if limit < n then other else n` with a number at
+    /// most `limit` and different from `other` can test `n` directly.
+    fn unclamped(&self, left: ValueId, right: ValueId) -> Option<ValueId> {
+        let asked = self.number(right)?;
+        let Choice { test, yes, no } = self.scalar_choice(self.source, left)?;
+        let [limit, n] = self.op(test)?.compared(Relation::Less)?;
+        let limit = self.number(limit)?;
+        if asked > limit || self.number(yes)? == asked || self.source.class(n) != Class::Word {
+            return None;
+        }
+        if no == n {
+            return Some(n);
+        }
+        let (Op::Convert { value }, Class::Bounded(bounds)) = self.typed(no)? else {
+            return None;
+        };
+        (value == n && bounds.low == 0 && bounds.high.is_none_or(|high| limit <= high)).then_some(n)
+    }
+
     fn scalar_choice(&self, source: &Program, value: ValueId) -> Option<Choice> {
         let (test, [then_region, else_region]) = self.op(value)?.branch()?;
         let (&[yes], &[no]) = (source.yielded(then_region)?, source.yielded(else_region)?) else {

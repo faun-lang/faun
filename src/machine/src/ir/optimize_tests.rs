@@ -3613,36 +3613,16 @@ fn read_then_released(op: Binary) -> Program {
     p
 }
 
-/// Where the call to release the table is, counted in instructions.
-fn released_at(p: &Program) -> usize {
-    p.walk(p.function(p.entry()).body().expect("a body"))
-        .position(|(op, _)| matches!(op, Op::Call { .. }))
-        .expect("a release")
+#[test]
+fn uses_loaded_values_after_release() {
+    for (op, answer) in [(Binary::Add, 61_u32), (Binary::Mul, 840)] {
+        let p = read_then_released(op);
+        assert_eq!(returns(&settled(&p)), BigUint::from(answer));
+    }
 }
 
-/// A release waits past a sum of what was read through what it gives up,
-/// so the sum may read the memory where it lies and only it is kept
-/// across the call.
 #[test]
-fn releases_after_a_sum_of_what_was_read() {
-    let p = read_then_released(Binary::Add);
-    let late = super::late_releases(&p).expect("a release that waits");
-    assert_eq!(returns(&late), BigUint::from(61_u32));
-    assert_eq!(released_at(&late), released_at(&p) + 1);
-}
-
-/// A product reads its operands no differently after the call, so the
-/// release stays where it is.
-#[test]
-fn releases_before_a_product() {
-    assert!(super::late_releases(&read_then_released(Binary::Mul)).is_none());
-}
-
-/// A release waits past a difference that cannot fall below zero, and over
-/// a conversion that reads nothing from the memory, to the last
-/// instruction that reads what was read from it for the last time.
-#[test]
-fn releases_after_a_difference_and_what_follows_it() {
+fn uses_loaded_values_in_a_difference_after_release() {
     let (mut p, main) = test_support::program("main");
     let release = p.declare("nat.release", &[Class::Address], &[]);
     p.define(release, |b, _| b.ret(&[]));
@@ -3662,10 +3642,7 @@ fn releases_after_a_difference_and_what_follows_it() {
         let mixed = b.binary_at(byte, Binary::Xor, low, other);
         b.ret(&[mixed]);
     });
-    let late = super::late_releases(&p).expect("a release that waits");
-    assert_eq!(returns(&late), BigUint::from(0x13_u32 ^ 0x07));
-    // The constant 256 comes before the release too.
-    assert_eq!(released_at(&late), released_at(&p) + 5);
+    assert_eq!(returns(&settled(&p)), BigUint::from(0x13_u32 ^ 0x07));
 }
 
 /// `count` clamped as a read's count is, `if 4 < count then 0 else count`,

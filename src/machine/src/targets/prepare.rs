@@ -148,14 +148,6 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
         ir::sink(&mut program);
         program
     }),
-    // A machine that holds a word in registers reads the memory first either
-    // way, so when it is given up does not matter.
-    ("late-releases", |program, machine| {
-        if machine.steps_in_registers() {
-            return program;
-        }
-        rewritten(program, ir::late_releases)
-    }),
     ("final-prune", |program, _| {
         let pruned = ir::prune(program);
         ir::report_unused(&pruned);

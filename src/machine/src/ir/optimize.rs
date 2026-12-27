@@ -71,22 +71,12 @@ fn ample_word(program: &Program) -> Option<u16> {
     (word >= UNROLLING_WORD).then_some(word)
 }
 
-/// Runs only for 64-bit words. The pieces are added one at a time, and there
-/// the total length of several lists always fits in a word.
-fn unnest_joins(program: Program) -> Program {
-    rewritten(program, |p| {
-        let is_wide = p.word().bits() == 64;
-        is_wide.then(|| super::unnest_joins::unnest_joins(p))?
-    })
-}
-
 const SHAPES: &[Pass<Lowered>] = &[
     ("unbuilt-joins", |program, machine| {
         rewritten(program, |p| {
             super::unbuilt_joins::limit_lengths(p, machine.longest_list)
         })
     }),
-    ("unnest-joins", |program, _| unnest_joins(program)),
     ("fronts", |program, machine| {
         rewritten(program, |p| {
             super::fronts::fronts(p, p.word().bits(), machine.longest_list)
@@ -105,10 +95,6 @@ const REDUCTION: &[Pass<Lowered>] = &[
     // before the branch.
     ("arm-sums", |program, _| {
         rewritten(program, |p| super::arm_sums::arm_sums(p, p.word().bits()))
-    }),
-    // A sum only compared with a number is not added.
-    ("word-sums", |program, _| {
-        swept(program, |p| super::word_sums::word_sums(p, p.word().bits()))
     }),
     // A sum of naturals that is only compared with small numbers is computed in
     // a word.
@@ -141,11 +127,6 @@ const REDUCTION: &[Pass<Lowered>] = &[
         } else {
             program
         }
-    }),
-    // If a branch builds a short list only to append it, each arm appends its
-    // elements directly.
-    ("append-arms", |program, _| {
-        swept(program, super::append_arms::append_arms)
     }),
     // This simplifies first, which exposes how float comparisons order their
     // operands. The thresholds that it finds then bound the results of
@@ -198,11 +179,6 @@ const REDUCTION: &[Pass<Lowered>] = &[
             super::whole_rounds::ask_totals(p)
         })
     }),
-    // A clamped value that is compared with a number is replaced by the value
-    // before the clamp, if the clamp can't produce that number.
-    ("select-compares", |program, _| {
-        super::select_compare::select_compares(program)
-    }),
 ];
 
 /// Which passes of [`REDUCTION`] find enough work after writing out
@@ -223,10 +199,11 @@ type WriteOut = fn(&Program) -> Option<Program>;
 
 /// These run after reduction, so that each one measures the code that will
 /// really run.
-const ROUNDS: [(&str, WriteOut); 3] = [
+const ROUNDS: [(&str, WriteOut); 4] = [
     ("in-range", super::in_range::in_range),
     ("short-calls", super::short_calls::short_calls),
     ("recurrence", super::recurrence::carry),
+    ("unroll", super::unroll::unroll),
 ];
 
 pub(crate) fn pass_names() -> impl Iterator<Item = &'static str> {
@@ -234,13 +211,7 @@ pub(crate) fn pass_names() -> impl Iterator<Item = &'static str> {
     named(SHAPES)
         .chain(named(REDUCTION))
         .chain(ROUNDS.map(|(name, _)| name))
-        .chain([
-            "flat-rows",
-            "unroll",
-            "reduce",
-            "accumulate",
-            "signed-words",
-        ])
+        .chain(["reduce", "accumulate", "signed-words"])
 }
 
 /// Optimizes a program that has been validated.
@@ -301,29 +272,12 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
         }
         watch(name, &program);
     }
-    if program.word().bits() == 64
-        && let Some(flat) = super::flat_rows::flatten(&program, machine.longest_list)
-    {
-        program = flat;
-        is_written_out = true;
-    }
-    watch("flat-rows", &program);
-    // A small inner dimension is still a counted builder until unrolling.
-    if ample_word(&program).is_some()
-        && let Some(written) = super::unroll::unroll(&program)
-    {
-        program = written;
-        is_written_out = true;
-    }
-    watch("unroll", &program);
     if is_written_out {
         for (name, pass) in REDUCTION {
             if repeat_after_writing_out(name, program.word().bits()) {
                 program = pass(program, &machine);
             }
         }
-        // Unrolling a loop over a few pieces leaves one join for each piece.
-        program = prune(unnest_joins(program));
     }
     super::drop_unwritten(&mut program);
     watch("reduce", &program);

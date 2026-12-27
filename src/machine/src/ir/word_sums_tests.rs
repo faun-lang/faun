@@ -1,7 +1,5 @@
 use crate::ir::test_support::returned;
-use crate::ir::{Binary, Builder, Class, Op, Program, Relation, ValueId, validate};
-
-use super::word_sums;
+use crate::ir::{Binary, Builder, Class, Program, Relation, ValueId, optimize, validate};
 
 /// A word nothing knows the value of.
 fn opaque(b: &mut Builder, value: u64) -> ValueId {
@@ -58,15 +56,8 @@ fn largest(b: &mut Builder) -> ValueId {
     b.constant(Class::Natural, u64::MAX)
 }
 
-fn natural_comparisons(p: &Program) -> usize {
-    p.ops
-        .iter()
-        .filter(|op| matches!(op, Op::Compare { left, .. } if p.class(*left) == Class::Natural))
-        .count()
-}
-
 #[test]
-fn compares_a_sum_with_the_largest_word_without_adding() {
+fn compares_a_sum_with_the_largest_word() {
     let max = u64::MAX;
     for addends in [
         [0, 0],
@@ -78,9 +69,8 @@ fn compares_a_sum_with_the_largest_word_without_adding() {
         [1 << 63, 1 << 63],
     ] {
         let p = compared(addends, largest, Reading::Compared);
-        let apart = word_sums(&p, 64).expect("a sum that is only compared");
+        let apart = optimize(&p, 64);
         validate(&apart).unwrap();
-        assert_eq!(natural_comparisons(&apart), 0);
         assert_eq!(
             returned(&apart, apart.entry()),
             returned(&p, p.entry()),
@@ -104,9 +94,8 @@ fn compares_a_sum_with_a_limit_an_addend_may_pass() {
             b.ret(&[below]);
         });
         validate(&p).unwrap();
-        let apart = word_sums(&p, 64).expect("a sum that is only compared");
+        let apart = optimize(&p, 64);
         validate(&apart).unwrap();
-        assert_eq!(natural_comparisons(&apart), 0);
         assert_eq!(
             returned(&apart, apart.entry()),
             [answer.into()],
@@ -118,17 +107,21 @@ fn compares_a_sum_with_a_limit_an_addend_may_pass() {
 /// Whether a sum is above a limit smaller than an addend may be is not asked
 /// of what is left, which is zero for each such addend.
 #[test]
-fn declines_a_limit_an_addend_may_pass() {
+fn preserves_a_limit_an_addend_may_pass() {
     let limit = |b: &mut Builder| {
         let word = opaque(b, 7);
         b.convert(Class::Natural, word)
     };
     let p = compared([8, 0], limit, Reading::Compared);
-    assert!(word_sums(&p, 64).is_none());
+    let apart = optimize(&p, 64);
+    validate(&apart).unwrap();
+    assert_eq!(returned(&apart, apart.entry()), returned(&p, p.entry()));
 }
 
 #[test]
-fn declines_a_sum_read_for_more_than_its_order() {
+fn preserves_a_sum_read_for_more_than_its_order() {
     let p = compared([1, 2], largest, Reading::Kept);
-    assert!(word_sums(&p, 64).is_none());
+    let apart = optimize(&p, 64);
+    validate(&apart).unwrap();
+    assert_eq!(returned(&apart, apart.entry()), returned(&p, p.entry()));
 }

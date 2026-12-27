@@ -72,6 +72,7 @@ impl<'a> Definitions<'a> {
         }
     }
 
+    #[inline]
     pub(super) fn record(&mut self, id: InstructionId) -> (Op, Range) {
         let results = self.source.results[id.index()];
         for value in self.source.values(results) {
