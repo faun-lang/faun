@@ -305,10 +305,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             let method = file.tokens[self.frame.at + 1].text(file.source);
             v = match self.types.root(v.1) {
                 _ if !DIRECT => self.sequence(v, next)?,
+                crate::check::NATURAL => self.peano_method(v, next)?,
                 crate::check::RECORD => self.project(v.0)?,
                 FLAGS => self.flags_method(v.0, next)?,
                 RANGE | WORDS..=LONGS => self.list_method(v, next)?,
-                INT if method == "times" => self.list_method(v, next)?,
+
                 F64 if method == "to_fixed" => break,
                 _ => self.numeric_method(v, next)?,
             };
@@ -326,6 +327,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     return None;
                 }
                 let (b, t) = self.expr(prec + 1, next)?;
+                if DIRECT && self.types.root(v.1) == crate::check::NATURAL {
+                    v = self.peano_binary(op, v, (b, t))?;
+                    continue;
+                }
                 let (op, ty) = self.types.binary(op, v.1, t)?;
                 v = (self.emit(Expr::Binary(op, v.0, b)), ty);
             } else {
@@ -517,7 +522,15 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     fn call(&mut self, def: usize, next: u16) -> Option<Value> {
         self.take(CallParen)?;
-        let arity = self.definition(def).1.arity;
+        let d = self.definition(def).1;
+        if DIRECT && let Some(op) = d.op {
+            let v = self.expr(0, next)?;
+            if d.arity > 1 {
+                self.take(Comma)?;
+            }
+            return self.sequence_call(v, op, next);
+        }
+        let arity = d.arity;
         let mut values = Vec::with_capacity(arity);
         let first = self.argument(next, &mut values)?;
         let mut many = Vec::new();
@@ -589,6 +602,16 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     fn tag(&mut self, next: u16) -> Option<Value> {
         let tag = self.take(TypeIdent)?;
+        if DIRECT
+            && self
+                .frame
+                .file
+                .natural
+                .as_ref()
+                .is_some_and(|n| [n.name, n.zero, n.succ].contains(&tag))
+        {
+            return self.peano_tag(tag, next);
+        }
         if matches!(tag, "True" | "False") {
             return Some((self.emit(Expr::Bool(tag == "True")), BOOL));
         }
@@ -605,21 +628,21 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             self.end_args()?;
             return Some((v, crate::check::FOUND));
         }
-        if DIRECT && matches!(tag, "F64" | "Int" | "U8") {
+        if DIRECT && matches!(tag, "F64" | "Int" | "U8" | "U64") {
             self.take(Dot)?;
-            let method = self.take(Ident)?;
+            use crate::facts::Op;
+            let op = crate::standard::lookup(tag, self.take(Ident)?)?.op?;
             self.take(CallParen)?;
             let a = self.expr(0, next)?;
             self.end_args()?;
-            if (tag, method) == ("U8", "wrap") {
+            if op == Op::Wrap && tag == "U8" {
                 return self.wrap_byte(a);
             }
             self.types.unify(a.1, INT)?;
-            return match (tag, method) {
-                ("Int", "of_nat") => Some(a),
-                ("F64", "round_of_nat" | "round_of_int") => {
-                    Some((self.emit(Expr::Binary(Bin::Float, a.0, a.0)), F64))
-                }
+            return match op {
+                Op::Wrap => Some((a.0, U64)),
+                Op::OfNat => Some(a),
+                Op::Round => Some((self.emit(Expr::Binary(Bin::Float, a.0, a.0)), F64)),
                 _ => None,
             };
         }
@@ -645,14 +668,25 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     pub(super) fn numeric_method(&mut self, (v, t): Value, next: u16) -> Option<Value> {
+        use crate::facts::Op::*;
         self.take(Dot)?;
-        let op = self.take(Ident)?;
+        let name = self.take(Ident)?;
         self.take(CallParen)?;
         let ty = self.types.root(t);
-        let result = match op {
-            "to_nat" if matches!(ty, U64 | INT) => (v, INT),
-            "sqrt" if ty == F64 => (self.emit(Expr::Binary(Bin::Sqrt, v, v)), F64),
-            "select" if ty == BOOL => {
+        let owner = match ty {
+            INT if name == "to_int" => "Int",
+            INT => "Nat",
+            BOOL => "Bool",
+            U64 => "U64",
+            F64 => "F64",
+            _ => return None,
+        };
+        let entry = crate::standard::lookup(owner, name)?;
+        let result = match entry.op {
+            Some(Times) => return self.sequence_call((v, ty), Times, next),
+            Some(ToNat | BoolToNat) => (v, INT),
+            Some(Sqrt) => (self.emit(Expr::Binary(Bin::Sqrt, v, v)), F64),
+            Some(Select) => {
                 let a = self.expr(0, next)?;
                 self.take(Comma)?;
                 let b = self.expr(0, next)?;
@@ -660,19 +694,70 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let no = self.start();
                 self.join(v, yes, a, no, b)?
             }
-            "min" | "max" => {
+            Some(op @ (Min | Max)) => {
                 let (b, u) = self.expr(0, next)?;
-                let cmp = if op == "max" { Bin::Gt } else { Bin::Lt };
+                let cmp = if op == Max { Bin::Gt } else { Bin::Lt };
                 let (test, _) = self.types.binary(cmp, ty, u)?;
                 let cond = self.emit(Expr::Binary(test, v, b));
                 let yes = self.start();
                 let no = self.start();
                 self.join(cond, yes, (v, t), no, (b, u))?
             }
+            Some(op @ (Add | Sub | Mul)) => {
+                let b = self.typed(INT, next)?;
+                (self.natural_arithmetic(op, v, b)?, INT)
+            }
+            None if !entry.body.is_empty() => {
+                let b = if entry.arity == 2 {
+                    let (b, t) = self.expr(0, next)?;
+                    (self.types.common(ty, t)? == ty).then_some(b)?
+                } else {
+                    v
+                };
+                (self.scalar_body(entry.body, [v, b], ty)?, ty)
+            }
             _ => return None,
         };
         self.end_args()?;
         Some(result)
+    }
+
+    // Compiled expressions contain only total operations. Both operands of
+    // a selection are available before emitting its join.
+    fn scalar_body(
+        &mut self,
+        body: &[crate::facts::Step],
+        args: [usize; 2],
+        ty: usize,
+    ) -> Option<usize> {
+        use crate::facts::Step::*;
+        use faun_syntax::ast::BinaryOp as B;
+        let mut stack = Vec::with_capacity(4);
+        for step in body {
+            let value = match *step {
+                Param(i) => args[usize::from(i)],
+                Binary(op) => {
+                    let b = stack.pop()?;
+                    let a = stack.pop()?;
+                    let op = match op {
+                        B::LessEqual => Bin::Le,
+                        B::Subtract => Bin::Sub,
+                        _ => return None,
+                    };
+                    let (op, _) = self.types.binary(op, ty, ty)?;
+                    self.ssa.bind(Inst::Binary(op, a, b))
+                }
+                Choose => {
+                    let no = stack.pop()?;
+                    let yes = stack.pop()?;
+                    let test = stack.pop()?;
+                    self.ssa
+                        .branch(test, |_, taken| if taken { yes } else { no })
+                }
+            };
+            stack.push(value);
+        }
+        stack.pop()
     }
 
     fn node(&mut self, data: Data<'a>, next: u16) -> Option<Value> {

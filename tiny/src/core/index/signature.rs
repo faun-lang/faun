@@ -25,6 +25,9 @@ impl Index<'_> {
             "U64" => Some(U64),
             "F64" => Some(F64),
             "Bool" => Some(BOOL),
+            _ if self.natural.as_ref().is_some_and(|n| n.name == name) => {
+                Some(crate::check::NATURAL)
+            }
             _ if self.record == Some(name) => Some(crate::check::RECORD),
             _ if self.data?.name == name => Some(DATA),
             _ => None,

@@ -2,7 +2,7 @@
 use crate::facts::Op;
 use faun_syntax::ast::{self, BinaryOp, ExprId, ExprKind as E, Pattern as P, Statement};
 
-pub fn sequence(
+pub(crate) fn sequence(
     text: &str,
     tree: &ast::Tree,
     clauses: &[ast::Clause],

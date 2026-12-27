@@ -53,7 +53,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             (n, INT)
         } else {
             let b = self.typed(NATURAL, next)?;
-            self.arithmetic(op, n, b)?
+            (self.natural_arithmetic(op, n, b)?, NATURAL)
         };
         self.end_args()?;
         Some(value)
@@ -68,10 +68,13 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             Bin::Mul => "mul",
             _ => return None,
         };
-        self.arithmetic(self.frame.file.natural.as_ref()?.get(name)?, a.0, b.0)
+        Some((
+            self.natural_arithmetic(self.frame.file.natural.as_ref()?.get(name)?, a.0, b.0)?,
+            NATURAL,
+        ))
     }
 
-    fn arithmetic(&mut self, op: Op, a: usize, b: usize) -> Option<Value> {
+    pub(super) fn natural_arithmetic(&mut self, op: Op, a: usize, b: usize) -> Option<usize> {
         let bin = match op {
             Op::Add => Bin::Add,
             Op::Sub => Bin::Sub,
@@ -85,6 +88,6 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                 .ssa
                 .branch(ok, |s, yes| if yes { v } else { s.bind(Inst::Num(0)) });
         }
-        Some((v, NATURAL))
+        Some(v)
     }
 }

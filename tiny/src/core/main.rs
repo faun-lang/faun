@@ -1,12 +1,16 @@
 mod check;
 #[path = "../header.rs"]
 mod elf;
+mod facts;
 mod front;
 mod index;
 mod lower;
 mod modules;
 mod native;
 mod parallel;
+mod peano;
+mod recognize;
+mod standard;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bin {
@@ -133,6 +137,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = args
         .next()
         .ok_or("expected demand, ssa, front-ssa, front-stream, syntax or parse")?;
+    if mode == "library" {
+        return Ok(standard::report(args.next().as_deref())?);
+    }
     let jobs = env::var("TINY_JOBS").map_or(Ok(1), |v| v.parse::<usize>())?;
     if !(1..=64).contains(&jobs) {
         return Err("TINY_JOBS must be 1..64".into());

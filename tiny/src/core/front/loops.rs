@@ -2,7 +2,11 @@
 use super::{Arg, Front, Value};
 use crate::check::{BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, PAIR, RANGE, U64, WORDS};
 use crate::native::{ARG_NAT, REPEAT};
-use crate::{Bin, Inst};
+use crate::{
+    Bin, Inst,
+    facts::{Op, Op::*},
+    standard,
+};
 use faun_syntax::lex::Kind::{Bar, CallParen, Comma, Dot, EffectIdent, Ident, RParen, TypeIdent};
 
 pub(super) const REPEAT_WORD: usize = ARG_NAT + 12;
@@ -31,14 +35,14 @@ fn list_of(t: usize) -> Option<usize> {
 impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     pub(super) fn list(&mut self, next: u16) -> Option<Value> {
         self.take(Dot)?;
-        let op = self.take(Ident)?;
+        let op = standard::lookup("List", self.take(Ident)?)?.op?;
         self.take(CallParen)?;
-        if op == "range" {
+        if op == Range {
             let n = self.typed(INT, next)?;
             self.end_args()?;
             return Some((n, RANGE));
         }
-        (op == "repeat").then_some(())?;
+        (op == Repeat).then_some(())?;
         let (v, t) = self.expr(0, next)?;
         self.take(Comma)?;
         let n = self.typed(INT, next)?;
@@ -52,14 +56,19 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some((self.ssa.bind(Inst::Call(fun, vec![v, n])), out))
     }
 
-    fn sequence_op(&mut self) -> Option<&'a str> {
+    fn sequence_op(&mut self) -> Option<Op> {
         self.take(Dot)?;
         let name = self.take(Ident).or_else(|| self.take(EffectIdent))?;
         self.take(CallParen)?;
-        Some(name)
+        standard::lookup("List", name)?.op
     }
 
-    pub(super) fn list_method(&mut self, (v, t): Value, next: u16) -> Option<Value> {
+    pub(super) fn list_method(&mut self, v: Value, next: u16) -> Option<Value> {
+        let op = self.sequence_op()?;
+        self.sequence_call(v, op, next)
+    }
+
+    pub(super) fn sequence_call(&mut self, (v, t): Value, mut op: Op, next: u16) -> Option<Value> {
         let t = self.types.root(t);
         let ty = item(t)?;
         let mut bound = if matches!(t, RANGE | INT) {
@@ -67,24 +76,33 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         } else {
             self.ssa.bind(Inst::Length(v))
         };
-        let mut op = self.sequence_op()?;
-        let indexed = op == "with_index";
+
+        let indexed = op == WithIndex;
         if indexed {
             self.take(RParen)?;
             op = self.sequence_op()?;
         }
-        let times = op == "times";
-        if times != (t == INT)
-            || (indexed && !matches!(op, "map" | "fold" | "flat_map" | "keep_if"))
-        {
+        let times = op == Times;
+        if times != (t == INT) || (indexed && !matches!(op, Map | Fold | FlatMap | KeepIf)) {
             return None;
         }
-        if op == "size" {
-            self.take(RParen)?;
-            return Some((bound, INT));
+        if matches!(op, Size | IsEmpty) {
+            self.end_args()?;
+            if op == Size {
+                return Some((bound, INT));
+            }
+            let zero = self.ssa.bind(Inst::Num(0));
+            return Some((self.ssa.bind(Inst::Binary(Bin::Eq, bound, zero)), BOOL));
         }
-        if op == "get" {
-            let at = self.typed(INT, next)?;
+        if matches!(op, Get | First | Last) {
+            let at = match op {
+                First => self.ssa.bind(Inst::Num(0)),
+                Last => {
+                    let one = self.ssa.bind(Inst::Num(1));
+                    self.ssa.bind(Inst::Binary(Bin::Sub, bound, one))
+                }
+                _ => self.typed(INT, next)?,
+            };
             self.end_args()?;
             self.method(Ident, "ok_or")?;
             let (fallback, u) = self.expr(0, next)?;
@@ -107,12 +125,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let zero = self.ssa.bind(Inst::Num(0));
         let mut other = None;
         let init = match op {
-            "fold" | "times" | "running_fold" => {
+            Fold | Times | RunningFold | MapWithState => {
                 let x = self.expr(0, next)?;
                 self.take(Comma)?;
                 x
             }
-            "map2" => {
+            Map2 => {
                 let (p, u) = self.expr(0, next)?;
                 self.take(Comma)?;
                 let u = self.types.root(u);
@@ -125,12 +143,19 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 bound = self.ssa.branch(test, |_, yes| if yes { n } else { bound });
                 (zero, INT)
             }
-            "try_each!" | "map" | "flat_map" | "keep_if" => (zero, INT),
-            "sum" => (zero, ty),
+            Count | TryEach | Map | FlatMap | KeepIf => (zero, INT),
+            Sum => (zero, ty),
+            All | Any => (self.ssa.bind(Inst::Num(i64::from(op == All))), BOOL),
             _ => return None,
         };
-        let output = matches!(op, "map" | "keep_if" | "map2" | "flat_map" | "running_fold")
-            .then(|| self.ssa.bind(Inst::Call(ARRAY, vec![zero, bound])));
+        let output = matches!(
+            op,
+            Map | KeepIf | Map2 | FlatMap | RunningFold | MapWithState
+        )
+        .then(|| self.ssa.bind(Inst::Call(ARRAY, vec![zero, bound])));
+        if matches!(op, RunningFold | MapWithState) && init.1 == PAIR {
+            return None;
+        }
         let (a, b) = self.split(init).map_or((init, None), |(a, b)| (a, Some(b)));
         let array = |t| matches!(t, WORDS..=LONGS | EMPTY);
         let record = self.types.root(a.1) == crate::check::RECORD;
@@ -140,7 +165,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             None
         };
         let checkpoint = (record
-            || op == "try_each!"
+            || op == TryEach
             || array(self.types.root(a.1))
             || b.is_some_and(|b| array(self.types.root(b.1))))
         .then(|| self.ssa.bind(Inst::Call(CHECKPOINT, vec![])));
@@ -158,13 +183,13 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if indexed {
             x = self.pair((i, INT), x)?;
         }
-        if matches!(op, "map" | "keep_if") {
+        if matches!(op, Map | KeepIf) {
             let dst = output?;
             let mut keep = None;
             loop {
                 let y = self.apply(&[x], next)?;
                 self.end_args()?;
-                if op == "map" {
+                if op == Map {
                     x = y;
                 } else {
                     self.types.unify(y.1, BOOL)?;
@@ -174,9 +199,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 if self.kind() != Dot {
                     break;
                 }
-                match f.file.tokens[f.at + 1].text(f.file.source) {
-                    "map" => (),
-                    "keep_if" if keep.is_none() => (),
+                match standard::lookup("List", f.file.tokens[f.at + 1].text(f.file.source))
+                    .and_then(|e| e.op)
+                {
+                    Some(Map) => (),
+                    Some(KeepIf) if keep.is_none() => (),
                     _ => break,
                 }
                 op = self.sequence_op()?;
@@ -197,14 +224,35 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
             return Some((dst, list));
         }
+        if matches!(op, Count | Any | All) {
+            let (test, ty) = self.apply(&[x], next)?;
+            self.types.unify(ty, BOOL)?;
+            self.end_args()?;
+            if op == Count {
+                let n = self.ssa.bind(Inst::Binary(Bin::Add, acc.0, test));
+                self.ssa.loop_end(header, i, n, None);
+            } else {
+                let stop = op == Any;
+                let j = self.ssa.branch(test, |s, yes| {
+                    if yes == stop {
+                        bound
+                    } else {
+                        let one = s.bind(Inst::Num(1));
+                        s.bind(Inst::Binary(Bin::Add, i, one))
+                    }
+                });
+                self.ssa.loop_jump(header, j, test, None);
+            }
+            return Some(acc);
+        }
         let result = match op {
-            "sum" => {
+            Sum => {
                 let op = if ty == F64 { Bin::FAdd } else { Bin::Add };
                 (self.ssa.bind(Inst::Binary(op, acc.0, x.0)), ty)
             }
-            "times" => self.apply_into(&[acc], next, dest)?,
-            "try_each!" | "flat_map" => self.apply(&[x], next)?,
-            "map2" => {
+            Times => self.apply_into(&[acc], next, dest)?,
+            TryEach | FlatMap => self.apply(&[x], next)?,
+            Map2 => {
                 let (p, u) = other?;
                 let y = self.ssa.bind(Inst::Read(p, i));
                 self.apply(&[x, (y, u)], next)?
@@ -213,15 +261,27 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         };
         self.end_args()?;
         if let Some(dst) = output {
+            if op == MapWithState {
+                let (state, value) = self.split(result)?;
+                let ty = self.state_type(init.1, state.1)?;
+                let list = list_of(self.types.root(value.1))?;
+                self.ssa.bind(Inst::Store(dst, i, value.0));
+                if let Some(mark) = checkpoint {
+                    self.ssa
+                        .bind(Inst::Call(RESTORE, vec![mark, state.0, zero]));
+                }
+                self.ssa.loop_end(header, i, state.0, None);
+                return self.pair((i + 1, ty), (dst, list));
+            }
             let ty = self.types.root(result.1);
             self.ssa.bind(Inst::Store(dst, i, result.0));
-            if op == "running_fold" {
+            if op == RunningFold {
                 self.types.common(ty, init.1)?;
                 self.ssa.loop_end(header, i, result.0, None);
             } else {
                 self.ssa.loop_end(header, i, i + 1, None);
             }
-            if op == "flat_map" {
+            if op == FlatMap {
                 if !matches!(ty, WORDS..=LONGS) {
                     return None;
                 }

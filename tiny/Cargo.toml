@@ -40,3 +40,6 @@ path = "src/syntax-bench.rs"
 name = "semantic-bench"
 path = "src/semantic-bench.rs"
 required-features = ["barb"]
+
+[build-dependencies]
+faun-syntax.workspace = true

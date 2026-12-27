@@ -17,7 +17,8 @@ pub(super) const LONGS: usize = 11;
 pub(super) const PAIR: usize = 12;
 pub(super) const EMPTY: usize = 13;
 pub(super) const RECORD: usize = 14;
-pub(super) const LAST: usize = RECORD;
+pub(super) const NATURAL: usize = 15;
+pub(super) const LAST: usize = NATURAL;
 
 pub(super) struct Types {
     parent: Vec<usize>,
@@ -58,6 +59,7 @@ impl Types {
             match a.max(b) {
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),
+                NATURAL => return self.fail("expected the local natural type"),
                 RECORD => return self.fail("expected a record"),
                 PAIR => return self.fail("expected a pair"),
                 RANGE..=FOUND | WORDS..=LONGS | EMPTY => {
@@ -75,8 +77,8 @@ impl Types {
     // all bodies have supplied their result types.
     pub(super) fn scalar(&mut self, ty: usize) -> Option<()> {
         match ty {
-            INT | BOOL | U64 | F64 | FOUND => (),
-            RANGE..=DATA | WORDS..=LAST => return self.fail("expected a scalar value"),
+            INT | BOOL | U64 | F64 | FOUND | NATURAL => (),
+            RANGE..=DATA | WORDS..=RECORD => return self.fail("expected a scalar value"),
             _ => self.scalars.push(ty),
         }
         Some(())
@@ -84,7 +86,7 @@ impl Types {
 
     pub(super) fn finish(&mut self) -> Option<()> {
         while let Some(var) = self.scalars.pop() {
-            if matches!(self.root(var), RANGE..=FLAGS | DATA | WORDS..=LAST) {
+            if matches!(self.root(var), RANGE..=FLAGS | DATA | WORDS..=RECORD) {
                 return self.fail("a scalar value resolved to a list or recursive type");
             }
         }

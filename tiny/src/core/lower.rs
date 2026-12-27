@@ -156,6 +156,10 @@ impl Ssa {
     pub(super) fn loop_end(&mut self, header: usize, index: usize, a: usize, b: Option<usize>) {
         let one = self.bind(Inst::Num(1));
         let next = self.bind(Inst::Binary(Bin::Add, index, one));
+        self.loop_jump(header, next, a, b);
+    }
+
+    pub(super) fn loop_jump(&mut self, header: usize, next: usize, a: usize, b: Option<usize>) {
         self.current().end = edge(header, next, a, b);
         let done = self.start(None);
         let End::Branch(_, _, exit) = &mut self.blocks[header].end else {
