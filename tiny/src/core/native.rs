@@ -322,19 +322,10 @@ impl Code {
                     Inst::Num(n) => {
                         if let Some(Inst::Binary(op, _, b)) = next
                             && !op.floating()
-                            && !matches!(
-                                op,
-                                Bin::Div
-                                    | Bin::Rem
-                                    | Bin::UDiv
-                                    | Bin::URem
-                                    | Bin::Xor
-                                    | Bin::And
-                                    | Bin::Or
-                            )
                             && once
                             && wide(*b) == *value
                             && let Ok(n) = i32::try_from(*n)
+                            && (!op.divides() || n > 0 && n & (n - 1) == 0)
                         {
                             immediate = Some(n);
                             continue;
@@ -626,33 +617,52 @@ impl Code {
     }
 
     fn immediate(&mut self, op: Bin, n: i32) {
-        if matches!(op, Bin::Mul) && matches!(n, 2 | 3 | 5 | 9) {
+        if op == Bin::Mul && matches!(n, 2 | 3 | 5 | 9) {
             // x * (1 + scale) as lea rax,[rax + rax*scale].
             let scale = (n - 1).trailing_zeros().to_le_bytes()[0];
             self.out.extend([0x48, 0x8d, 0x04, scale << 6]);
             return;
         }
+        // Each other operation has a number, used in both encodings.
+        let digit = match op {
+            Bin::Add => 0,
+            Bin::Or => 1,
+            Bin::And => 4,
+            Bin::Sub => 5,
+            Bin::Xor => 6,
+            _ => 7,
+        } << 3;
         if let Ok(small) = i8::try_from(n) {
             let byte = small.to_le_bytes()[0];
-            match op {
-                Bin::Add => self.out.extend([0x48, 0x83, 0xc0, byte]),
-                Bin::Sub => self.out.extend([0x48, 0x83, 0xe8, byte]),
-                Bin::Mul => self.out.extend([0x48, 0x6b, 0xc0, byte]),
-                _ => self.out.extend([0x48, 0x83, 0xf8, byte]),
+            if op == Bin::Mul {
+                self.out.extend([0x48, 0x6b, 0xc0, byte]);
+            } else {
+                self.out.extend([0x48, 0x83, 0xc0 | digit, byte]);
             }
             return;
         }
-        match op {
-            Bin::Add => self.out.extend([0x48, 0x05]),
-            Bin::Sub => self.out.extend([0x48, 0x2d]),
-            Bin::Mul => self.out.extend([0x48, 0x69, 0xc0]),
-            _ => self.out.extend([0x48, 0x3d]),
+        if op == Bin::Mul {
+            self.out.extend([0x48, 0x69, 0xc0]);
+        } else {
+            self.out.extend([0x48, digit | 5]);
         }
         self.out.extend(n.to_le_bytes());
     }
 
-    fn binary(&mut self, op: Bin, a: usize, b: usize, imm: Option<i32>) -> u8 {
-        if matches!(op, Bin::Div | Bin::Rem | Bin::UDiv | Bin::URem) {
+    fn binary(&mut self, mut op: Bin, a: usize, b: usize, mut imm: Option<i32>) -> u8 {
+        // Rounding down makes division by a power of two a shift.
+        if op.divides()
+            && let Some(n) = imm
+        {
+            (op, imm) = match op {
+                Bin::Rem | Bin::URem => (Bin::And, Some(n - 1)),
+                _ => (
+                    if op == Bin::Div { Bin::Sar } else { Bin::Shr },
+                    Some(n.trailing_zeros().cast_signed()),
+                ),
+            };
+        }
+        if op.divides() {
             self.slot(0x8b, b);
             self.out.extend([0x49, 0x89, 0xc6]); // r14 = divisor
             self.slot(0x8b, a);
@@ -663,8 +673,12 @@ impl Code {
             }
             return 0;
         }
-        if matches!(op, Bin::Shl | Bin::Shr) {
-            let shift = if op == Bin::Shl { 0xe0 } else { 0xe8 };
+        if matches!(op, Bin::Shl | Bin::Shr | Bin::Sar) {
+            let shift = match op {
+                Bin::Shl => 0xe0,
+                Bin::Shr => 0xe8,
+                _ => 0xf8,
+            };
             if let Some(n) = imm {
                 self.slot(0x8b, a);
                 if (0..64).contains(&n) {
@@ -715,6 +729,12 @@ impl Code {
             self.slot(code, if flip { a } else { b });
         }
         cc
+    }
+}
+
+impl Bin {
+    const fn divides(self) -> bool {
+        matches!(self, Self::Div | Self::Rem | Self::UDiv | Self::URem)
     }
 }
 
