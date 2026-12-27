@@ -10,6 +10,8 @@ from tempfile import TemporaryDirectory
 
 from adt import MEASURE, measure, order
 
+MODES = ("ssa", "demand")
+
 
 def execute(image, *args):
     p = run([image, *args], capture_output=True, timeout=120, check=True)
@@ -17,8 +19,8 @@ def execute(image, *args):
     return p.stdout
 
 
-def census(compilers, roots):
-    for mode, tiny in compilers.items():
+def census(tiny, roots):
+    for mode in MODES:
         compiled = []
         with TemporaryDirectory() as work:
             for source in roots:
@@ -60,19 +62,20 @@ def check(args, folder):
             tests.append((size,))
         outputs = {test: execute(baseline, *test) for test in tests}
         outputs[(check_arg,)] = expected
-        for mode, tiny in args.compilers.items():
+        for mode in MODES:
             image = Path(work) / mode
-            run([tiny, mode, source, "-o", image], check=True)
+            run([args.tiny, mode, source, "-o", image], check=True)
             for test, output in outputs.items():
                 actual = execute(image, *test)
                 assert actual == output, (name, mode, test, actual, output)
             print(name, mode, len(outputs), "outputs match")
+        assert (Path(work) / "ssa").read_bytes() == (Path(work) / "demand").read_bytes(), name
         if args.runs:
             time_program(args, source, size, outputs[(size,)])
 
 
 def time_program(args, source, size, expected):
-    modes = ("stock", *args.compilers)
+    modes = ("stock", *MODES)
     builds = {mode: [] for mode in modes}
     runs = {mode: [] for mode in modes}
     for trial in range(args.runs):
@@ -80,7 +83,7 @@ def time_program(args, source, size, expected):
             with TemporaryDirectory() as work:
                 image = Path(work) / mode
                 os.environ["FAUN_CACHE"] = str(Path(work) / "cache")
-                cmd = [args.stock, "build"] if mode == "stock" else [args.compilers[mode], mode]
+                cmd = [args.stock, "build"] if mode == "stock" else [args.tiny, mode]
                 builds[mode].append(measure(args, [*cmd, source, "-o", image], 0, building=True)[0])
                 runs[mode].append(measure(args, [image, size], 0, stdout=expected)[0])
     for mode in modes:
@@ -88,7 +91,7 @@ def time_program(args, source, size, expected):
               f"run {median(runs[mode])/1e6:.3f} ms ({median(runs[mode])/median(runs['stock']):.2f}x)")
 
 
-def check_recurrence(stock, tiny, mode):
+def check_recurrence(stock, tiny):
     helper = "other : U64 -> U64\nother(n) -> n + 1\n"
     for prefix, step in [("", "term(n - 3) * term(n - 2) - term(n - 1)"),
                          (helper, "term(n - 1) + other(n - 2)")]:
@@ -105,13 +108,13 @@ main!(host) -> host.run!(|{args}| (
             os.environ["FAUN_CACHE"] = str(Path(work) / "cache")
             baseline, image = Path(work) / "stock", Path(work) / "tiny"
             run([stock, "build", source, "-o", baseline], check=True)
-            run([tiny, mode, source, "-o", image], check=True)
+            run([tiny, "ssa", source, "-o", image], check=True)
             for n in ("0", "2", "3", "7", "14"):
                 assert execute(baseline, n) == execute(image, n), (step, n)
     print("wrapping recurrence and separate callee checked")
 
 
-def check_fill(tiny, mode):
+def check_fill(tiny):
     with TemporaryDirectory() as work:
         source, image = Path(work) / "main.fn", Path(work) / "program"
         source.write_text("""mark : (Nat, List(Bool), Nat) -> List(Bool)
@@ -123,12 +126,12 @@ main!(h) -> h.run!(|{args}| (
   "${xs.count(|x| x)}"
 ))
 """)
-        run([tiny, mode, source, "-o", image], check=True)
+        run([tiny, "ssa", source, "-o", image], check=True)
         for n in (0, 1, 2, 4, 5, 16, 32, 255):
             assert execute(image, str(n)) == f"{len(range(1, n, 3))}\n".encode()
 
 
-def check_ownership(compilers):
+def check_ownership(tiny):
     with TemporaryDirectory() as work:
         source, image = Path(work) / "main.fn", Path(work) / "program"
         for expr in ("xs.set(0, True).size() + xs.size()",
@@ -139,7 +142,7 @@ main!(h) -> h.run!(|{args}| (
   "${""" + expr + """}"
 ))
 """)
-            for mode, tiny in compilers.items():
+            for mode in MODES:
                 p = run([tiny, mode, source, "-o", image], capture_output=True)
                 assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
     print("shared update and forward list comparison rejected")
@@ -153,8 +156,6 @@ if __name__ == "__main__":
     parser.add_argument("--programs", nargs="+", default=[
         "quicksort", "varint", "fibonacci", "primes", "blur", "iterators", "jacobi-2d", "matmul", "spectral-norm", "mandelbrot",
     ])
-    parser.add_argument("--grammar", action="store_true", help="also test direct grammar emission")
-    parser.add_argument("--baseline", type=Path, help="use this tiny-core for ssa and demand with --grammar")
     parser.add_argument("--census", action="store_true", help="list first errors and stop")
     parser.add_argument("--runs", type=int, default=0, help="time fresh builds and runs on one CPU")
     sizes = parser.add_mutually_exclusive_group()
@@ -163,18 +164,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.runs < 0:
         parser.error("--runs must be nonnegative")
-    if args.baseline and not args.grammar:
-        parser.error("--baseline requires --grammar")
-    args.compilers = dict.fromkeys(("ssa", "demand"), args.baseline or args.tiny)
-    if args.grammar:
-        args.compilers["grammar"] = args.tiny
     programs = args.repo / "programs"
     roots = sorted(programs.glob("*/main.fn"))
     result = execute(args.tiny, "syntax", *roots)
     assert len(result.splitlines()) == len(roots) > 0
     print(len(roots), "benchmark roots parsed")
     if args.census:
-        census(args.compilers, roots)
+        census(args.tiny, roots)
         raise SystemExit
     with TemporaryDirectory() as work:
         if args.runs:
@@ -182,9 +178,8 @@ if __name__ == "__main__":
             os.environ["TINY_JOBS"] = "1"
             args.timer = Path(work) / "timer"
             run(["cc", "-O2", "-x", "c", "-", "-o", args.timer], input=MEASURE, text=True, check=True)
-        direct = "grammar" if args.grammar else "ssa"
-        check_recurrence(args.stock, args.tiny, direct)
-        check_ownership(args.compilers)
-        check_fill(args.tiny, direct)
+        check_recurrence(args.stock, args.tiny)
+        check_ownership(args.tiny)
+        check_fill(args.tiny)
         for name in args.programs:
             check(args, programs / name)

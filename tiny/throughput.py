@@ -50,16 +50,22 @@ def annotate(text, parameter):
 
 def compare(args, writer, name, workload, parameter):
     text, status = workload
+    if args.mixed:
+        name += "-mixed"
+        rows = text.splitlines()
+        at = len(rows) // 2
+        if "(Node" in rows[at]:
+            at -= 1  # Keep both clauses together.
+        rows.insert(at, "rich(x) -> (y = x + 1 y)")
+        text = "\n".join(rows)
     if args.unused is not None:
         count = args.unused or text.count("\n")
         name += f"-unused{count}"
         text += "".join(f"\np_unused{i}(x) -> missing(x + {i})" for i in range(count))
     lines = len(text.splitlines())
-    ref = None
-    baseline = argparse.Namespace(timer=args.timer, tiny=args.baseline or args.tiny)
-    if args.grammar:
-        modes = [("ssa", baseline), ("demand", baseline), ("grammar", args)]
-    elif args.baseline:
+    images = {}
+    if args.baseline:
+        baseline = argparse.Namespace(timer=args.timer, tiny=args.baseline)
         modes = [("base-ssa", baseline), ("base-demand", baseline), ("ssa", args), ("demand", args)]
     else:
         modes = [(mode, args) for mode in ("front-ssa", "front-stream", "ssa", "demand")]
@@ -74,11 +80,10 @@ def compare(args, writer, name, workload, parameter):
                     schedule = mode.removeprefix("base-")
                     image, timing = compile_one(compiler, schedule, source, Path(work) / mode)
                     measure(args, [image], status)
-                    if args.grammar or mode == "front-stream":
-                        if ref is None:
-                            ref = Path(image).read_bytes()
-                        elif ref != Path(image).read_bytes():
-                            raise ValueError("unexpected change in generated code", name, kind)
+                    group = schedule if schedule.startswith("front-") else "direct"
+                    data = Path(image).read_bytes()
+                    if data != images.setdefault(group, data):
+                        raise ValueError("unexpected change in generated code", name, kind, mode)
                     if trial:
                         samples[mode].append(timing[0])
                         writer.writerow([name, kind, mode, trial, size, *timing])
@@ -93,7 +98,7 @@ def main():
     parser.add_argument("tiny", type=Path)
     parser.add_argument("csv", type=Path)
     parser.add_argument("--baseline", type=Path, help="run ssa and demand with this tiny-core as the baseline")
-    parser.add_argument("--grammar", action="store_true", help="interleave ssa, demand and grammar")
+    parser.add_argument("--mixed", action="store_true", help="insert one unused function with a local binding")
     parser.add_argument("--unused", type=int, nargs="?", const=0, metavar="COUNT",
                         help="append unused definitions, by default one per body line before main!")
     parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
