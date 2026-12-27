@@ -633,11 +633,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         }
         let base = self.inputs.len();
         let mut local = [Arg::Data(INT); 4];
-        let mut spill;
+        let mut spill = Vec::new();
         let args = if arity <= local.len() {
             &mut local[..arity]
         } else {
-            spill = vec![Arg::Data(INT); arity];
+            spill = std::mem::take(&mut self.spill);
+            spill.resize(arity, Arg::Data(INT));
             &mut spill[..]
         };
         args[0] = if let Some(v) = receiver {
@@ -690,7 +691,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             self.force(id)?;
         }
         // Inline short numeric callbacks while a loop exit is still open.
-        if DIRECT
+        let inline = DIRECT
             && self.ssa.loops != 0
             && self.depth < 2
             && id != self.frame.id
@@ -699,8 +700,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             && matches!(self.types.root(t), INT | U64 | F64)
             && args
                 .iter()
-                .all(|a| matches!(a, Arg::Data(INT | U64 | F64 | WORDS..=LONGS)))
-        {
+                .all(|a| matches!(a, Arg::Data(INT | U64 | F64 | WORDS..=LONGS)));
+        if !spill.is_empty() {
+            self.spill = spill;
+        }
+        if inline {
             let (file, d) = self.definition(def);
             let lambda = file.tokens[d.start()].kind == Bar;
             if d.end() - d.start() <= 32
