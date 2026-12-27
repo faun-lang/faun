@@ -1,5 +1,100 @@
 # Native benchmark measurements
 
+## Reusing syntax, flat blocks and callback specializations
+
+The comparison is from `dc3e00a01` to `49b3d3954` using Rust 1.99.1,
+locked release builds and the same Linux x86-64 machine. Both schedules
+compile **10 of 81** unchanged roots from `88f7d1bce`. Each produced
+identical executables to the previous revision on the ten benchmarks
+and four scalar and tree workloads. The 71 rejection diagnostics matched.
+The grammar counts agreed on all 404 files. Each schedule passed 192
+default output checks against stock. All 62 Rust tests passed, along with
+the library rebuild, recognition, ownership, numeric and semantic checks.
+The rebuild preserved 20 images after renaming 44 library methods.
+
+The compiler grew from 8,579 to **8,628 physical lines** including tests,
+assembly and build machinery. The binary shrank from 2,583,872 to
+2,577,456 bytes. There are no changes to shared syntax in this revision.
+
+### Single-threaded cold builds
+
+The table gives thousands of physical lines per second, counting signatures.
+`tiny/throughput.py` interleaved 37 trials per case and schedule, or 27
+with `--callbacks`, on one CPU. Each trial used a fresh compiler process
+and output path. Each executable ran after the timer stopped. Rates use
+median wall time. The callback case calls one function twice for each of
+8,191 callback targets, exercising both insertion and lookup.
+
+| Workload | Strict before | Strict after | Change | Demand before | Demand after | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scalar inferred | 396 | 407 | +3% | 545 | 569 | +4% |
+| Scalar declared | 798 | 813 | +2% | 1,195 | 1,301 | +9% |
+| Tree inferred | 533 | 529 | −1% | 705 | 734 | +4% |
+| Tree declared | 724 | 754 | +4% | 1,024 | 1,099 | +7% |
+| Callbacks inferred | 331 | 366 | +11% | 435 | 511 | +17% |
+| Callbacks declared | 506 | 584 | +15% | 669 | 812 | +21% |
+
+In the declared cases, excluding signature lines gives 406k, 503k and
+389k body lines/s in strict SSA and 651k, 733k and 541k in demand.
+The largest gains came on callbacks. The 4% wall-time gain on inferred
+tree in demand shrinks to 0.2% in CPU time.
+
+Across the ten real programs, the median of 41-trial per-program medians
+**increased** from 1.62 to 1.71 ms in strict SSA and from 1.68 to 1.71 ms
+in demand. These results give no evidence of a speedup on small files.
+A separate seven-trial `tiny/benchmarks.py --runs 7` comparison gave
+57.83 ms for stock from a separate worktree at `8035d5461`, 1.77 ms for
+strict SSA and 1.83 ms for demand. The programs themselves are unchanged.
+At the default check sizes, Blur took 11 to 12 times as long as stock,
+Matmul about 7 times and Jacobi-2D about 3 times.
+
+### What changed
+
+The [working set](CORE.md#what-stays-live) now has one instruction
+array per function. Block records dropped from 80 to 64 bytes. A probe
+at native emission counted the capacity of the block, instruction, edit,
+operand and literal buffers. The median of the ten programs' largest
+buffers fell from 6,048 to 3,488 bytes. Total allocation and reallocation
+requests in strict SSA fell from 1,188 to 992 across the ten programs.
+These counts exclude stack storage. Timing runs used uninstrumented
+binaries.
+
+A single table shares argument suffixes for additional specializations.
+On inferred callbacks, strict allocation requests fell from 8,306 to
+114 and demand from 8,296 to 104. The strict peak live heap fell from
+9.80 to 9.44 MB. With six logical arguments and the same number of
+callback targets, reusing a scratch vector helped bring the strict
+request count from 24,697 to 124. The existing guard on unresolved
+specializations can still reject more than 257 variants with some
+concrete types, including `F64`.
+
+The compiler tracks open loops directly. With fusion disabled an owned
+subtree captured in a loop could previously cause a runtime trap.
+The checker now rejects this unsupported capture.
+
+### Where another parse pays off
+
+On semantic failure, validated files no longer go back through the
+parser for diagnostics. Demand can validate skipped definitions directly
+from the original tokens, without rebuilding the index. In 23 interleaved
+trials on the inferred scalar file, adding one unused definition took
+demand from 20.35 to 16.22 ms. Replacing the entry call with an unknown
+name took strict SSA from 19.09 to 9.99 ms. A malformed unused body took
+demand from 51.08 to 16.85 ms and strict SSA from 16.05 to 17.88 ms.
+Error diagnostics matched in each case.
+
+Strict SSA still checks the grammar and reads reachable bodies from
+tokens. We tested retaining prefix expression shapes, storing infix
+widths, including nested call arguments and indexing shapes by token
+for multi-clause functions. None consistently beat the token reader.
+For example, the last alternative added 137 lines and two bytes per
+token. In 17 interleaved trials it cut declared tree compilation from
+31.79 to 29.34 ms but raised inferred callback compilation from 51.21
+to 55.09 ms. We left the experiments out of the compiler. The remaining
+question is whether the grammar can produce a compact representation
+directly, avoiding the cost of copying a temporary tree into another
+structure.
+
 ## Smaller working sets for indexing and SSA
 
 This comparison uses `574722b43` before the refactor and `8e04a1d27`

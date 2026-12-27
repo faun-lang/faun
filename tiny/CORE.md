@@ -44,9 +44,11 @@ joined with newlines in one namespace.
 `demand` takes one root. For simple files it indexes heads by walking
 back from arrows and guards. It reads unary scalar signatures in place.
 Complex signatures, strings, braces, imports, exports and vertical bars
-take the grammar path. If the simple index fails or leaves unvisited
-definitions, the syntax check uses the same tokens. Unused definitions
-get syntax checks even when the compiler skips their types.
+take the grammar path. Token kinds determine which path to take. A word
+such as `import` in a comment has no effect. If checking leaves definitions
+unvisited or fails, the compiler validates any file that still needs a
+syntax check using the same tokens. Syntax errors take precedence over
+type errors. It skips type checking unused definitions.
 
 Both modes still read reachable bodies from tokens. Strict SSA pays for
 both grammar validation and this second read. On syntax errors the parser
@@ -64,16 +66,19 @@ have local numbers in order of first use.
 
 A definition number indexes its first specialization directly. The checker
 keeps 16-byte instance records, a shared array of 12-byte arguments and
-32-bit type variables. Only additional specializations need hash tables.
+32-bit type variables. Additional specializations share a single table.
 Global names borrow source slices and locals use a short reverse scan.
 
 Each SSA instruction occupies 16 bytes, or 24 with its result number.
 Calls and constructors index the function's operand array. Each run begins
 with its length. Numeric literals for lists live together in a separate
 array. Nested calls push their inputs onto one scratch stack. Up to four
-logical argument types fit in a local array. Wider calls use a temporary
-vector. Each block still has an editable instruction vector for ownership
-insertion. The next function reuses the buffers.
+logical argument types fit in a local array. Wider calls borrow a reusable
+vector. Each 64-byte block holds a range in the function's instruction
+array. Ownership analysis records where to insert retains and releases,
+then appends the revised blocks and redirects their ranges. List updates
+remove redundant copies in a backwards scan. The next function reuses
+the buffers.
 
 ### Supported programs
 
@@ -333,9 +338,14 @@ takes only the integer argument at runtime. The entry, `score` and the two
 callbacks bring the total to eight functions. Guards and short-circuit
 Boolean operators become conditional expressions.
 
-A definition has a slot for its first specialization. Further variants
-use a hash table. Callback arguments identify definitions by module and
-function, so two private functions with the same spelling stay distinct.
+A definition has a slot for its first specialization. To find another
+variant the checker walks arguments from right to left. For example,
+`apply(f, x, y)` looks up the type of `y`, then the type of `x` together
+with the suffix number from the first lookup. The last lookup adds
+`f` and returns the instance number. Every lookup includes the definition
+number. Each definition has fixed arity, so the table can distinguish
+partial and complete keys without storing the argument vectors again.
+Two private callbacks with the same spelling keep distinct numbers.
 All loaded files have their imports and exports checked. Use explicit
 sibling imports such as `import ops {apply}` or `import ops {apply: run}`.
 Loading and checking use one thread.
@@ -499,7 +509,9 @@ To measure single-threaded throughput, run the following on Linux. The
 harness uses a fresh process and output path for each build. It checks
 the executable after stopping the timer. Each workload has two variants
 with the same executable behavior. The second adds a checked signature
-to every function in the balanced call graph. The harness prints rates
+to each `p` function in the balanced call graph. Use `--callbacks` to
+exercise 8,191 specializations of one function, each called twice.
+The harness prints rates
 with and without counting the extra lines. Both variants must also pass in strict
 `ssa` mode. To repeat the static compiler measurements,
 use the same Rust flags for each revision.
