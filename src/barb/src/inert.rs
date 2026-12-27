@@ -25,6 +25,10 @@ impl<'a> Inert<'a> {
         }
     }
 
+    pub(super) fn into_pure(self) -> Pure {
+        self.pure
+    }
+
     pub(super) fn is_pure(&self, called: FnId) -> bool {
         self.pure.contains(called)
     }

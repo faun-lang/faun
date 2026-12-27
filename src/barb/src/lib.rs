@@ -73,7 +73,6 @@ mod program;
 mod pure;
 mod ranges;
 mod recognised;
-mod repeated;
 mod returned_lengths;
 mod reversed;
 mod rotation;

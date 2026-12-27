@@ -188,7 +188,7 @@ fn multiply_only_a_fixed_natural_increment() {
     for input in [Input::Fixed, Input::Changing, Input::Effectful] {
         let (mut p, ty, sum, mul) = increment(input);
         let before = p.clone();
-        crate::repeated::reduce(&mut p);
+        crate::unread::unread(&mut p);
         validate(&p).unwrap();
         assert_eq!(
             calls_to(&p, sum, mul),
@@ -229,7 +229,7 @@ fn a_local_increment_must_be_independent_of_every_changing_value() {
         });
         p.set_entry(sum);
         let before = p.clone();
-        crate::repeated::reduce(&mut p);
+        crate::unread::unread(&mut p);
         validate(&p).unwrap();
         assert_eq!(calls_to(&p, sum, l.mul), usize::from(source == 0));
         for count in [0, 1, 3] {
@@ -398,5 +398,64 @@ fn checks_every_arm_before_reusing_a_match_result() {
             program.functions().len() - count,
             usize::from(matches!(input, Input::Fixed))
         );
+    }
+}
+
+fn with_index(input: Input) -> (Program, crate::TypeId, FnId, FnId, FnId) {
+    let mut l = Library::new();
+    let score = score(&mut l, input);
+    let (mut p, ty) = (l.program, l.nat);
+    let sum = p.declare("sum", &[ty; 4], ty);
+    p.define(sum, |b, a| {
+        b.match_(a[1], ty, |b, ctor, fields| {
+            if ctor == l.zero {
+                return a[2];
+            }
+            let index = b.con(l.succ, &[a[3]]);
+            let by = b.match_(a[0], ty, |b, c, parts| {
+                if c == l.zero {
+                    return a[0];
+                }
+                let base = if matches!(input, Input::Changing) {
+                    a[2]
+                } else {
+                    parts[0]
+                };
+                b.call(score, &[base])
+            });
+            let next = b.call(l.add, &[by, a[2]]);
+            b.call(sum, &[a[0], fields[0], next, index])
+        })
+    });
+    // Keep the index out of the entry signature so unread can drop it.
+    let entry = p.declare("start", &[ty; 3], ty);
+    p.define(entry, |b, a| {
+        let zero = b.con(l.zero, &[]);
+        b.call(sum, &[a[0], a[1], a[2], zero])
+    });
+    p.set_entry(entry);
+    (p, ty, entry, sum, l.mul)
+}
+
+#[test]
+fn sums_a_fixed_match_after_dropping_the_index_but_keeps_effects() {
+    for input in [Input::Fixed, Input::Changing, Input::Effectful] {
+        let (mut p, ty, entry, sum, mul) = with_index(input);
+        let before = p.clone();
+        crate::unread::unread(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(
+            calls_to(&p, sum, mul),
+            usize::from(matches!(input, Input::Fixed))
+        );
+        for count in [0, 1, 3] {
+            let args = [2, count, 1].map(|x| nat(&p, ty, x)).to_vec();
+            let (mut first, mut second) = (vec![], vec![]);
+            assert_eq!(
+                run(&before, entry, args.clone(), &mut first),
+                run(&p, entry, args, &mut second)
+            );
+            assert_eq!(first, second);
+        }
     }
 }

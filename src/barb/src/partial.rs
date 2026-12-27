@@ -4,6 +4,8 @@
 
 mod closed;
 mod step;
+mod sum;
+pub(super) use sum::sum;
 
 pub(super) use closed::{Level, closed};
 pub(super) use step::{Input, step};
