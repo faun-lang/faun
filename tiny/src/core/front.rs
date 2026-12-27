@@ -3,6 +3,7 @@
 //! of one instance. Only data arguments reach the machine calling convention.
 mod data;
 mod reduce;
+mod signature;
 mod tree;
 
 use super::check::{BOOL, DATA, INT, ITEMS, RANGE, Types};
@@ -75,7 +76,7 @@ enum Length {
     Parameter(usize),
 }
 
-type Scope<'a> = HashMap<&'a str, Def>;
+type Scope<'a> = rustc_hash::FxHashMap<&'a str, Def>;
 
 // Most functions have just one instance. Look only at the other signatures
 // of this definition, using the same indices as the output functions.
@@ -105,8 +106,8 @@ struct Front<'a, 's> {
 
 pub(super) fn check<'a>(files: &'a [File], sink: Option<Sink<'_>>) -> Result<Module<'a>> {
     let mut data = None;
-    let mut names = vec![Scope::new(); files.len()];
-    let mut exports = vec![Scope::new(); files.len()];
+    let mut names = vec![Scope::default(); files.len()];
+    let mut exports = vec![Scope::default(); files.len()];
     for (m, file) in files.iter().enumerate() {
         file.declare(m, &mut data, &mut names[m], &mut exports[m])?;
     }
@@ -128,7 +129,7 @@ pub(super) fn check<'a>(files: &'a [File], sink: Option<Sink<'_>>) -> Result<Mod
             .iter()
             .map(|file| vec![None; file.ast.items.len()])
             .collect(),
-        instances: vec![],
+        instances: Vec::with_capacity(files[0].ast.items.len()),
         types: Types::new(),
         nesting: 0,
         out: Module::default(),
@@ -184,6 +185,7 @@ impl<'a> Front<'a, '_> {
         if self.sink.is_none() {
             self.out.funs.push(Fun::default());
         }
+        self.constrain(m, i, id)?;
         let (mut params, mut body) = self.clauses(m, i, id, c)?;
         if id == 0 && self.fuse {
             body = self.reduce(body).unwrap_or(body);
@@ -546,7 +548,7 @@ impl<'a> Front<'a, '_> {
             }
         }
         let (target, ty) = self.instance(def, args)?;
-        let fused = if f.element.is_none() {
+        let fused = if self.fuse && f.element.is_none() {
             self.fuse(target, &values)
         } else {
             None
@@ -654,14 +656,17 @@ impl File {
             match item {
                 Item::Clause(c) => {
                     let name = c.name.text(&self.source);
-                    if let Some(&(_, first)) = names.get(name) {
+                    let entry = names.entry(name);
+                    if let std::collections::hash_map::Entry::Occupied(ref old) = entry {
+                        let first = old.get().1;
                         if first + 1 == i && name != "main!" && self.starts_case(first) {
                             continue;
                         }
                         return Err(format!("duplicate definition of {name}"));
                     }
-                    names.insert(name, (m, i));
+                    entry.or_insert((m, i));
                 }
+                Item::Signature(sig) => self.signature(i, *sig)?,
                 Item::Data(d) if data.is_none() => *data = Some(Data::read(self, m, *d)?),
                 Item::Data(_) => return Err("only one recursive type is supported".into()),
                 Item::Import(_) | Item::Exports(_) => {}

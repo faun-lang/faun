@@ -62,3 +62,18 @@ with TemporaryDirectory() as work:
     image = folder / "late"
     p = run([tiny, "front-stream", source, "-o", image], capture_output=True)
     assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
+
+with TemporaryDirectory() as work:
+    folder = Path(work)
+    source = folder / "contract.fn"
+    (folder / "lib.fn").write_text("export {inc}\ninc : Nat -> Nat\ninc(n) -> n + 1\n")
+    source.write_text("import lib {inc}\nmain!(h) -> h.exit!(U8.wrap(inc(h.args!().size())))\n")
+    check(source, folder, [0, 2, 5])
+    for decl in ["inc : Bool -> Nat", "inc : Nat -> Bool", "inc : (Nat, Nat) -> Nat",
+                 "bad : Nat -> Nat", "inc : Missing -> Nat"]:
+        (folder / "lib.fn").write_text(f"export {{inc}}\n{decl}\ninc(n) -> n + 1\n")
+        for mode in modes:
+            image = folder / "invalid"
+            p = run([tiny, mode, source, "-o", image], capture_output=True)
+            assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, p
+    print("imported signatures ok")

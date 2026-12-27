@@ -67,11 +67,12 @@ pub(crate) struct Module<'a> {
 // Entry block 0. Parameters occupy first arity values. Other blocks
 // take one parameter from Jump, or two consecutive parameters from Pair.
 // Each instruction defines one value.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Ssa {
     arity: usize,
     values: usize,
     blocks: Vec<Block>,
+    spare: Vec<Vec<(usize, Inst)>>,
 }
 #[derive(Debug)]
 pub(crate) struct Block {
@@ -189,10 +190,12 @@ fn stream(
     [read, parsed]: [std::time::Duration; 2],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut code = native::Code::new(0);
+    let mut ssa = Ssa::default();
     front::check(
         files,
         Some(&mut |id, module, fun| {
-            code.push(id, &lower::lower(module, fun));
+            ssa.build(module, fun);
+            code.push(id, &ssa);
         }),
     )?;
     let done = start.elapsed();

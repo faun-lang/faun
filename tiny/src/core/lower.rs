@@ -4,18 +4,8 @@ mod owned;
 use super::{Bin, Block, End, Expr, Fun, Inst, Module, Ssa};
 
 pub(crate) fn lower(module: &Module<'_>, fun: &Fun<'_>) -> Ssa {
-    let arity = fun.params.len();
-    let mut ssa = Ssa {
-        arity,
-        values: arity,
-        blocks: vec![],
-    };
-    ssa.start(None);
-    let result = expression(module, fun.body, &mut ssa, None);
-    ssa.current().end = End::Return(result);
-    if fun.owned != 0 {
-        owned::insert(&mut ssa, fun.owned, &module.exprs[fun.body]);
-    }
+    let mut ssa = Ssa::default();
+    ssa.build(module, fun);
     ssa
 }
 
@@ -81,10 +71,28 @@ enum Source {
 }
 
 impl Ssa {
+    // A streaming job owns one builder. Reuse the instruction buffers in
+    // block order, dropping all operands before compiling the next body.
+    pub(super) fn build(&mut self, module: &Module<'_>, fun: &Fun<'_>) {
+        self.spare
+            .extend(self.blocks.drain(..).rev().map(|mut block| {
+                block.code.clear();
+                block.code
+            }));
+        self.arity = fun.params.len();
+        self.values = self.arity;
+        self.start(None);
+        let result = expression(module, fun.body, self, None);
+        self.current().end = End::Return(result);
+        if fun.owned != 0 {
+            owned::insert(self, fun.owned, &module.exprs[fun.body]);
+        }
+    }
+
     fn start(&mut self, param: Option<usize>) -> usize {
         self.blocks.push(Block {
             param,
-            code: vec![],
+            code: self.spare.pop().unwrap_or_default(),
             end: End::Return(0),
         });
         self.blocks.len() - 1

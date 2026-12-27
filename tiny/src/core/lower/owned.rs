@@ -9,7 +9,14 @@ pub(super) fn insert(ssa: &mut Ssa, params: u64, body: &Expr<'_>) {
     let params = u128::from(params);
     let children = unpack(ssa, body);
     let owned = params | children;
-    let mut live = vec![0; ssa.blocks.len()];
+    let mut local = [0; 8];
+    let mut spill;
+    let live = if ssa.blocks.len() <= local.len() {
+        &mut local[..]
+    } else {
+        spill = vec![0; ssa.blocks.len()];
+        &mut spill[..]
+    };
     for i in (0..ssa.blocks.len()).rev() {
         let mut needed = match ssa.blocks[i].end {
             End::Branch(_, yes, no) => {

@@ -430,6 +430,7 @@ dependencies = [
  "faun-frontend",
  "faun-syntax",
  "mimalloc",
+ "rustc-hash",
 ]
 
 [[package]]

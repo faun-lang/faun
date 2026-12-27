@@ -19,6 +19,7 @@ barb = ["dep:faun-barb", "dep:faun-frontend", "dep:faun-driver", "dep:mimalloc"]
 
 [dependencies]
 faun-syntax.workspace = true
+rustc-hash.workspace = true
 faun-barb = { workspace = true, optional = true }
 faun-frontend = { workspace = true, optional = true }
 faun-driver = { workspace = true, optional = true }

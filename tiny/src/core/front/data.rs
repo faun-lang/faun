@@ -5,6 +5,7 @@ use super::{Arg, DATA, Expr, File, Frame, Front, INT, Item, Pattern, Result, ast
 #[derive(Clone, Copy)]
 pub(super) struct Data<'a> {
     file: usize,
+    pub(super) name: &'a str,
     pub(super) empty: &'a str,
     pub(super) node: &'a str,
     pub(super) mask: u8,
@@ -42,6 +43,7 @@ impl<'a> Data<'a> {
         }
         Ok(Self {
             file: index,
+            name,
             empty,
             node,
             mask,
