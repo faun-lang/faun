@@ -170,6 +170,7 @@ pub(crate) fn index<'a>(
         mixed |= !simple || d.signature == u32::MAX;
         simple
     });
+    file.names.reserve(file.defs.len());
     for (i, d) in file.defs.iter().enumerate() {
         let name = tokens[d.start()].text(source);
         if file.names.insert(name, DefId::new(base + i)?).is_some() {
@@ -237,7 +238,6 @@ impl<'a> Index<'a> {
             tokens: tokens.into(),
             ..Self::default()
         };
-        file.names.reserve(tokens.len() / 16);
         file.defs.reserve(tokens.len() / 16);
         file
     }
@@ -250,6 +250,7 @@ impl<'a> Index<'a> {
         path: &Path,
     ) -> Result<Self, String> {
         let mut file = Self::new(source, tokens, base);
+        file.names.reserve(tokens.len() / 16);
         file.read(tokens, module, path)?;
         Ok(file)
     }
