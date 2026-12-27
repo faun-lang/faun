@@ -6,18 +6,12 @@ impl Bin {
     pub(crate) const fn floating(self) -> bool {
         matches!(
             self,
-            Self::FCompare(_)
-                | Self::FAdd
-                | Self::FSub
-                | Self::FMul
-                | Self::FDiv
-                | Self::Float
-                | Self::Sqrt
+            Self::FAdd | Self::FSub | Self::FMul | Self::FDiv | Self::Float | Self::Sqrt
         )
     }
 
     /// The condition code of a comparison.
-    pub(super) const fn condition(self) -> Option<u8> {
+    pub(crate) const fn condition(self) -> Option<u8> {
         Some(match self {
             Self::Ult => 2,
             Self::Uge => 3,
@@ -66,14 +60,18 @@ impl Code {
 
     /// Compare two values and return the condition code to test.
     pub(super) fn compare(&mut self, op: Bin, a: usize, b: usize) -> u8 {
-        if let Bin::FCompare(code) = op {
-            // Unordered inputs set carry, so test above or at least.
-            let (a, b) = if code > 4 { (a, b) } else { (b, a) };
-            let left = self.double(a, 0);
-            let right = self.homes.loc(b);
-            let right = self.double_source(right);
-            self.sse(0x66, 0x2e, left, right); // ucomisd
-            return if code & 1 != 0 { 7 } else { 3 };
+        // The operand type can become known after we emit the comparison.
+        if self.homes.double(a) {
+            self.copy(Loc::Xmm(0), self.homes.loc(a));
+            self.copy(Loc::Xmm(1), self.homes.loc(b));
+            self.external(0xe8, super::COMPARE_F64);
+            return match op {
+                Bin::Lt => 2,
+                Bin::Ge => 3,
+                Bin::Le => 6,
+                Bin::Gt => 7,
+                _ => op.condition().unwrap(),
+            };
         }
         let right = self.source(b);
         let left = match self.homes.loc(a) {
@@ -199,15 +197,6 @@ impl Code {
         self.give(v, if quotient { RAX } else { R14 });
     }
 
-    /// An XMM register that holds the value.
-    fn double(&mut self, v: usize, scratch: u8) -> u8 {
-        if let Loc::Xmm(x) = self.homes.loc(v) {
-            return x;
-        }
-        self.copy(Loc::Xmm(scratch), self.homes.loc(v));
-        scratch
-    }
-
     fn double_source(&mut self, loc: Loc) -> Rm {
         if let Loc::Reg(_) = loc {
             self.copy(Loc::Xmm(1), loc);
@@ -234,18 +223,6 @@ impl Code {
                 self.out.push(0xf2);
                 self.op(0x0f2a, out, from);
                 return self.copy(home, Loc::Xmm(out));
-            }
-            Bin::FCompare(code) => {
-                if code > 4 {
-                    (a, b) = (b, a);
-                }
-                self.copy(Loc::Xmm(0), self.homes.loc(a));
-                let right = self.double_source(self.homes.loc(b));
-                self.sse(0xf2, 0xc2, 0, right);
-                self.out.push(if code > 4 { code - 4 } else { code });
-                self.copy(Loc::Reg(RAX), Loc::Xmm(0));
-                self.group(4, Rm::Reg(RAX), 1);
-                return self.give(v, RAX);
             }
             Bin::FAdd => 0x58,
             Bin::FMul => 0x59,

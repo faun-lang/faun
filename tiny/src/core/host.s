@@ -11,7 +11,25 @@ table:
   .long round_word-table, integer_part-table
   .long record-table, keep_record-table, keep_records-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
-  .long hex_text-table, rotate_right-table, sublist-table, freeze-table
+  .long hex_text-table, rotate_right-table, sublist-table, freeze-table, compare_f64-table
+
+# Return unsigned comparison flags. Faun orders -0 below +0 and all NaNs last.
+compare_f64:
+  ucomisd xmm0, xmm1
+  jp 1f
+  jne 2f
+  movq rax, xmm0
+  movq r14, xmm1
+  cmp r14, rax
+  ret
+1:
+  ucomisd xmm0, xmm0
+  setp al
+  ucomisd xmm1, xmm1
+  setp r14b
+  cmp al, r14b
+2:
+  ret
 
 # Detach all allocations of this initializer, including lists inside records.
 # Like image literals they must be copied before any destructive update.

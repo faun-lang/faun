@@ -20,7 +20,7 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
                         let (a, b) = (double(wide(a)), double(wide(b)));
                         match op {
                             Bin::Float => !a && !b && double(v),
-                            Bin::FCompare(_) => a && b && !double(v),
+                            _ if op.condition().is_some() => a == b && !double(v),
                             Bin::Xor => a == double(v) && !b, // includes changing the sign bit
                             _ if op.floating() => a && b && double(v),
                             _ => !a && !b && !double(v),

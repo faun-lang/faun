@@ -171,12 +171,9 @@ impl Types {
         let operand = self.common(a, b)?;
         if operand == F64 {
             let op = match op {
-                Bin::Eq => return Some((Bin::FCompare(0), BOOL)),
-                Bin::Ne => return Some((Bin::FCompare(4), BOOL)),
-                Bin::Lt => return Some((Bin::FCompare(1), BOOL)),
-                Bin::Le => return Some((Bin::FCompare(2), BOOL)),
-                Bin::Gt => return Some((Bin::FCompare(5), BOOL)),
-                Bin::Ge => return Some((Bin::FCompare(6), BOOL)),
+                Bin::Eq | Bin::Ne | Bin::Lt | Bin::Le | Bin::Gt | Bin::Ge => {
+                    return Some((op, BOOL));
+                }
                 Bin::Add => Bin::FAdd,
                 Bin::Sub => Bin::FSub,
                 Bin::Mul => Bin::FMul,

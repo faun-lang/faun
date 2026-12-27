@@ -156,6 +156,16 @@ first : Chain -> (Nat, Nat)
 first(End) -> (0, 7)
 first(Link(x, _)) -> (x, x + 1)
 ''')
+    # The caller can reach equality before either call has a result type.
+    for signature in ("", "zero : Nat -> F64\n"):
+        check(stock, tiny, '''x = zero(n)
+  y = zero(1)
+  "${(x == y).select(1, 0)} ${(x != y).select(1, 0)}"''',
+              signature + "zero(i) -> if i == 0 then -0.0 else 0.0\n")
+    check(stock, tiny, '''x = 0.0 / 0.0
+  y = -x
+  z = F64.round_of_nat(n)
+  "${(x == y).select(1, 0)} ${(x != y).select(1, 0)} ${(x > z).select(1, 0)} ${(-0.0 < z).select(1, 0)}"''')
     step = '''step : (F64, Nat) -> F64
 step(x, n) -> (
   if n == 0 return x

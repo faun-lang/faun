@@ -30,7 +30,6 @@ pub(crate) enum Bin {
     Or,
     Shl,
     Shr,
-    FCompare(u8),
     FAdd,
     FSub,
     FMul,
@@ -49,17 +48,18 @@ pub(crate) enum Bin {
     Uge,
 }
 
-// The checker's type in one byte, or PENDING until the function ends.
+// A concrete checker type, or a marker for a forward or diverging call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Repr(u8);
 
 impl Repr {
     const DOUBLE: Self = Self::of(check::F64);
+    const NEVER: Self = Self(254);
     const PENDING: Self = Self(255);
 
-    // Only a call that never returns leaves its type undecided.
     const fn of(ty: Ty) -> Self {
-        Self(if ty > check::LAST { check::INT } else { ty } as u8)
+        debug_assert!(ty <= check::LAST);
+        Self(ty as u8)
     }
 }
 

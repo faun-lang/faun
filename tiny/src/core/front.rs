@@ -13,7 +13,7 @@ mod update;
 
 use super::check::{BOOL, DATA, INT, LAST, PAIR, Types};
 use super::index::{Def, DefId, Index, Type};
-use super::{Bin, Ssa};
+use super::{Bin, Repr, Ssa};
 use crate::{check::Ty, wide};
 pub(crate) use data::Data;
 use rustc_hash::FxHashMap;
@@ -108,6 +108,7 @@ struct Front<'a, 's> {
     bounds: FxHashMap<usize, Length>, // numeric list SSA value to its length
     lengths: Vec<Option<Length>>,
     ssa: Ssa,
+    deferred: Vec<(usize, Ssa)>,
     sink: Sink<'s>,
 }
 
@@ -148,6 +149,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         bounds: FxHashMap::default(),
         lengths: vec![],
         ssa: Ssa::default(),
+        deferred: vec![],
         sink,
     };
     if p.run(entry).is_none() {
@@ -163,6 +165,24 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         }
     }
     Ok(p.heads)
+}
+
+impl Ssa {
+    // A queued callee can settle a type after its caller finishes.
+    fn resolve(&mut self, types: &mut Types, done: bool) -> bool {
+        while let Some(&(v, t)) = self.open.last() {
+            let slot = &mut self.repr[wide(v)];
+            if *slot == Repr::PENDING {
+                *slot = match types.root(t) {
+                    ty @ ..=LAST => Repr::of(ty),
+                    _ if done => Repr::NEVER,
+                    _ => return false,
+                };
+            }
+            self.open.pop();
+        }
+        true
+    }
 }
 
 impl<'a> Front<'a, '_> {
@@ -191,7 +211,12 @@ impl<'a> Front<'a, '_> {
             }
             id += 1;
         }
-        self.types.finish()
+        self.types.finish()?;
+        for (id, mut body) in self.deferred.drain(..) {
+            body.resolve(&mut self.types, true);
+            (self.sink)(id, &body);
+        }
+        Some(())
     }
 
     #[inline]
@@ -524,13 +549,6 @@ impl<'a> Front<'a, '_> {
         {
             self.check_callbacks(id, body, file.signature(d)?)?;
         }
-        // A later line can decide a type.
-        for &(v, t) in self.ssa.open.iter().rev() {
-            let slot = &mut self.ssa.repr[wide(v)];
-            if *slot == crate::Repr::PENDING {
-                *slot = crate::Repr::of(self.types.root(t));
-            }
-        }
         self.summarize_length(id, (body, ty));
         if owned != 0 {
             crate::lower::owned::insert(&mut self.ssa, owned, pattern);
@@ -542,7 +560,11 @@ impl<'a> Front<'a, '_> {
             self.instances[id].state |= READY;
         }
         self.pending = pending;
-        (self.sink)(id, &self.ssa);
+        if self.ssa.resolve(&mut self.types, false) {
+            (self.sink)(id, &self.ssa);
+        } else {
+            self.deferred.push((id, std::mem::take(&mut self.ssa)));
+        }
         self.locals.truncate(self.frame.base);
         self.frame = old;
         Some(())

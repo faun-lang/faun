@@ -87,6 +87,10 @@ impl Homes {
         self.values[v].loc
     }
 
+    pub(super) fn double(&self, v: usize) -> bool {
+        self.values[v].double
+    }
+
     pub(super) fn uses(&self, v: usize) -> u32 {
         self.values[v].uses
     }

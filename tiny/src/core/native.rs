@@ -55,6 +55,7 @@ pub(crate) const HEX_TEXT: usize = ARG_NAT + 34;
 pub(crate) const ROTATE_RIGHT: usize = ARG_NAT + 35;
 pub(crate) const SUBLIST: usize = ARG_NAT + 36;
 const FREEZE: usize = ARG_NAT + 37;
+const COMPARE_F64: usize = ARG_NAT + 38;
 
 #[derive(Default)]
 pub(crate) struct Code {
@@ -349,8 +350,7 @@ impl Code {
                         if i + 1 == code.len()
                             && matches!(block.end, End::Branch(v, ..) if v == value)
                             && self.homes.uses(value) == 1
-                            && (op.condition().is_some()
-                                || matches!(op, Bin::FCompare(1 | 2 | 5 | 6)))
+                            && op.condition().is_some()
                         {
                             branch = Some(self.compare(op, a, b));
                             break;
