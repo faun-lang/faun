@@ -238,6 +238,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
+            LBracket if DIRECT => {
+                self.frame.at += 1;
+                self.take(Kind::RBracket)?;
+                (self.ssa.bind(Inst::Literal(vec![])), crate::check::EMPTY)
+            }
             LBracket => self.literal()?,
             LParen => {
                 self.frame.at += 1;
@@ -245,7 +250,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 if DIRECT {
                     self.bindings(next)?;
                 }
-                let v = self.expr(0, next)?;
+                let mut v = self.expr(0, next)?;
+                if DIRECT && self.take(Comma).is_some() {
+                    let b = self.expr(0, next)?;
+                    v = self.pair(v, b)?;
+                }
                 self.locals.truncate(base);
                 self.take(RParen)?;
                 v
@@ -296,6 +305,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     fn join(&mut self, test: usize, yes: usize, a: Value, no: usize, b: Value) -> Option<Value> {
         let ty = self.types.common(a.1, b.1)?;
+        if ty == crate::check::PAIR {
+            return None;
+        }
         let id = if DIRECT {
             self.ssa.join(test, yes, a.0, no, b.0)
         } else {
@@ -414,6 +426,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return Some(arg);
         }
         let (v, t) = self.expr(0, next)?;
+        if t == crate::check::PAIR {
+            return None;
+        }
         values.push(v);
         Some(Arg::Data(self.types.root(t)))
     }

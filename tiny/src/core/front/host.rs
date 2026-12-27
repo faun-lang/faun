@@ -1,12 +1,12 @@
 //! Lower run! with an argument record and a final interpolated string.
 //! Each interpolation writes its value without allocating a string.
-use super::{Arg, Front, INT, Value};
+use super::{Front, INT, Value};
 use crate::Inst;
-use crate::check::{FLAGS, U64};
+use crate::check::U64;
 use crate::native::{ARG_NAT, PRINT_INT, PRINT_NAT, PRINT_TEXT};
 use faun_syntax::lex::Kind::{
-    Bar, Dot, Eq, Ident, InterpolationEnd, InterpolationStart, LBrace, LParen, RBrace, RParen,
-    StrEnd, StrStart, StrText, TypeIdent,
+    Bar, Dot, Ident, InterpolationEnd, InterpolationStart, LBrace, LParen, RBrace, RParen, StrEnd,
+    StrStart, StrText, TypeIdent,
 };
 
 impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
@@ -54,23 +54,6 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         let data = self.ssa.bind(Inst::Literal(words.collect()));
         let len = self.ssa.bind(Inst::Num(i64::try_from(text.len()).unwrap()));
         self.ssa.bind(Inst::Call(PRINT_TEXT, vec![data, len]));
-    }
-
-    pub(super) fn bindings(&mut self, next: u16) -> Option<()> {
-        while self.kind() == Ident && self.frame.file.tokens[self.frame.at + 1].kind == Eq {
-            let name = self.take(Ident)?;
-            self.take(Eq)?;
-            let (v, t) = self.expr(0, next)?;
-            let ty = self.types.root(t);
-            if ty != FLAGS {
-                self.types.scalar(ty)?;
-            }
-            if Some(name) == self.frame.host || (self.frame.id == 0 && name == "args") {
-                return self.types.fail("unsupported local binding");
-            }
-            self.locals.push((name, Arg::Data(ty), v));
-        }
-        Some(())
     }
 
     pub(super) fn arg_nat(&mut self, next: u16) -> Option<Value> {

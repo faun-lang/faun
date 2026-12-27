@@ -4,6 +4,7 @@ mod data;
 mod flags;
 mod host;
 mod lists;
+mod pairs;
 mod parse;
 mod reduce;
 mod tree;
@@ -74,6 +75,7 @@ struct Front<'a, 's, const DIRECT: bool> {
     data: Option<Data<'a>>,
     fuse: bool,
     flags: u128,
+    pairs: Vec<(Value, Value)>,
     facts: Vec<Option<tree::Fact>>,
     lengths: Vec<Option<Length>>,
     folds: reduce::Folds,
@@ -107,6 +109,7 @@ pub(super) fn check<const DIRECT: bool>(
         pending: vec![],
         data,
         flags: 0,
+        pairs: vec![],
         fuse: data.is_some() && std::env::var_os("TINY_MATERIALIZE").is_none(),
         facts: vec![],
         lengths: vec![],
@@ -289,11 +292,15 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             .count();
         self.frame = Frame::new(file, d.start + 2, id, self.locals.len(), arity);
         if DIRECT {
+            self.pairs.clear();
             self.ssa.begin(arity);
         }
         let start = self.out.exprs.len();
         let (body, ty) = self.clauses(d)?;
         let result = self.instances[id].result;
+        if ty == crate::check::PAIR {
+            return self.types.fail("a pair cannot escape its function");
+        }
         self.types.unify(result, ty)?;
         let owned = self.owned(id)?;
         if DIRECT {
