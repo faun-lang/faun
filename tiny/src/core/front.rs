@@ -2,6 +2,7 @@
 //! expressions. Every call determines the data types and the callback targets
 //! of one instance. Only data arguments reach the machine calling convention.
 mod data;
+mod reduce;
 mod tree;
 
 use super::check::{BOOL, DATA, INT, ITEMS, RANGE, Types};
@@ -91,6 +92,7 @@ type Sink<'s> = &'s mut dyn FnMut(usize, &Module<'_>, &Fun<'_>);
 struct Front<'a, 's> {
     data: Option<Data<'a>>,
     fuse: bool,
+    folds: reduce::Folds,
     sink: Option<Sink<'s>>,
     files: &'a [File],
     names: Vec<Scope<'a>>,
@@ -116,6 +118,7 @@ pub(super) fn check<'a>(files: &'a [File], sink: Option<Sink<'_>>) -> Result<Mod
         .filter(|(m, _)| *m == 0)
         .ok_or("missing main!")?;
     let mut front = Front {
+        folds: reduce::Folds::default(),
         fuse: data.is_some() && std::env::var_os("TINY_MATERIALIZE").is_none(),
         data,
         sink,
@@ -179,24 +182,23 @@ impl<'a> Front<'a, '_> {
         }
         let start = self.out.exprs.len();
         if self.sink.is_none() {
-            self.out.funs.push(Fun {
-                name,
-                owned: 0,
-                params: vec![],
-                body: 0,
-            });
+            self.out.funs.push(Fun::default());
         }
-        let (mut params, body) = self.clauses(m, i, id, c)?;
+        let (mut params, mut body) = self.clauses(m, i, id, c)?;
+        if id == 0 && self.fuse {
+            body = self.reduce(body).unwrap_or(body);
+        }
         // Parameters with known targets generate direct calls. Erase those parameters.
         let mut kinds = self.instances[id].args.iter();
         params.retain(|_| matches!(kinds.next(), Some(Arg::Data(_))));
         if self.types.root(ty) == ITEMS {
             self.instances[id].length = self.length(body);
         }
-        if self.fuse {
-            self.instances[id].fact = self.fact(id, params.len(), body);
-        }
+
         let owned = self.owned(id)?;
+        if self.fuse {
+            self.summarize(id, body, owned, params.len());
+        }
         self.finish(
             id,
             start,
@@ -515,6 +517,17 @@ impl<'a> Front<'a, '_> {
             }
             return Ok((Expr::Node(fields, data.mask), DATA));
         }
+        self.function(f, name, arguments)
+    }
+
+    fn function(
+        &mut self,
+        f: &Frame<'_, 'a>,
+        name: &str,
+        arguments: &[ExprId],
+    ) -> Result<(Expr<'a>, usize)> {
+        let file = &self.files[f.file];
+        let tree = &file.ast.tree;
         let Some(Arg::Callback(def)) = self.binding(f, name) else {
             return Err(format!("unknown function {name}"));
         };

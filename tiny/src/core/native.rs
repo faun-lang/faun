@@ -34,6 +34,19 @@ fn patch(out: &mut [u8], at: usize, target: usize) {
     out[at..at + 4].copy_from_slice(&delta.to_le_bytes()[..4]);
 }
 
+// Inlining a recursive constructor duplicates the allocation path and both subtrees.
+fn inline_depth(id: usize, f: &Ssa) -> usize {
+    let mut calls = 0;
+    for (_, inst) in f.blocks.iter().flat_map(|b| &b.code) {
+        match inst {
+            Inst::Field(..) | Inst::Alloc(..) => return 0,
+            Inst::Call(target, _) if *target == id => calls += 1,
+            _ => {}
+        }
+    }
+    if calls <= 2 { 4 } else { 1 }
+}
+
 fn field_offset(index: usize) -> u8 {
     u8::try_from(8 + 8 * index).unwrap()
 }
@@ -45,7 +58,9 @@ impl Code {
             ..Self::default()
         };
         code.out.extend([0x49, 0x89, 0xe7]); // mov r15,rsp
-        code.out.extend([0x6a, 0].repeat(4)); // heap state below argc
+        for _ in 0..4 {
+            code.out.extend([0x6a, 0]); // heap state below argc
+        }
         code.external(0xe8, entry);
         // A nonzero live node count at exit is a compiler bug.
         code.out
@@ -61,13 +76,7 @@ impl Code {
             self.starts.resize(id + 1, 0);
         }
         self.starts[id] = self.out.len();
-        let calls = f
-            .blocks
-            .iter()
-            .flat_map(|b| &b.code)
-            .filter(|(_, i)| matches!(i, Inst::Call(target, _) if *target == id))
-            .count();
-        self.function(id, f, 0, if calls <= 2 { 4 } else { 1 });
+        self.function(id, f, 0, inline_depth(id, f));
         for (at, target) in self.links.drain(..) {
             patch(&mut self.out, at, self.labels[target]);
         }

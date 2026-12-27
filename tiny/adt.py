@@ -148,7 +148,34 @@ def runtime(args, images, count, status):
             yield trial, mode, times, image, status
 
 
+def reject(args):
+    source = (CASES / "tree.fn").read_text()
+    mutations = [
+        ("Tree, Tree", "Tree, Bool"),
+        ("left, right", "left, left"),
+        ("size(Empty) -> 0", "size(Empty) -> Empty"),
+        ("size(Empty) -> 0", ""),
+        ("size(Empty)", "size(Node(a, b))"),
+        ("size(left)", "left"),
+        ("size(left)", "size(0)"),
+        ("Node(left, right)", "Node(left)"),
+        ("Node(tree(depth - 1), tree(depth - 1))", "Node(Empty)"),
+        ("size(left)", "List.range(4).map(|x| size(left)).sum()"),
+    ]
+    with TemporaryDirectory() as work:
+        path, image = Path(work) / "test.fn", Path(work) / "run"
+        for before, after in mutations:
+            assert before in source
+            path.write_text(source.replace(before, after))
+            for mode in MODES[1:]:
+                result = subprocess.run([args.tiny, mode, path, "-o", image], capture_output=True)
+                if result.returncode != 1 or image.exists() or b"panicked" in result.stderr:
+                    raise ValueError(before, after, mode, result)
+    print("invalid programs rejected on both paths")
+
+
 def check(args, writer):
+    reject(args)
     heavy = {"tree": 18, "shared": 22, "rebuild": 17, "irregular": 26, "tail": 47, "drop": 47}
     for source in sorted(CASES.glob("*.fn")):
         name, text = source.stem, source.read_text()
@@ -158,7 +185,9 @@ def check(args, writer):
                 for image in images.values():
                     measure(args, [image] + ["x"] * (count - 1), expected(name, count))
             same = Path(images[MODES[1]]).read_bytes() == Path(images[MODES[2]]).read_bytes()
-            print(name, "ok, tiny images", "identical" if same else "different", flush=True)
+            if not same:
+                raise ValueError(f"different executable bytes for {name}")
+            print(name, "ok, tiny images identical", flush=True)
             if name in heavy:
                 count = heavy[name]
                 trials = runtime(args, images, count, expected(name, count))

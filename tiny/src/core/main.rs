@@ -50,7 +50,7 @@ pub(crate) enum Expr<'a> {
     },
     Field(usize),
 }
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Fun<'a> {
     name: &'a str,
     owned: u64,
