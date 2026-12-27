@@ -41,20 +41,34 @@ joined with newlines in one namespace.
    the SSA storage. It finishes any outstanding type checks, patches
    calls and writes the executable.
 
-`demand` takes one root. For simple files it indexes heads by walking
-back from arrows and guards. It reads unary scalar signatures in place.
-Complex signatures, strings, braces, imports, exports and vertical bars
-take the grammar path. Token kinds determine which path to take. A word
-such as `import` in a comment has no effect. If checking leaves definitions
-unvisited or fails, the compiler validates any file that still needs a
-syntax check using the same tokens. Syntax errors take precedence over
-type errors. It skips type checking unused definitions.
+### Emitting values from the grammar
 
-Both modes still read reachable bodies from tokens. Strict SSA pays for
-both grammar validation and this second read. On syntax errors the parser
-can rebuild a full tree for diagnostics. If direct checking fails, `demand`
-can retry with the same index in `front-stream` mode for list and recursive
-reader fusion. Each invocation starts from source.
+Run `tiny-core grammar source.fn -o program` to try direct emission.
+The syntax parser and the native checker use the same expression loop.
+In `x + y * z` the loop reads the right operand of `+` through the end
+of the multiplication. The syntax parser adds a node to the tree. The
+native checker returns a value number and a type. It can open a block
+before reading the right side of `&` or `|` for short-circuit evaluation.
+
+The shared loop handles precedence and dispatches `if`. The native checker
+still reads operands, calls, guards and patterns. Each specialization
+reads its own body. The compiler needs the argument types and callback
+targets before it can choose instructions.
+
+Both `grammar` and `demand` try to index heads by walking back from arrows
+and guards. On a simple file they can start emitting without first building
+a syntax tree for the bodies. A zero in the first-specialization table
+identifies an unused definition. The syntax parser visits those definitions
+in one pass, skipping token ranges already checked. It checks literals
+and directional controls across the whole file. A failed type check
+triggers full syntax validation so the first syntax error takes priority.
+
+Complex signatures, imports, strings, braces, lambdas and some operator
+combinations still require a full syntax pass for the file. This includes
+all ten supported benchmark roots. As in `ssa`, the native checker then
+reads reachable bodies from tokens. Only `demand` can retry direct
+emission failures through `front-stream` for list and recursive reader
+fusion. It takes one root. Each invocation starts from source.
 
 ### What stays live
 
@@ -221,8 +235,9 @@ python3 tiny/lists.py "$stock" "$tiny"
 Here `../faun` is a separate checkout of main. The census prints the
 first failure for each root, with a caret at the reported byte offset.
 The output checks cover Fibonacci, Primes, Blur, Iterators, Jacobi-2D,
-Mandelbrot, Matmul, Quicksort, Spectral Norm and Varint. They use both modes, the checked-in
-answers and stock Faun. See [measurements](MEASUREMENTS.md).
+Mandelbrot, Matmul, Quicksort, Spectral Norm and Varint. They compare
+`ssa` and `demand` against the checked-in answers and stock Faun. Add
+`--grammar` to include the direct expression parser. See [measurements](MEASUREMENTS.md).
 
 An entry can read a decimal argument with
 `get`, `try_map(Nat.from_utf8)`, `ok_or` and print integer or fixed-point
@@ -511,10 +526,12 @@ the executable after stopping the timer. Each workload has two variants
 with the same executable behavior. The second adds a checked signature
 to each `p` function in the balanced call graph. Use `--callbacks` to
 exercise 8,191 specializations of one function, each called twice.
-The harness prints rates
-with and without counting the extra lines. Both variants must also pass in strict
-`ssa` mode. To repeat the static compiler measurements,
-use the same Rust flags for each revision.
+The harness prints rates with and without counting the extra lines.
+Use `--grammar --baseline /path/to/older/tiny-core` to compare direct
+emission against the older strict and demand schedules. Add `--unused 1`
+for one unreachable function, or `--unused` for roughly half unused.
+Both variants must also pass in strict `ssa` mode. To repeat the static
+compiler measurements, use the same Rust flags for each revision.
 
 ```sh
 cargo rustc --release --locked -p faun-tiny --bin tiny-core -- \

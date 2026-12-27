@@ -1,5 +1,112 @@
 # Native benchmark measurements
 
+## Direct emission from the expression grammar
+
+At `4fe0a6733`, `grammar` compiles the same **10 of 81** unchanged
+benchmark roots as strict SSA at `670239021`. The ten executables were
+byte-identical and the 71 diagnostics matched. All three schedules passed
+192 output checks each against stock Faun at `8035d5461`. Grammar counts
+matched on all 404 files. The Rust suites passed 64 tests. On 4,726
+generated inputs, the new schedule matched the previous strict build on
+1,266 images and 3,460 errors, including the byte offsets.
+
+The native compiler grew from 8,628 to **8,714 physical lines**, including
+tests, assembly and build machinery. The shared syntax crate grew by 136
+lines, including 25 lines of tests. The release binary grew from 2,577,456
+to 2,589,336 bytes.
+
+### Cold compilation
+
+The comparison uses the previous release builds of `ssa` and `demand`
+and the new `grammar` schedule. The table gives thousands of physical
+lines per second from median wall time. The harness shuffled schedules
+on one CPU, with a fresh process, source path and output path per trial.
+It ran every executable and compared its bytes across all three schedules.
+There were 37 trials per scalar and tree case and 27 for callbacks.
+All builds used Rust 1.99.1 with the locked release profile.
+
+| All functions used | Strict SSA | Demand | Grammar |
+| --- | ---: | ---: | ---: |
+| Scalar inferred | 448 | 592 | 593 |
+| Scalar declared | 857 | 1,167 | 1,138 |
+| Tree inferred | 660 | 863 | 827 |
+| Tree declared | 821 | 1,191 | 1,075 |
+| Callbacks inferred | 341 | 442 | 416 |
+| Callbacks declared | 419 | 655 | 582 |
+
+Excluding signature lines, the declared cases reached 569k, 717k and
+388k body lines/s in `grammar`. It took 18–28% less time than strict SSA.
+The old demand schedule already skipped the initial syntax pass for
+these inputs. With every function used, the new schedule was within 1%
+on inferred scalar and took 3–13% longer on the other five cases.
+
+### Unused functions
+
+Adding one unused definition previously sent the whole file through
+the syntax parser after code generation. The specialization table already
+records which definitions were reached. The parser now skips those ranges
+and reads the unused definitions in one pass. These are median milliseconds
+over 27 trials. The last two columns use a separate workload with one
+unused definition per original line before the entry point.
+
+| Case | One, strict | One, demand | One, grammar | Many, demand | Many, grammar |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Scalar inferred | 18.23 | 16.35 | 12.88 | 21.88 | 20.31 |
+| Scalar declared | 21.82 | 20.12 | 17.82 | 32.14 | 26.22 |
+| Tree inferred | 23.54 | 22.56 | 17.52 | 34.18 | 31.95 |
+| Tree declared | 31.85 | 31.08 | 20.24 | 51.53 | 43.47 |
+
+To isolate the parser change, a control build kept the new validation
+and range skipping but restored the two older expression parsers. Over
+27 interleaved trials, the shared parser took 4–6% less time than the
+control with every function used. With one unused function the difference
+ranged from 3% faster to 10% slower. The large win on unused definitions
+comes from skipping work. Sharing precedence rules gave no consistent
+speedup across workloads.
+
+A single unused definition with a local binding, `f(x) -> (y = x + 1 y)`,
+sent the whole file back through the full parser. In 21 trials the new
+schedule took 4% less to 16% more time than strict SSA. The next useful
+experiment is to choose how to parse each definition independently.
+That would let a simple recursive function use direct emission even when
+another function in the same file contains a block or a lambda.
+
+### Real files
+
+All ten native benchmarks still build a temporary tree during indexing.
+For example, the callback in Fibonacci's entry point makes the whole file
+take that path. Strict SSA and grammar then both read the recursive body
+again. An allocation probe counted 992 requests in strict SSA and 1,022
+in grammar across the ten programs. Peak live heap was nearly identical
+on the synthetic workloads as well. On inferred scalar, grammar made 83
+requests and strict SSA made 93. Both peaked at 4.01 MB.
+
+Across 41 interleaved trials, the median of per-program median build
+times was 2.22 ms for the previous strict build, 2.25 ms for the previous
+demand build and 2.25 ms for grammar. New strict SSA and demand both
+took 2.29 ms. A separate 11-trial run including stock gave 65.69 ms for
+stock, 2.44 ms for old strict SSA, 2.56 ms for old demand and 2.68 ms for
+grammar. The generated programs still ran slower than stock on Blur
+(13.9×), Matmul (7.5×), Jacobi-2D (3.8×) and Spectral Norm (1.7×) at
+the default check sizes.
+
+### Repeating the comparison
+
+Build each revision with `cargo build --release --locked -p faun-tiny
+--bin tiny-core` and save the older executable as `$base`. Build stock
+separately from main. These commands use the checkout of benchmarks at
+`88f7d1bce`.
+
+```sh
+tiny=target/release/tiny-core
+stock=../faun/target/release/faun
+python3 tiny/throughput.py "$tiny" /tmp/all.csv --baseline "$base" --grammar --runs 37
+python3 tiny/throughput.py "$tiny" /tmp/one.csv --baseline "$base" --grammar --unused 1
+python3 tiny/throughput.py "$tiny" /tmp/many.csv --baseline "$base" --grammar --unused
+python3 tiny/throughput.py "$tiny" /tmp/apply.csv --baseline "$base" --grammar --callbacks
+python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --baseline "$base" --grammar --runs 11
+```
+
 ## Reusing syntax, flat blocks and callback specializations
 
 The comparison is from `dc3e00a01` to `49b3d3954` using Rust 1.99.1,
