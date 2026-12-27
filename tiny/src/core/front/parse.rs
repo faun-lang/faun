@@ -53,9 +53,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     pub(super) fn clauses(&mut self, d: Def) -> Option<Value> {
         if self.frame.id == 0 {
             let v = self.entry()?;
-            return (d.second == 0 && self.frame.at == d.end).then_some(v);
+            return (d.second() == 0 && self.frame.at == d.end()).then_some(v);
         }
-        if DIRECT && self.frame.file.tokens[d.start].kind == Bar {
+        if DIRECT && self.frame.file.tokens[d.start()].kind == Bar {
             self.frame.at -= 1;
             self.params(0)?;
             self.take(Bar)?;
@@ -66,19 +66,19 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 }
             }
             let body = self.expr(0, 128)?;
-            return (self.frame.at == d.end).then_some(body);
+            return (self.frame.at == d.end()).then_some(body);
         }
-        if self.frame.file.tokens[d.start].kind != Ident {
+        if self.frame.file.tokens[d.start()].kind != Ident {
             return None;
         }
         if DIRECT && d.matched {
-            return self.matching(d.end, u64::MAX);
+            return self.matching(d.end(), u64::MAX);
         }
-        if d.second != 0 {
+        if d.second() != 0 {
             return self.case(d, self.frame.file.data?);
         }
         self.params(0)?;
-        self.body(d.end, 128)
+        self.body(d.end(), 128)
     }
 
     fn params(&mut self, start: usize) -> Option<()> {
@@ -222,8 +222,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 return None;
             }
         }
-        let first = (d.start + 2, d.second);
-        let second = (d.second + 2, d.end);
+        let first = (d.start() + 2, d.second());
+        let second = (d.second() + 2, d.end());
         let node_first = self.frame.file.tokens[first.0].text(self.frame.file.source) == data.node;
         let (present, absent) = if node_first {
             (first, second)
@@ -234,9 +234,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if DIRECT {
             lower::unpack(&mut self.ssa, data.fields);
         }
-        let (node, t) = self.arm(present, d.second, data, true)?;
+        let (node, t) = self.arm(present, d.second(), data, true)?;
         let no = self.start();
-        let (empty, u) = self.arm(absent, d.second, data, false)?;
+        let (empty, u) = self.arm(absent, d.second(), data, false)?;
         if DIRECT {
             return self.join(0, yes, (node, t), no, (empty, u));
         }
@@ -562,10 +562,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     // at run time, as consecutive arguments in the callback's position.
     fn lambda(&mut self, values: &mut Vec<usize>) -> Option<Arg> {
         let file = self.frame.file;
-        let id = file.defs.iter().rposition(|d| d.start == self.frame.at)?;
+        let id = file.defs.iter().rposition(|d| d.start() == self.frame.at)?;
         let d = file.defs[id];
         let def = file.base + id;
-        let tokens = &file.tokens[d.start + 1..d.end];
+        let tokens = &file.tokens[d.start() + 1..d.end()];
         let bar = tokens.iter().position(|t| t.kind == Bar)?;
         let mut env = vec![];
         for i in bar + 1..tokens.len() {
@@ -591,7 +591,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 self.captures.insert(def, env);
             }
         }
-        self.frame.at = d.end;
+        self.frame.at = d.end();
         Some(Arg::Callback(def))
     }
 
@@ -625,12 +625,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             && receiver.is_none()
         {
             let v = self.expr(0, next)?;
-            if d.arity > 1 {
+            if d.arity() > 1 {
                 self.take(Comma)?;
             }
             return self.sequence_call(v, op, next);
         }
-        let arity = d.arity;
+        let arity = d.arity();
         if arity == 0 {
             return None;
         }
@@ -711,16 +711,16 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 .any(|b| matches!(b.end, crate::End::Branch(_, _, 0)))
         {
             let (file, d) = self.definition(def);
-            let lambda = file.tokens[d.start].kind == Bar;
-            if d.end - d.start <= 32
+            let lambda = file.tokens[d.start()].kind == Bar;
+            if d.end() - d.start() <= 32
                 && (lambda
-                    || d.signature != 0 && file.tokens[d.start + 2 * arity + 2].kind == Arrow)
-                && !file.tokens[d.start..d.end]
+                    || d.signature != 0 && file.tokens[d.start() + 2 * arity + 2].kind == Arrow)
+                && !file.tokens[d.start()..d.end()]
                     .iter()
                     .any(|t| t.kind == Kind::KwReturn)
             {
                 let caller = self.frame;
-                let at = d.start + if lambda { 1 } else { 2 };
+                let at = d.start() + if lambda { 1 } else { 2 };
                 self.frame = super::Frame::new(file, at, id, self.locals.len(), 0);
                 let start = self.instances[id].args.start;
                 for (p, &slot) in values.iter().enumerate() {
@@ -731,7 +731,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     self.take(Bar)?;
                     self.expr(0, next)?
                 } else {
-                    self.body(d.end, next)?
+                    self.body(d.end(), next)?
                 };
                 self.depth -= 1;
                 self.locals.truncate(self.frame.base);
@@ -918,7 +918,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             if DIRECT
                 && ty == DATA
                 && v >= self.frame.arity
-                && self.definition(self.instances[self.frame.id].def).1.second == 0
+                && self
+                    .definition(self.instances[self.frame.id].def)
+                    .1
+                    .second()
+                    == 0
             {
                 child = Some((start, self.frame.at, v));
             }

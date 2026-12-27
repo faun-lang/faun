@@ -36,11 +36,26 @@ pub(crate) struct Index<'a> {
 pub(crate) struct Def {
     pub(crate) matched: bool,
     pub(crate) op: Option<crate::facts::Op>,
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) arity: usize,
-    pub(crate) second: usize,  // second constructor clause, or zero
+    start: u32,
+    end: u32,
+    arity: u16,
+    second: u32,               // second constructor clause, or zero
     pub(crate) signature: u32, // signature index plus one, or zero
+}
+
+impl Def {
+    pub(crate) const fn start(self) -> usize {
+        self.start as usize
+    }
+    pub(crate) const fn end(self) -> usize {
+        self.end as usize
+    }
+    pub(crate) const fn second(self) -> usize {
+        self.second as usize
+    }
+    pub(crate) const fn arity(self) -> usize {
+        self.arity as usize
+    }
 }
 
 // A file with more than simple heads can use the full parser.
@@ -89,7 +104,7 @@ pub(crate) fn index(
 
 // Walk back over the parameter list, including constructor patterns.
 fn head(tokens: &[Token], guard: bool) -> Option<Def> {
-    let mut arity = 1;
+    let mut arity = 1u16;
     let mut depth = 0;
     for (i, token) in tokens.iter().enumerate().rev() {
         match token.kind {
@@ -104,12 +119,12 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
                 }
                 (tokens[i + 1].kind != RParen).then_some(())?;
                 return matches!(tokens[start].kind, Ident | EffectIdent).then_some(Def {
-                    start,
+                    start: start.try_into().ok()?,
                     arity,
                     ..Def::default()
                 });
             }
-            Comma if depth == 1 && tokens[i + 1].kind != RParen => arity += 1,
+            Comma if depth == 1 && tokens[i + 1].kind != RParen => arity = arity.checked_add(1)?,
             CallParen | faun_syntax::lex::Kind::LParen if depth > 1 => depth -= 1,
             Ident | TypeIdent | Wild | Comma if depth > 0 => {}
             _ => break,
@@ -137,8 +152,13 @@ impl<'a> Index<'a> {
             validated: true,
             ..Self::default()
         };
-        file.names.reserve(module.items.len());
-        file.defs.reserve(module.items.len());
+        let count = module
+            .items
+            .iter()
+            .filter(|item| matches!(item, Item::Clause(_)))
+            .count();
+        file.names.reserve(count);
+        file.defs.reserve(count);
         let mut continues = false;
         let mut cursor = 0;
         let mut items = module.items.iter();
@@ -206,20 +226,20 @@ impl<'a> Index<'a> {
                 && let Some(&p) = module.tree[clause.patterns].first()
                 && matches!(module.tree[p], Pattern::List { .. })
                 && let Some(def) = file.defs.last_mut()
-                && file.tokens[def.start].start == clause.span.start
+                && file.tokens[def.start()].start == clause.span.start
             {
                 def.op = sequence::operation(source, &module.tree, sig, clause, items.as_slice());
             }
         }
         if source.contains('|') {
-            file.callbacks(module);
+            file.callbacks(module).ok_or("too many lambda parameters")?;
         }
         Ok(file)
     }
 
     // A closed lambda passed as an argument can use the function work queue.
     // Index its validated span so specialization needs no delimiter scan.
-    fn callbacks(&mut self, module: &Module) {
+    fn callbacks(&mut self, module: &Module) -> Option<()> {
         let tree = &module.tree;
         let mut stack = Vec::new();
         for item in &module.items {
@@ -231,16 +251,17 @@ impl<'a> Index<'a> {
             tree.for_each_child(id, |child| stack.push(child));
             if let ExprKind::Lambda(params, _) = tree[id].kind {
                 let span = tree[id].span;
-                self.lambda(span.start, span.end, params.len());
+                self.lambda(span.start, span.end, params.len().try_into().ok()?);
             }
         }
+        Some(())
     }
 
-    fn lambda(&mut self, start: u32, end: u32, arity: usize) {
+    fn lambda(&mut self, start: u32, end: u32, arity: u16) {
         let at = |byte| self.tokens.partition_point(|t| t.start < byte);
         self.defs.push(Def {
-            start: at(start),
-            end: at(end),
+            start: at(start).try_into().unwrap(),
+            end: at(end).try_into().unwrap(),
             arity,
             ..Def::default()
         });
@@ -253,7 +274,7 @@ impl<'a> Index<'a> {
         let def = Def {
             matched: entry.matched,
             arity: entry.arity.into(),
-            end: tokens.len() - 1,
+            end: (tokens.len() - 1).try_into().ok()?,
             ..Def::default()
         };
         let mut file = Self {
@@ -312,9 +333,13 @@ impl<'a> Index<'a> {
                     ),
                     _ => false,
                 }),
-            start: token_at(clause.span.start),
-            end: token_at(clause.span.end),
-            arity: clause.patterns.len(),
+            start: token_at(clause.span.start).try_into().unwrap(),
+            end: token_at(clause.span.end).try_into().unwrap(),
+            arity: clause
+                .patterns
+                .len()
+                .try_into()
+                .map_err(|_| "too many parameters")?,
             ..Def::default()
         };
         self.declare(d, signature, continues)?;
@@ -335,13 +360,13 @@ impl<'a> Index<'a> {
         continues: bool,
     ) -> Result<(), String> {
         if !self.validated {
-            d.end = self.tokens.len() - 1;
+            d.end = (self.tokens.len() - 1).try_into().unwrap();
         }
-        let name = self.tokens[d.start].text(self.source);
-        let first = signature.unwrap_or(d.start);
+        let name = self.tokens[d.start()].text(self.source);
+        let first = signature.unwrap_or(d.start());
         if let Some(prev) = self.defs.last_mut() {
-            if self.tokens[prev.start].text(self.source) == name {
-                let case = self.tokens[prev.start + 2].kind == TypeIdent;
+            if self.tokens[prev.start()].text(self.source) == name {
+                let case = self.tokens[prev.start() + 2].kind == TypeIdent;
                 if signature.is_some()
                     || prev.arity != d.arity
                     || !(continues || case && !self.validated && prev.second == 0)
@@ -355,13 +380,13 @@ impl<'a> Index<'a> {
                 return Ok(());
             }
             if !self.validated {
-                prev.end = first;
+                prev.end = first.try_into().unwrap();
             }
         } else if !self.validated && first > 0 {
             self.data = Some(self.leading_type(first)?);
         }
         if let Some(start) = signature {
-            (start + 2 < d.start && self.tokens[start].text(self.source) == name)
+            (start + 2 < d.start() && self.tokens[start].text(self.source) == name)
                 .then_some(())
                 .ok_or_else(|| format!("signature does not match {name}"))?;
             self.signatures.push((start, OnceCell::new()));

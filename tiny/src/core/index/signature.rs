@@ -40,9 +40,9 @@ impl Index<'_> {
     }
 
     fn read(&self, start: usize, d: Def) -> Option<Signature> {
-        if let [a, arrow, b] = self.tokens[start + 2..d.start]
+        if let [a, arrow, b] = self.tokens[start + 2..d.start()]
             && arrow.kind == Kind::Arrow
-            && d.arity == 1
+            && d.arity() == 1
             && a.kind == Kind::TypeIdent
             && b.kind == Kind::TypeIdent
         {
@@ -51,12 +51,12 @@ impl Index<'_> {
                 result: Type::Data(self.scalar(b.text(self.source))?),
             });
         }
-        let text = self.text(start, d.start);
+        let text = self.text(start, d.start());
         let ast = faun_syntax::parse(text).ok()?;
         let [Item::Signature(sig)] = ast.items[..] else {
             return None;
         };
-        (sig.ty.parameters.len() == d.arity).then_some(())?;
+        (sig.ty.parameters.len() == d.arity()).then_some(())?;
         self.types(text, &ast.tree, sig)
     }
 

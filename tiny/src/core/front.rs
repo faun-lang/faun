@@ -155,7 +155,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             .unwrap_or("invalid or unsupported expression");
         let name = self.instances.get(f.id).map_or("main!", |instance| {
             let (file, d) = self.definition(instance.def);
-            file.tokens[d.start].text(file.source)
+            file.tokens[d.start()].text(file.source)
         });
         format!("{reason} in {name} at byte {offset}")
     }
@@ -243,10 +243,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     fn register(&mut self, id: usize, def: usize, args: &[Arg]) -> Option<Value> {
         let (file, d) = self.definition(def);
-        if d.arity != args.len() + usize::from(id == 0) {
+        if d.arity() != args.len() + usize::from(id == 0) {
             return self.types.fail(format!(
                 "invalid call to {}",
-                file.tokens[d.start].text(file.source)
+                file.tokens[d.start()].text(file.source)
             ));
         }
         let result = if id == 0 { INT } else { self.types.fresh() };
@@ -410,7 +410,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             .map(|&a| self.slots(a))
             .sum::<usize>()
             + self.slots(Arg::Callback(inst.def));
-        self.frame = Frame::new(file, d.start + 2, id, self.locals.len(), arity);
+        self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
         if DIRECT {
             self.pairs.clear();
             self.bounds.clear();
@@ -424,7 +424,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if DIRECT {
             let pattern = file
                 .data
-                .filter(|_| d.second != 0)
+                .filter(|_| d.second() != 0)
                 .map(|t| (t.mask, t.fields));
             let end = if let Some(((a, _), (b, _))) = self.split((body, ty)) {
                 self.hint(id, (body, ty))?;
