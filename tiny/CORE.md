@@ -15,46 +15,46 @@ echo $?
 ```
 
 Building tiny-core uses the workspace syntax crate and GNU `as` and
-`objcopy` for the heap helpers. Compiling a Faun file needs a fresh
+`objcopy` for the heap and host helpers. Compiling a Faun file needs a fresh
 output path. The compiler writes the executable directly.
 The earlier Hello World tools are separate binaries.
 
 ## Parsing on demand
 
-Use `demand` for one root and its imports.
+Use `ssa` to require full syntax checking and direct SSA emission.
+It accepts one root with explicit sibling imports or multiple inputs
+joined with newlines in one namespace.
 
-1. The Faun lexer produces 12-byte tokens. Each file gets an index of
-   clause heads, signature ranges and body ranges. The index walks back
-   from arrows and guards, so newlines have no special meaning. Once all
-   files have an index, the loader links explicit sibling imports.
-2. Starting at `main!`, a call reserves a result type and queues a body
-   for each new combination of definition, argument types and named
-   callback targets. Recursive calls can use the result before it is known.
-3. The expression parser checks types and builds SSA blocks as it reads
-   tokens. Branches pass their results to a join. Two constructor clauses
-   can unpack a recursive value. Repeated identical child expressions can
-   share a result with a retained reference.
+1. The Faun parser returns a validated module and its original 12-byte
+   tokens. The index records clause and signature ranges from source spans.
+   After indexing, the compiler drops the syntax tree. The loader links
+   imports after indexing every file so functions can refer to each other.
+2. Starting at `main!`, each new combination of definition, argument types
+   and named callbacks gets a result type and a place in the work queue.
+   Recursive calls can use the result before its type is known.
+3. The checker reads the tokens of each reachable body and emits SSA.
+   A failed guard can continue into the next clause, which binds its own
+   names to the same arguments. Branches pass values to a join.
 4. The compiler emits each function into a private ELF image and reuses
-   the SSA storage. It checks syntax in unused ranges without inferring
-   their types. After all checks succeed it patches calls and writes the
-   executable.
+   the SSA storage. It finishes any outstanding type checks, patches
+   calls and writes the executable.
 
-Use `ssa` to require this path. It also accepts multiple inputs joined
-with newlines in one namespace. If direct checking fails, `demand`
-discards its partial image and retries with the same index and parser
-in `front-stream` mode. This lets the compiler use callee summaries for
-list and recursive reader fusion. A late retry can cost time. Each
-invocation starts from source.
+`demand` takes one root. For simple files it indexes heads by walking
+back from arrows and guards, skipping the full syntax tree. Files with
+strings, bindings or more complex declarations can use the full parser.
+Unused definitions get syntax checks even when the compiler skips their
+types. If direct checking fails, `demand` can retry with the same index in
+`front-stream` mode for list and recursive reader fusion. Each invocation
+starts from source.
 
 ### Supported programs
 
-The `parse` benchmark runs the full Faun grammar. The tiny compiler
-uses that parser for module directives, the recursive type declaration,
-complex signatures, unused ranges and syntax diagnostics. Its own
-expression parser accepts a subset.
+`syntax` runs the same grammar as `ssa` and prints each path, token count
+including EOF and top-level item count. Use it to distinguish grammar
+coverage from support for compiling the reachable code.
 
 The direct path supports named functions and callbacks, concrete pure
-signatures, guards, decimal integers, Booleans, arithmetic with `+`,
+signatures, local bindings, guards, decimal integers, Booleans, arithmetic with `+`,
 `-` and `*`, comparisons, short-circuit `&` and `|`, parentheses, calls
 and `if … then … else …`. The entry can read `h.args!().size()` and
 exit with `h.exit!(U8.wrap(expression))` or a literal byte. Machine
@@ -65,6 +65,39 @@ integer or recursive fields. Direct checking supports two-clause matches
 on the first parameter. List pipelines and some recursive readers need
 callee summaries. General packages, effects, escaping lambdas and
 general patterns still require the stock compiler.
+
+### Unchanged benchmark programs
+
+With a checkout of [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks)
+beside this repository, run the following from the Faun root.
+
+```sh
+cargo build --release --locked -p faun-tiny --bin tiny-core
+cargo build --release --locked -p faun --bin faun
+tiny=target/release/tiny-core
+"$tiny" syntax ../benchmarks/programs/*/main.fn
+"$tiny" ssa ../benchmarks/programs/primes/main.fn -o "$out/primes"
+"$out/primes" 1000
+python3 tiny/benchmarks.py target/release/faun "$tiny" ../benchmarks --full
+```
+
+The test compares Fibonacci and Primes with the checked-in answers and
+stock Faun. Both read a decimal command-line argument in `host.run!`
+and print an interpolated string. The prototype lowers a callback taking
+`{args}` with a final string literal. It supports the
+`get`, `try_map(Nat.from_utf8)`, `ok_or` chain and prints integer
+interpolations and UTF-8 text in order.
+
+For a pure unsigned recurrence whose step combines earlier values with
+wrapping arithmetic, the emitter can keep a bounded window of results
+in registers. Other functions use the ordinary call sequence.
+
+`List.repeat` with a Boolean value allocates a byte per element until
+process exit. Reads support `size`, `get` compared with `Ok` and `count`
+with an identity predicate. A backward check of live SSA values allows
+`set` to update the same storage when the original list has no later use
+on that path. The compiler rejects updates that need a copy. The check
+tracks list bindings in the first 128 SSA slots of a function.
 
 ### Workers and measurement
 
@@ -275,8 +308,9 @@ the sharing rewrite. SSA ownership analysis remains active.
 
 A signature immediately before a definition can specify concrete inputs,
 a result and pure callback types. See [typed.fn](stream/typed.fn). The
-supported types are `Bool`, `Nat`, `Int` and the local recursive type. Both
-integer names use the same wrapping machine representation. This subset
+supported types are `Bool`, `Nat`, `Int`, `U64`, `List(Bool)` and the local
+recursive type. `U64` uses unsigned comparisons. `Nat` and `Int` share
+the same signed machine representation. This subset
 does not implement generic constraints or effect signatures.
 
 The checker reserves the result variable and function number before

@@ -19,6 +19,10 @@ pub(crate) enum Bin {
     Le,
     Gt,
     Ge,
+    Ult,
+    Ugt,
+    Ule,
+    Uge,
 }
 
 #[derive(Debug)]
@@ -111,28 +115,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let mode = args
         .next()
-        .ok_or("expected demand, ssa, front-ssa, front-stream or parse")?;
+        .ok_or("expected demand, ssa, front-ssa, front-stream, syntax or parse")?;
     let jobs = env::var("TINY_JOBS").map_or(Ok(1), |v| v.parse::<usize>())?;
     if !(1..=64).contains(&jobs) {
         return Err("TINY_JOBS must be 1..64".into());
     }
     let paths: Vec<_> = args.collect();
-    if mode == "parse" {
-        let files = read(&paths)?;
-        for i in 0..=20 {
-            let start = Instant::now();
-            let counts = parallel::map(&files, jobs, |text| {
-                faun_syntax::parse(text)
-                    .map(|m| m.items.len())
-                    .map_err(|_| "invalid syntax")
-            });
-            let count = counts.into_iter().sum::<Result<usize, _>>()?;
-            let elapsed = start.elapsed();
-            if i > 0 {
-                println!("{jobs},{i},{},{}", elapsed.as_nanos(), count);
-            }
+    if mode == "syntax" {
+        for path in paths {
+            let text = fs::read_to_string(&path)?;
+            let (module, tokens) = modules::syntax(path.as_ref(), &text)?;
+            println!("{path} {} {}", tokens.len(), module.items.len());
         }
         return Ok(());
+    }
+    if mode == "parse" {
+        return parse_bench(&paths, jobs);
     }
     let [inputs @ .., flag, path] = paths.as_slice() else {
         return Err("expected SOURCES -o OUTPUT".into());
@@ -141,6 +139,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("expected a mode and SOURCES -o OUTPUT".into());
     }
     build(inputs, path, jobs, &mode)
+}
+
+fn parse_bench(paths: &[String], jobs: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let files = read(paths)?;
+    for i in 0..=20 {
+        let start = Instant::now();
+        let counts = parallel::map(&files, jobs, |text| {
+            faun_syntax::parse(text)
+                .map(|m| m.items.len())
+                .map_err(|_| "invalid syntax")
+        });
+        let count = counts.into_iter().sum::<Result<usize, _>>()?;
+        let elapsed = start.elapsed();
+        if i > 0 {
+            println!("{jobs},{i},{},{}", elapsed.as_nanos(), count);
+        }
+    }
+    Ok(())
 }
 
 fn build(
@@ -190,7 +206,7 @@ fn compile(
     mode: &str,
     start: Instant,
 ) -> Result<Output, String> {
-    let mut package = modules::load(root, text)?;
+    let mut package = modules::load(root, text, mode == "ssa")?;
     let files = package.index()?;
     let result = emit(&files, jobs, mode, start);
     drop(files);
@@ -244,7 +260,7 @@ mod tests {
         for (name, expected) in [("fixed", (0, 1)), ("varying", (1, 1)), ("empty", (0, 0))] {
             let path = format!("{}/stream/{name}.fn", env!("CARGO_MANIFEST_DIR"));
             let text = std::fs::read_to_string(&path).unwrap();
-            let mut package = modules::load(&path, &text).unwrap();
+            let mut package = modules::load(&path, &text, false).unwrap();
             let files = package.index().unwrap();
             let mut loads = (0, 0);
             let module = front::check::<false>(

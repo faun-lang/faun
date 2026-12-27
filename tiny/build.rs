@@ -1,15 +1,21 @@
-// Assemble the position-independent heap helpers once when building tiny-core.
+// Assemble the position-independent runtime helpers once when building tiny-core.
 // The resulting compiler still writes standalone executables without a linker.
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    for name in ["heap", "host"] {
+        assemble(name);
+    }
+}
+
+fn assemble(name: &str) {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let source = "src/core/heap.s";
+    let source = format!("src/core/{name}.s");
     println!("cargo:rerun-if-changed={source}");
-    let obj = out.join("heap.o");
+    let obj = out.join(format!("{name}.o"));
     assert!(
         Command::new("as")
-            .args(["--64", source, "-o"])
+            .args(["--64", &source, "-o"])
             .arg(&obj)
             .status()
             .unwrap()
@@ -19,7 +25,7 @@ fn main() {
         Command::new("objcopy")
             .args(["-O", "binary", "-j", ".text"])
             .arg(obj)
-            .arg(out.join("heap.bin"))
+            .arg(out.join(format!("{name}.bin")))
             .status()
             .unwrap()
             .success()

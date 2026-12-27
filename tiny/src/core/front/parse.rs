@@ -1,7 +1,11 @@
 //! Read a clause once per specialization. Values are SSA numbers during
 //! direct emission and expression indices when a caller needs a summary.
 use super::{Arg, BOOL, Bin, DATA, Data, Def, Expr, Front, INT, Value};
-use crate::{Inst, lower};
+use crate::{
+    Inst,
+    check::{FLAGS, U64},
+    lower,
+};
 use faun_syntax::lex::Kind::{
     self, Amp, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, EqEq, Ge, Gt, Ident, KwElse, KwIf,
     KwThen, LBracket, LParen, Le, Lt, Minus, Ne, Number, Plus, RParen, Star, TypeIdent, Wild,
@@ -56,7 +60,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return self.case(d, self.frame.file.data?);
         }
         self.params(0)?;
-        self.body(d.end)
+        self.body(d.end, 128)
     }
 
     fn params(&mut self, start: usize) -> Option<()> {
@@ -88,14 +92,20 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         Some(())
     }
 
-    fn body(&mut self, end: usize) -> Option<Value> {
-        self.take(RParen)?;
+    fn body(&mut self, end: usize, limit: u16) -> Option<Value> {
+        self.end_args()?;
         let result = if self.take(Arrow).is_some() {
             self.expr(0, if DIRECT { 128 } else { 512 })?
         } else {
-            self.branch(128)?
+            self.guards(limit, end)?
         };
         (self.frame.at == end).then_some(result)
+    }
+
+    pub(super) fn end_args(&mut self) -> Option<()> {
+        self.take(Comma);
+        self.take(RParen)?;
+        Some(())
     }
 
     pub(super) fn method(&mut self, kind: Kind, name: &str) -> Option<()> {
@@ -108,23 +118,36 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     fn entry(&mut self) -> Option<Value> {
         let host = self.take(Ident)?;
         self.frame.host = Some(host);
-        self.take(RParen)?;
+        self.end_args()?;
         self.take(Arrow)?;
-        let mut closing = 1;
+        let mut groups = 0;
         while self.take(LParen).is_some() {
-            closing += 1;
+            groups += 1;
         }
         (self.take(Ident)? == host).then_some(())?;
-        self.method(EffectIdent, "exit!")?;
-        let result = if let Some(n) = self.take(Number) {
-            (self.emit(Expr::Num(n.parse::<u8>().ok()?.into())), INT)
-        } else {
-            (self.take(TypeIdent)? == "U8").then_some(())?;
-            self.method(Ident, "wrap")?;
-            closing += 1;
-            self.expr(0, if DIRECT { 128 } else { 512 })?
+        self.take(Dot)?;
+        let method = self.take(EffectIdent)?;
+        self.take(CallParen)?;
+        let result = match method {
+            "run!" if DIRECT => {
+                self.run_host()?;
+                (self.emit(Expr::Num(0)), INT)
+            }
+            "exit!" if self.kind() == Number => {
+                let n = self.take(Number)?.parse::<u8>().ok()?;
+                (self.emit(Expr::Num(n.into())), INT)
+            }
+            "exit!" => {
+                (self.take(TypeIdent)? == "U8").then_some(())?;
+                self.method(Ident, "wrap")?;
+                let v = self.expr(0, if DIRECT { 128 } else { 512 })?;
+                self.end_args()?;
+                v
+            }
+            _ => return None,
         };
-        for _ in 0..closing {
+        self.end_args()?;
+        for _ in 0..groups {
             self.take(RParen)?;
         }
         Some(result)
@@ -190,11 +213,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 for i in 0..usize::from(data.fields) {
                     self.local(i, Arg::Data(data.field(i)), self.frame.arity + i)?;
                 }
-                self.take(RParen)?;
+                self.end_args()?;
             }
         }
         self.params(1)?;
-        self.body(end)
+        self.body(end, 128)
     }
 
     #[inline]
@@ -218,7 +241,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             LBracket => self.literal()?,
             LParen => {
                 self.frame.at += 1;
+                let base = self.locals.len();
+                if DIRECT {
+                    self.bindings(next)?;
+                }
                 let v = self.expr(0, next)?;
+                self.locals.truncate(base);
                 self.take(RParen)?;
                 v
             }
@@ -229,11 +257,15 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     pub(super) fn expr(&mut self, min: u8, limit: u16) -> Option<Value> {
         let next = limit.checked_sub(1)?;
         if self.kind() == KwIf && min == 0 {
-            return self.branch(next);
+            return self.guards(next, 0);
         }
         let mut v = self.atom(next)?;
         if self.kind() == Dot {
-            v = self.sequence(v, next)?;
+            v = if DIRECT && self.types.root(v.1) == FLAGS {
+                self.flags_method(v.0, next)?
+            } else {
+                self.sequence(v, next)?
+            };
         }
         let mut remaining = next.min(254);
         let mut comparison = false;
@@ -248,7 +280,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     return None;
                 }
                 let (b, t) = self.expr(prec + 1, next)?;
-                let ty = self.types.binary(op, v.1, t, self.data.is_some())?;
+                let (op, ty) = self.types.binary(op, v.1, t)?;
                 v = (self.emit(Expr::Binary(op, v.0, b)), ty);
             } else {
                 v = self.logical(v, prec, next)?;
@@ -263,16 +295,16 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     fn join(&mut self, test: usize, yes: usize, a: Value, no: usize, b: Value) -> Option<Value> {
-        self.types.unify(a.1, b.1)?;
+        let ty = self.types.common(a.1, b.1)?;
         let id = if DIRECT {
             self.ssa.join(test, yes, a.0, no, b.0)
         } else {
             self.add(Expr::If(test, a.0, b.0))
         };
-        Some((id, a.1))
+        Some((id, ty))
     }
 
-    fn branch(&mut self, limit: u16) -> Option<Value> {
+    fn guards(&mut self, limit: u16, end: usize) -> Option<Value> {
         let next = limit.checked_sub(1)?;
         self.take(KwIf)?;
         let (test, ty) = self.expr(1, next)?;
@@ -282,10 +314,18 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let a = self.expr(1, next)?;
         let no = self.start();
         let b = if self.kind() == KwIf {
-            self.branch(next)?
-        } else {
-            self.take(KwElse)?;
+            self.guards(next, end)?
+        } else if self.take(KwElse).is_some() {
             self.expr(1, next)?
+        } else if self.frame.at < end {
+            // The next clause binds its own names to the same parameters.
+            self.take(Ident)?;
+            self.take(CallParen)?;
+            self.locals.truncate(self.frame.base);
+            self.params(0)?;
+            self.body(end, next)?
+        } else {
+            return self.types.fail("missing else or final clause");
         };
         self.join(test, yes, a, no, b)
     }
@@ -312,7 +352,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if self.frame.element == Some(name) || self.frame.host == Some(name) {
             return None;
         }
-        if let Some(&(_, arg, v)) = self.locals[self.frame.base..].iter().find(|p| p.0 == name) {
+        if let Some(&(_, arg, v)) = self.locals[self.frame.base..]
+            .iter()
+            .rev()
+            .find(|p| p.0 == name)
+        {
             return Some((arg, v));
         }
         Some((Arg::Callback(*self.frame.file.names.get(name)?), 0))
@@ -320,6 +364,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     fn name(&mut self, next: u16) -> Option<Value> {
         let name = self.take(Ident)?;
+        if DIRECT && self.frame.id == 0 && name == "args" && self.frame.host.is_none() {
+            return self.arg_nat(next);
+        }
         if self.frame.host == Some(name) {
             self.method(EffectIdent, "args!")?;
             self.take(RParen)?;
@@ -340,6 +387,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     return self
                         .types
                         .fail("cannot capture an owned value in a list callback");
+                }
+                if DIRECT && self.types.root(t) == FLAGS {
+                    self.flags |= 1u128.checked_shl(u32::try_from(v).ok()?)?;
                 }
                 let e = if v < self.frame.arity {
                     Expr::Param(v)
@@ -384,7 +434,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
             &many
         };
-        self.take(RParen)?;
+        self.end_args()?;
         // Recursive consumers can fuse with their producers.
         if DIRECT
             && self.fuse
@@ -411,7 +461,23 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return Some((self.emit(Expr::Bool(tag == "True")), BOOL));
         }
         if tag == "List" {
-            return self.range(next);
+            return if DIRECT {
+                self.repeat_flags(next)
+            } else {
+                self.range(next)
+            };
+        }
+        if DIRECT && tag == "Ok" {
+            self.take(CallParen)?;
+            let v = self.typed(BOOL, next)?;
+            self.end_args()?;
+            return Some((v, crate::check::FOUND));
+        }
+        if tag == "U64" {
+            self.method(Ident, "wrap")?;
+            let v = self.typed(INT, next)?;
+            self.end_args()?;
+            return Some((v, U64));
         }
         let data = self.frame.file.data?;
         if tag == data.empty {
@@ -451,7 +517,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
             fields.push(v);
         }
-        self.take(RParen)?;
+        self.end_args()?;
         Some((self.emit(Expr::Node(fields, data.mask)), DATA))
     }
     // Constructor arguments are pure. Share identical computed children.

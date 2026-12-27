@@ -1,0 +1,157 @@
+# Linux x86-64. Ordinary calls save live registers. r15 points to argc.
+.intel_syntax noprefix
+.text
+table:
+  .long arg_nat-table, print_nat-table, print_int-table, print_text-table
+  .long repeat_bool-table, set_bool-table, get_bool-table, count_true-table
+
+# A leading plus is allowed. An absent or malformed argument uses the default.
+arg_nat:
+  cmp rdi, [r15]
+  jae fallback
+  mov rdi, [r15+8+rdi*8]
+  cmp byte ptr [rdi], '+'
+  jne digits
+  inc rdi
+digits:
+  xor eax, eax
+1:
+  movzx edx, byte ptr [rdi]
+  sub edx, '0'
+  cmp edx, 9
+  ja fallback
+  imul rax, rax, 10
+  add rax, rdx
+  inc rdi
+  cmp byte ptr [rdi], 0
+  jne 1b
+  ret
+fallback:
+  mov rax, rsi
+  ret
+
+print_nat:
+  xor r8d, r8d
+  jmp decimal
+print_int:
+  mov r8, rdi
+  test rdi, rdi
+  jns decimal
+  neg rdi
+decimal:
+  mov rax, rdi
+  mov rsi, rsp
+  mov ecx, 10
+1:
+  xor edx, edx
+  div rcx
+  add dl, '0'
+  dec rsi
+  mov [rsi], dl
+  test rax, rax
+  jnz 1b
+  test r8, r8
+  jns 2f
+  dec rsi
+  mov byte ptr [rsi], '-'
+2:
+  mov rdx, rsp
+  sub rdx, rsi
+  jmp write_all
+
+# Skip the literal's word count. The second argument counts UTF-8 bytes.
+print_text:
+  mov rdx, rsi
+  lea rsi, [rdi+8]
+  test rdx, rdx
+  jnz write_all
+  xor eax, eax
+  ret
+
+write_all:
+  mov eax, 1
+  mov edi, 1
+  syscall
+  cmp rax, -4
+  je write_all
+  test rax, rax
+  jle failed
+  add rsi, rax
+  sub rdx, rax
+  jnz write_all
+  xor eax, eax
+  ret
+failed:
+  mov edi, 1
+  mov eax, 60
+  syscall
+
+# Boolean lists keep their length in the first word and one byte per value.
+repeat_bool:
+  mov r12, rdi
+  mov r13, rsi
+  add rsi, 8
+  jc failed
+  mov eax, 9
+  xor edi, edi
+  mov edx, 3
+  mov r10d, 0x22
+  mov r8, -1
+  xor r9d, r9d
+  syscall
+  test rax, rax
+  js failed
+  # Large strided writes spend less time translating addresses on huge pages.
+  mov rdi, rax
+  mov eax, 28
+  mov edx, 14  # madvise(MADV_HUGEPAGE), optional
+  syscall
+  mov [rdi], r13
+  mov rax, r12
+  mov r12, rdi
+  add rdi, 8
+  mov rcx, r13
+  rep stosb
+  mov rax, r12
+  ret
+set_bool:
+  mov rax, rdi
+  cmp rsi, [rdi]
+  jae 1f
+  mov [rdi+rsi+8], dl
+1:
+  ret
+get_bool:
+  mov rax, -1
+  cmp rsi, [rdi]
+  jae 1f
+  movzx eax, byte ptr [rdi+rsi+8]
+1:
+  ret
+count_true:
+  mov rcx, [rdi]
+  # Sum 16 flags at a time as distances from zero.
+  pxor xmm0, xmm0
+  pxor xmm2, xmm2
+  cmp rcx, 16
+  jb 2f
+1:
+  movdqu xmm1, [rdi+8]
+  psadbw xmm1, xmm2
+  paddq xmm0, xmm1
+  add rdi, 16
+  sub rcx, 16
+  cmp rcx, 16
+  jae 1b
+2:
+  movhlps xmm1, xmm0
+  paddq xmm0, xmm1
+  movq rax, xmm0
+  jrcxz 2f
+1:
+  movzx edx, byte ptr [rdi+rcx+7]
+  add rax, rdx
+  dec rcx
+  jnz 1b
+2:
+  ret

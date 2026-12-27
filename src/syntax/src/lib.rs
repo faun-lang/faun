@@ -72,11 +72,20 @@ use faun_diagnostics::syntax::tokens::source_too_large;
 ///
 /// Returns the errors [`parse_lenient`] finds, if it finds any.
 pub fn parse(source: &str) -> Result<Module, Vec<SyntaxError>> {
-    let (module, errors) = recovered(parse_file(source));
-    if errors.is_empty() {
-        Ok(module)
-    } else {
-        Err(errors)
+    parse_with_tokens(source).map(|(module, _)| module)
+}
+
+/// Parses a file and returns the tokens that describe the same source spans.
+///
+/// # Errors
+///
+/// Returns the same syntax errors as [`parse`].
+pub fn parse_with_tokens(source: &str) -> Result<(Module, Vec<lex::Token>), Vec<SyntaxError>> {
+    match parse_file(source) {
+        Ok(file) if file.errors.is_empty() && file.discarded.is_empty() => {
+            Ok((file.module, file.tokens))
+        }
+        file => Err(recovered(file).1),
     }
 }
 

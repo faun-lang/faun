@@ -1,11 +1,23 @@
 //! Private calling convention: first five arguments in registers, result in rax, argc at [r15].
 //! Each value gets its own register or frame slot. The caller saves live registers.
 
+mod carry;
+
 use crate::elf::{BASE, HEADERS, headers};
 use crate::{Bin, End, Inst, Ssa};
 
 const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
+
+// Call targets reserved for the entries in host.s, in table order.
+pub(crate) const ARG_NAT: usize = usize::MAX - 7;
+pub(crate) const PRINT_NAT: usize = ARG_NAT + 1;
+pub(crate) const PRINT_INT: usize = ARG_NAT + 2;
+pub(crate) const PRINT_TEXT: usize = ARG_NAT + 3;
+pub(crate) const REPEAT: usize = ARG_NAT + 4;
+pub(crate) const SET: usize = ARG_NAT + 5;
+pub(crate) const GET: usize = ARG_NAT + 6;
+pub(crate) const COUNT: usize = ARG_NAT + 7;
 
 pub(crate) fn emit(functions: &[Ssa], entry: usize) -> Vec<u8> {
     let mut code = Code::new(entry);
@@ -37,6 +49,14 @@ fn patch(out: &mut [u8], at: usize, target: usize) {
     out[at..at + 4].copy_from_slice(&delta.to_le_bytes()[..4]);
 }
 
+fn offset(table: &[u8], index: usize) -> usize {
+    let start = 4 * index;
+    usize::try_from(u32::from_le_bytes(
+        table[start..start + 4].try_into().unwrap(),
+    ))
+    .unwrap()
+}
+
 fn field_offset(index: usize) -> u8 {
     u8::try_from(8 + 8 * index).unwrap()
 }
@@ -66,6 +86,9 @@ impl Code {
             self.starts.resize(id + 1, 0);
         }
         self.starts[id] = self.out.len();
+        if f.arity == 1 && self.carry(id, f).is_some() {
+            return;
+        }
         let limit = self.analyze(id, f);
         self.function(id, f, 0, limit);
         for (at, target) in self.links.drain(..) {
@@ -79,19 +102,26 @@ impl Code {
     }
 
     pub(crate) fn finish(mut self) -> Vec<u8> {
+        let mut host = None;
         for (at, target) in self.calls {
-            patch(&mut self.out, at, self.starts[target]);
+            let address = if target < ARG_NAT {
+                self.starts[target]
+            } else {
+                let helpers = include_bytes!(concat!(env!("OUT_DIR"), "/host.bin"));
+                let base = host.get_or_insert_with(|| {
+                    let start = self.out.len();
+                    self.out.extend(helpers);
+                    start
+                });
+                *base + offset(helpers, target - ARG_NAT)
+            };
+            patch(&mut self.out, at, address);
         }
         if !self.heap.is_empty() {
             let helpers = include_bytes!(concat!(env!("OUT_DIR"), "/heap.bin"));
             let base = self.out.len();
             for (at, op) in self.heap {
-                let offset = u32::from_le_bytes(helpers[4 * op..4 * op + 4].try_into().unwrap());
-                patch(
-                    &mut self.out,
-                    at,
-                    base + usize::try_from(offset).unwrap() - 16,
-                );
+                patch(&mut self.out, at, base + offset(helpers, op) - 16);
             }
             self.out.extend_from_slice(&helpers[16..]);
         }
@@ -228,7 +258,7 @@ impl Code {
             let mut immediate = None;
             let mut branch = 0;
             for (i, (value, inst)) in block.code.iter().enumerate() {
-                let once = self.shared.get(*value).is_none_or(|&n| n == 1);
+                let once = self.shared.get(*value) == Some(&1);
                 let last = in_rax && *value == operand;
                 let next = block.code.get(i + 1).map(|(_, inst)| inst);
                 match inst {
@@ -259,16 +289,14 @@ impl Code {
                         self.out.extend([0x4a, 0x8b, 0x44, 0xf0, 8]); // mov rax,[rax+r14*8+8]
                     }
                     Inst::Num(n) => {
-                        if let Some(Inst::Binary(_, _, b)) = next
-                            && once
-                            && *b == *value
+                        if once
+                            && next.and_then(Inst::immediate) == Some(*value)
                             && let Ok(n) = i32::try_from(*n)
                         {
                             immediate = Some(n);
                             continue;
                         }
-                        self.out.extend([0x48, 0xb8]);
-                        self.out.extend(n.to_le_bytes());
+                        self.number(*n);
                     }
                     Inst::Argc => self.out.extend([0x49, 0x8b, 0x07]),
                     Inst::Binary(op, a, b) => {
@@ -280,6 +308,9 @@ impl Code {
                             }
                             self.out.extend([0x0f, cc, 0xc0, 0x0f, 0xb6, 0xc0]);
                         }
+                    }
+                    Inst::Call(SET, args) if immediate.is_some() => {
+                        self.set(args, immediate.take().unwrap().to_le_bytes()[0]);
                     }
                     Inst::Call(fun, args) => {
                         let tail =
@@ -394,6 +425,21 @@ impl Code {
         }
     }
 
+    // Update the uniquely held list without a call or register saves.
+    fn set(&mut self, args: &[usize], byte: u8) {
+        let index = self.register(args[1]).unwrap_or_else(|| {
+            self.slot(0x8b, args[1]);
+            self.out.extend([0x49, 0x89, 0xc6]); // r14 = index
+            14
+        });
+        self.slot(0x8b, args[0]);
+        let high = index >> 3;
+        let bits = (index & 7) << 3;
+        self.out.extend([0x48 | high << 2, 0x3b, bits, 0x73, 6]); // cmp index,[rax] and skip if >=
+        self.out
+            .extend([0x40 | high << 1, 0xc6, 0x44, bits, 8, byte]); // mov [rax+index+8],byte
+    }
+
     fn save(&mut self, reg: u8, opcode: u8) {
         if reg >= 8 {
             self.out.push(0x41);
@@ -468,6 +514,11 @@ impl Code {
         }
     }
 
+    fn number(&mut self, n: i64) {
+        self.out.extend([0x48, 0xb8]);
+        self.out.extend(n.to_le_bytes());
+    }
+
     fn immediate(&mut self, op: Bin, n: i32) {
         if matches!(op, Bin::Mul) && matches!(n, 2 | 3 | 5 | 9) {
             // x * (1 + scale) as lea rax,[rax + rax*scale].
@@ -502,6 +553,10 @@ impl Code {
             Bin::Le => 0x9e,
             Bin::Gt => 0x9f,
             Bin::Ge => 0x9d,
+            Bin::Ult => 0x92,
+            Bin::Ugt => 0x97,
+            Bin::Ule => 0x96,
+            Bin::Uge => 0x93,
             _ => 0,
         };
         let flip = self.rax == Some(b) && matches!(op, Bin::Add | Bin::Mul);
@@ -532,6 +587,14 @@ impl End {
 }
 
 impl Inst {
+    fn immediate(&self) -> Option<usize> {
+        match self {
+            Self::Binary(_, _, b) => Some(*b),
+            Self::Call(SET, args) => Some(args[2]),
+            _ => None,
+        }
+    }
+
     const fn operation(&self) -> usize {
         match self {
             Self::Retain(_) => 1,
@@ -541,7 +604,7 @@ impl Inst {
         }
     }
 
-    fn inputs(&self, mut mark: impl FnMut(usize)) {
+    pub(crate) fn inputs(&self, mut mark: impl FnMut(usize)) {
         match self {
             Self::Read(a, b) | Self::Binary(_, a, b) => {
                 mark(*a);
@@ -560,16 +623,16 @@ impl Inst {
 
 impl Code {
     // Compute tail positions backwards. On a back edge, preserve every
-    // register across calls and count the uses of each map result.
+    // register across calls. A shared value needs its own slot.
     fn analyze(&mut self, id: usize, f: &Ssa) -> usize {
         self.returns.resize(f.blocks.len(), false);
-        self.shared.clear();
+        let mut looping = false;
         for (i, b) in f.blocks.iter().enumerate().rev() {
             self.returns[i] = match b.end {
                 End::Return(_) => true,
                 End::Branch(..) => false,
                 End::Pair(..) => {
-                    self.shared.resize(f.values, 0);
+                    looping = true;
                     false
                 }
                 End::Jump(to, _) => {
@@ -580,17 +643,15 @@ impl Code {
                 }
             };
         }
-        if self.shared.is_empty() {
-            self.last.fill(0);
-            Self::scan(id, f, |v, pos| {
-                if let Some(slot) = self.last.get_mut(v) {
-                    *slot = pos;
-                }
-            })
-        } else {
-            self.last.fill(usize::MAX);
-            Self::scan(id, f, |v, _| self.shared[v] += 1)
-        }
+        self.shared.clear();
+        self.shared.resize(f.values, 0);
+        self.last.fill(if looping { usize::MAX } else { 0 });
+        Self::scan(id, f, |v, pos| {
+            self.shared[v] += 1;
+            if !looping && let Some(slot) = self.last.get_mut(v) {
+                *slot = pos;
+            }
+        })
     }
 
     fn scan(id: usize, f: &Ssa, mut mark: impl FnMut(usize, usize)) -> usize {

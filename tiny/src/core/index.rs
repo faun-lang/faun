@@ -3,10 +3,14 @@ mod signature;
 
 pub(crate) use crate::front::Data;
 use faun_syntax::lex::Kind::{
-    Arrow, CallParen, Colon, Comma, EffectIdent, Ident, KwIf, Number, RBracket, RParen, TypeIdent,
-    Wild,
+    Arrow, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
+    Number, RBracket, RParen, TypeIdent, Wild,
 };
-use faun_syntax::{ast::Item, lex::Token};
+use faun_syntax::{
+    Module,
+    ast::{Clause, Item, Pattern, SignatureDecl},
+    lex::Token,
+};
 use rustc_hash::FxHashMap;
 pub(crate) use signature::{Signature, Type};
 use std::cell::OnceCell;
@@ -20,6 +24,7 @@ pub(crate) struct Index<'a> {
     pub(crate) defs: Vec<Def>,
     pub(crate) data: Option<Data<'a>>,
     signatures: Vec<(usize, OnceCell<Option<Signature>>)>,
+    validated: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -27,11 +32,12 @@ pub(crate) struct Def {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) arity: usize,
-    pub(crate) second: usize,    // second clause start, or zero
+    pub(crate) second: usize,    // second constructor clause, or zero
     pub(crate) signature: usize, // signature index plus one, or zero
 }
 
-pub(crate) fn index(source: &str, tokens: Vec<Token>, base: usize) -> Result<Index<'_>, String> {
+// A file with more than simple heads can use the full parser.
+pub(crate) fn index(source: &str, tokens: Vec<Token>, base: usize) -> Option<Index<'_>> {
     let capacity = tokens.len() / 16;
     let mut file = Index {
         source,
@@ -42,26 +48,26 @@ pub(crate) fn index(source: &str, tokens: Vec<Token>, base: usize) -> Result<Ind
     file.names.reserve(capacity);
     file.defs.reserve(capacity);
     let mut signature = None;
+    let mut guarded = false;
     for i in 1..file.tokens.len() {
         let prev = file.tokens[i - 1].kind;
         match file.tokens[i].kind {
             Colon if prev == Ident => signature = Some(i - 1),
+            Colon if i != 1 => return None,
+            Eq | KwExpect | KwWhere | LBrace => return None,
             Arrow | KwIf if prev == RParen => {
                 // A parenthesized type before an arrow has no clause head.
                 if let Some(d) = head(&file.tokens[..i], file.tokens[i].kind == KwIf) {
-                    file.declare(d, signature.take())?;
+                    file.declare(d, signature.take(), guarded).ok()?;
+                    guarded = file.tokens[i].kind == KwIf;
+                } else if file.tokens[i].kind == Arrow && signature.is_none() {
+                    return None;
                 }
             }
             _ => {}
         }
     }
-    if signature.is_some() {
-        return Err("signature without a definition".into());
-    }
-    if file.defs.is_empty() && file.tokens.len() != 1 {
-        return Err("unsupported declaration".into());
-    }
-    Ok(file)
+    (signature.is_none() && (!file.defs.is_empty() || file.tokens.len() == 1)).then_some(file)
 }
 
 // Walk back over the parameter list, including constructor patterns.
@@ -101,28 +107,120 @@ impl<'a> Index<'a> {
         first.through(self.tokens[end - 1].span()).text(self.source)
     }
 
-    fn declare(&mut self, mut d: Def, signature: Option<usize>) -> Result<(), String> {
+    pub(crate) fn parsed(
+        source: &'a str,
+        tokens: Vec<Token>,
+        base: usize,
+        module: &Module,
+    ) -> Result<Self, String> {
+        let mut file = Self {
+            source,
+            tokens,
+            base,
+            validated: true,
+            ..Self::default()
+        };
+        file.names.reserve(module.items.len());
+        file.defs.reserve(module.items.len());
+        let mut continues = false;
+        let mut cursor = 0;
+        let mut items = module.items.iter().copied();
+        while let Some(item) = items.next() {
+            let (clause, sig) = match item {
+                Item::Clause(clause) => (clause, None),
+                Item::Signature(sig) => {
+                    let Some(Item::Clause(clause)) = items.next() else {
+                        return Err("signature without a definition".into());
+                    };
+                    (clause, Some(sig))
+                }
+                _ => {
+                    if let Item::Data(decl) = item
+                        && file.data.is_none()
+                    {
+                        file.data = Data::read(source, &module.tree, decl).ok();
+                    }
+                    continues = false;
+                    continue;
+                }
+            };
+            continues = file.clause(module, &mut cursor, clause, sig, continues)?;
+        }
+        Ok(file)
+    }
+
+    fn clause(
+        &mut self,
+        module: &Module,
+        cursor: &mut usize,
+        clause: Clause,
+        sig: Option<SignatureDecl>,
+        continues: bool,
+    ) -> Result<bool, String> {
+        if let Some(sig) = sig
+            && (sig.name.text(self.source) != clause.name.text(self.source)
+                || sig.ty.parameters.len() != clause.patterns.len())
+        {
+            return Err(format!(
+                "mismatched signature for {}",
+                clause.name.text(self.source)
+            ));
+        }
+        if clause.patterns.is_empty() {
+            return Ok(false);
+        }
+        // Items are ordered. Each token is visited at most once.
+        let mut token_at = |byte| {
+            while self.tokens[*cursor].start < byte {
+                *cursor += 1;
+            }
+            *cursor
+        };
+        let signature = sig.map(|s| token_at(s.span.start));
+        let d = Def {
+            start: token_at(clause.span.start),
+            end: token_at(clause.span.end),
+            arity: clause.patterns.len(),
+            ..Def::default()
+        };
+        self.declare(d, signature, continues)?;
+        Ok(clause.results.otherwise.is_none()
+            || module.tree[clause.patterns]
+                .iter()
+                .any(|&p| !matches!(module.tree[p], Pattern::Bind(_) | Pattern::Wild(_))))
+    }
+
+    fn declare(
+        &mut self,
+        mut d: Def,
+        signature: Option<usize>,
+        continues: bool,
+    ) -> Result<(), String> {
+        if !self.validated {
+            d.end = self.tokens.len() - 1;
+        }
         let name = self.tokens[d.start].text(self.source);
         let first = signature.unwrap_or(d.start);
         if let Some(prev) = self.defs.last_mut() {
             if self.tokens[prev.start].text(self.source) == name {
-                (signature.is_none()
-                    && prev.second == 0
-                    && prev.arity == d.arity
-                    && self.tokens[prev.start + 2].kind == TypeIdent)
-                    .then_some(())
-                    .ok_or_else(|| format!("duplicate or incompatible clause for {name}"))?;
-                prev.second = d.start;
+                let case = self.tokens[prev.start + 2].kind == TypeIdent;
+                if signature.is_some()
+                    || prev.arity != d.arity
+                    || !(continues || case && !self.validated && prev.second == 0)
+                {
+                    return Err(format!("duplicate or incompatible clause for {name}"));
+                }
+                if case && prev.second == 0 {
+                    prev.second = d.start;
+                }
+                prev.end = d.end;
                 return Ok(());
             }
-            prev.end = first;
-        } else if first > 0 {
-            let text = self.text(0, first);
-            let ast = faun_syntax::parse(text).map_err(|_| "unsupported declaration")?;
-            let [Item::Data(decl)] = ast.items[..] else {
-                return Err("expected one data declaration".into());
-            };
-            self.data = Some(Data::read(text, &ast.tree, decl)?);
+            if !self.validated {
+                prev.end = first;
+            }
+        } else if !self.validated && first > 0 {
+            self.data = Some(self.leading_type(first)?);
         }
         if let Some(start) = signature {
             (start + 2 < d.start && self.tokens[start].text(self.source) == name)
@@ -135,46 +233,24 @@ impl<'a> Index<'a> {
         if self.names.insert(name, id).is_some() {
             return Err(format!("duplicate definition of {name}"));
         }
-        d.end = self.tokens.len() - 1;
         self.defs.push(d);
         Ok(())
     }
 
+    fn leading_type(&self, first: usize) -> Result<Data<'a>, String> {
+        let text = self.text(0, first);
+        let ast = faun_syntax::parse(text).map_err(|_| "unsupported declaration")?;
+        let [Item::Data(decl)] = ast.items[..] else {
+            return Err("expected one data declaration".into());
+        };
+        Data::read(text, &ast.tree, decl)
+    }
+
     // Check syntax on uncalled bodies, leaving their types unconstrained.
     pub(super) fn check_unused(&self, visited: &[usize]) -> Option<()> {
-        let mut i = 0;
-        while let Some(first) = self.defs.get(i) {
-            if visited[self.base + i] != 0 {
-                i += 1;
-                continue;
-            }
-            let begin = i;
-            while i < self.defs.len() && visited[self.base + i] == 0 {
-                i += 1;
-            }
-            let group = &self.defs[begin..i];
-            let start = if first.signature == 0 {
-                first.start
-            } else {
-                self.signatures[first.signature - 1].0
-            };
-            let ast = faun_syntax::parse(self.text(start, group.last()?.end)).ok()?;
-            let mut items = ast
-                .items
-                .iter()
-                .filter(|i| !matches!(i, Item::Import(_) | Item::Exports(_)));
-            for d in group {
-                if d.signature != 0 {
-                    let Item::Signature(sig) = items.next()? else {
-                        return None;
-                    };
-                    d.check(*sig)?;
-                }
-                for _ in 0..=usize::from(d.second != 0) {
-                    matches!(items.next()?, Item::Clause(_)).then_some(())?;
-                }
-            }
-            items.next().is_none().then_some(())?;
+        if !self.validated && visited[self.base..self.base + self.defs.len()].contains(&0) {
+            let (module, tokens) = faun_syntax::parse_with_tokens(self.source).ok()?;
+            Self::parsed(self.source, tokens, self.base, &module).ok()?;
         }
         Some(())
     }

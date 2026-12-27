@@ -1,6 +1,6 @@
 //! Resolve concrete parameter types once, even when many callbacks specialize a clause.
 use super::{Def, Index, Item};
-use crate::check::{BOOL, DATA, INT};
+use crate::check::{BOOL, DATA, FLAGS, INT, U64};
 use faun_syntax::{ast, lex::Kind};
 
 pub(crate) struct Signature {
@@ -13,15 +13,6 @@ pub(crate) enum Type {
     Callback(Vec<usize>, usize),
 }
 
-impl Def {
-    pub(super) fn check(self, sig: ast::SignatureDecl) -> Option<()> {
-        (sig.ty.parameters.len() == self.arity
-            && sig.constraints.is_empty()
-            && sig.ty.arrow() == ast::Arrow::Pure)
-            .then_some(())
-    }
-}
-
 impl Index<'_> {
     pub(crate) fn signature(&self, d: Def) -> Option<&Signature> {
         let (start, cell) = self.signatures.get(d.signature.checked_sub(1)?)?;
@@ -31,6 +22,7 @@ impl Index<'_> {
     fn scalar(&self, name: &str) -> Option<usize> {
         match name {
             "Int" | "Nat" => Some(INT),
+            "U64" => Some(U64),
             "Bool" => Some(BOOL),
             _ if self.data?.name == name => Some(DATA),
             _ => None,
@@ -52,7 +44,10 @@ impl Index<'_> {
         let [Item::Signature(sig)] = ast.items[..] else {
             return None;
         };
-        d.check(sig)?;
+        (sig.ty.parameters.len() == d.arity
+            && sig.constraints.is_empty()
+            && sig.ty.arrow() == ast::Arrow::Pure)
+            .then_some(())?;
         self.types(text, &ast.tree, sig)
     }
 
@@ -64,6 +59,16 @@ impl Index<'_> {
             else {
                 return None;
             };
+            if let [item] = tree[arguments]
+                && name.text(text) == "List"
+                && let ast::Type::Named {
+                    name, arguments, ..
+                } = tree[item]
+                && arguments.is_empty()
+                && name.text(text) == "Bool"
+            {
+                return Some(FLAGS);
+            }
             arguments.is_empty().then_some(())?;
             self.scalar(name.text(text))
         };

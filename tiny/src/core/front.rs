@@ -1,6 +1,8 @@
 //! One token parser. Ordinary calls queue their bodies and emit SSA immediately.
 //! Fusion needs callee summaries, so it finishes callees before their callers.
 mod data;
+mod flags;
+mod host;
 mod lists;
 mod parse;
 mod reduce;
@@ -44,6 +46,20 @@ struct Frame<'a> {
     element: Option<&'a str>,
 }
 
+impl<'a> Frame<'a> {
+    const fn new(file: &'a Index<'a>, at: usize, id: usize, base: usize, arity: usize) -> Self {
+        Self {
+            file,
+            at,
+            id,
+            base,
+            arity,
+            host: None,
+            element: None,
+        }
+    }
+}
+
 struct Front<'a, 's, const DIRECT: bool> {
     files: &'a [Index<'a>],
     frame: Frame<'a>,
@@ -57,6 +73,7 @@ struct Front<'a, 's, const DIRECT: bool> {
     pending: Vec<usize>,
     data: Option<Data<'a>>,
     fuse: bool,
+    flags: u128,
     facts: Vec<Option<tree::Fact>>,
     lengths: Vec<Option<Length>>,
     folds: reduce::Folds,
@@ -79,15 +96,7 @@ pub(super) fn check<const DIRECT: bool>(
         .ok_or("missing main!")?;
     let mut p = Front::<DIRECT> {
         files,
-        frame: Frame {
-            file,
-            at: 0,
-            id: 0,
-            base: 0,
-            arity: 0,
-            host: None,
-            element: None,
-        },
+        frame: Frame::new(file, 0, 0, 0, 0),
         locals: vec![],
         types: Types::new(),
         heads: vec![0; n],
@@ -97,6 +106,7 @@ pub(super) fn check<const DIRECT: bool>(
         depth: 0,
         pending: vec![],
         data,
+        flags: 0,
         fuse: data.is_some() && std::env::var_os("TINY_MATERIALIZE").is_none(),
         facts: vec![],
         lengths: vec![],
@@ -140,6 +150,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         while let Some(id) = self.pending.pop() {
             self.function(id)?;
         }
+        self.types.finish()?;
         if self.heads.contains(&0) {
             for file in self.files {
                 file.check_unused(&self.heads)?;
@@ -276,15 +287,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             .iter()
             .filter(|a| matches!(a, Arg::Data(_)))
             .count();
-        self.frame = Frame {
-            file,
-            at: d.start + 2,
-            id,
-            base: self.locals.len(),
-            arity,
-            host: None,
-            element: None,
-        };
+        self.frame = Frame::new(file, d.start + 2, id, self.locals.len(), arity);
         if DIRECT {
             self.ssa.begin(arity);
         }
@@ -299,6 +302,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 .filter(|_| d.second != 0)
                 .map(|t| (t.mask, t.fields));
             self.ssa.finish(body, owned, pattern);
+            if self.flags != 0 {
+                self.check_flags()?;
+                self.flags = 0;
+            }
             (self.sink.as_mut()?)(id, &self.ssa);
         } else {
             self.optimize(id, Fun { owned, arity, body });
