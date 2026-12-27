@@ -55,6 +55,22 @@ still reads operands, calls, guards and patterns. Each specialization
 reads its own body. The compiler needs the argument types and callback
 targets before it can choose instructions.
 
+### Which types reach SSA
+
+For `n - 1` the checker chooses saturating subtraction when it knows
+that `n` is a natural number. The instruction records `NatSub`.
+The emitter can select the machine instructions from that operation
+alone. Floating-point addition and unsigned comparisons work the same
+way.
+
+The checker carries a value number and a type together while reading
+an expression. It checks argument types, joins and recursive results.
+After lowering, a value number names one machine word. The SSA arrays
+hold no Faun type per instruction. Operations that need layout or
+ownership information carry it separately. For example, a record has
+a bitmap of pointer fields and the update pass needs to know which
+calls can return an alias of their input.
+
 ### Choosing which bodies to parse
 
 In Primes, the syntax parser reads the signature of `strike` and the
@@ -132,10 +148,11 @@ patch position needs to live outside the image.
 including EOF and top-level item count. Use it to distinguish grammar
 coverage from support for compiling the reachable code.
 
-The checker reads scalar constants at their use sites. A computed
-constant becomes a zero-argument function, evaluated at each use.
-Numeric list literals with constant elements can live in the executable.
-Updates copy a read-only list before the first write.
+The checker reads scalar constants at their use sites. The program
+evaluates reachable computed constants once at startup and saves each
+result in a stack slot. The checker rejects dependencies it cannot
+order. Numeric list literals can live in the executable. An update
+copies a list from either source before the first write.
 
 The direct path supports named functions and callbacks, pure signatures with
 some type variables, local bindings, guards, conditional returns, decimal and
@@ -265,16 +282,19 @@ tiny=target/release/tiny-core
 "$tiny" demand ../benchmarks/programs/primes/main.fn -o "$out/primes"
 "$out/primes" 1000
 python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --census
-python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks --full
+python3 tiny/benchmarks.py "$stock" "$tiny" ../benchmarks
+python3 tiny/text.py "$stock" "$tiny"
 python3 tiny/lists.py "$stock" "$tiny"
 ```
 
 Here `../faun` is a separate checkout of main. The census prints the
 first failure for each root, with a caret at the reported byte offset.
-The output checks cover Bilateral Grid, Blur, Fibonacci, Iterators,
-Jacobi-2D, Mandelbrot, Matmul, NL-means, Particles, Primes, Quicksort,
-Spectral Norm and Varint. They compare
-`demand` against the checked-in answers and stock Faun. See [measurements](MEASUREMENTS.md).
+The output checks compare 20 unchanged programs with stock Faun on
+small inputs. They also check the saved answer at each program's
+check size. For stdin programs the harness calls the benchmark
+repository's input generator. Use `--programs` to select a subset
+and `--full` to add full-size inputs. Some programs can use much
+more memory at full size. See [measurements](MEASUREMENTS.md).
 
 An entry can read a decimal argument with
 `get`, `try_map(Nat.from_utf8)`, `ok_or` and print integer or fixed-point
@@ -282,13 +302,30 @@ interpolations. Fixed precision takes a literal from 0 through 255.
 `host.run!` appends a newline. Direct host calls can print text and
 write a list of bytes to standard output.
 
+Shortest Path reads a list of bytes with `host.run_stdin!`. Run Length,
+Edit Distance and Sudoku use `host.stdin.map_lines!`. Both paths use an
+8 KiB buffer. The line reader strips LF or CRLF, validates UTF-8 and
+accepts a final unterminated line. Each line's temporary allocations
+can be reclaimed after writing the result. Output errors terminate the
+process. General I/O error handling remains unsupported.
+
+A string uses the same storage as its UTF-8 byte list. Converting it to
+bytes preserves any aliases. Splitting a string produces a list of strings.
+The checker can bind a fixed number of elements in an `is` expression
+with a fallback arm. A restricted `Result` with a natural number or
+word list as payload and one possible error uses a single word. All
+bits set represents the error. This relies on the payload fitting in
+the remaining range.
+
 ### Arrays and fold state
 
 A range travels as its exclusive bound. Other numeric lists use a length
 and one machine word per element. The checker expands callbacks into the
-loop body for `map`, `map2`, `keep_if`, `fold`, `running_fold`,
-`flat_map`, `map_with_state`, `count`, `any`, `all` and `times`. Maps and filters can
-share a loop with each other and a final sum. A `get`, `first` or `last` followed
+loop body for `map`, `map2`, `keep_if`, `keep_while`, `fold`, `fold_right`,
+`running_fold`, `flat_map`, `map_with_state`, `count`, `find_index`, `any`,
+`all` and `times`. A fold over zipped lists stops at the shorter length.
+Maps and filters can share a loop with each other and a final sum.
+A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 
 A local pair names two SSA values. The loop header takes both along with
@@ -311,9 +348,10 @@ For an array or record accumulator the compiler saves the allocation
 list before entering the loop. The next state keeps reachable records
 and arrays alive. A bitmap identifies the list fields of each record.
 The runtime marks their links before walking back to the checkpoint.
-It recycles other arrays of the same size and returns dead records to
-their slab. Each 4 KiB slab has a free list and a link to the next
-slab with space. Other temporary arrays can live until process exit.
+Records and arrays of up to 29 words use separate slabs.
+The allocator recycles larger arrays of the same size. Each 4 KiB slab
+has a free list and a link to the next slab with space. Other temporary
+arrays can live until process exit.
 
 `Nat`, `Int` and bytes share a machine representation. Byte wrapping is
 explicit. Subtraction saturates at zero for known natural operands,
