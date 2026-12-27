@@ -351,6 +351,48 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         self.types.unify(self.instances[id].result, result)
     }
 
+    // Specialization can give two distinct type variables the same machine
+    // type. Keep their identities through parameters, list heads and calls.
+    fn check_callbacks(&mut self, id: usize, sig: &super::index::Signature) -> Option<()> {
+        use crate::Inst;
+        fn variable(ty: &Type) -> Option<&str> {
+            let Type::Variable(name, _) = ty else {
+                return None;
+            };
+            Some(name)
+        }
+        let args = &self.args[self.instances[id].args.clone()];
+        if !sig.args.iter().any(|t| variable(t).is_some()) {
+            return Some(());
+        }
+        let mut origin = vec![None; self.ssa.values];
+        let mut slot = 0;
+        for (&arg, ty) in args.iter().zip(&sig.args) {
+            if matches!(arg, Arg::Data(_)) {
+                origin[slot] = variable(ty);
+            }
+            slot += self.slots(arg);
+        }
+        for (v, inst) in self.ssa.blocks.iter().flat_map(|b| &b.code) {
+            if let Inst::Read(list, _) = inst {
+                origin[*v] = origin[*list];
+            }
+            if let Inst::Call(callee, values) = inst
+                && let Some(f) = self.instances.get(*callee)
+                && let Some(p) = args.iter().position(|&a| a == Arg::Callback(f.def))
+                && let Type::Callback(params, output) = &sig.args[p]
+            {
+                for (&x, ty) in values.iter().zip(params) {
+                    if origin[x] != variable(ty) {
+                        return self.types.fail("wrong generic callback argument");
+                    }
+                }
+                origin[*v] = variable(output);
+            }
+        }
+        Some(())
+    }
+
     fn slots(&self, arg: Arg) -> usize {
         match arg {
             Arg::Data(_) => 1,
@@ -390,6 +432,13 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             } else {
                 crate::End::Return(body)
             };
+            if d.signature != 0
+                && self.args[self.instances[id].args.clone()]
+                    .iter()
+                    .any(|a| matches!(a, Arg::Callback(_)))
+            {
+                self.check_callbacks(id, file.signature(d)?)?;
+            }
             self.ssa.finish(end, owned, pattern);
             self.updates(id);
             if self.flags != 0 {
