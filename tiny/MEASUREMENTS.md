@@ -1,5 +1,130 @@
 # Native benchmark measurements
 
+## Deferred lambdas, numeric lists and record storage
+
+Compared the last verified revision `a2456cd31`, the recovered
+`0257056c4` and `87dbebb03` on Linux x86-64 (AMD EPYC 9V74).
+Built stock separately on main at `8035d5461`. All four builds used
+Rust 1.99.1, the locked release profile and no extra flags. The benchmark
+checkout was `88f7d1bce`.
+
+### Checking the recovery
+
+Both starting revisions parsed the same 404 files, compiled the same
+10 of 81 unchanged roots and passed all 192 output comparisons. The
+Rust suites passed 69 tests on the verified revision and 70 on the
+recovery. The recovered compiler also passed its original Python suites.
+
+Two extra stock comparisons exposed different problems.
+
+* The recovery rejected a generic function that returned the callback
+  result on both branches. The verified compiler accepted even a branch
+  returning an input of the wrong generic type. The checker now follows
+  the result through the join and rejects either invalid branch.
+* Both revisions returned 11 where stock returned 3. A lambda calling
+  a callback parameter captured a global function with the same name.
+  The checker now carries the local target and its captures.
+
+A separate run edited tokens in 15 small programs that use callbacks,
+loops, nested lambdas and host calls. All three compilers rejected all
+160,571 edits rejected by the full parser out of 181,530 edits. The
+verified compiler emitted 3,936 images. The recovered and final versions
+emitted the same 4,119 cases. During development five recursive sums
+stopped compiling when range indices acquired a distinct natural type.
+Separate capture variants and a constraint on recursive sums restored
+all five. The audit checks acceptance. Execution checks included 220
+combinations of callback position, arity and capture count.
+
+### Native coverage and size
+
+The new compiler built **13 of 81** unchanged roots. All 246 comparisons
+at check size and on small or malformed arguments passed. Bilateral
+Grid (4,096), NL-means (1,536) and Particles (500,000) also matched
+stock at full size. The 70 Rust tests and the semantic, list, recognition,
+natural, core, fusion and ADT suites passed. Renaming 49 library methods
+during a rebuild preserved all 13 images. Changing method bodies and
+helper dependencies still invalidated the corresponding recognizers.
+
+| Revision | Core lines | Release bytes |
+|---|---:|---:|
+| Verified | 8,626 | 2,510,888 |
+| Recovered | 8,814 | 2,530,736 |
+| New | 9,169 | 2,563,592 |
+
+Physical lines include `tiny/src/core`, its tests and assembly,
+`tiny/src/header.rs`, `tiny/build.rs`, `tiny/catalogue.rs` and
+`tiny/intrinsics.rs`. Of the 355 new lines since recovery, 160 are in
+the host assembly. Shared token and span accessors gained two inline
+attributes outside that count. The prototype still supports only a
+fraction of the language, so this count cannot establish a production
+source reduction.
+
+### Cold builds
+
+Each trial started a new process on one logical CPU, with a fresh
+output path and a warm OS page cache. Stock got a fresh cache directory
+for every build. Execution and output checks ran outside the compile
+timer. The median of the 13 program medians over 15 trials each was
+**1.214 ms for tiny and 56.548 ms for stock**. Individual medians
+ranged from 1.031 to 1.553 ms for tiny and 22.076 to 79.516 ms for stock.
+
+On just the ten common programs, a separate shuffled comparison gave
+1.084, 1.072 and 1.132 ms for verified, recovered and new respectively
+over 31 trials. A repeat with 61 trials gave 1.152, 1.108 and 1.156 ms.
+The new compiler took 4–6% longer than the recovery in these runs.
+
+The table gives median wall milliseconds for 31 shuffled trials per
+generated workload, followed by the new rate in thousands of physical
+lines per second. Every emitted program ran and returned the expected
+result. To reproduce the comparison, pass `--baseline` twice to
+[throughput.py](throughput.py), first with the recovered compiler and
+then the verified one. Run it with `--runs 31` alone and again with
+each of `--callbacks`, `--bindings` and `--lambdas`.
+
+| Workload | Lines | Verified | Recovered | New | kLOC/s |
+|---|---:|---:|---:|---:|---:|
+| Scalar | 8,192 | 7.45 | 7.66 | 7.54 | 1,087 |
+| Scalar with signatures | 16,383 | 7.84 | 8.22 | 8.13 | 2,014 |
+| Tree | 16,385 | 10.47 | 10.59 | 10.38 | 1,578 |
+| Tree with signatures | 24,576 | 11.74 | 11.85 | 11.47 | 2,144 |
+| Named callbacks | 16,384 | 14.58 | 12.71 | 13.03 | 1,257 |
+| Named callbacks with signatures | 24,575 | 16.27 | 14.42 | 14.54 | 1,690 |
+| Local bindings | 8,192 | 11.45 | 11.34 | 11.81 | 694 |
+| Local bindings with signatures | 16,383 | 11.10 | 11.30 | 11.16 | 1,468 |
+| Capturing lambdas | 8,193 | 11.44 | 8.90 | 8.95 | 915 |
+| Capturing lambdas with signatures | 16,384 | 13.78 | 10.06 | 10.13 | 1,618 |
+
+Excluding the added signature lines, the five declared workloads reached
+1,007, 1,429, 1,127, 734 and 809 kLOC/s in table order. Most of the
+callback improvement over the verified revision was already present
+in the recovery. Relative to recovery, the new compiler took 3.3% less
+time on declared trees and 4.1% more on inferred local bindings.
+
+### Working sets and remaining costs
+
+* The name table reserves space for deferred definitions. An unresolved
+  call stores its target in the displacement and needs a four-byte
+  patch position, down from a pair of machine words. List literals reuse
+  the argument stack and a flat data buffer. Median peak RSS decreased
+  on all ten generated cases. For declared trees it fell from 8,796 to
+  7,876 KiB and for inferred named callbacks from 9,004 to 8,580 KiB.
+* Lexing and name lookup still account for substantial work on large
+  generated inputs. A separate lookup experiment gave inconsistent
+  results. Each specialization still reads its body and discovers
+  captures again. The rare extra capture variants use a linear search.
+* Particles ran in 160 seconds against roughly half a second for stock.
+  An earlier single free list took 235 seconds. These were individual
+  runs under different loads. Returning records to their own page
+  improves locality but each step still allocates, marks and walks a
+  linked set of records. A contiguous representation for homogeneous
+  records could avoid much of that traffic.
+* The 68 remaining first failures include 45 unsupported expressions,
+  15 signature failures, six import failures and two unresolved names.
+  Thirteen diagnostics point to standard input. Text and byte streams,
+  multiple aggregate layouts and richer signatures would reach beyond
+  the current numeric subset. Natural and signed list elements still
+  share one type. Fold inputs can incur a copy even without mutation.
+
 ## One demand-driven native compiler
 
 Compared `2904829f6` with `57b7c0f4d` using Rust 1.99.1, the locked

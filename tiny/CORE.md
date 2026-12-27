@@ -71,18 +71,24 @@ the parser visits any unused deferred bodies. Literal and directional
 control checks cover the whole file. If the checker fails, the parser
 checks all the syntax so the first syntax error takes priority.
 
-Simple blocks can bind and shadow locals directly in SSA. Lambdas,
-strings, some patterns and some operators still require a temporary
-syntax tree. For these bodies the grammar reuses storage in batches of
-about 2,048 tokens. When a file contains lambdas, the index collects
-their spans from the expression array and sorts them by source offset.
-The checker finds each lambda by binary search. The library build sorts
-its own spans once.
+Simple blocks can bind and shadow locals directly in SSA. The index
+tracks the nesting depth at an argument lambda's opening bar. The next
+comma or closing parenthesis at that depth ends the body. When a body
+needs a syntax tree, the grammar reuses storage in batches of about
+2,048 tokens. The index merges the two sets of spans in source order.
+The checker finds a lambda by binary search. An ignored lambda sends
+its enclosing body back through the grammar for syntax checks.
 
 A lambda that captures locals passes their values as extra arguments.
 The checker appends captured names and types to one array. The first
-capture allocates a table of ranges indexed by definition number.
-Named callbacks and closed lambdas have no capture slots.
+capture allocates a table of ranges indexed by definition number. When
+another specialization captures different types or callback targets at
+the same location, it gets another definition number pointing to the
+same source. A single lambda supports up to 256 capture variants.
+
+For a wrapper like `apply(f, x) -> f(x)`, the first specialization
+records the callback position. Later calls can pass the arguments
+directly to the target, moving its captures after the ordinary arguments.
 
 The compiler uses full syntax indexing when it cannot identify boundaries,
 including some files with list patterns or type declarations. There is
@@ -116,13 +122,20 @@ vector. Each 64-byte block holds a range in the function's instruction
 array. Ownership analysis records where to insert retains and releases,
 then appends the revised blocks and redirects their ranges. List updates
 remove redundant copies in a backwards scan. The next function reuses
-the buffers.
+the buffers. The emitter keeps literal bytes together. Each unresolved
+call stores its target in the displacement field, so only a four-byte
+patch position needs to live outside the image.
 
 ### Supported programs
 
 `syntax` runs the full production parser and prints each path, token count
 including EOF and top-level item count. Use it to distinguish grammar
 coverage from support for compiling the reachable code.
+
+The checker reads scalar constants at their use sites. A computed
+constant becomes a zero-argument function, evaluated at each use.
+Numeric list literals with constant elements can live in the executable.
+Updates copy a read-only list before the first write.
 
 The direct path supports named functions and callbacks, pure signatures with
 some type variables, local bindings, guards, conditional returns, decimal and
@@ -258,8 +271,9 @@ python3 tiny/lists.py "$stock" "$tiny"
 
 Here `../faun` is a separate checkout of main. The census prints the
 first failure for each root, with a caret at the reported byte offset.
-The output checks cover Fibonacci, Primes, Blur, Iterators, Jacobi-2D,
-Mandelbrot, Matmul, Quicksort, Spectral Norm and Varint. They compare
+The output checks cover Bilateral Grid, Blur, Fibonacci, Iterators,
+Jacobi-2D, Mandelbrot, Matmul, NL-means, Particles, Primes, Quicksort,
+Spectral Norm and Varint. They compare
 `demand` against the checked-in answers and stock Faun. See [measurements](MEASUREMENTS.md).
 
 An entry can read a decimal argument with
@@ -280,25 +294,34 @@ by `ok_or` selects the fallback when the index is outside the list.
 A local pair names two SSA values. The loop header takes both along with
 the index, so a step can swap the two inputs. Calls pass pairs as two
 arguments and return the components in `rax` and `r14`. Joins and
-recursive tail calls preserve both values. One closed record alias can have up to 14 scalar
-fields. A fold that returns a record literal evaluates all its fields
-before writing them to a reusable buffer.
+recursive tail calls preserve both values. One closed record alias can
+have up to 14 scalar or numeric list fields. A spread copies any fields
+that the literal leaves out. A list of records stores one pointer per
+element.
 
-Word-list updates start with a defensive copy. For a function taking
-and returning an array, the ownership check can remove the copy when
-the input is unique and dead after the update. The check tracks the
-first 128 SSA values and keeps the copy when it cannot prove uniqueness.
+Word-list updates start with a defensive copy. Each numeric list in
+the initial fold state also gets its own copy, even for a read-only fold.
+For a function taking and returning an array, the ownership check can
+remove the copy when the input is unique and dead after the update.
+The check tracks the first 128 SSA values and keeps the copy when it
+cannot prove uniqueness.
 Appending to a unique buffer doubles its capacity when it fills.
 
 For an array or record accumulator the compiler saves the allocation
-list before entering the loop. Each step can retain newly allocated
-arrays only through the next state. The runtime reclaims the other
-arrays allocated since that point. It reuses equal-sized buffers.
-Other temporary arrays can live until process exit.
+list before entering the loop. The next state keeps reachable records
+and arrays alive. A bitmap identifies the list fields of each record.
+The runtime marks their links before walking back to the checkpoint.
+It recycles other arrays of the same size and returns dead records to
+their slab. Each 4 KiB slab has a free list and a link to the next
+slab with space. Other temporary arrays can live until process exit.
 
 `Nat`, `Int` and bytes share a machine representation. Byte wrapping is
-explicit, and natural subtraction can go negative. The prototype lacks
-full numeric inference, general closures and general ownership analysis.
+explicit. Subtraction saturates at zero for known natural operands,
+including range indices, list sizes and declared natural parameters.
+Numeric inference remains incomplete. Lists of integers and naturals
+share one type, so reading a natural back from a list can lose this
+distinction. The prototype also lacks general closures and ownership
+analysis.
 
 For a pure unsigned recurrence whose step combines earlier values with
 wrapping arithmetic, the emitter can keep a bounded window of results
@@ -551,7 +574,9 @@ exercise 8,191 specializations of one function, each called twice.
 The harness prints rates with and without counting the extra lines.
 Use `--bindings` for a block with two bindings in every function or
 `--lambdas` for a capturing callback at each leaf. Use
-`--baseline /path/to/older/tiny-core` to compare demand across revisions. Use `--mixed` to insert one function containing a local
+`--baseline /path/to/older/tiny-core` to compare demand across revisions.
+Repeat the option to shuffle more compilers into each trial. Use
+`--mixed` to insert one function containing a local
 binding halfway through the file. Add `--unused 1`
 for one unreachable function, or `--unused` for roughly half unused.
 Use the same Rust flags for each revision when comparing static builds.
