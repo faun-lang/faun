@@ -1476,6 +1476,35 @@ fn asks_of_a_number_before_what_is_taken_off() {
     }
 }
 
+/// Comparing a fitted difference can skip both subtractions. A conversion
+/// that drops high bits can make a different number equal to the constant.
+#[test]
+fn compares_through_a_fitted_difference_but_not_a_truncation() {
+    for (x, fits, expected) in [(245, true, 1u8), (246, true, 0), (229, false, 1)] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let byte = Class::fixed(8);
+            let x = unknown(b, byte, x);
+            let one = b.constant(byte, 1);
+            let less = b.binary(Binary::Sub, x, one);
+            let max = b.constant(byte, 255);
+            let difference = b.binary(Binary::Sub, max, less);
+            let digit = Class::fixed(4);
+            let low = if fits {
+                b.fit_word(digit, difference)
+            } else {
+                b.convert(digit, difference)
+            };
+            let eleven = b.constant(digit, 11);
+            let same = b.compare(Relation::Equal, low, eleven);
+            b.ret(&[same]);
+        });
+        let held = settled(&p);
+        assert_eq!(returns(&held), BigUint::from(expected));
+        assert_eq!(count(&held, is_sub) == 0, fits);
+    }
+}
+
 #[test]
 fn keeps_a_difference_where_its_number_does_not_fit() {
     // `held - 2 == 254` asks whether `held` is 256, which 0..255 never is.

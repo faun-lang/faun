@@ -347,8 +347,8 @@ impl Simplify<'_> {
         true
     }
 
-    /// Rewrites `x - c == k` to `x == c + k`. This is safe because lowering
-    /// only writes a difference where it can't wrap.
+    /// Rewrites `x - c == k` to `x == k + c` and `c - x == k` to
+    /// `x == c - k`. Only follow fits that preserve the difference.
     ///
     /// A list pattern tests whether the rest is empty by comparing the length
     /// less one with zero, then the length less two, and so on. Each test can
@@ -365,25 +365,34 @@ impl Simplify<'_> {
         right: ValueId,
         result: ValueId,
     ) -> bool {
-        let (mut value, asked) = match (self.number(left), self.number(right)) {
+        let (start, mut equal) = match (self.number(left), self.number(right)) {
             (None, Some(asked)) => (left, asked),
             (Some(asked), None) => (right, asked),
             _ => return false,
         };
-        if self.other_uses[value.index()] != 0 {
-            return false;
+        let source = rebuild.source();
+        let mut value = start;
+        while self.other_uses[value.index()] == 0 {
+            let difference = self.wrote.kept_from(source, value);
+            let Some((Binary::Sub, [from, by])) = self.wrote.op(difference).and_then(Op::binary)
+            else {
+                break;
+            };
+            let (next, number) = match (self.number(from), self.number(by)) {
+                (None, Some(c)) => (from, equal.checked_add(c)),
+                (Some(c), None) => (by, c.checked_sub(equal)),
+                _ => break,
+            };
+            let Some(number) = number else {
+                return false;
+            };
+            if !Self::holds(source.class(next), number, self.word.bits()) {
+                return false;
+            }
+            value = next;
+            equal = number;
         }
-        let mut taken = 0u64;
-        while let Some((Binary::Sub, [from, by])) = self.wrote.op(value).and_then(Op::binary)
-            && let Some(sum) = self.number(by).and_then(|by| taken.checked_add(by))
-        {
-            taken = sum;
-            value = from;
-        }
-        let Some(equal) = asked.checked_add(taken) else {
-            return false;
-        };
-        if taken == 0 || !Self::holds(rebuild.source().class(value), equal, self.word.bits()) {
+        if value == start {
             return false;
         }
         let equal = b.constant(Class::Bounded(Bounds::new(equal, Some(equal))), equal);

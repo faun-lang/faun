@@ -164,6 +164,9 @@ impl Walk<'_> {
                 } => self.compare(relation, left, right, results[0]),
                 Op::Constant { value } => self.constants[results[0].index()] = Some(value),
                 Op::Convert { value } if program.keeps_number(value, results[0]) => {
+                    if program.fitted.contains(&results[0]) {
+                        self.differences.push((value, results[0]));
+                    }
                     self.same[results[0].index()] = self.same[value.index()];
                     self.constants[results[0].index()] = self.constants[value.index()];
                 }
@@ -188,6 +191,8 @@ impl Walk<'_> {
     fn calculate(&mut self, op: Binary, left: ValueId, right: ValueId, result: ValueId) {
         if op == Binary::Sub && self.literal(right) {
             self.differences.push((left, result));
+        } else if op == Binary::Sub && self.literal(left) {
+            self.differences.push((right, result));
         }
         let class = self.program.class(result);
         if !matches!(class, Class::Word | Class::Bounded(_)) {
