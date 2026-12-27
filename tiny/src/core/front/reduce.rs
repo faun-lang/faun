@@ -173,6 +173,12 @@ impl Plan<'_> {
                 _ => continue,
             };
         }
+        // The reader replaces every tree built here with a scalar.
+        for repr in &mut s.repr[s.arity..] {
+            if *repr == crate::Repr::Pointer {
+                *repr = crate::Repr::Word;
+            }
+        }
         self.funs.push((id, s));
         Some(id)
     }

@@ -545,6 +545,13 @@ impl<'a> Front<'a, '_> {
             self.ssa = entry;
             self.flags = flags;
         }
+        // Fusion can clone the builder. Resolve its register classes first.
+        for &(v, t) in self.ssa.open.iter().rev() {
+            let slot = &mut self.ssa.repr[wide(v)];
+            if *slot == crate::Repr::Pending {
+                *slot = crate::Repr::of(self.types.root(t));
+            }
+        }
         self.summarize_length(id, (body, ty));
         // Only a suspended caller can use the summary of this body.
         if self.fuse
@@ -577,12 +584,6 @@ impl<'a> Front<'a, '_> {
             self.instances[id].state |= READY;
         }
         self.pending = pending;
-        // A rewrite can replace a pending value or drop its block.
-        for &(v, t) in self.ssa.open.iter().rev() {
-            if let Some(slot @ crate::Repr::Pending) = self.ssa.repr.get_mut(wide(v)) {
-                *slot = crate::Repr::of(self.types.root(t));
-            }
-        }
         (self.sink)(id, &self.ssa);
         self.locals.truncate(self.frame.base);
         self.frame = old;
