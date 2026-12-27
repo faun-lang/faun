@@ -315,3 +315,33 @@ fn visit_walks_names_in_source_order() {
     visit::walk_module(&mut names, &module);
     assert_eq!(names.1, ["a", "b", "c", "g", "a", "d", "d", "b", "c"]);
 }
+
+#[test]
+fn batches_keep_definitions_together_and_check_every_body() {
+    let source = "f : Nat -> Nat\nf(0) -> 0\nf(n) -> n\ng(x) -> x\n".repeat(300);
+    let mut batches = 0;
+    let mut count = 0;
+    super::parse_batches(&source, &lex::lex(&source).unwrap(), |module| {
+        batches += 1;
+        let mut items = module.items.iter();
+        while let Some(item) = items.next() {
+            if let Item::Signature(_) = item {
+                assert!(matches!(items.next(), Some(Item::Clause(_))));
+                assert!(matches!(items.next(), Some(Item::Clause(_))));
+            }
+        }
+        count += module.items.len();
+    })
+    .unwrap();
+    assert!(batches > 1);
+    assert_eq!(count, 1200);
+    for bad in ["bad(x) -> _", "bad(x) -> (f(x) x)", "bad(x) -> ("] {
+        for text in [format!("{bad}\n{source}"), format!("{source}{bad}")] {
+            let errors =
+                super::parse_batches(&text, &lex::lex(&text).unwrap(), |_| {}).unwrap_err();
+            let expected = parse(&text).unwrap_err();
+            assert_eq!(errors[0].span, expected[0].span);
+            assert_eq!(errors[0].message.text, expected[0].message.text);
+        }
+    }
+}

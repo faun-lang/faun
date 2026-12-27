@@ -189,6 +189,44 @@ pub fn parse_tokens(
     checked(Ok(parsed(source, tokens)))
 }
 
+/// Visits top-level definitions in source order, reusing the tree between batches.
+/// The tokens must be the unmodified result of [`lex::lex`] for this source.
+/// Discard any results of `visit` on error.
+///
+/// # Errors
+///
+/// Returns the same syntax errors as [`parse`].
+///
+/// # Panics
+///
+/// Can panic if the tokens do not belong to this source.
+pub fn parse_batches(
+    source: &str,
+    tokens: &[lex::Token],
+    mut visit: impl FnMut(&Module),
+) -> Result<(), Vec<SyntaxError>> {
+    let mut valid = true;
+    let mut batch = |m: &Module| {
+        let mut unused = Vec::new();
+        valid = valid
+            && placement::validate(&m.items, &m.tree, source, &mut unused).is_ok()
+            && unused.is_empty();
+        if valid {
+            visit(m);
+        }
+    };
+    let file = grammar::parse_batches(tokens, source, 2048, &mut batch);
+    if file.errors.is_empty() && file.first_item_error.is_none() {
+        batch(&file.module);
+        if valid {
+            return validate_tokens(tokens, source).map_err(|e| vec![e]);
+        }
+    }
+    // Recovery and discarded-value diagnostics need the full tree.
+    Err(parse_tokens(source, tokens.to_vec())
+        .expect_err("the full parser must report a failed syntax check"))
+}
+
 fn parsed(source: &str, tokens: Vec<lex::Token>) -> ParsedFile<'_> {
     let file = grammar::parse(&tokens, source);
     let grammar::File {
@@ -236,6 +274,10 @@ fn validate_module(
     unused: &mut Vec<ast::ExprId>,
 ) -> Result<(), SyntaxError> {
     placement::validate(&module.items, &module.tree, source, unused)?;
+    validate_tokens(tokens, source)
+}
+
+fn validate_tokens(tokens: &[lex::Token], source: &str) -> Result<(), SyntaxError> {
     reordered::validate(tokens, source)?;
     literal::validate(tokens, source)
 }
