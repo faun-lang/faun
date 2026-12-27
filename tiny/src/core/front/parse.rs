@@ -3,7 +3,7 @@
 use super::{Arg, BOOL, Bin, DATA, Data, Def, Expr, Front, INT, Value};
 use crate::{
     Inst,
-    check::{F64, FLAGS, U64},
+    check::{F64, FLAGS, LONGS, RANGE, U64, WORDS},
     lower,
 };
 use faun_syntax::lex::Kind::{
@@ -52,6 +52,13 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if self.frame.id == 0 {
             let v = self.entry()?;
             return (d.second == 0 && self.frame.at == d.end).then_some(v);
+        }
+        if DIRECT && self.frame.file.tokens[d.start].kind == Bar {
+            self.frame.at -= 1;
+            self.params(0)?;
+            self.take(Bar)?;
+            let body = self.expr(0, 128)?;
+            return (self.frame.at == d.end).then_some(body);
         }
         if self.frame.file.tokens[d.start].kind != Ident {
             return None;
@@ -278,11 +285,16 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return self.guards(next, 0);
         }
         let mut v = self.atom(next)?;
-        if self.kind() == Dot {
-            v = if DIRECT && self.types.root(v.1) == FLAGS {
-                self.flags_method(v.0, next)?
-            } else {
-                self.sequence(v, next)?
+        while self.kind() == Dot {
+            let file = self.frame.file;
+            let method = file.tokens[self.frame.at + 1].text(file.source);
+            v = match self.types.root(v.1) {
+                _ if !DIRECT => self.sequence(v, next)?,
+                FLAGS => self.flags_method(v.0, next)?,
+                RANGE | WORDS..=LONGS => self.list_method(v, next)?,
+                INT if method == "times" => self.list_method(v, next)?,
+                F64 if method == "to_fixed" => break,
+                _ => self.numeric_method(v, next)?,
             };
         }
         let mut remaining = next.min(254);
@@ -425,6 +437,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     #[inline]
     fn argument(&mut self, next: u16, values: &mut Vec<usize>) -> Option<Arg> {
+        if DIRECT && self.kind() == Bar {
+            return self.lambda();
+        }
         let f = &self.frame;
         if self.kind() == Ident
             && matches!(f.file.tokens[f.at + 1].kind, Comma | RParen)
@@ -440,6 +455,49 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         }
         values.push(v);
         Some(Arg::Data(self.types.root(t)))
+    }
+
+    // A closed callback gets the same specialization key as a named function.
+    fn lambda(&mut self) -> Option<Arg> {
+        let start = self.frame.at;
+        self.take(Bar)?;
+        let mut arity = 0;
+        loop {
+            self.take(Ident).or_else(|| self.take(Wild))?;
+            arity += 1;
+            if self.take(Comma).is_none() {
+                break;
+            }
+        }
+        self.take(Bar)?;
+        let mut depth = 0;
+        loop {
+            match self.kind() {
+                RParen | Comma if depth == 0 => break,
+                CallParen | LParen => depth += 1,
+                RParen => depth -= 1,
+                Kind::Eof | Bar | LBracket | Kind::LBrace => return None,
+                _ => {}
+            }
+            self.frame.at += 1;
+        }
+        let file = self.frame.file;
+        if let Some(i) = self
+            .lambdas
+            .iter()
+            .position(|(f, d)| f.base == file.base && d.start == start)
+        {
+            return Some(Arg::Callback(self.heads.len() - self.lambdas.len() + i));
+        }
+        let def = Def {
+            start,
+            arity,
+            end: self.frame.at,
+            ..Def::default()
+        };
+        self.lambdas.push((file, def));
+        self.heads.push(0);
+        Some(Arg::Callback(self.heads.len() - 1))
     }
 
     fn call(&mut self, def: usize, next: u16) -> Option<Value> {
@@ -486,7 +544,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         }
         if tag == "List" {
             return if DIRECT {
-                self.repeat_flags(next)
+                self.list(next)
             } else {
                 self.range(next)
             };
