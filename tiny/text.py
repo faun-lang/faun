@@ -7,10 +7,14 @@ from tempfile import TemporaryDirectory
 
 
 def check(callback, inputs, definitions=""):
+    compare(definitions + """main!(host) -> (
+  done = host.stdin.map_lines!(host.stdout, """ + callback + """, inputs)
+
+
+def compare(program, inputs):
     with TemporaryDirectory() as work:
         source = Path(work) / "main.fn"
-        source.write_text(definitions + """main!(host) -> (
-  done = host.stdin.map_lines!(host.stdout, """ + callback + """)
+        source.write_text(program)
   host.exit!(if done.is_ok() then 0 else 1)
 )
 """)
@@ -40,4 +44,5 @@ parts(s) -> s.split("::") is (
   _ then "other"
 )
 """)
-print("UTF-8, malformed input, line boundaries, interpolation and split checked")
+compare('main!(h) -> h.run_stdin!(|{stdin, *}| "${stdin.size()}")', lines + bad)
+print("Raw input, UTF-8, malformed input, line boundaries, interpolation and split checked")

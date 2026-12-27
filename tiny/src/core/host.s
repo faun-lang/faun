@@ -10,7 +10,7 @@ table:
   .long swap-table, append-table, copy_list-table
   .long round_word-table, integer_part-table
   .long record-table, keep_record-table, keep_records-table, set_word-table
-  .long from_ascii-table, number_text-table, split_text-table, read_line-table
+  .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
 
   .org 4*48
   .long hex_text-table, rotate_right-table, sublist-table, freeze-table
@@ -897,6 +897,8 @@ split_text:
   ret
 
 # The two cursors and the 8 KiB input buffer survive the line checkpoint.
+read_all:
+  mov qword ptr [rdi], 0  # No line or encoding boundaries in raw mode.
 read_line:
   push rdi
   xor esi, esi
@@ -924,13 +926,18 @@ read_line:
   movzx esi, byte ptr [rbx+rcx+24]
   inc rcx
   mov [rbx+8], rcx
+  cmp qword ptr [rbx], 0
+  je 4f
   cmp esi, 10
   je line_end
+4:
   mov rdi, r14
   call append
   mov r14, rax
   jmp 1b
 last_line:
+  cmp qword ptr [rbx], 0
+  je return_line
   cmp qword ptr [r14], 0
   jne validate_line
   pop rdi
@@ -992,10 +999,13 @@ validate_line:
   loop 3b
   jmp 1b
 5:
+return_line:
   mov rax, r14
   pop rdi
   ret
 bad_line:
+  cmp qword ptr [rbx], 0
+  je failed
   mov rax, -1
   pop rdi
   ret

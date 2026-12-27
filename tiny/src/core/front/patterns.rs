@@ -337,6 +337,7 @@ impl Front<'_, '_> {
             self.end_args()?;
             (test, yes)
         } else {
+            matches!(t, RANGE | WORDS..=RECORDS | TEXTS).then_some(())?;
             let ty = item(t)?;
             let (v, _) = self.materialize((v, t));
             self.take(LBracket)?;
@@ -363,7 +364,8 @@ impl Front<'_, '_> {
         let a = self.expr(next)?;
         self.frame.outer = outer;
         self.locals.truncate(base);
-        if result && self.take(TypeIdent) == Some(ty::ERROR) {
+        if result && self.kind() == TypeIdent {
+            (self.take(TypeIdent)? == ty::ERROR).then_some(())?;
             self.take(CallParen)?;
             self.take(Wild)?;
             self.end_args()?;

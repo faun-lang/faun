@@ -64,6 +64,7 @@ pub(crate) enum Op {
     FromUtf8,
     Fixed,
     Run,
+    RunStdin,
     Print,
     Exit,
     Args,

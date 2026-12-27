@@ -1,6 +1,6 @@
 //! Lower run! with an argument record and a final interpolated string.
 //! Each interpolation writes its value without allocating a string.
-use super::{EXPR_DEPTH, Front, INT, Value};
+use super::{Arg, EXPR_DEPTH, Front, INT, Value};
 use crate::check::Ty;
 use crate::check::{BOOL, F64, NAT, STATUS, TEXT, TEXTS, U64, WORDS};
 use crate::facts::Op;
@@ -13,10 +13,20 @@ use faun_syntax::lex::Kind::{
 };
 
 impl Front<'_, '_> {
-    pub(super) fn run_host(&mut self) -> Option<()> {
+    pub(super) fn run_host(&mut self, input: bool) -> Option<()> {
         self.take(Bar)?;
         self.take(LBrace)?;
-        (self.take(Ident)? == "args").then_some(())?;
+        let field = self.take(Ident)?;
+        if input {
+            (field == "stdin").then_some(())?;
+            self.take(Comma)?;
+            self.take(faun_syntax::lex::Kind::Star)?;
+            let stream = self.stream();
+            let bytes = self.ssa.call(ARG_NAT + 34, &[stream]);
+            self.locals.push((field, Arg::Data(WORDS), bytes));
+        } else {
+            (field == "args").then_some(())?;
+        }
         self.take(RBrace)?;
         self.take(Bar)?;
         self.frame.host = None;
@@ -127,8 +137,14 @@ impl Front<'_, '_> {
         Some(value)
     }
 
+    fn stream(&mut self) -> usize {
+        let zero = self.ssa.bind(Inst::Num(0));
+        let capacity = self.ssa.bind(Inst::Num(1026));
+        self.ssa.call(super::loops::REPEAT_WORD, &[zero, capacity])
+    }
+
     pub(super) fn stdin(&mut self, host: &str, next: u16) -> Option<Value> {
-        use super::loops::{CHECKPOINT, REPEAT_WORD, RESTORE};
+        use super::loops::{CHECKPOINT, RESTORE};
         self.take(Dot)?;
         self.take(Ident)?;
         self.expect_method(ty::STDIN, Op::MapLines)?;
@@ -138,8 +154,7 @@ impl Front<'_, '_> {
         self.take(Comma)?;
         let zero = self.ssa.bind(Inst::Num(0));
         let one = self.ssa.bind(Inst::Num(1));
-        let capacity = self.ssa.bind(Inst::Num(1026));
-        let stream = self.ssa.call(REPEAT_WORD, &[zero, capacity]);
+        let stream = self.stream();
         let mark = self.ssa.call(CHECKPOINT, &[]);
         // A positive pointer is a line. Zero is EOF and -1 is an input error.
         let line = self.ssa.call(ARG_NAT + 33, &[stream]);

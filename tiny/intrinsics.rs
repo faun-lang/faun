@@ -199,6 +199,7 @@ impl<'a> Rules<'a> {
             ("Host", "exit!", Some(Exit), "f!(_,s) -> system_exit!(s)"),
             ("Host", "args!", Some(Args), "f!(_) -> arguments!(argument_count!({}),argument_byte!)"),
             ("Host", "", Some(Print), "f!(_,s) -> print_from!(s,U64.zero)"),
+            ("Host", "", Some(RunStdin), "f!(h,g) -> (a=h.r_args!() b=h.stdin.read_all!() h.r_exit!(serve_stdin!(h.stdout,h.stderr,b,a,g)))"),
             ("Host", "", Some(Run), "f!(h,g) -> (args=h.r_args!() h.r_exit!(finish!(h.stdout,g({args}))))"),
             ("Str", "", Some(ToUtf8), "f(Str(x)) -> x"),
             ("Str", "", Some(Size), "f(Str(x)) -> x.r_size()"),

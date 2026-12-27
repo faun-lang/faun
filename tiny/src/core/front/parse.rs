@@ -216,8 +216,8 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
         };
         let result = match method {
-            Op::Run => {
-                self.run_host()?;
+            Op::Run | Op::RunStdin => {
+                self.run_host(method == Op::RunStdin)?;
                 (self.ssa.bind(Inst::Num(0)), INT)
             }
             Op::Exit if self.kind() == Number => {
@@ -986,7 +986,7 @@ impl<'a> Front<'a, '_> {
                 v,
                 match self.types.root(t) {
                     BOOL => crate::check::FOUND,
-                    NAT | INT => TRY_NAT,
+                    NAT => TRY_NAT,
                     WORDS => TRY_WORDS,
                     _ => return None,
                 },

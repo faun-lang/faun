@@ -76,6 +76,13 @@ impl Types {
         None
     }
 
+    pub(super) fn argument(&mut self, actual: Ty, expected: Ty) -> Option<()> {
+        match (actual, expected) {
+            (INT, NAT) | (INT | NAT, U64 | U32) | (EMPTY, WORDS..=RECORDS) => Some(()),
+            _ => self.unify(actual, expected),
+        }
+    }
+
     pub(super) fn unify(&mut self, a: Ty, b: Ty) -> Option<()> {
         let a = self.root(a);
         let b = self.root(b);

@@ -365,24 +365,15 @@ impl<'a> Front<'a, '_> {
         for (p, &ty) in sig.args.iter().enumerate() {
             let arg = &mut self.args[self.instances[id].args().start + p];
             match (*arg, ty) {
-                (Arg::Data(t), Type::Data(u))
-                    if matches!(
-                        (t, Ty::from(u)),
-                        (INT, NAT)
-                            | (INT | NAT, U64 | crate::check::U32)
-                            | (EMPTY, WORDS..=RECORDS)
-                    ) =>
-                {
-                    *arg = Arg::Data(u.into())
-                }
                 (Arg::Pair(a, b), Type::Pair(x, y)) => {
-                    self.types.unify(a, x.into())?;
-                    self.types.unify(b, y.into())?;
+                    self.types.argument(a, x.into())?;
+                    self.types.argument(b, y.into())?;
                     *arg = Arg::Pair(x.into(), y.into());
                 }
                 (Arg::Data(t), _) => {
                     let expected = resolve(ty, Some(self.types.root(t)))?;
-                    self.types.unify(t, expected)?;
+                    self.types.argument(t, expected)?;
+                    *arg = Arg::Data(expected);
                 }
                 (Arg::Callback(def), Type::Callback(start, n)) => {
                     let (params, result) = sig.callback(start, n);
