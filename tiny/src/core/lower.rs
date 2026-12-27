@@ -1,4 +1,7 @@
-use super::{Block, End, Expr, Fun, Inst, Module, Ssa};
+mod direct;
+mod structured;
+
+use super::{Bin, Block, End, Expr, Fun, Inst, Module, Ssa};
 
 pub(crate) fn lower(module: &Module<'_>, fun: &Fun<'_>, barb: bool) -> Ssa {
     let arity = fun.params.len();
@@ -13,24 +16,34 @@ pub(crate) fn lower(module: &Module<'_>, fun: &Fun<'_>, barb: bool) -> Ssa {
             terms: Vec::with_capacity(8),
             next: arity,
         };
-        let result = expression(module, fun.body, &mut ir);
+        let result = expression(module, fun.body, &mut ir, None);
         ir.terms.push(Term::Return(result));
         body(&mut ir.terms.into_iter(), &mut ssa)
     } else {
-        expression(module, fun.body, &mut ssa)
+        expression(module, fun.body, &mut ssa, None)
     };
     ssa.current().end = End::Return(result);
     ssa
 }
 
 trait Build: Sized {
+    fn sum(&mut self, module: &Module<'_>, input: usize) -> usize;
     fn bind(&mut self, inst: Inst) -> usize;
     fn branch(&mut self, test: usize, arm: impl FnMut(&mut Self, bool) -> usize) -> usize;
 }
 
-fn expression(module: &Module<'_>, id: usize, out: &mut impl Build) -> usize {
-    let mut emit = |id| expression(module, id, out);
+fn expression(
+    module: &Module<'_>,
+    id: usize,
+    out: &mut impl Build,
+    element: Option<usize>,
+) -> usize {
+    let mut emit = |id| expression(module, id, out, element);
     let inst = match &module.exprs[id] {
+        Expr::Sum(input) => return out.sum(module, *input),
+        Expr::Element => return element.expect("inside a list callback"),
+        Expr::Literal(data) => Inst::Literal(data.clone()),
+        Expr::Range(limit) => return emit(*limit),
         Expr::Param(n) => return *n,
         Expr::Num(n) => Inst::Num(*n),
         Expr::Bool(b) => Inst::Num(i64::from(*b)),
@@ -40,7 +53,7 @@ fn expression(module: &Module<'_>, id: usize, out: &mut impl Build) -> usize {
         Expr::If(test, yes, no) => {
             let test = emit(*test);
             return out.branch(test, |out, taken| {
-                expression(module, if taken { *yes } else { *no }, out)
+                expression(module, if taken { *yes } else { *no }, out, element)
             });
         }
         _ => unreachable!("the checker resolves names and removes exit"),
@@ -51,6 +64,7 @@ fn expression(module: &Module<'_>, id: usize, out: &mut impl Build) -> usize {
 // A match contains two consecutive bodies, each ending in Return. Each let
 // binds the next atom. A match binds its result after both nested bodies.
 enum Term {
+    Sum(Box<structured::Plan>),
     Let(Inst),
     Match(usize),
     Return(usize),
@@ -62,6 +76,10 @@ struct Barb {
 }
 
 impl Build for Barb {
+    fn sum(&mut self, module: &Module<'_>, input: usize) -> usize {
+        structured::prepare(module, input, self)
+    }
+
     fn bind(&mut self, inst: Inst) -> usize {
         self.terms.push(Term::Let(inst));
         self.next += 1;
@@ -82,6 +100,10 @@ impl Build for Barb {
 fn body(terms: &mut impl Iterator<Item = Term>, ssa: &mut Ssa) -> usize {
     loop {
         match terms.next().expect("a Barb body ends in Return") {
+            Term::Sum(plan) => {
+                structured::emit(*plan, ssa);
+                continue;
+            }
             Term::Let(inst) => ssa.bind(inst),
             Term::Match(test) => ssa.branch(test, |out, _| body(terms, out)),
             Term::Return(result) => return result,
@@ -89,7 +111,73 @@ fn body(terms: &mut impl Iterator<Item = Term>, ssa: &mut Ssa) -> usize {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Source {
+    Range(usize), // exclusive bound
+    Items(usize), // pointer to length followed by signed words
+}
+
+// Barb numbers its bindings before lowering. Reserve the same SSA names
+// for the loop's zero, two header parameters, comparison and increment.
+struct Fold {
+    item: usize,
+    index: usize,
+    acc: usize,
+    body_start: usize,
+}
+
+impl Fold {
+    fn new(start: usize, source: Source) -> Self {
+        let load = usize::from(matches!(source, Source::Items(_)));
+        let index = start + load + 1;
+        Self {
+            index,
+            acc: index + 1,
+            item: if load == 0 { index } else { index + 3 },
+            body_start: index + 3 + load,
+        }
+    }
+
+    const fn end(&self, body_end: usize) -> usize {
+        debug_assert!(body_end > self.body_start);
+        body_end + 2
+    }
+}
+
 impl Ssa {
+    fn fold(
+        &mut self,
+        source: Source,
+        body: impl FnOnce(&mut Self, usize, usize) -> usize,
+    ) -> usize {
+        let ids = Fold::new(self.values, source);
+        let bound = match source {
+            Source::Range(n) => n,
+            Source::Items(ptr) => self.bind(Inst::Length(ptr)),
+        };
+        let zero = self.bind(Inst::Num(0));
+        let header = self.blocks.len();
+        self.current().end = End::Pair(header, zero, zero);
+        self.start(Some(ids.index));
+        self.values += 2;
+        let test = self.bind(Inst::Binary(Bin::Lt, ids.index, bound));
+        let work = self.start(None);
+        if let Source::Items(ptr) = source {
+            let item = self.bind(Inst::Read(ptr, ids.index));
+            debug_assert_eq!(ids.item, item);
+        }
+        debug_assert_eq!(self.values, ids.body_start);
+        let total = body(self, ids.item, ids.acc);
+        let end = ids.end(self.values);
+        let one = self.bind(Inst::Num(1));
+        let next = self.bind(Inst::Binary(Bin::Add, ids.index, one));
+        self.current().end = End::Pair(header, next, total);
+        debug_assert_eq!(self.values, end);
+        let done = self.start(None);
+        self.blocks[header].end = End::Branch(test, work, done);
+        ids.acc
+    }
+
     fn start(&mut self, param: Option<usize>) -> usize {
         self.blocks.push(Block {
             param,
@@ -105,6 +193,10 @@ impl Ssa {
 }
 
 impl Build for Ssa {
+    fn sum(&mut self, module: &Module<'_>, input: usize) -> usize {
+        direct::sum(module, input, self)
+    }
+
     fn bind(&mut self, inst: Inst) -> usize {
         let value = self.values;
         self.values += 1;

@@ -4,7 +4,7 @@
 use crate::elf::{BASE, HEADERS, headers};
 use crate::{Bin, End, Inst, Ssa};
 
-const REGS: [u8; 12] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13, 14];
+const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
 
 pub(crate) fn emit(functions: &[Ssa], entry: usize) -> Vec<u8> {
@@ -12,6 +12,7 @@ pub(crate) fn emit(functions: &[Ssa], entry: usize) -> Vec<u8> {
         out: vec![0; HEADERS],
         labels: vec![0; functions.len()],
         links: Vec::new(),
+        data: Vec::new(),
         arity: 0,
         frame: false,
         rax: None,
@@ -32,6 +33,16 @@ pub(crate) fn emit(functions: &[Ssa], entry: usize) -> Vec<u8> {
         let delta = x.labels[target].wrapping_sub(at + 4);
         x.out[at..at + 4].copy_from_slice(&delta.to_le_bytes()[..4]);
     }
+    // Keep literal lists in the read-only image. Each LEA points to the
+    // length word, so passing a list takes one register.
+    for (at, items) in x.data {
+        let offset = x.out.len() - at - 4;
+        x.out[at..at + 4].copy_from_slice(&offset.to_le_bytes()[..4]);
+        x.out.extend(items.len().to_le_bytes());
+        for item in items {
+            x.out.extend(item.to_le_bytes());
+        }
+    }
     headers(&mut x.out, BASE + HEADERS);
     x.out
 }
@@ -40,6 +51,7 @@ struct Code {
     out: Vec<u8>,
     labels: Vec<usize>,
     links: Vec<(usize, usize)>,
+    data: Vec<(usize, Vec<i64>)>,
     arity: usize,
     frame: bool,
     rax: Option<usize>,
@@ -92,7 +104,14 @@ impl Code {
             self.labels[id] = self.out.len();
         }
         self.arity = f.arity;
-        let uses = last_uses(f);
+        let shared = loop_uses(f);
+        // A back edge can read a capture again. Preserve the earlier registers
+        // at a call inside a loop even when their last textual use precedes it.
+        let uses = if shared.is_empty() {
+            last_uses(f)
+        } else {
+            [usize::MAX; REGS.len()]
+        };
         self.frame = f.arity > ARGS || f.values > REGS.len();
         if self.frame {
             self.out.extend([0x55, 0x48, 0x89, 0xe5, 0x48, 0x81, 0xec]); // frame
@@ -105,23 +124,53 @@ impl Code {
         let returns = tail_positions(f);
         'blocks: for (index, block) in f.blocks.iter().enumerate() {
             self.labels[start + index] = self.out.len();
-            // Both incoming jumps to a join that only returns already return in place.
-            if returns[index] && block.code.is_empty() && block.param == Some(block.end.operand()) {
+            // An empty join forwarding its input was bypassed by destination().
+            // An empty filter rejection already holds the right accumulator.
+            if matches!(block.end, End::Jump(..) | End::Return(_))
+                && block.code.is_empty()
+                && block.param == Some(block.end.operand())
+            {
+                continue;
+            }
+            if !returns[index]
+                && block.code.is_empty()
+                && let End::Jump(to, v) = block.end
+                && let (target, slot) = destination(f, to)
+                && v == slot
+                && falls_through(f, index, target, slot)
+            {
                 continue;
             }
             let operand = block.end.operand();
             let in_rax = block.code.last().is_some_and(|(v, _)| *v == operand);
             self.rax = None;
-            // Lowering uses each instruction result once. Adjacent instructions
-            // can consume an immediate, flags or rax directly.
+            // An adjacent instruction can consume an immediate, flags or rax
+            // directly when no other user needs this value.
             let mut immediate = None;
             let mut branch = 0;
             for (i, (value, inst)) in block.code.iter().enumerate() {
+                let once = shared.is_empty() || shared[*value] == 1;
                 let last = in_rax && *value == operand;
                 let next = block.code.get(i + 1).map(|(_, inst)| inst);
                 match inst {
+                    Inst::Literal(data) => {
+                        self.out.extend([0x48, 0x8d, 0x05]); // lea rax,[rip+disp32]
+                        self.data.push((self.out.len(), data.clone()));
+                        self.out.extend([0; 4]);
+                    }
+                    Inst::Length(ptr) => {
+                        self.slot(&[0x8b], *ptr);
+                        self.out.extend([0x48, 0x8b, 0]); // mov rax,[rax]
+                    }
+                    Inst::Read(ptr, index) => {
+                        self.slot(&[0x8b], *index);
+                        self.out.extend([0x49, 0x89, 0xc6]); // mov r14,rax
+                        self.slot(&[0x8b], *ptr);
+                        self.out.extend([0x4a, 0x8b, 0x44, 0xf0, 8]); // mov rax,[rax+r14*8+8]
+                    }
                     Inst::Num(n) => {
                         if let Some(Inst::Binary(_, _, b)) = next
+                            && once
                             && *b == *value
                             && let Ok(n) = i32::try_from(*n)
                         {
@@ -135,7 +184,7 @@ impl Code {
                     Inst::Binary(op, a, b) => {
                         let cc = self.binary(*op, *a, *b, immediate.take());
                         if cc != 0 {
-                            if last && matches!(block.end, End::Branch(..)) {
+                            if once && last && matches!(block.end, End::Branch(..)) {
                                 branch = cc ^ 0x11; // setcc to the opposite near jump
                                 break;
                             }
@@ -171,7 +220,7 @@ impl Code {
                 self.rax = Some(*value);
                 let reuse = matches!(next, Some(Inst::Call(_,args)) if args.first()==Some(value) && args.len()==1)
                     || matches!(next,Some(Inst::Binary(Bin::Add|Bin::Mul,_,b)) if b==value);
-                if !reuse && (!last || !returns[index]) {
+                if !once || (!reuse && !last) {
                     self.slot(&[0x89], *value);
                 }
             }
@@ -208,9 +257,15 @@ impl Code {
                     self.link(0xe9, start + yes);
                 }
             }
-            End::Jump(target, _) if !returns => {
-                self.slot(&[0x89], f.blocks[target].param.unwrap());
-                self.link(0xe9, start + target);
+            End::Pair(header, _, total) => self.loop_edge(f, index, start, header, total),
+            End::Jump(to, value) if !returns => {
+                let (target, slot) = destination(f, to);
+                if value != slot {
+                    self.slot(&[0x89], slot);
+                }
+                if !falls_through(f, index, target, slot) {
+                    self.link(0xe9, start + target);
+                }
             }
             _ => {
                 if self.frame {
@@ -218,6 +273,30 @@ impl Code {
                 }
                 self.out.push(0xc3);
             }
+        }
+    }
+
+    fn loop_edge(&mut self, f: &Ssa, index: usize, start: usize, header: usize, total: usize) {
+        let first = f.blocks[header].param.expect("loop header parameters");
+        self.slot(&[0x89], first);
+        // Incoming jumps already put a final join's result in the
+        // accumulator. The increment only reads the index.
+        if f.blocks[index].param != Some(total) {
+            self.slot(&[0x8b], total);
+            self.slot(&[0x89], first + 1);
+        }
+        if header < index {
+            // Rotate the loop. On the back edge the incremented
+            // index is still in rax and the exit follows the latch.
+            let [(_, Inst::Binary(Bin::Lt, _, bound))] = f.blocks[header].code[..] else {
+                unreachable!("expected a counted loop");
+            };
+            if f.blocks[index].param != Some(total) {
+                self.slot(&[0x8b], first);
+            }
+            self.slot(&[0x3b], bound);
+            self.out.push(0x0f);
+            self.link(0x8c, start + header + 1);
         }
     }
 
@@ -291,6 +370,32 @@ impl Code {
         }
     }
 
+    fn immediate(&mut self, op: Bin, n: i32) {
+        if matches!(op, Bin::Mul) && matches!(n, 2 | 3 | 5 | 9) {
+            // x * (1 + scale) as lea rax,[rax + rax*scale].
+            let scale = (n - 1).trailing_zeros().to_le_bytes()[0];
+            self.out.extend([0x48, 0x8d, 0x04, scale << 6]);
+            return;
+        }
+        if let Ok(small) = i8::try_from(n) {
+            let byte = small.to_le_bytes()[0];
+            match op {
+                Bin::Add => self.out.extend([0x48, 0x83, 0xc0, byte]),
+                Bin::Sub => self.out.extend([0x48, 0x83, 0xe8, byte]),
+                Bin::Mul => self.out.extend([0x48, 0x6b, 0xc0, byte]),
+                _ => self.out.extend([0x48, 0x83, 0xf8, byte]),
+            }
+            return;
+        }
+        match op {
+            Bin::Add => self.out.extend([0x48, 0x05]),
+            Bin::Sub => self.out.extend([0x48, 0x2d]),
+            Bin::Mul => self.out.extend([0x48, 0x69, 0xc0]),
+            _ => self.out.extend([0x48, 0x3d]),
+        }
+        self.out.extend(n.to_le_bytes());
+    }
+
     fn binary(&mut self, op: Bin, a: usize, b: usize, imm: Option<i32>) -> u8 {
         let cc = match op {
             Bin::Eq => 0x94,
@@ -302,17 +407,11 @@ impl Code {
             _ => 0,
         };
         let flip = self.rax == Some(b) && matches!(op, Bin::Add | Bin::Mul);
-        if !flip {
+        if !flip && self.rax != Some(a) {
             self.slot(&[0x8b], a);
         }
         if let Some(n) = imm {
-            match op {
-                Bin::Add => self.out.extend([0x48, 0x05]),
-                Bin::Sub => self.out.extend([0x48, 0x2d]),
-                Bin::Mul => self.out.extend([0x48, 0x69, 0xc0]),
-                _ => self.out.extend([0x48, 0x3d]),
-            }
-            self.out.extend(n.to_le_bytes());
+            self.immediate(op, n);
         } else {
             let code: &[u8] = match op {
                 Bin::Add => &[3],
@@ -329,7 +428,7 @@ impl Code {
 impl End {
     const fn operand(&self) -> usize {
         match *self {
-            Self::Return(v) | Self::Jump(_, v) | Self::Branch(v, ..) => v,
+            Self::Return(v) | Self::Jump(_, v) | Self::Pair(_, v, _) | Self::Branch(v, ..) => v,
         }
     }
 }
@@ -341,7 +440,7 @@ fn tail_positions(f: &Ssa) -> Vec<bool> {
     for (i, block) in f.blocks.iter().enumerate().rev() {
         returns[i] = match block.end {
             End::Return(_) => true,
-            End::Branch(..) => false,
+            End::Branch(..) | End::Pair(..) => false,
             End::Jump(to, _) => {
                 let join = &f.blocks[to];
                 returns[to] && join.code.is_empty() && join.param == Some(join.end.operand())
@@ -376,4 +475,60 @@ fn last_uses(f: &Ssa) -> [usize; REGS.len()] {
         }
     }
     uses
+}
+
+// Maps can feed multiple uses in a later callback. Scalar trees outside
+// these functions always consume each instruction result once.
+fn loop_uses(f: &Ssa) -> Vec<usize> {
+    if !f.blocks.iter().any(|b| matches!(b.end, End::Pair(..))) {
+        return vec![];
+    }
+    let mut uses = vec![0; f.values];
+    for b in &f.blocks {
+        for (_, inst) in &b.code {
+            match inst {
+                Inst::Length(ptr) => uses[*ptr] += 1,
+                Inst::Read(a, b) | Inst::Binary(_, a, b) => {
+                    uses[*a] += 1;
+                    uses[*b] += 1;
+                }
+                Inst::Call(_, args) => {
+                    for &v in args {
+                        uses[v] += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        uses[b.end.operand()] += 1;
+        if let End::Pair(_, _, total) = b.end {
+            uses[total] += 1;
+        }
+    }
+    uses
+}
+
+// Follow joins that only forward a value. The loop's last join feeds
+// its sum straight back to the header, so both can use the same slot.
+fn destination(f: &Ssa, mut target: usize) -> (usize, usize) {
+    loop {
+        let block = &f.blocks[target];
+        let param = block.param.expect("join parameter");
+        match block.end {
+            End::Jump(next, v) if block.code.is_empty() && param == v => target = next,
+            End::Pair(header, _, total) if total == param => {
+                return (target, f.blocks[header].param.unwrap() + 1);
+            }
+            _ => return (target, param),
+        }
+    }
+}
+
+// No jump is needed when the following blocks only pass the same
+// accumulator to the same loop latch. Each label then lands on the latch.
+fn falls_through(f: &Ssa, index: usize, target: usize, slot: usize) -> bool {
+    f.blocks[index + 1..target].iter().all(|b| {
+        matches!(b.end,End::Jump(to,v) if b.code.is_empty()
+            && (b.param==Some(v) || v==slot) && destination(f,to)==(target,slot))
+    })
 }

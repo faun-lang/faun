@@ -1,7 +1,7 @@
 //! Lower the production syntax tree directly to the tiny compiler's resolved
 //! expressions. Every call determines the data types and the callback targets
 //! of one instance. Only data arguments reach the machine calling convention.
-use super::check::{BOOL, INT, Types};
+use super::check::{BOOL, INT, ITEMS, RANGE, Types};
 use super::{Bin, Expr, Fun, Module};
 use faun_syntax::ast::{self, BinaryOp as Op, ExprId, ExprKind as E, Imported, Item, Pattern};
 use std::{collections::HashMap, fs, path::Path};
@@ -115,6 +115,7 @@ pub(super) fn check(files: &[File]) -> Result<Module<'_>> {
 struct Frame<'a, 's> {
     file: usize,
     params: &'a [&'s str],
+    element: Option<&'s str>,
     instance: usize,
 }
 
@@ -165,6 +166,7 @@ impl<'a> Front<'a> {
         let frame = Frame {
             file: m,
             params: &params,
+            element: None,
             instance: id,
         };
         self.out.funs[id].body = self.body(&frame, c.results, ty)?;
@@ -206,6 +208,9 @@ impl<'a> Front<'a> {
     }
 
     fn binding(&self, f: &Frame<'_, 'a>, name: &str) -> Option<Arg> {
+        if f.element == Some(name) {
+            return None;
+        }
         if let Some(i) = f.params.iter().position(|p| *p == name) {
             return self.instances[f.instance].args.get(i).copied();
         }
@@ -222,18 +227,16 @@ impl<'a> Front<'a> {
         let text = &file.source;
         let id = tree.bare(id);
         let (expr, ty) = match tree[id].kind {
-            E::Number(n) => (
-                Expr::Num(
-                    n.text(text)
-                        .parse()
-                        .map_err(|_| "expected decimal integer")?,
-                ),
-                INT,
-            ),
-            E::Name(n) => self.variable(f, n.text(text))?,
-            E::Method { .. } if f.instance == 0 && file.argc(id, f.params[0]) => {
-                (Expr::Argc(f.params[0]), INT)
+            E::Number(_) | E::Unary(ast::UnaryOp::Negate, _) => (Expr::Num(file.integer(id)?), INT),
+            E::List(items, None) => {
+                let data = tree[items]
+                    .iter()
+                    .map(|&item| file.integer(item))
+                    .collect::<Result<_>>()?;
+                (Expr::Literal(data), ITEMS)
             }
+            E::Name(n) => self.variable(f, n.text(text))?,
+            E::Method { .. } => self.method(f, id)?,
             E::If { condition, yes, no } => {
                 let (predicate, t) = self.expr(f, condition)?;
                 self.types.unify(t, BOOL)?;
@@ -255,8 +258,100 @@ impl<'a> Front<'a> {
         Ok((self.add(expr), ty))
     }
 
+    // A range is represented by its bound. Intermediate lists stay in the
+    // syntax tree until the selected lowering processes the consumer.
+    fn method(&mut self, f: &Frame<'_, 'a>, id: ExprId) -> Result<(Expr<'a>, usize)> {
+        let file = &self.files[f.file];
+        if f.instance == 0 && file.argc(id, f.params[0]) {
+            return Ok((Expr::Argc(f.params[0]), INT));
+        }
+        if let Some(&[limit]) = file.method(id, "List", "range") {
+            let (bound, ty) = self.expr(f, limit)?;
+            self.types.unify(ty, INT)?;
+            return Ok((Expr::Range(bound), RANGE));
+        }
+        let E::Method {
+            receiver,
+            name,
+            arguments,
+        } = file.ast.tree[id].kind
+        else {
+            unreachable!()
+        };
+        if name.text(&file.source) != "sum" || !arguments.is_empty() || f.element.is_some() {
+            return Err("expected a list pipeline ending in sum()".into());
+        }
+        let input = self.sequence(f, receiver, 0)?;
+        Ok((Expr::Sum(input), INT))
+    }
+
+    fn sequence(&mut self, f: &Frame<'_, 'a>, id: ExprId, depth: usize) -> Result<usize> {
+        let file = &self.files[f.file];
+        let tree = &file.ast.tree;
+        if depth >= 128 {
+            return Err("too many list operations".into());
+        }
+        if let E::Method {
+            receiver,
+            name,
+            arguments,
+        } = tree[tree.bare(id)].kind
+            && let op @ ("map" | "keep_if" | "filter") = name.text(&file.source)
+        {
+            let input = self.sequence(f, receiver, depth + 1)?;
+            let [callback] = tree[arguments] else {
+                return Err("expected one callback".into());
+            };
+            let (body, ty) = self.callback(f, callback)?;
+            let step = if op == "map" {
+                self.types.unify(ty, INT)?;
+                Expr::Map(input, body)
+            } else {
+                self.types.unify(ty, BOOL)?;
+                Expr::Filter(input, body)
+            };
+            return Ok(self.add(step));
+        }
+        let (input, ty) = self.expr(f, id)?;
+        if self.types.root(ty) == ITEMS {
+            return Ok(self.add(Expr::Items(input)));
+        }
+        self.types.unify(ty, RANGE)?;
+        Ok(match self.out.exprs[input] {
+            Expr::Param(_) | Expr::Range(_) => input,
+            _ => self.add(Expr::Range(input)),
+        })
+    }
+
+    fn callback(&mut self, f: &Frame<'_, 'a>, id: ExprId) -> Result<Value> {
+        let file = &self.files[f.file];
+        let tree = &file.ast.tree;
+        match tree[tree.bare(id)].kind {
+            E::Lambda(params, body) => {
+                let [param] = tree[params] else {
+                    return Err("expected a unary lambda".into());
+                };
+                let Pattern::Bind(n) = tree[param] else {
+                    return Err("expected an element name".into());
+                };
+                let inner = Frame {
+                    element: Some(n.text(&file.source)),
+                    ..*f
+                };
+                self.expr(&inner, body)
+            }
+            E::Name(n) if let Some(Arg::Callback(def)) = self.binding(f, n.text(&file.source)) => {
+                let (target, ty) = self.instance(def, vec![Arg::Data(INT)])?;
+                let value = self.add(Expr::Element);
+                Ok((self.add(Expr::Resolved(target, vec![value])), ty))
+            }
+            _ => Err("expected a unary callback".into()),
+        }
+    }
+
     fn variable(&self, f: &Frame<'_, 'a>, name: &str) -> Result<(Expr<'a>, usize)> {
         Ok(match name {
+            _ if f.element == Some(name) => (Expr::Element, INT),
             "True" | "False" => (Expr::Bool(name == "True"), BOOL),
             _ => {
                 let Some(Arg::Data(ty)) = self.binding(f, name) else {
@@ -345,6 +440,14 @@ impl<'a> Front<'a> {
 }
 
 impl File {
+    fn integer(&self, id: ExprId) -> Result<i64> {
+        let e = &self.ast.tree[self.ast.tree.bare(id)];
+        e.span
+            .text(&self.source)
+            .parse()
+            .map_err(|_| "expected a decimal integer literal".into())
+    }
+
     fn argc(&self, id: ExprId, host: &str) -> bool {
         let E::Method {
             receiver,

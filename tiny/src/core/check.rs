@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 pub(super) const INT: usize = 0;
 pub(super) const BOOL: usize = 1;
+pub(super) const RANGE: usize = 2;
+pub(super) const ITEMS: usize = 3;
 type Source = (usize, usize);
 
 struct Check<'a> {
@@ -134,7 +136,7 @@ impl Check<'_> {
 pub(super) struct Types(Vec<usize>);
 impl Types {
     pub(super) fn new() -> Self {
-        Self(vec![INT, BOOL])
+        Self(vec![INT, BOOL, RANGE, ITEMS])
     }
     pub(super) fn fresh(&mut self, arity: usize) -> usize {
         let result = self.0.len();
@@ -152,6 +154,9 @@ impl Types {
     pub(super) fn unify(&mut self, a: usize, b: usize) -> Result<(), String> {
         let a = self.root(a);
         let b = self.root(b);
+        if a != b && (RANGE..=ITEMS).contains(&a.max(b)) {
+            return Err("incompatible list types".into());
+        }
         if a != b && a.max(b) == BOOL {
             return Err("cannot mix Bool and integer".into());
         }
@@ -161,6 +166,9 @@ impl Types {
 
     pub(super) fn binary(&mut self, op: Bin, a: usize, b: usize) -> Result<usize, String> {
         self.unify(a, b)?;
+        if (RANGE..=ITEMS).contains(&self.root(a)) {
+            return Err("expected scalar operands".into());
+        }
         if !matches!(op, Bin::Eq | Bin::Ne) {
             self.unify(a, INT)?;
         }

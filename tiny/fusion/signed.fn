@@ -1,0 +1,2 @@
+result(xs) -> xs.keep_if(|x| x < 0).map(|x| x * 3).sum()
+main!(h) -> h.exit!(U8.wrap(result([-12, 0, 8, -12, 5, -1])))

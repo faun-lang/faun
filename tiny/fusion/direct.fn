@@ -1,0 +1,1 @@
+main!(h) -> h.exit!(U8.wrap(List.range(h.args!().size() * 5).map(|x| x + 2).keep_if(|x| x < 12).sum()))

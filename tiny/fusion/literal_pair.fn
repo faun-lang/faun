@@ -1,0 +1,2 @@
+result(xs, limit) -> xs.keep_if(|x| x < limit).map(|x| x + 1).sum()
+main!(h) -> h.exit!(U8.wrap(result([0, 7, 7, 5], h.args!().size()) + result([2, 0, 2], 8)))

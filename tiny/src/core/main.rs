@@ -32,6 +32,13 @@ pub(crate) enum Expr<'a> {
     Exit(&'a str, usize, bool), // host, value, U8.wrap present
     Param(usize),
     Resolved(usize, Vec<usize>),
+    Range(usize),
+    Items(usize),
+    Literal(Vec<i64>),
+    Map(usize, usize),
+    Filter(usize, usize),
+    Sum(usize),
+    Element,
 }
 #[derive(Debug)]
 pub(crate) struct Fun<'a> {
@@ -46,7 +53,8 @@ pub(crate) struct Module<'a> {
 }
 
 // Entry block 0. Parameters occupy first arity values. Other blocks
-// may have one parameter passed by Jump. Each instruction defines one value.
+// take one parameter from Jump, or two consecutive parameters from Pair.
+// Each instruction defines one value.
 #[derive(Debug)]
 pub(crate) struct Ssa {
     arity: usize,
@@ -61,6 +69,9 @@ pub(crate) struct Block {
 }
 #[derive(Debug)]
 pub(crate) enum Inst {
+    Literal(Vec<i64>),
+    Length(usize),
+    Read(usize, usize),
     Num(i64),
     Argc,
     Binary(Bin, usize, usize),
@@ -70,8 +81,9 @@ pub(crate) enum Inst {
 pub(crate) enum End {
     Return(usize),
     Branch(usize, usize, usize),
-    Jump(usize, usize),
-} // Jump(block, value)
+    Jump(usize, usize),        // target, value
+    Pair(usize, usize, usize), // header, index, accumulator
+}
 
 use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, time::Instant};
 

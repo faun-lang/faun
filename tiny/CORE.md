@@ -122,7 +122,7 @@ exports are checked in every loaded file. Only reachable bodies are checked.
 This experiment accepts a subset. Use explicit sibling imports such as
 `import ops {apply}`, exported functions with a single clause, named
 parameters, and named callbacks. The integer and Boolean rules are those of
-the tiny compiler. General packages, written signatures, captured lambdas,
+the tiny compiler. General packages, written signatures, escaping lambdas,
 data declarations and general patterns still require the full compiler.
 The prototype limits nested checking to 256 expressions across calls and
 128 guards per clause. Loading and checking use one thread. Lowering can
@@ -140,3 +140,50 @@ through resolution and desugaring, type checking, and lowering through
 unoptimized Barb. The last stage includes monomorphization, callback
 lowering, resource checks and pattern compilation. The fourth field is
 the number of Barb functions.
+
+## Filter, map and sum
+
+[double.fn](fusion/double.fn) doubles every positive number and sums the
+results. [literal.fn](fusion/literal.fn) calls the same function on a list
+with duplicates, zeroes and negative numbers.
+
+```faun
+result(xs) -> xs.keep_if(|x| x > 0).map(|x| x * 2).sum()
+```
+
+Both frontends recognize these methods by name. The checker records each
+operation and its callback in the resolved tree. A range travels as its
+exclusive bound. A literal list travels as a pointer to a length and signed
+words in the read-only image. Calls with different representations get
+separate instances of the same function.
+
+- `front-ssa` walks from the sum back to the source and emits the operations
+  in source order inside the loop. Each filter branches around the rest.
+- `front-barb` records the callbacks as structured terms. It substitutes
+  each map's result for the next element, turns each filter into a match
+  and lowers the resulting body to SSA.
+
+Both use the same loop builder. Two block parameters carry the index and
+running sum. A failed test passes the old sum to the next iteration.
+A successful test passes the sum plus the mapped value.
+
+The experiment supports up to 128 operations ending in `sum()`. A callback
+can be a named function or a unary lambda that reads scalar parameters.
+The prototype also accepts `filter` as an alias for `keep_if`. It assumes
+pure, terminating callbacks and signed 64-bit arithmetic. It cannot return
+an intermediate mapped list or infer fusion from arbitrary library bodies.
+
+```sh
+cargo build --release --locked -p faun -p faun-tiny
+python3 tiny/fusion.py target/release/faun target/release/tiny-core "$out/results" --runs 21
+```
+
+Use `--runs 0` for correctness checks alone. The harness checks exit codes
+against independent sums, compares both tiny images byte for byte and
+checks invalid programs. It rotates the order of fresh processes on one
+CPU, with fresh source files, cache directories and outputs. The OS page
+cache stays warm. The three timed range programs each visit 8,000,240
+elements. A separate generated program has 4,093 pipelines in 8,186
+reachable functions. The harness times both tiny paths on that program
+and checks the resulting images. Subtract `check_ns` from `lower_ns` in
+the CSV files to get the time spent lowering.
