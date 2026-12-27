@@ -193,3 +193,29 @@ fn validate_skipped_clauses_and_prioritize_syntax_errors() {
         assert_eq!(compile(invalid).unwrap_err(), expected);
     }
 }
+
+#[test]
+fn grammar_matches_strict_on_reached_bodies() {
+    let build = |mode, source: &str| {
+        crate::compile("test.fn", source, 1, mode, std::time::Instant::now()).map(|out| out.0)
+    };
+    let pattern = "f(True) -> 1 f(False) -> 0 main!(h) -> h.exit!(U8.wrap(f(True)))";
+    assert_eq!(
+        build("grammar", pattern).unwrap(),
+        build("ssa", pattern).unwrap()
+    );
+
+    let chain = format!("List.range(1){}.size()", ".reverse()".repeat(1000));
+    for body in [
+        "x << 1 + 2",
+        "x ^ 2 & 1",
+        "if True return 1 2",
+        "if 1e10001 < 0.1 then 1 else 0",
+        "x # \u{202e}",
+        &chain,
+    ] {
+        let source = format!("f(x) -> {body}\nmain!(h) -> h.exit!(U8.wrap(f(1)))");
+        let expected = build("ssa", &source).unwrap_err();
+        assert_eq!(build("grammar", &source).unwrap_err(), expected);
+    }
+}
