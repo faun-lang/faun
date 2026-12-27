@@ -3,6 +3,8 @@
 
 use crate::diagnostic::{Advised, Message};
 
+include!(concat!(env!("OUT_DIR"), "/conditions.rs"));
+
 /// What the conditions of an `if` choose the result of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Case {
@@ -100,37 +102,10 @@ pub fn if_needs_else_before_return(branch: OnlyBranch, written: Option<&str>) ->
         .help("to return early, write `if condition return …` on a line above this `if`")
 }
 
-pub fn if_after_else() -> Message {
-    Message::new("this `if` cannot follow `else`")
-        .help("remove the `else`: conditions are tried in order")
-}
-
-pub fn if_with_second_else(written: Option<&str>) -> Message {
-    let written = written.unwrap_or("if a then b else c");
-    Message::new("this `if` has a second `else`").help(format!(
-        "group the `if` to return early where it is false: `({written}) else return …`"
-    ))
-}
-
-pub fn if_as_pattern() -> Message {
-    Message::new("this `if` is a value, not a pattern")
-}
-
 /// `if condition return result`, which `written` is.
 pub fn condition_with_return(case: Case, written: Option<&str>) -> Message {
     let line = written.unwrap_or("if condition return …");
     Message::new("this condition needs `then`, not `return`").help(case.early_return_help(line))
-}
-
-/// `if condition -> result`, as `written` with a `then`.
-pub fn condition_with_arrow(written: Option<&str>) -> Message {
-    let written = written.unwrap_or("if condition then …");
-    Message::new("this condition needs `then`, not `->`").help(format!("write `{written}`"))
-}
-
-pub fn condition_after_result() -> Message {
-    Message::new("this condition is after the function's result")
-        .help("write the result that needs no condition last, after `else`")
 }
 
 /// `if condition then value else return result`, as `written` in a line that
@@ -147,37 +122,6 @@ pub fn else_with_return(case: Case, written: Option<&str>) -> Message {
     }
 }
 
-pub fn early_return_with_else() -> Message {
-    Message::new("this early return cannot have an `else`")
-        .help("remove the `else`: the lines below run where the condition is false")
-}
-
-/// `if a then return b`, where `written` has no `then`.
-pub fn return_after_then(written: Option<&str>) -> Message {
-    let written = written.unwrap_or("if condition return …");
-    Message::new("this `return` cannot follow `then`")
-        .help(format!("return early without `then`: `{written}`"))
-}
-
-/// `if a then return b else return c`, where `written` returns neither.
-pub fn returns_in_both(written: Option<&str>) -> Message {
-    let written = written.unwrap_or("if a then b else c");
-    Message::new("this `return` cannot follow `then`")
-        .help(format!("remove each `return`: `{written}`"))
-}
-
-/// `condition else value`, which returns early as `written`.
-pub fn else_without_return(written: Option<&str>) -> Message {
-    let written = written.unwrap_or("return …");
-    Message::new("this `else` needs a `return`").help(format!("return early: `else {written}`"))
-}
-
-/// `f(x) -> condition else return …`.
-pub fn early_return_outside_block() -> Message {
-    Message::new("this early return needs to be inside a block")
-        .help("write a body of several lines in parentheses: `-> ( … )`")
-}
-
 /// `if a then name = b`, as `written` with the name first.
 pub fn if_binds_name(name: &str, written: Option<&str>) -> Message {
     let error = Message::new(format!("this `if` cannot bind `{name}` in only one branch"));
@@ -187,63 +131,6 @@ pub fn if_binds_name(name: &str, written: Option<&str>) -> Message {
             "bind the result of the `if`: `{name} = if … then … else {name}`"
         )),
     }
-}
-
-pub fn return_needs_condition() -> Message {
-    Message::new("this `return` needs a condition")
-        .help("return early on a line of its own: `if condition return …`")
-}
-
-/// A `return` before what a body returns without it.
-pub fn return_of_last_value() -> Message {
-    Message::new("this `return` has no condition")
-        .help("remove `return`: a body returns its last value")
-}
-
-/// `pattern -> result`, `pattern => result` or `pattern: result`, as `written`
-/// with a `then`.
-pub fn arm_without_then(found: &str, written: Option<&str>) -> Message {
-    let written = written.unwrap_or("pattern then …");
-    Message::new(format!("this arm needs `then`, not `{found}`")).help(format!("write `{written}`"))
-}
-
-pub fn arm_needs_pattern() -> Message {
-    Message::new("this condition needs a pattern before it")
-        .help("write the pattern on the same line: `pattern if condition then …`")
-}
-
-/// `else result` as an arm, with the result that `_` would have.
-pub fn else_as_arm(result: Option<&str>) -> Message {
-    let result = result.unwrap_or("…");
-    Message::new("this `else` needs a condition before it").help(format!(
-        "match what the other arms leave with `_`: `_ then {result}`"
-    ))
-}
-
-pub fn arms_need_value() -> Message {
-    Message::new("these arms need a value to match")
-        .help("write the value and `is` before them: `value is (pattern then result …)`")
-}
-
-pub fn arm_returns_inside_expression() -> Message {
-    Message::new("this arm cannot return early from inside an expression")
-        .help("bind the result of the `is` on its own line, and use its name here")
-}
-
-/// A `return` line in a block that is a part of an expression.
-pub fn line_returns_inside_expression() -> Message {
-    Message::new("this line cannot return early from inside an expression")
-        .help("bind the block's value on its own line, and use its name here")
-}
-
-pub fn guard_returns() -> Message {
-    Message::new("this guard cannot return early").help("return in the block after its `then`")
-}
-
-/// `a is P is Q`.
-pub fn test_of_test() -> Message {
-    Message::new("this `is` cannot test the result of another `is`")
-        .help("join two tests with `&`: `a is P & b is Q`")
 }
 
 /// An operator that binds no looser than the `is` before it, with the test

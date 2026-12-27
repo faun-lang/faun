@@ -5,9 +5,7 @@ use super::fixes::Fix;
 use crate::ERRORS_SHOWN;
 use crate::diagnostic::{Advised, Message};
 
-pub fn source_too_large() -> Message {
-    Message::new("this file contains 4 GiB or more")
-}
+include!(concat!(env!("OUT_DIR"), "/tokens.rs"));
 
 pub fn nested_too_deeply(deepest: u32) -> Message {
     Message::new(format!("this code nests more than {deepest} levels deep"))
@@ -58,19 +56,6 @@ fn any_of(expected: &[&str]) -> String {
     }
 }
 
-/// A token at a line's end that needs an operand after it.
-pub fn unfinished_line(last: &str) -> Message {
-    Message::new(format!("this `{last}` has nothing after it"))
-}
-
-pub fn unopened(close: &str, open: &str) -> Message {
-    Message::new(format!("this `{close}` has no opening `{open}`"))
-}
-
-pub fn unclosed(open: &str, close: &str) -> Message {
-    Message::new(format!("this `{open}` needs a closing `{close}`"))
-}
-
 /// A bracket that closes a block, a list or a record, where the next line is
 /// still indented as part of it.
 pub fn closes_early(close: &str) -> Message {
@@ -82,19 +67,6 @@ pub fn closes_early(close: &str) -> Message {
     Message::new(format!("this `{close}` ends its {ended} too early"))
         .note(format!("the next line is indented as part of the {ended}"))
         .help("remove it")
-}
-
-/// A body of several indented lines that ends with `)` but has no `(`. `before`
-/// is the token above it, such as `->` or `then`.
-pub fn unopened_body(before: &str) -> Message {
-    Message::new(format!("this `{before}` needs a `(` after it"))
-        .help(format!("write `{before} (`"))
-}
-
-/// `(a, b]`. `partner` is the bracket that would close `open`.
-pub fn mismatched(open: &str, close: &str, partner: &str) -> Message {
-    Message::new(format!("this `{close}` cannot close a `{open}`"))
-        .help(format!("write `{partner}`"))
 }
 
 /// A `;` at a line's end.

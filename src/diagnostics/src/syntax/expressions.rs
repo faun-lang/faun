@@ -3,6 +3,8 @@
 use super::foreign::position_pattern;
 use crate::diagnostic::{Advised, Message};
 
+include!(concat!(env!("OUT_DIR"), "/expressions.rs"));
+
 /// The three operands of two operators, where they are short enough to show.
 pub type Operands<'a> = Option<[&'a str; 3]>;
 
@@ -58,21 +60,6 @@ pub fn repeated_shift(shift: &str, operands: Operands<'_>) -> Message {
     let [a, b, c] = operands.unwrap_or(LETTERS);
     Message::new(format!("`{shift}` beside `{shift}` needs parentheses"))
         .help(format!("write `({a} {shift} {b}) {shift} {c}`"))
-}
-
-/// `()` as a value.
-pub fn empty_parentheses() -> Message {
-    Message::new("`()` is not a value").help("write the empty record: `{}`")
-}
-
-pub fn lambda_needs_parameter() -> Message {
-    Message::new("this lambda needs a parameter")
-        .help("write `_` for a parameter it does not use: `|_| …`")
-}
-
-pub fn lambda_outside_call() -> Message {
-    Message::new("this lambda is not an argument of a call")
-        .help("define a function, and call it here: `name(x) -> …`")
 }
 
 /// The member in a section, such as `.name`, that is not an argument of a call.
@@ -172,11 +159,6 @@ pub fn range_of_values(end: RangeEnd<'_>, is_listed: bool) -> Message {
     } else {
         format!("compare in a guard: `x if x >= {first} & x <= {last}`")
     })
-}
-
-pub fn field_needs_value(path: &str) -> Message {
-    Message::new(format!("field `{path}` needs a value"))
-        .help(format!("write its value after `:`: `{path}: …`"))
 }
 
 /// Adds a help to the error for a builder's field `_` that has no value.

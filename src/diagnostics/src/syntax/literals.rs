@@ -2,6 +2,8 @@
 
 use crate::diagnostic::{Advised, Message};
 
+include!(concat!(env!("OUT_DIR"), "/literals.rs"));
+
 pub fn unknown_escape(escaped: char) -> Message {
     unlisted_escape(escaped).help(r"write `\\` for a backslash")
 }
@@ -18,18 +20,6 @@ fn unlisted_escape(escaped: char) -> Message {
         .note(r#"the escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, `\'`, `\$` and `\u{…}`"#)
 }
 
-pub fn unfinished_escape() -> Message {
-    Message::new("this text cannot end with a backslash")
-}
-
-/// `\u41`, whose `code` is the digits after the `u`.
-pub fn malformed_unicode_escape(code: Option<&str>) -> Message {
-    let code = code.unwrap_or("…");
-    Message::new(r"this `\u` escape needs one to six hexadecimal digits in braces").help(format!(
-        "write the character's code in braces: `\\u{{{code}}}`"
-    ))
-}
-
 pub fn escape_of_no_character(code: u32) -> Message {
     let error = Message::new(format!("`\\u{{{code:x}}}` is not a character"));
     if (0xD800..=0xDFFF).contains(&code) {
@@ -38,48 +28,11 @@ pub fn escape_of_no_character(code: u32) -> Message {
     error.note("the last character is `10ffff`")
 }
 
-pub fn unclosed_string() -> Message {
-    Message::new("this string needs a closing `\"`")
-}
-
-pub fn unclosed_character() -> Message {
-    Message::new("this character needs a closing `'`")
-}
-
 /// `'\'`.
 pub fn backslash_character() -> Message {
     unclosed_character()
         .note(r"`\'` is a quote, not a backslash")
         .help(r"write a backslash as `'\\'`")
-}
-
-pub fn empty_character() -> Message {
-    Message::new("this character is empty").help("write an empty string in double quotes: `\"\"`")
-}
-
-/// `'text'`. `string` is the same text with the escapes that a string needs.
-pub fn several_characters(text: &str, string: &str) -> Message {
-    Message::new(format!("`'{text}'` is more than one character"))
-        .help(format!("write a string in double quotes: `\"{string}\"`"))
-}
-
-pub fn not_one_character(written: &str) -> Message {
-    Message::new(format!("`{written}` is not one character"))
-}
-
-pub fn decimal_as_integer(written: &str) -> Message {
-    Message::new(format!("`{written}` is a decimal, not an integer"))
-}
-
-/// A number with nothing after its `0x` or `0b`.
-pub fn number_needs_digits(prefix: &str) -> Message {
-    Message::new(format!("this number needs digits after its `{prefix}`"))
-}
-
-/// `1.5e`, where `written` is all of that code.
-pub fn number_needs_exponent(written: &str) -> Message {
-    Message::new("this number needs digits after its `e`")
-        .help(format!("write the exponent: `{written}…`"))
 }
 
 /// `limit` applies to both signs.
@@ -93,27 +46,6 @@ pub fn number_with_character(wrong: char) -> Message {
         .note("a number is written in base 10, in base 16 after `0x`, or in base 2 after `0b`")
 }
 
-/// `5u8` or `1.5f`.
-pub fn number_with_type(number: &str, suffix: &str) -> Message {
-    Message::new(format!(
-        "this number cannot have a type after it, `{suffix}`"
-    ))
-    .note("a signature or the number's use decides its type")
-    .help(format!("remove the `{suffix}`: `{number}`"))
-}
-
-/// `0o17`, which is `decimal` in base 10.
-pub fn octal_number(decimal: &str) -> Message {
-    Message::new("this number cannot be in base 8")
-        .help(format!("write it in base 10: `{decimal}`"))
-}
-
-/// `1_000`, which is `joined` without the `_`.
-pub fn number_with_underscore(joined: &str) -> Message {
-    Message::new("this number cannot contain `_`")
-        .help(format!("write the digits together: `{joined}`"))
-}
-
 /// `0x1.8`, which is `decimal` in base 10.
 pub fn decimal_in_another_base(decimal: Option<&str>) -> Message {
     let error = Message::new("this number cannot contain `.`");
@@ -121,17 +53,6 @@ pub fn decimal_in_another_base(decimal: Option<&str>) -> Message {
         Some(decimal) => error.help(format!("write a decimal in base 10: `{decimal}`")),
         None => error.help("write a decimal in base 10"),
     }
-}
-
-/// `.5`.
-pub fn decimal_needs_whole(digits: &str) -> Message {
-    Message::new("this decimal needs a digit before its `.`").help(format!("write `0.{digits}`"))
-}
-
-/// `1.`, or `1.e5`, whose `exponent` is `e5`.
-pub fn decimal_needs_fraction(whole: &str, exponent: &str) -> Message {
-    Message::new("this decimal needs a digit after its `.`")
-        .help(format!("write `{whole}.0{exponent}`"))
 }
 
 /// A quote that ends a string too early, as in `"a "b" c"`. `is_in_braces` is

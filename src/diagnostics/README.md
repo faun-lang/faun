@@ -8,7 +8,36 @@ guide](../../docs/diagnostics.md) explains how to word one.
 To change a message, search this crate for its words. To compare all the
 messages about a topic, read the topic's file.
 
-## Adding a message
+## Editing syntax errors and suggestions
+
+Start in [syntax.json](syntax.json). Each entry gives the wording for one
+function in [syntax](src/syntax). For example, this entry defines
+`blocks::binding_with_type(name: &str, value: Option<&str>)`.
+
+```json
+{
+  "id": "blocks.binding_with_type",
+  "args": ["name", ["value", "…"]],
+  "example": "`name : Type = value`.",
+  "text": "this binding cannot have a type",
+  "help": "remove the type: `{name} = {value}`"
+}
+```
+
+- Keep arguments in call order. A pair gives an optional argument and
+  its fallback. Omit `args` for a message with no arguments.
+- Use `{name}` to insert an argument and `{{` or `}}` for literal braces.
+  A message can also have a `label`, a `note` and `help`. A `fixes` entry
+  gives just the suggestion in `text`. An `example` documents the function.
+- Keep messages that choose between sentences or inspect the source in
+  the corresponding Rust module. The parser supplies source locations.
+
+[build.rs](build.rs) reads the catalog at build time. Rust checks the
+generated calls and format strings. The compiler needs no JSON file at
+runtime. Run `cargo test -p faun --test refused` to check the printed
+diagnostics against the CLI fixtures.
+
+## Adding a message in Rust
 
 - Write one function for each message, named after the mistake. It takes the
   facts and returns a `Message`, and the pass adds the location with
@@ -29,7 +58,5 @@ the compiler's rule that was broken.
 ## Why one crate
 
 `syntax`, `frontend`, `cli` and others all report errors, so they share a crate
-that they can depend on. Swift and Clang keep all their messages in one list,
-which needs a small language for the conditions in a message. rustc kept its
-messages in separate text files for a while, so each message was in three
-places.
+that they can depend on. Keeping conditional wording in Rust lets us use
+the same data types and control flow as the rest of the compiler.
