@@ -21,17 +21,14 @@ The earlier Hello World tools are separate binaries.
 
 ## Parsing on demand
 
-Use `demand` for native builds. Keep `ssa` as a reference for testing
-the index and direct SSA emission. Both accept one root with sibling
-imports or multiple inputs joined with newlines in one namespace.
-Both check unused syntax and skip type checking unused definitions.
+Use `demand` for native builds. It accepts one root with sibling imports
+or multiple inputs joined with newlines in one namespace. It checks
+unused syntax and skips type checking unreachable definitions.
 
-1. The loader keeps one array of 12-byte tokens per file. It indexes
-   definitions, signatures and type layouts, then links imports. In
-   `demand`, the loader can defer parsing individual bodies. In `ssa`,
-   the syntax parser visits every definition in batches of about 2,048
-   tokens. It reuses the tree storage between batches. Import and export
-   discovery still uses a full tree.
+1. The loader keeps one array of 12-byte tokens per file. The grammar
+   reads leading imports and exports, leaving bodies for the index.
+   Interleaved directives require a full module tree. The index records
+   definitions, signatures and type layouts and links the imports.
 2. Starting at `main!`, each new combination of definition, argument types
    and callback targets gets a result type and a place in the work queue.
    Recursive calls can use the result before its type is known.
@@ -74,12 +71,28 @@ the parser visits any unused deferred bodies. Literal and directional
 control checks cover the whole file. If the checker fails, the parser
 checks all the syntax so the first syntax error takes priority.
 
-Blocks with bindings, lambdas, strings, some patterns and some operators
-still require a tree for their definition. The compiler uses full syntax
-indexing when it cannot identify boundaries, including some files with
-list patterns or type declarations. Both modes use the same SSA builder and
-native emitter. There is no expression IR between the checker and SSA,
-and a failed check ends the build after syntax diagnostics.
+Simple blocks can bind and shadow locals directly in SSA. Lambdas,
+strings, some patterns and some operators still require a temporary
+syntax tree. For these bodies the grammar reuses storage in batches of
+about 2,048 tokens. When a file contains lambdas, the index collects
+their spans from the expression array and sorts them by source offset.
+The checker finds each lambda by binary search. The library build sorts
+its own spans once.
+
+A lambda that captures locals passes their values as extra arguments.
+The checker appends captured names and types to one array. The first
+capture allocates a table of ranges indexed by definition number.
+Named callbacks and closed lambdas have no capture slots.
+
+The compiler uses full syntax indexing when it cannot identify boundaries,
+including some files with list patterns or type declarations. There is
+no expression IR between the checker and SSA. A failed check ends the
+build after syntax diagnostics.
+
+The old strict schedule shared the same checker and emitter. For independent
+checks, [the token mutation test](src/core/oracle.rs) compares demand with
+the full syntax parser, including edits to unused code. The Python suites
+compare executable behavior with a separate stock Faun build.
 
 ### What stays live
 
@@ -107,7 +120,7 @@ the buffers.
 
 ### Supported programs
 
-`syntax` runs the same grammar as `ssa` and prints each path, token count
+`syntax` runs the full production parser and prints each path, token count
 including EOF and top-level item count. Use it to distinguish grammar
 coverage from support for compiling the reachable code.
 
@@ -209,7 +222,7 @@ This works for one such local type. Arithmetic has the same word limit
 as other numbers. The compiler can still reject ordinary calls outside
 the subset when a definition fails recognition.
 
-Both modes run these checks automatically during indexing. Ordinary
+The index runs these checks automatically. Ordinary
 scalar functions skip them. To compare machine code, stock outputs and
 handling of changed definitions, run the following after building both
 compilers.
@@ -247,8 +260,7 @@ Here `../faun` is a separate checkout of main. The census prints the
 first failure for each root, with a caret at the reported byte offset.
 The output checks cover Fibonacci, Primes, Blur, Iterators, Jacobi-2D,
 Mandelbrot, Matmul, Quicksort, Spectral Norm and Varint. They compare
-`ssa` and `demand` against the checked-in answers and stock Faun. They
-also compare both executables byte for byte. See [measurements](MEASUREMENTS.md).
+`demand` against the checked-in answers and stock Faun. See [measurements](MEASUREMENTS.md).
 
 An entry can read a decimal argument with
 `get`, `try_map(Nat.from_utf8)`, `ok_or` and print integer or fixed-point
@@ -360,14 +372,17 @@ takes only the integer argument at runtime. The entry, `score` and the two
 callbacks bring the total to eight functions. Guards and short-circuit
 Boolean operators become conditional expressions.
 
-A definition has a slot for its first specialization. To find another
-variant the checker walks arguments from right to left. For example,
-`apply(f, x, y)` looks up the type of `y`, then the type of `x` together
-with the suffix number from the first lookup. The last lookup adds
-`f` and returns the instance number. Every lookup includes the definition
-number. Each definition has fixed arity, so the table can distinguish
-partial and complete keys without storing the argument vectors again.
+A definition has a slot for its first specialization. A call with the
+same arguments uses it directly. For an unannotated definition the
+checker skips any trailing arguments matching that first instance.
+If only `f` changes in `apply(f, x, y)`, one table lookup finds the
+variant. The key includes the definition number, the callback and the
+position where the matching suffix starts. Longer keys are built from
+right to left using the same table. A declared signature can coerce
+arguments while checking a callback, so these keys keep all arguments.
 Two private callbacks with the same spelling keep distinct numbers.
+Only unresolved argument types, including either member of a pair,
+trigger the guard against an unbounded cycle of new specializations.
 All loaded files have their imports and exports checked. Use explicit
 sibling imports such as `import ops {apply}` or `import ops {apply: run}`.
 Loading and checking use one thread.
@@ -415,8 +430,8 @@ It rotates the order of fresh processes on one
 CPU, with fresh source files, cache directories and outputs. The OS page
 cache stays warm. The three timed range programs each visit 8,000,240
 elements. A separate generated program has 4,093 pipelines in 8,186
-reachable functions. The harness times both native modes on that
-program and checks the results.
+reachable functions. The harness times demand builds of that program
+and checks the results.
 
 ## Finishing one specialization at a time
 
@@ -428,7 +443,7 @@ emitted both functions.
 ```sh
 out=$(mktemp -d)
 cargo build --release --locked -p faun-tiny --bin tiny-core
-target/release/tiny-core demand tiny/stream/fixed.fn -o "$out/ssa"
+target/release/tiny-core demand tiny/stream/fixed.fn -o "$out/fixed"
 ```
 
 The compiler registers a specialization before checking its body. This
@@ -534,12 +549,12 @@ with the same executable behavior. The second adds a checked signature
 to each `p` function in the balanced call graph. Use `--callbacks` to
 exercise 8,191 specializations of one function, each called twice.
 The harness prints rates with and without counting the extra lines.
-Use `--baseline /path/to/older/tiny-core` to compare both schedules
-across revisions. Use `--mixed` to insert one function containing a local
+Use `--bindings` for a block with two bindings in every function or
+`--lambdas` for a capturing callback at each leaf. Use
+`--baseline /path/to/older/tiny-core` to compare demand across revisions. Use `--mixed` to insert one function containing a local
 binding halfway through the file. Add `--unused 1`
 for one unreachable function, or `--unused` for roughly half unused.
-Both variants must also pass in strict `ssa` mode. To repeat the static
-compiler measurements, use the same Rust flags for each revision.
+Use the same Rust flags for each revision when comparing static builds.
 
 ```sh
 cargo rustc --release --locked -p faun-tiny --bin tiny-core -- \
