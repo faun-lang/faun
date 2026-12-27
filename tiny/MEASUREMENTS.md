@@ -1,5 +1,101 @@
 # Native benchmark measurements
 
+## Library build and recognition
+
+At `49c10c276`, strict SSA and demand each compile 8 of 81 unchanged
+programs. The grammar check still passes all 404 files. The previous
+build at `83f425375` compiled the same eight. Both builds use Rust 1.99.1
+with the locked release profile. Stock is still main at `8035d5461`.
+The benchmark checkout is `88f7d1bce`.
+
+The compiler now has 7,140 physical lines, up from 5,806 before the library
+work. Count the files under `tiny/src/core`, including tests and assembly,
+plus `tiny/src/header.rs`, `tiny/build.rs`, `tiny/catalogue.rs` and
+`tiny/recipes.rs`. The count excludes shared syntax code and the generated
+333,316-byte Rust table. The compiler binary grew from 1,871,544 to
+2,085,952 bytes.
+
+The [library catalogue](CORE.md#library-facts-and-user-definitions)
+has 1,790 definitions, 1,788 signatures and 2,301 clauses. Of the
+definitions, 128 have a signature only. The checker can expand 37
+operations and nine scalar expressions from the table. The other
+entries supply metadata. Existing direct handlers for host calls,
+Boolean lists and formatting still cover some calls independently.
+
+The test programs for nine list traversals and a renamed successor
+type matched stock. The equivalent program pairs in the tests produced
+byte-identical executables. Each mode rejected ten altered list definitions
+and eight altered arithmetic definitions. The SSA test checks that taking
+the size after a map needs zero length loads and adding a filter needs one.
+
+### Benchmark results
+
+Each mode passed 164 output comparisons against stock and checked-in
+answers. The two modes produced identical executables on all eight roots.
+Six images were identical to those checked at full size in the earlier
+run. Reusing known lengths changed Blur and Spectral Norm. We checked
+both changed images against stock again at full size.
+
+Times are in ms. Each row gives the median of nine runs, 15 for Fibonacci.
+The median across the eight build times is 85.94 ms for stock, 2.09 ms for
+strict SSA and 2.12 ms for demand. Only Fibonacci and Primes ran within
+10% of stock in both modes. Blur took about 50 times as long.
+
+| Program | Argument | Build stock | Build SSA | Build demand | Run stock | Run SSA | Run demand |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci | 45 | 31.079 | 1.195 | 1.256 | 0.211 | 0.173 | 0.163 |
+| Primes | 10000000 | 48.275 | 2.079 | 2.871 | 23.640 | 21.528 | 23.727 |
+| Iterators | 100000 | 57.959 | 2.093 | 1.952 | 11.242 | 30.342 | 32.378 |
+| Matmul | 120 | 120.283 | 1.700 | 1.588 | 0.692 | 9.766 | 10.333 |
+| Jacobi-2D | 120 | 113.649 | 3.378 | 2.290 | 2.654 | 69.223 | 64.733 |
+| Spectral Norm | 120 | 122.763 | 1.649 | 1.788 | 1.128 | 9.558 | 8.296 |
+| Blur | 120 | 58.234 | 3.250 | 2.297 | 0.789 | 38.743 | 39.391 |
+| Mandelbrot | 512 | 165.264 | 3.799 | 4.677 | 50.712 | 64.883 | 56.446 |
+
+### Cold throughput with the catalogue
+
+These are medians in thousands of physical lines per second. We pooled
+two interleaved runs of 27 and 54 trials with the same pinned CPU and
+fresh processes. Before refers to `83f425375`. The geometric mean of
+the four throughput ratios fell 0.2% for SSA and 4.8% for demand. The
+shared machine varied enough to move the declared tree demand result
+from 909 to 1,090 between the two runs. The comparison includes all
+compiler changes since that revision.
+
+| Workload | Before SSA | SSA | Before demand | Demand |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar inferred | 306 | 286 | 456 | 425 |
+| Scalar declared | 492 | 507 | 793 | 780 |
+| Tree inferred | 492 | 499 | 859 | 785 |
+| Tree declared | 623 | 632 | 1047 | 1026 |
+
+The full parser still accounts for much of the strict time. In a separate
+ten-run sample on the declared tree, parsing and indexing took 21.7 ms
+in strict SSA and 5.7 ms in demand. The checker still reads reachable
+body tokens after strict validation.
+
+### First failures
+
+The new `map_with_state` loop gets past the old first failure on nine
+roots. Seven immediately need signatures for helpers returning a pair.
+The other two reach a record literal or an associated call. Passing a
+pair between functions is the next place to work. Local pairs already
+travel through a loop as two SSA values.
+
+| First obstacle in strict SSA | Roots |
+| --- | ---: |
+| Unsupported signatures | 15 |
+| Standard input | 13 |
+| Record forms | 6 |
+| Imports | 6 |
+| Larger or nested tuples | 5 |
+| Printing lines | 4 |
+| Constants | 4 |
+| List types | 2 |
+| Other expressions and calls | 18 |
+
+## Earlier benchmark expansion
+
 At `06199ec5b` both SSA schedules compiled 8 of 81 unchanged roots from
 `faun-lang/benchmarks` at `88f7d1bce`. Both compiled 2 at `da769e713`.
 All 404 files under `library`, `examples` and the benchmark programs
@@ -7,7 +103,7 @@ still passed syntax checking. Counting `tiny/src/core` (including
 assembly), `tiny/src/header.rs` and `tiny/build.rs` gives 5,806 lines,
 up from 4,384. This excludes the shared syntax crate.
 
-## Outputs and timings
+### Outputs and timings
 
 Each of the eight programs matched its checked-in answer and stock Faun
 at full size. For each root the two modes produced byte-identical ELFs.
@@ -41,7 +137,7 @@ Matmul allocates a new row at each fold step, even when the runtime can
 reuse a released buffer. Spectral Norm calls through a specialized
 function for every matrix entry.
 
-## Cold compilation
+### Cold compilation
 
 The table gives thousands of physical lines per second, counting
 signature lines. We interleaved both revisions on one CPU for 27 trials
@@ -69,7 +165,7 @@ tree would require preserving those checks. An alternative is to keep
 the tree through specialization and lower its expressions directly.
 That would add a second lowerer while demand still reads tokens.
 
-## Coverage gaps
+### Coverage gaps
 
 The first strict failure in each of the remaining 73 roots gave these
 groups on inspection. Fixing one can expose another in the same program.

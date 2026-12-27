@@ -68,6 +68,60 @@ integer or recursive fields. Direct checking supports two-clause matches
 on the first parameter. Some recursive readers need callee summaries. General packages, effects, escaping lambdas and
 general patterns still require the stock compiler.
 
+### Library facts and user definitions
+
+For `List.range(n).map(f).size()`, direct SSA reuses `n` after the
+loop. Inserting a filter can change the result length, so the checker
+then emits a load. In either case the program still evaluates `f`.
+
+`tiny/build.rs` parses the common, float, shared target and Linux x86-64
+library sources when Rust builds the compiler. It embeds a sorted table
+of declarations with offsets into one string. A cold compile looks up
+entries in place. It reads no library files and writes no cache.
+
+```sh
+target/release/tiny-core library
+target/release/tiny-core library List.map
+target/release/tiny-core library Nat.distance
+target/release/tiny-core library Nat.gcd
+```
+
+An entry records the signature when available, arity, clause count,
+number of callback parameters and number of expressions in the clauses.
+Purity comes from the arrow in a signature. For the two declarations
+without signatures, the build checks the name for a trailing `!`.
+Purity gives no guarantee of termination. The
+checker expands a recognized operation or a short scalar expression at
+the call site. For example, `Nat.distance` expands to a comparison, two
+subtractions and a selection. The entry for `Nat.gcd` has metadata only.
+The build does not type check or compile the entire library.
+
+A top-level list pattern with a second clause is a candidate for the
+same traversal checks used to build the library. The checker compares
+the base case, bindings, calls and argument order. It accepts an omitted
+signature or the library's generic signature with the same type variable
+names. The [traversal tests](recognition.py) compare nine renamed
+definitions against the corresponding library calls.
+
+[Tally](natural/main.fn) has a nullary constructor and a constructor
+taking one Tally. The compiler checks its pure method signatures and
+recurrences, then represents each value in one word. It can recognize
+construction, conversion, addition, subtraction, multiplication and
+repetition. Multiplication requires the expected addition method.
+This works for one such local type. Arithmetic has the same word limit
+as other numbers. The compiler can still reject ordinary calls outside
+the subset when a definition fails recognition.
+
+Both modes run these checks automatically during indexing. Ordinary
+scalar functions skip them. To compare machine code, stock outputs and
+rejection of altered definitions, run the following after building both
+compilers.
+
+```sh
+python3 tiny/recognition.py ../faun/target/release/faun target/release/tiny-core
+python3 tiny/natural.py ../faun/target/release/faun target/release/tiny-core
+```
+
 ### Unchanged benchmark programs
 
 With a checkout of [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks)
@@ -103,9 +157,9 @@ write a list of bytes to standard output.
 A range travels as its exclusive bound. Other numeric lists use a length
 and one machine word per element. The checker expands callbacks into the
 loop body for `map`, `map2`, `keep_if`, `fold`, `running_fold`,
-`flat_map` and `times`. A map can share a loop with one filter and
-further maps. A `get` followed by `ok_or` selects the fallback when the
-index is outside the list.
+`flat_map`, `map_with_state`, `count`, `any`, `all` and `times`. A map can share
+a loop with one filter and further maps. A `get`, `first` or `last` followed by `ok_or` selects the
+fallback when the index is outside the list.
 
 A local pair names two SSA values. The loop header takes both along with
 the index, so a step can swap the two inputs. Pairs cannot cross a
