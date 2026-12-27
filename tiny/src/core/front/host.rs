@@ -2,7 +2,7 @@
 //! Each interpolation writes its value without allocating a string.
 use super::{Front, INT, Value};
 use crate::Inst;
-use crate::check::U64;
+use crate::check::{F64, U64};
 use crate::native::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT};
 use faun_syntax::lex::Kind::{
     Bar, Dot, Ident, InterpolationEnd, InterpolationStart, LBrace, LParen, RBrace, RParen, StrEnd,

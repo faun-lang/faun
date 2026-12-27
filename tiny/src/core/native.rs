@@ -302,7 +302,25 @@ impl Code {
                         continue;
                     }
                     Inst::Num(n) => {
-                        if let Some(Inst::Binary(_, _, b)) = next
+                        if let Some(Inst::Binary(op, _, b)) = next
+                            && matches!(
+                                op,
+                                Bin::Add
+                                    | Bin::Sub
+                                    | Bin::Mul
+                                    | Bin::Lt
+                                    | Bin::Le
+                                    | Bin::Gt
+                                    | Bin::Ge
+                                    | Bin::Eq
+                                    | Bin::Ne
+                                    | Bin::Ult
+                                    | Bin::Ule
+                                    | Bin::Ugt
+                                    | Bin::Uge
+                                    | Bin::Shl
+                                    | Bin::Shr
+                            )
                             && once
                             && *b == *value
                             && let Ok(n) = i32::try_from(*n)
@@ -564,6 +582,44 @@ impl Code {
     }
 
     fn binary(&mut self, op: Bin, a: usize, b: usize, imm: Option<i32>) -> u8 {
+        if matches!(op, Bin::Div | Bin::Rem | Bin::UDiv | Bin::URem) {
+            self.slot(0x8b, b);
+            self.out.extend([0x49, 0x89, 0xc6]); // r14 = divisor
+            self.slot(0x8b, a);
+            self.external(
+                0xe8,
+                ARG_NAT
+                    + if matches!(op, Bin::Div | Bin::Rem) {
+                        10
+                    } else {
+                        11
+                    },
+            );
+            if matches!(op, Bin::Rem | Bin::URem) {
+                self.out.extend([0x4c, 0x89, 0xf0]);
+            }
+            return 0;
+        }
+        if matches!(op, Bin::Shl | Bin::Shr) {
+            let shift = if op == Bin::Shl { 0xe0 } else { 0xe8 };
+            if let Some(n) = imm {
+                self.slot(0x8b, a);
+                if (0..64).contains(&n) {
+                    self.out.extend([0x48, 0xc1, shift, n.to_le_bytes()[0]]);
+                } else {
+                    self.out.extend([0x31, 0xc0]);
+                }
+            } else {
+                self.slot(0x8b, b);
+                self.out.extend([0x49, 0x89, 0xc6]); // r14 = amount
+                self.slot(0x8b, a);
+                self.out.extend([
+                    0x51, 0x4c, 0x89, 0xf1, 0x48, 0xd3, shift, 0x48, 0x83, 0xf9, 64, 0x72, 2, 0x31,
+                    0xc0, 0x59,
+                ]);
+            }
+            return 0;
+        }
         let cc = match op {
             Bin::Eq => 0x94,
             Bin::Ne => 0x95,
@@ -581,10 +637,36 @@ impl Code {
         if !flip && self.rax != Some(a) {
             self.slot(0x8b, a);
         }
-        if let Some(n) = imm {
+        if matches!(
+            op,
+            Bin::FAdd | Bin::FSub | Bin::FMul | Bin::FDiv | Bin::Sqrt | Bin::Float
+        ) {
+            // Floating values cross call boundaries and joins as machine words.
+            if op == Bin::Float {
+                self.out.extend([0xf2, 0x48, 0x0f, 0x2a, 0xc0]); // cvtsi2sd xmm0,rax
+            } else {
+                self.out.extend([0x66, 0x48, 0x0f, 0x6e, 0xc0]); // movq xmm0,rax
+                if op == Bin::Sqrt {
+                    self.out.extend([0xf2, 0x0f, 0x51, 0xc0]);
+                } else {
+                    self.slot(0x8b, b);
+                    self.out.extend([0x66, 0x48, 0x0f, 0x6e, 0xc8]);
+                    let opcode = match op {
+                        Bin::FAdd => 0x58,
+                        Bin::FSub => 0x5c,
+                        Bin::FMul => 0x59,
+                        _ => 0x5e,
+                    };
+                    self.out.extend([0xf2, 0x0f, opcode, 0xc1]);
+                }
+            }
+            self.out.extend([0x66, 0x48, 0x0f, 0x7e, 0xc0]);
+        } else if let Some(n) = imm {
             self.immediate(op, n);
         } else {
             let code = match op {
+                Bin::And => 0x23,
+                Bin::Xor => 0x33,
                 Bin::Add => 3,
                 Bin::Sub => 0x2b,
                 Bin::Mul => 0xaf,
