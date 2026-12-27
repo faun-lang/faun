@@ -49,6 +49,31 @@ type Parsed<T> = Result<T, SyntaxError>;
 /// a deeper one. Real code nests fewer than 20 levels.
 pub const DEEPEST: u32 = 1000;
 
+/// Read the initial imports and exports. Return the index of the next token.
+/// On malformed directives the caller can run the full parser for diagnostics.
+///
+/// # Panics
+/// The tokens must come from lexing this source.
+pub fn module_header(source: &str, tokens: &[Token]) -> Option<(Module, usize)> {
+    use super::ast::Item;
+    let mut parser = Parser::new(tokens, source, 0);
+    let mut items = Vec::new();
+    loop {
+        items.push(match parser.peek() {
+            Kind::KwImport => Item::Import(parser.import().ok()?),
+            Kind::KwExport => Item::Exports(parser.exports().ok()?),
+            _ => break,
+        });
+    }
+    parser.errors.is_empty().then_some((
+        Module {
+            items,
+            tree: parser.tree,
+        },
+        parser.at,
+    ))
+}
+
 pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
     parse_batches(tokens, source, usize::MAX, std::iter::empty(), |_| {})
 }

@@ -203,7 +203,7 @@ fn build(inputs: &[String], path: &str) -> Result<(), Box<dyn std::error::Error>
 type Output = (Vec<u8>, usize, [Duration; 3]);
 
 fn compile(root: &str, text: &str, start: Instant) -> Result<Output, String> {
-    let mut package = modules::load(root, text)?;
+    let package = modules::load(root, text)?;
     let files = package.index()?;
     emit(&files, start)
 }
@@ -300,7 +300,7 @@ total(End, acc) -> acc
 total(Link(x, rest), acc) -> total(rest, acc + x)
 wait(x) -> wait(x)
 main!(h) -> (z = 0 h.exit!(U8.wrap(total(chain(2, End), (_ = wait(z) z)))))";
-        let mut package = modules::load("main.fn", text).unwrap();
+        let package = modules::load("main.fn", text).unwrap();
         let files = package.index().unwrap();
         front::check(&files, &mut |id, fun| {
             if id == 0 {
@@ -312,7 +312,7 @@ main!(h) -> (z = 0 h.exit!(U8.wrap(total(chain(2, End), (_ = wait(z) z)))))";
     }
 
     fn loads(path: &str, text: &str) -> (usize, usize) {
-        let mut package = modules::load(path, text).unwrap();
+        let package = modules::load(path, text).unwrap();
         let files = package.index().unwrap();
         let mut loads = (0, 0);
         front::check(&files, &mut |_, fun| {

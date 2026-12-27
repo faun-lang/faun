@@ -15,11 +15,16 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Default)]
 pub(super) struct Package<'a> {
     paths: Vec<PathBuf>,
-    sources: Vec<Cow<'a, str>>,
-    tokens: Vec<Vec<Token>>,
-    modules: Vec<Option<Module>>,
+    files: Vec<File<'a>>,
     imports: Vec<(usize, usize, Name, Exposure)>,
     exports: Vec<(usize, Export)>,
+}
+
+struct File<'a> {
+    source: Cow<'a, str>,
+    tokens: Vec<Token>,
+    body: usize,
+    parsed: Option<Box<Module>>,
 }
 
 pub(super) fn syntax(path: &Path, source: &str) -> Result<(Module, Vec<Token>)> {
@@ -36,8 +41,8 @@ pub(super) fn load<'a>(root: &str, text: &'a str) -> Result<Package<'a>> {
     let mut package = Package::default();
     package.paths.push(PathBuf::from(root));
     package.add(Cow::Borrowed(text))?;
-    while package.sources.len() < package.paths.len() {
-        let path = &package.paths[package.sources.len()];
+    while package.files.len() < package.paths.len() {
+        let path = &package.paths[package.files.len()];
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         package.add(Cow::Owned(text))?;
     }
@@ -46,22 +51,34 @@ pub(super) fn load<'a>(root: &str, text: &'a str) -> Result<Package<'a>> {
 
 impl<'a> Package<'a> {
     fn add(&mut self, source: Cow<'a, str>) -> Result<()> {
-        let id = self.sources.len();
-        let tokens = lex::lex(&source).map_err(|e| e.to_string())?;
-        let (tokens, module) = if tokens
+        let id = self.files.len();
+        let mut tokens = lex::lex(&source).map_err(|e| e.to_string())?;
+        let mut body = 0;
+        let mut parsed = None;
+        if let Some(last) = tokens
             .iter()
-            .any(|t| matches!(t.kind, Kind::KwImport | Kind::KwExport))
+            .rposition(|t| matches!(t.kind, Kind::KwImport | Kind::KwExport))
         {
-            let (module, tokens) = faun_syntax::parse_tokens(&source, tokens)
-                .map_err(|errors| diagnostic(&self.paths[id], &errors))?;
-            self.link_names(id, &source, &module)?;
-            (tokens, Some(module))
-        } else {
-            (tokens, None)
-        };
-        self.sources.push(source);
-        self.tokens.push(tokens);
-        self.modules.push(module);
+            if let Some((header, end)) = faun_syntax::module_header(&source, &tokens)
+                && end > last
+            {
+                self.link_names(id, &source, &header)?;
+                body = end;
+            } else {
+                // Directives interleaved with definitions need the full grammar.
+                let (module, original) = faun_syntax::parse_tokens(&source, tokens)
+                    .map_err(|errors| diagnostic(&self.paths[id], &errors))?;
+                self.link_names(id, &source, &module)?;
+                tokens = original;
+                parsed = Some(Box::new(module));
+            }
+        }
+        self.files.push(File {
+            source,
+            tokens,
+            body,
+            parsed,
+        });
         Ok(())
     }
 
@@ -93,22 +110,18 @@ impl<'a> Package<'a> {
         Ok(())
     }
 
-    pub(super) fn index(&mut self) -> Result<Vec<Index<'_>>> {
-        let mut scopes = Vec::with_capacity(self.sources.len());
+    pub(super) fn index(&self) -> Result<Vec<Index<'_>>> {
+        let mut scopes = Vec::with_capacity(self.files.len());
         let mut base = 0;
-        for ((source, tokens), module) in self
-            .sources
-            .iter()
-            .zip(&self.tokens)
-            .zip(std::mem::take(&mut self.modules))
-        {
-            let path = &self.paths[scopes.len()];
-            let scope = if module.is_none()
+        for (file, path) in self.files.iter().zip(&self.paths) {
+            let source = &file.source;
+            let tokens = &file.tokens[file.body..];
+            let scope = if file.parsed.is_none()
                 && let Some(scope) = index(source, tokens, base, path)
             {
                 scope
             } else {
-                Index::parsed(source, tokens, base, module.as_ref(), path)?
+                Index::parsed(source, tokens, base, file.parsed.as_deref(), path)?
             };
             base += scope.defs.len();
             scopes.push(scope);
@@ -167,9 +180,9 @@ fn validate_unused_syntax_before_emitting() {
 #[test]
 fn list_pattern_fallback_keeps_the_lexers_tokens() {
     let source = "first([]) -> 0 first([x, *]) -> x main!(h) -> h.exit!(1)";
-    let mut package = load("test.fn", source).unwrap();
-    assert!(package.modules[0].is_none());
-    let original = package.tokens[0].as_ptr();
+    let package = load("test.fn", source).unwrap();
+    assert!(package.files[0].parsed.is_none());
+    let original = package.files[0].tokens.as_ptr();
     let files = package.index().unwrap();
     assert_eq!(files[0].tokens.as_ptr(), original);
     assert_eq!(files[0].defs.len(), 2);
@@ -210,13 +223,14 @@ fn validate_reached_bodies() {
 
 #[test]
 fn mixed_files_defer_bodies_independently_of_their_signatures() {
-    let source = "a(x) -> x + 1
+    let source = "export {a}
+                  a(x) -> x + 1
                   b(x) -> (y = a(x) y * 2)
                   c : (Int, Int) -> Int
                   c(x, y) -> x + y
                   unused(x) -> missing(x)
                   main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
-    let mut package = load("test.fn", source).unwrap();
+    let package = load("test.fn", source).unwrap();
     let files = package.index().unwrap();
     let file = &files[0];
     let (_, deferred) = file.unchecked.unwrap();
@@ -238,4 +252,13 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
     ] {
         assert!(build(&bad).is_err());
     }
+}
+
+#[test]
+fn interleaved_directives_still_use_the_full_grammar() {
+    let source = "f(x) -> x export {f} main!(h) -> h.exit!(1)";
+    let package = load("test.fn", source).unwrap();
+    assert!(package.files[0].parsed.is_some());
+    build(source).unwrap();
+    assert!(build("export {f f(x) -> x main!(h) -> h.exit!(1)").is_err());
 }

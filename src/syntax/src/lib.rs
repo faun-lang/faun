@@ -33,7 +33,7 @@ mod code;
 mod discarded;
 mod error;
 mod grammar;
-pub use grammar::{ExpressionParser, Infix, expression};
+pub use grammar::{ExpressionParser, Infix, expression, module_header};
 pub mod highlight;
 mod joints;
 pub mod lex;
