@@ -1,7 +1,7 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Length::Local, Value};
 use crate::check::Ty;
-use crate::check::{BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, PAIR, RANGE, U64, WORDS};
+use crate::check::{BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, PAIR, RANGE, RECORD, U64, WORDS};
 use crate::native::{ARG_NAT, REPEAT};
 use crate::standard::ty;
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
 };
 use faun_syntax::lex::Kind::{Bar, Comma, Dot, Ident, RParen, TypeIdent};
 
-pub(super) const REPEAT_WORD: usize = ARG_NAT + 12;
+const REPEAT_WORD: usize = ARG_NAT + 12;
 const CHECKPOINT: usize = ARG_NAT + 13;
 pub(super) const RESTORE: usize = ARG_NAT + 14;
 const FLATTEN: usize = ARG_NAT + 15;
@@ -107,7 +107,7 @@ impl Front<'_, '_> {
             op = self.method(ty::LIST)?;
         }
         let times = op == Times;
-        if times != (t == INT) || (indexed && !matches!(op, Map | Fold | FlatMap | KeepIf)) {
+        if times != (t == INT) || (indexed && !matches!(op, Map | Map2 | Fold | FlatMap | KeepIf)) {
             return None;
         }
         if matches!(op, Size | IsEmpty) {
@@ -183,15 +183,8 @@ impl Front<'_, '_> {
             return None;
         }
         let (a, b) = self.split(init).map_or((init, None), |(a, b)| (a, Some(b)));
-        let array = |t| matches!(t, WORDS..=LONGS | EMPTY);
-        let record = self.types.root(a.1) == crate::check::RECORD;
-        let dest = if record {
-            Some(self.record_space()?)
-        } else {
-            None
-        };
-        let checkpoint = (record
-            || op == TryEach
+        let array = |t| matches!(t, WORDS..=LONGS | EMPTY | RECORD);
+        let checkpoint = (op == TryEach
             || array(self.types.root(a.1))
             || b.is_some_and(|b| array(self.types.root(b.1))))
         .then(|| self.ssa.call(CHECKPOINT, &[]));
@@ -283,24 +276,24 @@ impl Front<'_, '_> {
             return Some(acc);
         }
         let result = match op {
-            Times => self.apply_into(&[acc], next, dest)?,
+            Times => self.apply(&[acc], next)?,
             TryEach | FlatMap => self.apply(&[x], next)?,
             Map2 => {
                 let (p, u) = other?;
                 let y = self.ssa.read(p, i);
                 self.apply(&[x, (y, u)], next)?
             }
-            _ => self.apply_into(&[acc, x], next, dest)?,
+            _ => self.apply(&[acc, x], next)?,
         };
         self.end_args()?;
         if let Some(dst) = output {
             if op == MapWithState {
                 let (state, value) = self.split(result)?;
-                let ty = self.state_type(init.1, state.1)?;
+                let ty = self.types.common(init.1, state.1)?;
                 let list = list_of(self.types.root(value.1))?;
                 self.ssa.store(dst, i, value.0);
                 if let Some(mark) = checkpoint {
-                    self.ssa.call(RESTORE, &[mark, state.0, zero]);
+                    self.restore(mark, (state.0, ty), (zero, INT));
                 }
                 self.ssa.loop_end(header, i, state.0, None);
                 return self.pair((i + 1, ty), (dst, list));
@@ -324,37 +317,32 @@ impl Front<'_, '_> {
         let (x, y) = self
             .split(result)
             .map_or((result, None), |(x, y)| (x, Some(y)));
-        let t = self.state_type(a.1, x.1)?;
+        let t = self.types.common(a.1, x.1)?;
         let value = match (b, y) {
             (Some(b), Some(y)) => {
-                let u = self.state_type(b.1, y.1)?;
+                let u = self.types.common(b.1, y.1)?;
                 self.pair((i + 1, t), (i + 2, u))?
             }
             (None, None) => (i + 1, t),
             _ => return None,
         };
         if let Some(mark) = checkpoint {
-            self.ssa
-                .call(RESTORE, &[mark, x.0, y.map_or(zero, |v| v.0)]);
+            self.restore(mark, x, y.unwrap_or((zero, INT)));
         }
         self.ssa.loop_end(header, i, x.0, y.map(|v| v.0));
         Some(value)
     }
 
-    fn state_type(&mut self, init: Ty, step: Ty) -> Option<Ty> {
-        self.types.common(init, step)
+    fn restore(&mut self, mark: usize, x: Value, y: Value) {
+        for (v, t) in [x, y] {
+            if self.types.root(t) == RECORD {
+                self.ssa.call(ARG_NAT + 27, &[v]);
+            }
+        }
+        self.ssa.call(RESTORE, &[mark, x.0, y.0]);
     }
 
     fn apply<const N: usize>(&mut self, args: &[Value; N], next: u16) -> Option<Value> {
-        self.apply_into(args, next, None)
-    }
-
-    fn apply_into<const N: usize>(
-        &mut self,
-        args: &[Value; N],
-        next: u16,
-        dest: Option<usize>,
-    ) -> Option<Value> {
         if self.take(Bar).is_some() {
             let base = self.locals.len();
             let outer = self.frame.outer;
@@ -367,11 +355,7 @@ impl Front<'_, '_> {
             }
             self.frame.outer = base;
             self.take(Bar)?;
-            let result = if dest.is_some() && self.kind() == faun_syntax::lex::Kind::LBrace {
-                self.record(next, dest)?
-            } else {
-                self.expr(next)?
-            };
+            let result = self.expr(next)?;
             self.locals.truncate(base);
             self.frame.outer = outer;
             return Some(result);

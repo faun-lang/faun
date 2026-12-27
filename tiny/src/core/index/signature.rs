@@ -69,7 +69,12 @@ impl<'a> Index<'a> {
         Some(index)
     }
 
-    fn atom(&self, tree: &ast::Tree, id: ast::TypeId, vars: &mut Vec<&'a str>) -> Option<Type> {
+    pub(super) fn atom(
+        &self,
+        tree: &ast::Tree,
+        id: ast::TypeId,
+        vars: &mut Vec<&'a str>,
+    ) -> Option<Type> {
         let ast::Type::Named {
             name, arguments, ..
         } = tree[id]

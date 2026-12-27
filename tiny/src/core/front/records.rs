@@ -1,26 +1,20 @@
 // A closed record has one word per field in declaration order.
-use super::{Arg, Front, Value, loops::REPEAT_WORD};
+use super::{Arg, Front, Value};
 use crate::{
     Inst,
-    check::{INT, RECORD, U64},
+    check::{INT, LONGS, RECORD, U64, WORDS},
+    native::ARG_NAT,
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
 impl<'a> Front<'a, '_> {
-    pub(super) fn record_space(&mut self) -> Option<usize> {
-        let n = self.frame.file.fields.len();
-        let zero = self.ssa.bind(Inst::Num(0));
-        let count = self.ssa.bind(Inst::Num(i64::try_from(n).ok()?));
-        Some(self.ssa.call(REPEAT_WORD, &[zero, count]))
-    }
-
-    pub(super) fn record(&mut self, next: u16, dest: Option<usize>) -> Option<Value> {
+    pub(super) fn record(&mut self, next: u16) -> Option<Value> {
         self.take(LBrace)?;
         let fields = &self.frame.file.fields;
         if fields.is_empty() {
             return None;
         }
-        let mut values = vec![None; fields.len()];
+        let mut values = [None; 14];
         while self.kind() != RBrace {
             let name = self.take(Ident)?;
             let i = fields.iter().position(|f| f.0 == name)?;
@@ -39,12 +33,12 @@ impl<'a> Front<'a, '_> {
             }
         }
         self.take(RBrace)?;
-        // Evaluate every field before overwriting the previous fold state.
-        let dst = match dest {
-            Some(dst) => dst,
-            None => self.record_space()?,
-        };
-        for (i, value) in values.into_iter().enumerate() {
+        let mask = fields.iter().rev().fold(0, |bits, &(_, t)| {
+            2 * bits + i64::from(matches!(t, WORDS..=LONGS))
+        });
+        let bitmap = self.ssa.bind(Inst::Num(mask));
+        let dst = self.ssa.call(ARG_NAT + 26, &[bitmap]);
+        for (i, value) in values.into_iter().take(fields.len()).enumerate() {
             let at = self.ssa.bind(Inst::Num(i64::try_from(i).ok()?));
             self.ssa.store(dst, at, value?);
         }

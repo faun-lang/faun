@@ -315,7 +315,7 @@ impl<'a> Front<'a, '_> {
             }
             Ident => self.name(next)?,
             TypeIdent => self.tag(next)?,
-            Kind::LBrace => self.record(next, None)?,
+            Kind::LBrace => self.record(next)?,
             LBracket => self.literal_list(next)?,
             LParen => {
                 self.frame.at += 1;

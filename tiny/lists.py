@@ -145,3 +145,9 @@ step(x, n) -> (
                  "List.range(n).map(|(x, y)| x).size()"):
         reject(tiny, expr)
     print("list, pair and numeric checks passed")
+    check(stock, tiny, '''xs = List.repeat(7, 3)
+  r = List.range(n).fold({a: xs, b: xs}, shift)
+  "${r.a.sum()} ${r.b.sum()} ${xs.sum()}"''', '''Pair = {a: List(Nat), b: List(Nat)}
+shift : (Pair, Nat) -> Pair
+shift(pair, i) -> {a: pair.b, b: pair.a.map(|x| x + i)}
+''')

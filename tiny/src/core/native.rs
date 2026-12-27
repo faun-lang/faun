@@ -67,7 +67,7 @@ impl Code {
             ..Self::default()
         };
         code.out.extend([0x49, 0x89, 0xe7]); // mov r15,rsp
-        for _ in 0..6 {
+        for _ in 0..7 {
             code.out.extend([0x6a, 0]); // heap state below argc
         }
         code.external(0xe8, entry);
@@ -129,6 +129,9 @@ impl Code {
         // Keep literal lists in the read-only image. Each LEA points to the
         // length word, so passing a list takes one register.
         for (at, items) in self.data {
+            if items.is_empty() {
+                self.out.extend((-1i64).to_le_bytes()); // read-only empty list
+            }
             let offset = self.out.len() - at - 4;
             self.out[at..at + 4].copy_from_slice(&offset.to_le_bytes()[..4]);
             self.out.extend(items.len().to_le_bytes());

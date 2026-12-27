@@ -357,22 +357,15 @@ impl<'a> Index<'a> {
                         let fields = module.tree[fields]
                             .iter()
                             .map(|f| {
-                                let faun_syntax::ast::Type::Named {
-                                    name, arguments, ..
-                                } = module.tree[f.ty]
+                                let Type::Data(t) =
+                                    self.atom(&module.tree, f.ty, &mut Vec::new())?
                                 else {
                                     return None;
                                 };
-                                let t = self.scalar(name.text(source))?;
-                                (arguments.is_empty()
-                                    && matches!(
-                                        t,
-                                        crate::check::INT
-                                            | crate::check::U64
-                                            | crate::check::BOOL
-                                            | crate::check::F64
-                                    ))
-                                .then_some((f.name.text(source), t))
+                                let t = Ty::from(t);
+                                use crate::check::{BOOL, F64, INT, LONGS, U64, WORDS};
+                                matches!(t, INT | U64 | BOOL | F64 | WORDS..=LONGS)
+                                    .then_some((f.name.text(source), t))
                             })
                             .collect::<Option<Vec<_>>>();
                         if let Some(fields) = fields {

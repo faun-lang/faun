@@ -9,6 +9,7 @@ table:
   .long cons-table, concat-table, slice-table
   .long swap-table, append-table, copy_list-table
   .long round_word-table, integer_part-table
+  .long record-table, keep_record-table, keep_records-table
 
 # Above 2^63, halve with a sticky low bit so ties still round to even.
 round_word:
@@ -446,6 +447,7 @@ array:
   call allocate
   mov [rdi], rsi
 2:
+link_array:
   mov rax, [r15-40]
   mov [rdi+8], rax
   add rdi, 16
@@ -468,6 +470,8 @@ restore:
   je 4f
   mov rax, r8
   mov r8, [rax-8]
+  btr r8, 0
+  jc 2f
   cmp rax, r10
   je 2f
   cmp rax, rdx
@@ -480,6 +484,13 @@ restore:
 3:
   lea rdi, [rax-16]
   mov rsi, [rdi]
+  test rsi, rsi
+  jnz 7f
+  mov rax, [r15-56]
+  mov [rdi+8], rax
+  mov [r15-56], rdi
+  jmp 1b
+7:
   # Recycle mappings of a single size. Other sizes go back to Linux.
   mov rcx, [r15-48]
   jrcxz 5f
@@ -626,4 +637,54 @@ slice:
   mov rcx, r13
   lea rsi, [r12+16]
   rep movsq
+  ret
+
+# Records share the array chain. A zero mapping size identifies a
+# slab slot. The length word stores a bitmap of list fields.
+record:
+  mov r13, rdi
+  mov rdi, [r15-56]
+  test rdi, rdi
+  jnz 2f
+  mov esi, 65536
+  call allocate
+  mov ecx, 454  # 455 slots of 144 bytes, up to 14 fields each
+1:
+  lea rax, [rdi+144]
+  mov [rdi+8], rax
+  mov rdi, rax
+  loop 1b
+  sub rdi, 454*144
+2:
+  mov rax, [rdi+8]
+  mov [r15-56], rax
+  jmp link_array
+
+keep_records:
+  mov rcx, [rdi]
+  jrcxz 2f
+1:
+  push rdi
+  mov rdi, [rdi+rcx*8]
+  call keep_record
+  pop rdi
+  loop 1b
+2:
+  ret
+
+# Mark the low bit of the link until restore visits the allocation.
+keep_record:
+  or byte ptr [rdi-8], 1
+  mov rax, [rdi]
+1:
+  test rax, rax
+  jz 3f
+  bsf rdx, rax
+  btr rax, rdx
+  mov rdx, [rdi+rdx*8+8]
+  cmp qword ptr [rdx-8], -1  # static empty list
+  je 1b
+  or byte ptr [rdx-8], 1
+  jmp 1b
+3:
   ret
