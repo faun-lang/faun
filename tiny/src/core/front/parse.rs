@@ -608,16 +608,7 @@ impl<'a> Front<'a, '_> {
         }
 
         let (id, t) = self.instance(def, args)?;
-        // A recursive match can refer to thousands of independent readers.
-        // Keep those queued. Only wrappers need the child's summary now.
-        let summarize = self.fuse
-            && self.depth < 32
-            && self
-                .definition(self.instances[self.frame.id].def)
-                .1
-                .second()
-                == 0;
-        if (eager || summarize || (self.depth > 0 && self.data.is_none()))
+        if (eager || (self.depth > 0 && self.data.is_none()))
             && self.instances[id].state & super::STARTED == 0
         {
             self.force(id)?;

@@ -25,6 +25,13 @@ fn id(n: usize) -> u32 {
 }
 
 impl Ssa {
+    pub(crate) fn call_args(&self, v: usize) -> Option<(usize, &[usize])> {
+        let &(_, Inst::Call(id, args)) = self.code.iter().rev().find(|&&(id, _)| id <= v)? else {
+            return None;
+        };
+        Some((id, args.get(&self.operands)))
+    }
+
     pub(crate) fn binary(&mut self, op: Bin, a: usize, b: usize) -> usize {
         self.bind(Inst::Binary(op, id(a), id(b)))
     }
