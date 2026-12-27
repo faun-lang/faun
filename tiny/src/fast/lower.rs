@@ -64,8 +64,9 @@ struct Edge {
     ctor: Option<CtorId>,
     vals: Run,
     words: Run,
-    /// The word of a natural that is known to fit in one, or `NONE`.
-    plain: u32,
+    /// For each value, its word if it's a natural that is known to fit in one,
+    /// and otherwise `NONE`.
+    plain: Run,
     ty: TypeId,
 }
 
@@ -437,17 +438,7 @@ impl<'a> Lower<'a> {
             self.locals.extend_from_slice(&self.vals[edge.vals.range()]);
             return;
         }
-        let fields = self.p.fields(ctor);
-        let mut kinds = Vec::new();
-        for &ty in fields {
-            let layout = self.types.layout(ty);
-            kinds.extend(self.types.kinds(layout));
-        }
-        let mut next = self.meet(edges, &kinds);
-        for &ty in fields {
-            let v = self.unflatten(ty, &mut next);
-            self.locals.push((v, ty));
-        }
+        self.meet(edges, self.p.fields(ctor));
     }
 
     // Continue in a new block after another one.
@@ -456,14 +447,50 @@ impl<'a> Lower<'a> {
         self.ssa.blocks[ix(block)].end = End::Jump(to, Run::EMPTY);
     }
 
-    // Start a block that several others jump to, and return its parameters.
-    fn meet(&mut self, edges: &[Edge], kinds: &[Kind]) -> u32 {
-        let to = self.ssa.start(kinds);
+    // Start a block that several others jump to, and bind the values that they
+    // bring. Naturals that all fit in a word stay plain words.
+    fn meet(&mut self, edges: &[Edge], types: &[TypeId]) {
+        let mut kinds = Vec::new();
+        let mut plain = Vec::new();
+        for (i, &ty) in types.iter().enumerate() {
+            let at = kinds.len();
+            let layout = self.types.layout(ty);
+            kinds.extend(self.types.kinds(layout));
+            let fits = |e: &Edge| self.pool[ix(e.plain.start) + i] != NONE;
+            let whole = self.types.form(ty) == Form::Nat && edges.iter().all(fits);
+            if whole {
+                kinds[at] = Kind::Raw;
+            }
+            plain.push(whole.then_some(at));
+        }
+        let to = self.ssa.start(&kinds);
         for edge in edges {
-            let run = self.ssa.run(&self.pool[edge.words.range()]);
+            let mut words = self.pool[edge.words.range()].to_vec();
+            for (i, at) in plain.iter().enumerate() {
+                if let Some(at) = *at {
+                    words[at] = self.pool[ix(edge.plain.start) + i];
+                }
+            }
+            let run = self.ssa.run(&words);
             self.ssa.blocks[ix(edge.block)].end = End::Jump(to, run);
         }
-        self.ssa.blocks[ix(to)].param
+        let mut next = self.ssa.blocks[ix(to)].param;
+        for (i, &ty) in types.iter().enumerate() {
+            let v = if plain[i].is_some() {
+                let most = edges
+                    .iter()
+                    .map(|e| match self.vals[ix(e.vals.start) + i].0 {
+                        Val::Int(_, hi) => hi,
+                        Val::N(n) => n as u64,
+                        v => unreachable!("{v:?} is not a plain word"),
+                    });
+                next += 1;
+                Val::Int(next - 1, most.max().unwrap_or(0))
+            } else {
+                self.unflatten(ty, &mut next)
+            };
+            self.locals.push((v, ty));
+        }
     }
 
     fn join(&mut self, edges: &[Edge]) -> Typed {
@@ -479,34 +506,19 @@ impl<'a> Lower<'a> {
                 self.vals[ix(edge.vals.start)]
             }
             [edge, ..] => {
-                let ty = edge.ty;
-                if self.types.form(ty) == Form::Nat && edges.iter().all(|e| e.plain != NONE) {
-                    return self.join_words(edges);
-                }
-                let layout = self.types.layout(ty);
-                let kinds = self.types.kinds(layout).to_vec();
-                let mut next = self.meet(edges, &kinds);
-                (self.unflatten(ty, &mut next), ty)
+                self.meet(edges, &[edge.ty]);
+                self.locals.pop().unwrap()
             }
         }
     }
 
-    // Naturals that all fit in a word stay plain words.
-    fn join_words(&mut self, edges: &[Edge]) -> Typed {
-        let most = edges.iter().map(|e| match self.vals[ix(e.vals.start)].0 {
-            Val::Int(_, hi) => hi,
-            Val::N(n) => n as u64,
-            v => unreachable!("{v:?} is not a plain word"),
-        });
-        let most = most.max().unwrap_or(0);
-        let edges: Vec<_> = (edges.iter())
-            .map(|e| Edge {
-                words: self.save(&[e.plain]),
-                ..*e
-            })
-            .collect();
-        let word = self.meet(&edges, &[Kind::Raw]);
-        (Val::Int(word, most), edges[0].ty)
+    // The word of a natural that is known to fit in one, or `NONE`.
+    fn plain(&mut self, v: Val) -> u32 {
+        match v {
+            Val::Int(w, _) => w,
+            Val::N(n) => u64::try_from(n).map_or(NONE, |n| self.ssa.num(n)),
+            _ => NONE,
+        }
     }
 
     /// Deliver a value. This ends the block.
@@ -521,18 +533,14 @@ impl<'a> Lower<'a> {
                 self.ssa.end(End::Return(run));
             }
             Dest::Value(at) => {
-                let plain = match v {
-                    Val::Int(w, _) => w,
-                    Val::N(n) => u64::try_from(n).map_or(NONE, |n| self.ssa.num(n)),
-                    _ => NONE,
-                };
+                let plain = self.plain(v);
                 let words = self.flatten(v, ty);
                 let edge = Edge {
                     block: self.ssa.current(),
                     ctor: None,
                     vals: self.save_vals(&[(v, ty)]),
                     words,
-                    plain,
+                    plain: self.save(&[plain]),
                     ty,
                 };
                 self.joins[at].push(edge);
@@ -543,8 +551,10 @@ impl<'a> Lower<'a> {
 
     fn edge(&mut self, at: usize, ctor: CtorId, fields: Run) {
         let mut words = Vec::new();
+        let mut plain = Vec::new();
         for i in fields.range() {
             let (v, ty) = self.vals[i];
+            plain.push(self.plain(v));
             let run = self.flatten(v, ty);
             words.extend_from_slice(&self.pool[run.range()]);
         }
@@ -553,7 +563,7 @@ impl<'a> Lower<'a> {
             ctor: Some(ctor),
             vals: fields,
             words: self.save(&words),
-            plain: NONE,
+            plain: self.save(&plain),
             ty: self.p.ctor(ctor).owner,
         };
         self.joins[at].push(edge);
