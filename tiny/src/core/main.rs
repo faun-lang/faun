@@ -66,7 +66,7 @@ pub(crate) struct Module {
 }
 
 // Entry block 0. Parameters occupy first arity values. Other blocks
-// take one parameter from Jump, or two consecutive parameters from Pair.
+// take one parameter from Jump, or consecutive parameters from Pair or Triple.
 // Each instruction defines one value.
 #[derive(Debug, Default)]
 pub(crate) struct Ssa {
@@ -100,7 +100,8 @@ pub(crate) enum Inst {
 pub(crate) enum End {
     Return(usize),
     Branch(usize, usize, usize),
-    Jump(usize, usize),        // target, value
+    Jump(usize, usize), // target, value
+    Triple(usize, usize, usize, usize),
     Pair(usize, usize, usize), // header, index, accumulator
 }
 

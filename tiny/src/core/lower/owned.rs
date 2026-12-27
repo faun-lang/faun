@@ -32,7 +32,7 @@ pub(super) fn insert(ssa: &mut Ssa, params: u64, pattern: Option<(u8, u8)>) {
                 code.extend(consume(&mut needed, owned, &[v]));
                 needed
             }
-            End::Pair(header, ..) => {
+            End::Pair(header, ..) | End::Triple(header, ..) => {
                 // A fold cannot capture owners. Both edges into its header
                 // carry the owners needed after the loop.
                 let End::Branch(_, _, done) = ssa.blocks[header].end else {

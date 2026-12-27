@@ -70,7 +70,7 @@ impl Code {
             ..Self::default()
         };
         code.out.extend([0x49, 0x89, 0xe7]); // mov r15,rsp
-        for _ in 0..4 {
+        for _ in 0..5 {
             code.out.extend([0x6a, 0]); // heap state below argc
         }
         code.external(0xe8, entry);
@@ -383,6 +383,22 @@ impl Code {
                 }
             }
             End::Pair(header, _, total) => self.loop_edge(f, index, start, header, total),
+            End::Triple(header, _, a, b) => {
+                // Read both fields before overwriting either one (a swap is legal).
+                let first = f.blocks[header].param.unwrap();
+                self.out.push(0x50);
+                self.slot(0x8b, a);
+                self.out.extend([0x49, 0x89, 0xc6]); // r14 = a
+                self.slot(0x8b, b);
+                self.slot(0x89, first + 2);
+                self.out.extend([0x4c, 0x89, 0xf0]);
+                self.slot(0x89, first + 1);
+                self.out.push(0x58);
+                self.slot(0x89, first);
+                if header < index {
+                    self.link(0xe9, start + header);
+                }
+            }
             End::Jump(to, value) if !returns => {
                 let (target, slot) = destination(f, to);
                 if value != slot {
@@ -403,10 +419,16 @@ impl Code {
 
     fn loop_edge(&mut self, f: &Ssa, index: usize, start: usize, header: usize, total: usize) {
         let first = f.blocks[header].param.expect("loop header parameters");
+        if total == first {
+            self.out.push(0x50);
+            self.slot(0x8b, first);
+            self.slot(0x89, first + 1);
+            self.out.push(0x58);
+        }
         self.slot(0x89, first);
         // Incoming jumps already put a final join's result in the
         // accumulator. The increment only reads the index.
-        if f.blocks[index].param != Some(total) {
+        if total != first && f.blocks[index].param != Some(total) {
             self.slot(0x8b, total);
             self.slot(0x89, first + 1);
         }
@@ -416,7 +438,7 @@ impl Code {
             let [(_, Inst::Binary(Bin::Lt, _, bound))] = f.blocks[header].code[..] else {
                 unreachable!("expected a counted loop");
             };
-            if f.blocks[index].param != Some(total) {
+            if total != first && f.blocks[index].param != Some(total) {
                 self.slot(0x8b, first);
             }
             self.slot(0x3b, bound);
@@ -566,7 +588,11 @@ impl Code {
 impl End {
     const fn operand(&self) -> usize {
         match *self {
-            Self::Return(v) | Self::Jump(_, v) | Self::Pair(_, v, _) | Self::Branch(v, ..) => v,
+            Self::Return(v)
+            | Self::Jump(_, v)
+            | Self::Pair(_, v, _)
+            | Self::Triple(_, v, ..)
+            | Self::Branch(v, ..) => v,
         }
     }
 }
@@ -608,7 +634,7 @@ impl Code {
             self.returns[i] = match b.end {
                 End::Return(_) => true,
                 End::Branch(..) => false,
-                End::Pair(..) => {
+                End::Pair(..) | End::Triple(..) => {
                     looping = true;
                     false
                 }
@@ -650,8 +676,13 @@ impl Code {
                 inst.inputs(|n| mark(n, if v == usize::MAX { at } else { v }));
             }
             mark(block.end.operand(), at);
-            if let End::Pair(_, _, total) = block.end {
-                mark(total, at);
+            match block.end {
+                End::Pair(_, _, total) => mark(total, at),
+                End::Triple(_, _, a, b) => {
+                    mark(a, at);
+                    mark(b, at);
+                }
+                _ => {}
             }
         }
         if calls > 2 { depth.min(1) } else { depth }
