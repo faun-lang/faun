@@ -1,6 +1,10 @@
 // Lowering operations shared by the build script and the SSA checker.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "A changed library can omit any recognized operation"
+)]
 pub(crate) enum Op {
     Size,
     IsEmpty,

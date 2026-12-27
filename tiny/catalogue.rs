@@ -10,6 +10,13 @@ struct Definition {
     clauses: Vec<Clause>,
 }
 
+struct File {
+    module: String,
+    text: String,
+    ast: faun_syntax::Module,
+    tokens: Vec<faun_syntax::lex::Token>,
+}
+
 struct Row {
     key: String,
     module: String,
@@ -64,12 +71,16 @@ fn fields(
 }
 
 fn collect<'a>(
-    text: &'a str,
-    module: &'a str,
-    ast: &'a faun_syntax::Module,
+    file: &'a File,
     rules: &mut Rules<'a>,
-    pending: &mut Vec<(&'a str, &'a str, &'a str, &'a str, &'a Tree, Definition)>,
+    pending: &mut Vec<(&'a File, &'a str, &'a str, Definition)>,
 ) {
+    let File {
+        module,
+        text,
+        ast,
+        tokens,
+    } = file;
     let mut defs = BTreeMap::<_, Definition>::new();
     let mut add = |owner: &'a str, item| {
         let key = |n: Name| (owner, n.text(text));
@@ -113,14 +124,27 @@ fn collect<'a>(
             ),
             _ => None,
         };
-        rules.add(owner, name, clauses.iter().map(|c| c.span.text(text)), op);
-        pending.push((owner, name, module, text, &ast.tree, def));
+        let body = clauses.iter().map(|c| {
+            let at = |offset| tokens.partition_point(|t| t.start < offset);
+            tokens[at(c.span.start)..at(c.span.end)]
+                .iter()
+                .map(|t| (t.kind, t.text(text)))
+                .collect()
+        });
+        rules.add(owner, name, body, op);
+        pending.push((file, owner, name, def));
     }
 }
 
 // These modules supply the representations understood by the native ABI.
 // Keep the spelling from each declaration for the generated Rust constants.
-fn roles<'a>(module: &str, text: &'a str, ast: &'a faun_syntax::Module, rules: &mut Rules<'a>) {
+fn roles<'a>(
+    prelude: &File,
+    module: &str,
+    text: &'a str,
+    ast: &'a faun_syntax::Module,
+    rules: &mut Rules<'a>,
+) {
     use faun_syntax::ast::DataRepresentation::Wrapper;
     let (role, tags): (_, &[(&str, usize)]) = match module {
         "nat" => ("Nat", &[("Zero", 0), ("Succ", 1)]),
@@ -134,9 +158,28 @@ fn roles<'a>(module: &str, text: &'a str, ast: &'a faun_syntax::Module, rules: &
         "host" => ("Host", &[]),
         _ => return,
     };
+    let imported = prelude.ast.items.iter().find_map(|item| {
+        let Item::Import(import) = item else {
+            return None;
+        };
+        let tree = &prelude.ast.tree;
+        let faun_syntax::ast::Imported::Names(names) = import.imported else {
+            return None;
+        };
+        (tree[import.path].last()?.text(&prelude.text) == module).then_some(&tree[names])
+    });
     let tree = &ast.tree;
     for item in &ast.items {
         let Item::Data(d) = item else { continue };
+        if role != "Host"
+            && !imported.is_some_and(|names| {
+                names
+                    .iter()
+                    .any(|n| n.exported.text(&prelude.text) == d.name.text(text))
+            })
+        {
+            continue;
+        }
         let constructors = &tree[d.constructors()];
         if !constructors
             .iter()
@@ -186,30 +229,42 @@ pub(crate) fn generate() {
                 stem.to_owned()
             };
             let text = fs::read_to_string(&path).unwrap();
-            let ast =
-                faun_syntax::parse(&text).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
-            files.push((module, text, ast));
+            let (ast, tokens) = faun_syntax::parse_with_tokens(&text)
+                .unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+            files.push(File {
+                module,
+                text,
+                ast,
+                tokens,
+            });
         }
     }
+    let prelude = files
+        .iter()
+        .find(|f| f.module == "prelude")
+        .expect("library prelude");
     let mut rules = Rules::default();
-    for (module, text, ast) in &files {
-        roles(module, text, ast, &mut rules);
+    for file in &files {
+        roles(prelude, &file.module, &file.text, &file.ast, &mut rules);
     }
     let mut pending = vec![];
-    for (module, text, ast) in &files {
-        collect(text, module, ast, &mut rules, &mut pending);
+    for file in &files {
+        collect(file, &mut rules, &mut pending);
     }
     rules.analyze();
     let mut rows = Vec::new();
-    for (owner, name, module, text, tree, def) in pending {
+    for (file, owner, name, def) in pending {
         rows.push(Row {
             key: format!(
                 "{}.{name}",
                 rules.types.get(owner).copied().unwrap_or(owner)
             ),
-            module: module.to_owned(),
-            signature: def.signature.map_or("", |s| s.span.text(text)).to_owned(),
-            fields: fields(owner, name, text, tree, &def, &rules),
+            module: file.module.clone(),
+            signature: def
+                .signature
+                .map_or("", |s| s.span.text(&file.text))
+                .to_owned(),
+            fields: fields(owner, name, &file.text, &file.ast.tree, &def, &rules),
         });
     }
     // Several modules define their own private Label type.
