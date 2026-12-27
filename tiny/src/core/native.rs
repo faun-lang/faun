@@ -577,8 +577,9 @@ impl Code {
                         self.sse(0x28, a, b);
                         continue;
                     }
-                    if i != 0 || self.rax != Some(arg) {
+                    if self.rax != Some(arg) {
                         self.slot(0x8b, arg);
+                        self.rax = Some(arg);
                     }
                     self.slot(0x89, i);
                 }

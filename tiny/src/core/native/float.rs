@@ -110,24 +110,35 @@ impl Code {
                 (a, b)
             };
             let left = self.input(a, 0);
-            if left != dst {
-                self.sse(0x28, dst, left);
-            }
             let right = self.input(b, 1);
-            match op {
-                Bin::FCompare(code) => {
-                    self.sse(0xc2, 0, right);
-                    self.out.push(if code > 4 { code - 4 } else { code });
-                    self.movq(0x7e, 0);
-                    self.out.extend([0x48, 0xf7, 0xd8]);
-                    return false;
-                }
-                Bin::FAdd => self.sse(0x58, dst, right),
-                Bin::FSub => self.sse(0x5c, dst, right),
-                Bin::FMul => self.sse(0x59, dst, right),
-                Bin::FDiv => self.sse(0x5e, dst, right),
-                Bin::Sqrt => self.sse(0x51, dst, right),
+            let opcode = match op {
+                Bin::FCompare(_) => 0xc2,
+                Bin::FAdd => 0x58,
+                Bin::FSub => 0x5c,
+                Bin::FMul => 0x59,
+                Bin::FDiv => 0x5e,
+                Bin::Sqrt => 0x51,
                 _ => unreachable!(),
+            };
+            if left != dst && std::is_x86_feature_detected!("avx") {
+                self.out.extend([
+                    0xc4,
+                    0xe1 ^ (dst >> 3) << 7 ^ (right >> 3) << 5,
+                    0x7b ^ (left << 3),
+                    opcode,
+                    0xc0 | (dst & 7) << 3 | (right & 7),
+                ]);
+            } else {
+                if left != dst {
+                    self.sse(0x28, dst, left);
+                }
+                self.sse(opcode, dst, right);
+            }
+            if let Bin::FCompare(code) = op {
+                self.out.push(if code > 4 { code - 4 } else { code });
+                self.movq(0x7e, 0);
+                self.out.extend([0x48, 0xf7, 0xd8]);
+                return false;
             }
         }
         if last || dst == 0 {
