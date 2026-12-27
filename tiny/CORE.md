@@ -28,7 +28,8 @@ joined with newlines in one namespace.
 1. The Faun parser returns a validated module and its original 12-byte
    tokens. The index reads signatures and a closed record layout from the
    tree and records clause and lambda spans. The checker can then queue
-   a closed callback by its definition number. The tree is dropped. The loader links
+   a callback by its definition number. Captured scalar and numeric list
+   values travel in extra argument slots. The tree is dropped. The loader links
    imports after indexing every file so functions can refer to each other.
 2. Starting at `main!`, each new combination of definition, argument types
    and callback targets gets a result type and a place in the work queue.
@@ -42,8 +43,9 @@ joined with newlines in one namespace.
 
 `demand` takes one root. For simple files it indexes heads by walking
 back from arrows and guards, skipping the full syntax tree. Files with
-strings or a vertical bar use the full parser, as can bindings and other
-declarations. Both modes read reachable bodies from tokens. Small typed
+strings, braces, imports or a vertical bar use the full parser. When
+the simple index fails, the grammar parser takes its original tokens.
+This removes a second lex in that case. Both modes read reachable bodies from tokens. Small typed
 array readers can also be expanded at their call sites.
 Unused definitions get syntax checks even when the compiler skips their
 types. If direct checking fails, `demand` can retry with the same index in
@@ -56,8 +58,8 @@ starts from source.
 including EOF and top-level item count. Use it to distinguish grammar
 coverage from support for compiling the reachable code.
 
-The direct path supports named functions and callbacks, concrete pure
-signatures, local bindings, guards, conditional returns, decimal and
+The direct path supports named functions and callbacks, pure signatures with
+some type variables, local bindings, guards, conditional returns, decimal and
 hexadecimal integers, Booleans, arithmetic, shifts, comparisons,
 short-circuit `&` and `|`, parentheses, calls and `if … then … else …`. The entry can read `h.args!().size()` and
 exit with `h.exit!(U8.wrap(expression))` or a literal byte. Machine
@@ -78,22 +80,34 @@ Cargo reruns [the build script](build.rs) when a file under `library`
 changes. It parses each common, float, shared target and Linux x86-64
 source once. The [catalogue](catalogue.rs) uses the prelude imports and
 data declarations to find the type and constructor names for native
-representations. The generated Rust table holds the names, signatures
-and facts. A cold compile looks up entries in place. It reads no library
-files and writes no cache.
+representations. It packs the library clauses, signatures, lambda spans
+and facts into the compiler. A cold compile looks up entries in place.
+It reads no library files and writes no cache.
 
-The [scalar compiler](recipes.rs) turns short, typed expressions into
-instructions for the SSA checker. Changing the definition of a method
-from a comparison to an addition changes those instructions. The
-[recognizers](intrinsics.rs) also check the clauses of operations with
+For a supported pure method, the checker can call the Faun definition
+directly. It lexes just the requested clauses and uses their precomputed
+index. It checks private helpers and callbacks as needed. These functions
+use the same SSA builder as user functions. The compiler finishes the
+callee first when its result determines the representation at the call
+site. There is no separate evaluator for arithmetic methods.
+
+The [recognizers](intrinsics.rs) check the bodies of operations with
 a native implementation. For example, `List.range` calls a helper.
 The checker uses the length alone to represent the result only when
 the helper starts at the given value and advances by one. The caller
 must pass zero as the starting value. Renaming either function leaves
 the optimization available. Changing the step to two disables it.
 
-The recognizers cover a subset of Faun. A missing match can leave a
-method without an implementation. Some floating-point and host operations
+Set `TINY_NO_RECOGNITION=1` to exercise ordinary lowering for the
+nine user and library traversals tested below, plus library range,
+repeat, count, all, append, times and select. The switch also disables
+the demand retry through `front-stream`. It leaves required representation,
+host and primitive operations enabled. Some methods still need a specific
+implementation, including indexed access followed by `ok_or`, Boolean
+arrays, flattening and sums over a generic zero. The ordinary path can
+reject unsupported expressions even if a fast path exists.
+
+Some floating-point and host operations
 still depend on specific lower-level helpers. The compiler assumes the
 current module layout, constructor order, host record fields and language
 operator conventions. It does not verify the entire dependency graph or
@@ -110,18 +124,28 @@ An entry records the signature when available, arity, clause count,
 number of callback parameters and number of expressions in the clauses.
 Purity comes from the arrow in a signature. For the two declarations
 without signatures, the build checks the name for a trailing `!`.
-Purity gives no guarantee of termination. The checker expands a recognized
-operation or a short scalar expression at the call site. For example,
-`Nat.distance` expands to a comparison, two
-subtractions and a selection. The entry for `Nat.gcd` has metadata only.
-The build does not type check or compile the entire library.
+Purity gives no guarantee of termination. Both `Nat.distance` and
+`Nat.gcd` use their ordinary Faun definitions. The build does not type
+check or compile the entire library. A catalogue entry marked
+`ordinary body` means its source is available. It does not certify that
+the current checker can lower it.
 
 A top-level list pattern with a second clause is a candidate for the
 same traversal checks used to build the library. The checker compares
 the base case, bindings, calls and argument order. It accepts an omitted
 signature or the library's generic signature with the same type variable
 names. The [traversal tests](recognition.py) compare nine renamed
-definitions against the corresponding library calls.
+definitions against the corresponding library calls. With recognition
+enabled they produce identical images. With it disabled the suite checks
+output against stock Faun, including capturing callbacks. It also checks
+seven valid mutations and four invalid definitions.
+
+The general clause path supports empty and head/rest lists, wildcards,
+Boolean tags, zero and successor. It tracks coverage for up to six
+argument positions. List patterns can project several arguments after
+testing their lengths. Taking a tail or constructing a nonempty list
+copies words. Repeatedly taking tails can therefore use quadratic time
+and space. Use small inputs when testing without recognition.
 
 [Tally](natural/main.fn) has a nullary constructor and a constructor
 taking one Tally. The compiler checks its pure method signatures and
@@ -134,7 +158,7 @@ the subset when a definition fails recognition.
 
 Both modes run these checks automatically during indexing. Ordinary
 scalar functions skip them. To compare machine code, stock outputs and
-rejection of altered definitions, run the following after building both
+handling of changed definitions, run the following after building both
 compilers.
 
 ```sh
@@ -169,7 +193,7 @@ python3 tiny/lists.py "$stock" "$tiny"
 Here `../faun` is a separate checkout of main. The census prints the
 first failure for each root, with a caret at the reported byte offset.
 The output checks cover Fibonacci, Primes, Blur, Iterators, Jacobi-2D,
-Mandelbrot, Matmul and Spectral Norm. They use both modes, the checked-in
+Mandelbrot, Matmul, Quicksort, Spectral Norm and Varint. They use both modes, the checked-in
 answers and stock Faun. See [measurements](MEASUREMENTS.md).
 
 An entry can read a decimal argument with
@@ -188,10 +212,17 @@ a loop with one filter and further maps. A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 
 A local pair names two SSA values. The loop header takes both along with
-the index, so a step can swap the two inputs. Pairs cannot cross a
-function boundary. One closed record alias can have up to 14 scalar
+the index, so a step can swap the two inputs. Calls pass pairs as two
+arguments and return the components in `rax` and `r14`. Joins and
+recursive tail calls preserve both values. One closed record alias can have up to 14 scalar
 fields. A fold that returns a record literal evaluates all its fields
 before writing them to a reusable buffer.
+
+Word-list updates start with a defensive copy. For a function taking
+and returning an array, the ownership check can remove the copy when
+the input is unique and dead after the update. The check tracks the
+first 128 SSA values and keeps the copy when it cannot prove uniqueness.
+Appending to a unique buffer doubles its capacity when it fills.
 
 For an array or record accumulator the compiler saves the allocation
 list before entering the loop. Each step can retain newly allocated
@@ -206,6 +237,8 @@ full numeric inference, general closures and general ownership analysis.
 For a pure unsigned recurrence whose step combines earlier values with
 wrapping arithmetic, the emitter can keep a bounded window of results
 in registers. Other functions use the ordinary call sequence.
+Floating point code uses scalar AVX instructions on a compiler host
+with AVX and SSE2 otherwise. Run the output on a compatible CPU.
 
 `List.repeat` with a Boolean value allocates a byte per element until
 process exit. Reads support `size`, `get` compared with `Ok` and `count`
@@ -431,8 +464,11 @@ the same signed machine representation. This subset
 does not implement generic constraints or effect signatures.
 
 The checker reserves the result variable and function number before
-checking callback signatures. Direct checking queues every new instance,
-including unannotated calls. The fusion schedules normally finish a callee
+checking callback signatures. Direct checking normally queues new
+instances. Pattern clauses and library definitions can demand a result
+immediately. A base clause can determine the slots of a recursive pair
+return. Generic arguments bind type variables in declaration order.
+Checking identities across joins and arbitrary helper calls is incomplete. The fusion schedules normally finish a callee
 immediately. In a deep chain with declared scalar results and no recursive
 data type they can defer the remaining bodies until the caller finishes.
 
