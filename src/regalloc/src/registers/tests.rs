@@ -454,6 +454,26 @@ fn two_rounds(again: bool) -> Code<Two> {
 }
 
 #[test]
+fn many_disjoint_spills_need_only_one_slot() {
+    let mut code = defines_then_reads(0, &[]);
+    code.blocks = Pool::default();
+    code.values = 3 * 257;
+    for first in (0..code.values).step_by(3) {
+        let group = first..first + 3;
+        for at in group.clone() {
+            append(&mut code, &[], Some(VReg::at(at)));
+        }
+        for at in group.rev() {
+            append(&mut code, &[VReg::at(at)], None);
+        }
+    }
+    close(&mut code, 0, Terminator::Halt);
+    let (_, allocation) = allocate(&code).unwrap();
+    // One spill slot and the slot reserved for breaking cycles.
+    assert_eq!(allocation.slots(FunctionId::at(0)), 2);
+}
+
+#[test]
 fn values_spilled_apart_share_a_slot() {
     // The count includes slot zero, which is for breaking cycles.
     for (again, slots) in [(false, 2), (true, 3)] {

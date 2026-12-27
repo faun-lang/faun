@@ -163,7 +163,8 @@ impl Pass<'_> {
             },
             |b| {
                 self.claim_child_for_copy(b, walk);
-                let values = self.call(b, function, args, results);
+                let run = self.call(b, function, args, results);
+                let values = b.values(run).to_vec();
                 b.yield_(&values);
             },
         )

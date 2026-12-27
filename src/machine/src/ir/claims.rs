@@ -24,13 +24,17 @@ use lent::Lent;
 /// naturals, cells and buffers as values.
 #[must_use]
 pub(crate) fn insert(source: &Program, config: &Config) -> Program {
+    insert_owned(source.clone(), config)
+}
+
+pub(super) fn insert_owned(mut source: Program, config: &Config) -> Program {
     let &Config {
         word_bits, heap, ..
     } = config;
-    let maps = super::reuse::maps(source);
-    let owned = OwnedParameters::with_maps(source, &maps, config.reference_counts);
-    let packed = packed(source, word_bits, &maps);
-    let source = &contract::decide_passing(source, &owned);
+    let maps = super::reuse::maps(&source);
+    let owned = OwnedParameters::with_maps(&source, &maps, config.reference_counts);
+    let packed = packed(&source, word_bits, &maps);
+    contract::decide_passing(&mut source, &owned);
     let mut allowed: Option<HashSet<FunctionId>> = None;
     // A claim placed on a root turns its region off, which the plan only
     // sees afterwards: place again with what is left of it.
@@ -40,9 +44,12 @@ pub(crate) fn insert(source: &Program, config: &Config) -> Program {
             owned: &owned,
             allowed: allowed.as_ref(),
         };
-        let plan = regions(source, candidates, word_bits, heap);
-        let tailed = super::tail::made_exits(source, &owned, &plan);
-        let (placed, planned) = place_planned(&tailed, &owned, plan, &maps, word_bits);
+        let plan = regions(&source, candidates, word_bits, heap);
+        // Tail exits change region lengths and terminators only. Save just
+        // those headers if claim placement might need a second attempt.
+        let original = (!plan.constructors.is_empty()).then(|| source.regions.clone());
+        super::tail::make_exits(&mut source, &owned, &plan);
+        let (placed, planned) = place_planned(&source, &owned, plan, &maps, word_bits);
         if planned.is_empty() {
             return placed;
         }
@@ -50,6 +57,7 @@ pub(crate) fn insert(source: &Program, config: &Config) -> Program {
         if after.constructors == planned {
             return placed;
         }
+        source.regions = original.expect("a region plan that can change");
         allowed = Some(planned.intersection(&after.constructors).copied().collect());
     }
 }

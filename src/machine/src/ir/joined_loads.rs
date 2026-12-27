@@ -139,13 +139,6 @@ struct Found {
     joined: Joined,
 }
 
-/// A sum of values, in order of their identities, and a number.
-#[derive(PartialEq, Eq)]
-struct Sum {
-    values: Vec<ValueId>,
-    number: i128,
-}
-
 impl Search<'_> {
     /// What writes `value`, if it is read only once.
     fn once(&self, value: ValueId) -> Option<Op> {
@@ -242,46 +235,48 @@ impl Search<'_> {
 
     /// Whether each of `bytes` is read at the address after the one before.
     fn follow(&self, bytes: &[Byte]) -> bool {
-        let first = self.sum(bytes[0].address, DEPTH);
-        bytes.iter().zip(0i128..).all(|(byte, k)| {
+        let mut first = Vec::new();
+        let base = self.terms(bytes[0].address, DEPTH, &mut first);
+        first.sort_unstable();
+        let mut other = Vec::new();
+        bytes[1..].iter().zip(1i128..).all(|(byte, k)| {
             let past = i128::from(byte.offset) - i128::from(bytes[0].offset);
-            let Sum { values, number } = self.sum(byte.address, DEPTH);
-            let apart = number + past - first.number - k;
-            values == first.values && apart.rem_euclid(1 << self.program.word().bits()) == 0
+            let apart = if byte.address == bytes[0].address {
+                past - k
+            } else {
+                other.clear();
+                let number = self.terms(byte.address, DEPTH, &mut other);
+                other.sort_unstable();
+                if other != first {
+                    return false;
+                }
+                number + past - base - k
+            };
+            apart.rem_euclid(1 << self.program.word().bits()) == 0
         })
     }
 
-    /// `value` as a sum of values and a number, through sums and
-    /// conversions that keep every bit.
-    fn sum(&self, value: ValueId, depth: usize) -> Sum {
-        let alone = || Sum {
-            values: vec![value],
-            number: 0,
-        };
-        if depth == 0 {
-            return alone();
-        }
-        match self.definitions.op(value) {
-            Some(Op::Constant { value: number }) => Sum {
-                values: Vec::new(),
-                number: i128::from(number),
-            },
-            Some(Op::Convert { value: from }) if self.program.keeps_number(from, value) => {
-                self.sum(from, depth - 1)
+    /// Collect the address in one buffer and sort once at the root.
+    fn terms(&self, value: ValueId, depth: usize, values: &mut Vec<ValueId>) -> i128 {
+        if depth != 0 {
+            match self.definitions.op(value) {
+                Some(Op::Constant { value: number }) => return i128::from(number),
+                Some(Op::Convert { value: from }) if self.program.keeps_number(from, value) => {
+                    return self.terms(from, depth - 1, values);
+                }
+                Some(Op::Binary {
+                    op: Binary::Add,
+                    left,
+                    right,
+                }) => {
+                    return self.terms(left, depth - 1, values)
+                        + self.terms(right, depth - 1, values);
+                }
+                _ => {}
             }
-            Some(Op::Binary {
-                op: Binary::Add,
-                left,
-                right,
-            }) => {
-                let (mut first, second) = (self.sum(left, depth - 1), self.sum(right, depth - 1));
-                first.values.extend(second.values);
-                first.values.sort_unstable();
-                first.number += second.number;
-                first
-            }
-            _ => alone(),
         }
+        values.push(value);
+        0
     }
 
     /// Whether `value` keeps every bit below `bits`: a word or a 64-bit

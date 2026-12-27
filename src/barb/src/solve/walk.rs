@@ -10,8 +10,8 @@ use crate::domain::{Bound, Constraint, INFINITE, Orders};
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
     ArithmeticRecognition, Arm, Block, Built, Call, CallExit, CallRecognition, ComparisonTags,
-    Evaluation, Field, FieldBinding, FloatBounds, Kind, MatchImplications, Numeric, SlotBounds,
-    Statement, Term, Test, Var,
+    Evaluation, Field, FloatBounds, Kind, MatchImplications, Numeric, SlotBounds, Statement, Term,
+    Test, Var,
 };
 use crate::packs::{Layout, PackPosition};
 
@@ -984,7 +984,7 @@ impl FunctionWalk<'_> {
             } => {
                 self.found.built.extend_from_slice(stores);
                 self.found.resets.extend_from_slice(resets);
-                self.result_record = self.constant_record(term.expr, record.as_ref());
+                self.result_record = self.constant_record(term.expr, record.as_deref());
                 *value
             }
             Kind::Build {
@@ -1060,7 +1060,7 @@ impl FunctionWalk<'_> {
     fn call(&mut self, call: &Call, after: Continuation) -> Bounds {
         let callee = call.callee;
         let args = &call.args;
-        let float = call.float.as_ref();
+        let float = call.float.as_deref();
         let arithmetic = call.recognition.arithmetic;
         let mut values = std::mem::take(&mut self.found.calls.values);
         let start = values.len();
@@ -2183,22 +2183,25 @@ impl FunctionWalk<'_> {
         let record = self.record_of(on);
         let first = self.state.values.len();
         let built = record.as_ref().and_then(|record| record.fields(arm.ctor));
-        for (at, &FieldBinding { site, field }) in arm.fields.iter().enumerate() {
+        for (at, binding) in arm.fields.iter().enumerate() {
+            let field = binding.field;
             let nested = self.destructured_record(on, arm, at, field, record.as_deref());
             let stored = match field {
                 Field::Whole => whole,
                 Field::Rest => rest,
-                Field::Slot { slot, tags, within } => {
+                Field::Slot { slot, tags } => {
                     let built = built
                         .and_then(|fields| fields.get(at))
                         .copied()
-                        .or(within)
+                        .or_else(|| binding.within.as_deref().copied())
                         .unwrap_or_else(|| self.slot_bounds(on, arm, at, slot));
-                    tags.map_or(built, |count| built.and(Bounds::new(0, Some(count - 1))))
+                    tags.map_or(built, |count| {
+                        built.and(Bounds::new(0, Some(count.get() - 1)))
+                    })
                 }
             };
             let stored = self.state.case_field((on, arm.ctor, at), stored);
-            let place = self.layout().place(site);
+            let place = self.layout().place(binding.site);
             self.push(stored, place);
             self.records.push(nested);
         }

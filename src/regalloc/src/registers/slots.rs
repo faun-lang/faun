@@ -111,6 +111,46 @@ struct Sharing<'a, R: 'static> {
     blocks: &'a [BlockId],
 }
 
+/// Earlier spills that need different slots from one value. Short rows
+/// list neighbors. A row with many neighbors switches to one bit per
+/// earlier spill before the next growth of its list.
+#[derive(Clone)]
+enum Conflicts {
+    Sparse(Vec<Spilled>),
+    Dense(BitSet<Spilled>),
+}
+
+impl Conflicts {
+    fn insert(&mut self, earlier: Spilled, later: Spilled) {
+        let row = match self {
+            Self::Sparse(row) => row,
+            Self::Dense(bits) => {
+                bits.insert(earlier);
+                return;
+            }
+        };
+        let bytes = later.index().div_ceil(8);
+        if row.is_empty() || row.len() < row.capacity() || size_of_val(row.as_slice()) < bytes {
+            row.push(earlier);
+            return;
+        }
+        let mut bits = BitSet::new(later.index());
+        for &other in row.iter() {
+            bits.insert(other);
+        }
+        bits.insert(earlier);
+        *self = Self::Dense(bits);
+    }
+
+    fn mark(&self, chosen: &[SlotIndex], taken: &mut [usize], at: usize) {
+        let mark = |other: Spilled| taken[chosen[other.index()].index()] = at;
+        match self {
+            Self::Sparse(row) => row.iter().copied().for_each(mark),
+            Self::Dense(bits) => bits.iter().for_each(mark),
+        }
+    }
+}
+
 impl<R: Register> Sharing<'_, R> {
     /// Assigns each value the first slot that no conflicting value uses.
     /// Slots of its arguments or parameters are tried first.
@@ -121,19 +161,15 @@ impl<R: Register> Sharing<'_, R> {
         let conflicts = self.conflicts();
         let related = self.related();
         let mut chosen: Vec<SlotIndex> = Vec::with_capacity(self.count);
-        for (conflicts, related) in conflicts.iter().zip(&related) {
-            let mut taken = BitSet::new(self.count);
-            for other in conflicts.iter() {
-                if let Some(&slot) = chosen.get(other.index()) {
-                    taken.insert(slot);
-                }
-            }
-            let slot = (related
-                .iter()
-                .filter_map(|other| chosen.get(other.index()).copied()))
-            .chain((0..self.count).map(SlotIndex::at))
-            .find(|&slot| !taken.contains(slot))
-            .expect("fewer slots are taken than there are values");
+        // Stamp slots with the current spill number instead of clearing an
+        // entire set for every value. Only earlier spills have slots.
+        let mut taken = vec![usize::MAX; self.count];
+        for (at, (conflicts, related)) in conflicts.iter().zip(&related).enumerate() {
+            conflicts.mark(&chosen, &mut taken, at);
+            let slot = (related.iter().map(|other| chosen[other.index()]))
+                .chain((0..self.count).map(SlotIndex::at))
+                .find(|&slot| taken[slot.index()] != at)
+                .expect("fewer slots are taken than there are values");
             chosen.push(slot);
         }
         chosen
@@ -142,14 +178,18 @@ impl<R: Register> Sharing<'_, R> {
     /// The values that are live at the same time as each value. If two values
     /// are live at once, one of them is live where the other is defined, so
     /// only definitions need to be checked.
-    fn conflicts(&self) -> Vec<BitSet<Spilled>> {
+    /// Keep only edges to earlier spills. A long function may spill many
+    /// values without ever having more than a handful live together.
+    fn conflicts(&self) -> Vec<Conflicts> {
         let Input { code, liveness, .. } = self.input;
-        let mut conflicts = vec![BitSet::new(self.count); self.count];
+        let mut conflicts = vec![Conflicts::Sparse(Vec::new()); self.count];
         let mut define = |value: VReg, live: LiveSet<'_>| {
             if let Some(value) = self.numbers.of(value) {
                 for other in live.iter().filter_map(|other| self.numbers.of(other)) {
-                    conflicts[value.index()].insert(other);
-                    conflicts[other.index()].insert(value);
+                    if value != other {
+                        let later = value.max(other);
+                        conflicts[later.index()].insert(value.min(other), later);
+                    }
                 }
             }
         };
@@ -167,7 +207,8 @@ impl<R: Register> Sharing<'_, R> {
         conflicts
     }
 
-    /// Links each parameter to its arguments, in both directions.
+    /// Links a parameter and its arguments in order of occurrence. Only
+    /// the later one can take the slot already assigned to the earlier one.
     fn related(&self) -> Vec<Vec<Spilled>> {
         let code = self.input.code;
         let mut related = vec![Vec::new(); self.count];
@@ -175,9 +216,9 @@ impl<R: Register> Sharing<'_, R> {
             for Edge { target, args } in code.blocks[block].terminator.edges() {
                 for (&arg, &param) in code.args(args).iter().zip(code.params(target)) {
                     if let (Some(arg), Some(param)) = (self.numbers.of(arg), self.numbers.of(param))
+                        && arg != param
                     {
-                        related[arg.index()].push(param);
-                        related[param.index()].push(arg);
+                        related[arg.max(param).index()].push(arg.min(param));
                     }
                 }
             }
@@ -322,5 +363,22 @@ impl Order {
 
     fn renumber(&self, slot: FrameSlot) -> FrameSlot {
         SlotIndex::of(slot).map_or(slot, |slot| self.numbers[slot.index()].slot())
+    }
+}
+
+#[test]
+fn sparse_and_dense_conflicts_mark_only_their_neighbors() {
+    let chosen: Vec<_> = (0..257).map(SlotIndex::at).collect();
+    let mut taken = vec![0; chosen.len()];
+    let mut row = Conflicts::Sparse(Vec::new());
+    for n in [1, 128] {
+        for index in 0..n {
+            row.insert(Spilled::at(index * 2), Spilled::at(chosen.len()));
+        }
+        assert_eq!(matches!(row, Conflicts::Sparse(_)), n == 1);
+        row.mark(&chosen, &mut taken, n);
+        for (index, &stamp) in taken.iter().enumerate() {
+            assert_eq!(stamp == n, index.is_multiple_of(2) && index / 2 < n);
+        }
     }
 }

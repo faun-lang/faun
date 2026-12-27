@@ -68,17 +68,21 @@ impl<R: Register> Walk<'_, R> {
         let Some(first) = self.incoming(layout.block).min_by_key(|edge| edge.heavy) else {
             return;
         };
-        let params = self.input.code.params(layout.block);
+        // Live sets are sorted. Each carried value must be live at the
+        // predecessor's exit, so one merge replaces a search per value.
+        let mut leaving = first.state.values();
         starts.extend(
             self.input
                 .liveness
                 .live(layout.entry)
                 .iter()
-                .filter(|value| !params.contains(value))
-                .filter_map(|value| {
-                    let left = first.state.spot(value)?;
+                .filter(|&value| !self.input.flow.is_param_of(value, layout.block))
+                .map(|value| {
+                    let (_, left) = leaving
+                        .find(|&(from, _)| from == value)
+                        .expect("a carried value is live out of its predecessor");
                     let spot = self.carried_start(layout, value, left);
-                    Some(Start { value, spot })
+                    Start { value, spot }
                 }),
         );
         self.parameter_starts(layout.block, &first, starts);
@@ -102,7 +106,10 @@ impl<R: Register> Walk<'_, R> {
     /// `left`. A value that another edge has in memory, and that isn't read
     /// soon, starts in memory. That saves a reload on the edge.
     fn carried_start(&self, layout: &BlockPoints, value: VReg, left: Spot<R>) -> Spot<R> {
-        if left == Spot::Memory || self.distances.next(layout.entry, value) < SOON {
+        if left == Spot::Memory
+            || self.input.flow.incoming[layout.block.index()].len() == 1
+            || self.distances.next(layout.entry, value) < SOON
+        {
             return left;
         }
         let spare = self.input.flow.loops.is_in_loop(layout.block)

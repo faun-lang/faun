@@ -53,16 +53,16 @@ use super::{
 /// exceeding the layout. A fixed width wider than the word is held as words,
 /// which [`crate::ir::split`] makes it before this runs.
 pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
-    legalize_reporting(source, config, None)
+    legalize_reporting(source.clone(), config, None)
 }
 
 pub(crate) fn legalize_reporting(
-    source: &Program,
+    source: Program,
     config: Config,
     mut report: Option<&mut super::Report>,
 ) -> Result<Program, String> {
-    validate_between_passes(source)?;
-    let placed = super::insert_claims(source, &config);
+    validate_between_passes(&source)?;
+    let placed = super::claims::insert_owned(source, &config);
     validate_between_passes(&placed).map_err(|error| format!("after placing claims: {error}"))?;
     let source = &placed;
     if !matches!(config.word_bits, 16 | 32 | 64) {
@@ -80,7 +80,7 @@ pub(crate) fn legalize_reporting(
         if let Some(report) = report {
             report.summarize(source, None);
         }
-        return Ok(source.clone());
+        return Ok(placed);
     }
 
     let mut output = skeleton(source);

@@ -46,6 +46,9 @@ pub(crate) fn simplify(source: &Program, optimization: Optimization) -> Program 
 /// tests read, and only a pass that starts from the thresholds can use that.
 #[must_use]
 pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> Option<Program> {
+    if !source.ops.iter().any(float_order::may_rank) {
+        return None;
+    }
     let wrote = Wrote::of(source);
     let mut ops = source.regions.ids().flat_map(|region| source.walk(region));
     let ordered = ops.any(|(op, _)| match *op {
@@ -78,9 +81,8 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
         } => (constant_division_bits, software_division),
     };
     let wrote = Wrote::of(source);
-    let implied = guarded::implied(source, &wrote);
     let uses = source.use_counts();
-    let spare = spare_differences(source, &wrote, &uses);
+    let (implied, other_uses) = guarded::implied(source, &wrote, &uses);
     let mut pass = Simplify {
         comparisons: HashMap::default(),
         pushes: temporary_pushes(source, &uses),
@@ -94,10 +96,10 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
         legalized: matches!(optimization, Optimization::Legalized { .. }),
         word: source.word(),
         uses,
-        spare,
+        other_uses,
         implied,
-        small: vec![None; source.values_count()],
-        sums: vec![None; source.values_count()],
+        small: HashMap::default(),
+        sums: HashMap::default(),
         ordered: false,
     };
     let program = rewrite::rebuild(source, &mut pass);
@@ -124,16 +126,15 @@ struct Simplify<'a> {
     /// The size of a word: see [`Program::word`].
     word: super::WordWidth,
     uses: Vec<usize>,
-    /// Whether each value is only needed for tests against constants. See
-    /// [`spare_differences`].
-    spare: Vec<bool>,
+    /// Uses other than tests against constants and their chains of differences.
+    other_uses: Vec<usize>,
     /// The result of each comparison that an enclosing branch already decides.
     /// See [`guarded`].
-    implied: Vec<Option<u64>>,
+    implied: Vec<Option<bool>>,
     /// The bounded number behind each natural that this pass narrowed. The
     /// natural is written as a conversion of it.
-    small: Vec<Option<ValueId>>,
-    sums: Vec<Option<arithmetic::NaturalSum>>,
+    small: HashMap<ValueId, ValueId>,
+    sums: HashMap<ValueId, arithmetic::NaturalSum>,
     ordered: bool,
 }
 
@@ -201,7 +202,8 @@ impl rewrite::Pass for Simplify<'_> {
             rebuild.stands_for(results[0], rebuild.value(chosen));
             return true;
         }
-        if self.word.bits() >= 32
+        if self.wrote.may_rank
+            && self.word.bits() >= 32
             && let Some((relation, [left, right])) = op.comparison()
             && let Some(replacement) = self.wrote.float_order(rebuild, b, relation, [left, right])
         {
@@ -210,6 +212,7 @@ impl rewrite::Pass for Simplify<'_> {
             return true;
         }
         if self.legalized
+            && self.wrote.may_clamp
             && let Some((Relation::Less, [left, right])) = op.comparison()
             && let Some(format) = self.wrote.clamped(rebuild.source(), left, right)
         {
@@ -229,6 +232,7 @@ impl rewrite::Pass for Simplify<'_> {
         if let Op::Compare { .. } = op
             && let Some(result) = self.implied[results[0].index()]
         {
+            let result = u64::from(result);
             self.folded[results[0].index()] = Some(result);
             rebuild.stands_for(results[0], b.constant(Class::Word, result));
             return true;
@@ -493,61 +497,6 @@ impl rewrite::Pass for Simplify<'_> {
     }
 }
 
-/// Returns which values are only tested against constants, directly or after
-/// subtracting constants from them.
-///
-/// In `y = x - 2` and then `y == 3`, the test can become `x == 5`. If every
-/// reader of `y` is of this kind, the subtraction isn't needed.
-fn spare_differences(source: &Program, wrote: &Wrote<'_>, uses: &[usize]) -> Vec<bool> {
-    let constant = |value: ValueId| matches!(wrote.op(value), Some(Op::Constant { .. }));
-    let mut asked = vec![0; source.values_count()];
-    let mut taken: Vec<Vec<ValueId>> = vec![Vec::new(); source.values_count()];
-    for (op, results) in source.regions.ids().flat_map(|region| source.walk(region)) {
-        match *op {
-            Op::Binary {
-                op: Binary::Sub,
-                left,
-                right,
-            } if constant(right) => taken[left.index()].push(results[0]),
-            Op::Compare {
-                relation: Relation::Equal,
-                left,
-                right,
-            } => {
-                if constant(right) {
-                    asked[left.index()] += 1;
-                } else if constant(left) {
-                    asked[right.index()] += 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut spare = vec![None; source.values_count()];
-    (0..source.values_count())
-        .map(|at| is_spare(ValueId::at(at), uses, &asked, &taken, &mut spare))
-        .collect()
-}
-
-fn is_spare(
-    value: ValueId,
-    uses: &[usize],
-    asked: &[usize],
-    taken: &[Vec<ValueId>],
-    spare: &mut [Option<bool>],
-) -> bool {
-    if let Some(known) = spare[value.index()] {
-        return known;
-    }
-    let readers = &taken[value.index()];
-    let known = uses[value.index()] == asked[value.index()] + readers.len()
-        && readers
-            .iter()
-            .all(|&reader| is_spare(reader, uses, asked, taken, spare));
-    spare[value.index()] = Some(known);
-    known
-}
-
 /// Replaces a multiply, a divide or a sum of a value with itself by one shift.
 fn shifting(
     rebuild: &rewrite::Rebuild<'_>,
@@ -779,6 +728,8 @@ struct Wrote<'a> {
     source: &'a Program,
     definitions: Definitions<'a>,
     branches: HashMap<ValueId, Vec<Branch>>,
+    may_rank: bool,
+    may_clamp: bool,
 }
 
 struct Choice {
@@ -800,11 +751,21 @@ impl<'a> Wrote<'a> {
         let mut definitions = Definitions::empty(source);
         let mut branches: HashMap<ValueId, Vec<Branch>> = HashMap::default();
         let mut stack = Vec::new();
+        let mut may_rank = false;
+        let mut may_clamp = false;
         for body in source.bodies() {
             stack.push(body);
             while let Some(region) = stack.pop() {
                 for id in source.instructions(region) {
                     let (op, results) = definitions.record(id);
+                    may_rank |= float_order::may_rank(&op);
+                    may_clamp |= matches!(
+                        op,
+                        Op::Compare {
+                            relation: Relation::FloatNotAbove(_),
+                            ..
+                        }
+                    );
                     stack.extend(op.regions());
                     if !results.is_empty()
                         && let Some((condition, regions)) = op.branch()
@@ -821,6 +782,8 @@ impl<'a> Wrote<'a> {
             source,
             definitions,
             branches,
+            may_rank,
+            may_clamp,
         }
     }
 

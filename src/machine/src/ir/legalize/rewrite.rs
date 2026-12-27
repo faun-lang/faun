@@ -12,7 +12,7 @@ use crate::ir::reserved::End;
 use crate::ir::reuse::{Reuse, Site};
 use crate::ir::uniqueness::{Owned, Rewrite};
 use crate::ir::{
-    BufferInsertion, BufferMove, BufferPosition, BufferReplacement, BufferSlice, FunctionId,
+    BufferInsertion, BufferMove, BufferPosition, BufferReplacement, BufferSlice, FunctionId, Range,
     Relation,
 };
 use std::{
@@ -24,6 +24,36 @@ use barb::places::PlaceId;
 use rustc_hash::FxHashMap as HashMap;
 
 mod map;
+
+/// The remaining instructions of a region. Lookahead reads result slices
+/// directly from the source, even when an arm contains thousands of values.
+#[derive(Clone, Copy)]
+struct Instructions<'a> {
+    source: &'a Program,
+    start: usize,
+    end: usize,
+}
+
+impl<'a> Instructions<'a> {
+    fn get(self, index: usize) -> Option<(&'a Op, &'a [ValueId])> {
+        let at = self.start + index;
+        (at < self.end).then(|| {
+            (
+                &self.source.ops[at],
+                self.source.values(self.source.results[at]),
+            )
+        })
+    }
+
+    fn iter(self) -> impl Iterator<Item = (&'a Op, &'a [ValueId])> {
+        (self.start..self.end).map(move |at| {
+            (
+                &self.source.ops[at],
+                self.source.values(self.source.results[at]),
+            )
+        })
+    }
+}
 
 struct Piece<'a> {
     values: &'a [ValueId],
@@ -137,7 +167,7 @@ pub(super) struct Pass<'a> {
     pub(super) owned: OwnedParameters,
     /// Each value read out of a cell's field so far: the cell, its shape
     /// and the leaf, for a release that takes a cell apart.
-    pub(super) fields: RefCell<BTreeMap<ValueId, Field>>,
+    pub(super) fields: RefCell<HashMap<ValueId, Field>>,
     pub(super) source: &'a Program,
     pub(super) library: Library,
     pub(super) uses: std::cell::OnceCell<Vec<usize>>,
@@ -188,7 +218,6 @@ pub(super) struct KnownTags {
     of_cell: HashMap<ValueId, u32>,
     /// The cell each tag read is of.
     reads: HashMap<ValueId, ValueId>,
-    constants: HashMap<ValueId, u64>,
     /// The cell and the tag each comparison asks whether the cell has.
     tests: HashMap<ValueId, (ValueId, u32)>,
     /// Each tag read, as the address holds it, where it holds one.
@@ -197,7 +226,7 @@ pub(super) struct KnownTags {
 
 impl KnownTags {
     /// Note what `op`, writing `results`, tells of a tag.
-    fn note(&mut self, op: Op, results: &[ValueId]) {
+    fn note(&mut self, source: &Program, op: Op, results: &[ValueId]) {
         let [result] = results[..] else { return };
         match op {
             Op::Cell { tag, .. } => {
@@ -206,15 +235,13 @@ impl KnownTags {
             Op::CellTag { cell } => {
                 self.reads.insert(result, cell);
             }
-            Op::Constant { value } => {
-                self.constants.insert(result, value);
-            }
             Op::Compare {
                 relation: Relation::Equal,
                 left,
                 right,
             } => {
-                let (Some(&cell), Some(&tag)) = (self.reads.get(&left), self.constants.get(&right))
+                let (Some(&cell), Some(tag)) =
+                    (self.reads.get(&left), source.constant_value(right))
                 else {
                     return;
                 };
@@ -449,7 +476,7 @@ impl Pass<'_> {
     }
 
     /// A loop parameter carrying a region's root releases the same chunks.
-    fn carry_root_heads(&self, initial: crate::ir::Range, body: RegionId) {
+    fn carry_root_heads(&self, initial: Range, body: RegionId) {
         let params = self.source.params(body);
         let mut heads = self.root_heads.borrow_mut();
         for (root, &param) in self.source.values(initial).iter().zip(params) {
@@ -836,7 +863,7 @@ impl Pass<'_> {
         &self,
         b: &mut Builder,
         end: End,
-        operands: crate::ir::Range,
+        operands: Range,
         shape: ShapeId,
         result: ValueId,
     ) -> [ValueId; 2] {
@@ -1181,7 +1208,7 @@ impl Pass<'_> {
     fn concat(
         &self,
         b: &mut Builder,
-        operands: crate::ir::Range,
+        operands: Range,
         shape: ShapeId,
         dynamic: u32,
         result: ValueId,
@@ -1389,11 +1416,15 @@ impl Pass<'_> {
     pub(super) fn region(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
         self.enter(b, region, params);
         let outer = b.writing();
-        let ops: Vec<_> = self.source.walk(region).collect();
+        let range = self.source.region(region).ops.range();
         let mut ahead = Ahead::default();
-        for (at, &(op, results)) in ops.iter().enumerate() {
-            b.resume(self.source.written_at(*op, results));
-            self.write(b, region, &ops, at, &mut ahead);
+        for (at, start) in range.clone().enumerate() {
+            let ops = Instructions {
+                source: self.source,
+                start,
+                end: range.end,
+            };
+            self.write(b, region, ops, at, &mut ahead);
         }
         if let Some(terminator) = self.source.region(region).terminator {
             b.resume(terminator.at.0);
@@ -1402,25 +1433,28 @@ impl Pass<'_> {
         b.resume(outer);
     }
 
-    /// Write the instruction `at` of `ops`, and any that go with it.
+    /// Write the first instruction of `ops` at its position in the region.
     fn write(
         &self,
         b: &mut Builder,
         region: RegionId,
-        ops: &[(&Op, &[ValueId])],
+        ops: Instructions<'_>,
         at: usize,
         Ahead { deferred, fused }: &mut Ahead,
     ) {
-        let (op, results) = ops[at];
-        self.tags.borrow_mut().note(*op, results);
+        let (op, results) = ops.get(0).expect("the instruction being legalized");
+        b.resume(self.source.written_at(*op, results));
+        self.tags.borrow_mut().note(self.source, *op, results);
         if deferred.remove(&at) || self.claim_uncounted((region, at), *op) {
             return;
         }
-        if let Some(count) = self.write_run(b, region, ops, at) {
+        if let Some(count) = self.write_run(b, ops, results) {
             deferred.extend(at + 1..=at + count);
             return;
         }
-        if let Some(taken) = self.find_destructure(ops, at) {
+        if matches!(op, Op::Claim { .. })
+            && let Some(taken) = self.find_destructure(ops, at)
+        {
             deferred.extend(taken.claims.iter().skip(1).map(|&(place, _)| place));
             let claimed: Vec<_> = taken.claims.iter().map(|&(_, value)| value).collect();
             fused.insert(taken.release, claimed);
@@ -1449,34 +1483,37 @@ impl Pass<'_> {
     fn write_run(
         &self,
         b: &mut Builder,
-        region: RegionId,
-        ops: &[(&Op, &[ValueId])],
-        at: usize,
+        ops: Instructions<'_>,
+        results: &[ValueId],
     ) -> Option<usize> {
-        if self.write_digits(b, &ops[at..]) {
+        if self.write_digits(b, ops) {
             return Some(1);
         }
-        self.write_pieces(b, &ops[at..])
-            .or_else(|| self.write_sum(b, &self.source.ops(region)[at..], ops[at].1))
+        self.write_pieces(b, ops)
+            .or_else(|| self.write_sum(b, &self.source.ops[ops.start..ops.end], results))
     }
 
     /// Appends one after another need only one capacity check. A slice
     /// claimed solely to give it to a join can be borrowed through the copy,
     /// since no other operation intervenes.
-    fn write_pieces(&self, b: &mut Builder, ops: &[(&Op, &[ValueId])]) -> Option<usize> {
+    fn write_pieces(&self, b: &mut Builder, ops: Instructions<'_>) -> Option<usize> {
         // Sums of slice lengths fit in one word on 64-bit targets.
         if self.source.word().bits() != 64
-            || !matches!(ops[0].0, Op::Claim { .. } | Op::BufferExtend { .. })
+            || !matches!(
+                self.source.ops[ops.start],
+                Op::Claim { .. } | Op::BufferExtend { .. }
+            )
         {
             return None;
         }
         let run = self.pieces(ops)?;
         // A claim that comes first has no place of its own.
-        let place = ops[..run.ops]
+        let place = ops
             .iter()
-            .find_map(|(op, results)| self.source.written_at(**op, results));
+            .take(run.ops)
+            .find_map(|(op, results)| self.source.written_at(*op, results));
         b.in_place_of(place, |b| {
-            for &(op, results) in &ops[..run.ops] {
+            for (op, results) in ops.iter().take(run.ops) {
                 if matches!(op, Op::Known(_) | Op::Constant { .. }) {
                     self.op(b, *op, results);
                 }
@@ -1488,7 +1525,7 @@ impl Pass<'_> {
     }
 
     /// The appends `ops` starts with, each to what the one before made.
-    fn pieces<'a>(&'a self, ops: &[(&Op, &'a [ValueId])]) -> Option<PieceRun<'a>> {
+    fn pieces<'a>(&'a self, ops: Instructions<'a>) -> Option<PieceRun<'a>> {
         let mut at = 0;
         let first = self.piece(ops, &mut at)?;
         let list = first.values[0];
@@ -1515,7 +1552,7 @@ impl Pass<'_> {
     /// lengths in the previous one.
     fn next_piece<'a>(
         &'a self,
-        ops: &[(&Op, &'a [ValueId])],
+        ops: Instructions<'a>,
         at: &mut usize,
         last: &Piece,
     ) -> Option<Piece<'a>> {
@@ -1525,7 +1562,7 @@ impl Pass<'_> {
             }
         };
         skip(at);
-        let &(
+        let (
             &Op::Binary {
                 op: Binary::Add,
                 left,
@@ -1550,7 +1587,7 @@ impl Pass<'_> {
         follows.then_some(piece)
     }
 
-    fn piece<'a>(&'a self, ops: &[(&Op, &'a [ValueId])], at: &mut usize) -> Option<Piece<'a>> {
+    fn piece<'a>(&'a self, ops: Instructions<'a>, at: &mut usize) -> Option<Piece<'a>> {
         let claim = if let (Op::Claim { value }, _) = ops.get(*at)? {
             *at += 1;
             Some(*value)
@@ -1634,15 +1671,14 @@ impl Pass<'_> {
         }
     }
 
-    fn write_digits(&self, b: &mut Builder, ops: &[(&Op, &[ValueId])]) -> bool {
+    fn write_digits(&self, b: &mut Builder, ops: Instructions<'_>) -> bool {
         let Some(plan) = &self.digits else {
             return false;
         };
-        let [
-            (_, [buffer, _, len]),
-            (Op::BufferExtend { operands, shape }, [out, start]),
-            ..,
-        ] = ops
+        let (
+            Some((_, [buffer, _, len])),
+            Some((Op::BufferExtend { operands, shape }, [out, start])),
+        ) = (ops.get(0), ops.get(1))
         else {
             return false;
         };
@@ -1734,17 +1770,14 @@ impl Pass<'_> {
     /// of fields read out of one cell, among reads of its fields and tag
     /// and constants, then the cell given up. Only such reads lie between,
     /// so nothing in the run sees a count the claims would change.
-    fn find_destructure(&self, ops: &[(&Op, &[ValueId])], at: usize) -> Option<Destructure> {
-        let Op::Claim { .. } = *ops[at].0 else {
-            return None;
-        };
+    fn find_destructure(&self, ops: Instructions<'_>, at: usize) -> Option<Destructure> {
         if self.library.counting.is_none() || self.cells.is_none() {
             return None;
         }
-        let mut read = BTreeMap::new();
+        let mut read = HashMap::default();
         let mut parent = None;
         let mut claims = Vec::new();
-        for (place, &(op, results)) in ops.iter().enumerate().skip(at) {
+        for (place, (op, results)) in (at..).zip(ops.iter()) {
             match *op {
                 Op::Claim { value } => {
                     let cell = read
@@ -1869,7 +1902,7 @@ impl Pass<'_> {
     /// with, where `left` is one and `right` a constant.
     fn code_compared(&self, left: ValueId, right: ValueId) -> Option<(CodeTag, u64)> {
         let tags = self.tags.borrow();
-        Some((*tags.codes.get(&left)?, *tags.constants.get(&right)?))
+        Some((*tags.codes.get(&left)?, self.source.constant_value(right)?))
     }
 
     /// The code the address of `cell` holds, where it is known here: as
@@ -2094,11 +2127,12 @@ impl Pass<'_> {
 
     fn exit(&self, b: &mut Builder, region: RegionId, terminator: Terminator) {
         let leaving = self.source.values(terminator.values);
-        let mut outgoing = self.values(leaving);
+        let outgoing = leaving.iter().map(|&old| self.value(old));
         if terminator.exit == Exit::Yield
             && let Some(places) = self.merging.borrow().get(&region)
         {
-            outgoing.extend(self.yielded_heads(b, leaving, places));
+            let heads = self.yielded_heads(b, leaving, places);
+            return b.leave_as(terminator, outgoing.chain(heads));
         }
         b.leave_as(terminator, outgoing);
     }
@@ -2112,11 +2146,11 @@ impl Pass<'_> {
         function: FunctionId,
         olds: &[ValueId],
         results: &[ValueId],
-    ) -> Vec<ValueId> {
-        let args = self.values(olds);
+    ) -> Range {
+        let args = olds.iter().map(|&old| self.value(old));
         let passed = |old: &ValueId| self.root_heads.borrow().get(old).copied();
         let Some(&root) = results.iter().find(|root| self.plan.roots.contains(root)) else {
-            let fresh = b.call(function, &args);
+            let fresh = b.call_run(function, args);
             for old in self.owned.among(function, olds) {
                 if let Some(head) = passed(&old) {
                     b.call(self.chunks.expect("region root").release, &[head]);
@@ -2128,7 +2162,7 @@ impl Pass<'_> {
         if let Some(head) = olds.iter().find_map(passed) {
             chunks.attach(b, head);
         }
-        let fresh = b.call(function, &args);
+        let fresh = b.call_run(function, args);
         let head = chunks.detach(b);
         self.root_heads.borrow_mut().insert(root, head);
         fresh
@@ -2141,12 +2175,13 @@ impl Pass<'_> {
         condition: ValueId,
         arms: [RegionId; 2],
         results: &[ValueId],
-    ) -> Vec<ValueId> {
-        let mut classes = self.classes(results);
+    ) {
+        let classes = results
+            .iter()
+            .map(|&result| representation(self.source.class(result)));
         let is_root = |&(_, root): &(usize, &ValueId)| self.plan.roots.contains(root);
         let roots: Vec<_> = results.iter().enumerate().filter(is_root).collect();
         if !roots.is_empty() {
-            classes.resize(classes.len() + roots.len(), Class::Word);
             let places: Vec<_> = roots.iter().map(|&(place, _)| place).collect();
             let mut merging = self.merging.borrow_mut();
             merging.insert(arms[0], places.clone());
@@ -2157,16 +2192,25 @@ impl Pass<'_> {
             let family = self.families.find(cell)?;
             Some((cell, self.shapes.codes.other(family, tag)?))
         });
-        let mut fresh = b.if_(
+        let op = b.branch(
             self.value(condition),
-            &classes,
             |b| self.region_knowing(b, arms[0], tested),
             |b| self.region_knowing(b, arms[1], otherwise),
         );
-        let heads = fresh.split_off(results.len());
-        let mut root_heads = self.root_heads.borrow_mut();
-        root_heads.extend(roots.iter().map(|&(_, &root)| root).zip(heads));
-        fresh
+        let written = b.write(
+            op,
+            classes.chain(std::iter::repeat_n(Class::Word, roots.len())),
+        );
+        let (fresh, heads) = b.values(written).split_at(results.len());
+        self.bind(results, fresh);
+        if !heads.is_empty() {
+            self.root_heads.borrow_mut().extend(
+                roots
+                    .iter()
+                    .map(|&(_, &root)| root)
+                    .zip(heads.iter().copied()),
+            );
+        }
     }
 
     /// The chunks of each root `yielded` holds at `places`, which are
@@ -2541,7 +2585,8 @@ impl Pass<'_> {
                     let data = v(self.source.values(operands)[0]);
                     super::super::data_layout::ByteView::slice_base(b, data)
                 } else {
-                    return bind(&self.call(b, function, self.source.values(operands), results));
+                    let run = self.call(b, function, self.source.values(operands), results);
+                    return bind(b.values(run));
                 }
             }
             Op::If {
@@ -2549,7 +2594,7 @@ impl Pass<'_> {
                 then_region,
                 else_region,
             } => {
-                return bind(&self.branch(b, condition, [then_region, else_region], results));
+                return self.branch(b, condition, [then_region, else_region], results);
             }
             Op::Loop { initial, body } => {
                 let initial_roots = initial;

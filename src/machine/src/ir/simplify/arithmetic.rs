@@ -370,7 +370,7 @@ impl Simplify<'_> {
             (Some(asked), None) => (right, asked),
             _ => return false,
         };
-        if !self.spare[value.index()] {
+        if self.other_uses[value.index()] != 0 {
             return false;
         }
         let mut taken = 0u64;
@@ -885,10 +885,13 @@ impl Simplify<'_> {
         };
         let widened = b.convert(Class::Natural, small);
         let total = b.binary_at(Class::Natural, Binary::Add, sum.natural, widened);
-        self.sums[result.index()] = Some(NaturalSum {
-            natural: sum.natural,
-            machine: small,
-        });
+        self.sums.insert(
+            result,
+            NaturalSum {
+                natural: sum.natural,
+                machine: small,
+            },
+        );
         rebuild.stands_for(result, total);
         true
     }
@@ -923,7 +926,7 @@ impl Simplify<'_> {
         if !fits {
             return false;
         }
-        self.small[result.index()] = Some(product);
+        self.small.insert(result, product);
         rebuild.stands_for(result, b.convert(Class::Natural, product));
         true
     }
@@ -935,7 +938,7 @@ impl Simplify<'_> {
         rebuild: &rewrite::Rebuild<'_>,
         sum: ValueId,
     ) -> Option<NaturalSum> {
-        if let Some(written) = self.sums[sum.index()] {
+        if let Some(&written) = self.sums.get(&sum) {
             return Some(written);
         }
         let (
@@ -970,7 +973,7 @@ impl Simplify<'_> {
         rebuild: &rewrite::Rebuild<'_>,
         value: ValueId,
     ) -> Option<ValueId> {
-        self.small[value.index()].or_else(|| {
+        self.small.get(&value).copied().or_else(|| {
             self.widened_word(rebuild.source(), value)
                 .map(|from| rebuild.value(from))
         })

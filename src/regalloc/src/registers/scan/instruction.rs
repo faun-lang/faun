@@ -3,7 +3,7 @@
 //! a register.
 
 use super::super::states::Spot;
-use super::super::{Code, Constraint, Inst, InstPoints, OperandSpec, Point, VReg};
+use super::super::{Code, Constraint, Inst, InstPoints, OperandSpec, VReg};
 use super::Walk;
 use super::choose::{Avoid, Destinations};
 use crate::{RegSet, Register};
@@ -20,7 +20,6 @@ pub(super) struct Reading<R> {
 /// Facts about the instruction that are needed while placing its operands.
 #[derive(Clone, Copy)]
 struct Ending {
-    late: Point,
     /// The registers it overwrites, apart from its result's. A value that is
     /// moved out of the way shouldn't go to one of these.
     overwritten: RegSet,
@@ -126,8 +125,7 @@ impl<R: Register> Walk<'_, R> {
             self.scanned.sources[at] = Some(self.spot(value)?);
         }
         let ending = Ending {
-            commuted: self.commutes(inst, points.late),
-            late: points.late,
+            commuted: self.commutes(inst),
             overwritten,
         };
         reading.start(operands.len());
@@ -208,6 +206,7 @@ impl<R: Register> Walk<'_, R> {
             let reg = if let Some(reg) = reading.holding(operands, value, allowed) {
                 reg
             } else if let Some(result) = copied_for
+                && self.distances.read_again(operands, at)
                 && let Some(reg) = self.copy_for_result(value, result, ending, free)
             {
                 reg
@@ -255,7 +254,7 @@ impl<R: Register> Walk<'_, R> {
     /// Whether to tie the result of a commutative instruction to its second
     /// operand instead of its first. In `v2 = v0 + v1`, this saves a copy of
     /// `v0` if `v0` is read again later and `v1` isn't.
-    fn commutes(&self, inst: &Inst, late: Point) -> bool {
+    fn commutes(&self, inst: &Inst) -> bool {
         let code = self.input.code;
         let (&[left, right], [tied, other], Some(def), Some(result)) = (
             code.reads(inst),
@@ -278,12 +277,13 @@ impl<R: Register> Walk<'_, R> {
         ) else {
             return false;
         };
-        let live = self.input.liveness.live(late);
-        if live.contains(right) || !def.allowed.intersection(other.allowed).contains(current) {
+        if self.distances.read_again(code.reads(inst), 1)
+            || !def.allowed.intersection(other.allowed).contains(current)
+        {
             return false;
         }
         let preferred = self.preferred_register(result);
-        if live.contains(left) {
+        if self.distances.read_again(code.reads(inst), 0) {
             preferred != Some(kept)
         } else {
             preferred == Some(current) && kept != current
@@ -291,8 +291,7 @@ impl<R: Register> Walk<'_, R> {
     }
 
     /// Returns a free register to copy `value` to, so that the instruction
-    /// overwrites the copy. Returns `None` if the value isn't read again, or
-    /// is already where the result is needed.
+    /// overwrites the copy. Called only for a value that is read again.
     fn copy_for_result(
         &self,
         value: VReg,
@@ -303,10 +302,7 @@ impl<R: Register> Walk<'_, R> {
         let current = self.placement.register(value)?;
         let preferred = self.wishes.preferences.registers[result.index()];
         let Destinations { loop_head, first } = self.destinations(result);
-        if preferred == Some(current)
-            || first == Some(current)
-            || !self.input.liveness.live(ending.late).contains(value)
-        {
+        if preferred == Some(current) || first == Some(current) {
             return None;
         }
         let allowed = allowed.without(ending.overwritten);

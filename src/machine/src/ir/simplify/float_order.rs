@@ -117,6 +117,17 @@ enum Comparison {
     Constant(Rank, Predicate, u64),
 }
 
+/// Every rank recognized by `observed_rank` selects a canonical NaN
+/// literal in one arm, even when the rank lives in a shared helper.
+pub(super) const fn may_rank(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Constant {
+            value: 0x7fc0_0000 | 0x7ff8_0000_0000_0000
+        }
+    )
+}
+
 impl Wrote<'_> {
     pub(super) fn float_order(
         &self,

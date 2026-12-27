@@ -932,6 +932,16 @@ impl Builder<'_> {
         function: FunctionId,
         args: impl Iterator<Item = ValueId>,
     ) -> &[ValueId] {
+        let results = self.call_run(function, args);
+        self.program.values(results)
+    }
+
+    /// Retain the run while emitting operations that can grow the pool.
+    pub(super) fn call_run(
+        &mut self,
+        function: FunctionId,
+        args: impl Iterator<Item = ValueId>,
+    ) -> Range {
         self.open();
         let returns = self.program.functions[function].returns.classes();
         let args = self.store_operands(args);
@@ -939,7 +949,7 @@ impl Builder<'_> {
         let results = self.program.mint_from(returns);
         self.ops.push(Op::Call { function, args, at });
         self.results.push(results);
-        self.program.values(results)
+        results
     }
 
     /// Check result arity before appending operands or values.

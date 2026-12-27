@@ -311,7 +311,7 @@ impl<'t> Legalized<'t> {
         accept::check_layout(target, &source)?;
         let fitted = ir::run(source, &Machine::of(target), FITTING, watch);
         ir::validate_between_passes(&fitted).map_err(|error| format!("after fitting: {error}"))?;
-        let mut program = ir::legalize_reporting(&fitted, runtime_config(target), report)?;
+        let mut program = ir::legalize_reporting(fitted, runtime_config(target), report)?;
         // Folding constants needs the word size, even in a program without lists.
         program.bind_layout(Layout {
             word_bits: target.word(),

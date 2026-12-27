@@ -86,8 +86,8 @@ impl Terms {
         self.term(Kind::Const {
             value: Bounds::at(value),
             exact: Some(u128::from(value)),
-            stores: Vec::new(),
-            resets: Vec::new(),
+            stores: Box::default(),
+            resets: Box::default(),
             record: None,
         })
     }
@@ -147,6 +147,7 @@ fn counting(most: u64) -> Numeric {
                     ctor: 1,
                     test: Test::Step(0),
                     fields: vec![FieldBinding {
+                        within: None,
                         site: 2,
                         field: Field::Rest,
                     }],
@@ -587,6 +588,7 @@ fn counted_down(count: u64, code: u64, step: impl Fn(&mut Terms) -> (Vec<Term>, 
                     ctor: 1,
                     test: Test::Step(0),
                     fields: vec![FieldBinding {
+                        within: None,
                         site: 2,
                         field: Field::Rest,
                     }],
@@ -700,8 +702,8 @@ fn holding(terms: &mut Terms, value: Bounds) -> Term {
     terms.term(Kind::Const {
         value,
         exact: None,
-        stores: Vec::new(),
-        resets: Vec::new(),
+        stores: Box::default(),
+        resets: Box::default(),
         record: None,
     })
 }
@@ -721,12 +723,15 @@ fn reading_slot(tail: Term) -> Arm {
     let field = Field::Slot {
         slot: 0,
         tags: None,
-        within: None,
     };
     Arm {
         ctor: 0,
         test: Test::Wrapper,
-        fields: vec![FieldBinding { site: 5, field }],
+        fields: vec![FieldBinding {
+            within: None,
+            site: 5,
+            field,
+        }],
         body: Block {
             statements: Vec::new(),
             tail,
@@ -827,6 +832,7 @@ fn counter(terms: &mut Terms, at: usize) -> Function {
                     ctor: 1,
                     test: Test::Step(0),
                     fields: vec![FieldBinding {
+                        within: None,
                         site: 2,
                         field: Field::Rest,
                     }],
@@ -1013,7 +1019,6 @@ fn reversing_lists_never_built() -> Numeric {
     let first = Field::Slot {
         slot: 0,
         tags: None,
-        within: None,
     };
     let body = Block {
         statements: Vec::new(),
@@ -1034,10 +1039,12 @@ fn reversing_lists_never_built() -> Numeric {
                     test: Test::Step(1),
                     fields: vec![
                         FieldBinding {
+                            within: None,
                             site: 2,
                             field: first,
                         },
                         FieldBinding {
+                            within: None,
                             site: 3,
                             field: Field::Rest,
                         },
@@ -1109,8 +1116,8 @@ fn counted_returns_follow_every_push() {
     arms[0].body.tail.kind = Kind::Const {
         value: Bounds::at(0),
         exact: Some(0),
-        stores: Vec::new(),
-        resets: Vec::new(),
+        stores: Box::default(),
+        resets: Box::default(),
         record: None,
     };
     assert_eq!(solve(&program).result_bounds[0], Some(Bounds::at(0)));
@@ -1256,11 +1263,11 @@ fn external_field(terms: &mut Terms) -> Term {
             ctor: 0,
             test: Test::Tag(0),
             fields: vec![FieldBinding {
+                within: None,
                 site: 1,
                 field: Field::Slot {
                     slot: 0,
                     tags: None,
-                    within: None,
                 },
             }],
             body: Block {

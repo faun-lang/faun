@@ -546,7 +546,7 @@ impl Simplify<'_> {
         } else {
             digits::high_of_halves(b, x, y)
         };
-        self.small[result.index()] = Some(high);
+        self.small.insert(result, high);
         rebuild.stands_for(result, b.convert(Class::Natural, high));
         true
     }

@@ -59,13 +59,12 @@ pub enum Passing {
     Owned,
 }
 
-/// Returns `source` with the passing of each parameter set.
+/// Sets how the caller passes each parameter.
 ///
 /// A function that owns a parameter can't be inert: it must release the claim
 /// even if nothing reads its results.
-pub(super) fn decide_passing(source: &Program, owned: &OwnedParameters) -> Program {
-    let mut decided = source.clone();
-    for id in source.functions.ids() {
+pub(super) fn decide_passing(decided: &mut Program, owned: &OwnedParameters) {
+    for id in decided.functions.ids() {
         let (function, owned) = (&mut decided.functions[id], &owned[id]);
         for (parameter, &owned) in decided.parameters[function.parameters.range()]
             .iter_mut()
@@ -81,7 +80,6 @@ pub(super) fn decide_passing(source: &Program, owned: &OwnedParameters) -> Progr
             function.contract.effects = Effects::Observable;
         }
     }
-    decided
 }
 
 /// Which parameters `function` owns, as [`decide_passing`] stored it.

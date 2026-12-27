@@ -113,8 +113,13 @@ impl<R: Register> Placement<R> {
     /// If a value moved several times, this combines them into one move from
     /// its first place to its last.
     pub(super) fn take_shifts(&mut self, at: Point, shifts: &mut Vec<Shift<R>>) {
-        self.moved.sort_by_key(|moved| moved.value);
-        self.moved.dedup_by_key(|moved| moved.value);
+        if self.moved.is_empty() {
+            return;
+        }
+        if self.moved.len() > 1 {
+            self.moved.sort_by_key(|moved| moved.value);
+            self.moved.dedup_by_key(|moved| moved.value);
+        }
         for Moved { value, from } in self.moved.drain(..) {
             let to = self.spots[value.index()].expect("a moved value is live");
             if from != to {
