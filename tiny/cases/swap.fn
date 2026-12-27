@@ -1,0 +1,2 @@
+swap(n, a, b) -> if n > 0 then swap(n - 1, b, a) else a
+main!(h) -> h.exit!(U8.wrap(swap(h.args!().size(), 21, 42)))

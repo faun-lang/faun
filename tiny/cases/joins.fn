@@ -1,0 +1,4 @@
+score(x, y) ->
+  (if x <= y then x * 2 else y) + (if x != 3 then 1 else 4)
+
+main!(h) -> h.exit!(U8.wrap(score(h.args!().size(), 4)))

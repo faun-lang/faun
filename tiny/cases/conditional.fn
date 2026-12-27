@@ -1,0 +1,2 @@
+choose(test, x, y) -> if test then x else y
+main!(h) -> h.exit!(U8.wrap(choose(h.args!().size() < 3, 17, 29)))

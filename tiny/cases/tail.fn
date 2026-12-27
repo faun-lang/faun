@@ -1,0 +1,2 @@
+sum(n, a) -> if n == 0 then a else sum(n - 1, a + n)
+main!(h) -> h.exit!(U8.wrap(sum(h.args!().size() * 1000, 0)))

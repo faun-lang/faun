@@ -26,3 +26,11 @@ mimalloc = { workspace = true, optional = true }
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "tiny-core"
+path = "src/core/main.rs"
+
+[[bin]]
+name = "syntax-bench"
+path = "src/syntax-bench.rs"
