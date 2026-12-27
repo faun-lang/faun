@@ -198,6 +198,7 @@ impl<'a> Front<'a, '_> {
         let owned = self.owned(id)?;
         if self.fuse {
             self.summarize(id, body, owned, params.len());
+            self.share(id, body);
         }
         self.finish(
             id,

@@ -42,6 +42,7 @@ pub(crate) enum Expr<'a> {
     Element,
     Empty,
     Node(Vec<usize>, u8),
+    Uniform(usize, u8, u8), // child expression, child mask, field count
     Case {
         empty: usize,
         node: usize,

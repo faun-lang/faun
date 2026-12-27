@@ -44,6 +44,20 @@ trait Build: Sized {
     fn branch(&mut self, test: usize, arm: impl FnMut(&mut Self, bool) -> usize) -> usize;
 }
 
+// Both children are the same recursive result. Any label is parameter zero.
+fn twins(child: usize, mask: u8, count: u8, out: &mut impl Build) -> Inst {
+    out.bind(Inst::Retain(child));
+    let fields = (0..count).map(|i| if mask & (1 << i) == 0 { 0 } else { child });
+    Inst::Alloc(fields.collect(), mask)
+}
+
+fn unpack(out: &mut impl Build, fields: u8) {
+    for index in 0..usize::from(fields) {
+        let id = out.bind(Inst::Field(0, index));
+        debug_assert_eq!(id, out.arity() + index);
+    }
+}
+
 fn expression(
     module: &Module<'_>,
     id: usize,
@@ -54,6 +68,7 @@ fn expression(
     let inst = match &module.exprs[id] {
         Expr::Empty => Inst::Num(0),
         Expr::Node(fields, mask) => Inst::Alloc(fields.iter().copied().map(emit).collect(), *mask),
+        Expr::Uniform(v, mask, count) => twins(emit(*v), *mask, *count, out),
         Expr::Field(index) => return out.arity() + index,
         Expr::Case {
             empty,
@@ -63,10 +78,7 @@ fn expression(
         } => {
             return out.branch(0, |out, present| {
                 if present {
-                    for index in 0..usize::from(*fields) {
-                        let id = out.bind(Inst::Field(0, index));
-                        debug_assert_eq!(id, out.arity() + index);
-                    }
+                    unpack(out, *fields);
                 }
                 expression(module, if present { *node } else { *empty }, out, element)
             });

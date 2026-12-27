@@ -48,6 +48,49 @@ impl<'a> Front<'a, '_> {
         }
     }
 
+    // Preserve sharing when a tree escapes fusion. An additive reader can
+    // visit equal child pointers once, even on a partially rebuilt path.
+    pub(super) fn share(&mut self, id: usize, body: usize) {
+        let Some(data) = self.data else { return };
+        let (left, right, label) = match data.mask {
+            0b011 => (0, 1, 2),
+            0b101 => (0, 2, 1),
+            0b110 => (1, 2, 0),
+            _ => return,
+        };
+        let e = &mut self.out.exprs;
+        match (self.instances[id].fact, &e[body]) {
+            (Some(Uniform), Expr::If(_, _, step)) => {
+                let step = *step;
+                if let Node(fields, _) = &e[step] {
+                    e[step] = Expr::Uniform(fields[left], data.mask, data.fields);
+                }
+            }
+            (Some(Fold(2, weight, bias)), Expr::Case { node, .. }) => {
+                let slow = *node;
+                let a = self.add(Field(left));
+                let b = self.add(Field(right));
+                let same = self.add(Binary(Eq, a, b));
+                let once = self.add(Resolved(id, vec![a]));
+                let two = self.add(Num(2));
+                let twice = self.add(Binary(Mul, once, two));
+                let mut value = self.add(Num(bias));
+                if weight != 0 {
+                    let label = self.add(Field(label));
+                    let w = self.add(Num(weight));
+                    let term = self.add(Binary(Mul, label, w));
+                    value = self.add(Binary(Add, value, term));
+                }
+                let fast = self.add(Binary(Add, value, twice));
+                let choice = self.add(Expr::If(same, fast, slow));
+                if let Expr::Case { node, .. } = &mut self.out.exprs[body] {
+                    *node = choice;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn uniform(&self, id: usize, step: usize) -> bool {
         let e = &self.out.exprs;
         let child = |v: usize| matches!(&e[v],Resolved(f,args) if *f==id && decrement(e,args[0]));

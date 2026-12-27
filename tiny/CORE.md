@@ -8,15 +8,17 @@ On Linux x86-64 run from the Faun root with Rust 1.99.1.
 
 ```sh
 out=$(mktemp -d)
-rustc --edition 2024 -O tiny/src/core/main.rs -o "$out/tiny-core"
-"$out/tiny-core" ssa tiny/cases/fib.fn -o "$out/fib"
-"$out/tiny-core" barb tiny/cases/fib.fn -o "$out/other"
+cargo build --release --locked -p faun-tiny --bin tiny-core
+target/release/tiny-core ssa tiny/cases/fib.fn -o "$out/fib"
+target/release/tiny-core barb tiny/cases/fib.fn -o "$out/other"
 cmp "$out/fib" "$out/other"
 "$out/fib" a b
 echo $?
 ```
 
-The compiler only needs Rust's standard library and a fresh output path.
+Building tiny-core uses the workspace syntax crate and GNU `as` and
+`objcopy` for the heap helpers. Compiling a Faun file needs a fresh
+output path. The compiler writes the executable directly.
 The earlier Hello World tools are separate binaries.
 
 ## What runs
@@ -226,3 +228,49 @@ third and fourth timestamps coincide at the end of combined checking,
 lowering and function emission. The fifth includes the final patching.
 The two schedules order functions differently. Compare the two IR paths
 within a schedule when checking for identical executable bytes.
+
+## Recursive values on the streaming paths
+
+[update.fn](adt/update.fn) copies one root-to-leaf path while retaining
+the old tree. It sums both versions. [irregular.fn](adt/irregular.fn)
+combines two different traversals of an uneven tree.
+
+Each program may declare one local monomorphic sum type with one empty
+constructor and one constructor taking one to three integer or recursive
+fields. Match the first argument with two consecutive exhaustive clauses.
+Fields can bind names or use `_`. There are no nested patterns or owned
+callback captures. The same wrapping machine arithmetic as above applies.
+
+An empty value is zero. Nonempty values use 32-byte cells allocated from
+64 KiB mappings. Each cell stores a reference count and a child bitmap.
+A backward walk over structured terms or SSA blocks moves the last use,
+retains earlier uses and releases unused values on each branch. Opening
+a unique cell transfers its children. Opening a shared one retains them.
+The free list recycles cells until exit. The runtime traps on an invalid
+count or a nonzero live cell count at exit.
+
+Both paths compute facts while the typed body is available. They can
+summarize uniform trees and chains, combine small pure constructor recipes
+with readers, and share identical children in uniform binary trees.
+An additive fold can visit identical child pointers once. Unrecognized
+shapes use the heap. Earlier function bodies have already been emitted,
+so unused machine code can remain in the executable.
+
+With a release build of stock Faun, Python 3 and a C compiler for the
+process timer, run from the repository root on Linux x86-64.
+
+```sh
+out=$(mktemp -d)
+stock=target/release/faun
+tiny=target/release/tiny-core
+python3 tiny/adt.py "$stock" "$tiny" "$out/default" --runs 33
+TINY_MATERIALIZE=1 python3 tiny/adt.py "$stock" "$tiny" "$out/heap" --tiny-only --runs 13
+python3 tiny/adt.py "$stock" "$tiny" "$out/scale" --tiny-only --levels 13 --runs 27
+```
+
+Use `--runs 0` for correctness checks. The harness rotates order on a
+single CPU, runs fresh compiler processes with new source paths, comments,
+cache directories and outputs, and checks exit status and output streams.
+It compares the two tiny executables byte for byte for the hand-written
+cases. Setting `TINY_MATERIALIZE` disables tree summaries, structural fusion
+and the sharing rewrite. Both ownership analyses remain active.
