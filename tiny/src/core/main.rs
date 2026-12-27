@@ -96,25 +96,31 @@ pub(crate) struct Ssa {
     operands: Vec<usize>,
     literals: Vec<i64>,
     copies: bool,
-    spare: Vec<Vec<(usize, Inst)>>,
+    code: Vec<(usize, Inst)>,
+    edits: Vec<(usize, Inst)>,
 }
 #[derive(Debug)]
 pub(crate) struct Block {
     param: Option<usize>,
-    code: Vec<(usize, Inst)>,
+    code: std::ops::Range<u32>,
     end: End,
+}
+impl Block {
+    fn range(&self) -> std::ops::Range<usize> {
+        wide(self.code.start)..wide(self.code.end)
+    }
 }
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct Args(u32);
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Inst {
     Alloc(Args, u8),
     Field(usize, u32),
     Retain(usize),
     Release(usize),
     Recycle(usize),
-    Literal(std::ops::Range<u32>),
+    Literal(u32, u32),
     Length(usize),
     Read(u32, u32),
     Store(u32, u32, u32),
@@ -341,7 +347,7 @@ mod tests {
             &files,
             Some(&mut |_, fun| {
                 for block in &fun.blocks {
-                    for (_, inst) in &block.code {
+                    for (_, inst) in &fun.code[block.range()] {
                         match inst {
                             Inst::Length(_) => loads.0 += 1,
                             Inst::Read(..) => loads.1 += 1,

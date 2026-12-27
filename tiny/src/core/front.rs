@@ -397,7 +397,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             }
             slot += self.slots(arg);
         }
-        for (v, inst) in self.ssa.blocks.iter().flat_map(|b| &b.code) {
+        for (v, inst) in &self.ssa.code {
             if let Inst::Read(list, _) = inst {
                 origin[*v] = origin[wide(*list)];
             }

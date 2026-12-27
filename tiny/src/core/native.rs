@@ -253,6 +253,7 @@ impl Code {
 
         'blocks: for (index, block) in f.blocks.iter().enumerate() {
             let returns = self.returns[index];
+            let code = &f.code[block.range()];
             self.labels[start + index] = self.out.len();
             // An empty join forwarding its input was bypassed by destination().
             // An empty filter rejection already holds the right accumulator.
@@ -276,16 +277,16 @@ impl Code {
                 End::ReturnPair(_, b) | End::Pair(_, _, b) if returns => Some(b),
                 _ => None,
             };
-            let in_rax = second.is_none() && block.code.last().is_some_and(|(v, _)| *v == operand);
+            let in_rax = second.is_none() && code.last().is_some_and(|(v, _)| *v == operand);
             self.rax = None;
             // An adjacent instruction can consume an immediate, flags or rax
             // directly when no other user needs this value.
             let mut immediate = None;
             let mut branch = 0;
-            for (i, (value, inst)) in block.code.iter().enumerate() {
+            for (i, (value, inst)) in code.iter().enumerate() {
                 let once = self.shared.get(*value) == Some(&1);
                 let last = in_rax && *value == operand;
-                let next = block.code.get(i + 1).map(|(_, inst)| inst);
+                let next = code.get(i + 1).map(|(_, inst)| inst);
                 match inst {
                     Inst::Retain(v) | Inst::Release(v) | Inst::Recycle(v) => {
                         self.slot(0x8b, *v);
@@ -299,9 +300,9 @@ impl Code {
                             .extend([0x48, 0x8b, 0x40, field_offset(wide(*field))]);
                     }
                     Inst::Alloc(fields, mask) => self.alloc(fields.get(&f.operands), *mask),
-                    Inst::Literal(data) => {
+                    Inst::Literal(first, end) => {
                         self.out.extend([0x48, 0x8d, 0x05]); // lea rax,[rip+disp32]
-                        let words = &f.literals[wide(data.start)..wide(data.end)];
+                        let words = &f.literals[wide(*first)..wide(*end)];
                         self.data.push((self.out.len(), words.to_vec()));
                         self.out.extend([0; 4]);
                     }
@@ -371,7 +372,7 @@ impl Code {
                     // with the same operands need only one divide.
                     Inst::Binary(op @ (Bin::Div | Bin::Rem | Bin::UDiv | Bin::URem), a, b)
                         if i > 0
-                            && matches!(block.code[i-1].1, Inst::Binary(prev,x,y)
+                            && matches!(code[i-1].1, Inst::Binary(prev,x,y)
                             if (x,y)==(*a,*b) && matches!((prev,op),
                                 (Bin::Div,Bin::Rem) | (Bin::Rem,Bin::Div)
                                 | (Bin::UDiv,Bin::URem) | (Bin::URem,Bin::UDiv))) =>
@@ -394,7 +395,7 @@ impl Code {
                         let pair = second == Some(*value + 1)
                             && *value == operand
                             && matches!(next, Some(Inst::Second))
-                            && i + 2 == block.code.len();
+                            && i + 2 == code.len();
                         let tail = returns
                             && (last || pair)
                             && args.len() <= f.arity
@@ -534,7 +535,7 @@ impl Code {
         } else if header < index {
             // Rotate the loop. On the back edge the incremented
             // index is still in rax and the exit follows the latch.
-            let [(_, Inst::Binary(Bin::Lt, _, bound))] = f.blocks[header].code[..] else {
+            let [(_, Inst::Binary(Bin::Lt, _, bound))] = f.code[f.blocks[header].range()] else {
                 unreachable!("expected a counted loop");
             };
             if copy {
@@ -828,7 +829,8 @@ impl Code {
         let mut mask = 0;
         let mut available = u64::MAX;
         for (block, &tail) in f.blocks.iter().zip(returns) {
-            for (v, inst) in &block.code {
+            let code = &f.code[block.range()];
+            for (v, inst) in code {
                 let v = *v;
                 match inst {
                     Inst::Field(..) | Inst::Alloc(..) => depth = 0,
@@ -843,7 +845,7 @@ impl Code {
                             leaf &= *target == id
                                 && tail
                                 && v == block.end.operand()
-                                && block.code.last().is_some_and(|last| last.0 == v);
+                                && code.last().is_some_and(|last| last.0 == v);
                         }
                     }
                     Inst::Binary(op, a, b) if leaf && op.floating() => {

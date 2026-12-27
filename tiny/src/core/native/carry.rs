@@ -27,14 +27,14 @@ impl Code {
         let [
             (limit, Inst::Num(k)),
             (test, Inst::Binary(Bin::Ult, 0, bound)),
-        ] = guard.code[..]
+        ] = body.code[guard.range()]
         else {
             return None;
         };
         if body.arity != 1 || limit != wide(bound) || test != *condition {
             return None;
         }
-        let constant = match seed.code[..] {
+        let constant = match body.code[seed.range()] {
             [] if *init == 0 => None,
             [(value, Inst::Num(n))] if value == *init => Some(n),
             _ => return None,
@@ -60,7 +60,7 @@ impl Code {
         let [
             (len, Inst::Length(xs)),
             (test, Inst::Binary(Bin::Ge, index, bound)),
-        ] = body.blocks[0].code[..]
+        ] = body.code[body.blocks[0].range()]
         else {
             return None;
         };
@@ -69,7 +69,7 @@ impl Code {
             (updated, Inst::Call(SET, set)),
             (next, Inst::Binary(Bin::Add, at, stride)),
             (answer, Inst::Call(target, args)),
-        ] = body.blocks[2].code.as_slice()
+        ] = &body.code[body.blocks[2].range()]
         else {
             return None;
         };
@@ -136,7 +136,7 @@ fn step(id: usize, body: &Ssa, width: usize, result: usize) -> Option<(Vec<Opera
     let mut slots = vec![None; body.values];
     let mut ops = vec![];
     let mut calls = 0;
-    for (value, inst) in &body.blocks[2].code {
+    for (value, inst) in &body.code[body.blocks[2].range()] {
         match inst {
             Inst::Num(n) => numbers[*value] = usize::try_from(*n).ok(),
             Inst::Binary(Bin::Sub, 0, x) => offsets[*value] = numbers[wide(*x)],

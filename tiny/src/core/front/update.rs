@@ -46,9 +46,9 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         let mut fresh = u128::from(self.consumes(id));
         let (mut shared, mut used, mut empty, mut loops) = (0, 0, 0, 0);
         for (i, b) in self.ssa.blocks.iter().enumerate() {
-            for (v, inst) in &b.code {
+            for (v, inst) in &self.ssa.code[b.range()] {
                 match inst {
-                    Inst::Literal(xs) if xs.is_empty() => empty |= bit(*v),
+                    Inst::Literal(a, b) if a == b => empty |= bit(*v),
                     Inst::Store(_, _, x) => shared |= bit(crate::wide(*x)),
                     Inst::Call(RESTORE, _) => continue,
                     Inst::Call(f, _) if *f >= ARG_NAT || self.consumes(*f) => fresh |= bit(*v),
@@ -118,19 +118,20 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                 Pair(to, x, y) => edge(to) | bit(x) | bit(y),
                 Triple(to, x, y, z) => edge(to) | bit(x) | bit(y) | bit(z),
             };
-            let code = &mut blocks[i].code;
+            let block = &mut blocks[i];
+            let code = &mut self.ssa.code[block.range()];
+            let mut kept = code.len();
             for j in (0..code.len()).rev() {
                 let inst = &code[j].1;
                 if let Inst::Call(COPY, args) = inst
                     && owners & !needed & bit(self.ssa.operands[args.first()]) != 0
                 {
                     let v = self.ssa.operands[args.first()];
-                    let Inst::Call(_, args) = &mut code[j + 1].1 else {
+                    let Inst::Call(_, args) = &code[kept].1 else {
                         unreachable!()
                     };
                     self.ssa.operands[args.first()] = v;
                     needed |= bit(v);
-                    code.remove(j);
                     continue;
                 }
                 let takes = matches!(inst, Inst::Call(f, _) if !matches!(*f, GET | COUNT));
@@ -142,7 +143,10 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                 if conflict {
                     return self.types.fail("list used after ownership transfer");
                 }
+                kept -= 1;
+                code.swap(j, kept);
             }
+            block.code.start += u32::try_from(kept).unwrap();
             live[i] = needed;
         }
         Some(())

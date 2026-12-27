@@ -21,6 +21,7 @@ pub(super) fn unpack(out: &mut Ssa, fields: u8) {
         let id = out.field(0, index);
         debug_assert_eq!(id, out.arity + index);
     }
+    out.code.push((usize::MAX, Inst::Recycle(0)));
 }
 
 fn expression(module: &Module, id: usize, out: &mut Ssa, element: Option<usize>) -> usize {
@@ -126,17 +127,12 @@ impl Ssa {
     pub(crate) fn literal(&mut self, words: impl IntoIterator<Item = i64>) -> usize {
         let start = id(self.literals.len());
         self.literals.extend(words);
-        self.bind(Inst::Literal(start..id(self.literals.len())))
+        self.bind(Inst::Literal(start, id(self.literals.len())))
     }
 
-    // A streaming job owns one builder. Reuse the instruction buffers in
-    // block order, dropping all operands before compiling the next body.
     pub(super) fn begin(&mut self, arity: usize) {
-        self.spare
-            .extend(self.blocks.drain(..).rev().map(|mut block| {
-                block.code.clear();
-                block.code
-            }));
+        self.blocks.clear();
+        self.code.clear();
         self.operands.clear();
         self.literals.clear();
         self.arity = arity;
@@ -157,15 +153,20 @@ impl Ssa {
 
     pub(super) fn finish(&mut self, end: End, owners: u64, pattern: Option<(u8, u8)>) {
         self.current().end = end;
+        self.current().code.end = id(self.code.len());
         if owners != 0 {
             owned::insert(self, owners, pattern);
         }
     }
 
     pub(super) fn start(&mut self, param: Option<usize>) -> usize {
+        let start = id(self.code.len());
+        if let Some(prev) = self.blocks.last_mut() {
+            prev.code.end = start;
+        }
         self.blocks.push(Block {
             param,
-            code: self.spare.pop().unwrap_or_default(),
+            code: start..start,
             end: End::Return(0),
         });
         self.blocks.len() - 1
@@ -232,7 +233,7 @@ impl Ssa {
     pub(super) fn bind(&mut self, inst: Inst) -> usize {
         let value = self.values;
         self.values += 1;
-        self.current().code.push((value, inst));
+        self.code.push((value, inst));
         value
     }
 

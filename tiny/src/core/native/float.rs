@@ -33,7 +33,7 @@ impl Code {
         let mut start = f.arity;
         for b in &f.blocks {
             let mut temps = 0u64;
-            for &(v, ref inst) in &b.code {
+            for &(v, ref inst) in &f.code[b.range()] {
                 if v >= f.values {
                     continue;
                 }
