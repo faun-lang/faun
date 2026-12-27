@@ -4,6 +4,18 @@ use super::{Build, Source, expression};
 use crate::{Bin, Expr, Inst, Module};
 
 pub(super) fn sum(module: &Module<'_>, mut input: usize, out: &mut impl Build) -> usize {
+    if let Expr::Levels(n, fanout, a, b) = module.exprs[input] {
+        let limit = expression(module, n, out, None);
+        return out.fold(Source::Range(limit), |out, i, acc| {
+            let k = out.bind(Inst::Num(i64::from(fanout)));
+            let sub = out.bind(Inst::Binary(Bin::Mul, acc, k));
+            let weight = out.bind(Inst::Num(a));
+            let term = out.bind(Inst::Binary(Bin::Mul, i, weight));
+            let c = out.bind(Inst::Num(a.wrapping_add(b)));
+            let here = out.bind(Inst::Binary(Bin::Add, term, c));
+            out.bind(Inst::Binary(Bin::Add, sub, here))
+        });
+    }
     // Walk from the sum to the source. The last step collected runs first.
     let mut steps = Vec::new();
     while let step @ (Expr::Map(source, _) | Expr::Filter(source, _)) = &module.exprs[input] {

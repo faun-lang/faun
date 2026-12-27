@@ -38,6 +38,7 @@ pub(crate) enum Expr<'a> {
     Map(usize, usize),
     Filter(usize, usize),
     Sum(usize),
+    Levels(usize, u32, i64, i64),
     Element,
     Empty,
     Node(Vec<usize>, u8),

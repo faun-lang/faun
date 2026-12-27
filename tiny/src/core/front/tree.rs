@@ -1,0 +1,238 @@
+//! Summaries for uniform trees. A reader can add a constant and a multiple
+//! of the label at every node. All children of a builder at depth d have
+//! the same value at depth d - 1, so one scalar per level suffices.
+
+use super::{Bin, Data, Expr, Front};
+use Bin::{Add, Eq, Mul, Sub};
+use Expr::{Binary, Empty, Field, Node, Num, Param, Resolved};
+
+#[derive(Clone, Copy)]
+pub(super) enum Fact {
+    Repeat,
+    Uniform,
+    Offset,
+    Fold(i64, i64),
+    Chain,
+    Progression(i64),
+    Head,
+    Accumulate,
+}
+use Fact::{Accumulate, Chain, Fold, Head, Offset, Progression, Repeat, Uniform};
+
+impl<'a> Front<'a, '_> {
+    pub(super) fn fact(&self, id: usize, arity: usize, body: usize) -> Option<Fact> {
+        let data = self.data?;
+        let e = &self.out.exprs;
+        match e[body] {
+            Expr::If(test, base, step) => {
+                let Binary(Eq, n, z) = e[test] else {
+                    return None;
+                };
+                if !matches!((&e[n], &e[z]), (Param(0), Num(0))) {
+                    return None;
+                }
+                match (arity, &e[base]) {
+                    (1, Empty) if self.uniform(id, step) => Some(Uniform),
+                    (2, Param(1)) if self.chain(id, step) => Some(Chain),
+                    (3, Param(2)) => progression(e, id, step),
+                    _ => None,
+                }
+            }
+            Node(ref args, _) if arity == 1 && args.iter().all(|&v| matches!(e[v], Param(0))) => {
+                Some(Repeat)
+            }
+            Expr::Case { empty, node, .. } => match (arity, &e[empty]) {
+                (1, Num(0)) if matches!(e[node], Field(_)) => Some(Head),
+                (1, Num(0)) => {
+                    let mut seen = 0;
+                    let (a, b) = reader(e, node, id, &mut seen)?;
+                    (seen == data.mask).then_some(Fold(a, b))
+                }
+                (2, Empty) if offset(e, id, node, data) => Some(Offset),
+                (2, Param(1)) if accumulator(e, id, node, data) => Some(Accumulate),
+                _ => None,
+            },
+            _ if arity == 1 => self.compose(body),
+            _ => None,
+        }
+    }
+
+    fn uniform(&self, id: usize, step: usize) -> bool {
+        let e = &self.out.exprs;
+        let child = |v: usize| matches!(&e[v],Resolved(f,args) if *f==id && decrement(e,args[0]));
+        match &e[step] {
+            Resolved(f, args) => matches!(self.instances[*f].fact, Some(Repeat)) && child(args[0]),
+            Node(args, mask) => args.iter().enumerate().all(|(i, &v)| {
+                if mask & (1 << i) == 0 {
+                    matches!(e[v], Param(0))
+                } else {
+                    child(v)
+                }
+            }),
+            _ => false,
+        }
+    }
+
+    fn chain(&self, id: usize, step: usize) -> bool {
+        let e = &self.out.exprs;
+        let Resolved(f, args) = &e[step] else {
+            return false;
+        };
+        *f == id
+            && decrement(e, args[0])
+            && matches!(&e[args[1]], Node(fields,mask)
+            if mask.is_power_of_two() && fields.iter().enumerate().all(|(i,&v)|
+                matches!(e[v],Param(p) if p==usize::from(mask & (1<<i)!=0))))
+    }
+
+    // Combine traversals of the same parameter, including a uniform change
+    // to every label. Refuse any additional work we cannot account for.
+    fn compose(&self, v: usize) -> Option<Fact> {
+        let e = &self.out.exprs;
+        if let Binary(Add, left, right) = e[v] {
+            let Fold(a, b) = self.compose(left)? else {
+                return None;
+            };
+            let Fold(weight, bias) = self.compose(right)? else {
+                return None;
+            };
+            return Some(Fold(a.wrapping_add(weight), b.wrapping_add(bias)));
+        }
+        let Resolved(target, args) = &e[v] else {
+            return None;
+        };
+        let Fold(a, b) = self.instances[*target].fact? else {
+            return None;
+        };
+        match &e[args[0]] {
+            Param(0) => Some(Fold(a, b)),
+            Resolved(map, fields)
+                if matches!(self.instances[*map].fact, Some(Offset))
+                    && matches!(e[fields[0]], Param(0)) =>
+            {
+                let Num(shift) = e[fields[1]] else {
+                    return None;
+                };
+                Some(Fold(a, b.wrapping_add(shift.wrapping_mul(a))))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn fuse(&mut self, target: usize, args: &[usize]) -> Option<Expr<'a>> {
+        let action = self.instances[target].fact?;
+        let e = &self.out.exprs;
+        let Resolved(builder, inputs) = &e[*args.first()?] else {
+            return None;
+        };
+        let builder = self.instances[*builder].fact?;
+        let n = inputs[0];
+        if !positive(e, n) {
+            return None;
+        }
+        let (weight, bias) = match (action, builder) {
+            (Fold(a, b), Uniform) => (a, b),
+            (Accumulate, Chain)
+                if matches!(e[inputs[1]], Empty) && matches!(e[args[1]], Num(0)) =>
+            {
+                (1, 0)
+            }
+            (Head, Progression(step)) if matches!(e[inputs[2]], Empty) => {
+                // After n prepends the last value produced is the head.
+                let first = inputs[1];
+                let one = self.add(Num(1));
+                let last = self.add(Binary(Sub, n, one));
+                let stride = self.add(Num(step));
+                let delta = self.add(Binary(Mul, last, stride));
+                return Some(Binary(Add, first, delta));
+            }
+            _ => return None,
+        };
+        let fanout = self.data?.mask.count_ones();
+        let levels = self.add(Expr::Levels(n, fanout, weight, bias));
+        Some(Expr::Sum(levels))
+    }
+}
+
+const fn decrement(e: &[Expr<'_>], v: usize) -> bool {
+    matches!(e[v], Binary(Sub,n,one) if matches!((&e[n],&e[one]),(Param(0),Num(1))))
+}
+
+fn reader(e: &[Expr<'_>], v: usize, id: usize, seen: &mut u8) -> Option<(i64, i64)> {
+    match &e[v] {
+        Binary(Add, left, right) => {
+            let (a, b) = reader(e, *left, id, seen)?;
+            let (weight, bias) = reader(e, *right, id, seen)?;
+            Some((a.wrapping_add(weight), b.wrapping_add(bias)))
+        }
+        Field(_) => Some((1, 0)),
+        Num(k) => Some((0, *k)),
+        Resolved(f, args) if *f == id => {
+            let Field(i) = e[args[0]] else { return None };
+            if *seen & (1 << i) != 0 {
+                return None;
+            }
+            *seen |= 1 << i;
+            Some((0, 0))
+        }
+        _ => None,
+    }
+}
+
+fn offset(e: &[Expr<'_>], id: usize, node: usize, data: Data<'_>) -> bool {
+    let Node(args, _) = &e[node] else {
+        return false;
+    };
+    args.iter().enumerate().all(|(i, &v)| {
+        let (field, by) = match &e[v] {
+            Binary(Add, f, k) if data.mask & (1 << i) == 0 => (*f, *k),
+            Resolved(target, children) if *target == id => (children[0], children[1]),
+            _ => return false,
+        };
+        matches!(e[field],Field(j) if j==i) && matches!(e[by], Param(1))
+    })
+}
+
+fn accumulator(e: &[Expr<'_>], id: usize, node: usize, data: Data<'_>) -> bool {
+    let Resolved(target, args) = &e[node] else {
+        return false;
+    };
+    *target == id
+        && matches!(e[args[0]],Field(i) if data.mask==1<<i)
+        && matches!(e[args[1]],Binary(Add,a,x) if matches!(e[a],Param(1)) && matches!(e[x],Field(_)))
+}
+
+// The source recursion tests for zero. Linux argc fits a signed int.
+const fn positive(e: &[Expr<'_>], n: usize) -> bool {
+    match e[n] {
+        Expr::Argc(_) | Num(1..) => true,
+        Binary(Mul, x, y) => {
+            matches!(e[x], Expr::Argc(_)) && matches!(e[y], Num(1..=2_147_483_647))
+        }
+        _ => false,
+    }
+}
+
+fn progression(e: &[Expr<'_>], id: usize, step: usize) -> Option<Fact> {
+    let Resolved(target, args) = &e[step] else {
+        return None;
+    };
+    if *target != id {
+        return None;
+    }
+    let Binary(Add, x, by) = e[args[1]] else {
+        return None;
+    };
+    let Num(stride) = e[by] else { return None };
+    let Node(fields, mask) = &e[args[2]] else {
+        return None;
+    };
+    (decrement(e, args[0])
+        && matches!(e[x], Param(1))
+        && mask.is_power_of_two()
+        && fields
+            .iter()
+            .enumerate()
+            .all(|(i, &v)| matches!(e[v],Param(p) if p==1+usize::from(mask & (1<<i)!=0))))
+    .then_some(Progression(stride))
+}

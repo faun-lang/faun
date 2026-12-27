@@ -24,7 +24,7 @@ impl Owners {
     }
 
     // The final use on each path takes the reference. Earlier uses need a copy.
-    fn duplicate(&self, live: &mut u128, value: usize) -> bool {
+    const fn duplicate(&self, live: &mut u128, value: usize) -> bool {
         if value >= 128 {
             return false;
         }
@@ -35,9 +35,8 @@ impl Owners {
     }
 
     fn arguments<T: Operation>(&self, code: &mut Vec<T>, at: usize, live: &mut u128) {
-        let args = match code[at].instruction() {
-            Inst::Alloc(args, _) | Inst::Call(_, args) => args,
-            _ => return,
+        let (Inst::Alloc(args, _) | Inst::Call(_, args)) = code[at].instruction() else {
+            return;
         };
         let mut copies = Vec::new();
         for &value in args {

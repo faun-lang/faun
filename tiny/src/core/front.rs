@@ -2,6 +2,7 @@
 //! expressions. Every call determines the data types and the callback targets
 //! of one instance. Only data arguments reach the machine calling convention.
 mod data;
+mod tree;
 
 use super::check::{BOOL, DATA, INT, ITEMS, RANGE, Types};
 use super::{Bin, Expr, Fun, Module};
@@ -81,6 +82,7 @@ struct Instance {
     args: Vec<Arg>,
     result: usize,
     length: Option<Length>,
+    fact: Option<tree::Fact>,
     previous: Option<usize>,
 }
 
@@ -88,6 +90,7 @@ type Sink<'s> = &'s mut dyn FnMut(usize, &Module<'_>, &Fun<'_>);
 
 struct Front<'a, 's> {
     data: Option<Data<'a>>,
+    fuse: bool,
     sink: Option<Sink<'s>>,
     files: &'a [File],
     names: Vec<Scope<'a>>,
@@ -113,6 +116,7 @@ pub(super) fn check<'a>(files: &'a [File], sink: Option<Sink<'_>>) -> Result<Mod
         .filter(|(m, _)| *m == 0)
         .ok_or("missing main!")?;
     let mut front = Front {
+        fuse: data.is_some() && std::env::var_os("TINY_MATERIALIZE").is_none(),
         data,
         sink,
         files,
@@ -155,6 +159,7 @@ impl<'a> Front<'a, '_> {
             args,
             result: self.types.fresh(0),
             length: None,
+            fact: None,
             previous: head.replace(id),
         });
         self.compile((file, item), id)?;
@@ -188,20 +193,30 @@ impl<'a> Front<'a, '_> {
         if self.types.root(ty) == ITEMS {
             self.instances[id].length = self.length(body);
         }
+        if self.fuse {
+            self.instances[id].fact = self.fact(id, params.len(), body);
+        }
         let owned = self.owned(id)?;
-        let fun = Fun {
-            name,
-            owned,
-            params,
-            body,
-        };
+        self.finish(
+            id,
+            start,
+            Fun {
+                name,
+                owned,
+                params,
+                body,
+            },
+        );
+        Ok(())
+    }
+
+    fn finish(&mut self, id: usize, start: usize, fun: Fun<'a>) {
         if let Some(send) = &mut self.sink {
             send(id, &self.out, &fun);
             self.out.exprs.truncate(start);
         } else {
             self.out.funs[id] = fun;
         }
-        Ok(())
     }
 
     fn length(&self, value: usize) -> Option<Length> {
@@ -482,12 +497,10 @@ impl<'a> Front<'a, '_> {
     ) -> Result<(Expr<'a>, usize)> {
         let file = &self.files[f.file];
         let tree = &file.ast.tree;
-        let text = &file.source;
-
         let E::Name(n) = tree[tree.bare(head)].kind else {
             return Err("expected named callee".into());
         };
-        let name = n.text(text);
+        let name = n.text(&file.source);
         if let Some(data) = self.local_data(f.file)
             && name == data.node
         {
@@ -509,7 +522,7 @@ impl<'a> Front<'a, '_> {
         let mut values = Vec::with_capacity(arguments.len());
         for &arg in arguments {
             if let E::Name(n) = tree[tree.bare(arg)].kind
-                && let Some(callback @ Arg::Callback(_)) = self.binding(f, n.text(text))
+                && let Some(callback @ Arg::Callback(_)) = self.binding(f, n.text(&file.source))
             {
                 args.push(callback);
             } else {
@@ -519,7 +532,9 @@ impl<'a> Front<'a, '_> {
             }
         }
         let (target, ty) = self.instance(def, args)?;
-        Ok((Expr::Resolved(target, values), ty))
+        let fused = self.fuse(target, &values);
+        let expr = fused.unwrap_or(Expr::Resolved(target, values));
+        Ok((expr, ty))
     }
 }
 
