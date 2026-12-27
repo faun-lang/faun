@@ -40,7 +40,7 @@ fn fields(owner: &str, name: &str, text: &str, tree: &Tree, def: Definition) -> 
     } else {
         let op = match owner {
             "List" => recognize::sequence(text, tree, clauses, None),
-            "Nat" => peano::classify(text, tree, clauses, "Zero", "Succ"),
+            "Nat" => peano::classify(text, tree, clauses, "Zero", "Succ", true),
             _ => None,
         }
         .or_else(|| recipes::classify(owner, name, text, tree, clauses));
