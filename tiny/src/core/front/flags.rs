@@ -1,20 +1,11 @@
 //! A List(Bool) holds one byte per element. An update takes ownership.
 use super::{BOOL, Front, INT, Value};
 use crate::check::{FLAGS, FOUND};
-use crate::native::{COUNT, GET, REPEAT, SET};
+use crate::native::{COUNT, GET, SET};
 use crate::{End, Inst};
 use faun_syntax::lex::Kind::{Bar, CallParen, Comma, Dot, Ident, RParen};
 
 impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
-    pub(super) fn repeat_flags(&mut self, next: u16) -> Option<Value> {
-        self.method(Ident, "repeat")?;
-        let value = self.typed(BOOL, next)?;
-        self.take(Comma)?;
-        let n = self.typed(INT, next)?;
-        self.end_args()?;
-        Some((self.ssa.bind(Inst::Call(REPEAT, vec![value, n])), FLAGS))
-    }
-
     pub(super) fn flags_method(&mut self, mut list: usize, next: u16) -> Option<Value> {
         while self.take(Dot).is_some() {
             let op = self.take(Ident)?;

@@ -124,25 +124,44 @@ impl Ssa {
             Source::Items(_, Some(n)) => self.bind(Inst::Num(i64::try_from(n).unwrap())),
         };
         let zero = self.bind(Inst::Num(0));
-        let header = self.blocks.len();
-        self.current().end = End::Pair(header, zero, zero);
-        let index = self.values;
+        let (header, index) = self.loop_start(bound, zero, zero, None);
         let acc = index + 1;
-        self.start(Some(index));
-        self.values += 2;
-        let test = self.bind(Inst::Binary(Bin::Lt, index, bound));
-        let work = self.start(None);
         let item = match source {
             Source::Items(ptr, _) => self.bind(Inst::Read(ptr, index)),
             Source::Range(_) => index,
         };
         let total = body(self, item, acc);
+        self.loop_end(header, index, total, None);
+        acc
+    }
+
+    pub(super) fn loop_start(
+        &mut self,
+        bound: usize,
+        zero: usize,
+        a: usize,
+        b: Option<usize>,
+    ) -> (usize, usize) {
+        let header = self.blocks.len();
+        self.current().end = edge(header, zero, a, b);
+        let index = self.values;
+        self.start(Some(index));
+        self.values += 2 + usize::from(b.is_some());
+        let test = self.bind(Inst::Binary(Bin::Lt, index, bound));
+        self.start(None);
+        self.blocks[header].end = End::Branch(test, header + 1, 0);
+        (header, index)
+    }
+
+    pub(super) fn loop_end(&mut self, header: usize, index: usize, a: usize, b: Option<usize>) {
         let one = self.bind(Inst::Num(1));
         let next = self.bind(Inst::Binary(Bin::Add, index, one));
-        self.current().end = End::Pair(header, next, total);
+        self.current().end = edge(header, next, a, b);
         let done = self.start(None);
-        self.blocks[header].end = End::Branch(test, work, done);
-        acc
+        let End::Branch(_, _, exit) = &mut self.blocks[header].end else {
+            unreachable!()
+        };
+        *exit = done;
     }
 
     pub(super) fn bind(&mut self, inst: Inst) -> usize {
@@ -152,7 +171,11 @@ impl Ssa {
         value
     }
 
-    fn branch(&mut self, test: usize, mut arm: impl FnMut(&mut Self, bool) -> usize) -> usize {
+    pub(super) fn branch(
+        &mut self,
+        test: usize,
+        mut arm: impl FnMut(&mut Self, bool) -> usize,
+    ) -> usize {
         let yes = self.start(None);
         let a = arm(self, true);
         let no = self.start(None);
@@ -169,5 +192,12 @@ impl Ssa {
         self.blocks[no - 1].end = End::Jump(join, a);
         self.blocks[right].end = End::Jump(join, b);
         result
+    }
+}
+
+fn edge(header: usize, index: usize, a: usize, b: Option<usize>) -> End {
+    match b {
+        Some(b) => End::Triple(header, index, a, b),
+        None => End::Pair(header, index, a),
     }
 }
