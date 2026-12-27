@@ -940,10 +940,7 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
             if op == Op::Hex {
                 self.types.common(a.1, WORDS)?;
-                return Some((
-                    self.ssa.call(crate::native::ARG_NAT + 48, &[a.0], TEXT),
-                    TEXT,
-                ));
+                return Some((self.ssa.call(crate::native::HEX_TEXT, &[a.0], TEXT), TEXT));
             }
             if op == Op::Wrap && matches!(tag, ty::U8 | ty::U32) {
                 return self.wrap(a, if tag == ty::U8 { INT } else { U32 });
@@ -961,7 +958,7 @@ impl<'a> Front<'a, '_> {
             }
             if op == Op::RoundWord {
                 self.types.common(a.1, U64)?;
-                return Some((self.ssa.call(crate::native::ARG_NAT + 24, &[a.0], F64), F64));
+                return Some((self.ssa.call(crate::native::ROUND_WORD, &[a.0], F64), F64));
             }
             self.types.unify(a.1, INT)?;
             return match op {
@@ -1040,7 +1037,7 @@ impl<'a> Front<'a, '_> {
             Op::RotateRight => {
                 let n = self.typed(INT, next)?;
                 (
-                    self.ssa.call(crate::native::ARG_NAT + 49, &[v, n], U32),
+                    self.ssa.call(crate::native::ROTATE_RIGHT, &[v, n], U32),
                     U32,
                 )
             }
@@ -1080,7 +1077,7 @@ impl<'a> Front<'a, '_> {
                 let result = if natural { NAT } else { INT };
                 (
                     self.ssa
-                        .call(crate::native::ARG_NAT + 25, &[v, default, flag], result),
+                        .call(crate::native::INTEGER_PART, &[v, default, flag], result),
                     result,
                 )
             }
@@ -1119,33 +1116,13 @@ impl<'a> Front<'a, '_> {
 
     fn node(&mut self, data: Data<'a>, next: u16) -> Option<Value> {
         let base = self.inputs.len();
-        let mut child = None;
         for i in 0..usize::from(data.fields) {
             if i > 0 {
                 self.take(Comma)?;
             }
             let ty = data.field(i);
-            if ty == DATA
-                && let Some((start, end, v)) = child
-                && self.repeat(start, end)
-            {
-                self.ssa.bind(Inst::Retain(v), U64);
-                self.inputs.push(v);
-                continue;
-            }
-            let start = self.frame.at;
             let (v, t) = self.expr(next)?;
             self.types.unify(ty, t)?;
-            if ty == DATA
-                && v >= self.frame.arity
-                && self
-                    .definition(self.instances[self.frame.id].def)
-                    .1
-                    .second()
-                    == 0
-            {
-                child = Some((start, self.frame.at, v));
-            }
             self.inputs.push(v);
         }
         self.end_args()?;
@@ -1153,23 +1130,6 @@ impl<'a> Front<'a, '_> {
         self.inputs.truncate(base);
         let v = self.ssa.bind(Inst::Alloc(args, data.mask), DATA);
         Some((v, DATA))
-    }
-    // Constructor arguments are pure. Share identical computed children.
-    // The ownership pass already handles repeated parameters and fields.
-    fn repeat(&mut self, start: usize, end: usize) -> bool {
-        let tokens = &self.frame.file.tokens;
-        let after = self.frame.at + (end - start);
-        if after >= tokens.len() || !matches!(tokens[after].kind, Comma | RParen) {
-            return false;
-        }
-        for (a, b) in tokens[start..end].iter().zip(&tokens[self.frame.at..after]) {
-            if a.kind != b.kind || a.text(self.frame.file.source) != b.text(self.frame.file.source)
-            {
-                return false;
-            }
-        }
-        self.frame.at = after;
-        true
     }
 }
 

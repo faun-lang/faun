@@ -25,13 +25,36 @@ pub(crate) const REPEAT: usize = ARG_NAT + 4;
 pub(crate) const SET: usize = ARG_NAT + 5;
 pub(crate) const GET: usize = ARG_NAT + 6;
 pub(crate) const COUNT: usize = ARG_NAT + 7;
-
-const FILL: usize = ARG_NAT + 8;
+pub(crate) const COPY: usize = ARG_NAT + 8;
+pub(crate) const PRINT_FIXED: usize = ARG_NAT + 9;
 pub(crate) const DIVIDE: usize = ARG_NAT + 10;
 pub(crate) const UDIVIDE: usize = ARG_NAT + 11;
+pub(crate) const REPEAT_WORD: usize = ARG_NAT + 12;
+pub(crate) const CHECKPOINT: usize = ARG_NAT + 13;
+pub(crate) const RESTORE: usize = ARG_NAT + 14;
+pub(crate) const FLATTEN: usize = ARG_NAT + 15;
 pub(crate) const WRITE_BYTES: usize = ARG_NAT + 16;
-pub(crate) const FROM_ASCII: usize = ARG_NAT + 30;
-pub(crate) const PRINT_FIXED: usize = ARG_NAT + 9;
+pub(crate) const ARRAY: usize = ARG_NAT + 17;
+pub(crate) const CONS: usize = ARG_NAT + 18;
+pub(crate) const CONCAT: usize = ARG_NAT + 19;
+pub(crate) const SLICE: usize = ARG_NAT + 20;
+pub(crate) const SWAP: usize = ARG_NAT + 21;
+pub(crate) const APPEND: usize = ARG_NAT + 22;
+pub(crate) const ROUND_WORD: usize = ARG_NAT + 23;
+pub(crate) const INTEGER_PART: usize = ARG_NAT + 24;
+pub(crate) const RECORD_ALLOC: usize = ARG_NAT + 25;
+pub(crate) const KEEP_RECORD: usize = ARG_NAT + 26;
+pub(crate) const KEEP_RECORDS: usize = ARG_NAT + 27;
+pub(crate) const SET_WORD: usize = ARG_NAT + 28;
+pub(crate) const FROM_ASCII: usize = ARG_NAT + 29;
+pub(crate) const NUMBER_TEXT: usize = ARG_NAT + 30;
+pub(crate) const SPLIT_TEXT: usize = ARG_NAT + 31;
+pub(crate) const READ_LINE: usize = ARG_NAT + 32;
+pub(crate) const READ_ALL: usize = ARG_NAT + 33;
+pub(crate) const HEX_TEXT: usize = ARG_NAT + 34;
+pub(crate) const ROTATE_RIGHT: usize = ARG_NAT + 35;
+pub(crate) const SUBLIST: usize = ARG_NAT + 36;
+const FREEZE: usize = ARG_NAT + 37;
 
 #[derive(Default)]
 pub(crate) struct Code {
@@ -79,7 +102,7 @@ impl Code {
         for id in std::mem::take(&mut self.constants) {
             self.external(0xe8, id);
             self.out.push(0x50); // push rax
-            self.external(0xe8, ARG_NAT + 51); // freeze
+            self.external(0xe8, FREEZE);
         }
         self.external(0xe8, 0);
         // A nonzero live node count at exit is a compiler bug.
@@ -98,12 +121,12 @@ impl Code {
             self.constants.push(id);
         }
         self.starts[id] = self.out.len().try_into().unwrap();
-        if matches!(f.arity, 1 | 3) && self.carry(id, f).is_some() {
+        if f.arity == 1 && self.carry(id, f).is_some() {
             return;
         }
         self.returns.resize(f.blocks.len(), false);
-        let limit = self.homes.assign(id, f, &mut self.returns);
-        self.function(id, f, 0, limit);
+        self.homes.assign(f, &mut self.returns);
+        self.function(id, f);
         for (at, target) in self.links.drain(..) {
             patch(&mut self.out, at, self.labels[target]);
         }
@@ -220,8 +243,7 @@ impl Code {
         clippy::too_many_lines,
         reason = "Instruction selection and lookahead share one pass over the block."
     )]
-    // Expand small recursive functions up to four levels before making a call.
-    fn function(&mut self, id: usize, f: &Ssa, depth: usize, limit: usize) {
+    fn function(&mut self, id: usize, f: &Ssa) {
         self.frame = f.arity > ARGS || self.homes.frame != 0;
         if self.frame {
             self.out.extend([0x55, 0x48, 0x89, 0xe5]); // push rbp; mov rbp,rsp
@@ -229,20 +251,16 @@ impl Code {
                 self.group(5, Rm::Reg(4), self.homes.frame);
             }
         }
-        if depth == 0 {
-            for i in 0..f.arity {
-                self.queue(self.homes.loc(i), argument(i));
-            }
-            self.shuffle();
+        for i in 0..f.arity {
+            self.queue(self.homes.loc(i), argument(i));
         }
-        let start = self.labels.len();
-        let finish = start + f.blocks.len();
-        self.labels.resize(finish + 1, 0);
+        self.shuffle();
+        self.labels.resize(f.blocks.len(), 0);
 
         'blocks: for (index, block) in f.blocks.iter().enumerate() {
             let returns = self.returns[index];
             let code = &f.code[block.range()];
-            self.labels[start + index] = self.out.len();
+            self.labels[index] = self.out.len();
             // An empty join forwarding its input was bypassed by destination().
             // An empty filter rejection already holds the right accumulator.
             if matches!(block.end, End::Jump(..) | End::Return(_))
@@ -276,25 +294,18 @@ impl Code {
                         let tail = returns
                             && value == operand
                             && args.len() <= f.arity
-                            && (depth == 0 || target == id)
                             && match (second, rest.next()) {
                                 (None, None) => true,
                                 (Some(b), Some((v, Inst::Second))) => b == *v,
                                 _ => false,
                             }
                             && rest.next().is_none();
-                        let inline = !tail
-                            && !self.frame
-                            && f.repr.len() <= REGS.len()
-                            && target == id
-                            && depth < limit;
                         self.call(
                             target,
                             args,
                             tail,
-                            (target == id).then_some(start),
+                            target == id,
                             if tail { 0 } else { self.homes.live(value) },
-                            inline.then_some((f, depth + 1, limit)),
                         );
                         if tail {
                             continue 'blocks;
@@ -369,24 +380,11 @@ impl Code {
                 self.queue(Loc::Reg(RAX), self.homes.loc(operand));
                 self.shuffle();
             }
-            if depth > 0 && returns {
-                self.link(0xe9, finish);
-            } else {
-                self.end(f, index, start, returns, branch);
-            }
+            self.end(f, index, returns, branch);
         }
-        if self
-            .links
-            .last()
-            .is_some_and(|&(at, target)| target == finish && at + 4 == self.out.len())
-        {
-            self.links.pop();
-            self.out.truncate(self.out.len() - 5);
-        }
-        self.labels[finish] = self.out.len();
     }
 
-    fn end(&mut self, f: &Ssa, index: usize, start: usize, returns: bool, branch: Option<u8>) {
+    fn end(&mut self, f: &Ssa, index: usize, returns: bool, branch: Option<u8>) {
         match f.blocks[index].end {
             End::Branch(test, yes, no) => {
                 let cc = branch.unwrap_or_else(|| {
@@ -395,22 +393,16 @@ impl Code {
                     5
                 });
                 self.out.push(0x0f);
-                self.link(0x80 | cc ^ 1, start + no);
+                self.link(0x80 | cc ^ 1, no);
                 if yes != index + 1 {
-                    self.link(0xe9, start + yes);
+                    self.link(0xe9, yes);
                 }
             }
             End::Jump(to, a) if !returns => {
-                self.edge(
-                    f,
-                    index,
-                    start,
-                    destination(f, to),
-                    [a, usize::MAX, usize::MAX],
-                );
+                self.edge(f, index, destination(f, to), [a, usize::MAX, usize::MAX]);
             }
-            End::Pair(to, a, b) if !returns => self.edge(f, index, start, to, [a, b, usize::MAX]),
-            End::Triple(to, a, b, c) => self.edge(f, index, start, to, [a, b, c]),
+            End::Pair(to, a, b) if !returns => self.edge(f, index, to, [a, b, usize::MAX]),
+            End::Triple(to, a, b, c) => self.edge(f, index, to, [a, b, c]),
             _ => {
                 if self.frame {
                     self.out.push(0xc9);
@@ -420,7 +412,7 @@ impl Code {
         }
     }
 
-    fn edge(&mut self, f: &Ssa, index: usize, start: usize, to: usize, values: [usize; 3]) {
+    fn edge(&mut self, f: &Ssa, index: usize, to: usize, values: [usize; 3]) {
         let first = f.blocks[to].param.expect("join parameter");
         for (p, v) in (first..).zip(values).take_while(|x| x.1 != usize::MAX) {
             self.queue(self.homes.loc(p), self.homes.loc(v));
@@ -433,9 +425,9 @@ impl Code {
             };
             let cc = self.compare(Bin::Lt, first, wide(bound));
             self.out.push(0x0f);
-            self.link(0x80 | cc, start + to + 1);
+            self.link(0x80 | cc, to + 1);
         } else if !falls_through(f, index, to) {
-            self.link(0xe9, start + to);
+            self.link(0xe9, to);
         }
     }
 
@@ -443,28 +435,20 @@ impl Code {
         clippy::too_many_lines,
         reason = "Argument placement and register restoration follow the calling convention together."
     )]
-    fn call(
-        &mut self,
-        fun: usize,
-        args: &[usize],
-        tail: bool,
-        restart: Option<usize>,
-        saved: u32,
-        inline: Option<(&Ssa, usize, usize)>,
-    ) {
+    fn call(&mut self, fun: usize, args: &[usize], tail: bool, restart: bool, saved: u32) {
         if !tail {
             self.save(saved);
             for &arg in args.iter().skip(ARGS).rev() {
                 self.push_value(arg);
             }
         }
-        // An expanded or restarted body already has homes for its parameters.
-        let local = inline.is_some() || (tail && restart.is_some());
+        // A jump to the start finds the parameters in their homes.
+        let local = tail && restart;
         let target = |homes: &Homes, i| if local { homes.loc(i) } else { argument(i) };
         if let [arg] = args {
             self.copy(target(&self.homes, 0), self.homes.loc(*arg));
         } else {
-            let count = if local || tail {
+            let count = if tail {
                 args.len()
             } else {
                 args.len().min(ARGS)
@@ -475,20 +459,16 @@ impl Code {
             self.shuffle();
         }
         if tail {
-            if restart.is_none() && self.frame {
-                self.out.push(0xc9);
-            }
-            if let Some(start) = restart {
-                self.link(0xe9, start);
+            if restart {
+                self.link(0xe9, 0);
             } else {
+                if self.frame {
+                    self.out.push(0xc9);
+                }
                 self.external(0xe9, fun);
             }
         } else {
-            if let Some((body, depth, limit)) = inline {
-                self.function(fun, body, depth, limit);
-            } else {
-                self.external(0xe8, fun);
-            }
+            self.external(0xe8, fun);
             if args.len() > ARGS {
                 self.out.extend([0x48, 0x81, 0xc4]);
                 self.out

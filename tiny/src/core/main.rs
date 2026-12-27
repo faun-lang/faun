@@ -9,7 +9,6 @@ mod modules;
 mod native;
 #[cfg(test)]
 mod oracle;
-mod parallel;
 mod standard;
 #[cfg(test)]
 mod verify;
@@ -136,15 +135,9 @@ use std::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
-    let mode = args
-        .next()
-        .ok_or("expected demand, syntax, library or parse")?;
+    let mode = args.next().ok_or("expected demand, syntax or library")?;
     if mode == "library" {
         return Ok(standard::report(args.next().as_deref())?);
-    }
-    let jobs = env::var("TINY_JOBS").map_or(Ok(1), |v| v.parse::<usize>())?;
-    if !(1..=64).contains(&jobs) {
-        return Err("TINY_JOBS must be 1..64".into());
     }
     let paths: Vec<_> = args.collect();
     if mode == "syntax" {
@@ -155,9 +148,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    if mode == "parse" {
-        return parse_bench(&paths, jobs);
-    }
     let [inputs @ .., flag, path] = paths.as_slice() else {
         return Err("expected SOURCES -o OUTPUT".into());
     };
@@ -165,24 +155,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("expected demand SOURCES -o OUTPUT".into());
     }
     build(inputs, path)
-}
-
-fn parse_bench(paths: &[String], jobs: usize) -> Result<(), Box<dyn std::error::Error>> {
-    let files = read(paths)?;
-    for i in 0..=20 {
-        let start = Instant::now();
-        let counts = parallel::map(&files, jobs, |text| {
-            faun_syntax::parse(text)
-                .map(|m| m.items.len())
-                .map_err(|_| "invalid syntax")
-        });
-        let count = counts.into_iter().sum::<Result<usize, _>>()?;
-        let elapsed = start.elapsed();
-        if i > 0 {
-            println!("{jobs},{i},{},{}", elapsed.as_nanos(), count);
-        }
-    }
-    Ok(())
 }
 
 fn build(inputs: &[String], path: &str) -> Result<(), Box<dyn std::error::Error>> {

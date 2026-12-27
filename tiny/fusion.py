@@ -179,7 +179,6 @@ def main():
     os.sched_setaffinity(0, {args.cpu})
     for key in ("FAUN_BUILD_CACHE", "FAUN_LIBRARY", "FAUN_TRACE", "FAUN_SKIP", "TINY_TIME"):
         os.environ.pop(key, None)
-    os.environ["TINY_JOBS"] = "1"
     verify(args)
     if args.runs:
         args.out.mkdir(parents=True, exist_ok=True)

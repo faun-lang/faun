@@ -1,14 +1,12 @@
 // A list transformer takes ownership of its input. Other functions borrow it.
 // Copy by default, then remove the copy on a proven final use.
-use super::{Arg, Front, Type, loops::RESTORE};
+use super::{Arg, Front, Type};
 use crate::check::{BOOL, F64, INT, LONGS, NAT, Ty, U32, U64, WORDS};
 use crate::{
     End::{Branch, Jump, Pair, Return, ReturnPair, Triple},
     Inst,
-    native::{ARG_NAT, COUNT, GET},
+    native::{ARG_NAT, COPY, COUNT, GET, RESTORE},
 };
-
-const COPY: usize = ARG_NAT + 23;
 
 // Higher values keep their copy. A loop back edge borrows every capture.
 const fn bit(v: usize) -> u128 {

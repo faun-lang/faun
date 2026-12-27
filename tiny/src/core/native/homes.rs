@@ -104,8 +104,8 @@ impl Homes {
         }));
     }
 
-    /// Also find the blocks that return. Return how many times to expand recursive calls in place.
-    pub(super) fn assign(&mut self, id: usize, f: &Ssa, returns: &mut [bool]) -> usize {
+    /// Also find the blocks that return.
+    pub(super) fn assign(&mut self, f: &Ssa, returns: &mut [bool]) {
         self.values.clear();
         self.values.extend(f.repr.iter().map(|&ty| Home {
             double: ty == Repr::Double,
@@ -131,8 +131,6 @@ impl Homes {
                 };
             }
         }
-        // Expanding a recursive constructor would duplicate the allocation path.
-        let (mut copies, mut calls) = (4, 0);
         // Parameters are numbered just before the values that follow them.
         let mut first = f.repr.len();
         for (i, block) in f.blocks.iter().enumerate().rev() {
@@ -153,7 +151,6 @@ impl Homes {
                     continue;
                 }
                 if let Inst::Call(target, args) = inst {
-                    calls += usize::from(target == id);
                     if target < ARG_NAT || target == COUNT {
                         self.keep_doubles();
                     }
@@ -167,9 +164,6 @@ impl Homes {
                     }
                     continue;
                 }
-                if matches!(inst, Inst::Field(..) | Inst::Alloc(..)) {
-                    copies = 0;
-                }
                 inst.inputs(&f.operands, |x| self.read(x, 0));
             }
             if let Some(p) = block.param {
@@ -180,7 +174,6 @@ impl Homes {
                 self.loops.pop();
             }
         }
-        if calls > 2 { copies.min(1) } else { copies }
     }
 
     // Values passed to a parameter try to share its register.

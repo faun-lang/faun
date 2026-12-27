@@ -4,7 +4,10 @@ use super::{Arg, EXPR_DEPTH, Front, INT, Value};
 use crate::check::Ty;
 use crate::check::{BOOL, F64, NAT, STATUS, TEXT, TEXTS, U64, WORDS};
 use crate::facts::Op;
-use crate::native::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT, WRITE_BYTES};
+use crate::native::{
+    ARG_NAT, CHECKPOINT, NUMBER_TEXT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT, READ_ALL,
+    READ_LINE, REPEAT_WORD, RESTORE, SPLIT_TEXT, WRITE_BYTES,
+};
 use crate::standard::ty;
 use crate::{Bin, Inst};
 use faun_syntax::lex::Kind::{
@@ -22,7 +25,7 @@ impl Front<'_, '_> {
             self.take(Comma)?;
             self.take(faun_syntax::lex::Kind::Star)?;
             let stream = self.stream();
-            let bytes = self.ssa.call(ARG_NAT + 34, &[stream], WORDS);
+            let bytes = self.ssa.call(READ_ALL, &[stream], WORDS);
             self.locals.push((field, Arg::Data(WORDS), bytes));
         } else {
             (field == "args").then_some(())?;
@@ -111,7 +114,7 @@ impl Front<'_, '_> {
                     v
                 } else {
                     let signed = self.ssa.bind(Inst::Num(i64::from(t != U64)), BOOL);
-                    self.ssa.call(ARG_NAT + 31, &[v, signed], TEXT)
+                    self.ssa.call(NUMBER_TEXT, &[v, signed], TEXT)
                 }
             };
             result = Some(result.map_or(part, |v| self.concat(v, part, TEXT)));
@@ -129,7 +132,7 @@ impl Front<'_, '_> {
             Op::Size => (self.bound(v), NAT),
             Op::Split => {
                 let sep = self.typed(TEXT, next)?;
-                (self.ssa.call(ARG_NAT + 32, &[v, sep], TEXTS), TEXTS)
+                (self.ssa.call(SPLIT_TEXT, &[v, sep], TEXTS), TEXTS)
             }
             _ => return None,
         };
@@ -140,12 +143,10 @@ impl Front<'_, '_> {
     fn stream(&mut self) -> usize {
         let zero = self.ssa.int(0);
         let capacity = self.ssa.int(1026);
-        self.ssa
-            .call(super::loops::REPEAT_WORD, &[zero, capacity], WORDS)
+        self.ssa.call(REPEAT_WORD, &[zero, capacity], WORDS)
     }
 
     pub(super) fn stdin(&mut self, host: &str, next: u16) -> Option<Value> {
-        use super::loops::{CHECKPOINT, RESTORE};
         self.take(Dot)?;
         self.take(Ident)?;
         self.expect_method(ty::STDIN, Op::MapLines)?;
@@ -158,7 +159,7 @@ impl Front<'_, '_> {
         let stream = self.stream();
         let mark = self.ssa.call(CHECKPOINT, &[], U64);
         // A positive pointer is a line. Zero is EOF and -1 is an input error.
-        let line = self.ssa.call(ARG_NAT + 33, &[stream], TEXT);
+        let line = self.ssa.call(READ_LINE, &[stream], TEXT);
         let done = self.ssa.binary(Bin::Le, line, zero, BOOL);
         let (header, i) = self.ssa.loop_start(one, done, (line, TEXT), None);
         let (out, ty) = self.apply(&[(i + 1, TEXT)], next)?;
@@ -167,7 +168,7 @@ impl Front<'_, '_> {
         self.ssa.call(WRITE_BYTES, &[out], U64);
         self.write("\n");
         self.ssa.call(RESTORE, &[mark, zero, zero], U64);
-        let line = self.ssa.call(ARG_NAT + 33, &[stream], TEXT);
+        let line = self.ssa.call(READ_LINE, &[stream], TEXT);
         let done = self.ssa.binary(Bin::Le, line, zero, BOOL);
         self.ssa.loop_jump(header, done, line, None);
         Some((self.ssa.binary(Bin::Eq, i + 1, zero, STATUS), STATUS))

@@ -2,7 +2,7 @@
 use super::{Arg, Front, Value};
 use crate::{
     check::{INT, LONGS, RECORD, U64, WORDS},
-    native::ARG_NAT,
+    native::RECORD_ALLOC,
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
@@ -45,7 +45,7 @@ impl<'a> Front<'a, '_> {
         });
         let bitmap = self.ssa.int(mask);
         let bytes = self.ssa.int(24 + 8 * i64::try_from(fields.len()).ok()?);
-        let dst = self.ssa.call(ARG_NAT + 26, &[bitmap, bytes], RECORD);
+        let dst = self.ssa.call(RECORD_ALLOC, &[bitmap, bytes], RECORD);
         for (i, value) in values.into_iter().take(fields.len()).enumerate() {
             let at = self.ssa.int(i64::try_from(i).ok()?);
             self.ssa.store(dst, at, value?);

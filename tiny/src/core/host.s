@@ -3,16 +3,14 @@
 .text
 table:
   .long arg_nat-table, print_nat-table, print_int-table, print_text-table
-  .long repeat_bool-table, set_bool-table, get_bool-table, count_true-table, fill-table
+  .long repeat_bool-table, set_bool-table, get_bool-table, count_true-table, copy_list-table
   .long print_fixed-table, signed_div-table, unsigned_div-table
   .long repeat_word-table, checkpoint-table, restore-table, flatten-table, write_bytes-table, array-table
   .long cons-table, concat-table, slice-table
-  .long swap-table, append-table, copy_list-table
+  .long swap-table, append-table
   .long round_word-table, integer_part-table
   .long record-table, keep_record-table, keep_records-table, set_word-table
   .long from_ascii-table, number_text-table, split_text-table, read_line-table, read_all-table
-
-  .org 4*48
   .long hex_text-table, rotate_right-table, sublist-table, freeze-table
 
 # Detach all allocations of this initializer, including lists inside records.
@@ -286,23 +284,6 @@ count_true:
   dec rcx
   jnz 1b
 2:
-  ret
-
-# Fill every stride-th element. Negative indices skip the store just as
-# set_bool does. Check the sign off the fast path in case of wrapping.
-fill:
-  mov rax, rdi
-  mov r8, [rax]
-  jmp 3f
-1:
-  mov [rax+rsi+8], cl
-2:
-  add rsi, rdx
-3:
-  cmp rsi, r8
-  jb 1b
-  test rsi, rsi
-  js 2b
   ret
 
 # rax / r14 returns the quotient in rax and the remainder in r14.

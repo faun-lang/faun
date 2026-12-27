@@ -219,7 +219,6 @@ def main():
     os.sched_setaffinity(0, {args.cpu})
     for key in ("FAUN_BUILD_CACHE", "FAUN_LIBRARY", "FAUN_TRACE", "FAUN_SKIP", "TINY_TIME"):
         os.environ.pop(key, None)
-    os.environ["TINY_JOBS"] = "1"
     with TemporaryDirectory() as work:
         args.timer = Path(work) / "measure"
         subprocess.run(["cc", "-O2", "-x", "c", "-", "-o", args.timer],

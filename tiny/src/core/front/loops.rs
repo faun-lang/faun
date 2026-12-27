@@ -5,7 +5,10 @@ use crate::check::{
     BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, NAT, PAIR, RANGE, RECORD, RECORDS, TEXTS, U64,
     WORDS,
 };
-use crate::native::{ARG_NAT, REPEAT};
+use crate::native::{
+    APPEND, ARRAY, CHECKPOINT, FLATTEN, KEEP_RECORD, KEEP_RECORDS, REPEAT, REPEAT_WORD, RESTORE,
+    SET_WORD, SUBLIST, SWAP,
+};
 use crate::standard::ty;
 use crate::{
     Bin, Inst,
@@ -14,12 +17,6 @@ use crate::{
 use faun_syntax::lex::Kind::{
     Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, Le, Lt, Ne, RParen, TypeIdent,
 };
-
-pub(super) const REPEAT_WORD: usize = ARG_NAT + 12;
-pub(super) const CHECKPOINT: usize = ARG_NAT + 13;
-pub(super) const RESTORE: usize = ARG_NAT + 14;
-const FLATTEN: usize = ARG_NAT + 15;
-pub(super) const ARRAY: usize = ARG_NAT + 17;
 
 pub(super) fn item(t: Ty) -> Option<Ty> {
     match t {
@@ -110,7 +107,7 @@ impl Front<'_, '_> {
                 } else {
                     self.typed(INT, next)?
                 };
-                self.ssa.call(ARG_NAT + 50, &[v, from, count], t)
+                self.ssa.call(SUBLIST, &[v, from, count], t)
             };
             self.end_args()?;
             return Some((out, t));
@@ -121,12 +118,12 @@ impl Front<'_, '_> {
                 self.take(Comma)?;
                 let j = self.typed(INT, next)?;
                 let list = self.copy_list(v, t);
-                self.ssa.call(ARG_NAT + 21, &[list, i, j], t)
+                self.ssa.call(SWAP, &[list, i, j], t)
             } else {
                 let (x, u) = self.expr(next)?;
                 (list_of(self.types.common(ty, u)?)? == t).then_some(())?;
                 let list = self.copy_list(v, t);
-                self.ssa.call(ARG_NAT + 22, &[list, x], t)
+                self.ssa.call(APPEND, &[list, x], t)
             };
             self.end_args()?;
             return Some((update, t));
@@ -154,7 +151,7 @@ impl Front<'_, '_> {
             self.end_args()?;
             (list_of(self.types.common(ty, u)?)? == t).then_some(())?;
             let list = self.copy_list(v, t);
-            return Some((self.ssa.call(ARG_NAT + 29, &[list, i, x], t), t));
+            return Some((self.ssa.call(SET_WORD, &[list, i, x], t), t));
         }
         let mut bound = if t == EMPTY {
             self.ssa.int(0)
@@ -330,7 +327,7 @@ impl Front<'_, '_> {
         };
         let mut x = if let Some(width) = block_width {
             let offset = self.ssa.binary(Bin::Mul, i, width, INT);
-            (self.ssa.call(ARG_NAT + 50, &[v, offset, width], t), t)
+            (self.ssa.call(SUBLIST, &[v, offset, width], t), t)
         } else if matches!(t, RANGE | INT | NAT | EMPTY) {
             (at, NAT)
         } else {
@@ -525,8 +522,8 @@ impl Front<'_, '_> {
         }
         for (v, t) in [x, y] {
             match self.types.root(t) {
-                RECORD => self.ssa.call(ARG_NAT + 27, &[v], U64),
-                RECORDS => self.ssa.call(ARG_NAT + 28, &[v], U64),
+                RECORD => self.ssa.call(KEEP_RECORD, &[v], U64),
+                RECORDS => self.ssa.call(KEEP_RECORDS, &[v], U64),
                 _ => continue,
             };
         }
