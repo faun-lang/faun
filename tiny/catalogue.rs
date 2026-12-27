@@ -1,5 +1,5 @@
 //! Index library declarations once, while building tiny-core.
-use crate::{intrinsics::Rules, peano, recipes, recognize};
+use crate::{intrinsics::Rules, peano, recognize};
 use faun_syntax::ast::{Arrow, Clause, ExprId, Item, MethodItem, Name, SignatureDecl, Tree, Type};
 use faun_syntax::visit::{self, Visit};
 use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
@@ -34,14 +34,7 @@ impl Visit for Cost {
     }
 }
 
-fn fields(
-    owner: &str,
-    name: &str,
-    text: &str,
-    tree: &Tree,
-    def: &Definition,
-    rules: &Rules,
-) -> String {
+fn fields(owner: &str, name: &str, tree: &Tree, def: &Definition, rules: &Rules) -> String {
     let sig = def.signature;
     let clauses = def.clauses.as_slice();
     let pure = sig.map_or_else(|| !name.ends_with('!'), |s| s.ty.arrow() == Arrow::Pure);
@@ -57,15 +50,10 @@ fn fields(
         cost.clause(tree, clause);
     }
     let op = rules.ops.get(&(owner, name));
-    let body = if op.is_none() && !clauses.is_empty() {
-        recipes::compile(owner, text, tree, clauses, sig, rules)
-    } else {
-        vec![]
-    };
     let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op:?})"));
     format!(
         "arity:{arity}, pure:{pure}, callbacks:{callbacks}, \
-             clauses:{}, cost:{}, op:{op}, body:&{body:?}",
+             clauses:{}, cost:{}, op:{op}",
         clauses.len(),
         cost.0
     )
@@ -271,7 +259,7 @@ pub(crate) fn generate() {
                 .map(|c| c.span.text(&file.text))
                 .collect::<Vec<_>>()
                 .join("\n"),
-            fields: fields(owner, name, &file.text, &file.ast.tree, &def, &rules),
+            fields: fields(owner, name, &file.ast.tree, &def, &rules),
         });
     }
     // Several modules define their own private Label type.
@@ -330,7 +318,6 @@ pub(crate) struct Entry {
     module_len: u16,
     source_len: u16,
     pub(crate) op: Option<Op>,
-    pub(crate) body: &'static [Step],
     pub(crate) arity: u8,
     pub(crate) clauses: u16,
     pub(crate) cost: u16,

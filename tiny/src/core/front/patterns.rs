@@ -158,6 +158,10 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                 }
                 self.take(RBracket)?;
                 (self.ssa.bind(Inst::Length(v)), more)
+            } else if t == BOOL {
+                let tag = self.take(TypeIdent)?;
+                matches!(tag, ty::TRUE | ty::FALSE).then_some(())?;
+                (v, tag == ty::TRUE)
             } else {
                 self.types.unify(t, INT)?;
                 if self.take(Number) == Some("0") {

@@ -264,10 +264,16 @@ impl<'a> Index<'a> {
         let d = Def {
             matched: module.tree[clause.patterns]
                 .iter()
-                .any(|&p| matches!(module.tree[p], Pattern::List { .. }))
-                || module.tree[clause.patterns]
-                    .iter()
-                    .any(|&p| matches!(module.tree[p], Pattern::Number { .. })),
+                .any(|&p| match module.tree[p] {
+                    Pattern::List { .. } | Pattern::Number { .. } => true,
+                    Pattern::Constructor { name, .. } => matches!(
+                        name.text(self.source),
+                        crate::standard::ty::TRUE
+                            | crate::standard::ty::FALSE
+                            | crate::standard::ty::SUCC
+                    ),
+                    _ => false,
+                }),
             start: token_at(clause.span.start),
             end: token_at(clause.span.end),
             arity: clause.patterns.len(),

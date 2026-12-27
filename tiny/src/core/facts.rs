@@ -53,29 +53,6 @@ pub(crate) enum Op {
     Write,
 }
 
-pub(crate) const MAX_STEPS: usize = 16;
-
-// A pure, straight-line scalar expression in evaluation order.
-#[derive(Clone, Copy, Debug)]
-#[allow(
-    dead_code,
-    reason = "Generated recipes use only the operations in this library build"
-)]
-pub(crate) enum Step {
-    Param(u8),
-    Num(i64),
-    Add,
-    Subtract,
-    NaturalSubtract,
-    Multiply,
-    Equal,
-    Less,
-    LessEqual,
-    Choose,
-    AsNat,
-    AsBool,
-}
-
 // The list component of a traversal result. A filter may shorten a
 // fused chain. Flattening has an input-sized temporary, then a new list.
 #[derive(Debug, PartialEq, Eq)]

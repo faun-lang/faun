@@ -36,13 +36,12 @@ fn assemble(name: &str) {
 mod catalogue;
 #[allow(
     dead_code,
-    reason = "Step operands are serialized by Debug for the compiler"
+    reason = "Length facts are consumed by the compiler"
 )]
 #[path = "src/core/facts.rs"]
 mod facts;
 mod intrinsics;
 #[path = "src/core/peano.rs"]
 mod peano;
-mod recipes;
 #[path = "src/core/recognize.rs"]
 mod recognize;

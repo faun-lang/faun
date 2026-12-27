@@ -1,5 +1,5 @@
 //! Immutable library facts. No library source or deserialization on startup.
-use crate::facts::{Op, Step, Step::*};
+use crate::facts::Op;
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {
@@ -33,8 +33,8 @@ impl Entry {
     fn recipe(&self) -> String {
         match self.op {
             Some(op) => format!("{op:?}"),
-            None if self.body.is_empty() => "metadata only".to_owned(),
-            None => format!("{:?}", self.body),
+            None if self.clauses == 0 => "declaration".to_owned(),
+            None => "ordinary body".to_owned(),
         }
     }
 }
@@ -60,9 +60,7 @@ pub(crate) fn report(key: Option<&str>) -> Result<(), String> {
             println!("result length {length:?}");
         }
     } else {
-        let compiled = STANDARD
-            .iter()
-            .filter(|e| e.op.is_some() || !e.body.is_empty());
+        let compiled = STANDARD.iter().filter(|e| e.op.is_some());
         println!(
             "{} definitions, {} lowering recipes",
             STANDARD.len(),
@@ -81,11 +79,9 @@ fn all_definitions_are_addressable() {
         let (owner, name) = row.key().rsplit_once('.').unwrap();
         assert!(std::ptr::eq(lookup(owner, name).unwrap(), row));
         if row.clauses == 0 {
-            assert!(row.op.is_none() && row.body.is_empty());
+            assert!(row.op.is_none());
         }
-        if !row.body.is_empty() {
-            assert!(row.pure && row.callbacks == 0 && row.clauses > 0);
-        }
+        assert_eq!(row.code().1.is_empty(), row.clauses == 0);
     }
     assert!(lookup("List", "does_not_exist").is_none());
 }

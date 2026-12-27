@@ -841,7 +841,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             _ => return None,
         };
         let entry = crate::standard::lookup(owner, name)?;
-        if entry.op.is_none() && entry.body.is_empty() && entry.pure {
+        if (entry.op.is_none() || !self.recognize && matches!(entry.op, Some(Times | Select)))
+            && entry.pure
+        {
             let def = self.library_def(entry)?;
             return self.call(def, Some((v, t)), next);
         }
@@ -870,74 +872,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 let b = self.typed(INT, next)?;
                 (self.natural_arithmetic(op, v, b)?, INT)
             }
-            None if !entry.body.is_empty() => {
-                let b = if entry.arity == 2 {
-                    let (b, t) = self.expr(0, next)?;
-                    (self.types.common(ty, t)? == ty).then_some(b)?
-                } else {
-                    v
-                };
-                self.scalar_body(entry.body, [v, b], ty)?
-            }
             _ => return None,
         };
         self.end_args()?;
         Some(result)
-    }
-
-    // Compiled expressions contain only total operations. Both operands of
-    // a selection are available before emitting its join.
-    fn scalar_body(
-        &mut self,
-        body: &[crate::facts::Step],
-        args: [usize; 2],
-        ty: usize,
-    ) -> Option<Value> {
-        use crate::facts::Step;
-        let mut stack = [0; crate::facts::MAX_STEPS];
-        let mut n = 0;
-        let mut result = ty;
-        for step in body {
-            let value = match *step {
-                Step::Param(i) => args[usize::from(i)],
-                Step::Num(x) => self.ssa.bind(Inst::Num(x)),
-                Step::Choose => {
-                    n -= 3;
-                    self.ssa
-                        .branch(stack[n], |_, yes| stack[n + if yes { 1 } else { 2 }])
-                }
-                Step::AsBool | Step::AsNat => {
-                    result = if matches!(step, Step::AsBool) {
-                        BOOL
-                    } else {
-                        INT
-                    };
-                    continue;
-                }
-                Step::NaturalSubtract => {
-                    n -= 2;
-                    self.natural_arithmetic(Op::Sub, stack[n], stack[n + 1])?
-                }
-                binary => {
-                    n -= 2;
-                    let op = match binary {
-                        Step::Add => Bin::Add,
-                        Step::Subtract => Bin::Sub,
-                        Step::Multiply => Bin::Mul,
-                        Step::Equal => Bin::Eq,
-                        Step::Less => Bin::Lt,
-                        Step::LessEqual => Bin::Le,
-                        _ => return None,
-                    };
-                    let (op, _) = self.types.binary(op, ty, ty)?;
-                    self.ssa.bind(Inst::Binary(op, stack[n], stack[n + 1]))
-                }
-            };
-            stack[n] = value;
-            n += 1;
-        }
-        debug_assert_eq!(n, 1);
-        Some((stack[0], result))
     }
 
     fn node(&mut self, data: Data<'a>, next: u16) -> Option<Value> {
