@@ -14,6 +14,8 @@ mod peano;
 mod recognize;
 mod standard;
 
+use check::Ty;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bin {
     Add,
@@ -49,11 +51,12 @@ pub(crate) enum Bin {
 
 // Entry block 0. Parameters occupy first arity values. Other blocks
 // take one parameter from Jump, or consecutive parameters from Pair or Triple.
-// Each instruction defines one value.
+// Each instruction defines one value. The types are indexed by value.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Ssa {
     arity: usize,
-    values: usize,
+    types: Vec<Ty>,
+    open: Vec<usize>, // values with a type the rest of the function can decide
     blocks: Vec<Block>,
     operands: Vec<usize>,
     literals: Vec<i64>,
@@ -267,7 +270,11 @@ fn read(paths: &[String]) -> std::io::Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inst, front, modules};
+    use super::{
+        Bin, End, Inst,
+        check::{BOOL, DOUBLES, F64, INT},
+        front, modules, wide,
+    };
 
     #[test]
     fn keep_length_facts_after_releasing_the_callee() {
@@ -309,6 +316,110 @@ main!(h) -> (z = 0 h.exit!(U8.wrap(total(chain(2, End), (_ = wait(z) z)))))";
             }
         })
         .unwrap();
+    }
+
+    // Compare every use of a value with its type, including across calls.
+    fn mismatch(files: &[super::index::Index<'_>]) -> Result<Option<String>, String> {
+        let mut found = None;
+        let mut functions = std::collections::HashMap::new();
+        front::check(files, &mut |id, f| {
+            let double = |v: usize| f.types[v] == F64;
+            let mut calls = vec![];
+            let mut check = |v: usize, ok: bool| {
+                if !ok {
+                    found.get_or_insert_with(|| format!("value {v} of function {id}: {f:?}"));
+                }
+            };
+            for &(v, inst) in &f.code {
+                match inst {
+                    Inst::Binary(op, a, b) => {
+                        let (a, b) = (wide(a), wide(b));
+                        let (left, right) = (double(a), double(b));
+                        check(v, f.types[a].max(f.types[b]) <= F64);
+                        check(
+                            v,
+                            match op {
+                                Bin::Float => double(v) && f.types[a] == INT,
+                                Bin::FCompare(_) => left && right && f.types[v] == BOOL,
+                                Bin::Xor => left == double(v),
+                                _ if op.floating() => left && right && double(v),
+                                _ => !left && !right && !double(v),
+                            },
+                        );
+                    }
+                    Inst::Read(list, _) => {
+                        check(v, double(v) == (f.types[wide(list)] == DOUBLES));
+                    }
+                    Inst::Call(target, args) => {
+                        let args = args.get(&f.operands).iter().map(|&x| double(x)).collect();
+                        calls.push((target, args, double(v)));
+                    }
+                    _ => {}
+                }
+            }
+            let mut result = false;
+            for block in &f.blocks {
+                let (to, values) = match block.end {
+                    End::Return(v) | End::ReturnPair(v, _) => {
+                        result = double(v);
+                        continue;
+                    }
+                    End::Branch(..) => continue,
+                    End::Jump(to, a) => (to, vec![a]),
+                    End::Pair(to, a, b) => (to, vec![a, b]),
+                    End::Triple(to, a, b, c) => (to, vec![a, b, c]),
+                };
+                for (p, v) in (f.blocks[to].param.unwrap()..).zip(values) {
+                    // A sum starts at an integer zero, which has the bits of 0.0.
+                    let zero = f
+                        .code
+                        .iter()
+                        .any(|c| matches!(c, (x, Inst::Num(0)) if *x == v));
+                    check(p, double(p) == double(v) || zero);
+                }
+            }
+            let params: Vec<_> = (0..f.arity).map(double).collect();
+            functions.insert(id, (params, result, calls));
+        })?;
+        for (_, _, calls) in functions.values() {
+            for (target, args, result) in calls {
+                if let Some(f) = functions.get(target)
+                    && (&f.0, &f.1) != (args, result)
+                {
+                    found.get_or_insert_with(|| format!("call to {target}: {args:?} {result}"));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    #[test]
+    fn give_each_value_the_type_of_its_uses() {
+        let mut checked = 0;
+        let mut dirs = vec![std::path::PathBuf::from(
+            std::env::var("CASES").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").into()),
+        )];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "fn") {
+                    let name = path.to_str().unwrap();
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let Ok(package) = modules::load(name, &text) else {
+                        continue;
+                    };
+                    let Ok(files) = package.index() else { continue };
+                    if let Ok(found) = mismatch(&files) {
+                        assert_eq!(found, None, "{name}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        eprintln!("{checked} programs");
+        assert!(checked > 0);
     }
 
     fn loads(path: &str, text: &str) -> (usize, usize) {

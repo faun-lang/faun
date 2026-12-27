@@ -118,6 +118,9 @@ impl Types {
     }
 
     pub(super) fn common(&mut self, a: Ty, b: Ty) -> Option<Ty> {
+        if a == b && a <= LAST {
+            return Some(a);
+        }
         let (a, b) = (self.root(a), self.root(b));
         if matches!((a, b), (EMPTY, WORDS..=LONGS) | (WORDS..=LONGS, EMPTY)) {
             return Some(a.min(b));
@@ -165,7 +168,9 @@ impl Types {
             };
             (unsigned, U64)
         } else {
-            self.unify(operand, INT)?;
+            if operand != INT {
+                self.unify(operand, INT)?;
+            }
             (op, INT)
         };
         let arithmetic = !matches!(

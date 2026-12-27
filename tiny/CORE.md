@@ -108,6 +108,8 @@ keeps 16-byte instance records, a shared array of 12-byte arguments and
 Global names borrow source slices and locals use a short reverse scan.
 
 Each SSA instruction occupies 16 bytes, or 24 with its result number.
+The type of each value is in a separate array, which the register
+allocator reads to put every `F64` in a floating-point register.
 Calls and constructors index the function's operand array. Each run begins
 with its length. Numeric literals for lists live together in a separate
 array. Nested calls push their inputs onto one scratch stack. Up to four

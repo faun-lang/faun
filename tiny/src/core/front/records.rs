@@ -1,17 +1,14 @@
 // A closed record has one word per field in declaration order.
 use super::{Arg, Front, Value, loops::REPEAT_WORD};
-use crate::{
-    Inst,
-    check::{INT, RECORD, U64},
-};
+use crate::check::{INT, RECORD, U64};
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
 impl<'a> Front<'a, '_> {
     pub(super) fn record_space(&mut self) -> Option<usize> {
         let n = self.frame.file.fields.len();
-        let zero = self.ssa.bind(Inst::Num(0));
-        let count = self.ssa.bind(Inst::Num(i64::try_from(n).ok()?));
-        Some(self.ssa.call(REPEAT_WORD, &[zero, count]))
+        let zero = self.ssa.int(0);
+        let count = self.ssa.int(i64::try_from(n).ok()?);
+        Some(self.ssa.call(REPEAT_WORD, &[zero, count], RECORD))
     }
 
     pub(super) fn record(&mut self, next: u16, dest: Option<usize>) -> Option<Value> {
@@ -45,7 +42,7 @@ impl<'a> Front<'a, '_> {
             None => self.record_space()?,
         };
         for (i, value) in values.into_iter().enumerate() {
-            let at = self.ssa.bind(Inst::Num(i64::try_from(i).ok()?));
+            let at = self.ssa.int(i64::try_from(i).ok()?);
             self.ssa.store(dst, at, value?);
         }
         Some((dst, RECORD))
@@ -60,7 +57,8 @@ impl<'a> Front<'a, '_> {
     fn field(&mut self, v: usize, name: &str) -> Option<Value> {
         let fields = &self.frame.file.fields;
         let i = fields.iter().position(|f| f.0 == name)?;
-        Some((self.ssa.field(v, i), fields[i].1))
+        let ty = fields[i].1;
+        Some((self.ssa.field(v, i, ty), ty))
     }
 
     pub(super) fn record_pattern(&mut self, (v, t): Value) -> Option<()> {

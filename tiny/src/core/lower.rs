@@ -1,10 +1,14 @@
 pub(crate) mod owned;
 
-use super::{Args, Bin, Block, End, Inst, Ssa, wide};
+use super::{Args, Bin, Block, End, Inst, Ssa, Ty, wide};
+use super::{
+    check::{BOOL, INT, LAST, U64},
+    front::Data,
+};
 
-pub(super) fn unpack(out: &mut Ssa, fields: u8) {
-    for index in 0..usize::from(fields) {
-        let id = out.field(0, index);
+pub(super) fn unpack(out: &mut Ssa, data: Data<'_>) {
+    for index in 0..usize::from(data.fields) {
+        let id = out.field(0, index, data.field(index));
         debug_assert_eq!(id, out.arity + index);
     }
     out.code.push((usize::MAX, Inst::Recycle(0)));
@@ -25,17 +29,23 @@ fn id(n: usize) -> u32 {
 }
 
 impl Ssa {
-    pub(crate) fn binary(&mut self, op: Bin, a: usize, b: usize) -> usize {
-        self.bind(Inst::Binary(op, id(a), id(b)))
+    #[inline]
+    pub(crate) fn binary(&mut self, op: Bin, a: usize, b: usize, ty: Ty) -> usize {
+        self.bind(Inst::Binary(op, id(a), id(b)), ty)
     }
-    pub(crate) fn field(&mut self, base: usize, index: usize) -> usize {
-        self.bind(Inst::Field(base, id(index)))
+    #[inline]
+    pub(crate) fn int(&mut self, n: i64) -> usize {
+        self.bind(Inst::Num(n), INT)
     }
-    pub(crate) fn read(&mut self, base: usize, index: usize) -> usize {
-        self.bind(Inst::Read(id(base), id(index)))
+    #[inline]
+    pub(crate) fn field(&mut self, base: usize, index: usize, ty: Ty) -> usize {
+        self.bind(Inst::Field(base, id(index)), ty)
+    }
+    pub(crate) fn read(&mut self, base: usize, index: usize, ty: Ty) -> usize {
+        self.bind(Inst::Read(id(base), id(index)), ty)
     }
     pub(crate) fn store(&mut self, base: usize, index: usize, value: usize) -> usize {
-        self.bind(Inst::Store(id(base), id(index), id(value)))
+        self.bind(Inst::Store(id(base), id(index), id(value)), U64)
     }
 
     pub(crate) fn arguments(&mut self, args: impl ExactSizeIterator<Item = usize>) -> Args {
@@ -45,26 +55,27 @@ impl Ssa {
         at
     }
 
-    pub(crate) fn call(&mut self, id: usize, values: &[usize]) -> usize {
+    pub(crate) fn call(&mut self, id: usize, values: &[usize], ty: Ty) -> usize {
         let args = self.arguments(values.iter().copied());
-        self.bind(Inst::Call(id, args))
+        self.bind(Inst::Call(id, args), ty)
     }
 
-    pub(crate) fn literal(&mut self, words: impl IntoIterator<Item = i64>) -> usize {
+    pub(crate) fn literal(&mut self, words: impl IntoIterator<Item = i64>, ty: Ty) -> usize {
         let start = id(self.literals.len());
         self.literals.extend(words);
-        self.bind(Inst::Literal(start, id(self.literals.len())))
+        self.bind(Inst::Literal(start, id(self.literals.len())), ty)
     }
 
-    pub(super) fn begin(&mut self, arity: usize) {
+    pub(super) fn begin(&mut self) {
         self.blocks.clear();
         self.code.clear();
         self.operands.clear();
         self.literals.clear();
-        self.arity = arity;
+        self.arity = 0;
         self.copies = false;
         self.loops = 0;
-        self.values = self.arity;
+        self.types.clear();
+        self.open.clear();
         self.start(None);
     }
 
@@ -93,24 +104,27 @@ impl Ssa {
         &mut self,
         bound: usize,
         zero: usize,
-        a: usize,
-        b: Option<usize>,
+        (a, ty): (usize, Ty),
+        b: Option<(usize, Ty)>,
     ) -> (usize, usize) {
         self.loops += 1;
         let header = self.blocks.len();
-        self.current().end = edge(header, zero, a, b);
-        let index = self.values;
+        self.current().end = edge(header, zero, a, b.map(|b| b.0));
+        let index = self.value(INT);
+        self.value(ty);
+        if let Some((_, ty)) = b {
+            self.value(ty);
+        }
         self.start(Some(index));
-        self.values += 2 + usize::from(b.is_some());
-        let test = self.binary(Bin::Lt, index, bound);
+        let test = self.binary(Bin::Lt, index, bound, BOOL);
         self.start(None);
         self.blocks[header].end = End::Branch(test, header + 1, 0);
         (header, index)
     }
 
     pub(super) fn loop_end(&mut self, header: usize, index: usize, a: usize, b: Option<usize>) {
-        let one = self.bind(Inst::Num(1));
-        let next = self.binary(Bin::Add, index, one);
+        let one = self.int(1);
+        let next = self.binary(Bin::Add, index, one, INT);
         self.loop_jump(header, next, a, b);
     }
 
@@ -124,9 +138,19 @@ impl Ssa {
         self.loops -= 1;
     }
 
-    pub(super) fn bind(&mut self, inst: Inst) -> usize {
-        let value = self.values;
-        self.values += 1;
+    #[inline]
+    pub(super) fn value(&mut self, ty: Ty) -> usize {
+        let value = self.types.len();
+        if ty > LAST {
+            self.open.push(value);
+        }
+        self.types.push(ty);
+        value
+    }
+
+    #[inline]
+    pub(super) fn bind(&mut self, inst: Inst, ty: Ty) -> usize {
+        let value = self.value(ty);
         self.code.push((value, inst));
         value
     }
@@ -134,13 +158,14 @@ impl Ssa {
     pub(super) fn branch(
         &mut self,
         test: usize,
+        ty: Ty,
         mut arm: impl FnMut(&mut Self, bool) -> usize,
     ) -> usize {
         let yes = self.start(None);
         let a = arm(self, true);
         let no = self.start(None);
         let b = arm(self, false);
-        self.join(test, yes, a, no, b)
+        self.join(test, yes, a, no, b, ty)
     }
 
     pub(super) fn join_pair(
@@ -150,10 +175,11 @@ impl Ssa {
         a: (usize, usize),
         no: usize,
         b: (usize, usize),
+        types: (Ty, Ty),
     ) -> usize {
         let right = self.blocks.len() - 1;
-        let result = self.values;
-        self.values += 2;
+        let result = self.value(types.0);
+        self.value(types.1);
         let join = self.start(Some(result));
         self.blocks[yes - 1].end = End::Branch(test, yes, no);
         self.blocks[no - 1].end = End::Pair(join, a.0, a.1);
@@ -161,10 +187,17 @@ impl Ssa {
         result
     }
 
-    pub(super) fn join(&mut self, test: usize, yes: usize, a: usize, no: usize, b: usize) -> usize {
+    pub(super) fn join(
+        &mut self,
+        test: usize,
+        yes: usize,
+        a: usize,
+        no: usize,
+        b: usize,
+        ty: Ty,
+    ) -> usize {
         let right = self.blocks.len() - 1;
-        let result = self.values;
-        self.values += 1;
+        let result = self.value(ty);
         let join = self.start(Some(result));
         self.blocks[yes - 1].end = End::Branch(test, yes, no);
         self.blocks[no - 1].end = End::Jump(join, a);

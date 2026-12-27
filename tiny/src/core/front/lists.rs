@@ -2,7 +2,7 @@
 use super::{Front, Length, Length::*, Value};
 use crate::{
     Inst,
-    check::{EMPTY, LONGS, WORDS},
+    check::{EMPTY, INT, LONGS, WORDS},
 };
 
 impl Front<'_, '_> {
@@ -49,8 +49,8 @@ impl Front<'_, '_> {
     pub(super) fn bound(&mut self, v: usize) -> usize {
         match self.length(v) {
             Some(Local(n)) => n,
-            Some(Exact(n)) => self.ssa.bind(Inst::Num(n.try_into().unwrap())),
-            _ => self.ssa.bind(Inst::Length(v)),
+            Some(Exact(n)) => self.ssa.int(n.try_into().unwrap()),
+            _ => self.ssa.bind(Inst::Length(v), INT),
         }
     }
 }

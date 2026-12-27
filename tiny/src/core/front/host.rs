@@ -1,9 +1,8 @@
 //! Lower run! with an argument record and a final interpolated string.
 //! Each interpolation writes its value without allocating a string.
 use super::{EXPR_DEPTH, Front, INT, Value};
-use crate::Inst;
 use crate::check::Ty;
-use crate::check::{BOOL, F64, U64};
+use crate::check::{BOOL, F64, U64, WORDS};
 use crate::facts::Op;
 use crate::native::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT};
 use crate::standard::ty;
@@ -43,7 +42,7 @@ impl Front<'_, '_> {
         self.take(KwElse)?;
         let no = self.ssa.start(None);
         self.print_value()?;
-        self.ssa.join(test, yes, test, no, test);
+        self.ssa.join(test, yes, test, no, test, BOOL);
         Some(())
     }
 
@@ -71,7 +70,7 @@ impl Front<'_, '_> {
                         PRINT_INT
                     };
                     self.take(InterpolationEnd)?;
-                    self.ssa.call(print, &[v]);
+                    self.ssa.call(print, &[v], U64);
                 }
             }
         }
@@ -85,8 +84,8 @@ impl Front<'_, '_> {
             .parse::<u8>()
             .ok()?;
         self.end_args()?;
-        let places = self.ssa.bind(Inst::Num(i64::from(digits)));
-        self.ssa.call(PRINT_FIXED, &[v, places]);
+        let places = self.ssa.int(i64::from(digits));
+        self.ssa.call(PRINT_FIXED, &[v, places], U64);
         Some(())
     }
 
@@ -96,9 +95,9 @@ impl Front<'_, '_> {
             word[..chunk.len()].copy_from_slice(chunk);
             i64::from_le_bytes(word)
         });
-        let data = self.ssa.literal(words);
-        let len = self.ssa.bind(Inst::Num(i64::try_from(text.len()).unwrap()));
-        self.ssa.call(PRINT_TEXT, &[data, len]);
+        let data = self.ssa.literal(words, WORDS);
+        let len = self.ssa.int(i64::try_from(text.len()).unwrap());
+        self.ssa.call(PRINT_TEXT, &[data, len], U64);
     }
 
     pub(super) fn arg_nat(&mut self, next: u16) -> Option<Value> {
@@ -111,7 +110,7 @@ impl Front<'_, '_> {
         self.expect_method(ty::RESULT, Op::OkOr)?;
         let default = self.typed(INT, next)?;
         self.end_args()?;
-        Some((self.ssa.call(ARG_NAT, &[index, default]), INT))
+        Some((self.ssa.call(ARG_NAT, &[index, default], INT), INT))
     }
 
     pub(super) fn typed(&mut self, ty: Ty, next: u16) -> Option<usize> {

@@ -166,11 +166,11 @@ impl<'a> Front<'a, '_> {
         let result = match method {
             Op::Run => {
                 self.run_host()?;
-                (self.ssa.bind(Inst::Num(0)), INT)
+                (self.ssa.int(0), INT)
             }
             Op::Exit if self.kind() == Number => {
                 let n = self.take(Number)?.parse::<u8>().ok()?;
-                (self.ssa.bind(Inst::Num(n.into())), INT)
+                (self.ssa.int(n.into()), INT)
             }
             Op::Exit => {
                 (self.take(TypeIdent)? == ty::U8).then_some(())?;
@@ -212,7 +212,7 @@ impl<'a> Front<'a, '_> {
             (second, first)
         };
         let yes = self.start();
-        lower::unpack(&mut self.ssa, data.fields);
+        lower::unpack(&mut self.ssa, data);
         let (node, t) = self.arm(present, d.second(), data, true)?;
         let no = self.start();
         let (empty, u) = self.arm(absent, d.second(), data, false)?;
@@ -255,12 +255,12 @@ impl<'a> Front<'a, '_> {
                 {
                     let (v, t) = self.operand(next.checked_sub(1)?)?;
                     if self.types.root(t) == F64 {
-                        let sign = self.ssa.bind(Inst::Num(i64::MIN));
-                        return Some((self.ssa.binary(Bin::Xor, v, sign), F64));
+                        let sign = self.ssa.int(i64::MIN);
+                        return Some((self.ssa.binary(Bin::Xor, v, sign, F64), F64));
                     }
                     self.types.unify(t, INT)?;
-                    let zero = self.ssa.bind(Inst::Num(0));
-                    return Some((self.ssa.binary(Bin::Sub, zero, v), INT));
+                    let zero = self.ssa.int(0);
+                    return Some((self.ssa.binary(Bin::Sub, zero, v, INT), INT));
                 }
                 if self.take(Kind::Decimal).is_some() {
                     let n = self
@@ -269,15 +269,18 @@ impl<'a> Front<'a, '_> {
                         .text(start, self.frame.at)
                         .parse::<f64>()
                         .ok()?;
-                    (self.ssa.bind(Inst::Num(n.to_bits().cast_signed())), F64)
+                    (
+                        self.ssa.bind(Inst::Num(n.to_bits().cast_signed()), F64),
+                        F64,
+                    )
                 } else {
                     self.take(Number)?;
                     let text = self.frame.file.text(start, self.frame.at);
                     if let Some(hex) = text.strip_prefix("0x") {
                         let n = u64::from_str_radix(hex, 16).ok()?;
-                        (self.ssa.bind(Inst::Num(n.cast_signed())), U64)
+                        (self.ssa.bind(Inst::Num(n.cast_signed()), U64), U64)
                     } else {
-                        (self.ssa.bind(Inst::Num(text.parse().ok()?)), INT)
+                        (self.ssa.int(text.parse().ok()?), INT)
                     }
                 }
             }
@@ -341,10 +344,12 @@ impl<'a> Front<'a, '_> {
             let ((c, t), (d, u)) = self.split(b)?;
             let x = self.types.common(x, t)?;
             let y = self.types.common(y, u)?;
-            let v = self.ssa.join_pair(test, yes, (first, second), no, (c, d));
+            let v = self
+                .ssa
+                .join_pair(test, yes, (first, second), no, (c, d), (x, y));
             return self.pair((v, x), (v + 1, y));
         }
-        let id = self.ssa.join(test, yes, a.0, no, b.0);
+        let id = self.ssa.join(test, yes, a.0, no, b.0, ty);
         if matches!(ty, WORDS..=LONGS | crate::check::EMPTY) {
             self.join_length(id, a.0, b.0);
         }
@@ -408,7 +413,7 @@ impl<'a> Front<'a, '_> {
             Op::Get => self.arg_nat(next),
             Op::Size => {
                 self.take(RParen)?;
-                Some((self.ssa.bind(Inst::Argc), INT))
+                Some((self.ssa.bind(Inst::Argc, INT), INT))
             }
             _ => None,
         }
@@ -433,7 +438,10 @@ impl<'a> Front<'a, '_> {
                 self.expect_method(ty::STDOUT, Op::Write)?;
                 let bytes = self.typed(WORDS, next)?;
                 self.end_args()?;
-                return Some((self.ssa.call(crate::native::WRITE_BYTES, &[bytes]), INT));
+                return Some((
+                    self.ssa.call(crate::native::WRITE_BYTES, &[bytes], INT),
+                    INT,
+                ));
             }
             self.expect_method(ty::HOST, Op::Args)?;
             self.take(RParen)?;
@@ -689,12 +697,19 @@ impl<'a> Front<'a, '_> {
         if self.consumes(id) {
             self.inputs[base] = self.copy_list(self.inputs[base]);
         }
-        let v = self.ssa.call(id, &self.inputs[base..]);
+        let t = self.types.root(t);
+        let pair = if t == crate::check::PAIR {
+            Some(*self.results.get(&id)?)
+        } else {
+            None
+        };
+        let v = self
+            .ssa
+            .call(id, &self.inputs[base..], pair.map_or(t, |p| p.0));
         self.call_length(id, v);
         self.inputs.truncate(base);
-        if self.types.root(t) == crate::check::PAIR {
-            let &(x, y) = self.results.get(&id)?;
-            let w = self.ssa.bind(Inst::Second);
+        if let Some((x, y)) = pair {
+            let w = self.ssa.bind(Inst::Second, y);
             return self.pair((v, x), (w, y));
         }
         Some((v, t))
@@ -712,7 +727,10 @@ impl<'a> Front<'a, '_> {
             return self.peano_tag(tag, next);
         }
         if matches!(tag, ty::TRUE | ty::FALSE) {
-            return Some((self.ssa.bind(Inst::Num(i64::from(tag == ty::TRUE))), BOOL));
+            return Some((
+                self.ssa.bind(Inst::Num(i64::from(tag == ty::TRUE)), BOOL),
+                BOOL,
+            ));
         }
         if matches!(
             tag,
@@ -737,7 +755,7 @@ impl<'a> Front<'a, '_> {
             return match op {
                 Op::Wrap => Some((a.0, U64)),
                 Op::OfNat => Some(a),
-                Op::Round => Some((self.ssa.binary(Bin::Float, a.0, a.0), F64)),
+                Op::Round => Some((self.ssa.binary(Bin::Float, a.0, a.0, F64), F64)),
                 _ => None,
             };
         }
@@ -755,7 +773,7 @@ impl<'a> Front<'a, '_> {
         }
         let data = self.frame.file.data?;
         if tag == data.empty {
-            return Some((self.ssa.bind(Inst::Num(0)), DATA));
+            return Some((self.ssa.bind(Inst::Num(0), DATA), DATA));
         }
         (tag == data.node).then_some(())?;
         self.take(CallParen)?;
@@ -764,8 +782,8 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn wrap_byte(&mut self, (v, t): Value) -> Option<Value> {
         self.types.common(t, U64)?;
-        let mask = self.ssa.bind(Inst::Num(255));
-        Some((self.ssa.binary(Bin::And, v, mask), INT))
+        let mask = self.ssa.int(255);
+        Some((self.ssa.binary(Bin::And, v, mask, INT), INT))
     }
 
     pub(super) fn numeric_method(&mut self, (v, t): Value, next: u16) -> Option<Value> {
@@ -789,7 +807,7 @@ impl<'a> Front<'a, '_> {
         let result = match op {
             Times => return self.sequence_call((v, ty), Times, next),
             ToNat | OfNat => (v, INT),
-            Sqrt => (self.ssa.binary(Bin::Sqrt, v, v), F64),
+            Sqrt => (self.ssa.binary(Bin::Sqrt, v, v, F64), F64),
             Select => {
                 let a = self.expr(next)?;
                 self.take(Comma)?;
@@ -802,7 +820,7 @@ impl<'a> Front<'a, '_> {
                 let (b, u) = self.expr(next)?;
                 let cmp = if op == Max { Bin::Gt } else { Bin::Lt };
                 let (test, _) = self.types.binary(cmp, ty, u)?;
-                let cond = self.ssa.binary(test, v, b);
+                let cond = self.ssa.binary(test, v, b, BOOL);
                 let yes = self.start();
                 let no = self.start();
                 self.join(cond, yes, (v, t), no, (b, u))?
@@ -829,7 +847,7 @@ impl<'a> Front<'a, '_> {
                 && let Some((start, end, v)) = child
                 && self.repeat(start, end)
             {
-                self.ssa.bind(Inst::Retain(v));
+                self.ssa.bind(Inst::Retain(v), U64);
                 self.inputs.push(v);
                 continue;
             }
@@ -851,7 +869,7 @@ impl<'a> Front<'a, '_> {
         self.end_args()?;
         let args = self.ssa.arguments(self.inputs[base..].iter().copied());
         self.inputs.truncate(base);
-        let v = self.ssa.bind(Inst::Alloc(args, data.mask));
+        let v = self.ssa.bind(Inst::Alloc(args, data.mask), DATA);
         Some((v, DATA))
     }
     // Constructor arguments are pure. Share identical computed children.
@@ -955,10 +973,12 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             f.types.unify(left.1, BOOL).ok_or(())?;
             let yes = f.start();
             let (a, no, b) = if op == Bin::Or {
-                let a = (f.ssa.bind(Inst::Num(1)), BOOL);
+                let a = (f.ssa.bind(Inst::Num(1), BOOL), BOOL);
                 (a, f.start(), rhs(f)?)
             } else {
-                (rhs(f)?, f.start(), (f.ssa.bind(Inst::Num(0)), BOOL))
+                let a = rhs(f)?;
+                let no = f.start();
+                (a, no, (f.ssa.bind(Inst::Num(0), BOOL), BOOL))
             };
             return f.join(left.0, yes, a, no, b).ok_or(());
         }
@@ -967,6 +987,6 @@ impl ExpressionParser for Reader<'_, '_, '_> {
             return f.peano_binary(op, left, b).ok_or(());
         }
         let (op, ty) = f.types.binary(op, left.1, b.1).ok_or(())?;
-        Ok((f.ssa.binary(op, left.0, b.0), ty))
+        Ok((f.ssa.binary(op, left.0, b.0, ty), ty))
     }
 }

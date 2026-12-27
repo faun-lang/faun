@@ -38,7 +38,7 @@ impl Front<'_, '_> {
     }
     pub(super) fn copy_list(&mut self, v: usize) -> usize {
         self.ssa.copies = true;
-        self.ssa.call(COPY, &[v])
+        self.ssa.call(COPY, &[v], self.ssa.types[v])
     }
     // Keep the proof local. A pointer escaping to another aggregate, call
     // or join can have a hidden alias even after its own last visible use.

@@ -376,7 +376,7 @@ impl<'a> Front<'a, '_> {
         if !sig.args.iter().any(|t| variable(*t).is_some()) {
             return Some(());
         }
-        let mut origin = vec![None; self.ssa.values];
+        let mut origin = vec![None; self.ssa.types.len()];
         let mut slot = 0;
         for (&arg, ty) in args.iter().zip(sig.args) {
             if matches!(arg, Arg::Data(_)) {
@@ -421,15 +421,32 @@ impl<'a> Front<'a, '_> {
         let old = self.frame;
         let inst = &self.instances[id];
         let (file, d) = self.definition(inst.def);
-        let arity = self.args[inst.args()]
-            .iter()
-            .map(|&a| self.slots(a))
-            .sum::<usize>()
-            + self.slots(Arg::Callback(inst.def));
+        self.ssa.begin();
+        let capture = |ssa: &mut Ssa, def: DefId| {
+            if let Some(range) = self.captures.get(def.index()) {
+                for &(_, t) in &self.environment[range.clone()] {
+                    ssa.value(t);
+                }
+            }
+        };
+        for &arg in &self.args[inst.args()] {
+            match arg {
+                Arg::Data(t) => {
+                    self.ssa.value(t);
+                }
+                Arg::Pair(a, b) => {
+                    self.ssa.value(a);
+                    self.ssa.value(b);
+                }
+                Arg::Callback(def) => capture(&mut self.ssa, def),
+            }
+        }
+        capture(&mut self.ssa, inst.def);
+        let arity = self.ssa.types.len();
+        self.ssa.arity = arity;
         self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
         self.pairs.clear();
         self.bounds.clear();
-        self.ssa.begin(arity);
         let (body, ty) = self.clauses(d)?;
         let result = self.instances[id].result;
         self.types.unify(result, ty)?;
@@ -487,6 +504,10 @@ impl<'a> Front<'a, '_> {
         }
         if self.ssa.copies || self.flags != 0 {
             self.updates(id)?;
+        }
+        for &v in &self.ssa.open {
+            let ty = &mut self.ssa.types[v];
+            *ty = self.types.root(*ty);
         }
         (self.sink)(id, &self.ssa);
         self.locals.truncate(self.frame.base);

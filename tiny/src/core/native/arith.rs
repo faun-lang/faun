@@ -3,7 +3,7 @@ use super::x86::{LEA, R14, RAX, Rm};
 use super::{ARG_NAT, Bin, Code, homes::Loc};
 
 impl Bin {
-    pub(super) fn floating(self) -> bool {
+    pub(crate) fn floating(self) -> bool {
         matches!(
             self,
             Self::FCompare(_)

@@ -33,20 +33,20 @@ impl<'a> Front<'a, '_> {
         DefId::new(base)
     }
 
-    pub(super) fn cons(&mut self, x: usize, tail: usize) -> usize {
-        self.ssa.call(ARG_NAT + 18, &[x, tail])
+    pub(super) fn cons(&mut self, x: usize, tail: usize, ty: Ty) -> usize {
+        self.ssa.call(ARG_NAT + 18, &[x, tail], ty)
     }
-    pub(super) fn concat(&mut self, a: usize, b: usize) -> usize {
-        self.ssa.call(ARG_NAT + 19, &[a, b])
+    pub(super) fn concat(&mut self, a: usize, b: usize, ty: Ty) -> usize {
+        self.ssa.call(ARG_NAT + 19, &[a, b], ty)
     }
 
     pub(super) fn materialize(&mut self, v: Value) -> Value {
         if self.types.root(v.1) != RANGE {
             return v;
         }
-        let z = self.ssa.bind(Inst::Num(0));
-        let dst = self.ssa.call(ARRAY, &[z, v.0]);
-        let (header, i) = self.ssa.loop_start(v.0, z, z, None);
+        let z = self.ssa.int(0);
+        let dst = self.ssa.call(ARRAY, &[z, v.0], WORDS);
+        let (header, i) = self.ssa.loop_start(v.0, z, (z, INT), None);
         self.ssa.store(dst, i, i);
         self.ssa.loop_end(header, i, i + 1, None);
         self.bounds.insert(dst, Length::Local(v.0));
@@ -78,25 +78,25 @@ impl<'a> Front<'a, '_> {
         if let [x] = values[..]
             && let Some(tail) = tail
         {
-            return Some((self.cons(x, tail), t));
+            return Some((self.cons(x, tail, t), t));
         }
         if values.is_empty() {
             let list = tail.unwrap_or_else(|| {
-                let v = self.ssa.literal([]);
+                let v = self.ssa.literal([], EMPTY);
                 self.bounds.insert(v, Length::Exact(0));
                 v
             });
             return Some((list, t));
         }
-        let zero = self.ssa.bind(Inst::Num(0));
-        let n = self.ssa.bind(Inst::Num(values.len().try_into().ok()?));
-        let dst = self.ssa.call(ARRAY, &[zero, n]);
+        let zero = self.ssa.int(0);
+        let n = self.ssa.int(values.len().try_into().ok()?);
+        let dst = self.ssa.call(ARRAY, &[zero, n], t);
         self.bounds.insert(dst, Length::Exact(values.len()));
         for (i, x) in values.into_iter().enumerate() {
-            let at = self.ssa.bind(Inst::Num(i.try_into().ok()?));
+            let at = self.ssa.int(i.try_into().ok()?);
             self.ssa.store(dst, at, x);
         }
-        Some((tail.map_or(dst, |v| self.concat(dst, v)), t))
+        Some((tail.map_or(dst, |v| self.concat(dst, v, t)), t))
     }
 }
 
@@ -162,7 +162,7 @@ impl Front<'_, '_> {
                     fields.push((v, ty, list, head, tail));
                 }
                 self.take(RBracket)?;
-                (self.ssa.bind(Inst::Length(v)), more)
+                (self.ssa.bind(Inst::Length(v), INT), more)
             } else if t == BOOL {
                 let tag = self.take(TypeIdent)?;
                 matches!(tag, ty::TRUE | ty::FALSE).then_some(())?;
@@ -174,8 +174,8 @@ impl Front<'_, '_> {
                 } else {
                     (self.take(TypeIdent)? == ty::SUCC).then_some(())?;
                     self.take(CallParen)?;
-                    let one = self.ssa.bind(Inst::Num(1));
-                    let n = self.ssa.binary(Bin::Sub, v, one);
+                    let one = self.ssa.int(1);
+                    let n = self.ssa.binary(Bin::Sub, v, one, INT);
                     self.pattern((n, INT))?;
                     self.end_args()?;
                     (v, true)
@@ -191,10 +191,10 @@ impl Front<'_, '_> {
             ]
             .get(i)?;
             covered &= if nonempty { mask } else { !mask };
-            let zero = self.ssa.bind(Inst::Num(0));
+            let zero = self.ssa.int(0);
             let cmp = if nonempty { Bin::Ne } else { Bin::Eq };
-            let ok = self.ssa.binary(cmp, x, zero);
-            test = Some(test.map_or(ok, |a| self.ssa.binary(Bin::And, a, ok)));
+            let ok = self.ssa.binary(cmp, x, zero, BOOL);
+            test = Some(test.map_or(ok, |a| self.ssa.binary(Bin::And, a, ok, BOOL)));
         }
         self.end_args()?;
         if covered == 0 {
@@ -207,12 +207,12 @@ impl Front<'_, '_> {
         };
         for (v, t, list, head, tail) in fields {
             if head != "_" {
-                let zero = self.ssa.bind(Inst::Num(0));
-                let x = self.ssa.read(v, zero);
+                let zero = self.ssa.int(0);
+                let x = self.ssa.read(v, zero, t);
                 self.locals.push((head, Arg::Data(t), x));
             }
             if tail != "_" {
-                let xs = self.ssa.call(ARG_NAT + 20, &[v]);
+                let xs = self.ssa.call(ARG_NAT + 20, &[v], list);
                 self.locals.push((tail, Arg::Data(list), xs));
             }
         }

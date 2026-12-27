@@ -2,6 +2,7 @@
 //! reader needs only its previous result and the current depth.
 
 use super::{Data, Front};
+use crate::check::{BOOL, DATA, INT};
 use crate::{Bin, End, Inst, Ssa, lower::unpack, wide};
 use Bin::{Add, Eq, Mul, Sub};
 use Inst::{Alloc, Argc, Binary, Call, Field, Num};
@@ -80,7 +81,7 @@ impl Ssa {
     // An unused local can still fail or diverge. Summaries must account
     // for every instruction except the fields unpacked by a pattern.
     fn complete(&self) -> bool {
-        if self.values > 64 {
+        if self.types.len() > 64 {
             return false;
         }
         let mut used = 0u64;
@@ -117,16 +118,16 @@ impl Ssa {
     }
 
     fn levels(&mut self, n: usize, width: u32, a: i64, b: i64) -> usize {
-        let zero = self.bind(Num(0));
-        let (header, i) = self.loop_start(n, zero, zero, None);
+        let zero = self.int(0);
+        let (header, i) = self.loop_start(n, zero, (zero, INT), None);
         let acc = i + 1;
-        let k = self.bind(Num(i64::from(width)));
-        let sub = self.binary(Mul, acc, k);
-        let weight = self.bind(Num(a));
-        let term = self.binary(Mul, i, weight);
-        let c = self.bind(Num(a.wrapping_add(b)));
-        let here = self.binary(Add, term, c);
-        let total = self.binary(Add, sub, here);
+        let k = self.int(i64::from(width));
+        let sub = self.binary(Mul, acc, k, INT);
+        let weight = self.int(a);
+        let term = self.binary(Mul, i, weight, INT);
+        let c = self.int(a.wrapping_add(b));
+        let here = self.binary(Add, term, c, INT);
+        let total = self.binary(Add, sub, here, INT);
         self.loop_end(header, i, total, None);
         acc
     }
@@ -152,7 +153,7 @@ impl Front<'_, '_> {
             return self.compose(body, &mut 64);
         }
         if let Some((empty, node)) = s.case(body) {
-            if arity == 1 && self.types.root(self.instances[id].result) != super::INT {
+            if arity == 1 && self.types.root(self.instances[id].result) != INT {
                 return None;
             }
             return case(s, data, id, arity, empty, node);
@@ -252,26 +253,29 @@ impl Front<'_, '_> {
             0b110 => (2, 3, 1),
             _ => return None,
         };
-        s.begin(1);
-        Some(s.branch(0, |s, present| {
+        s.begin();
+        s.arity = 1;
+        s.value(DATA);
+        Some(s.branch(0, INT, |s, present| {
             if !present {
-                return s.bind(Num(0));
+                return s.int(0);
             }
-            unpack(s, data.fields);
-            let same = s.binary(Eq, left, right);
-            let a = s.call(id, &[left]);
+            unpack(s, data);
+            let same = s.binary(Eq, left, right, BOOL);
+            let a = s.call(id, &[left], INT);
             let b = s.branch(
                 same,
-                |s, equal| if equal { a } else { s.call(id, &[right]) },
+                INT,
+                |s, equal| if equal { a } else { s.call(id, &[right], INT) },
             );
-            let mut sum = s.binary(Add, a, b);
+            let mut sum = s.binary(Add, a, b, INT);
             if weight != 0 {
-                let w = s.bind(Num(weight));
-                let term = s.binary(Mul, label, w);
-                sum = s.binary(Add, sum, term);
+                let w = s.int(weight);
+                let term = s.binary(Mul, label, w, INT);
+                sum = s.binary(Add, sum, term, INT);
             }
-            let c = s.bind(Num(bias));
-            s.binary(Add, sum, c)
+            let c = s.int(bias);
+            s.binary(Add, sum, c, INT)
         }))
     }
 
@@ -322,16 +326,16 @@ impl Front<'_, '_> {
                 slow.push(item);
                 false
             });
-            let zero = s.bind(Num(0));
-            let p = s.binary(Bin::Ge, yes, zero);
-            let q = s.binary(Bin::Ge, no, zero);
-            let ok = s.binary(Bin::And, p, q);
-            return Some(s.branch(ok, |s, fast| {
+            let zero = s.int(0);
+            let p = s.binary(Bin::Ge, yes, zero, BOOL);
+            let q = s.binary(Bin::Ge, no, zero, BOOL);
+            let ok = s.binary(Bin::And, p, q, BOOL);
+            return Some(s.branch(ok, INT, |s, fast| {
                 if !fast {
                     s.code.extend_from_slice(&slow);
                     return body;
                 }
-                let depth = s.branch(test, |_, first| if first { yes } else { no });
+                let depth = s.branch(test, INT, |_, first| if first { yes } else { no });
                 s.levels(depth, width, a, b)
             }));
         }
@@ -353,18 +357,18 @@ impl Front<'_, '_> {
                 let first = inputs[1];
                 let s = &mut self.ssa;
                 s.code.truncate(at);
-                s.values = input;
-                let one = s.bind(Num(1));
-                let last = s.binary(Sub, n, one);
-                let stride = s.bind(Num(step));
-                let delta = s.binary(Mul, last, stride);
-                return Some(s.binary(Add, first, delta));
+                s.types.truncate(input);
+                let one = s.int(1);
+                let last = s.binary(Sub, n, one, INT);
+                let stride = s.int(step);
+                let delta = s.binary(Mul, last, stride, INT);
+                return Some(s.binary(Add, first, delta, INT));
             }
             _ => return None,
         };
         let s = &mut self.ssa;
         s.code.truncate(at);
-        s.values = input;
+        s.types.truncate(input);
         Some(s.levels(n, width, a, b))
     }
 }
