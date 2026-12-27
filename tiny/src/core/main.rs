@@ -270,12 +270,19 @@ fn checked(
 ) -> Result<Module, String> {
     for file in files {
         let Some(path) = file.unchecked else { continue };
-        let skipped = match &result {
-            Ok((_, heads)) => heads[file.base..file.base + file.defs.len()].contains(&0),
-            Err(_) => true,
+        let heads = match &result {
+            Ok((_, heads)) => &heads[file.base..file.base + file.defs.len()],
+            Err(_) => &[],
         };
-        if skipped {
-            faun_syntax::parse_batches(file.source, &file.tokens, |_| {})
+        if heads.is_empty() || heads.contains(&0) {
+            // Each end is the start of the next definition, including its signature.
+            let mut start = 0;
+            let checked = file.defs.iter().zip(heads).filter_map(|(def, &head)| {
+                let range = start..def.end();
+                start = range.end;
+                (head != 0).then_some(range)
+            });
+            faun_syntax::parse_remaining(file.source, &file.tokens, checked, |_| {})
                 .map_err(|errors| modules::diagnostic(path, &errors))?;
         }
     }
