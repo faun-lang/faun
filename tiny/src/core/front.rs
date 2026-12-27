@@ -13,12 +13,15 @@ mod update;
 
 use super::check::{BOOL, DATA, INT, LAST, PAIR, Types};
 use super::index::{Def, DefId, Index, Type};
-use super::{Bin, Repr, Ssa};
-use crate::{check::Ty, wide};
+use crate::{
+    builder::Builder,
+    check::Ty,
+    ssa::{Ssa, Val, narrow, wide},
+};
 pub(crate) use data::Data;
 use rustc_hash::FxHashMap;
 
-type Value = (usize, Ty); // value and type
+type Value = (Val, Ty); // the number of a pair or tuple indexes `pairs`
 type Sink<'s> = &'s mut dyn FnMut(usize, &Ssa);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,7 +35,7 @@ enum Arg {
 enum Length {
     Exact(usize),
     Parameter(usize),
-    Local(usize),
+    Local(Val),
 }
 
 const EXPR_DEPTH: u16 = 512;
@@ -83,9 +86,9 @@ impl<'a> Frame<'a> {
 struct Front<'a, 's> {
     files: &'a [Index<'a>],
     frame: Frame<'a>,
-    inputs: Vec<usize>,
+    inputs: Vec<Val>,
     spill: Vec<Arg>,
-    locals: Vec<(&'a str, Arg, usize)>,
+    locals: Vec<(&'a str, Arg, Val)>,
     types: Types,
     library: &'a patterns::Library,
     loaded: Vec<(&'static crate::standard::Entry, &'a Index<'a>)>,
@@ -105,10 +108,10 @@ struct Front<'a, 's> {
     environment: Vec<(&'a str, Arg)>,
     pairs: Vec<(Value, Value)>,
     results: FxHashMap<usize, (Ty, Ty)>,
-    bounds: FxHashMap<usize, Length>, // numeric list SSA value to its length
+    bounds: FxHashMap<Val, Length>, // numeric list SSA value to its length
     lengths: Vec<Option<Length>>,
-    ssa: Ssa,
-    deferred: Vec<(usize, Ssa)>,
+    ssa: Builder,
+    deferred: Vec<(usize, Builder)>,
     sink: Sink<'s>,
 }
 
@@ -148,7 +151,7 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         results: FxHashMap::default(),
         bounds: FxHashMap::default(),
         lengths: vec![],
-        ssa: Ssa::default(),
+        ssa: Builder::default(),
         deferred: vec![],
         sink,
     };
@@ -165,24 +168,6 @@ pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, Str
         }
     }
     Ok(p.heads)
-}
-
-impl Ssa {
-    // A queued callee can settle a type after its caller finishes.
-    fn resolve(&mut self, types: &mut Types, done: bool) -> bool {
-        while let Some(&(v, t)) = self.open.last() {
-            let slot = &mut self.repr[wide(v)];
-            if *slot == Repr::PENDING {
-                *slot = match types.root(t) {
-                    ty @ ..=LAST => Repr::of(ty),
-                    _ if done => Repr::NEVER,
-                    _ => return false,
-                };
-            }
-            self.open.pop();
-        }
-        true
-    }
 }
 
 impl<'a> Front<'a, '_> {
@@ -204,7 +189,7 @@ impl<'a> Front<'a, '_> {
 
     fn run(&mut self, entry: DefId) -> Option<()> {
         self.instance(entry, &[])?;
-        let mut spare = Ssa::default();
+        let mut spare = Builder::default();
         let mut id = 0;
         while id < self.instances.len() {
             if self.instances[id].state & STARTED == 0 {
@@ -219,9 +204,9 @@ impl<'a> Front<'a, '_> {
                         }
                     }
                     while let Some((id, body)) = self.deferred.last_mut()
-                        && body.resolve(&mut self.types, false)
+                        && let Some(ssa) = body.resolve(|t| self.types.root(t), false)
                     {
-                        (self.sink)(*id, body);
+                        (self.sink)(*id, ssa);
                         spare = self.deferred.pop().unwrap().1;
                     }
                 }
@@ -230,8 +215,9 @@ impl<'a> Front<'a, '_> {
         }
         self.types.finish()?;
         for (id, mut body) in self.deferred.drain(..) {
-            body.resolve(&mut self.types, true);
-            (self.sink)(id, &body);
+            if let Some(ssa) = body.resolve(|t| self.types.root(t), true) {
+                (self.sink)(id, ssa);
+            }
         }
         Some(())
     }
@@ -261,7 +247,7 @@ impl<'a> Front<'a, '_> {
         }
     }
 
-    fn recursive(&mut self, args: &[Arg]) -> Option<Value> {
+    fn recursive(&mut self, args: &[Arg]) -> Option<(usize, Ty)> {
         let id = self.frame.id;
         let current = &self.instances[id];
         let prior = &self.args[current.args()];
@@ -281,7 +267,7 @@ impl<'a> Front<'a, '_> {
 
     // The common case is one instance per definition. Only additional
     // specializations need a hash table keyed by types and callback targets.
-    fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<Value> {
+    fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
         let id = self.instances.len();
         if let Some(first) = self.heads[def.index()].checked_sub(1) {
             let first = wide(first);
@@ -325,12 +311,12 @@ impl<'a> Front<'a, '_> {
                 return self.types.fail("too many unresolved specializations");
             }
         } else {
-            self.heads[def.index()] = (id + 1).try_into().ok()?;
+            self.heads[def.index()] = narrow(id + 1);
         }
         self.register(id, def, args)
     }
 
-    fn register(&mut self, id: usize, def: DefId, args: &[Arg]) -> Option<Value> {
+    fn register(&mut self, id: usize, def: DefId, args: &[Arg]) -> Option<(usize, Ty)> {
         let (file, d) = self.definition(def);
         if d.arity() != args.len() + usize::from(id == 0) {
             return self.types.fail(format!(
@@ -343,7 +329,7 @@ impl<'a> Front<'a, '_> {
         self.args.extend_from_slice(args);
         self.instances.push(Instance {
             def,
-            start: start.try_into().ok()?,
+            start: narrow(start),
             count: args.len().try_into().ok()?,
             result,
             state: if args.len() > 1 && d.signature == 0 && self.data.is_none() {
@@ -433,10 +419,10 @@ impl<'a> Front<'a, '_> {
     fn check_callbacks(
         &mut self,
         id: usize,
-        body: usize,
+        body: Val,
         sig: super::index::Signature<'_>,
     ) -> Option<()> {
-        use crate::Inst;
+        use crate::ssa::{End, Inst};
         fn variable(ty: Type) -> Option<u16> {
             let Type::Variable(name, _) = ty else {
                 return None;
@@ -447,7 +433,8 @@ impl<'a> Front<'a, '_> {
         if !sig.args.iter().any(|t| variable(*t).is_some()) {
             return Some(());
         }
-        let mut origin = vec![None; self.ssa.repr.len()];
+        let ssa = self.ssa.ssa();
+        let mut origin = vec![None; ssa.repr.len()];
         let mut slot = 0;
         for (&arg, ty) in args.iter().zip(sig.args) {
             if matches!(arg, Arg::Data(_)) {
@@ -455,29 +442,32 @@ impl<'a> Front<'a, '_> {
             }
             slot += self.slots(arg);
         }
-        for (i, block) in self.ssa.blocks.iter().enumerate() {
-            for (v, inst) in &self.ssa.code[block.range()] {
+        for (i, block) in ssa.blocks.iter().enumerate() {
+            for &(v, inst) in &ssa.code[block.range()] {
                 if let Inst::Read(list, _) = inst {
-                    origin[*v] = origin[wide(*list)];
+                    origin[v.index()] = origin[list.index()];
                 }
                 if let Inst::Call(callee, values) = inst
-                    && let Some(f) = self.instances.get(*callee)
+                    && let Some(f) = self.instances.get(callee.index())
                     && let Some(p) = args.iter().position(|&a| a == Arg::Callback(f.def))
                     && let Type::Callback(start, n) = sig.args[p]
                 {
                     let (params, output) = sig.callback(start, n);
-                    for (&x, ty) in values.get(&self.ssa.operands).iter().zip(params) {
-                        if origin[x] != variable(*ty) {
+                    for (x, ty) in ssa.args(values).iter().zip(params) {
+                        if origin[x.index()] != variable(*ty) {
                             return self.types.fail("wrong generic callback argument");
                         }
                     }
-                    origin[*v] = variable(output);
+                    origin[v.index()] = variable(output);
                 }
             }
-            if let crate::End::Jump(join, value) = block.end {
-                let param = self.ssa.blocks[join].param?;
+            if let End::Jump(join, args) = block.end
+                && let &[value] = ssa.args(args)
+            {
+                let param = wide(ssa.blocks[join.index()].params.start);
+                let value = value.index();
                 // The second arm ends immediately before its join.
-                origin[param] = if join == i + 1 && origin[param] != origin[value] {
+                origin[param] = if join.index() == i + 1 && origin[param] != origin[value] {
                     None
                 } else {
                     origin[value]
@@ -486,7 +476,7 @@ impl<'a> Front<'a, '_> {
         }
         if let Type::Variable(name, false) = sig.result
             && !self.definition(self.instances[id].def).1.matched
-            && origin[body] != Some(name)
+            && origin[body.index()] != Some(name)
         {
             return self.types.fail("wrong generic callback result");
         }
@@ -527,20 +517,19 @@ impl<'a> Front<'a, '_> {
         let old = self.frame;
         let inst = &self.instances[id];
         let (file, d) = self.definition(inst.def);
-        self.ssa.begin();
+        let constant =
+            d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
+        self.ssa.begin(constant);
         let def = inst.def;
         for i in inst.args() {
             self.parameter(self.args[i]);
         }
         self.capture_parameters(def);
-        let arity = self.ssa.repr.len();
-        self.ssa.arity = arity;
+        let arity = self.ssa.entry();
         self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
         self.pairs.clear();
         self.bounds.clear();
         let pending = std::mem::take(&mut self.pending);
-        self.ssa.constant =
-            d.arity() == 0 && file.tokens[d.start() + 1].kind == faun_syntax::lex::Kind::Eq;
         let (body, ty) = self.clauses(d)?;
         if self.types.root(ty) == crate::check::TUPLE {
             return None;
@@ -552,13 +541,12 @@ impl<'a> Front<'a, '_> {
             .data
             .filter(|_| d.second() != 0)
             .map(|t| (t.mask, t.fields));
-        let end = if let Some(((a, _), (b, _))) = self.split((body, ty)) {
+        if let Some(((a, _), (b, _))) = self.split((body, ty)) {
             self.hint(id, (body, ty))?;
-            crate::End::ReturnPair(a, b)
+            self.ssa.finish([a, b]);
         } else {
-            crate::End::Return(body)
-        };
-        self.ssa.finish(end);
+            self.ssa.finish([body]);
+        }
         if d.signature != 0
             && self.args[self.instances[id].args()]
                 .iter()
@@ -568,17 +556,17 @@ impl<'a> Front<'a, '_> {
         }
         self.summarize_length(id, (body, ty));
         if owned != 0 {
-            crate::lower::owned::insert(&mut self.ssa, owned, pattern);
+            self.ssa.count_references(owned, pattern);
         }
         if self.ssa.copies || self.flags != 0 {
             self.updates(id)?;
         }
-        if !self.pending && !self.ssa.constant {
+        if !self.pending && !constant {
             self.instances[id].state |= READY;
         }
         self.pending = pending;
-        if self.ssa.resolve(&mut self.types, false) {
-            (self.sink)(id, &self.ssa);
+        if let Some(ssa) = self.ssa.resolve(|t| self.types.root(t), false) {
+            (self.sink)(id, ssa);
         } else {
             self.deferred.push((id, std::mem::take(&mut self.ssa)));
         }

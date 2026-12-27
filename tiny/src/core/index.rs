@@ -2,7 +2,7 @@
 mod signature;
 
 pub(crate) use crate::front::Data;
-use crate::{check::Ty, wide};
+use crate::{check::Ty, ssa::narrow, wide};
 use faun_syntax::lex::Kind::{
     Arrow, Bar, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
     LBracket, Number, RBrace, RBracket, RParen, TypeIdent, Wild,
@@ -128,7 +128,7 @@ pub(crate) fn index<'a>(
                 parameters = true;
                 active.push((depth, lambdas.len()));
                 lambdas.push(Def {
-                    start: i.try_into().ok()?,
+                    start: narrow(i),
                     arity: 1,
                     ..Def::default()
                 });
@@ -209,7 +209,7 @@ fn head(tokens: &[Token], guard: bool) -> Option<Def> {
                 }
                 (tokens[i + 1].kind != RParen).then_some(())?;
                 return matches!(tokens[start].kind, Ident | EffectIdent).then_some(Def {
-                    start: start.try_into().ok()?,
+                    start: narrow(start),
                     arity,
                     ..Def::default()
                 });

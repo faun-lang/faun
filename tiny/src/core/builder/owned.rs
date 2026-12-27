@@ -1,9 +1,9 @@
 //! Parameters and unpacked fields can have multiple uses. Every other
 //! pointer goes straight to a constructor, a call, a join or the caller.
 
-use super::{End, Inst, Ssa, id, wide};
+use super::{End, Inst, Ssa, Val, narrow, wide};
 
-type Edits = Vec<(usize, Inst)>;
+pub(super) type Edits = Vec<(usize, Inst)>;
 
 #[derive(Clone, Copy, Default)]
 struct Plan {
@@ -12,9 +12,9 @@ struct Plan {
     start: usize,
 }
 
-pub(crate) fn insert(ssa: &mut Ssa, params: u64, pattern: Option<(u8, u8)>) {
+pub(super) fn insert(ssa: &mut Ssa, edits: &mut Edits, params: u64, pattern: Option<(u8, u8)>) {
     let params = u128::from(params);
-    let children = pattern.map_or(0, |(mask, _)| u128::from(mask) << ssa.arity);
+    let children = pattern.map_or(0, |(mask, _)| u128::from(mask) << ssa.arity());
     let owned = params | children;
     let mut local = [Plan::default(); 8];
     let mut spill;
@@ -24,43 +24,45 @@ pub(crate) fn insert(ssa: &mut Ssa, params: u64, pattern: Option<(u8, u8)>) {
         spill = vec![Plan::default(); ssa.blocks.len()];
         &mut spill[..]
     };
-    let edits = &mut ssa.edits;
     for (i, block) in ssa.blocks.iter().enumerate().rev() {
         plan[i].start = edits.len();
         let mut needed = match block.end {
             End::Branch(_, yes, no) => {
-                let (a, b) = (plan[yes].live, plan[no].live);
+                let (a, b) = (plan[yes.index()].live, plan[no.index()].live);
                 let null = u128::from(i == 0 && pattern.is_some());
-                plan[yes].dead = b & !a;
-                plan[no].dead = a & !b & !null;
+                plan[yes.index()].dead = b & !a;
+                plan[no.index()].dead = a & !b & !null;
                 a | b
             }
-            End::Return(v) => bit(v, owned),
-            End::ReturnPair(..) => 0, // pair fields cannot own recursive values
-            End::Pair(to, ..) if to > i => plan[to].live,
-            End::Jump(next, v) => {
-                let mut needed = plan[next].live;
-                consume(edits, wide(block.code.end), &mut needed, owned, &[v]);
+            // The fields of a pair cannot own recursive values.
+            End::Return(args) => ssa.args(args).iter().fold(0, |b, &v| b | bit(v, owned)),
+            End::Jump(to, args) if to.index() > i => {
+                let mut needed = plan[to.index()].live;
+                consume(
+                    edits,
+                    wide(block.code.end),
+                    &mut needed,
+                    owned,
+                    ssa.args(args),
+                );
                 needed
             }
-            End::Pair(header, ..) | End::Triple(header, ..) => {
-                // A fold cannot capture owners. Both edges into its header
-                // carry the owners needed after the loop.
-                let End::Branch(_, _, done) = ssa.blocks[header].end else {
-                    unreachable!()
-                };
-                plan[done].live
-            }
+            // A fold cannot capture owners. The edge back to its header
+            // carries the owners needed after the loop.
+            End::Jump(header, _) => match ssa.blocks[header.index()].end {
+                End::Branch(_, _, done) => plan[done.index()].live,
+                _ => unreachable!(),
+            },
         };
         for j in block.range().rev() {
-            match &ssa.code[j].1 {
-                Inst::Alloc(args, _) | Inst::Call(_, args) => {
-                    consume(edits, j, &mut needed, owned, args.get(&ssa.operands))
+            match ssa.code[j].1 {
+                Inst::Alloc(args, _) | Inst::Call(_, args) | Inst::Host(_, args) => {
+                    consume(edits, j, &mut needed, owned, ssa.args(args));
                 }
                 Inst::Recycle(base) => {
                     // Recycling transfers the node's references to its fields.
                     release(edits, j + 1, children & !needed);
-                    consume(edits, j, &mut needed, owned, &[*base]);
+                    consume(edits, j, &mut needed, owned, &[base]);
                     needed &= !children;
                 }
                 _ => (),
@@ -80,21 +82,21 @@ pub(crate) fn insert(ssa: &mut Ssa, params: u64, pattern: Option<(u8, u8)>) {
         while edits.len() > p.start {
             let (at, inst) = edits.pop().unwrap();
             ssa.code.extend_from_within(from..at);
-            ssa.code.push((usize::MAX, inst));
+            ssa.code.push((Val::NONE, inst));
             from = at;
         }
         ssa.code.extend_from_within(from..wide(block.code.end));
-        block.code = id(first)..id(ssa.code.len());
+        block.code = narrow(first)..narrow(ssa.code.len());
     }
 }
 
-const fn bit(value: usize, owned: u128) -> u128 {
+fn bit(value: Val, owned: u128) -> u128 {
+    let value = value.index();
     if value < 128 { (1 << value) & owned } else { 0 }
 }
 
 // The final use on each path takes the reference. Earlier uses need a copy.
-fn consume(edits: &mut Edits, at: usize, live: &mut u128, owned: u128, args: &[usize]) {
-    let first = edits.len();
+fn consume(edits: &mut Edits, at: usize, live: &mut u128, owned: u128, args: &[Val]) {
     for &value in args {
         let mask = bit(value, owned);
         if *live & mask != 0 {
@@ -102,12 +104,11 @@ fn consume(edits: &mut Edits, at: usize, live: &mut u128, owned: u128, args: &[u
         }
         *live |= mask;
     }
-    edits[first..].reverse();
 }
 
 fn release(edits: &mut Edits, at: usize, mut dead: u128) {
     while dead != 0 {
-        let value = usize::try_from(dead.trailing_zeros()).unwrap();
+        let value = Val::new(wide(dead.trailing_zeros()));
         edits.push((at, Inst::Release(value)));
         dead &= dead - 1;
     }

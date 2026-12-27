@@ -1,5 +1,5 @@
 //! Scalar and recursive type constraints for a compilation.
-use super::{Bin, wide};
+use super::ssa::{Bin, wide};
 
 pub(crate) type Ty = u32;
 

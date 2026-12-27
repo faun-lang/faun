@@ -1,15 +1,14 @@
 use super::{
-    Arg, BOOL, Bin, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, READY, STARTED, Value,
+    Arg, BOOL, DATA, Data, Def, DefId, EXPR_DEPTH, FORWARD, Front, INT, READY, STARTED, Value,
 };
 use crate::standard::ty;
 use crate::{
-    Inst,
     check::{
         F64, FLAGS, NAT, RANGE, RECORDS, STATUS, TEXT, TEXTS, TRY_NAT, TRY_WORDS, Ty, U32, U64,
         WORDS,
     },
     facts::Op,
-    lower, wide,
+    ssa::{Bin, BlockId, Host, Inst, Val, wide},
 };
 use faun_syntax::lex::Kind::{
     self, Arrow, Bar, CallParen, Comma, Dot, EffectIdent, Ident, KwElse, KwIf, KwThen, LBracket,
@@ -42,10 +41,10 @@ impl<'a> Front<'a, '_> {
             self.frame.at -= 1;
             if let Some((env, slots)) = self.captures.get(self.instances[self.frame.id].def.index())
             {
-                let mut slot = self.frame.arity - wide(*slots);
+                let mut slot = Val::new(self.frame.arity - wide(*slots));
                 for &(name, arg) in &self.environment[wide(env.start)..wide(env.end)] {
                     self.locals.push((name, arg, slot));
-                    slot += self.slots(arg);
+                    slot = slot + self.slots(arg);
                 }
             }
             self.frame.outer = self.locals.len();
@@ -107,17 +106,17 @@ impl<'a> Front<'a, '_> {
 
     fn params(&mut self, start: usize) -> Option<()> {
         let id = self.frame.id;
-        let mut slot = start;
+        let mut slot = Val::new(start);
         let range = self.instances[id].args();
         for i in start..range.len() {
             let arg = self.args[range.start + i];
             self.local(i, arg, slot)?;
-            slot += self.slots(arg);
+            slot = slot + self.slots(arg);
         }
         Some(())
     }
 
-    pub(super) fn local(&mut self, i: usize, arg: Arg, slot: usize) -> Option<()> {
+    pub(super) fn local(&mut self, i: usize, arg: Arg, slot: Val) -> Option<()> {
         if i > 0 {
             self.take(Comma)?;
         }
@@ -265,11 +264,11 @@ impl<'a> Front<'a, '_> {
             (second, first)
         };
         let yes = self.start();
-        lower::unpack(&mut self.ssa, data);
+        self.ssa.unpack(data);
         let (node, t) = self.arm(present, d.second(), data, true)?;
         let no = self.start();
         let (empty, u) = self.arm(absent, d.second(), data, false)?;
-        self.join(0, yes, (node, t), no, (empty, u))
+        self.join(Val::new(0), yes, (node, t), no, (empty, u))
     }
 
     fn arm(
@@ -287,7 +286,7 @@ impl<'a> Front<'a, '_> {
             if node {
                 self.take(CallParen)?;
                 for i in 0..usize::from(data.fields) {
-                    self.local(i, Arg::Data(data.field(i)), self.frame.arity + i)?;
+                    self.local(i, Arg::Data(data.field(i)), Val::new(self.frame.arity + i))?;
                 }
                 self.end_args()?;
             }
@@ -397,16 +396,16 @@ impl<'a> Front<'a, '_> {
         Some(v)
     }
 
-    fn start(&mut self) -> usize {
-        self.ssa.start(None)
+    fn start(&mut self) -> BlockId {
+        self.ssa.start()
     }
 
     pub(super) fn join(
         &mut self,
-        test: usize,
-        yes: usize,
+        test: Val,
+        yes: BlockId,
         a: Value,
-        no: usize,
+        no: BlockId,
         b: Value,
     ) -> Option<Value> {
         let ty = self.types.common(a.1, b.1)?;
@@ -418,10 +417,10 @@ impl<'a> Front<'a, '_> {
             let y = self.types.common(y, u)?;
             let v = self
                 .ssa
-                .join_pair(test, yes, (first, second), no, (c, d), (x, y));
+                .join(test, (yes, [first, second]), (no, [c, d]), [x, y]);
             return self.pair((v, x), (v + 1, y));
         }
-        let id = self.ssa.join(test, yes, a.0, no, b.0, ty);
+        let id = self.ssa.join(test, (yes, [a.0]), (no, [b.0]), [ty]);
         if matches!(ty, WORDS..=RECORDS | crate::check::EMPTY) {
             self.join_length(id, a.0, b.0);
         }
@@ -470,7 +469,7 @@ impl<'a> Front<'a, '_> {
         self.join(test, yes, a, no, b)
     }
 
-    pub(super) fn lookup(&mut self, name: &str) -> Option<(Arg, usize)> {
+    pub(super) fn lookup(&mut self, name: &str) -> Option<(Arg, Val)> {
         if self.frame.host == Some(name) {
             return None;
         }
@@ -480,7 +479,7 @@ impl<'a> Front<'a, '_> {
         let def = *self.frame.file.names.get(name)?;
         let (file, d) = self.definition(def);
         if d.arity() != 0 {
-            return Some((Arg::Callback(def), 0));
+            return Some((Arg::Callback(def), Val::NONE));
         }
         let value = d.start() + 2;
         (file.tokens[value - 1].kind == Kind::Eq).then_some(())?;
@@ -516,7 +515,7 @@ impl<'a> Front<'a, '_> {
         Some((Arg::Data(ty), v))
     }
 
-    fn binding(&self, name: &str) -> Option<(Arg, usize)> {
+    fn binding(&self, name: &str) -> Option<(Arg, Val)> {
         let &(_, arg, v) = self.locals[self.frame.base..]
             .iter()
             .rev()
@@ -575,10 +574,7 @@ impl<'a> Front<'a, '_> {
                 self.expect_method(ty::STDOUT, Op::Write)?;
                 let bytes = self.typed(WORDS, next)?;
                 self.end_args()?;
-                return Some((
-                    self.ssa.call(crate::native::WRITE_BYTES, &[bytes], INT),
-                    INT,
-                ));
+                return Some((self.ssa.host(Host::WriteBytes, &[bytes], INT), INT));
             }
             self.expect_method(ty::HOST, Op::Args)?;
             self.take(RParen)?;
@@ -608,7 +604,11 @@ impl<'a> Front<'a, '_> {
         }
     }
 
-    fn local_value(&mut self, t: Ty, v: usize) -> Option<Value> {
+    fn push_slots(&mut self, first: Val, count: usize) {
+        self.inputs.extend((0..count).map(|i| first + i));
+    }
+
+    fn local_value(&mut self, t: Ty, v: Val) -> Option<Value> {
         let ty = self.types.root(t);
         if self.data.is_some() && self.ssa.loops != 0 && (ty == DATA || ty > crate::check::LAST) {
             return self
@@ -616,7 +616,7 @@ impl<'a> Front<'a, '_> {
                 .fail("cannot capture an owned value in a list callback");
         }
         if ty == FLAGS {
-            self.flags |= 1u128.checked_shl(u32::try_from(v).ok()?)?;
+            self.flags |= 1u128.checked_shl(u32::try_from(v.index()).ok()?)?;
         }
         Some((v, t))
     }
@@ -653,7 +653,7 @@ impl<'a> Front<'a, '_> {
                     arg = Arg::Data(self.types.root(t));
                 }
                 self.environment.push((name, arg));
-                self.inputs.extend(v..v + self.slots(arg));
+                self.push_slots(v, self.slots(arg));
             }
         }
         if start < self.environment.len() {
@@ -709,7 +709,7 @@ impl<'a> Front<'a, '_> {
                 let (arg, slot) = self.lookup(f.file.tokens[f.at].text(f.file.source))?;
                 self.frame.at += 1;
                 let Arg::Data(t) = arg else {
-                    self.inputs.extend(slot..slot + self.slots(arg));
+                    self.push_slots(slot, self.slots(arg));
                     return Some(arg);
                 };
                 self.local_value(t, slot)?
@@ -861,7 +861,7 @@ impl<'a> Front<'a, '_> {
                 .iter()
                 .rev()
                 .find(|p| p.1 == callback)?;
-            self.inputs.extend(slot..slot + count);
+            self.push_slots(slot, count);
         }
         self.call_bound(id, t, base)
     }
@@ -940,7 +940,7 @@ impl<'a> Front<'a, '_> {
             self.end_args()?;
             if op == Op::Hex {
                 self.types.common(a.1, WORDS)?;
-                return Some((self.ssa.call(crate::native::HEX_TEXT, &[a.0], TEXT), TEXT));
+                return Some((self.ssa.host(Host::HexText, &[a.0], TEXT), TEXT));
             }
             if op == Op::Wrap && matches!(tag, ty::U8 | ty::U32) {
                 return self.wrap(a, if tag == ty::U8 { INT } else { U32 });
@@ -950,15 +950,11 @@ impl<'a> Front<'a, '_> {
                 self.expect_method(ty::RESULT, Op::OkOr)?;
                 let fallback = self.typed(TEXT, next)?;
                 self.end_args()?;
-                return Some((
-                    self.ssa
-                        .call(crate::native::FROM_ASCII, &[a.0, fallback], TEXT),
-                    TEXT,
-                ));
+                return Some((self.ssa.host(Host::FromAscii, &[a.0, fallback], TEXT), TEXT));
             }
             if op == Op::RoundWord {
                 self.types.common(a.1, U64)?;
-                return Some((self.ssa.call(crate::native::ROUND_WORD, &[a.0], F64), F64));
+                return Some((self.ssa.host(Host::RoundWord, &[a.0], F64), F64));
             }
             self.types.unify(a.1, INT)?;
             return match op {
@@ -1036,13 +1032,10 @@ impl<'a> Front<'a, '_> {
             OfNat => (v, INT),
             Op::RotateRight => {
                 let n = self.typed(INT, next)?;
-                (
-                    self.ssa.call(crate::native::ROTATE_RIGHT, &[v, n], U32),
-                    U32,
-                )
+                (self.ssa.host(Host::RotateRight, &[v, n], U32), U32)
             }
             Op::LittleBytes | Op::BigBytes => {
-                let mut bytes = [(0, INT); 4];
+                let mut bytes = [(v, INT); 4];
                 for (i, byte) in bytes.iter_mut().enumerate() {
                     let shift = self.ssa.int(i64::try_from(i * 8).ok()?);
                     let v = self.ssa.binary(Bin::Shr, v, shift, U32);
@@ -1077,7 +1070,7 @@ impl<'a> Front<'a, '_> {
                 let result = if natural { NAT } else { INT };
                 (
                     self.ssa
-                        .call(crate::native::INTEGER_PART, &[v, default, flag], result),
+                        .host(Host::IntegerPart, &[v, default, flag], result),
                     result,
                 )
             }
@@ -1126,9 +1119,8 @@ impl<'a> Front<'a, '_> {
             self.inputs.push(v);
         }
         self.end_args()?;
-        let args = self.ssa.arguments(self.inputs[base..].iter().copied());
+        let v = self.ssa.alloc(&self.inputs[base..], data.mask, DATA);
         self.inputs.truncate(base);
-        let v = self.ssa.bind(Inst::Alloc(args, data.mask), DATA);
         Some((v, DATA))
     }
 }

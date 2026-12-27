@@ -1,7 +1,7 @@
 //! In a pure recurrence, earlier terms are available in registers. A step
 //! can combine them with wrapping arithmetic in any order.
 use super::x86::{RAX, Rm};
-use super::{Bin, Code, End, Inst, Loc, REGS, Ssa, patch, wide};
+use super::{Bin, Code, End, Inst, Loc, REGS, Ssa, Val, patch};
 
 type Operation = (Bin, usize, usize);
 
@@ -10,37 +10,37 @@ impl Code {
         let [guard, seed, next, join] = body.blocks.as_slice() else {
             return None;
         };
-        let (
-            End::Branch(condition, 1, 2),
-            End::Jump(3, init),
-            End::Jump(3, result),
-            End::Return(output),
-        ) = (&guard.end, &seed.end, &next.end, &join.end)
+        let (End::Branch(condition, ..), End::Jump(_, init), End::Jump(_, result), End::Return(_)) =
+            (guard.end, seed.end, next.end, join.end)
         else {
             return None;
         };
-        if !join.code.is_empty() || join.param != Some(*output) {
+        let (&[init], &[result]) = (body.args(init), body.args(result)) else {
+            return None;
+        };
+        if !body.forwards(join) {
             return None;
         }
+        let n = Val::new(0);
         let [
             (limit, Inst::Num(k)),
-            (test, Inst::Binary(Bin::Ult, 0, bound)),
+            (test, Inst::Binary(Bin::Ult, index, bound)),
         ] = body.code[guard.range()]
         else {
             return None;
         };
-        if body.arity != 1 || limit != wide(bound) || test != *condition {
+        if index != n || limit != bound || test != condition {
             return None;
         }
         let constant = match body.code[seed.range()] {
-            [] if *init == 0 => None,
-            [(value, Inst::Num(n))] if value == *init => Some(n),
+            [] if init == n => None,
+            [(value, Inst::Num(n))] if value == init => Some(n),
             _ => return None,
         };
         let width = usize::try_from(k)
             .ok()
             .filter(|n| (1..REGS.len()).contains(n))?;
-        let (ops, answer) = step(id, body, width, *result)?;
+        let (ops, answer) = step(id, body, width, result)?;
         self.emit_loop(u8::try_from(k).unwrap(), constant, &ops, answer);
         Some(())
     }
@@ -64,7 +64,7 @@ impl Code {
         let start = self.out.len();
         let width = usize::from(width);
         for (i, (op, a, b)) in ops.iter().copied().enumerate() {
-            self.binary(op, a, b, width + 1 + i);
+            self.binary(op, Val::new(a), Val::new(b), Val::new(width + 1 + i));
         }
         self.copy(Loc::Reg(RAX), slot(answer));
         for d in (2..=width).rev() {
@@ -81,35 +81,36 @@ impl Code {
 
 // Every recursive call must refer to a seeded or earlier value. The only
 // other work allowed in a step is arithmetic on those values.
-fn step(id: usize, body: &Ssa, width: usize, result: usize) -> Option<(Vec<Operation>, usize)> {
+fn step(id: usize, body: &Ssa, width: usize, result: Val) -> Option<(Vec<Operation>, usize)> {
     let mut numbers = vec![None; body.repr.len()];
     let mut offsets = vec![None; body.repr.len()];
     let mut slots = vec![None; body.repr.len()];
     let mut ops = vec![];
     let mut calls = 0;
-    for (value, inst) in &body.code[body.blocks[2].range()] {
+    for &(value, inst) in &body.code[body.blocks[2].range()] {
+        let value = value.index();
         match inst {
-            Inst::Num(n) => numbers[*value] = usize::try_from(*n).ok(),
-            Inst::Binary(Bin::Sub, 0, x) => offsets[*value] = numbers[wide(*x)],
-            Inst::Call(target, args) if *target == id => {
-                let [index] = args.get(&body.operands)[..] else {
+            Inst::Num(n) => numbers[value] = usize::try_from(n).ok(),
+            Inst::Binary(Bin::Sub, a, x) if a == Val::new(0) => offsets[value] = numbers[x.index()],
+            Inst::Call(target, args) if target.index() == id => {
+                let &[index] = body.args(args) else {
                     return None;
                 };
-                let distance = offsets[index]?;
+                let distance = offsets[index.index()]?;
                 if !(1..=width).contains(&distance) {
                     return None;
                 }
                 calls += 1;
-                slots[*value] = Some(distance);
+                slots[value] = Some(distance);
             }
             Inst::Binary(op @ (Bin::Add | Bin::Sub | Bin::Mul), a, b) => {
-                ops.push((*op, slots[wide(*a)]?, slots[wide(*b)]?));
-                slots[*value] = Some(width + ops.len());
+                ops.push((op, slots[a.index()]?, slots[b.index()]?));
+                slots[value] = Some(width + ops.len());
             }
             _ => return None,
         }
     }
-    let answer = slots[result]?;
+    let answer = slots[result.index()]?;
     if calls < 2 || answer <= width || width + ops.len() >= REGS.len() {
         return None;
     }

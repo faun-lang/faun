@@ -4,9 +4,8 @@ use super::{
     loops::{item, list_of},
 };
 use crate::{
-    Bin, Inst,
     check::*,
-    native::{ARRAY, CONCAT, CONS, SLICE},
+    ssa::{Bin, Host, Inst, Val},
     standard::{Entry, STANDARD, ty},
 };
 use faun_syntax::lex::Kind::*;
@@ -33,11 +32,11 @@ impl<'a> Front<'a, '_> {
         DefId::new(base)
     }
 
-    pub(super) fn cons(&mut self, x: usize, tail: usize, ty: Ty) -> usize {
-        self.ssa.call(CONS, &[x, tail], ty)
+    pub(super) fn cons(&mut self, x: Val, tail: Val, ty: Ty) -> Val {
+        self.ssa.host(Host::Cons, &[x, tail], ty)
     }
-    pub(super) fn concat(&mut self, a: usize, b: usize, ty: Ty) -> usize {
-        self.ssa.call(CONCAT, &[a, b], ty)
+    pub(super) fn concat(&mut self, a: Val, b: Val, ty: Ty) -> Val {
+        self.ssa.host(Host::Concat, &[a, b], ty)
     }
 
     pub(super) fn materialize(&mut self, v: Value) -> Value {
@@ -45,10 +44,10 @@ impl<'a> Front<'a, '_> {
             return v;
         }
         let z = self.ssa.int(0);
-        let dst = self.ssa.call(ARRAY, &[z, v.0], WORDS);
-        let (header, i) = self.ssa.loop_start(v.0, z, (z, INT), None);
+        let dst = self.ssa.host(Host::Array, &[z, v.0], WORDS);
+        let (header, i) = self.ssa.loop_start(v.0, z, [(z, INT)]);
         self.ssa.store(dst, i, i);
-        self.ssa.loop_end(header, i, i + 1, None);
+        self.ssa.loop_end(header, i, [i + 1]);
         self.bounds.insert(dst, Length::Local(v.0));
         (dst, WORDS)
     }
@@ -61,7 +60,7 @@ impl<'a> Front<'a, '_> {
     }
 
     fn list_items(&mut self, next: u16) -> Option<Value> {
-        let start = self.ssa.code.len();
+        let mark = self.ssa.mark();
         let base = self.inputs.len();
         let mut t = EMPTY;
         while self.kind() != RBracket && self.kind() != Star {
@@ -96,41 +95,28 @@ impl<'a> Front<'a, '_> {
             self.inputs.truncate(base);
             return Some((head.map_or(tail, |x| self.cons(x, tail, t)), t));
         }
-        let code = &self.ssa.code[start..];
         if tail.is_none()
-            && code.len() == len
-            && code
-                .iter()
-                .zip(values)
-                .all(|((v, op), x)| v == x && matches!(op, Inst::Num(_)))
+            && let Some(dst) = self.ssa.pack(mark, values, t)
         {
-            let words = code.iter().map(|(_, op)| match op {
-                Inst::Num(n) => *n,
-                _ => unreachable!(),
-            });
-            if self.ssa.constant
+            self.inputs.truncate(base);
+            let ssa = self.ssa.ssa();
+            if ssa.constant
                 && t == WORDS
                 && self.types.root(self.instances[self.frame.id].result) == DWORDS
             {
-                words
-                    .clone()
-                    .all(|n| u32::try_from(n).is_ok())
+                ssa.literals[ssa.literals.len() - len..]
+                    .iter()
+                    .all(|&n| u32::try_from(n).is_ok())
                     .then_some(())?;
                 t = DWORDS;
+                self.ssa.refine(dst, t);
             }
-            let first = self.ssa.literals.len().try_into().ok()?;
-            self.ssa.literals.extend(words);
-            self.ssa.code.truncate(start);
-            self.inputs.truncate(base);
-            self.ssa.repr.truncate(self.ssa.repr.len() - len);
-            let end = self.ssa.literals.len().try_into().ok()?;
-            let dst = self.ssa.bind(Inst::Literal(first, end), t);
             self.bounds.insert(dst, Length::Exact(len));
             return Some((dst, t));
         }
         let zero = self.ssa.int(0);
         let n = self.ssa.int(len.try_into().ok()?);
-        let dst = self.ssa.call(ARRAY, &[zero, n], t);
+        let dst = self.ssa.host(Host::Array, &[zero, n], t);
         self.bounds.insert(dst, Length::Exact(len));
         for (i, &x) in values.iter().enumerate() {
             let at = self.ssa.int(i.try_into().ok()?);
@@ -165,14 +151,14 @@ impl Front<'_, '_> {
     // Only project the head and tail after all tests for the clause pass.
     pub(super) fn matching(&mut self, end: usize, remaining: u64) -> Option<Value> {
         let id = self.frame.id;
-        let mut slot = 0;
+        let mut slot = Val::new(0);
         let mut test = None;
         let mut covered = remaining;
         let mut fields = vec![];
         for (i, p) in self.instances[id].args().enumerate() {
             let arg = self.args[p];
             let v = slot;
-            slot += self.slots(arg);
+            slot = slot + self.slots(arg);
             let at = self.frame.at;
             if i != 0 {
                 self.take(Comma)?;
@@ -243,11 +229,7 @@ impl Front<'_, '_> {
         if covered == 0 {
             return self.types.fail("unreachable clause");
         }
-        let yes = if covered == remaining {
-            0
-        } else {
-            self.ssa.start(None)
-        };
+        let yes = (covered != remaining).then(|| self.ssa.start());
         for (v, t, list, head, tail) in fields {
             if head != "_" {
                 let zero = self.ssa.int(0);
@@ -256,7 +238,7 @@ impl Front<'_, '_> {
                 self.locals.push((head, Arg::Data(t), x));
             }
             if tail != "_" {
-                let xs = self.ssa.call(SLICE, &[v], list);
+                let xs = self.ssa.host(Host::Slice, &[v], list);
                 self.available(tail, self.locals.len())?;
                 self.locals.push((tail, Arg::Data(list), xs));
             }
@@ -276,23 +258,21 @@ impl Front<'_, '_> {
             }
             return Some(a);
         }
-        if yes == 0 {
-            return None;
-        }
+        let yes = yes?;
         self.take(Ident)?;
         self.take(CallParen)?;
         self.locals.truncate(self.frame.base);
-        let no = self.ssa.start(None);
+        let no = self.ssa.start();
         let b = self.matching(end, remaining ^ covered)?;
         self.join(test?, yes, a, no, b)
     }
 
-    fn success(&mut self, v: usize) -> usize {
+    fn success(&mut self, v: Val) -> Val {
         let missing = self.ssa.int(-1);
         self.ssa.binary(Bin::Ne, v, missing, BOOL)
     }
 
-    pub(super) fn result_method(&mut self, v: usize, t: Ty, next: u16) -> Option<Value> {
+    pub(super) fn result_method(&mut self, v: Val, t: Ty, next: u16) -> Option<Value> {
         let test = self.success(v);
         let value = match self.method(ty::RESULT)? {
             crate::facts::Op::IsOk => (test, BOOL),
@@ -309,10 +289,10 @@ impl Front<'_, '_> {
                 self.take(Bar)?;
                 self.take(Wild)?;
                 self.take(Bar)?;
-                let yes = self.ssa.start(None);
-                let no = self.ssa.start(None);
+                let yes = self.ssa.start();
+                let no = self.ssa.start();
                 let alt = self.typed(t, next)?;
-                (self.ssa.join(test, yes, v, no, alt, t), t)
+                (self.ssa.join(test, (yes, [v]), (no, [alt]), [t]), t)
             }
             _ => return None,
         };
@@ -333,7 +313,7 @@ impl Front<'_, '_> {
             (self.take(TypeIdent)? == ty::OK).then_some(())?;
             self.take(CallParen)?;
             let test = self.success(v);
-            let yes = self.ssa.start(None);
+            let yes = self.ssa.start();
             self.pattern((v, if t == TRY_NAT { NAT } else { WORDS }))?;
             self.end_args()?;
             (test, yes)
@@ -343,10 +323,9 @@ impl Front<'_, '_> {
             let (v, _) = self.materialize((v, t));
             self.take(LBracket)?;
             let size = self.bound(v);
-            let count = self.ssa.code.len();
             let n = self.ssa.int(0);
             let test = self.ssa.binary(Bin::Eq, size, n, BOOL);
-            let yes = self.ssa.start(None);
+            let yes = self.ssa.start();
             let mut len = 0;
             while self.kind() != RBracket {
                 let at = self.ssa.int(len);
@@ -357,7 +336,7 @@ impl Front<'_, '_> {
                     break;
                 }
             }
-            self.ssa.code[count].1 = Inst::Num(len);
+            self.ssa.set_int(n, len);
             self.take(RBracket)?;
             (test, yes)
         };
@@ -374,7 +353,7 @@ impl Front<'_, '_> {
             self.take(Wild)?;
         }
         self.take(KwThen)?;
-        let no = self.ssa.start(None);
+        let no = self.ssa.start();
         let b = self.expr(next)?;
         self.take(RParen)?;
         self.join(test, yes, a, no, b)

@@ -1,6 +1,9 @@
 //! Check SSA with both caller and callee available in tests.
-use super::check::{BOOL, DATA, DOUBLES, EMPTY, INT, NAT, RECORD, RECORDS, STATUS, WORDS};
-use super::{Bin, End, Inst, Repr, front, modules, wide};
+use super::{
+    check::{BOOL, DATA, DOUBLES, EMPTY, INT, NAT, RECORD, RECORDS, STATUS, WORDS},
+    front, modules,
+    ssa::{Bin, End, Inst, Repr, Val},
+};
 use std::{collections::HashMap, path::PathBuf};
 
 fn verify(name: &str, text: &str) -> Result<(), String> {
@@ -11,21 +14,20 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
         functions.insert(id, f.clone());
     })?;
     for (&id, f) in &functions {
-        let ty = |v: usize| u32::from(f.repr[v].0);
-        let double = |v: usize| f.repr[v] == Repr::DOUBLE;
+        let ty = |v: Val| f.repr[v.index()].ty();
+        let double = |v: Val| f.repr[v.index()] == Repr::DOUBLE;
         let literal = |v, n| {
             f.code
                 .iter()
                 .any(|&(x, op)| x == v && matches!(op, Inst::Num(k) if k == n))
         };
-        assert!(f.open.is_empty());
         assert!(!f.repr.contains(&Repr::PENDING), "{name} function {id}");
         for block in &f.blocks {
             let code = &f.code[block.range()];
             for (i, &(v, inst)) in code.iter().enumerate() {
                 let ok = match inst {
                     Inst::Binary(op, a, b) => {
-                        let (a, b) = (double(wide(a)), double(wide(b)));
+                        let (a, b) = (double(a), double(b));
                         match op {
                             Bin::Float => !a && !b && double(v),
                             _ if op.condition().is_some() => {
@@ -37,62 +39,69 @@ fn verify(name: &str, text: &str) -> Result<(), String> {
                         }
                     }
                     Inst::Read(list, at) => {
-                        !double(wide(at)) && front::loops::item(ty(wide(list))) == Some(ty(v))
+                        !double(at) && front::loops::item(ty(list)) == Some(ty(v))
                     }
                     Inst::Store(list, at, x) => {
-                        let list = ty(wide(list));
+                        let list = ty(list);
                         // Records have mixed fields. Slot -1 holds the list length.
-                        !double(wide(at))
+                        !double(at)
                             && (list == RECORD
-                                || double(wide(x)) == (list == DOUBLES && !literal(wide(at), -1)))
+                                || double(x) == (list == DOUBLES && !literal(at, -1)))
                     }
-                    Inst::Call(target, args) if target < crate::native::ARG_NAT => {
-                        let g = &functions[&target];
-                        let args = args.get(&f.operands);
-                        let agrees = |x: usize, y: usize| {
-                            let returned = u32::from(g.repr[y].0);
+                    Inst::Call(target, args) => {
+                        let g = &functions[&target.index()];
+                        let args = f.args(args);
+                        let agrees = |x: Val, y: Val| {
+                            let returned = g.repr[y.index()].ty();
                             ty(x) == returned
                                 || matches!(
                                     (ty(x), returned),
                                     (INT | NAT, INT | NAT) | (WORDS..=RECORDS, EMPTY)
                                 )
                         };
-                        args.len() == g.arity
-                            && args
-                                .iter()
-                                .enumerate()
-                                .all(|(p, &a)| double(a) == (g.repr[p] == Repr::DOUBLE))
+                        args.len() == g.arity()
+                            && g.blocks[0]
+                                .params()
+                                .zip(args)
+                                .all(|(p, &a)| double(a) == (g.repr[p.index()] == Repr::DOUBLE))
                             && match g.blocks.last().unwrap().end {
-                                End::Return(x) => agrees(v, x),
-                                End::ReturnPair(x, y) => {
-                                    agrees(v, x)
-                                        && matches!(code.get(i+1), Some((w, Inst::Second)) if agrees(*w, y))
-                                }
+                                End::Return(results) => match *g.args(results) {
+                                    [x] => agrees(v, x),
+                                    [x, y] => {
+                                        agrees(v, x)
+                                            && matches!(code.get(i + 1), Some((w, Inst::Second)) if agrees(*w, y))
+                                    }
+                                    _ => false,
+                                },
                                 _ => false,
                             }
                     }
                     _ => true,
                 };
-                assert!(ok, "{name} function {id}, value {v}, {inst:?}, {f:?}");
+                assert!(ok, "{name} function {id}, value {v:?}, {inst:?}, {f:?}");
             }
             let (to, args) = match block.end {
+                End::Jump(to, args) => (to, args),
                 End::Branch(test, ..) => {
                     assert!(
                         matches!(ty(test), BOOL | STATUS | DATA),
-                        "{name} function {id}, {test}: {f:?}"
+                        "{name} function {id}, {test:?}: {f:?}"
                     );
                     continue;
                 }
-                End::Jump(to, a) => (to, vec![a]),
-                End::Pair(to, a, b) => (to, vec![a, b]),
-                End::Triple(to, a, b, c) => (to, vec![a, b, c]),
-                _ => continue,
+                End::Return(_) => continue,
             };
-            for (p, v) in (f.blocks[to].param.unwrap()..).zip(args) {
+            let target = &f.blocks[to.index()];
+            assert_eq!(
+                args.len(),
+                target.params.len(),
+                "{name} function {id}, {f:?}"
+            );
+            for (p, &v) in target.params().zip(f.args(args)) {
                 // The loop seed can use the all-zero bits of 0.0.
                 assert!(
                     double(p) == double(v) || double(p) && ty(v) == INT && literal(v, 0),
-                    "{name} function {id}, {v} -> {p}, {f:?}"
+                    "{name} function {id}, {v:?} -> {p:?}, {f:?}"
                 );
             }
         }

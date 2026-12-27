@@ -2,7 +2,7 @@
 use super::{Arg, Front, Value};
 use crate::{
     check::{INT, LONGS, RECORD, U64, WORDS},
-    native::RECORD_ALLOC,
+    ssa::{Host, Val},
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
@@ -45,7 +45,7 @@ impl<'a> Front<'a, '_> {
         });
         let bitmap = self.ssa.int(mask);
         let bytes = self.ssa.int(24 + 8 * i64::try_from(fields.len()).ok()?);
-        let dst = self.ssa.call(RECORD_ALLOC, &[bitmap, bytes], RECORD);
+        let dst = self.ssa.host(Host::RecordAlloc, &[bitmap, bytes], RECORD);
         for (i, value) in values.into_iter().take(fields.len()).enumerate() {
             let at = self.ssa.int(i64::try_from(i).ok()?);
             self.ssa.store(dst, at, value?);
@@ -53,13 +53,13 @@ impl<'a> Front<'a, '_> {
         Some((dst, RECORD))
     }
 
-    pub(super) fn project(&mut self, v: usize) -> Option<Value> {
+    pub(super) fn project(&mut self, v: Val) -> Option<Value> {
         self.take(Dot)?;
         let name = self.take(Ident)?;
         self.field(v, name)
     }
 
-    fn field(&mut self, v: usize, name: &str) -> Option<Value> {
+    fn field(&mut self, v: Val, name: &str) -> Option<Value> {
         let fields = &self.frame.file.fields;
         let i = fields.iter().position(|f| f.0 == name)?;
         let ty = fields[i].1;

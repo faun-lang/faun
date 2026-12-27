@@ -7,7 +7,7 @@ mod homes;
 mod x86;
 
 use crate::elf::{BASE, HEADERS, headers};
-use crate::{Bin, End, Inst, Ssa, wide};
+use crate::ssa::{Bin, BlockId, End, Host, Inst, Ssa, Val, fits, narrow, wide};
 use homes::{Homes, Loc, argument};
 use x86::{LEA, LOAD, R14, R15, RAX, Rm, STORE};
 
@@ -15,47 +15,9 @@ const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
 const HEAP_WORDS: i32 = 8;
 
-// The last 256 function numbers refer to the tables in host.s and heap.s.
-pub(crate) const ARG_NAT: usize = 0xffff_ff00;
-const HEAP: usize = ARG_NAT + 128;
-pub(crate) const PRINT_NAT: usize = ARG_NAT + 1;
-pub(crate) const PRINT_INT: usize = ARG_NAT + 2;
-pub(crate) const PRINT_TEXT: usize = ARG_NAT + 3;
-pub(crate) const REPEAT: usize = ARG_NAT + 4;
-pub(crate) const SET: usize = ARG_NAT + 5;
-pub(crate) const GET: usize = ARG_NAT + 6;
-pub(crate) const COUNT: usize = ARG_NAT + 7;
-pub(crate) const COPY: usize = ARG_NAT + 8;
-pub(crate) const PRINT_FIXED: usize = ARG_NAT + 9;
-pub(crate) const DIVIDE: usize = ARG_NAT + 10;
-pub(crate) const UDIVIDE: usize = ARG_NAT + 11;
-pub(crate) const REPEAT_WORD: usize = ARG_NAT + 12;
-pub(crate) const CHECKPOINT: usize = ARG_NAT + 13;
-pub(crate) const RESTORE: usize = ARG_NAT + 14;
-pub(crate) const FLATTEN: usize = ARG_NAT + 15;
-pub(crate) const WRITE_BYTES: usize = ARG_NAT + 16;
-pub(crate) const ARRAY: usize = ARG_NAT + 17;
-pub(crate) const CONS: usize = ARG_NAT + 18;
-pub(crate) const CONCAT: usize = ARG_NAT + 19;
-pub(crate) const SLICE: usize = ARG_NAT + 20;
-pub(crate) const SWAP: usize = ARG_NAT + 21;
-pub(crate) const APPEND: usize = ARG_NAT + 22;
-pub(crate) const ROUND_WORD: usize = ARG_NAT + 23;
-pub(crate) const INTEGER_PART: usize = ARG_NAT + 24;
-pub(crate) const RECORD_ALLOC: usize = ARG_NAT + 25;
-pub(crate) const KEEP_RECORD: usize = ARG_NAT + 26;
-pub(crate) const KEEP_RECORDS: usize = ARG_NAT + 27;
-pub(crate) const SET_WORD: usize = ARG_NAT + 28;
-pub(crate) const FROM_ASCII: usize = ARG_NAT + 29;
-pub(crate) const NUMBER_TEXT: usize = ARG_NAT + 30;
-pub(crate) const SPLIT_TEXT: usize = ARG_NAT + 31;
-pub(crate) const READ_LINE: usize = ARG_NAT + 32;
-pub(crate) const READ_ALL: usize = ARG_NAT + 33;
-pub(crate) const HEX_TEXT: usize = ARG_NAT + 34;
-pub(crate) const ROTATE_RIGHT: usize = ARG_NAT + 35;
-pub(crate) const SUBLIST: usize = ARG_NAT + 36;
-const FREEZE: usize = ARG_NAT + 37;
-const COMPARE_F64: usize = ARG_NAT + 38;
+// In an unresolved call the last 256 numbers refer to the tables in host.s and heap.s.
+const HOST: usize = 0xffff_ff00;
+const HEAP: usize = HOST + 128;
 
 #[derive(Default)]
 pub(crate) struct Code {
@@ -64,7 +26,7 @@ pub(crate) struct Code {
     starts: Vec<u32>,
     calls: Vec<u32>,
     labels: Vec<usize>,
-    links: Vec<(usize, usize)>,
+    links: Vec<(usize, BlockId)>,
     returns: Vec<bool>,
     homes: Homes,
     moves: Vec<(Loc, Loc)>,
@@ -103,7 +65,7 @@ impl Code {
         for id in std::mem::take(&mut self.constants) {
             self.external(0xe8, id);
             self.out.push(0x50); // push rax
-            self.external(0xe8, FREEZE);
+            self.external(0xe8, HOST + Host::Freeze as usize);
         }
         self.external(0xe8, 0);
         // A nonzero live node count at exit is a compiler bug.
@@ -121,15 +83,15 @@ impl Code {
         if f.constant {
             self.constants.push(id);
         }
-        self.starts[id] = self.out.len().try_into().unwrap();
-        if f.arity == 1 && self.carry(id, f).is_some() {
+        self.starts[id] = narrow(self.out.len());
+        if f.arity() == 1 && self.carry(id, f).is_some() {
             return;
         }
         self.returns.resize(f.blocks.len(), false);
         self.homes.assign(f, &mut self.returns);
         self.function(id, f);
         for (at, target) in self.links.drain(..) {
-            patch(&mut self.out, at, self.labels[target]);
+            patch(&mut self.out, at, self.labels[target.index()]);
         }
         self.labels.clear();
     }
@@ -143,16 +105,17 @@ impl Code {
         const HEAP_CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/heap.bin"));
         let entry = self.out.len();
         self.startup();
+        fits(self.out.len());
         let mut host = None;
         let mut heap = None;
         for at in self.calls {
             let at = wide(at);
             let target = word(&self.out, at);
-            let address = if target < ARG_NAT {
+            let address = if target < HOST {
                 wide(self.starts[target])
             } else {
                 let (pos, code, first, skip) = if target < HEAP {
-                    (&mut host, HOST_CODE, ARG_NAT, 0)
+                    (&mut host, HOST_CODE, HOST, 0)
                 } else {
                     (&mut heap, HEAP_CODE, HEAP, 16)
                 };
@@ -177,7 +140,7 @@ impl Code {
         self.out
     }
 
-    fn alloc(&mut self, fields: &[usize], mask: u8, v: usize) {
+    fn alloc(&mut self, fields: &[Val], mask: u8, v: Val) {
         self.external(0xe8, HEAP);
         self.op(0xc7, 0, Rm::Mem(RAX, 0)); // one reference
         self.out.extend([1, 0, 0, 0, 0xc6, 0x40, 4, mask]);
@@ -194,7 +157,7 @@ impl Code {
         let delta = match self.starts.get(target) {
             Some(&start) if start != 0 => wide(start).wrapping_sub(at + 4),
             _ => {
-                self.calls.push(at.try_into().unwrap());
+                self.calls.push(narrow(at));
                 target
             }
         };
@@ -202,13 +165,13 @@ impl Code {
         self.out.extend([opcode, a, b, c, d]);
     }
 
-    fn link(&mut self, opcode: u8, target: usize) {
+    fn link(&mut self, opcode: u8, target: BlockId) {
         self.links.push((self.out.len() + 1, target));
         self.out.extend([opcode, 0, 0, 0, 0]);
     }
 
     // Read memory into a value's home.
-    fn load(&mut self, v: usize, from: Rm) {
+    fn load(&mut self, v: Val, from: Rm) {
         if let Loc::Xmm(x) = self.homes.loc(v) {
             return self.sse(0xf2, 0x10, x, from);
         }
@@ -218,7 +181,7 @@ impl Code {
     }
 
     // The address of an item. Items follow the length word.
-    fn item(&mut self, list: usize, index: usize) -> Rm {
+    fn item(&mut self, list: Val, index: Val) -> Rm {
         let list = self.input(list, RAX);
         if let Loc::Num(n @ 0..1024) = self.homes.loc(index) {
             return Rm::Mem(list, 8 + 8 * n);
@@ -226,7 +189,7 @@ impl Code {
         Rm::Index(list, self.input(index, R14), 3, 8)
     }
 
-    fn store(&mut self, list: usize, index: usize, item: usize) {
+    fn store(&mut self, list: Val, index: Val, item: Val) {
         let mut to = self.item(list, index);
         let r = match self.homes.loc(item) {
             Loc::Xmm(x) => return self.sse(0xf2, 0x11, x, to),
@@ -245,15 +208,16 @@ impl Code {
         reason = "Instruction selection and lookahead share one pass over the block."
     )]
     fn function(&mut self, id: usize, f: &Ssa) {
-        self.frame = f.arity > ARGS || self.homes.frame != 0;
+        let entry = &f.blocks[0];
+        self.frame = entry.params.len() > ARGS || self.homes.frame != 0;
         if self.frame {
             self.out.extend([0x55, 0x48, 0x89, 0xe5]); // push rbp; mov rbp,rsp
             if self.homes.frame != 0 {
                 self.group(5, Rm::Reg(4), self.homes.frame);
             }
         }
-        for i in 0..f.arity {
-            self.queue(self.homes.loc(i), argument(i));
+        for (i, v) in entry.params().enumerate() {
+            self.queue(self.homes.loc(v), argument(i));
         }
         self.shuffle();
         self.labels.resize(f.blocks.len(), 0);
@@ -264,16 +228,15 @@ impl Code {
             self.labels[index] = self.out.len();
             // An empty join forwarding its input was bypassed by destination().
             // An empty filter rejection already holds the right accumulator.
-            if matches!(block.end, End::Jump(..) | End::Return(_))
-                && block.code.is_empty()
-                && block.param == Some(block.end.operand())
+            if index > 0
+                && f.forwards(block)
+                && !matches!(block.end, End::Jump(to, _) if to.index() < index)
             {
                 continue;
             }
-            let operand = block.end.operand();
-            let second = match block.end {
-                End::ReturnPair(_, b) | End::Pair(_, _, b) if returns => Some(b),
-                _ => None,
+            let results = match block.end {
+                End::Return(args) | End::Jump(_, args) if returns => f.args(args),
+                _ => &[],
             };
             // A branch can use the flags directly when nothing else needs them.
             let mut branch = None;
@@ -285,19 +248,22 @@ impl Code {
                         self.external(0xe8, HEAP + inst.operation());
                     }
                     Inst::Store(list, index, item) => {
-                        self.store(wide(list), wide(index), wide(item));
+                        self.store(list, index, item);
                     }
-                    Inst::Call(target, args) => {
-                        let args = args.get(&f.operands);
+                    Inst::Call(_, args) | Inst::Host(_, args) => {
+                        let target = match inst {
+                            Inst::Call(fun, _) => fun.index(),
+                            Inst::Host(routine, _) => HOST + routine as usize,
+                            _ => unreachable!(),
+                        };
+                        let args = f.args(args);
                         let mut rest = code[i + 1..]
                             .iter()
                             .filter(|c| !matches!(c.1, Inst::Num(_)));
-                        let tail = returns
-                            && value == operand
-                            && args.len() <= f.arity
-                            && match (second, rest.next()) {
-                                (None, None) => true,
-                                (Some(b), Some((v, Inst::Second))) => b == *v,
+                        let tail = args.len() <= entry.params.len()
+                            && match (results, rest.next()) {
+                                (&[a], None) => a == value,
+                                (&[a, b], Some(&(v, Inst::Second))) => a == value && b == v,
                                 _ => false,
                             }
                             && rest.next().is_none();
@@ -325,7 +291,7 @@ impl Code {
                         let base = self.input(base, RAX);
                         self.load(value, Rm::Mem(base, field(wide(index))));
                     }
-                    Inst::Alloc(fields, mask) => self.alloc(fields.get(&f.operands), mask, value),
+                    Inst::Alloc(fields, mask) => self.alloc(f.args(fields), mask, value),
                     Inst::Literal(first, end) => {
                         let r = self.output(value);
                         self.data.extend((-1i64).to_le_bytes()); // read-only list
@@ -342,11 +308,10 @@ impl Code {
                         self.load(value, Rm::Mem(list, 0));
                     }
                     Inst::Read(list, index) => {
-                        let from = self.item(wide(list), wide(index));
+                        let from = self.item(list, index);
                         self.load(value, from);
                     }
                     Inst::Binary(op, a, b) => {
-                        let (a, b) = (wide(a), wide(b));
                         if i + 1 == code.len()
                             && matches!(block.end, End::Branch(v, ..) if v == value)
                             && self.homes.uses(value) == 1
@@ -363,7 +328,7 @@ impl Code {
                                 let ready = i > 0
                                     && self.homes.uses(code[i - 1].0) != 0
                                     && matches!(code[i - 1].1, Inst::Binary(prev, x, y)
-                                        if (wide(x), wide(y)) == (a, b) && matches!((prev, op),
+                                        if (x, y) == (a, b) && matches!((prev, op),
                                             (Bin::Div, Bin::Rem) | (Bin::Rem, Bin::Div)
                                             | (Bin::UDiv, Bin::URem) | (Bin::URem, Bin::UDiv)));
                                 self.divide(op, a, b, value, ready);
@@ -374,10 +339,10 @@ impl Code {
                 }
             }
             if returns {
-                if let Some(v) = second {
+                if let Some(&v) = results.get(1) {
                     self.queue(Loc::Reg(R14), self.homes.loc(v));
                 }
-                self.queue(Loc::Reg(RAX), self.homes.loc(operand));
+                self.queue(Loc::Reg(RAX), self.homes.loc(results[0]));
                 self.shuffle();
             }
             self.end(f, index, returns, branch);
@@ -394,15 +359,13 @@ impl Code {
                 });
                 self.out.push(0x0f);
                 self.link(0x80 | cc ^ 1, no);
-                if yes != index + 1 {
+                if yes.index() != index + 1 {
                     self.link(0xe9, yes);
                 }
             }
-            End::Jump(to, a) if !returns => {
-                self.edge(f, index, destination(f, to), [a, usize::MAX, usize::MAX]);
+            End::Jump(to, args) if !returns => {
+                self.edge(f, index, destination(f, to), f.args(args));
             }
-            End::Pair(to, a, b) if !returns => self.edge(f, index, to, [a, b, usize::MAX]),
-            End::Triple(to, a, b, c) => self.edge(f, index, to, [a, b, c]),
             _ => {
                 if self.frame {
                     self.out.push(0xc9);
@@ -412,21 +375,24 @@ impl Code {
         }
     }
 
-    fn edge(&mut self, f: &Ssa, index: usize, to: usize, values: [usize; 3]) {
-        let first = f.blocks[to].param.expect("join parameter");
-        for (p, v) in (first..).zip(values).take_while(|x| x.1 != usize::MAX) {
+    fn edge(&mut self, f: &Ssa, index: usize, to: BlockId, values: &[Val]) {
+        let target = &f.blocks[to.index()];
+        for (p, &v) in target.params().zip(values) {
             self.queue(self.homes.loc(p), self.homes.loc(v));
         }
         self.shuffle();
-        if to < index {
+        if to.index() < index {
             // Rotate the loop. The exit follows the latch.
-            let [(_, Inst::Binary(Bin::Lt, _, bound))] = f.code[f.blocks[to].range()] else {
+            let [(_, Inst::Binary(Bin::Lt, i, bound))] = f.code[target.range()] else {
                 unreachable!("expected a counted loop");
             };
-            let cc = self.compare(Bin::Lt, first, wide(bound));
+            let cc = self.compare(Bin::Lt, i, bound);
             self.out.push(0x0f);
-            self.link(0x80 | cc, to + 1);
-        } else if !falls_through(f, index, to) {
+            let End::Branch(_, body, _) = target.end else {
+                unreachable!("expected a loop header");
+            };
+            self.link(0x80 | cc, body);
+        } else if !falls_through(f, index, to.index()) {
             self.link(0xe9, to);
         }
     }
@@ -435,7 +401,7 @@ impl Code {
         clippy::too_many_lines,
         reason = "Argument placement and register restoration follow the calling convention together."
     )]
-    fn call(&mut self, fun: usize, args: &[usize], tail: bool, restart: bool, saved: u32) {
+    fn call(&mut self, fun: usize, args: &[Val], tail: bool, restart: bool, saved: u32) {
         if !tail {
             self.save(saved);
             for &arg in args.iter().skip(ARGS).rev() {
@@ -444,7 +410,13 @@ impl Code {
         }
         // A jump to the start finds the parameters in their homes.
         let local = tail && restart;
-        let target = |homes: &Homes, i| if local { homes.loc(i) } else { argument(i) };
+        let target = |homes: &Homes, i| {
+            if local {
+                homes.loc(Val::new(i))
+            } else {
+                argument(i)
+            }
+        };
         if let [arg] = args {
             self.copy(target(&self.homes, 0), self.homes.loc(*arg));
         } else {
@@ -460,7 +432,7 @@ impl Code {
         }
         if tail {
             if restart {
-                self.link(0xe9, 0);
+                self.link(0xe9, BlockId::new(0));
             } else {
                 if self.frame {
                     self.out.push(0xc9);
@@ -478,7 +450,7 @@ impl Code {
         }
     }
 
-    fn push_value(&mut self, v: usize) {
+    fn push_value(&mut self, v: Val) {
         match self.homes.loc(v) {
             loc @ Loc::Slot(_) => self.encode(0x40, 0xff, 6, self.rm(loc)),
             _ => {
@@ -489,46 +461,13 @@ impl Code {
     }
 }
 
-impl End {
-    const fn operand(&self) -> usize {
-        match *self {
-            Self::Return(v)
-            | Self::ReturnPair(v, _)
-            | Self::Jump(_, v)
-            | Self::Pair(_, v, _)
-            | Self::Triple(_, v, ..)
-            | Self::Branch(v, ..) => v,
-        }
-    }
-}
-
 impl Inst {
-    const fn operation(&self) -> usize {
+    const fn operation(self) -> usize {
         match self {
             Self::Retain(_) => 1,
             Self::Release(_) => 2,
             Self::Recycle(_) => 3,
             _ => unreachable!(),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn inputs(&self, operands: &[usize], mut mark: impl FnMut(usize)) {
-        match self {
-            Self::Store(a, b, c) => [*a, *b, *c].into_iter().for_each(|x| mark(wide(x))),
-            Self::Read(a, b) | Self::Binary(_, a, b) => {
-                mark(wide(*a));
-                mark(wide(*b));
-            }
-            Self::Call(_, args) | Self::Alloc(args, _) => {
-                args.get(operands).iter().copied().for_each(mark);
-            }
-            Self::Length(v)
-            | Self::Retain(v)
-            | Self::Release(v)
-            | Self::Recycle(v)
-            | Self::Field(v, _) => mark(*v),
-            _ => {}
         }
     }
 }
@@ -537,32 +476,21 @@ impl Inst {
 #[inline]
 fn returning(f: &Ssa, i: usize, returns: &[bool]) -> bool {
     match f.blocks[i].end {
-        End::Return(_) | End::ReturnPair(..) => true,
-        End::Branch(..) | End::Triple(..) => false,
-        End::Pair(to, ..) => {
-            let join = &f.blocks[to];
-            to > i
-                && returns[to]
-                && join.code.is_empty()
-                && matches!(join.end, End::ReturnPair(a, b) | End::Pair(_, a, b)
-                    if join.param == Some(a) && b == a + 1)
-        }
+        End::Return(_) => true,
+        End::Branch(..) => false,
         End::Jump(to, _) => {
-            let join = &f.blocks[to];
-            returns[to]
-                && matches!(join.end, End::Return(_) | End::Jump(..))
-                && join.code.is_empty()
-                && join.param == Some(join.end.operand())
+            let to = to.index();
+            to > i && returns[to] && f.forwards(&f.blocks[to])
         }
     }
 }
 
-// Follow joins that only forward a value.
-fn destination(f: &Ssa, mut target: usize) -> usize {
+// Follow joins that only forward their values.
+fn destination(f: &Ssa, mut target: BlockId) -> BlockId {
     loop {
-        let block = &f.blocks[target];
+        let block = &f.blocks[target.index()];
         match block.end {
-            End::Jump(next, v) if block.code.is_empty() && block.param == Some(v) => target = next,
+            End::Jump(next, _) if next > target && f.forwards(block) => target = next,
             _ => return target,
         }
     }
@@ -572,5 +500,5 @@ fn destination(f: &Ssa, mut target: usize) -> usize {
 fn falls_through(f: &Ssa, index: usize, target: usize) -> bool {
     f.blocks[index + 1..target]
         .iter()
-        .all(|b| matches!(b.end, End::Jump(_, v) if b.code.is_empty() && b.param == Some(v)))
+        .all(|b| matches!(b.end, End::Jump(to, _) if to.index() > index) && f.forwards(b))
 }

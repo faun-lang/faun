@@ -150,12 +150,20 @@ keeps 16-byte instance records, a shared array of 12-byte arguments and
 32-bit type variables. Additional specializations share a single table.
 Global names borrow source slices and locals use a short reverse scan.
 
+Values, blocks and functions have separate 32-bit [index types](src/core/ssa.rs).
+The entry block's parameters are the function's, and a jump passes a value
+for each parameter of its target. A [builder](src/core/builder.rs) emits
+the instructions and closes the blocks. It also holds the types that are
+still undecided and the edits for reference counts. The back end reads
+only the finished function.
+
 Each SSA instruction occupies 16 bytes, or 24 with its result number.
-Calls and constructors index the function's operand array. Each run begins
-with its length. Numeric literals for lists live together in a separate
+Calls, constructors, jumps and returns refer to a run of the function's
+operand array by its start and length. Calls to runtime routines have
+their own instruction. Numeric literals for lists live together in a separate
 array. Nested calls push their inputs onto one scratch stack. Up to four
 logical argument types fit in a local array. Wider calls borrow a reusable
-vector. Each 64-byte block holds a range in the function's instruction
+vector. Each 32-byte block holds a range in the function's instruction
 array. Ownership analysis records where to insert retains and releases,
 then appends the revised blocks and redirects their ranges. List updates
 remove redundant copies in a backwards scan. The next function reuses

@@ -1,6 +1,6 @@
 //! Arithmetic on values in their homes. rax, r14, xmm0 and xmm1 are scratch.
 use super::x86::{LEA, R14, RAX, Rm};
-use super::{Bin, Code, DIVIDE, UDIVIDE, homes::Loc};
+use super::{Bin, Code, HOST, Host, Val, homes::Loc};
 
 impl Bin {
     pub(crate) const fn floating(self) -> bool {
@@ -30,7 +30,7 @@ impl Bin {
 
 impl Code {
     /// A general register that holds the value.
-    pub(super) fn input(&mut self, v: usize, scratch: u8) -> u8 {
+    pub(super) fn input(&mut self, v: Val, scratch: u8) -> u8 {
         if let Loc::Reg(r) = self.homes.loc(v) {
             return r;
         }
@@ -39,7 +39,7 @@ impl Code {
     }
 
     /// A small constant, a general register or a slot.
-    fn source(&mut self, v: usize) -> Loc {
+    fn source(&mut self, v: Val) -> Loc {
         match self.homes.loc(v) {
             Loc::Wide(_) | Loc::Xmm(_) => Loc::Reg(self.input(v, R14)),
             loc => loc,
@@ -47,24 +47,24 @@ impl Code {
     }
 
     /// The register that should receive a value.
-    pub(super) fn output(&self, v: usize) -> u8 {
+    pub(super) fn output(&self, v: Val) -> u8 {
         match self.homes.loc(v) {
             Loc::Reg(r) => r,
             _ => RAX,
         }
     }
 
-    pub(super) fn give(&mut self, v: usize, r: u8) {
+    pub(super) fn give(&mut self, v: Val, r: u8) {
         self.copy(self.homes.loc(v), Loc::Reg(r));
     }
 
     /// Compare two values and return the condition code to test.
-    pub(super) fn compare(&mut self, op: Bin, a: usize, b: usize) -> u8 {
+    pub(super) fn compare(&mut self, op: Bin, a: Val, b: Val) -> u8 {
         // The operand type can become known after we emit the comparison.
         if self.homes.double(a) {
             self.copy(Loc::Xmm(0), self.homes.loc(a));
             self.copy(Loc::Xmm(1), self.homes.loc(b));
-            self.external(0xe8, super::COMPARE_F64);
+            self.external(0xe8, HOST + Host::CompareF64 as usize);
             return match op {
                 Bin::Lt => 2,
                 Bin::Ge => 3,
@@ -86,7 +86,7 @@ impl Code {
         op.condition().expect("comparison")
     }
 
-    pub(super) fn binary(&mut self, op: Bin, a: usize, b: usize, v: usize) {
+    pub(super) fn binary(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         if op.condition().is_some() {
             let cc = self.compare(op, a, b);
             self.out.extend([0x0f, 0x90 | cc, 0xc0]); // setcc al
@@ -147,7 +147,7 @@ impl Code {
     }
 
     // x86 shifts use the low six bits. Larger amounts give zero.
-    pub(super) fn shift(&mut self, op: Bin, a: usize, b: usize, v: usize) {
+    pub(super) fn shift(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let extension = if op == Bin::Shl { 4 } else { 5 };
         if let Loc::Num(n) = self.homes.loc(b) {
             let out = self.output(v);
@@ -171,7 +171,7 @@ impl Code {
     }
 
     /// `ready` says that the instruction before divided the same operands.
-    pub(super) fn divide(&mut self, op: Bin, a: usize, b: usize, v: usize, ready: bool) {
+    pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, ready: bool) {
         let signed = matches!(op, Bin::Div | Bin::Rem);
         let quotient = matches!(op, Bin::Div | Bin::UDiv);
         // Rounding down makes division by a power of two a shift.
@@ -192,7 +192,8 @@ impl Code {
         if !ready {
             self.copy(Loc::Reg(R14), self.homes.loc(b));
             self.copy(Loc::Reg(RAX), self.homes.loc(a));
-            self.external(0xe8, if signed { DIVIDE } else { UDIVIDE });
+            let routine = if signed { Host::Divide } else { Host::UDivide };
+            self.external(0xe8, HOST + routine as usize);
         }
         self.give(v, if quotient { RAX } else { R14 });
     }
@@ -205,7 +206,7 @@ impl Code {
         self.rm(loc)
     }
 
-    pub(super) fn float(&mut self, op: Bin, a: usize, b: usize, v: usize) {
+    pub(super) fn float(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let home = self.homes.loc(v);
         let out = match home {
             Loc::Xmm(x) => x,

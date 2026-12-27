@@ -1,14 +1,14 @@
 //! A caller can reuse a constant length or substitute the corresponding argument.
 use super::{Front, Length, Length::*, Value};
 use crate::{
-    Inst,
     check::{EMPTY, INT, RECORDS, WORDS},
+    ssa::{Inst, Val},
 };
 
 impl Front<'_, '_> {
-    fn length(&self, v: usize) -> Option<Length> {
-        if v < self.ssa.arity {
-            Some(Parameter(v))
+    fn length(&self, v: Val) -> Option<Length> {
+        if v.index() < self.frame.arity {
+            Some(Parameter(v.index()))
         } else {
             self.bounds.get(&v).copied()
         }
@@ -25,7 +25,7 @@ impl Front<'_, '_> {
         }
     }
 
-    pub(super) fn call_length(&mut self, id: usize, v: usize) {
+    pub(super) fn call_length(&mut self, id: usize, v: Val) {
         let n = match self.lengths.get(id).copied().flatten() {
             Some(Parameter(i)) => self
                 .ssa
@@ -38,7 +38,7 @@ impl Front<'_, '_> {
         }
     }
 
-    pub(super) fn join_length(&mut self, v: usize, a: usize, b: usize) {
+    pub(super) fn join_length(&mut self, v: Val, a: Val, b: Val) {
         if let Some(n) = self.length(a)
             && self.length(b) == Some(n)
         {
@@ -46,7 +46,7 @@ impl Front<'_, '_> {
         }
     }
 
-    pub(super) fn bound(&mut self, v: usize) -> usize {
+    pub(super) fn bound(&mut self, v: Val) -> Val {
         match self.length(v) {
             Some(Local(n)) => n,
             Some(Exact(n)) => self.ssa.int(n.try_into().unwrap()),

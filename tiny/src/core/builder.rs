@@ -1,0 +1,347 @@
+//! Build one function at a time. The builder owns everything that is still
+//! undecided. Passes and the back end read the finished [`Ssa`].
+mod owned;
+
+use crate::{
+    check::{BOOL, INT, LAST, Ty, U64},
+    front::Data,
+    ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
+};
+
+#[derive(Debug, Default)]
+pub(crate) struct Builder {
+    ssa: Ssa,
+    /// Values whose types the checker still has to decide.
+    open: Vec<(Val, Ty)>,
+    edits: owned::Edits,
+    /// Loops around the current block.
+    pub(crate) loops: u32,
+    /// Whether a list was copied for an update.
+    pub(crate) copies: bool,
+}
+
+// Functions and their entry blocks.
+impl Builder {
+    /// Open the entry block. Its parameters follow as calls to `value`.
+    pub(crate) fn begin(&mut self, constant: bool) {
+        let ssa = &mut self.ssa;
+        ssa.repr.clear();
+        ssa.blocks.clear();
+        ssa.code.clear();
+        ssa.operands.clear();
+        ssa.literals.clear();
+        ssa.constant = constant;
+        self.open.clear();
+        self.loops = 0;
+        self.copies = false;
+        self.start();
+    }
+
+    /// Take the values so far as the entry block's parameters.
+    pub(crate) fn entry(&mut self) -> usize {
+        let arity = self.ssa.repr.len();
+        self.ssa.blocks[0].params = 0..narrow(arity);
+        arity
+    }
+
+    /// Return from the last block.
+    pub(crate) fn finish<const N: usize>(&mut self, results: [Val; N]) {
+        let end = End::Return(self.arguments(&results));
+        let code = narrow(self.ssa.code.len());
+        let block = self.current();
+        block.end = end;
+        block.code.end = code;
+        fits(self.ssa.repr.len().max(self.ssa.code.len()));
+        fits(self.ssa.operands.len().max(self.ssa.literals.len()));
+        fits(self.ssa.blocks.len());
+    }
+
+    /// The function, once every type is known. A queued callee can settle a
+    /// type after its caller finishes. When `done`, only a call that never
+    /// returns leaves one undecided.
+    pub(crate) fn resolve(&mut self, mut root: impl FnMut(Ty) -> Ty, done: bool) -> Option<&Ssa> {
+        while let Some(&(v, t)) = self.open.last() {
+            let slot = &mut self.ssa.repr[v.index()];
+            if *slot == Repr::PENDING {
+                *slot = match root(t) {
+                    ty @ ..=LAST => Repr::of(ty),
+                    _ if done => Repr::NEVER,
+                    _ => return None,
+                };
+            }
+            self.open.pop();
+        }
+        Some(&self.ssa)
+    }
+
+    /// Insert reference counts for the recursive values in `params`.
+    pub(crate) fn count_references(&mut self, params: u64, pattern: Option<(u8, u8)>) {
+        owned::insert(&mut self.ssa, &mut self.edits, params, pattern);
+    }
+
+    pub(crate) const fn ssa(&self) -> &Ssa {
+        &self.ssa
+    }
+
+    /// For passes over a finished function.
+    pub(crate) const fn edit(&mut self) -> &mut Ssa {
+        &mut self.ssa
+    }
+}
+
+// Instructions.
+impl Builder {
+    #[inline]
+    fn layout(&mut self, value: Val, ty: Ty) -> Repr {
+        if ty > LAST {
+            self.open.push((value, ty));
+            Repr::PENDING
+        } else {
+            Repr::of(ty)
+        }
+    }
+
+    pub(crate) fn refine(&mut self, value: Val, ty: Ty) {
+        self.ssa.repr[value.index()] = self.layout(value, ty);
+    }
+
+    #[inline]
+    pub(crate) fn value(&mut self, ty: Ty) -> Val {
+        let value = Val::new(self.ssa.repr.len());
+        let repr = self.layout(value, ty);
+        self.ssa.repr.push(repr);
+        value
+    }
+
+    #[inline]
+    pub(crate) fn bind(&mut self, inst: Inst, ty: Ty) -> Val {
+        let value = self.value(ty);
+        self.ssa.code.push((value, inst));
+        value
+    }
+
+    #[inline]
+    pub(crate) fn binary(&mut self, op: Bin, a: Val, b: Val, ty: Ty) -> Val {
+        self.bind(Inst::Binary(op, a, b), ty)
+    }
+    #[inline]
+    pub(crate) fn int(&mut self, n: i64) -> Val {
+        self.bind(Inst::Num(n), INT)
+    }
+    #[inline]
+    pub(crate) fn field(&mut self, base: Val, index: usize, ty: Ty) -> Val {
+        self.bind(Inst::Field(base, narrow(index)), ty)
+    }
+    pub(crate) fn read(&mut self, base: Val, index: Val, ty: Ty) -> Val {
+        self.bind(Inst::Read(base, index), ty)
+    }
+    pub(crate) fn store(&mut self, base: Val, index: Val, value: Val) -> Val {
+        self.bind(Inst::Store(base, index, value), U64)
+    }
+
+    #[inline]
+    fn arguments(&mut self, values: &[Val]) -> Args {
+        let start = self.ssa.operands.len();
+        for &v in values {
+            self.ssa.operands.push(v);
+        }
+        Args::new(start..self.ssa.operands.len())
+    }
+
+    pub(crate) fn call(&mut self, fun: usize, values: &[Val], ty: Ty) -> Val {
+        let args = self.arguments(values);
+        self.bind(Inst::Call(FunId::new(fun), args), ty)
+    }
+    pub(crate) fn host(&mut self, routine: Host, values: &[Val], ty: Ty) -> Val {
+        let args = self.arguments(values);
+        self.bind(Inst::Host(routine, args), ty)
+    }
+    pub(crate) fn alloc(&mut self, fields: &[Val], mask: u8, ty: Ty) -> Val {
+        let args = self.arguments(fields);
+        self.bind(Inst::Alloc(args, mask), ty)
+    }
+
+    /// The function and arguments of the call that produced a value.
+    pub(crate) fn call_args(&self, v: Val) -> Option<(usize, &[Val])> {
+        let &(_, Inst::Call(fun, args)) = self.ssa.code.iter().rev().find(|c| c.0 <= v)? else {
+            return None;
+        };
+        Some((fun.index(), self.ssa.args(args)))
+    }
+
+    pub(crate) fn literal(&mut self, words: impl IntoIterator<Item = i64>, ty: Ty) -> Val {
+        let start = narrow(self.ssa.literals.len());
+        self.ssa.literals.extend(words);
+        self.bind(Inst::Literal(start, narrow(self.ssa.literals.len())), ty)
+    }
+
+    /// Read a node's fields, then give up its reference.
+    pub(crate) fn unpack(&mut self, data: Data<'_>) {
+        let node = Val::new(0);
+        for index in 0..usize::from(data.fields) {
+            self.field(node, index, data.field(index));
+        }
+        self.ssa.code.push((Val::NONE, Inst::Recycle(node)));
+    }
+}
+
+// Changes to instructions that were already emitted.
+impl Builder {
+    pub(crate) const fn mark(&self) -> usize {
+        self.ssa.code.len()
+    }
+
+    /// Turn the code since `mark` into one literal list if it is exactly
+    /// the numbers in `values`.
+    pub(crate) fn pack(&mut self, mark: usize, values: &[Val], ty: Ty) -> Option<Val> {
+        let ssa = &mut self.ssa;
+        let start = narrow(ssa.literals.len());
+        let code = &ssa.code[mark..];
+        let number = |(c, x): (&(Val, Inst), &Val)| c.0 == *x && matches!(c.1, Inst::Num(_));
+        if code.len() != values.len() || !code.iter().zip(values).all(number) {
+            return None;
+        }
+        ssa.literals.extend(code.iter().filter_map(|c| match c.1 {
+            Inst::Num(n) => Some(n),
+            _ => None,
+        }));
+        ssa.code.truncate(mark);
+        ssa.repr.truncate(ssa.repr.len() - values.len());
+        let end = narrow(ssa.literals.len());
+        Some(self.bind(Inst::Literal(start, end), ty))
+    }
+
+    pub(crate) fn set_int(&mut self, v: Val, n: i64) {
+        let slot = self.ssa.code.iter_mut().rev().find(|c| c.0 == v);
+        slot.expect("a number").1 = Inst::Num(n);
+    }
+
+    /// Remove a value from the end of the block before `header`.
+    pub(crate) fn remove_last(&mut self, header: BlockId, v: Val) {
+        let before = &mut self.ssa.blocks[header.index() - 1];
+        before.code.end -= 1;
+        debug_assert_eq!(self.ssa.code[wide(before.code.end)].0, v);
+    }
+}
+
+// Blocks.
+impl Builder {
+    fn current(&mut self) -> &mut Block {
+        self.ssa.blocks.last_mut().unwrap()
+    }
+
+    /// Start a block that takes no parameters.
+    #[inline]
+    pub(crate) fn start(&mut self) -> BlockId {
+        self.open_block(0)
+    }
+
+    // The last `params` values become the parameters.
+    #[inline]
+    fn open_block(&mut self, params: u32) -> BlockId {
+        let code = narrow(self.ssa.code.len());
+        let values = narrow(self.ssa.repr.len());
+        if let Some(prev) = self.ssa.blocks.last_mut() {
+            prev.code.end = code;
+        }
+        self.ssa.blocks.push(Block {
+            params: values - params..values,
+            code: code..code,
+            end: End::Return(Args::default()),
+        });
+        BlockId::new(self.ssa.blocks.len() - 1)
+    }
+
+    /// Join two arms that start at `yes` and `no`. The first arm ends where
+    /// the second starts, and the test comes just before the first.
+    /// Return the first result. Any others follow it.
+    #[inline]
+    pub(crate) fn join<const N: usize>(
+        &mut self,
+        test: Val,
+        (yes, a): (BlockId, [Val; N]),
+        (no, b): (BlockId, [Val; N]),
+        types: [Ty; N],
+    ) -> Val {
+        let right = self.ssa.blocks.len() - 1;
+        let result = Val::new(self.ssa.repr.len());
+        for ty in types {
+            self.value(ty);
+        }
+        let (a, b) = (self.arguments(&a), self.arguments(&b));
+        let join = self.open_block(narrow(N));
+        self.ssa.blocks[yes.index() - 1].end = End::Branch(test, yes, no);
+        self.ssa.blocks[no.index() - 1].end = End::Jump(join, a);
+        self.ssa.blocks[right].end = End::Jump(join, b);
+        result
+    }
+
+    pub(crate) fn branch(
+        &mut self,
+        test: Val,
+        ty: Ty,
+        mut arm: impl FnMut(&mut Self, bool) -> Val,
+    ) -> Val {
+        let yes = self.start();
+        let a = arm(self, true);
+        let no = self.start();
+        let b = arm(self, false);
+        self.join(test, (yes, [a]), (no, [b]), [ty])
+    }
+
+    /// Loop while the index is below `bound`. Return the header and the
+    /// index. The carried values follow the index.
+    pub(crate) fn loop_start<const N: usize>(
+        &mut self,
+        bound: Val,
+        zero: Val,
+        carried: [(Val, Ty); N],
+    ) -> (BlockId, Val) {
+        self.loops += 1;
+        let start = self.ssa.operands.len();
+        self.ssa.operands.push(zero);
+        self.ssa.operands.extend(carried.iter().map(|c| c.0));
+        let args = Args::new(start..self.ssa.operands.len());
+        self.current().end = End::Jump(BlockId::new(self.ssa.blocks.len()), args);
+        let index = self.value(INT);
+        for (_, ty) in carried {
+            self.value(ty);
+        }
+        let header = self.open_block(narrow(1 + N));
+        let test = self.binary(Bin::Lt, index, bound, BOOL);
+        let body = self.start();
+        // The end of the loop sets the exit.
+        self.ssa.blocks[header.index()].end = End::Branch(test, body, header);
+        (header, index)
+    }
+
+    pub(crate) fn loop_end<const N: usize>(
+        &mut self,
+        header: BlockId,
+        index: Val,
+        carried: [Val; N],
+    ) {
+        let one = self.int(1);
+        let next = self.binary(Bin::Add, index, one, INT);
+        self.loop_jump(header, next, carried);
+    }
+
+    pub(crate) fn loop_jump<const N: usize>(
+        &mut self,
+        header: BlockId,
+        next: Val,
+        carried: [Val; N],
+    ) {
+        let start = self.ssa.operands.len();
+        self.ssa.operands.push(next);
+        self.ssa.operands.extend(carried);
+        let args = Args::new(start..self.ssa.operands.len());
+        self.current().end = End::Jump(header, args);
+        let done = self.start();
+        let End::Branch(_, _, exit) = &mut self.ssa.blocks[header.index()].end else {
+            unreachable!()
+        };
+        *exit = done;
+        self.loops -= 1;
+    }
+}

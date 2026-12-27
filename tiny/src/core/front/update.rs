@@ -2,14 +2,15 @@
 // Copy by default, then remove the copy on a proven final use.
 use super::{Arg, Front, Type};
 use crate::check::{BOOL, F64, INT, LONGS, NAT, Ty, U32, U64, WORDS};
-use crate::{
-    End::{Branch, Jump, Pair, Return, ReturnPair, Triple},
-    Inst,
-    native::{ARG_NAT, COPY, COUNT, GET, RESTORE},
+use crate::ssa::{
+    Args,
+    End::{Branch, Jump, Return},
+    Host, Inst, Val,
 };
 
 // Higher values keep their copy. A loop back edge borrows every capture.
-const fn bit(v: usize) -> u128 {
+fn bit(v: Val) -> u128 {
+    let v = v.index();
     if v < 128 { 1 << v } else { 0 }
 }
 
@@ -37,61 +38,58 @@ impl Front<'_, '_> {
                 ))
             )
     }
-    pub(super) fn copy_list(&mut self, v: usize, t: Ty) -> usize {
+    pub(super) fn copy_list(&mut self, v: Val, t: Ty) -> Val {
         self.ssa.copies = true;
-        self.ssa.call(COPY, &[v], t)
+        self.ssa.host(Host::Copy, &[v], t)
     }
     // Keep the proof local. A pointer escaping to another aggregate, call
     // or join can have a hidden alias even after its own last visible use.
     fn owners(&self, id: usize) -> u128 {
         let mut fresh = u128::from(self.consumes(id));
         let (mut shared, mut used, mut initial, mut loops) = (0, 0, 0, 0);
-        for (i, b) in self.ssa.blocks.iter().enumerate() {
-            for (v, inst) in &self.ssa.code[b.range()] {
+        let ssa = self.ssa.ssa();
+        for (i, b) in ssa.blocks.iter().enumerate() {
+            for &(v, inst) in &ssa.code[b.range()] {
                 match inst {
-                    Inst::Literal(a, b) if a == b => initial |= bit(*v),
-                    Inst::Call(COPY, _) => initial |= bit(*v),
-                    Inst::Store(_, _, x) => shared |= bit(crate::wide(*x)),
-                    Inst::Call(RESTORE, _) => continue,
+                    Inst::Literal(a, b) if a == b => initial |= bit(v),
+                    Inst::Host(Host::Copy, _) => initial |= bit(v),
+                    Inst::Store(_, _, x) => shared |= bit(x),
+                    Inst::Host(Host::Restore, _) => continue,
                     // ASCII validation returns one of its two inputs unchanged.
-                    Inst::Call(crate::native::FROM_ASCII, _) => {
-                        inst.inputs(&self.ssa.operands, |x| shared |= bit(x));
+                    Inst::Host(Host::FromAscii, _) => {
+                        inst.inputs(&ssa.operands, |x| shared |= bit(x));
                     }
-                    Inst::Call(f, _) if *f >= ARG_NAT || self.consumes(*f) => fresh |= bit(*v),
+                    Inst::Host(..) => fresh |= bit(v),
+                    Inst::Call(f, _) if self.consumes(f.index()) => fresh |= bit(v),
                     Inst::Call(f, _)
                         if !matches!(
-                            self.returns(*f),
+                            self.returns(f.index()),
                             Some((INT | NAT | U32 | U64 | BOOL | F64, None))
                         ) =>
                     {
-                        inst.inputs(&self.ssa.operands, |x| shared |= bit(x));
+                        inst.inputs(&ssa.operands, |x| shared |= bit(x));
                     }
                     _ => (),
                 }
-                inst.inputs(&self.ssa.operands, |x| used |= bit(x));
+                inst.inputs(&ssa.operands, |x| used |= bit(x));
             }
-            let (to, values) = match b.end {
-                Jump(to, x) => (to, [x, usize::MAX, usize::MAX]),
-                Pair(to, x, y) => (to, [x, y, usize::MAX]),
-                Triple(to, x, y, z) => (to, [x, y, z]),
-                _ => continue,
-            };
-            let target = &self.ssa.blocks[to];
-            if target.code.is_empty() && matches!(target.end, Return(_) | ReturnPair(..)) {
+            let Jump(to, values) = b.end else { continue };
+            let target = &ssa.blocks[to.index()];
+            if target.code.is_empty() && matches!(target.end, Return(_)) {
                 continue;
             }
-            let base = target.param.unwrap();
-            for (offset, v) in values.into_iter().enumerate() {
+            let (to, values) = (to.index(), ssa.args(values));
+            for (p, &v) in target.params().zip(values) {
                 // An empty or privately copied loop slot can take ownership of a new
                 // list produced in the body and handed only to this slot.
                 if i < to && initial & bit(v) != 0 {
-                    loops |= bit(base + offset);
+                    loops |= bit(p);
                 } else if i > to
-                    && v > base
+                    && v.index() > crate::ssa::wide(target.params.start)
                     && fresh & !used & bit(v) != 0
                     && values.iter().filter(|&&x| x == v).count() == 1
                 {
-                    fresh |= loops & bit(base + offset);
+                    fresh |= loops & bit(p);
                 }
                 shared |= bit(v);
                 used |= bit(v);
@@ -103,48 +101,55 @@ impl Front<'_, '_> {
     pub(super) fn updates(&mut self, id: usize) -> Option<()> {
         let flags = std::mem::take(&mut self.flags);
         let owners = if self.ssa.copies { self.owners(id) } else { 0 };
-        let blocks = &mut self.ssa.blocks;
+        let ssa = self.ssa.edit();
+        let blocks = &mut ssa.blocks;
         let mut live = vec![0; blocks.len()];
         for i in (0..blocks.len()).rev() {
-            let edge = |to: usize| {
-                if to > i {
-                    live[to]
-                } else {
-                    bit(blocks[to].param.unwrap()).wrapping_sub(1)
-                }
+            let uses = |args| {
+                ssa.operands[Args::range(args)]
+                    .iter()
+                    .fold(0, |b, &v| b | bit(v))
             };
             let mut needed = match blocks[i].end {
-                Branch(_, a, b) => live[a] | live[b],
-                Return(x) => bit(x),
-                ReturnPair(x, y) => bit(x) | bit(y),
-                Jump(to, x) if live[to] & bit(x) & flags != 0 => {
-                    return self.types.fail("shared list at branch join");
+                Branch(_, a, b) => live[a.index()] | live[b.index()],
+                Return(args) => uses(args),
+                Jump(to, args) => {
+                    let to = to.index();
+                    if flags != 0 && (args.len() > 1 || live[to] & uses(args) & flags != 0) {
+                        return self.types.fail("shared list at branch join");
+                    }
+                    let after = if to > i {
+                        live[to]
+                    } else {
+                        // Everything defined before the loop
+                        bit(blocks[to].params().next().unwrap()).wrapping_sub(1)
+                    };
+                    after | uses(args)
                 }
-                Pair(..) | Triple(..) if flags != 0 => {
-                    return self.types.fail("shared list at branch join");
-                }
-                Jump(to, x) => edge(to) | bit(x),
-                Pair(to, x, y) => edge(to) | bit(x) | bit(y),
-                Triple(to, x, y, z) => edge(to) | bit(x) | bit(y) | bit(z),
             };
             let block = &mut blocks[i];
-            let code = &mut self.ssa.code[block.range()];
+            let code = &mut ssa.code[block.range()];
             let mut kept = code.len();
             for j in (0..code.len()).rev() {
-                let inst = &code[j].1;
-                if let Inst::Call(COPY, args) = inst
-                    && owners & !needed & bit(self.ssa.operands[args.first()]) != 0
-                    && let Some((_, Inst::Call(_, dest))) = code.get(kept)
-                    && dest.get(&self.ssa.operands).first() == Some(&code[j].0)
+                let inst = code[j].1;
+                if let Inst::Host(Host::Copy, args) = inst
+                    && let v = ssa.operands[args.range()][0]
+                    && owners & !needed & bit(v) != 0
+                    && let Some((_, Inst::Call(_, dest) | Inst::Host(_, dest))) = code.get(kept)
+                    && let Some(first) = ssa.operands[dest.range()].first_mut()
+                    && *first == code[j].0
                 {
-                    let v = self.ssa.operands[args.first()];
-                    self.ssa.operands[dest.first()] = v;
+                    *first = v;
                     needed |= bit(v);
                     continue;
                 }
-                let takes = matches!(inst, Inst::Call(f, _) if !matches!(*f, GET | COUNT));
+                let takes = match inst {
+                    Inst::Call(..) => true,
+                    Inst::Host(f, _) => !matches!(f, Host::Get | Host::Count),
+                    _ => false,
+                };
                 let mut conflict = false;
-                inst.inputs(&self.ssa.operands, |x| {
+                inst.inputs(&ssa.operands, |x| {
                     conflict |= takes && flags & needed & bit(x) != 0;
                     needed |= bit(x);
                 });

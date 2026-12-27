@@ -1,8 +1,8 @@
 //! Give each value one home for its whole life in a single backward walk.
 //! The first use met is the last to run, so a register is taken there and
 //! is free again above the definition. A bit mask holds the free registers.
-use super::{ARG_NAT, ARGS, COUNT, End, Inst, REGS, Ssa, returning, wide};
-use crate::Repr;
+use super::{ARGS, REGS, returning};
+use crate::ssa::{End, Host, Inst, Repr, Ssa, Val, wide};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Loc {
@@ -45,7 +45,7 @@ const _: () = assert!(size_of::<Home>() == 16);
 
 struct Loop {
     /// Values below the header's first parameter come from outside.
-    first: usize,
+    first: Val,
     header: usize,
     /// Registers used since the end of the loop.
     touched: u32,
@@ -57,10 +57,10 @@ struct Loop {
 pub(super) struct Homes {
     values: Vec<Home>,
     pub(super) wide: Vec<i64>,
-    owners: [usize; 32],
+    owners: [Val; 32],
     free: u32,
     loops: Vec<Loop>,
-    calls: Vec<usize>,
+    calls: Vec<Val>,
     pub(super) frame: i32,
 }
 
@@ -83,20 +83,20 @@ pub(super) fn argument(i: usize) -> Loc {
 }
 
 impl Homes {
-    pub(super) fn loc(&self, v: usize) -> Loc {
-        self.values[v].loc
+    pub(super) fn loc(&self, v: Val) -> Loc {
+        self.values[v.index()].loc
     }
 
-    pub(super) fn double(&self, v: usize) -> bool {
-        self.values[v].double
+    pub(super) fn double(&self, v: Val) -> bool {
+        self.values[v.index()].double
     }
 
-    pub(super) fn uses(&self, v: usize) -> u32 {
-        self.values[v].uses
+    pub(super) fn uses(&self, v: Val) -> u32 {
+        self.values[v.index()].uses
     }
 
-    pub(super) fn live(&self, call: usize) -> u32 {
-        u32::from(self.values[call].live)
+    pub(super) fn live(&self, call: Val) -> u32 {
+        u32::from(self.values[call.index()].live)
     }
 
     /// Put the first values in the registers that arguments use.
@@ -119,7 +119,7 @@ impl Homes {
         self.frame = 0;
         self.wide.clear();
         self.calls.clear();
-        for i in 0..f.arity {
+        for i in 0..f.arity() {
             match argument(i) {
                 Loc::Reg(r) => self.values[i].hint = r,
                 slot => self.values[i].loc = slot,
@@ -127,7 +127,7 @@ impl Homes {
         }
         for &(v, inst) in &f.code {
             if let Inst::Num(n) = inst {
-                self.values[v].loc = if let Ok(n) = i32::try_from(n) {
+                self.values[v.index()].loc = if let Ok(n) = i32::try_from(n) {
                     Loc::Num(n)
                 } else {
                     self.wide.push(n);
@@ -135,32 +135,28 @@ impl Homes {
                 };
             }
         }
-        // Parameters are numbered just before the values that follow them.
-        let mut first = f.repr.len();
         for (i, block) in f.blocks.iter().enumerate().rev() {
             returns[i] = returning(f, i, returns);
-            self.leave(f, &block.end, i, returns[i]);
+            self.leave(f, i, returns[i]);
             for &(v, inst) in f.code[block.range()].iter().rev() {
                 if let Inst::Num(_) = inst {
-                    first = v;
                     continue;
                 }
-                if v != usize::MAX {
+                if v != Val::NONE {
                     self.release(v);
-                    first = v;
                 }
                 if let Inst::Binary(_, a, b) = inst {
-                    self.read(wide(a), self.register(v));
-                    self.read(wide(b), 0);
+                    self.read(a, self.register(v));
+                    self.read(b, 0);
                     continue;
                 }
-                if let Inst::Call(target, args) = inst {
-                    if target < ARG_NAT || target == COUNT {
+                if let Inst::Call(_, args) | Inst::Host(_, args) = inst {
+                    if matches!(inst, Inst::Call(..) | Inst::Host(Host::Count, _)) {
                         self.keep_doubles();
                     }
-                    self.values[v].live = u16::try_from(!self.free & WORDS).unwrap();
+                    self.values[v.index()].live = u16::try_from(!self.free & WORDS).unwrap();
                     self.calls.push(v);
-                    for (i, &x) in args.get(&f.operands).iter().enumerate() {
+                    for (i, &x) in f.args(args).iter().enumerate() {
                         if let Some(&r) = REGS[..ARGS].get(i) {
                             self.want(x, r);
                         }
@@ -170,9 +166,9 @@ impl Homes {
                 }
                 inst.inputs(&f.operands, |x| self.read(x, 0));
             }
-            if let Some(p) = block.param {
-                (p..first).for_each(|p| self.release(p));
-                first = p;
+            // Nothing needs a register above the entry block.
+            if i > 0 {
+                block.params().for_each(|p| self.release(p));
             }
             if self.loops.last().is_some_and(|l| l.header == i) {
                 self.loops.pop();
@@ -181,73 +177,69 @@ impl Homes {
     }
 
     // Values passed to a parameter try to share its register.
-    fn leave(&mut self, f: &Ssa, end: &End, index: usize, returns: bool) {
-        // The last instruction can leave its result in rax for the return.
-        if returns
-            && let Some(&(v, inst)) = f.code[f.blocks[index].range()].last()
-            && v == end.operand()
-            && !matches!(inst, Inst::Num(_))
-        {
-            self.values[v].loc = Loc::Reg(0);
-        }
-        let (to, values) = match *end {
-            End::Return(v) | End::Branch(v, ..) => return self.read(v, 0),
-            End::ReturnPair(a, b) => {
-                self.read(a, 0);
-                return self.read(b, 0);
+    fn leave(&mut self, f: &Ssa, index: usize, returns: bool) {
+        let block = &f.blocks[index];
+        let (to, values) = match block.end {
+            End::Branch(v, ..) => return self.read(v, 0),
+            End::Return(args) | End::Jump(_, args) if returns => {
+                let values = f.args(args);
+                // The last instruction can leave its result in rax for the return.
+                if let Some(&(v, inst)) = f.code[block.range()].last()
+                    && values[0] == v
+                    && !matches!(inst, Inst::Num(_))
+                {
+                    self.values[v.index()].loc = Loc::Reg(0);
+                }
+                return values.iter().for_each(|&v| self.read(v, 0));
             }
-            End::Jump(to, a) => (to, [a, usize::MAX, usize::MAX]),
-            End::Pair(to, a, b) => (to, [a, b, usize::MAX]),
-            End::Triple(to, a, b, c) => (to, [a, b, c]),
+            End::Return(_) => unreachable!("every return ends the function"),
+            End::Jump(to, args) => (to, f.args(args)),
         };
-        let first = f.blocks[to].param.unwrap();
-        if to < index {
+        let target = &f.blocks[to.index()];
+        if to.index() < index {
             self.loops.push(Loop {
-                first,
-                header: to,
+                first: target.params().next().unwrap(),
+                header: to.index(),
                 touched: !self.free,
                 calls: self.calls.len(),
             });
         }
-        for (p, v) in (first..).zip(values).take_while(|x| x.1 != usize::MAX) {
-            if returns {
-                self.read(v, 0);
-                continue;
-            }
+        for (p, &v) in target.params().zip(values) {
             self.read(v, self.register(p));
-            if self.values[p].loc == Loc::None {
+            if self.values[p.index()].loc == Loc::None {
                 self.want(p, self.register(v));
             }
         }
     }
 
-    fn register(&self, v: usize) -> u8 {
-        self.values[v].loc.register().unwrap_or(0)
+    fn register(&self, v: Val) -> u8 {
+        self.values[v.index()].loc.register().unwrap_or(0)
     }
 
-    fn want(&mut self, v: usize, r: u8) {
-        if self.values[v].hint == 0 {
-            self.values[v].hint = r;
+    fn want(&mut self, v: Val, r: u8) {
+        let home = &mut self.values[v.index()];
+        if home.hint == 0 {
+            home.hint = r;
         }
     }
 
-    fn release(&mut self, v: usize) {
-        if let Some(r) = self.values[v].loc.register() {
+    fn release(&mut self, v: Val) {
+        if let Some(r) = self.values[v.index()].loc.register() {
             self.free |= 1 << r;
         }
     }
 
     #[inline]
-    fn read(&mut self, v: usize, near: u8) {
-        let home = &mut self.values[v];
+    fn read(&mut self, v: Val, near: u8) {
+        let home = &mut self.values[v.index()];
         home.uses += 1;
         if home.loc == Loc::None {
             self.take(v, near);
         }
     }
 
-    fn take(&mut self, v: usize, near: u8) {
-        let Home { hint, double, .. } = self.values[v];
+    fn take(&mut self, v: Val, near: u8) {
+        let Home { hint, double, .. } = self.values[v.index()];
         let class = if double { DOUBLES } else { WORDS };
         // A value from outside a loop stays in its register until the loop
         // ends, so nothing later in the loop can have used that register.
@@ -262,7 +254,7 @@ impl Homes {
         } else {
             return self.spill(v);
         };
-        self.values[v].loc = if r < 16 {
+        self.values[v.index()].loc = if r < 16 {
             Loc::Reg(r)
         } else {
             Loc::Xmm(r - 16)
@@ -271,7 +263,7 @@ impl Homes {
         self.free &= !(1 << r);
         if let Some(l) = outside {
             for &call in &self.calls[l.calls..] {
-                self.values[call].live |= u16::try_from((1 << r) & WORDS).unwrap();
+                self.values[call.index()].live |= u16::try_from((1 << r) & WORDS).unwrap();
             }
         }
         for l in &mut self.loops {
@@ -279,9 +271,9 @@ impl Homes {
         }
     }
 
-    fn spill(&mut self, v: usize) {
+    fn spill(&mut self, v: Val) {
         self.frame += 8;
-        self.values[v].loc = Loc::Slot(-self.frame);
+        self.values[v.index()].loc = Loc::Slot(-self.frame);
     }
 
     // Faun functions can change every register for doubles.

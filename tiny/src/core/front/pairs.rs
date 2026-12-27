@@ -1,6 +1,7 @@
 // A pair names two SSA values. Its fields cross calls and branches separately.
 use super::{Arg, Front, Value};
 use crate::check::{FLAGS, PAIR, RANGE, RECORD, TUPLE};
+use crate::ssa::Val;
 use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, Wild};
 
 impl Front<'_, '_> {
@@ -8,20 +9,20 @@ impl Front<'_, '_> {
         self.types.field(a.1, true)?;
         self.types.field(b.1, true)?;
         self.pairs.push((a, b));
-        Some((self.pairs.len() - 1, PAIR))
+        Some((Val::new(self.pairs.len() - 1), PAIR))
     }
 
     pub(super) fn tuple(&mut self, fields: &[Value]) -> Option<Value> {
         let mut tail = *fields.last()?;
         for &v in fields[..fields.len() - 1].iter().rev() {
             self.pairs.push((v, tail));
-            tail = (self.pairs.len() - 1, TUPLE);
+            tail = (Val::new(self.pairs.len() - 1), TUPLE);
         }
         Some(tail)
     }
 
     pub(super) fn split(&self, (v, t): Value) -> Option<(Value, Value)> {
-        (t == PAIR).then(|| self.pairs[v])
+        (t == PAIR).then(|| self.pairs[v.index()])
     }
 
     pub(super) fn pass(&mut self, v: Value) -> Arg {
@@ -62,7 +63,7 @@ impl Front<'_, '_> {
             let mut rest = value;
             loop {
                 let (a, b) = if rest.1 == TUPLE {
-                    self.pairs[rest.0]
+                    self.pairs[rest.0.index()]
                 } else {
                     self.split(rest)?
                 };

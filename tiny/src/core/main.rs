@@ -1,133 +1,20 @@
+mod builder;
 mod check;
 #[path = "../header.rs"]
 mod elf;
 mod facts;
 mod front;
 mod index;
-mod lower;
 mod modules;
 mod native;
 #[cfg(test)]
 mod oracle;
+mod ssa;
 mod standard;
 #[cfg(test)]
 mod verify;
 
-use check::Ty;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Bin {
-    Add,
-    Sub,
-    NatSub,
-    Mul,
-    Div,
-    Rem,
-    UDiv,
-    URem,
-    Xor,
-    And,
-    Or,
-    Shl,
-    Shr,
-    FAdd,
-    FSub,
-    FMul,
-    FDiv,
-    Sqrt,
-    Float,
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Ult,
-    Ugt,
-    Ule,
-    Uge,
-}
-
-// A concrete checker type, or a marker for a forward or diverging call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Repr(u8);
-
-impl Repr {
-    const DOUBLE: Self = Self::of(check::F64);
-    const NEVER: Self = Self(254);
-    const PENDING: Self = Self(255);
-
-    const fn of(ty: Ty) -> Self {
-        debug_assert!(ty <= check::LAST);
-        Self(ty as u8)
-    }
-}
-
-// Entry block 0. Parameters occupy first arity values. Other blocks
-// take one parameter from Jump, or consecutive parameters from Pair or Triple.
-// Each instruction defines one value.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct Ssa {
-    arity: usize,
-    repr: Vec<Repr>,
-    open: Vec<(u32, Ty)>, // deferred type constraints for this function
-    blocks: Vec<Block>,
-    operands: Vec<usize>,
-    literals: Vec<i64>,
-    constant: bool,
-    copies: bool,
-    loops: u32,
-    code: Vec<(usize, Inst)>,
-    edits: Vec<(usize, Inst)>,
-}
-#[derive(Debug, Clone)]
-pub(crate) struct Block {
-    param: Option<usize>,
-    code: std::ops::Range<u32>,
-    end: End,
-}
-impl Block {
-    fn range(&self) -> std::ops::Range<usize> {
-        wide(self.code.start)..wide(self.code.end)
-    }
-}
-#[derive(Debug, Copy, Clone)]
-pub(crate) struct Args(u32);
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Inst {
-    Alloc(Args, u8),
-    Field(usize, u32),
-    Retain(usize),
-    Release(usize),
-    Recycle(usize),
-    Literal(u32, u32),
-    Length(usize),
-    Read(u32, u32),
-    Store(u32, u32, u32),
-    Num(i64),
-    Argc,
-    Global(u16),
-    Binary(Bin, u32, u32),
-    Call(usize, Args),
-    Second, // second result of the preceding call
-}
-const _: () = assert!(size_of::<Inst>() == 16);
-
-fn wide(index: u32) -> usize {
-    usize::try_from(index).unwrap()
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum End {
-    Return(usize),
-    ReturnPair(usize, usize),
-    Branch(usize, usize, usize),
-    Jump(usize, usize), // target, value
-    Triple(usize, usize, usize, usize),
-    Pair(usize, usize, usize), // target, two values
-}
-
+use ssa::wide;
 use std::{
     env, fs,
     io::Write,
@@ -259,7 +146,7 @@ fn read(paths: &[String]) -> std::io::Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inst, front, modules};
+    use super::{front, modules, ssa::Inst};
 
     #[test]
     fn keep_length_facts_after_releasing_the_callee() {
