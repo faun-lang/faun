@@ -277,9 +277,6 @@ impl<'a> Front<'a, '_> {
             result,
             state: 0,
         });
-        if self.fuse {
-            self.facts.push(None);
-        }
         if d.signature != 0 {
             let Some(sig) = file.signature(d) else {
                 return self.types.fail("unsupported or mismatched signature");
@@ -447,11 +444,20 @@ impl<'a> Front<'a, '_> {
             self.flags = flags;
         }
         self.summarize_length(id, (body, ty));
-        if self.fuse && matches!(self.ssa.blocks.last()?.end, crate::End::Return(_)) {
+        // Only a suspended caller can use the summary of this body.
+        if self.fuse
+            && (id == 0 || self.depth != 0)
+            && matches!(self.ssa.blocks.last()?.end, crate::End::Return(_))
+        {
             let new = if id == 0 {
                 self.fuse(body).or_else(|| self.reduce(body))
             } else {
-                self.facts[id] = self.fact(id, arity, body);
+                if let Some(fact) = self.fact(id, arity, body) {
+                    if self.facts.len() <= id {
+                        self.facts.resize(id + 1, None);
+                    }
+                    self.facts[id] = Some(fact);
+                }
                 self.summarize(id, body, owned, arity);
                 self.share(id, body).or_else(|| self.fuse(body))
             };

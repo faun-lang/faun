@@ -30,11 +30,9 @@ def check(source, folder, cases):
 
 def reject(source):
     image = source.with_suffix(".out")
-    errors = {}
     for mode in modes:
         p = run([tiny, mode, source, "-o", image], capture_output=True, timeout=5)
         assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, (source, mode, p)
-        errors[mode] = p.stderr
 
 
 for path in [*sorted((here / "cases").glob("*.fn")), here / "semantic/main.fn",
@@ -125,3 +123,21 @@ with TemporaryDirectory() as work:
         p = run([tiny, mode, source, "-o", image], capture_output=True)
         assert p.returncode == 0 and run([image]).returncode == (n + 8) % 256, p
     print("deep typed calls and late rejection ok")
+
+# An earlier ordinary call can queue an untyped callback before the map needs it.
+for callback in ("twice", "|x| twice(x)"):
+    with TemporaryDirectory() as work:
+        source = Path(work) / "queued.fn"
+        source.write_text(f"""twice(x) -> x * 2
+main!(h) -> h.exit!(U8.wrap(twice(3) + List.range(h.args!().size()).map({callback}).sum()))
+""")
+        check(source, Path(work), [0, 1, 4, 12])
+
+# The combiner discovers another helper after main has queued its builders.
+# Fused functions must never take the helper's number.
+with TemporaryDirectory() as work:
+    source = Path(work) / "nested.fn"
+    text = (here / "adt/irregular.fn").read_text()
+    source.write_text(text.replace("mix(x, a, b) ->", "mix(x, a, b) -> helper(x, a, b)\nhelper(x, a, b) ->"))
+    check(source, Path(work), [1, 4, 8, 13])
+    print("queued callbacks and nested tree helpers ok")

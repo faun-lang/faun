@@ -292,6 +292,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fusion_preserves_a_call_between_the_builder_and_reader() {
+        let text = r"Chain : [End, Link(Nat, Chain)]
+chain(n, rest) -> if n == 0 then rest else chain(n - 1, Link(n, rest))
+total(End, acc) -> acc
+total(Link(x, rest), acc) -> total(rest, acc + x)
+wait(x) -> wait(x)
+main!(h) -> (z = 0 h.exit!(U8.wrap(total(chain(2, End), (_ = wait(z) z)))))";
+        let mut package = modules::load("main.fn", text, false).unwrap();
+        let files = package.index().unwrap();
+        front::check(&files, &mut |id, fun| {
+            if id == 0 {
+                let calls = fun.code.iter().filter(|(_, i)| matches!(i, Inst::Call(..)));
+                assert_eq!(calls.count(), 3);
+            }
+        })
+        .unwrap();
+    }
+
     fn loads(path: &str, text: &str) -> (usize, usize) {
         let mut package = modules::load(path, text, false).unwrap();
         let files = package.index().unwrap();

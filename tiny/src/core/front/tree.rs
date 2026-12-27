@@ -353,6 +353,7 @@ impl Front<'_, '_> {
                 let first = inputs[1];
                 let s = &mut self.ssa;
                 s.code.truncate(at);
+                s.values = input;
                 let one = s.bind(Num(1));
                 let last = s.binary(Sub, n, one);
                 let stride = s.bind(Num(step));
@@ -363,6 +364,7 @@ impl Front<'_, '_> {
         };
         let s = &mut self.ssa;
         s.code.truncate(at);
+        s.values = input;
         Some(s.levels(n, width, a, b))
     }
 }
