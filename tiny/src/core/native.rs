@@ -2,6 +2,7 @@
 //! Each value gets its own register or frame slot. The caller saves live registers.
 
 mod carry;
+mod float;
 
 use crate::elf::{BASE, HEADERS, headers};
 use crate::{Bin, End, Inst, Ssa};
@@ -46,6 +47,7 @@ pub(crate) struct Code {
     arity: usize,
     frame: bool,
     rax: Option<usize>,
+    xmm: u64,
 }
 
 fn patch(out: &mut [u8], at: usize, target: usize) {
@@ -90,10 +92,14 @@ impl Code {
             self.starts.resize(id + 1, 0);
         }
         self.starts[id] = self.out.len();
+        self.xmm = 0;
         if matches!(f.arity, 1 | 3) && self.carry(id, f).is_some() {
             return;
         }
         let limit = self.analyze(id, f);
+        if self.xmm != 0 {
+            self.float_params(f.arity);
+        }
         self.function(id, f, 0, limit);
         for (at, target) in self.links.drain(..) {
             patch(&mut self.out, at, self.labels[target]);
@@ -189,6 +195,12 @@ impl Code {
     // Arguments start above the saved rbp and return address, locals below rbp.
     // Only the two-operand multiply (0x0f 0xaf) has an extended opcode.
     fn slot(&mut self, opcode: u8, value: usize) {
+        if self.xmm != 0
+            && let Some(r) = self.float_reg(value)
+        {
+            self.movq(if opcode == 0x89 { 0x6e } else { 0x7e }, r);
+            return;
+        }
         if let Some(r) = self.register(value) {
             let rex = 0x48 | (r >> 3);
             let modrm = 0xc0 | (r & 7);
@@ -304,23 +316,10 @@ impl Code {
                     }
                     Inst::Num(n) => {
                         if let Some(Inst::Binary(op, _, b)) = next
-                            && matches!(
+                            && !op.floating()
+                            && !matches!(
                                 op,
-                                Bin::Add
-                                    | Bin::Sub
-                                    | Bin::Mul
-                                    | Bin::Lt
-                                    | Bin::Le
-                                    | Bin::Gt
-                                    | Bin::Ge
-                                    | Bin::Eq
-                                    | Bin::Ne
-                                    | Bin::Ult
-                                    | Bin::Ule
-                                    | Bin::Ugt
-                                    | Bin::Uge
-                                    | Bin::Shl
-                                    | Bin::Shr
+                                Bin::Div | Bin::Rem | Bin::UDiv | Bin::URem | Bin::Xor | Bin::And
                             )
                             && once
                             && *b == *value
@@ -332,6 +331,24 @@ impl Code {
                         self.number(*n);
                     }
                     Inst::Argc => self.out.extend([0x49, 0x8b, 0x07]),
+                    Inst::Binary(op, a, b) if op.floating() => {
+                        if once
+                            && last
+                            && matches!(block.end, End::Branch(..))
+                            && let Bin::FCompare(code @ (1 | 2 | 5 | 6)) = *op
+                        {
+                            let (x, y) = if code > 4 { (*a, *b) } else { (*b, *a) };
+                            let left = self.input(x, 0);
+                            let right = self.input(y, 1);
+                            self.sse(0x2e, left, right); // ucomisd
+                            branch = if code & 1 != 0 { 0x86 } else { 0x82 };
+                            break;
+                        }
+                        if self.float(*op, *a, *b, *value, last) {
+                            self.rax = None;
+                            continue;
+                        }
+                    }
                     Inst::Binary(op, a, b) => {
                         let cc = self.binary(*op, *a, *b, immediate.take());
                         if cc != 0 {
@@ -505,6 +522,12 @@ impl Code {
         if args.len() <= ARGS && args.iter().enumerate().all(|(i, &v)| v >= i) {
             for (i, &arg) in args.iter().enumerate() {
                 if arg != i || (i == 0 && self.rax == Some(arg)) {
+                    if self.xmm != 0
+                        && let (Some(a), Some(b)) = (self.float_reg(i), self.float_reg(arg))
+                    {
+                        self.sse(0x28, a, b);
+                        continue;
+                    }
                     if i != 0 || self.rax != Some(arg) {
                         self.slot(0x8b, arg);
                     }
@@ -587,15 +610,8 @@ impl Code {
             self.slot(0x8b, b);
             self.out.extend([0x49, 0x89, 0xc6]); // r14 = divisor
             self.slot(0x8b, a);
-            self.external(
-                0xe8,
-                ARG_NAT
-                    + if matches!(op, Bin::Div | Bin::Rem) {
-                        10
-                    } else {
-                        11
-                    },
-            );
+            let signed = matches!(op, Bin::Div | Bin::Rem);
+            self.external(0xe8, ARG_NAT + if signed { 10 } else { 11 });
             if matches!(op, Bin::Rem | Bin::URem) {
                 self.out.extend([0x4c, 0x89, 0xf0]);
             }
@@ -638,59 +654,7 @@ impl Code {
         if !flip && self.rax != Some(a) {
             self.slot(0x8b, a);
         }
-        if matches!(
-            op,
-            Bin::FCompare(_)
-                | Bin::FAdd
-                | Bin::FSub
-                | Bin::FMul
-                | Bin::FDiv
-                | Bin::Sqrt
-                | Bin::Float
-        ) {
-            // Floating values cross call boundaries and joins as machine words.
-            if op == Bin::Float {
-                self.out.extend([0xf2, 0x48, 0x0f, 0x2a, 0xc0]); // cvtsi2sd xmm0,rax
-            } else {
-                self.out.extend([0x66, 0x48, 0x0f, 0x6e, 0xc0]); // movq xmm0,rax
-                if op == Bin::Sqrt {
-                    self.out.extend([0xf2, 0x0f, 0x51, 0xc0]);
-                } else {
-                    self.slot(0x8b, b);
-                    self.out.extend([0x66, 0x48, 0x0f, 0x6e, 0xc8]);
-                    if let Bin::FCompare(code) = op {
-                        // Reverse both operands for > and >= so NaNs compare false.
-                        let operands = if matches!(code, 5 | 6) { 0xc8 } else { 0xc1 };
-                        self.out.extend([
-                            0xf2,
-                            0x0f,
-                            0xc2,
-                            operands,
-                            code & 3 | (code == 4) as u8 * 4,
-                        ]);
-                        self.out.extend([
-                            0x66,
-                            0x48,
-                            0x0f,
-                            0x7e,
-                            if operands == 0xc8 { 0xc8 } else { 0xc0 },
-                            0x48,
-                            0xf7,
-                            0xd8,
-                        ]);
-                        return 0;
-                    }
-                    let opcode = match op {
-                        Bin::FAdd => 0x58,
-                        Bin::FSub => 0x5c,
-                        Bin::FMul => 0x59,
-                        _ => 0x5e,
-                    };
-                    self.out.extend([0xf2, 0x0f, opcode, 0xc1]);
-                }
-            }
-            self.out.extend([0x66, 0x48, 0x0f, 0x7e, 0xc0]);
-        } else if let Some(n) = imm {
+        if let Some(n) = imm {
             self.immediate(op, n);
         } else {
             let code = match op {
@@ -772,25 +736,47 @@ impl Code {
         self.shared.clear();
         self.shared.resize(f.values, 0);
         self.last.fill(if looping { usize::MAX } else { 0 });
-        Self::scan(id, f, |v, pos| {
+        let (depth, mask) = Self::scan(id, f, &self.returns, |v, pos| {
             self.shared[v] += 1;
             if !looping && let Some(slot) = self.last.get_mut(v) {
                 *slot = pos;
             }
-        })
+        });
+        self.xmm = mask;
+        depth
     }
 
-    fn scan(id: usize, f: &Ssa, mut mark: impl FnMut(usize, usize)) -> usize {
+    fn scan(
+        id: usize,
+        f: &Ssa,
+        returns: &[bool],
+        mut mark: impl FnMut(usize, usize),
+    ) -> (usize, u64) {
         // Expanding a recursive constructor would duplicate the allocation path.
         let mut depth = 4;
         let mut calls = 0;
         let mut at = f.arity;
-        for block in &f.blocks {
+        let mut leaf = f.arity <= ARGS && f.values <= 64;
+        let mut mask = 0;
+        for (block, &tail) in f.blocks.iter().zip(returns) {
             for (v, inst) in &block.code {
                 let v = *v;
                 match inst {
                     Inst::Field(..) | Inst::Alloc(..) => depth = 0,
-                    Inst::Call(target, _) if *target == id => calls += 1,
+                    Inst::Call(target, _) => {
+                        if *target == id {
+                            calls += 1;
+                        }
+                        leaf &= *target == id && tail && v == block.end.operand();
+                    }
+                    Inst::Binary(op, a, b) if leaf && op.floating() => {
+                        if *op != Bin::Float {
+                            mask |= 1 << a | 1 << b;
+                        }
+                        if !matches!(op, Bin::FCompare(_)) {
+                            mask |= 1 << v;
+                        }
+                    }
                     _ => {}
                 }
                 if v != usize::MAX {
@@ -808,7 +794,10 @@ impl Code {
                 _ => {}
             }
         }
-        if calls > 2 { depth.min(1) } else { depth }
+        (
+            if calls > 2 { depth.min(1) } else { depth },
+            if leaf { mask } else { 0 },
+        )
     }
 }
 
