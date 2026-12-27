@@ -559,11 +559,11 @@ impl Code {
                     Bin::Div | Bin::Rem | Bin::UDiv | Bin::URem => {
                         // Adjacent / and % need only one divide.
                         let ready = i > 0
-                            && self.homes.loc(code[i - 1].0) != Loc::None
                             && matches!(code[i - 1].1, Inst::Binary(prev, x, y)
                                 if (wide(x), wide(y)) == (a, b) && matches!((prev, op),
                                     (Bin::Div, Bin::Rem) | (Bin::Rem, Bin::Div)
-                                    | (Bin::UDiv, Bin::URem) | (Bin::URem, Bin::UDiv)));
+                                    | (Bin::UDiv, Bin::URem) | (Bin::URem, Bin::UDiv)))
+                            && self.homes.loc(code[i - 1].0) != Loc::None;
                         self.divide(op, a, b, v, ready);
                     }
                     _ => self.binary(op, a, b, v),
