@@ -98,3 +98,15 @@ fn all_definitions_are_addressable() {
     }
     assert!(lookup("List", "does_not_exist").is_none());
 }
+
+#[test]
+fn packed_lambda_spans_point_into_their_own_clauses() {
+    use faun_syntax::lex::Kind::Bar;
+    for entry in STANDARD.iter().filter(|e| !e.lambdas.is_empty()) {
+        let file = crate::index::Index::library(entry, 0).unwrap();
+        for d in &file.defs[1..] {
+            assert_eq!(file.tokens[d.start].kind, Bar, "{}", entry.key());
+            assert!(d.start < d.end && d.end <= file.defs[0].end);
+        }
+    }
+}

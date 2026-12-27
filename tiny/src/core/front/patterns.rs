@@ -25,11 +25,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             .library
             .0
             .get_or_init(|| (0..STANDARD.len()).map(|_| OnceCell::new()).collect());
-        let source = entry.code().1;
-        let (module, tokens) = faun_syntax::parse_with_tokens(source).ok()?;
         let base = self.heads.len();
-        let file = Index::parsed(source, tokens, base, &module).ok()?;
-        file.defs.first()?;
+        let file = Index::library(entry, base)?;
         self.heads.resize(base + file.defs.len(), 0);
         let f = slots[self.loaded.len()].get_or_init(|| Box::new(file));
         self.loaded.push((entry, f));
@@ -148,6 +145,9 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
                 } else {
                     t
                 };
+                if !matches!(list, WORDS..=LONGS) {
+                    return self.types.fail("expected a list");
+                }
                 let ty = item(list)?;
                 let more = self.kind() != RBracket;
                 if more {

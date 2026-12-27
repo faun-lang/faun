@@ -25,11 +25,19 @@ struct Row {
     source: String,
 }
 
-struct Cost(usize);
+#[derive(Default)]
+struct Cost {
+    expressions: usize,
+    lambdas: Vec<(u32, u32, usize)>,
+}
 
 impl Visit for Cost {
     fn expr(&mut self, tree: &Tree, id: ExprId) {
-        self.0 += 1;
+        self.expressions += 1;
+        if let faun_syntax::ast::ExprKind::Lambda(params, _) = tree[id].kind {
+            let span = tree[id].span;
+            self.lambdas.push((span.start, span.end, params.len()));
+        }
         visit::walk_expr(self, tree, id);
     }
 }
@@ -44,18 +52,38 @@ fn fields(owner: &str, name: &str, tree: &Tree, def: &Definition, rules: &Rules)
         .filter(|&&id| matches!(tree[id], Type::Function { .. }))
         .count();
     let arity = clauses.first().map_or(params.len(), |c| c.patterns.len());
-    let mut cost = Cost(0);
+    let matched = clauses.first().is_some_and(|c| {
+        tree[c.patterns].iter().any(|&p| {
+            matches!(
+                tree[p],
+                faun_syntax::ast::Pattern::List { .. }
+                    | faun_syntax::ast::Pattern::Number { .. }
+                    | faun_syntax::ast::Pattern::Constructor { .. }
+            )
+        })
+    });
+    let mut cost = Cost::default();
+    let mut offset = 0;
     for clause in clauses {
         assert_eq!(clause.patterns.len(), arity);
+        let first = cost.lambdas.len();
         cost.clause(tree, clause);
+        // The packed source separates adjacent clauses by one newline.
+        let start = clause.span.start;
+        for (a, b, _) in &mut cost.lambdas[first..] {
+            *a = *a - start + offset;
+            *b = *b - start + offset;
+        }
+        offset += clause.span.end - start + 1;
     }
     let op = rules.ops.get(&(owner, name));
     let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op:?})"));
     format!(
         "arity:{arity}, pure:{pure}, callbacks:{callbacks}, \
-             clauses:{}, cost:{}, op:{op}",
+             clauses:{}, cost:{}, op:{op}, matched:{matched}, lambdas:&{:?}",
         clauses.len(),
-        cost.0
+        cost.expressions,
+        cost.lambdas
     )
 }
 
@@ -318,6 +346,8 @@ pub(crate) struct Entry {
     module_len: u16,
     source_len: u16,
     pub(crate) op: Option<Op>,
+    pub(crate) matched:bool,
+    pub(crate) lambdas: &'static [(u16,u16,u8)],
     pub(crate) arity: u8,
     pub(crate) clauses: u16,
     pub(crate) cost: u16,

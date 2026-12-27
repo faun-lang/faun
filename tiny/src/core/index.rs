@@ -230,16 +230,45 @@ impl<'a> Index<'a> {
         while let Some(id) = stack.pop() {
             tree.for_each_child(id, |child| stack.push(child));
             if let ExprKind::Lambda(params, _) = tree[id].kind {
-                let at = |byte| self.tokens.partition_point(|t| t.start < byte);
                 let span = tree[id].span;
-                self.defs.push(Def {
-                    start: at(span.start),
-                    end: at(span.end),
-                    arity: params.len(),
-                    ..Def::default()
-                });
+                self.lambda(span.start, span.end, params.len());
             }
         }
+    }
+
+    fn lambda(&mut self, start: u32, end: u32, arity: usize) {
+        let at = |byte| self.tokens.partition_point(|t| t.start < byte);
+        self.defs.push(Def {
+            start: at(start),
+            end: at(end),
+            arity,
+            ..Def::default()
+        });
+    }
+
+    // The build script has already parsed and indexed the library clauses.
+    pub(crate) fn library(entry: &crate::standard::Entry, base: usize) -> Option<Self> {
+        let source = entry.code().1;
+        let tokens = faun_syntax::lex::lex(source).ok()?;
+        let def = Def {
+            matched: entry.matched,
+            arity: entry.arity.into(),
+            end: tokens.len() - 1,
+            ..Def::default()
+        };
+        let mut file = Self {
+            base,
+            source,
+            tokens,
+            validated: true,
+            defs: vec![def],
+            ..Self::default()
+        };
+        file.names.insert(file.tokens.first()?.text(source), base);
+        for &(start, end, n) in entry.lambdas {
+            file.lambda(start.into(), end.into(), n.into());
+        }
+        Some(file)
     }
 
     fn clause(
