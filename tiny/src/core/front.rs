@@ -14,7 +14,7 @@ mod reduce;
 mod tree;
 mod update;
 
-use super::check::{BOOL, DATA, EMPTY, INT, LAST, NAT, PAIR, RECORDS, Types, U64, WORDS};
+use super::check::{BOOL, DATA, INT, LAST, NAT, PAIR, Types};
 use super::index::{Def, DefId, Index, Type};
 use super::{Bin, Ssa};
 use crate::{check::Ty, wide};

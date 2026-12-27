@@ -9,6 +9,8 @@ fn check_token_edits_against_the_full_parser() {
         "f(x) -> List.range(x).size()\nmain!(h) -> h.exit!(U8.wrap(f(3)))",
         "apply(g, x) -> g(x)\nmain!(h) -> h.exit!(U8.wrap(apply(|y| y + 1, 3)))",
         "f(x) -> (y = x + 1 y * 2)\nmain!(h) -> h.exit!(U8.wrap(f(1)))",
+        "main!(h) -> h.exit!(if [1].get(0) == Ok(1) then 1 else 0)",
+        "main!(h) -> h.run_stdin!(|{stdin, *}| \"${stdin.size()}\")",
         "unused(x) -> if x then 2 else 3\nmain!(h) -> h.exit!(1)",
     ] {
         compile(seed).unwrap();

@@ -45,4 +45,11 @@ parts(s) -> s.split("::") is (
 )
 """)
 compare('main!(h) -> h.run_stdin!(|{stdin, *}| "${stdin.size()}")', lines + bad)
+compare("""main!(h) -> h.run!(|{args}| (
+  xs = List.repeat('a', 3)
+  text = Str.from_ascii(xs).ok_or("")
+  ys = xs.set(0, 'b')
+  zs = text.to_utf8().set(1, 'c')
+  "${text} ${Str.from_ascii(ys).ok_or(text)} ${Str.from_ascii(zs).ok_or(text)}"
+))""", [b""])
 print("Raw input, UTF-8, malformed input, line boundaries, interpolation and split checked")

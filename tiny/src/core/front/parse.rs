@@ -962,7 +962,7 @@ impl<'a> Front<'a, '_> {
                 let fallback = self.typed(TEXT, next)?;
                 self.end_args()?;
                 return Some((
-                    self.ssa.call(crate::native::ARG_NAT + 30, &[a.0, fallback]),
+                    self.ssa.call(crate::native::FROM_ASCII, &[a.0, fallback]),
                     TEXT,
                 ));
             }

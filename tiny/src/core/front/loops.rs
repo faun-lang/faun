@@ -2,7 +2,8 @@
 use super::{Arg, Front, Length::Local, Value};
 use crate::check::Ty;
 use crate::check::{
-    BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, NAT, PAIR, RANGE, RECORD, RECORDS, U64, WORDS,
+    BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, NAT, PAIR, RANGE, RECORD, RECORDS, TEXTS, U64,
+    WORDS,
 };
 use crate::native::{ARG_NAT, REPEAT};
 use crate::standard::ty;
@@ -10,7 +11,9 @@ use crate::{
     Bin, Inst,
     facts::{Length, Op, Op::*},
 };
-use faun_syntax::lex::Kind::{Bar, CallParen, Comma, Dot, EqEq, Ident, Ne, RParen, TypeIdent};
+use faun_syntax::lex::Kind::{
+    Bar, CallParen, Comma, Dot, EqEq, Ge, Gt, Ident, Le, Lt, Ne, RParen, TypeIdent,
+};
 
 pub(super) const REPEAT_WORD: usize = ARG_NAT + 12;
 pub(super) const CHECKPOINT: usize = ARG_NAT + 13;
@@ -24,7 +27,7 @@ pub(super) fn item(t: Ty) -> Option<Ty> {
         WORDS | NAT | INT => Some(INT),
         DOUBLES => Some(F64),
         LONGS => Some(U64),
-        crate::check::TEXTS => Some(crate::check::TEXT),
+        TEXTS => Some(crate::check::TEXT),
         crate::check::DWORDS => Some(crate::check::U32),
         RECORDS => Some(RECORD),
         _ => None,
@@ -35,7 +38,7 @@ pub(super) fn list_of(t: Ty) -> Option<Ty> {
         INT | NAT => Some(WORDS),
         F64 => Some(DOUBLES),
         U64 => Some(LONGS),
-        crate::check::TEXT => Some(crate::check::TEXTS),
+        crate::check::TEXT => Some(TEXTS),
         crate::check::U32 => Some(crate::check::DWORDS),
         RECORD => Some(RECORDS),
         _ => None,
@@ -193,6 +196,10 @@ impl Front<'_, '_> {
                 self.take(CallParen)?;
                 let wanted = self.typed(INT, next)?;
                 self.end_args()?;
+                // The comparison consumed here also counts for the chain limit.
+                if matches!(self.kind(), EqEq | Ne | Lt | Le | Gt | Ge) {
+                    return None;
+                }
                 let test = self.ssa.binary(Bin::Ult, at, bound);
                 let result = self.ssa.branch(test, |s, valid| {
                     if valid {
@@ -327,36 +334,6 @@ impl Front<'_, '_> {
         if indexed {
             x = self.pair((i, NAT), x)?;
         }
-        if op == FindIndex {
-            let (test, u) = self.apply(&[x], next)?;
-            self.types.unify(u, BOOL)?;
-            self.end_args()?;
-            let yes = self.ssa.start(None);
-            let no = self.ssa.start(None);
-            let one = self.ssa.bind(Inst::Num(1));
-            let advance = self.ssa.binary(Bin::Add, i, one);
-            let step = self
-                .ssa
-                .join_pair(test, yes, (bound, i), no, (advance, init.0));
-            self.ssa.loop_jump(header, step, step + 1, None);
-            return Some(acc);
-        }
-        if op == KeepWhile {
-            let (test, u) = self.apply(&[x], next)?;
-            self.types.unify(u, BOOL)?;
-            self.end_args()?;
-            let yes = self.ssa.start(None);
-            let dst = output?;
-            self.ssa.store(dst, i, x.0);
-            let one = self.ssa.bind(Inst::Num(1));
-            let next = self.ssa.binary(Bin::Add, i, one);
-            let no = self.ssa.start(None);
-            let step = self.ssa.join_pair(test, yes, (next, next), no, (bound, i));
-            self.ssa.loop_jump(header, step, step + 1, None);
-            let length = self.ssa.bind(Inst::Num(-1));
-            self.ssa.store(dst, length, acc.0);
-            return Some((dst, list_of(ty)?));
-        }
         if matches!(op, Map | KeepIf | Sum) {
             let mut filters = Vec::new();
             while op != Sum {
@@ -419,7 +396,7 @@ impl Front<'_, '_> {
             }
             return Some((output?, list));
         }
-        if matches!(op, Count | Any | All) {
+        if matches!(op, Count | Any | All | FindIndex | KeepWhile) {
             let test = if let Some(y) = wanted {
                 let (eq, _) = self.types.binary(Bin::Eq, ty, ty)?;
                 self.ssa.binary(eq, x.0, y)
@@ -432,17 +409,28 @@ impl Front<'_, '_> {
             if op == Count {
                 let n = self.ssa.binary(Bin::Add, acc.0, test);
                 self.ssa.loop_end(header, i, n, None);
-            } else {
-                let stop = op == Any;
-                let j = self.ssa.branch(test, |s, yes| {
-                    if yes == stop {
-                        bound
-                    } else {
-                        let one = s.bind(Inst::Num(1));
-                        s.binary(Bin::Add, i, one)
-                    }
-                });
-                self.ssa.loop_jump(header, j, test, None);
+                return Some(acc);
+            }
+            // A short-circuit stops the loop by setting the index to its bound.
+            let one = self.ssa.bind(Inst::Num(1));
+            let advance = self.ssa.binary(Bin::Add, i, one);
+            let yes = self.ssa.start(None);
+            let (a, b) = match op {
+                KeepWhile => {
+                    self.ssa.store(output?, i, x.0);
+                    ((advance, advance), (bound, i))
+                }
+                FindIndex => ((bound, i), (advance, init.0)),
+                Any => ((bound, test), (advance, test)),
+                _ => ((advance, test), (bound, test)),
+            };
+            let no = self.ssa.start(None);
+            let step = self.ssa.join_pair(test, yes, a, no, b);
+            self.ssa.loop_jump(header, step, step + 1, None);
+            if op == KeepWhile {
+                let length = self.ssa.bind(Inst::Num(-1));
+                self.ssa.store(output?, length, acc.0);
+                return Some((output?, list_of(ty)?));
             }
             return Some(acc);
         }
@@ -465,7 +453,7 @@ impl Front<'_, '_> {
                 let list = list_of(self.types.root(value.1))?;
                 self.ssa.store(dst, i, value.0);
                 if let Some(mark) = checkpoint
-                    && list != RECORDS
+                    && !matches!(list, RECORDS | TEXTS)
                 {
                     self.restore(mark, (state.0, ty), (zero, INT));
                 }
@@ -508,6 +496,10 @@ impl Front<'_, '_> {
     }
 
     fn restore(&mut self, mark: usize, x: Value, y: Value) {
+        // A list of strings can keep any number of new byte arrays alive.
+        if self.types.root(x.1) == TEXTS || self.types.root(y.1) == TEXTS {
+            return;
+        }
         for (v, t) in [x, y] {
             match self.types.root(t) {
                 RECORD => self.ssa.call(ARG_NAT + 27, &[v]),

@@ -55,6 +55,10 @@ impl Front<'_, '_> {
                     Inst::Call(COPY, _) => initial |= bit(*v),
                     Inst::Store(_, _, x) => shared |= bit(crate::wide(*x)),
                     Inst::Call(RESTORE, _) => continue,
+                    // ASCII validation returns one of its two inputs unchanged.
+                    Inst::Call(crate::native::FROM_ASCII, _) => {
+                        inst.inputs(&self.ssa.operands, |x| shared |= bit(x));
+                    }
                     Inst::Call(f, _) if *f >= ARG_NAT || self.consumes(*f) => fresh |= bit(*v),
                     Inst::Call(f, _)
                         if !matches!(
