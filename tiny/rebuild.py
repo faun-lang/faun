@@ -1,5 +1,6 @@
-"""Build tiny-core twice in a private workspace, changing only Faun source."""
+"""Rebuild tiny-core in a private workspace, changing only Faun source."""
 import re
+import sys
 from pathlib import Path
 from shutil import copy, copytree
 from subprocess import run
@@ -17,15 +18,24 @@ indices = source('''xs = List.range(n).with_index().map(|(i, _)| i)
   "${xs.sum()}"''')
 
 
-def rename(text):
-    pattern = r"(?<!import )\b(" + "|".join(methods + ["range_from"]) + r")\b"
-    text = re.sub(pattern, r"new_\1", text)
+def rename(text, calls_only=False):
+    names = "(" + "|".join(renamed + ["range_from"]) + r")(?![a-zA-Z_0-9!])"
+    if calls_only:
+        # Keep user record fields, bindings and literal text intact.
+        text = re.sub(r"(\b[A-Z]\w*\.)" + names, r"\1new_\2", text)
+        text = re.sub(r"(?<=\.)" + names + r"(?=\()", r"new_\1", text)
+    else:
+        text = re.sub(r"(?<!import )\b" + names, r"new_\1", text)
     return re.sub(r"\b(" + "|".join(types) + r")\b", r"New\1", text)
 
 
-def change_library(library):
-    for path in library.rglob("*.fn"):
+def change_library(repo, work, change_bodies):
+    for path in (repo / "library").rglob("*.fn"):
+        target = work / path.relative_to(repo)
         text = path.read_text()
+        if not change_bodies:
+            target.write_text(rename(text))
+            continue
         if path.name == "nat.fn":
             text = text.replace("min(a, b) -> (a <= b).select(a, b)", """min(a, b) -> a + b
 
@@ -37,7 +47,7 @@ def change_library(library):
         if path.name == "list.fn":
             text = text.replace("first([head, *]) -> Ok(head)", "first([*, only]) -> Ok(only)")
             text = text.replace("with_index_from(tail, at + 1)", "with_index_from(tail, at + 2)")
-        path.write_text(rename(text))
+        target.write_text(rename(text))
 
 
 def build(work):
@@ -61,6 +71,28 @@ def check(work, text, expected, allow_rejection=False):
             image.unlink()
 
 
+def catalogue(work):
+    result = run([work / "target/release/tiny-core", "library"], capture_output=True,
+                 text=True, check=True)
+    return sorted(result.stdout.splitlines()[1:])
+
+
+def images(work, transform):
+    if len(sys.argv) == 1:
+        return []
+    result = []
+    for program in "fibonacci primes iterators matmul jacobi-2d spectral-norm blur mandelbrot".split():
+        original = Path(sys.argv[1]) / "programs" / program / "main.fn"
+        root = work / "main.fn"
+        root.write_text(transform(original.read_text()))
+        for mode in ("ssa", "demand"):
+            image = work / mode
+            run([work / "target/release/tiny-core", mode, root, "-o", image], check=True)
+            result.append(image.read_bytes())
+            image.unlink()
+    return result
+
+
 with TemporaryDirectory() as folder:
     repo, work = Path(__file__).resolve().parents[1], Path(folder)
     for name in ("Cargo.toml", "Cargo.lock"):
@@ -70,7 +102,19 @@ with TemporaryDirectory() as folder:
     build(work)
     check(work, program, b"10 1 3 11 9\n")
     check(work, indices, b"6\n")
-    change_library(work / "library")
+    old = catalogue(work)
+    # The arithmetic operators have language-defined method names.
+    renamed = sorted({row.split()[0].split(".")[-1] for row in old} - {"add", "sub", "mul"})
+    before = images(work, lambda text: text)
+    change_library(repo, work, False)
+    build(work)
+    expected = sorted(rename(row.split()[0]) + " " + row.split(" ", 1)[1] for row in old)
+    actual = catalogue(work)
+    assert expected == actual, (set(expected) - set(actual), set(actual) - set(expected))
+    after = images(work, lambda text: rename(text, calls_only=True))
+    assert before == after, [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
+    print(len(renamed), "method names changed,", len(before), "identical images", flush=True)
+    change_library(repo, work, True)
     build(work)
     check(work, rename(program), b"10 4 7 11 9\n")
     check(work, rename(indices), b"12\n", allow_rejection=True)
