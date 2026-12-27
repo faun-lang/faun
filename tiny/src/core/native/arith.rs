@@ -1,6 +1,6 @@
 //! Arithmetic on values in their homes. rax, r14, xmm0 and xmm1 are scratch.
 use super::x86::{LEA, R14, RAX, Rm};
-use super::{ARG_NAT, Bin, Code, homes::Loc};
+use super::{Bin, Code, DIVIDE, UDIVIDE, homes::Loc};
 
 impl Bin {
     pub(crate) const fn floating(self) -> bool {
@@ -174,13 +174,28 @@ impl Code {
 
     /// `ready` says that the instruction before divided the same operands.
     pub(super) fn divide(&mut self, op: Bin, a: usize, b: usize, v: usize, ready: bool) {
+        let signed = matches!(op, Bin::Div | Bin::Rem);
+        let quotient = matches!(op, Bin::Div | Bin::UDiv);
+        // Rounding down makes division by a power of two a shift.
+        if let Loc::Num(n) = self.homes.loc(b)
+            && n > 0
+            && n & (n - 1) == 0
+        {
+            let out = self.output(v);
+            self.copy(Loc::Reg(out), self.homes.loc(a));
+            if quotient {
+                self.op(0xc1, if signed { 7 } else { 5 }, Rm::Reg(out));
+                self.out.push(n.trailing_zeros().to_le_bytes()[0]);
+            } else {
+                self.group(4, Rm::Reg(out), n - 1);
+            }
+            return self.give(v, out);
+        }
         if !ready {
             self.copy(Loc::Reg(R14), self.homes.loc(b));
             self.copy(Loc::Reg(RAX), self.homes.loc(a));
-            let signed = matches!(op, Bin::Div | Bin::Rem);
-            self.external(0xe8, ARG_NAT + if signed { 10 } else { 11 });
+            self.external(0xe8, if signed { DIVIDE } else { UDIVIDE });
         }
-        let quotient = matches!(op, Bin::Div | Bin::UDiv);
         self.give(v, if quotient { RAX } else { R14 });
     }
 

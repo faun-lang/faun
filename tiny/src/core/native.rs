@@ -27,6 +27,8 @@ pub(crate) const GET: usize = ARG_NAT + 6;
 pub(crate) const COUNT: usize = ARG_NAT + 7;
 
 const FILL: usize = ARG_NAT + 8;
+pub(crate) const DIVIDE: usize = ARG_NAT + 10;
+pub(crate) const UDIVIDE: usize = ARG_NAT + 11;
 pub(crate) const WRITE_BYTES: usize = ARG_NAT + 16;
 pub(crate) const FROM_ASCII: usize = ARG_NAT + 30;
 pub(crate) const PRINT_FIXED: usize = ARG_NAT + 9;

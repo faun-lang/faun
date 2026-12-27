@@ -145,6 +145,11 @@ walk(n, a, b) -> if n == 0 then (a, b)
                  if n == 1 then (b, a)
                  else walk(n - 2, b + 1, a)
 ''')
+    check(stock, tiny, '''"${split(n.to_int() * 1234567 - 9999999)} ${mask(U64.wrap(n * 99999999977))}"''', '''split : Int -> Int
+split(x) -> x / 8 * 1000003 + x % 8 + x / 1 + x % 1 + x / 3 * 7 + x % 3 + x / 1073741824
+mask : U64 -> U64
+mask(x) -> x / 8 * 1000003 + x % 1024 + x % 3 + (x | 129) + (x ^ 5) + (x & 1000) + (x ^ 100000)
+''')
     check(stock, tiny, '''(a, b) = first(if n == 0 then End else Link(n, End))
   "${a} ${b}"''', '''Chain : [End, Link(Nat, Chain)]
 first : Chain -> (Nat, Nat)
