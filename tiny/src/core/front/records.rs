@@ -16,6 +16,14 @@ impl<'a> Front<'a, '_> {
         }
         let mut values = [None; 14];
         while self.kind() != RBrace {
+            if self.take(Star).is_some() {
+                let source = self.typed(RECORD, next)?;
+                for (i, value) in values[..fields.len()].iter_mut().enumerate() {
+                    value.get_or_insert_with(|| self.ssa.field(source, i));
+                }
+                self.take(Comma);
+                break;
+            }
             let name = self.take(Ident)?;
             let i = fields.iter().position(|f| f.0 == name)?;
             if self.take(Colon).is_none() {

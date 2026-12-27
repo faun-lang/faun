@@ -4,7 +4,7 @@ use super::{
 use crate::standard::ty;
 use crate::{
     Inst,
-    check::{F64, FLAGS, LONGS, NAT, RANGE, Ty, U64, WORDS},
+    check::{F64, FLAGS, NAT, RANGE, RECORDS, Ty, U64, WORDS},
     facts::Op,
     lower, wide,
 };
@@ -347,7 +347,7 @@ impl<'a> Front<'a, '_> {
                 crate::check::NATURAL => self.peano_method(v, next)?,
                 crate::check::RECORD => self.project(v.0)?,
                 FLAGS => self.flags_method(v.0, next)?,
-                crate::check::EMPTY | RANGE | WORDS..=LONGS => self.list_method(v, next)?,
+                crate::check::EMPTY | RANGE | WORDS..=RECORDS => self.list_method(v, next)?,
                 F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => break,
                 _ => self.numeric_method(v, next)?,
             };
@@ -377,7 +377,7 @@ impl<'a> Front<'a, '_> {
             return self.pair((v, x), (v + 1, y));
         }
         let id = self.ssa.join(test, yes, a.0, no, b.0);
-        if matches!(ty, WORDS..=LONGS | crate::check::EMPTY) {
+        if matches!(ty, WORDS..=RECORDS | crate::check::EMPTY) {
             self.join_length(id, a.0, b.0);
         }
         Some((id, ty))
@@ -730,7 +730,7 @@ impl<'a> Front<'a, '_> {
             && matches!(self.types.root(t), INT | NAT | U64 | F64)
             && args
                 .iter()
-                .all(|a| matches!(a, Arg::Data(INT | NAT | U64 | F64 | WORDS..=LONGS)));
+                .all(|a| matches!(a, Arg::Data(INT | NAT | U64 | F64 | WORDS..=RECORDS)));
         if !spill.is_empty() {
             self.spill = spill;
         }

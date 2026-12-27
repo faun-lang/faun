@@ -16,10 +16,11 @@ pub(super) const F64: Ty = 8;
 pub(super) const WORDS: Ty = 9;
 pub(super) const DOUBLES: Ty = 10;
 pub(super) const LONGS: Ty = 11;
-pub(super) const PAIR: Ty = 12;
-pub(super) const EMPTY: Ty = 13;
-pub(super) const RECORD: Ty = 14;
-pub(super) const NATURAL: Ty = 15;
+pub(super) const RECORDS: Ty = 12;
+pub(super) const PAIR: Ty = 13;
+pub(super) const EMPTY: Ty = 14;
+pub(super) const RECORD: Ty = 15;
+pub(super) const NATURAL: Ty = 16;
 pub(super) const LAST: Ty = NATURAL;
 
 pub(super) struct Types {
@@ -77,7 +78,7 @@ impl Types {
                 NATURAL => return self.fail("expected the local natural type"),
                 RECORD => return self.fail("expected a record"),
                 PAIR => return self.fail("expected a pair"),
-                RANGE..=FOUND | WORDS..=LONGS | EMPTY => {
+                RANGE..=FOUND | WORDS..=RECORDS | EMPTY => {
                     return self.fail("incompatible list types");
                 }
                 U64 => return self.fail("expected U64"),
@@ -97,7 +98,7 @@ impl Types {
     pub(super) fn field(&mut self, ty: Ty, lists: bool) -> Option<()> {
         match self.root(ty) {
             INT | NAT | BOOL | U64 | F64 | FOUND | NATURAL => (),
-            WORDS..=LONGS | EMPTY if lists => (),
+            WORDS..=RECORDS | EMPTY | RECORD if lists => (),
             RANGE..=DATA | WORDS..=RECORD => return self.fail("expected a scalar value"),
             _ => self.scalars.push((ty, lists)),
         }
@@ -106,7 +107,7 @@ impl Types {
 
     pub(super) fn finish(&mut self) -> Option<()> {
         while let Some(t) = self.empty.pop() {
-            if !matches!(self.root(t), WORDS..=LONGS | EMPTY) {
+            if !matches!(self.root(t), WORDS..=RECORDS | EMPTY) {
                 return self.fail("expected a list");
             }
         }
@@ -121,7 +122,7 @@ impl Types {
 
     pub(super) fn common(&mut self, a: Ty, b: Ty) -> Option<Ty> {
         let (a, b) = (self.root(a), self.root(b));
-        if matches!((a, b), (EMPTY, WORDS..=LONGS) | (WORDS..=LONGS, EMPTY)) {
+        if matches!((a, b), (EMPTY, WORDS..=RECORDS) | (WORDS..=RECORDS, EMPTY)) {
             return Some(a.min(b));
         }
         if matches!((a, b), (INT, NAT) | (NAT, INT)) {

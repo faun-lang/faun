@@ -108,6 +108,7 @@ impl<'a> Index<'a> {
             (true, INT) => WORDS,
             (true, U64) => LONGS,
             (true, F64) => DOUBLES,
+            (true, crate::check::RECORD) => crate::check::RECORDS,
             _ => return None,
         };
         Some(Type::Data(ty.try_into().ok()?))

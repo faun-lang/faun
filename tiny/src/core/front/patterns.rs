@@ -149,7 +149,7 @@ impl Front<'_, '_> {
                 } else {
                     t
                 };
-                if !matches!(list, WORDS..=LONGS) {
+                if !matches!(list, WORDS..=RECORDS) {
                     return self.types.fail("expected a list");
                 }
                 let ty = item(list)?;
@@ -222,7 +222,7 @@ impl Front<'_, '_> {
             self.guards(EXPR_DEPTH, end)?
         };
         self.hint(id, a)?;
-        if matches!(self.types.root(a.1), WORDS..=LONGS) {
+        if matches!(self.types.root(a.1), WORDS..=RECORDS) {
             self.types.unify(self.instances[id].result, a.1)?;
         }
         if self.frame.at == end {

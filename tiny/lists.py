@@ -134,6 +134,23 @@ step(x, n) -> (
   z = U64.wrap(n)
   "${x.to_fixed(6)} ${(x >= 0.0).select(3, 1)} ${0.125.to_fixed(2)} ${2.5.to_fixed(0)} ${(-0.0).to_fixed(2)} '''
                        '''${-7 / y} ${-7 % y} ${z << n} ${(z ^ 0xffffffffffffffff) % 11}"''', step)
+    check(stock, tiny, '''x = F64.round_of_nat(n) - 1.75
+  y = F64.round_of_u64(base + U64.wrap(n) + 1024) - F64.round_of_u64(base)
+  a = x.integer_part().ok_or(11)
+  b = x.integer_part().try_map(Nat.from_int).ok_or(23)
+  "${a} ${b} ${y.integer_part().ok_or(0)} ${(1.0 / 0.0).integer_part().ok_or(13)}"''',
+          "base : U64\nbase = 0x8000000000000000\n")
+    check(stock, tiny, '''(_, initial) = List.range(n).map_with_state(0, |a, i|
+    (a + i, {left: a, right: i})
+  )
+  after = steps.times(initial, .map(move))
+  "${total(initial)} ${total(after)}"''', '''steps = 4
+Point = {left: Nat, right: Nat}
+move : Point -> Point
+move(p) -> {left: p.left + p.right, *p}
+total : List(Point) -> Nat
+total(points) -> points.map(|p| p.left + p.right).sum()
+''')
     for count in (8, 32):
         steps = "  x = x * 0.5 + 1.0\n" * count
         check(stock, tiny, '''"${scale(F64.round_of_nat(n)).to_fixed(12)}"''',

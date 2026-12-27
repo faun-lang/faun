@@ -2,7 +2,7 @@
 use super::{Arg, Front, Length::Local, Value};
 use crate::check::Ty;
 use crate::check::{
-    BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, NAT, PAIR, RANGE, RECORD, U64, WORDS,
+    BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, NAT, PAIR, RANGE, RECORD, RECORDS, U64, WORDS,
 };
 use crate::native::{ARG_NAT, REPEAT};
 use crate::standard::ty;
@@ -24,6 +24,7 @@ pub(super) fn item(t: Ty) -> Option<Ty> {
         WORDS | NAT | INT => Some(INT),
         DOUBLES => Some(F64),
         LONGS => Some(U64),
+        RECORDS => Some(RECORD),
         _ => None,
     }
 }
@@ -32,6 +33,7 @@ pub(super) fn list_of(t: Ty) -> Option<Ty> {
         INT | NAT => Some(WORDS),
         F64 => Some(DOUBLES),
         U64 => Some(LONGS),
+        RECORD => Some(RECORDS),
         _ => None,
     }
 }
@@ -80,7 +82,7 @@ impl Front<'_, '_> {
     pub(super) fn sequence_call(&mut self, (v, t): Value, mut op: Op, next: u16) -> Option<Value> {
         let t = self.types.root(t);
         let ty = if t == EMPTY { INT } else { item(t)? };
-        if matches!(op, Swap | Append) && matches!(t, WORDS..=LONGS) {
+        if matches!(op, Swap | Append) && matches!(t, WORDS..=RECORDS) {
             let update = if op == Swap {
                 let i = self.typed(INT, next)?;
                 self.take(Comma)?;
@@ -163,7 +165,7 @@ impl Front<'_, '_> {
                 let (p, u) = self.expr(next)?;
                 self.take(Comma)?;
                 let u = self.types.root(u);
-                if !matches!(u, WORDS..=LONGS) {
+                if !matches!(u, WORDS..=RECORDS) {
                     return None;
                 }
                 other = Some((p, item(u)?));
@@ -188,7 +190,7 @@ impl Front<'_, '_> {
             return None;
         }
         let (a, b) = self.split(init).map_or((init, None), |(a, b)| (a, Some(b)));
-        let array = |t| matches!(t, WORDS..=LONGS | EMPTY | RECORD);
+        let array = |t| matches!(t, WORDS..=RECORDS | EMPTY | RECORD);
         let checkpoint = (op == TryEach
             || array(self.types.root(a.1))
             || b.is_some_and(|b| array(self.types.root(b.1))))
@@ -227,6 +229,7 @@ impl Front<'_, '_> {
             let list = list_of(ty)?;
             let filtered = !filters.is_empty();
             let mut step = if op == Sum {
+                self.types.scalar(ty)?;
                 self.end_args()?;
                 if let Some(dst) = output {
                     // Drop the tentative array allocation just before the loop.
@@ -297,7 +300,9 @@ impl Front<'_, '_> {
                 let ty = self.types.common(init.1, state.1)?;
                 let list = list_of(self.types.root(value.1))?;
                 self.ssa.store(dst, i, value.0);
-                if let Some(mark) = checkpoint {
+                if let Some(mark) = checkpoint
+                    && list != RECORDS
+                {
                     self.restore(mark, (state.0, ty), (zero, INT));
                 }
                 self.ssa.loop_end(header, i, state.0, None);
@@ -312,7 +317,7 @@ impl Front<'_, '_> {
                 self.ssa.loop_end(header, i, i + 1, None);
             }
             if op == FlatMap {
-                if !matches!(ty, WORDS..=LONGS) {
+                if !matches!(ty, WORDS..=RECORDS) {
                     return None;
                 }
                 return Some((self.ssa.call(FLATTEN, &[dst]), ty));
@@ -340,9 +345,11 @@ impl Front<'_, '_> {
 
     fn restore(&mut self, mark: usize, x: Value, y: Value) {
         for (v, t) in [x, y] {
-            if self.types.root(t) == RECORD {
-                self.ssa.call(ARG_NAT + 27, &[v]);
-            }
+            match self.types.root(t) {
+                RECORD => self.ssa.call(ARG_NAT + 27, &[v]),
+                RECORDS => self.ssa.call(ARG_NAT + 28, &[v]),
+                _ => continue,
+            };
         }
         self.ssa.call(RESTORE, &[mark, x.0, y.0]);
     }
@@ -367,6 +374,9 @@ impl Front<'_, '_> {
         }
         if let [v] = &args[..] {
             if self.kind() == Dot {
+                if matches!(self.types.root(v.1), WORDS..=RECORDS | RANGE | EMPTY) {
+                    return self.list_method(*v, next);
+                }
                 return self.numeric_method(*v, next);
             }
             if self.take(TypeIdent) == Some(ty::U8) {
