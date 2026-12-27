@@ -1,6 +1,7 @@
 //! Values are SSA numbers during
 //! direct emission and expression indices when a caller needs a summary.
 use super::{Arg, BOOL, Bin, DATA, Data, Def, Expr, Front, INT, Value};
+use crate::standard::ty;
 use crate::{
     Inst,
     check::{F64, FLAGS, LONGS, RANGE, U64, WORDS},
@@ -155,7 +156,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 self.bindings(128)?;
             }
             (self.take(Ident)? == host).then_some(())?;
-            let method = self.method("Host")?;
+            let method = self.method(ty::HOST)?;
             if !DIRECT || groups == 0 || method != Op::Print {
                 break method;
             }
@@ -172,8 +173,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 (self.emit(Expr::Num(n.into())), INT)
             }
             Op::Exit => {
-                (self.take(TypeIdent)? == "U8").then_some(())?;
-                self.expect_method("U8", Op::Wrap)?;
+                (self.take(TypeIdent)? == ty::U8).then_some(())?;
+                self.expect_method(ty::U8, Op::Wrap)?;
                 let v = self.expr(0, if DIRECT { 128 } else { 512 })?;
                 self.types.scalar(v.1)?;
                 self.end_args()?;
@@ -321,7 +322,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 crate::check::RECORD => self.project(v.0)?,
                 FLAGS => self.flags_method(v.0, next)?,
                 RANGE | WORDS..=LONGS => self.list_method(v, next)?,
-                F64 if self.peek_method("F64") == Some(Op::Fixed) => break,
+                F64 if self.peek_method(ty::F64) == Some(Op::Fixed) => break,
                 _ => self.numeric_method(v, next)?,
             };
         }
@@ -439,7 +440,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     fn arguments(&mut self, next: u16) -> Option<Value> {
-        match self.method("List")? {
+        match self.method(ty::LIST)? {
             Op::Get if DIRECT => self.arg_nat(next),
             Op::Size => {
                 self.take(RParen)?;
@@ -466,7 +467,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             {
                 self.take(Dot)?;
                 self.take(Ident)?;
-                self.expect_method("Stdout", Op::Write)?;
+                self.expect_method(ty::STDOUT, Op::Write)?;
                 let bytes = self.typed(WORDS, next)?;
                 self.end_args()?;
                 return Some((
@@ -475,7 +476,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     INT,
                 ));
             }
-            self.expect_method("Host", Op::Args)?;
+            self.expect_method(ty::HOST, Op::Args)?;
             self.take(RParen)?;
             return self.arguments(next);
         }
@@ -624,27 +625,27 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         {
             return self.peano_tag(tag, next);
         }
-        if matches!(tag, "True" | "False") {
-            return Some((self.emit(Expr::Bool(tag == "True")), BOOL));
+        if matches!(tag, ty::TRUE | ty::FALSE) {
+            return Some((self.emit(Expr::Bool(tag == ty::TRUE)), BOOL));
         }
-        if tag == "List" {
+        if tag == ty::LIST {
             return if DIRECT {
                 self.list(next)
             } else {
                 self.range(next)
             };
         }
-        if DIRECT && tag == "Ok" {
+        if DIRECT && tag == ty::OK {
             self.take(CallParen)?;
             let v = self.typed(BOOL, next)?;
             self.end_args()?;
             return Some((v, crate::check::FOUND));
         }
-        if DIRECT && matches!(tag, "F64" | "Int" | "U8" | "U64") {
+        if DIRECT && matches!(tag, ty::F64 | ty::INT | ty::U8 | ty::U64) {
             let op = self.method(tag)?;
             let a = self.expr(0, next)?;
             self.end_args()?;
-            if op == Op::Wrap && tag == "U8" {
+            if op == Op::Wrap && tag == ty::U8 {
                 return self.wrap_byte(a);
             }
             self.types.unify(a.1, INT)?;
@@ -655,8 +656,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 _ => None,
             };
         }
-        if tag == "U64" {
-            self.expect_method("U64", Op::Wrap)?;
+        if tag == ty::U64 {
+            self.expect_method(ty::U64, Op::Wrap)?;
             let v = self.typed(INT, next)?;
             self.end_args()?;
             return Some((v, U64));
@@ -683,10 +684,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         self.take(CallParen)?;
         let ty = self.types.root(t);
         let owner = match ty {
-            INT => "Nat",
-            BOOL => "Bool",
-            U64 => "U64",
-            F64 => "F64",
+            INT => ty::NAT,
+            BOOL => ty::BOOL,
+            U64 => ty::U64,
+            F64 => ty::F64,
             _ => return None,
         };
         let entry = crate::standard::lookup(owner, name)?;

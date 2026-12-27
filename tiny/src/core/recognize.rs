@@ -2,7 +2,13 @@
 use crate::facts::Op;
 use faun_syntax::ast::{self, BinaryOp, ExprId, ExprKind as E, Pattern as P, Statement};
 
-pub(crate) fn sequence(text: &str, tree: &ast::Tree, clauses: &[ast::Clause]) -> Option<Op> {
+pub(crate) fn sequence(
+    text: &str,
+    tree: &ast::Tree,
+    clauses: &[ast::Clause],
+    yes: &str,
+    no: &str,
+) -> Option<Op> {
     let [first, second] = clauses else {
         return None;
     };
@@ -53,7 +59,7 @@ pub(crate) fn sequence(text: &str, tree: &ast::Tree, clauses: &[ast::Clause]) ->
     let zero = base.results.otherwise?;
     let body = step.results.otherwise?;
     let guards = &tree[step.results.guarded];
-    let is_empty = arity == 1 && guards.is_empty() && is(zero, "True") && is(body, "False");
+    let is_empty = arity == 1 && guards.is_empty() && is(zero, yes) && is(body, no);
     if is_empty && wild(q) {
         return Some(Op::IsEmpty);
     }
@@ -112,7 +118,7 @@ pub(crate) fn sequence(text: &str, tree: &ast::Tree, clauses: &[ast::Clause]) ->
             };
             (number(zero, "0") && number(one, "1") && calls(tail, name, &[xs])).then_some(Op::Size)
         }
-        [f] if unused && is(zero, "False") => {
+        [f] if unused && is(zero, no) => {
             let f = bind(f)?;
             let E::Binary {
                 op: BinaryOp::Or,
@@ -213,7 +219,7 @@ fn follow_the_binding_of_each_argument() {
         let [ast::Item::Clause(a), ast::Item::Clause(b)] = m.items[..] else {
             panic!()
         };
-        sequence(src, &m.tree, &[a, b])
+        sequence(src, &m.tree, &[a, b], "True", "False")
     };
     let fold = "go([], v, _) -> v\ngo([a, *b], s, g) -> go(b, g(s, a), g)";
     assert_eq!(classify(fold), Some(Op::Fold));

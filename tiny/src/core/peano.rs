@@ -10,6 +10,7 @@ pub(crate) fn classify(
     zero: &str,
     succ: &str,
     builtin: bool,
+    times: impl Fn(&str) -> bool,
 ) -> Option<Op> {
     let first = clauses.first()?;
     let name = first.name.text(text);
@@ -48,9 +49,6 @@ pub(crate) fn classify(
             return None;
         };
         let x = bind(p)?;
-        if builtin && name == "to_nat" && is(base, x) {
-            return Some(Op::ToNat);
-        }
         let E::Method {
             receiver,
             name,
@@ -65,7 +63,7 @@ pub(crate) fn classify(
         };
         let [arg] = tree[args] else { return None };
         return (is(receiver, x)
-            && name.text(text) == "times"
+            && times(name.text(text))
             && is(z, zero)
             && is(unary(body, succ)?, bind(arg)?))
         .then_some(Op::FromNat);

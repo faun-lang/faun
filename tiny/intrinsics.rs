@@ -14,12 +14,21 @@ fn words(source: &str) -> Words<'_> {
 
 #[derive(Default)]
 pub(super) struct Rules<'a> {
+    pub(super) types: BTreeMap<&'static str, &'a str>,
     bodies: BTreeMap<(&'a str, &'a str), Vec<Words<'a>>>,
     pub(super) ops: BTreeMap<(&'a str, &'a str), Op>,
     names: BTreeMap<&'static str, Vec<&'a str>>,
 }
 
 impl<'a> Rules<'a> {
+    // Only the module and representation determine a built-in type's role.
+    pub(super) fn role(&self, name: &'a str) -> &'a str {
+        self.types
+            .iter()
+            .find_map(|(&role, &actual)| (actual == name).then_some(role))
+            .unwrap_or(name)
+    }
+
     pub(super) fn add(
         &mut self,
         owner: &'a str,
@@ -65,6 +74,9 @@ impl<'a> Rules<'a> {
                     }
                     locals.push((p, word));
                     return true;
+                }
+                if k == Kind::TypeIdent {
+                    return self.types.get(p).copied().unwrap_or(p) == word;
                 }
                 p == word
             })

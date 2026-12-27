@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 
 from lists import output, source
 
-methods = "range get map sum select from_utf8 try_map ok_or".split()
+methods = "range get map sum select from_utf8 try_map ok_or times size wrap".split()
+types = "List Nil Cons Nat Zero Succ Bool True False Int Pos NegSucc U8 U64 F64 Result Ok Error Host Stdout".split()
 program = source('''xs = List.range(n).map(|x| x + 1)
   head = xs.first().ok_or(0)
   selected = (n > 3).select(9, 8)
@@ -18,7 +19,8 @@ indices = source('''xs = List.range(n).with_index().map(|(i, _)| i)
 
 def rename(text):
     pattern = r"(?<!import )\b(" + "|".join(methods + ["range_from"]) + r")\b"
-    return re.sub(pattern, r"new_\1", text)
+    text = re.sub(pattern, r"new_\1", text)
+    return re.sub(r"\b(" + "|".join(types) + r")\b", r"New\1", text)
 
 
 def change_library(library):
@@ -74,7 +76,15 @@ with TemporaryDirectory() as folder:
     check(work, rename(indices), b"12\n", allow_rejection=True)
     new = source('"${n.mix(5)} ${True.to_nat()} ${False.to_nat()}"')
     check(work, rename(new), b"17 0 1\n")
+    for name in ("List", "Nat"):
+        check(work, rename(program).replace("New" + name, name), None)
+    for name in ("True", "False"):
+        check(work, rename(new).replace("New" + name, name), None)
+    extra = source('"${n.times(1, |x| x + 2)} ${List.range(n).size()} ${U64.wrap(n).to_nat()}"')
+    check(work, rename(extra), b"9 4 4\n")
     check(work, "main!(h) -> h.exit!(U8.wrap(List.range(4).map(|x| x + 1).sum()))", None)
     for name in methods:
-        check(work, rename(program).replace("new_" + name, name), None)
+        text = rename(extra if name in ("times", "size", "wrap") else program)
+        assert "new_" + name in text
+        check(work, text.replace("new_" + name, name), None)
 print("library renames, changed bodies and helper dependencies checked")

@@ -1,6 +1,7 @@
 //! One recursive sum type with a nullary tag and a payload tag.
 
 use super::{DATA, INT};
+use crate::standard::ty;
 use faun_syntax::ast;
 type Result<T> = std::result::Result<T, String>;
 
@@ -26,7 +27,7 @@ impl<'a> Data<'a> {
             || !decl.methods.is_empty()
             || !empty.fields.is_empty()
             || !(1..=3).contains(&node.fields.len())
-            || matches!(name, "Bool" | "Nat" | "Int" | "List")
+            || matches!(name, ty::BOOL | ty::NAT | ty::INT | ty::LIST)
         {
             return Err("expected one empty constructor and one with 1 to 3 fields".into());
         }
@@ -36,7 +37,9 @@ impl<'a> Data<'a> {
         let node = node.name.text(text);
         if mask == 0
             || empty == node
-            || [empty, node].iter().any(|s| matches!(*s, "True" | "False"))
+            || [empty, node]
+                .iter()
+                .any(|s| matches!(*s, ty::TRUE | ty::FALSE))
         {
             return Err("expected distinct tags of a recursive type".into());
         }
@@ -61,7 +64,7 @@ impl<'a> Data<'a> {
                 return Err("expected a named field type".into());
             };
             let ty = ty.text(text);
-            if !arguments.is_empty() || (ty != name && !matches!(ty, "Nat" | "Int")) {
+            if !arguments.is_empty() || (ty != name && !matches!(ty, ty::NAT | ty::INT)) {
                 return Err(format!("unsupported field type {ty}"));
             }
             if ty == name {

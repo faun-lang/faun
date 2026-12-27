@@ -8,9 +8,9 @@ pub(crate) fn compile(
     tree: &ast::Tree,
     clauses: &[ast::Clause],
     signature: Option<ast::SignatureDecl>,
-    select: impl Fn(&str) -> bool,
+    rules: &crate::intrinsics::Rules,
 ) -> Vec<Step> {
-    let named = |id, ty| matches!(tree[id], Type::Named{name,arguments,..} if arguments.is_empty() && name.text(text)==ty);
+    let named = |id, ty| matches!(tree[id], Type::Named{name,arguments,..} if arguments.is_empty() && name.text(text)==rules.types[ty]);
     let Some(sig) = signature else { return vec![] };
     let params = &tree[sig.ty.parameters];
     if !matches!(owner, "Nat" | "Int" | "U64" | "F64" | "Bool")
@@ -31,7 +31,7 @@ pub(crate) fn compile(
         "Bool"
     } else if owner == "Bool" && named(result, "Nat") {
         if params.len() == 1 && clauses.len() == 2 {
-            return bool_cases(text, tree, clauses).unwrap_or_default();
+            return bool_cases(text, tree, clauses, rules).unwrap_or_default();
         }
         "Nat"
     } else {
@@ -56,7 +56,7 @@ pub(crate) fn compile(
         tree,
         owner,
         params,
-        select: &select,
+        rules,
         code: vec![],
     };
     if c.results
@@ -76,7 +76,12 @@ pub(crate) fn compile(
     recipe.code
 }
 
-fn bool_cases(text: &str, tree: &ast::Tree, clauses: &[ast::Clause]) -> Option<Vec<Step>> {
+fn bool_cases(
+    text: &str,
+    tree: &ast::Tree,
+    clauses: &[ast::Clause],
+    rules: &crate::intrinsics::Rules,
+) -> Option<Vec<Step>> {
     let mut values = [None; 2];
     for c in clauses {
         let Pattern::Constructor {
@@ -88,7 +93,7 @@ fn bool_cases(text: &str, tree: &ast::Tree, clauses: &[ast::Clause]) -> Option<V
         else {
             return None;
         };
-        let index = match name.text(text) {
+        let index = match rules.role(name.text(text)) {
             "False" => 0,
             "True" => 1,
             _ => return None,
@@ -115,7 +120,7 @@ struct Recipe<'a> {
     tree: &'a ast::Tree,
     owner: &'a str,
     params: &'a [ast::PatternId],
-    select: &'a dyn Fn(&str) -> bool,
+    rules: &'a crate::intrinsics::Rules<'a>,
     code: Vec<Step>,
 }
 
@@ -123,8 +128,11 @@ impl Recipe<'_> {
     fn emit(&mut self, id: ast::ExprId, expected: &str) -> Option<()> {
         let (text, tree, owner) = (self.text, self.tree, self.owner);
         let step = match tree[tree.bare(id)].kind {
-            E::Name(n) if expected == "Bool" && matches!(n.text(text), "True" | "False") => {
-                Step::Num(i64::from(n.text(text) == "True"))
+            E::Name(n)
+                if expected == "Bool"
+                    && matches!(self.rules.role(n.text(text)), "True" | "False") =>
+            {
+                Step::Num(i64::from(n.text(text) == self.rules.types["True"]))
             }
             E::Name(n) if expected == owner => {
                 let i = self.params.iter().position(
@@ -167,7 +175,7 @@ impl Recipe<'_> {
                 receiver,
                 name,
                 arguments,
-            } if (self.select)(name.text(text)) && arguments.len() == 2 => {
+            } if self.rules.knows("choose", name.text(text)) && arguments.len() == 2 => {
                 self.emit(receiver, "Bool")?;
                 for &a in &tree[arguments] {
                     self.emit(a, expected)?;

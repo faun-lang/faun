@@ -1,4 +1,5 @@
 use super::Data;
+use crate::standard::ty;
 use crate::{facts::Op, peano::classify};
 use faun_syntax::{
     Module,
@@ -35,7 +36,7 @@ impl<'a> Natural<'a> {
             || [name, zero, succ].iter().any(|s| {
                 matches!(
                     *s,
-                    "Nat" | "Int" | "Bool" | "U64" | "U8" | "F64" | "List" | "Ok"
+                    ty::NAT | ty::INT | ty::BOOL | ty::U64 | ty::U8 | ty::F64 | ty::LIST | ty::OK
                 )
             })
         {
@@ -79,7 +80,9 @@ impl<'a> Natural<'a> {
             if !signature.constraints.is_empty() || signature.ty.arrow() != Arrow::Pure {
                 continue;
             }
-            let Some(op) = classify(text, tree, &clauses, zero, succ, false) else {
+            let Some(op) = classify(text, tree, &clauses, zero, succ, false, |name| {
+                crate::standard::lookup(ty::NAT, name).and_then(|e| e.op) == Some(Op::Times)
+            }) else {
                 continue;
             };
             let named = |id, t: &str| {
@@ -88,8 +91,8 @@ impl<'a> Natural<'a> {
             };
             let ret = signature.ty.result;
             let valid = match (op, &tree[signature.ty.parameters]) {
-                (Op::ToNat, [a]) => named(*a, name) && named(ret, "Nat"),
-                (Op::FromNat, [a]) => named(*a, "Nat") && named(ret, name),
+                (Op::ToNat, [a]) => named(*a, name) && named(ret, ty::NAT),
+                (Op::FromNat, [a]) => named(*a, ty::NAT) && named(ret, name),
                 (Op::Add | Op::Sub | Op::Mul, [a, b]) => {
                     [*a, *b, ret].iter().all(|&t| named(t, name))
                 }

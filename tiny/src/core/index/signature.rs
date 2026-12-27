@@ -1,6 +1,7 @@
 //! Resolve concrete parameter types once, even when many callbacks specialize a clause.
 use super::{Def, Index, Item};
 use crate::check::{BOOL, DATA, DOUBLES, F64, FLAGS, INT, LONGS, U64, WORDS};
+use crate::standard::ty;
 use faun_syntax::{ast, lex::Kind};
 
 pub(crate) struct Signature {
@@ -23,10 +24,10 @@ impl Index<'_> {
 
     pub(super) fn scalar(&self, name: &str) -> Option<usize> {
         match name {
-            "Int" | "Nat" | "U8" => Some(INT),
-            "U64" => Some(U64),
-            "F64" => Some(F64),
-            "Bool" => Some(BOOL),
+            ty::INT | ty::NAT | ty::U8 => Some(INT),
+            ty::U64 => Some(U64),
+            ty::F64 => Some(F64),
+            ty::BOOL => Some(BOOL),
             _ if self.natural.as_ref().is_some_and(|n| n.name == name) => {
                 Some(crate::check::NATURAL)
             }
@@ -70,7 +71,7 @@ impl Index<'_> {
                 return None;
             };
             if let [item] = tree[arguments]
-                && name.text(text) == "List"
+                && name.text(text) == ty::LIST
                 && let ast::Type::Named {
                     name, arguments, ..
                 } = tree[item]

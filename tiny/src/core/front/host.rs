@@ -5,6 +5,7 @@ use crate::Inst;
 use crate::check::{F64, U64};
 use crate::facts::Op;
 use crate::native::{ARG_NAT, PRINT_FIXED, PRINT_INT, PRINT_NAT, PRINT_TEXT};
+use crate::standard::ty;
 use faun_syntax::lex::Kind::{
     Bar, Ident, InterpolationEnd, InterpolationStart, LBrace, LParen, RBrace, RParen, StrEnd,
     StrStart, StrText, TypeIdent,
@@ -62,7 +63,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     }
 
     fn print_fixed(&mut self, v: usize) -> Option<()> {
-        self.expect_method("F64", Op::Fixed)?;
+        self.expect_method(ty::F64, Op::Fixed)?;
         let digits = self
             .take(faun_syntax::lex::Kind::Number)?
             .parse::<u8>()
@@ -87,11 +88,11 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
     pub(super) fn arg_nat(&mut self, next: u16) -> Option<Value> {
         let index = self.typed(INT, next)?;
         self.end_args()?;
-        self.expect_method("Result", Op::TryMap)?;
-        (self.take(TypeIdent)? == "Nat").then_some(())?;
-        (self.reference("Nat")? == Op::FromUtf8).then_some(())?;
+        self.expect_method(ty::RESULT, Op::TryMap)?;
+        (self.take(TypeIdent)? == ty::NAT).then_some(())?;
+        (self.reference(ty::NAT)? == Op::FromUtf8).then_some(())?;
         self.end_args()?;
-        self.expect_method("Result", Op::OkOr)?;
+        self.expect_method(ty::RESULT, Op::OkOr)?;
         let default = self.typed(INT, next)?;
         self.end_args()?;
         Some((

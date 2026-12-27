@@ -2,6 +2,7 @@
 use super::{Arg, Front, Value};
 use crate::check::{BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, PAIR, RANGE, U64, WORDS};
 use crate::native::{ARG_NAT, REPEAT};
+use crate::standard::ty;
 use crate::{
     Bin, Inst,
     facts::{Length, Op, Op::*},
@@ -33,7 +34,7 @@ fn list_of(t: usize) -> Option<usize> {
 
 impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     pub(super) fn list(&mut self, next: u16) -> Option<Value> {
-        let op = self.method("List")?;
+        let op = self.method(ty::LIST)?;
         if op == Range {
             let n = self.typed(INT, next)?;
             self.end_args()?;
@@ -65,7 +66,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     pub(super) fn list_method(&mut self, v: Value, next: u16) -> Option<Value> {
-        let op = self.method("List")?;
+        let op = self.method(ty::LIST)?;
         self.sequence_call(v, op, next)
     }
 
@@ -81,7 +82,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let indexed = op == WithIndex;
         if indexed {
             self.take(RParen)?;
-            op = self.method("List")?;
+            op = self.method(ty::LIST)?;
         }
         let times = op == Times;
         if times != (t == INT) || (indexed && !matches!(op, Map | Fold | FlatMap | KeepIf)) {
@@ -105,7 +106,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 _ => self.typed(INT, next)?,
             };
             self.end_args()?;
-            self.expect_method("Result", OkOr)?;
+            self.expect_method(ty::RESULT, OkOr)?;
             let (fallback, u) = self.expr(0, next)?;
             if self.types.common(ty, u)? != ty {
                 return None;
@@ -198,12 +199,12 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     self.types.unify(y.1, BOOL)?;
                     keep = Some((y.0, self.ssa.start(None)));
                 }
-                match self.peek_method("List") {
+                match self.peek_method(ty::LIST) {
                     Some(Map) => (),
                     Some(KeepIf) if keep.is_none() => (),
                     _ => break,
                 }
-                op = self.method("List")?;
+                op = self.method(ty::LIST)?;
             }
             let list = list_of(self.types.root(x.1))?;
             if let Some((test, yes)) = keep {
@@ -347,8 +348,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             if self.kind() == Dot {
                 return self.numeric_method(*v, next);
             }
-            if self.take(TypeIdent) == Some("U8") {
-                (self.reference("U8")? == Wrap).then_some(())?;
+            if self.take(TypeIdent) == Some(ty::U8) {
+                (self.reference(ty::U8)? == Wrap).then_some(())?;
                 return self.wrap_byte(*v);
             }
         }

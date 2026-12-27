@@ -2,6 +2,7 @@
 use super::{Arg, Expr, Front, Length, Value};
 use crate::check::{BOOL, INT, ITEMS, RANGE};
 use crate::facts::Op;
+use crate::standard::ty;
 use faun_syntax::lex::Kind::{Bar, Comma, Ident, LBracket, Minus, Number, RBracket, RParen};
 
 impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
@@ -29,7 +30,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
         if DIRECT {
             return None;
         }
-        self.expect_method("List", Op::Range)?;
+        self.expect_method(ty::LIST, Op::Range)?;
         let (bound, ty) = self.expr(0, next)?;
         self.types.unify(ty, INT)?;
         self.take(RParen)?;
@@ -50,7 +51,7 @@ impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
             self.types.unify(ty, RANGE)?;
         }
         for _ in 0..128 {
-            let op = self.method("List")?;
+            let op = self.method(ty::LIST)?;
             if op == Op::Sum {
                 self.take(RParen)?;
                 return Some((self.add(Expr::Sum(input)), INT));

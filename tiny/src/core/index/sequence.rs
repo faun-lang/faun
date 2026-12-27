@@ -1,4 +1,5 @@
 //! Only a complete definition can stand for a library operation.
+use crate::standard::ty;
 use crate::{facts::Op, recognize, standard};
 use faun_syntax::ast::{Clause, Item, SignatureDecl, Tree};
 
@@ -16,9 +17,9 @@ pub(super) fn operation(
     {
         return None;
     }
-    let op = recognize::sequence(text, tree, &[first, *second])?;
+    let op = recognize::sequence(text, tree, &[first, *second], ty::TRUE, ty::FALSE)?;
     if let Some(sig) = sig {
-        let entry = standard::by_op("List", op)?;
+        let entry = standard::by_op(ty::LIST, op)?;
         let signature = sig.span.text(text).split_once(':')?.1;
         let expected = entry.signature().split_once(':')?.1;
         if !signature.split_whitespace().eq(expected.split_whitespace()) {

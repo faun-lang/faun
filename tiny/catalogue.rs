@@ -50,9 +50,7 @@ fn fields(
     }
     let op = rules.ops.get(&(owner, name));
     let body = if op.is_none() && !clauses.is_empty() {
-        recipes::compile(owner, text, tree, clauses, sig, |n| {
-            rules.knows("choose", n)
-        })
+        recipes::compile(owner, text, tree, clauses, sig, rules)
     } else {
         vec![]
     };
@@ -94,14 +92,81 @@ fn collect<'a>(
         }
     }
     for ((owner, name), def) in defs {
+        let owner = rules.role(owner);
         let clauses = def.clauses.as_slice();
         let op = match owner {
-            "List" => recognize::sequence(text, &ast.tree, clauses),
-            "Nat" => peano::classify(text, &ast.tree, clauses, "Zero", "Succ", true),
+            "List" => recognize::sequence(
+                text,
+                &ast.tree,
+                clauses,
+                rules.types["True"],
+                rules.types["False"],
+            ),
+            "Nat" => peano::classify(
+                text,
+                &ast.tree,
+                clauses,
+                rules.types["Zero"],
+                rules.types["Succ"],
+                true,
+                |_| false,
+            ),
             _ => None,
         };
         rules.add(owner, name, clauses.iter().map(|c| c.span.text(text)), op);
         pending.push((owner, name, module, text, &ast.tree, def));
+    }
+}
+
+// These modules supply the representations understood by the native ABI.
+// Keep the spelling from each declaration for the generated Rust constants.
+fn roles<'a>(module: &str, text: &'a str, ast: &'a faun_syntax::Module, rules: &mut Rules<'a>) {
+    use faun_syntax::ast::DataRepresentation::Wrapper;
+    let (role, tags): (_, &[(&str, usize)]) = match module {
+        "nat" => ("Nat", &[("Zero", 0), ("Succ", 1)]),
+        "int" => ("Int", &[("Pos", 1), ("NegSucc", 1)]),
+        "list" => ("List", &[("Nil", 0), ("Cons", 2)]),
+        "bool" => ("Bool", &[("False", 0), ("True", 0)]),
+        "result" => ("Result", &[("Ok", 1), ("Error", 1)]),
+        "u8" => ("U8", &[]),
+        "u64" => ("U64", &[]),
+        "f64" => ("F64", &[]),
+        "host" => ("Host", &[]),
+        _ => return,
+    };
+    let tree = &ast.tree;
+    for item in &ast.items {
+        let Item::Data(d) = item else { continue };
+        let constructors = &tree[d.constructors()];
+        if !constructors
+            .iter()
+            .map(|c| c.fields.len())
+            .eq(tags.iter().map(|t| t.1))
+        {
+            continue;
+        }
+        if role == "Host" {
+            let Wrapper(id) = d.representation else {
+                continue;
+            };
+            let Type::Record { fields, .. } = tree[id] else {
+                continue;
+            };
+            let Some(f) = tree[fields].iter().find(|f| f.name.text(text) == "stdout") else {
+                continue;
+            };
+            let Type::Named { name, .. } = tree[f.ty] else {
+                continue;
+            };
+            rules.types.insert("Stdout", name.text(text));
+        }
+        assert!(
+            rules.types.insert(role, d.name.text(text)).is_none(),
+            "ambiguous {role} representation"
+        );
+        for (c, &(tag, _)) in constructors.iter().zip(tags) {
+            rules.types.insert(tag, c.name.text(text));
+        }
     }
 }
 
@@ -127,6 +192,9 @@ pub(crate) fn generate() {
         }
     }
     let mut rules = Rules::default();
+    for (module, text, ast) in &files {
+        roles(module, text, ast, &mut rules);
+    }
     let mut pending = vec![];
     for (module, text, ast) in &files {
         collect(text, module, ast, &mut rules, &mut pending);
@@ -135,7 +203,10 @@ pub(crate) fn generate() {
     let mut rows = Vec::new();
     for (owner, name, module, text, tree, def) in pending {
         rows.push(Row {
-            key: format!("{owner}.{name}"),
+            key: format!(
+                "{}.{name}",
+                rules.types.get(owner).copied().unwrap_or(owner)
+            ),
             module: module.to_owned(),
             signature: def.signature.map_or("", |s| s.span.text(text)).to_owned(),
             fields: fields(owner, name, text, tree, &def, &rules),
@@ -167,6 +238,20 @@ pub(crate) fn generate() {
         text.push_str(&row.signature);
     }
     writeln!(source, "];\nconst TEXT: &str = {text:?};").unwrap();
+    source.push_str("pub(crate) mod ty {\n");
+    for role in [
+        "Nat", "List", "Int", "U8", "U64", "F64", "Bool", "True", "False", "Result", "Ok", "Host",
+        "Stdout",
+    ] {
+        writeln!(
+            source,
+            "pub(crate) const {}: &str = {:?};",
+            role.to_uppercase(),
+            rules.types[role]
+        )
+        .unwrap();
+    }
+    source.push_str("}\n");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("standard.rs");
     fs::write(output, source).unwrap();
 }
