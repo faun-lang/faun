@@ -486,9 +486,16 @@ restore:
   mov rsi, [rdi]
   test rsi, rsi
   jnz 7f
-  mov rax, [r15-56]
-  mov [rdi+8], rax
-  mov [r15-56], rdi
+  mov rax, rdi
+  and rax, -4096
+  mov rcx, [rax+8]
+  mov [rdi+8], rcx
+  mov [rax+8], rdi
+  test rcx, rcx
+  jnz 1b
+  mov rcx, [r15-56]
+  mov [rax], rcx
+  mov [r15-56], rax
   jmp 1b
 7:
   # Recycle mappings of a single size. Other sizes go back to Linux.
@@ -671,21 +678,30 @@ record:
   test rdi, rdi
   jnz 2f
   mov r12, rsi
-  mov esi, 65536
+  # Keep free slots on their own page so later traversals stay local.
+  mov esi, 4096
   call allocate
-  lea rax, [rdi+65536]
+  lea rax, [rdi+4096]
+  lea rsi, [rdi+16]
   xor edx, edx
 1:
   sub rax, r12
-  cmp rax, rdi
+  cmp rax, rsi
   jb 3f
   mov [rax+8], rdx
   mov rdx, rax
   jmp 1b
 3:
-  mov rdi, rdx
+  mov [rdi+8], rdx
+  mov [r15-56], rdi
 2:
+  mov rcx, rdi
+  mov rdi, [rcx+8]
   mov rax, [rdi+8]
+  mov [rcx+8], rax
+  test rax, rax
+  jnz link_array
+  mov rax, [rcx]
   mov [r15-56], rax
   jmp link_array
 
