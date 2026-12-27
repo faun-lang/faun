@@ -41,16 +41,21 @@ def compare(args, writer, name, workload, parameter):
     text, status = workload
     lines = len(text.splitlines())
     ref = None
-    modes = ["front-ssa", "front-stream", "ssa", "demand"]
+    if args.baseline:
+        baseline = argparse.Namespace(timer=args.timer, tiny=args.baseline)
+        modes = [("base-ssa", baseline), ("base-demand", baseline), ("ssa", args), ("demand", args)]
+    else:
+        modes = [(mode, args) for mode in ("front-ssa", "front-stream", "ssa", "demand")]
     rng = Random(174)
     for kind, source in (("inferred", text), ("declared", annotate(text, parameter))):
-        samples = {mode: [] for mode in modes}
+        samples = {mode: [] for mode, _ in modes}
         size = len(source.splitlines())
         for trial in range(args.runs + 1):
             rng.shuffle(modes)
-            for mode in modes:
+            for mode, compiler in modes:
                 with TemporaryDirectory() as work:
-                    image, timing = compile_one(args, mode, source, Path(work) / mode)
+                    schedule = mode.removeprefix("base-")
+                    image, timing = compile_one(compiler, schedule, source, Path(work) / mode)
                     measure(args, [image], status)
                     if mode == "front-stream":
                         if ref is None:
@@ -70,6 +75,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tiny", type=Path)
     parser.add_argument("csv", type=Path)
+    parser.add_argument("--baseline", type=Path, help="interleave ssa and demand for two tiny-core builds")
     parser.add_argument("--cpu", type=int, default=max(os.sched_getaffinity(0)))
     parser.add_argument("--levels", type=int, choices=range(1, 17), default=13)
     parser.add_argument("--runs", type=int, default=27)
