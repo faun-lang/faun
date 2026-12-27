@@ -34,7 +34,10 @@ fn assemble(name: &str) {
 }
 
 mod catalogue;
-#[allow(dead_code, reason = "Step operands are serialized by Debug for the compiler")]
+#[allow(
+    dead_code,
+    reason = "Step operands are serialized by Debug for the compiler"
+)]
 #[path = "src/core/facts.rs"]
 mod facts;
 #[path = "src/core/peano.rs"]

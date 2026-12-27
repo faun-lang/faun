@@ -1,6 +1,5 @@
 //! Immutable library facts. No library source or deserialization on startup.
 use crate::facts::{Op, Step, Step::*};
-use faun_syntax::ast::BinaryOp::*;
 include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 pub(crate) fn lookup(owner: &str, name: &str) -> Option<&'static Entry> {

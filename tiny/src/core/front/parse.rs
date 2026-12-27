@@ -327,7 +327,10 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                     return None;
                 }
                 let (b, t) = self.expr(prec + 1, next)?;
-                if DIRECT && self.types.root(v.1) == crate::check::NATURAL {
+                if DIRECT
+                    && self.frame.file.natural.is_some()
+                    && self.types.root(v.1) == crate::check::NATURAL
+                {
                     v = self.peano_binary(op, v, (b, t))?;
                     continue;
                 }
@@ -731,33 +734,30 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         ty: usize,
     ) -> Option<usize> {
         use crate::facts::Step::*;
-        use faun_syntax::ast::BinaryOp as B;
-        let mut stack = Vec::with_capacity(4);
+        let mut stack = [0; crate::facts::MAX_STEPS];
+        let mut n = 0;
         for step in body {
             let value = match *step {
                 Param(i) => args[usize::from(i)],
-                Binary(op) => {
-                    let b = stack.pop()?;
-                    let a = stack.pop()?;
-                    let op = match op {
-                        B::LessEqual => Bin::Le,
-                        B::Subtract => Bin::Sub,
-                        _ => return None,
-                    };
-                    let (op, _) = self.types.binary(op, ty, ty)?;
-                    self.ssa.bind(Inst::Binary(op, a, b))
+                LessEqual | Subtract => {
+                    n -= 2;
+                    let cmp = matches!(step, LessEqual);
+                    let (op, _) =
+                        self.types
+                            .binary(if cmp { Bin::Le } else { Bin::Sub }, ty, ty)?;
+                    self.ssa.bind(Inst::Binary(op, stack[n], stack[n + 1]))
                 }
                 Choose => {
-                    let no = stack.pop()?;
-                    let yes = stack.pop()?;
-                    let test = stack.pop()?;
+                    n -= 3;
                     self.ssa
-                        .branch(test, |_, taken| if taken { yes } else { no })
+                        .branch(stack[n], |_, yes| stack[n + if yes { 1 } else { 2 }])
                 }
             };
-            stack.push(value);
+            stack[n] = value;
+            n += 1;
         }
-        stack.pop()
+        debug_assert_eq!(n, 1);
+        Some(stack[0])
     }
 
     fn node(&mut self, data: Data<'a>, next: u16) -> Option<Value> {

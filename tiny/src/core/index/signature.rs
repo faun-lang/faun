@@ -15,7 +15,9 @@ pub(crate) enum Type {
 
 impl Index<'_> {
     pub(crate) fn signature(&self, d: Def) -> Option<&Signature> {
-        let (start, cell) = self.signatures.get(d.signature.checked_sub(1)?)?;
+        let (start, cell) = self
+            .signatures
+            .get(usize::try_from(d.signature).ok()?.checked_sub(1)?)?;
         cell.get_or_init(|| self.read(*start, d)).as_ref()
     }
 

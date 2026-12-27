@@ -38,8 +38,8 @@ pub(crate) struct Def {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) arity: usize,
-    pub(crate) second: usize,    // second constructor clause, or zero
-    pub(crate) signature: usize, // signature index plus one, or zero
+    pub(crate) second: usize,  // second constructor clause, or zero
+    pub(crate) signature: u32, // signature index plus one, or zero
 }
 
 // A file with more than simple heads can use the full parser.
@@ -314,7 +314,7 @@ impl<'a> Index<'a> {
                 .then_some(())
                 .ok_or_else(|| format!("signature does not match {name}"))?;
             self.signatures.push((start, OnceCell::new()));
-            d.signature = self.signatures.len();
+            d.signature = u32::try_from(self.signatures.len()).unwrap();
         }
         let id = self.base + self.defs.len();
         if self.names.insert(name, id).is_some() {

@@ -49,8 +49,13 @@ fn fields(owner: &str, name: &str, text: &str, tree: &Tree, def: Definition) -> 
             "Nat" => peano::classify(text, tree, clauses, "Zero", "Succ", true),
             _ => None,
         }
-        .or_else(|| recipes::classify(owner, name, text, tree, clauses));
-        (op, recipes::compile(owner, text, tree, clauses, sig))
+        .or_else(|| recipes::primitive(owner, name));
+        let body = if op.is_none() {
+            recipes::compile(owner, text, tree, clauses, sig)
+        } else {
+            vec![]
+        };
+        (op, body)
     };
     let op = op.map_or_else(|| "None".to_owned(), |op| format!("Some(Op::{op:?})"));
     format!(

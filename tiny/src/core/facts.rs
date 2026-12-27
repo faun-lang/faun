@@ -1,5 +1,4 @@
 // Lowering operations shared by the build script and the SSA checker.
-use faun_syntax::ast::BinaryOp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -39,10 +38,13 @@ pub(crate) enum Op {
     BoolToNat,
 }
 
+pub(crate) const MAX_STEPS: usize = 16;
+
 // A pure, straight-line scalar expression in evaluation order.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Step {
     Param(u8),
-    Binary(BinaryOp),
+    LessEqual,
+    Subtract,
     Choose,
 }

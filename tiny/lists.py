@@ -45,6 +45,14 @@ def reject(tiny, expr):
 
 if __name__ == "__main__":
     stock, tiny = sys.argv[1:]
+    check(stock, tiny, '''xs = List.range(n).map(|x| x + 2)
+  (state, ys) = xs.map_with_state(3, |s, x| (s + x, s * 2 + x))
+  a = xs.any(|x| x > 10)
+  b = xs.all(|x| x < 10)
+  "${state} ${ys.sum()} ${xs.first().ok_or(8)} ${xs.last().ok_or(9)} ${xs.is_empty().select(1, 0)} ${xs.count(|x| x % 2 == 0)} ${a.to_nat()} ${b.to_nat()}"''')
+    check(stock, tiny, '''dist = U64.wrap(n).distance(U64.wrap(4))
+  x = F64.round_of_nat(n).max(1.0).min(7.0)
+  "${n.distance(5)} ${dist.to_nat()} ${x.to_fixed(2)} ${n.min(5)} ${n.max(6)}"''')
     check(stock, tiny, '''(a, b) = n.times((12, 34), |(x, y)| (y, x))
   last = List.range(n).fold(42, |_, i| i)
   sum = List.range(n).fold(a, |s, i| s + i)

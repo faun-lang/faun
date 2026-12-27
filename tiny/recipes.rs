@@ -3,13 +3,7 @@ use faun_syntax::ast::{self, ExprKind as E, Pattern, Type};
 
 // Primitives and compound operations with a dedicated implementation.
 // Recursive list and natural operations go through structural matching first.
-pub(crate) fn classify(
-    owner: &str,
-    name: &str,
-    _text: &str,
-    _tree: &ast::Tree,
-    _clauses: &[ast::Clause],
-) -> Option<Op> {
+pub(crate) fn primitive(owner: &str, name: &str) -> Option<Op> {
     use Op::*;
     Some(match (owner, name) {
         ("List", "range") => Range,
@@ -53,6 +47,7 @@ pub(crate) fn compile(
         || sig.ty.arrow() != ast::Arrow::Pure
         || !sig.constraints.is_empty()
         || !same(sig.ty.result)
+        || sig.ty.parameters.len() != c.patterns.len()
         || !tree[sig.ty.parameters].iter().all(|&t| same(t))
         || !c.results.guarded.is_empty()
         || !(1..=2).contains(&c.patterns.len())
@@ -62,7 +57,7 @@ pub(crate) fn compile(
     let params = &tree[c.patterns];
     if c.results
         .otherwise
-        .and_then(|id| expression(text, tree, params, id, &mut code))
+        .and_then(|id| expression(text, tree, params, id, false, &mut code))
         .is_none()
     {
         code.clear();
@@ -75,41 +70,47 @@ fn expression(
     tree: &ast::Tree,
     params: &[ast::PatternId],
     id: ast::ExprId,
+    boolean: bool,
     out: &mut Vec<Step>,
 ) -> Option<()> {
-    let mut emit = |id| expression(text, tree, params, id, out);
-    let step =
-        match tree[tree.bare(id)].kind {
-            E::Name(n) => Step::Param(
-                u8::try_from(params.iter().position(
-                    |&p| matches!(tree[p],Pattern::Bind(x) if x.text(text)==n.text(text)),
-                )?)
-                .ok()?,
-            ),
-            E::Binary { op, left, right } => {
-                emit(left)?;
-                emit(right)?;
-                Step::Binary(op)
+    use ast::BinaryOp::{LessEqual, Subtract};
+    let mut emit = |id, b| expression(text, tree, params, id, b, out);
+    let step = match tree[tree.bare(id)].kind {
+        E::Name(n) if !boolean => {
+            let i = params
+                .iter()
+                .position(|&p| matches!(tree[p],Pattern::Bind(x) if x.text(text)==n.text(text)))?;
+            Step::Param(u8::try_from(i).ok()?)
+        }
+        E::Binary { op, left, right } => {
+            let step = match (boolean, op) {
+                (true, LessEqual) => Step::LessEqual,
+                (false, Subtract) => Step::Subtract,
+                _ => return None,
+            };
+            emit(left, false)?;
+            emit(right, false)?;
+            step
+        }
+        E::If { condition, yes, no } if !boolean => {
+            emit(condition, true)?;
+            emit(yes, false)?;
+            emit(no, false)?;
+            Step::Choose
+        }
+        E::Method {
+            receiver,
+            name,
+            arguments,
+        } if !boolean && name.text(text) == "select" && arguments.len() == 2 => {
+            emit(receiver, true)?;
+            for &a in &tree[arguments] {
+                emit(a, false)?;
             }
-            E::If { condition, yes, no } => {
-                emit(condition)?;
-                emit(yes)?;
-                emit(no)?;
-                Step::Choose
-            }
-            E::Method {
-                receiver,
-                name,
-                arguments,
-            } if name.text(text) == "select" && arguments.len() == 2 => {
-                emit(receiver)?;
-                for &a in &tree[arguments] {
-                    emit(a)?;
-                }
-                Step::Choose
-            }
-            _ => return None,
-        };
+            Step::Choose
+        }
+        _ => return None,
+    };
     out.push(step);
-    Some(())
+    (out.len() <= crate::facts::MAX_STEPS).then_some(())
 }
