@@ -1,5 +1,108 @@
 # Native benchmark measurements
 
+## One demand-driven native compiler
+
+Compared `2904829f6` with `57b7c0f4d` using Rust 1.99.1, the locked
+release profile and no extra Rust flags. Stock was built separately on
+main at `8035d5461`. The benchmarks checkout was `88f7d1b`. Only the
+older compiler has the strict `ssa` command. Older sections below describe
+the commands available at the time.
+
+The core grew from **8,532 to 8,626 physical lines**, including tests,
+assembly, the ELF header and build machinery. The new parser mutation
+and specialization limit tests account for 57 lines. The shared syntax
+crate grew by 34 lines separately. The release binary went from
+2,514,808 to 2,511,056 bytes.
+
+### Independent checks
+
+The strict and demand schedules used the same type checker and emitter.
+Both compiled `-1.max(2)` as 2. Running the program with stock exposed
+the error. The checker now applies the method first and negates the
+result. A separate mutation experiment found 18 malformed calls such
+as `size(,)` that only the old demand schedule accepted. The production
+parser rejected all 18.
+
+* On 426,371 distinct token mutations, the final reader rejected all
+  382,978 inputs rejected by the production parser. It compiled 7,023
+  and rejected another 36,370 for reasons beyond grammar acceptance.
+  The smaller mutation test in the Rust suite runs on every test build.
+  This checks syntax acceptance only. In particular, tiny still treats
+  `Nat` and `Int` alike in places where stock distinguishes them.
+* All 69 Rust tests passed. Another 3,094 mixed programs and 4,726
+  grammar cases agreed with the previous demand compiler. Callback tests
+  covered 28 nested cases and 12 combinations of callback order, arity
+  and signatures. The specialization guard now accepts 258 and 511
+  concrete variants with a floating argument and stops unresolved
+  scalar and pair cycles.
+* All 404 syntax results matched. The compiler built **10 of 81**
+  unmodified benchmark roots. All ten executables were byte-identical
+  across all three schedules and passed 192 output checks against
+  stock and the checked-in answers. Renaming 44 library method names
+  and rebuilding also preserved all ten images.
+
+### Cold compilation
+
+Each process built a fresh executable on one logical CPU with the OS
+page cache warm and no compiler cache. The final run measured one
+workload at a time and shuffled the compiler order within trials.
+Across 41 trials per real program, the pooled wall medians were
+**2.018 ms** for old strict, **1.930 ms** for old demand and **1.897 ms**
+for new demand. The small change from old demand was within the
+variation across runs. Separately, 13 trials of `tiny/benchmarks.py`
+gave a median of the ten program medians of 46.08 ms for stock and
+1.73 ms for demand.
+
+The table gives median wall milliseconds and new throughput in thousands
+of physical lines per second. Declared cases count the signature lines.
+The first six rows use 35 trials each. The last four use 23. The harness
+ran every emitted image and checked the result.
+
+| Workload | Lines | Old strict | Old demand | Demand | kLOC/s |
+|---|---:|---:|---:|---:|---:|
+| Scalar | 8,192 | 16.28 | 11.16 | 11.74 | 698 |
+| Scalar with signatures | 16,383 | 19.23 | 14.68 | 14.61 | 1,122 |
+| Tree | 16,385 | 24.91 | 18.58 | 17.36 | 944 |
+| Tree with signatures | 24,576 | 28.85 | 21.44 | 20.31 | 1,210 |
+| Named callbacks | 16,384 | 37.56 | 27.38 | 26.51 | 618 |
+| Named callbacks with signatures | 24,575 | 39.58 | 31.66 | 29.90 | 822 |
+| Local bindings | 8,192 | | 31.98 | 17.32 | 473 |
+| Local bindings with signatures | 16,383 | | 30.48 | 20.12 | 814 |
+| Capturing lambdas | 8,193 | | 30.12 | 20.49 | 400 |
+| Capturing lambdas with signatures | 16,384 | | 32.63 | 24.60 | 666 |
+
+Inferred scalar compilation regressed by 5%. Named callbacks saved
+3–6%. Counting only lines other than signatures gave 561, 807 and
+548 kLOC/s for the declared scalar, tree and named callback cases.
+One million lines per second remains workload dependent.
+
+The following tests used 15 trials and compared complete images.
+The lambda scaling test uses a balanced tree of calls with one capture
+at each leaf. Lambda definitions now have source-ordered spans and the
+checker stores captures in one array indexed via definition numbers.
+
+| Workload | Old demand ms | Demand ms | Old peak KiB | Peak KiB |
+|---|---:|---:|---:|---:|
+| 4,096 capturing lambdas | 26.75 | 16.96 | 7,392 | 6,876 |
+| 8,192 capturing lambdas | 62.70 | 32.38 | 12,100 | 11,216 |
+| 16,384 capturing lambdas | 226.53 | 74.30 | 21,476 | 20,412 |
+| 8,191 imported functions | 21.35 | 13.44 | 9,432 | 5,980 |
+| Same import, all unused | 11.76 | 8.92 | 9,440 | 5,232 |
+| 64 linked modules | 13.45 | 8.99 | 8,544 | 5,484 |
+| Imported named callbacks | 43.35 | 29.79 | 15,456 | 10,320 |
+
+Bodies with lambdas still need temporary syntax trees. Repeated
+specializations still reread the body tokens. A file with interleaved
+imports or exports still uses a full module tree. These are the next
+places to look for compile time savings. Generated code performance
+was unchanged on the real programs. At check sizes the largest
+slowdowns relative to stock were Blur (14.30×), Matmul (6.86×) and
+Jacobi-2D (2.67×).
+
+For the two new workloads use `tiny/throughput.py --bindings` or
+`--lambdas` with the arguments in [CORE.md](CORE.md). The `--baseline`
+option compares demand builds across revisions.
+
 ## Fusion on SSA
 
 This comparison starts at `456b5dd57` and ends at `282f3344c`.
