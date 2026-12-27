@@ -14,9 +14,9 @@ mod reduce;
 mod tree;
 mod update;
 
-use super::check::{BOOL, DATA, EMPTY, INT, ITEMS, LONGS, PAIR, Types, U64, WORDS};
+use super::check::{BOOL, DATA, EMPTY, INT, LONGS, PAIR, Types, U64, WORDS};
 use super::index::{Def, DefId, Index, Type};
-use super::{Bin, Expr, Fun, Module, Ssa};
+use super::{Bin, Ssa};
 use crate::{check::Ty, wide};
 pub(crate) use data::Data;
 use rustc_hash::FxHashMap;
@@ -35,16 +35,17 @@ enum Arg {
 enum Length {
     Exact(usize),
     Parameter(usize),
+    Local(usize),
 }
 
-const EMITTED: u16 = 1 << 15;
+const STARTED: u16 = 1 << 15;
 
 struct Instance {
     def: DefId,
     start: u32,
     result: Ty,
     count: u16,
-    state: u16, // EMITTED and the number of extra variants, capped at 256
+    state: u16, // STARTED and the number of extra variants, capped at 256
 }
 
 impl Instance {
@@ -62,7 +63,6 @@ struct Frame<'a> {
     base: usize,
     arity: usize,
     host: Option<&'a str>,
-    element: Option<&'a str>,
 }
 
 impl<'a> Frame<'a> {
@@ -74,12 +74,11 @@ impl<'a> Frame<'a> {
             base,
             arity,
             host: None,
-            element: None,
         }
     }
 }
 
-struct Front<'a, 's, const DIRECT: bool> {
+struct Front<'a, 's> {
     files: &'a [Index<'a>],
     frame: Frame<'a>,
     inputs: Vec<usize>,
@@ -93,7 +92,6 @@ struct Front<'a, 's, const DIRECT: bool> {
     args: Vec<Arg>,
     instances: Vec<Instance>,
     depth: usize,
-    pending: Vec<usize>,
     data: Option<Data<'a>>,
     fuse: bool,
     recognize: bool,
@@ -101,19 +99,15 @@ struct Front<'a, 's, const DIRECT: bool> {
     captures: FxHashMap<DefId, Vec<(&'a str, Ty)>>,
     pairs: Vec<(Value, Value)>,
     results: FxHashMap<usize, (Ty, Ty)>,
-    bounds: FxHashMap<usize, usize>, // numeric list SSA value to its length
+    bounds: FxHashMap<usize, Length>, // numeric list SSA value to its length
     facts: Vec<Option<tree::Fact>>,
     lengths: Vec<Option<Length>>,
     folds: reduce::Folds,
-    out: Module,
     ssa: Ssa,
-    sink: Option<Sink<'s>>,
+    sink: Sink<'s>,
 }
 
-pub(super) fn check<const DIRECT: bool>(
-    files: &[Index<'_>],
-    sink: Option<Sink<'_>>,
-) -> Result<(Module, Vec<u32>), String> {
+pub(super) fn check(files: &[Index<'_>], sink: Sink<'_>) -> Result<Vec<u32>, String> {
     let n = files.iter().map(|f| f.defs.len()).sum();
     let data = files.iter().find_map(|f| f.data);
     let file = &files[0];
@@ -122,7 +116,8 @@ pub(super) fn check<const DIRECT: bool>(
         .get("main!")
         .filter(|&&id| id.index() < file.defs.len())
         .ok_or("missing main!")?;
-    let mut p = Front::<DIRECT> {
+    let recognize = std::env::var_os("TINY_NO_RECOGNITION").is_none();
+    let mut p = Front {
         files,
         frame: Frame::new(file, 0, 0, 0, 0),
         inputs: vec![],
@@ -136,29 +131,27 @@ pub(super) fn check<const DIRECT: bool>(
         args: Vec::with_capacity(n),
         instances: Vec::with_capacity(n),
         depth: 0,
-        pending: vec![],
         data,
         flags: 0,
         captures: FxHashMap::default(),
         pairs: vec![],
         results: FxHashMap::default(),
         bounds: FxHashMap::default(),
-        fuse: data.is_some() && std::env::var_os("TINY_MATERIALIZE").is_none(),
-        recognize: std::env::var_os("TINY_NO_RECOGNITION").is_none(),
+        fuse: recognize && data.is_some() && std::env::var_os("TINY_MATERIALIZE").is_none(),
+        recognize,
         facts: vec![],
         lengths: vec![],
         folds: reduce::Folds::default(),
-        out: Module::default(),
         ssa: Ssa::default(),
         sink,
     };
     if p.run(entry).is_none() {
         return Err(p.error());
     }
-    Ok((p.out, p.heads))
+    Ok(p.heads)
 }
 
-impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
+impl<'a> Front<'a, '_> {
     #[cold]
     fn error(&self) -> String {
         let f = self.frame;
@@ -177,19 +170,22 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     fn run(&mut self, entry: DefId) -> Option<()> {
         self.instance(entry, &[])?;
-        if DIRECT {
-            let mut id = 0;
-            while id < self.instances.len() {
-                if self.instances[id].state & EMITTED == 0 {
-                    self.function(id)?;
-                }
-                id += 1;
-            }
-        }
-        while let Some(id) = self.pending.pop() {
-            self.function(id)?;
+        self.function(0)?;
+        if !self.fuse {
+            self.drain()?;
         }
         self.types.finish()
+    }
+
+    fn drain(&mut self) -> Option<()> {
+        let mut id = 1;
+        while id < self.instances.len() {
+            if self.instances[id].state & STARTED == 0 {
+                self.function(id)?;
+            }
+            id += 1;
+        }
+        Some(())
     }
 
     #[inline]
@@ -252,7 +248,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                 return Some((old, self.instances[old].result));
             }
             // Unresolved results in a mutual cycle can keep creating fresh keys.
-            if initial.state & !EMITTED < 256 {
+            if initial.state & !STARTED < 256 {
                 initial.state += 1;
             } else if args.iter().any(|a| matches!(a, Arg::Data(t) if *t > DATA)) {
                 return self.types.fail("too many unresolved specializations");
@@ -281,13 +277,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             result,
             state: 0,
         });
-        if !DIRECT {
-            // A signature can demand its callback before the caller runs.
+        if self.fuse {
             self.facts.push(None);
-            self.lengths.push(None);
-            if self.sink.is_none() {
-                self.out.funs.push(Fun::default());
-            }
         }
         if d.signature != 0 {
             let Some(sig) = file.signature(d) else {
@@ -295,24 +286,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             };
             self.constrain(id, sig)?;
         }
-        if !DIRECT {
-            self.schedule(id, result)?;
-        }
         Some((id, result))
-    }
-
-    fn schedule(&mut self, id: usize, result: Ty) -> Option<()> {
-        if self.data.is_none() && self.depth >= 32 && self.types.root(result) <= BOOL {
-            self.pending.push(id);
-        } else {
-            self.depth += 1;
-            if self.depth > 256 {
-                return None;
-            }
-            self.function(id)?;
-            self.depth -= 1;
-        }
-        Some(())
     }
 
     fn constrain(&mut self, id: usize, sig: super::index::Signature<'_>) -> Option<()> {
@@ -359,7 +333,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
                         .collect::<Option<Vec<_>>>()?;
                     let fresh = self.instances.len();
                     let (id, actual) = self.instance(def, &args)?;
-                    if DIRECT && id == fresh && matches!(result, Type::Variable(..)) {
+                    if id == fresh && matches!(result, Type::Variable(..)) {
                         self.force(id)?;
                     }
                     let expected = resolve(result, Some(self.types.root(actual)))?;
@@ -429,6 +403,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 
     fn function(&mut self, id: usize) -> Option<()> {
+        self.instances[id].state |= STARTED;
         let old = self.frame;
         let inst = &self.instances[id];
         let (file, d) = self.definition(inst.def);
@@ -438,76 +413,62 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             .sum::<usize>()
             + self.slots(Arg::Callback(inst.def));
         self.frame = Frame::new(file, d.start() + 2, id, self.locals.len(), arity);
-        if DIRECT {
-            self.pairs.clear();
-            self.bounds.clear();
-            self.ssa.begin(arity);
-        }
-        let start = self.out.exprs.len();
+        self.pairs.clear();
+        self.bounds.clear();
+        self.ssa.begin(arity);
         let (body, ty) = self.clauses(d)?;
         let result = self.instances[id].result;
         self.types.unify(result, ty)?;
         let owned = self.owned(id)?;
-        if DIRECT {
-            let pattern = file
-                .data
-                .filter(|_| d.second() != 0)
-                .map(|t| (t.mask, t.fields));
-            let end = if let Some(((a, _), (b, _))) = self.split((body, ty)) {
-                self.hint(id, (body, ty))?;
-                crate::End::ReturnPair(a, b)
-            } else {
-                crate::End::Return(body)
-            };
-            if d.signature != 0
-                && self.args[self.instances[id].args()]
-                    .iter()
-                    .any(|a| matches!(a, Arg::Callback(_)))
-            {
-                self.check_callbacks(id, file.signature(d)?)?;
-            }
-            self.ssa.finish(end, owned, pattern);
-            if self.ssa.copies || self.flags != 0 {
-                self.updates(id)?;
-            }
-            (self.sink.as_mut()?)(id, &self.ssa);
-            self.instances[id].state |= EMITTED;
+        let pattern = file
+            .data
+            .filter(|_| d.second() != 0)
+            .map(|t| (t.mask, t.fields));
+        let end = if let Some(((a, _), (b, _))) = self.split((body, ty)) {
+            self.hint(id, (body, ty))?;
+            crate::End::ReturnPair(a, b)
         } else {
-            self.optimize(id, Fun { owned, arity, body });
-            if self.sink.is_some() {
-                self.out.exprs.truncate(start);
+            crate::End::Return(body)
+        };
+        if d.signature != 0
+            && self.args[self.instances[id].args()]
+                .iter()
+                .any(|a| matches!(a, Arg::Callback(_)))
+        {
+            self.check_callbacks(id, file.signature(d)?)?;
+        }
+        self.ssa.finish(end);
+        if self.fuse && id == 0 {
+            // Finish all reachable instances before assigning IDs to fused builders.
+            let entry = std::mem::take(&mut self.ssa);
+            let flags = std::mem::take(&mut self.flags);
+            self.drain()?;
+            self.ssa = entry;
+            self.flags = flags;
+        }
+        self.summarize_length(id, (body, ty));
+        if self.fuse && matches!(self.ssa.blocks.last()?.end, crate::End::Return(_)) {
+            let new = if id == 0 {
+                self.fuse(body).or_else(|| self.reduce(body))
+            } else {
+                self.facts[id] = self.fact(id, arity, body);
+                self.summarize(id, body, owned, arity);
+                self.share(id, body).or_else(|| self.fuse(body))
+            };
+            if let Some(v) = new {
+                self.ssa.finish(crate::End::Return(v));
             }
         }
+        if owned != 0 {
+            crate::lower::owned::insert(&mut self.ssa, owned, pattern);
+        }
+        if self.ssa.copies || self.flags != 0 {
+            self.updates(id)?;
+        }
+        (self.sink)(id, &self.ssa);
         self.locals.truncate(self.frame.base);
         self.frame = old;
         Some(())
-    }
-
-    fn optimize(&mut self, id: usize, mut fun: Fun) {
-        let result = self.instances[id].result;
-
-        if self.types.root(result) == ITEMS {
-            self.lengths[id] = self.length(fun.body);
-        }
-        if self.fuse {
-            if id == 0 {
-                fun.body = self.reduce(fun.body).unwrap_or(fun.body);
-            }
-            self.summarize(id, fun.body, fun.owned, fun.arity);
-            self.share(id, fun.body);
-        }
-        self.finish(id, fun);
-    }
-
-    fn finish(&mut self, id: usize, fun: Fun) {
-        if let Some(send) = &mut self.sink {
-            self.ssa.build(&self.out, &fun);
-            send(id, &self.ssa);
-        } else if id == self.out.funs.len() {
-            self.out.funs.push(fun);
-        } else {
-            self.out.funs[id] = fun;
-        }
     }
 
     fn owned(&mut self, id: usize) -> Option<u64> {
@@ -529,26 +490,5 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             index += self.slots(*arg);
         }
         Some(owned)
-    }
-
-    fn length(&self, value: usize) -> Option<Length> {
-        match &self.out.exprs[value] {
-            Expr::Literal(values) => Some(Length::Exact(values.len())),
-            Expr::Param(i) => Some(Length::Parameter(*i)),
-            Expr::If(_, yes, no) => {
-                let left = self.length(*yes)?;
-                (self.length(*no) == Some(left)).then_some(left)
-            }
-            Expr::Resolved(fun, args) => match self.lengths[*fun]? {
-                Length::Parameter(i) => self.length(args[i]),
-                exact @ Length::Exact(_) => Some(exact),
-            },
-            _ => None,
-        }
-    }
-
-    fn add(&mut self, e: Expr) -> usize {
-        self.out.exprs.push(e);
-        self.out.exprs.len() - 1
     }
 }

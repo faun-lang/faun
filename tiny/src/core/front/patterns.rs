@@ -1,6 +1,6 @@
 //! Ordinary calls to library definitions share the user's specialization queue.
 use super::{
-    Arg, DefId, Front, Index, Value,
+    Arg, DefId, Front, Index, Length, Value,
     loops::{ARRAY, item, list_of},
 };
 use crate::{
@@ -15,7 +15,7 @@ use std::cell::OnceCell;
 #[derive(Default)]
 pub(super) struct Library(OnceCell<Vec<OnceCell<Box<Index<'static>>>>>);
 
-impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
+impl<'a> Front<'a, '_> {
     pub(super) fn library_def(&mut self, entry: &'static Entry) -> Option<DefId> {
         (entry.pure && entry.arity > 0 && entry.clauses > 0).then_some(())?;
         if let Some((_, f)) = self.loaded.iter().find(|(e, _)| std::ptr::eq(*e, entry)) {
@@ -49,6 +49,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         let (header, i) = self.ssa.loop_start(v.0, z, z, None);
         self.ssa.store(dst, i, i);
         self.ssa.loop_end(header, i, i + 1, None);
+        self.bounds.insert(dst, Length::Local(v.0));
         (dst, WORDS)
     }
 
@@ -80,11 +81,17 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return Some((self.cons(x, tail), t));
         }
         if values.is_empty() {
-            return Some((tail.unwrap_or_else(|| self.ssa.literal([])), t));
+            let list = tail.unwrap_or_else(|| {
+                let v = self.ssa.literal([]);
+                self.bounds.insert(v, Length::Exact(0));
+                v
+            });
+            return Some((list, t));
         }
         let zero = self.ssa.bind(Inst::Num(0));
         let n = self.ssa.bind(Inst::Num(values.len().try_into().ok()?));
         let dst = self.ssa.call(ARRAY, &[zero, n]);
+        self.bounds.insert(dst, Length::Exact(values.len()));
         for (i, x) in values.into_iter().enumerate() {
             let at = self.ssa.bind(Inst::Num(i.try_into().ok()?));
             self.ssa.store(dst, at, x);
@@ -93,7 +100,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     }
 }
 
-impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
+impl Front<'_, '_> {
     // An unannotated callee can determine the representation used by the caller.
     pub(super) fn force(&mut self, id: usize) -> Option<()> {
         use std::mem::take;

@@ -45,50 +45,10 @@ pub(crate) enum Bin {
     Uge,
 }
 
-#[derive(Debug)]
-pub(crate) enum Expr {
-    Num(i64),
-    Bool(bool),
-    Binary(Bin, usize, usize),
-    If(usize, usize, usize),
-    Argc,
-    Param(usize),
-    Resolved(usize, Vec<usize>),
-    Range(usize),
-    Items(usize, Option<usize>),
-    Literal(Vec<i64>),
-    Map(usize, usize),
-    Filter(usize, usize),
-    Sum(usize),
-    Levels(usize, u32, i64, i64),
-    Element,
-    Empty,
-    Node(Vec<usize>, u8),
-    Uniform(usize, u8, u8), // child expression, child mask, field count
-    Case {
-        empty: usize,
-        node: usize,
-        mask: u8,
-        fields: u8,
-    },
-    Field(usize),
-}
-#[derive(Debug, Default)]
-pub(crate) struct Fun {
-    owned: u64,
-    arity: usize,
-    body: usize,
-}
-#[derive(Debug, Default)]
-pub(crate) struct Module {
-    funs: Vec<Fun>,
-    exprs: Vec<Expr>,
-}
-
 // Entry block 0. Parameters occupy first arity values. Other blocks
 // take one parameter from Jump, or consecutive parameters from Pair or Triple.
 // Each instruction defines one value.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Ssa {
     arity: usize,
     values: usize,
@@ -100,7 +60,7 @@ pub(crate) struct Ssa {
     code: Vec<(usize, Inst)>,
     edits: Vec<(usize, Inst)>,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Block {
     param: Option<usize>,
     code: std::ops::Range<u32>,
@@ -137,7 +97,7 @@ fn wide(index: u32) -> usize {
     usize::try_from(index).unwrap()
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum End {
     Return(usize),
     ReturnPair(usize, usize),
@@ -158,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let mode = args
         .next()
-        .ok_or("expected demand, ssa, front-ssa, front-stream, syntax, library or parse")?;
+        .ok_or("expected demand, ssa, syntax, library or parse")?;
     if mode == "library" {
         return Ok(standard::report(args.next().as_deref())?);
     }
@@ -184,7 +144,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if inputs.is_empty() || flag != "-o" {
         return Err("expected a mode and SOURCES -o OUTPUT".into());
     }
-    build(inputs, path, jobs, &mode)
+    build(inputs, path, &mode)
 }
 
 fn parse_bench(paths: &[String], jobs: usize) -> Result<(), Box<dyn std::error::Error>> {
@@ -205,23 +165,18 @@ fn parse_bench(paths: &[String], jobs: usize) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-fn build(
-    inputs: &[String],
-    path: &str,
-    jobs: usize,
-    mode: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn build(inputs: &[String], path: &str, mode: &str) -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let root = &inputs[0];
     let text = match (mode, inputs) {
         ("ssa" | "demand", [_, _, ..]) => read(inputs)?.join("\n"),
-        ("ssa" | "demand" | "front-ssa" | "front-stream", [_]) => fs::read_to_string(root)?,
+        ("ssa" | "demand", [_]) => fs::read_to_string(root)?,
         _ => {
-            return Err("expected ssa, demand, front-ssa or front-stream and one root".into());
+            return Err("expected ssa or demand and one root".into());
         }
     };
     let read = start.elapsed();
-    let (image, count, [parsed, checked, lowered]) = compile(root, &text, jobs, mode, start)?;
+    let (image, count, [parsed, checked, lowered]) = compile(root, &text, mode, start)?;
     let compiled = start.elapsed();
     fs::OpenOptions::new()
         .write(true)
@@ -247,23 +202,14 @@ fn build(
 
 type Output = (Vec<u8>, usize, [Duration; 3]);
 
-fn compile(
-    root: &str,
-    text: &str,
-    jobs: usize,
-    mode: &str,
-    start: Instant,
-) -> Result<Output, String> {
+fn compile(root: &str, text: &str, mode: &str, start: Instant) -> Result<Output, String> {
     let mut package = modules::load(root, text, mode == "ssa")?;
     let files = package.index()?;
-    emit(&files, jobs, mode, start)
+    emit(&files, start)
 }
 
 // Check any syntax the final schedule did not reach, including after a type error.
-fn checked(
-    files: &[index::Index<'_>],
-    result: Result<(Module, Vec<u32>), String>,
-) -> Result<Module, String> {
+fn checked(files: &[index::Index<'_>], result: Result<Vec<u32>, String>) -> Result<(), String> {
     for file in files {
         let Some((path, count)) = file.unchecked else {
             continue;
@@ -272,7 +218,7 @@ fn checked(
             faun_syntax::parse_batches(file.source, &file.tokens, |_| {})
                 .map_err(|errors| modules::diagnostic(path, &errors))
         };
-        let Ok((_, heads)) = &result else {
+        let Ok(heads) = &result else {
             full()?;
             continue;
         };
@@ -303,41 +249,13 @@ fn checked(
             full()?;
         }
     }
-    result.map(|(module, _)| module)
+    result.map(|_| ())
 }
 
-fn emit(
-    files: &[index::Index<'_>],
-    jobs: usize,
-    mode: &str,
-    start: Instant,
-) -> Result<Output, String> {
+fn emit(files: &[index::Index<'_>], start: Instant) -> Result<Output, String> {
     let parsed = start.elapsed();
-    if mode == "front-ssa" {
-        let module = checked(files, front::check::<false>(files, None))?;
-        let checked = start.elapsed();
-        let workers = if module.funs.len() < 256 { 1 } else { jobs };
-        let functions = parallel::map(&module.funs, workers, |f| lower::lower(&module, f));
-        let lowered = start.elapsed();
-        return Ok((
-            native::emit(&functions, 0),
-            functions.len(),
-            [parsed, checked, lowered],
-        ));
-    }
     let mut code = native::Code::new(0);
-    let result = if mode == "front-stream" {
-        front::check::<false>(files, Some(&mut |id, f| code.push(id, f)))
-    } else {
-        let direct = front::check::<true>(files, Some(&mut |id, f| code.push(id, f)));
-        if direct.is_err() && mode == "demand" && env::var_os("TINY_NO_RECOGNITION").is_none() {
-            code = native::Code::new(0);
-            front::check::<false>(files, Some(&mut |id, f| code.push(id, f)))
-        } else {
-            direct
-        }
-    };
-    checked(files, result)?;
+    checked(files, front::check(files, &mut |id, f| code.push(id, f)))?;
     let done = start.elapsed();
     let count = code.count();
     Ok((code.finish(), count, [parsed, done, done]))
@@ -356,40 +274,40 @@ mod tests {
         for (name, expected) in [("fixed", (0, 1)), ("varying", (1, 1)), ("empty", (0, 0))] {
             let path = format!("{}/stream/{name}.fn", env!("CARGO_MANIFEST_DIR"));
             let text = std::fs::read_to_string(&path).unwrap();
-            let loads = loads::<false>(&path, &text);
+            let loads = loads(&path, &text);
             assert_eq!(loads, expected, "{name}");
         }
     }
 
     #[test]
     fn reuse_map_lengths_until_a_filter_can_shorten_the_list() {
+        assert_eq!(
+            loads("main.fn", include_str!("../../fusion/chain.fn")),
+            (0, 0)
+        );
         for (tail, expected) in [("", 0), (".keep_if(|x| x < 5)", 1)] {
             let text =
                 format!("main!(h) -> h.exit!(U8.wrap(List.range(10).map(|x| x + 1){tail}.size()))");
-            assert_eq!(loads::<true>("main.fn", &text).0, expected);
+            assert_eq!(loads("main.fn", &text).0, expected);
         }
     }
 
-    fn loads<const DIRECT: bool>(path: &str, text: &str) -> (usize, usize) {
-        let mut package = modules::load(path, text, DIRECT).unwrap();
+    fn loads(path: &str, text: &str) -> (usize, usize) {
+        let mut package = modules::load(path, text, false).unwrap();
         let files = package.index().unwrap();
         let mut loads = (0, 0);
-        let (module, _) = front::check::<DIRECT>(
-            &files,
-            Some(&mut |_, fun| {
-                for block in &fun.blocks {
-                    for (_, inst) in &fun.code[block.range()] {
-                        match inst {
-                            Inst::Length(_) => loads.0 += 1,
-                            Inst::Read(..) => loads.1 += 1,
-                            _ => {}
-                        }
+        front::check(&files, &mut |_, fun| {
+            for block in &fun.blocks {
+                for (_, inst) in &fun.code[block.range()] {
+                    match inst {
+                        Inst::Length(_) => loads.0 += 1,
+                        Inst::Read(..) => loads.1 += 1,
+                        _ => {}
                     }
                 }
-            }),
-        )
+            }
+        })
         .unwrap();
-        assert!(module.exprs.is_empty() && module.funs.is_empty());
         loads
     }
 }

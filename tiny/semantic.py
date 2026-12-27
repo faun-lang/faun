@@ -7,14 +7,12 @@ import sys
 
 stock, tiny = sys.argv[1:]
 here = Path(__file__).parent
-modes = ("front-ssa", "front-stream", "demand", "ssa")
+modes = ("demand", "ssa")
 
 
-def check(source, folder, cases, direct=True):
+def check(source, folder, cases):
     images = []
     for mode in ("build", *modes):
-        if mode == "ssa" and not direct:
-            continue
         image = folder / mode
         compiler = stock if mode == "build" else tiny
         p = run([compiler, mode, source, "-o", image], capture_output=True,
@@ -23,8 +21,7 @@ def check(source, folder, cases, direct=True):
         if mode in modes and source.name in ("main.fn", "score.fn"):
             assert int(p.stderr.split()[-1]) == 8, (source, mode, p.stderr)
         images.append(image)
-    if direct:
-        assert (folder / "ssa").read_bytes() == (folder / "demand").read_bytes(), source
+    assert (folder / "ssa").read_bytes() == (folder / "demand").read_bytes(), source
     for count in cases:
         outputs = [run([exe] + ["x"] * count, capture_output=True, timeout=5) for exe in images]
         assert outputs[0].returncode >= 0
@@ -38,7 +35,6 @@ def reject(source):
         p = run([tiny, mode, source, "-o", image], capture_output=True, timeout=5)
         assert p.returncode == 1 and not image.exists() and b"panicked" not in p.stderr, (source, mode, p)
         errors[mode] = p.stderr
-    assert errors["front-stream"] == errors["demand"], errors
 
 
 for path in [*sorted((here / "cases").glob("*.fn")), here / "semantic/main.fn",
@@ -46,8 +42,7 @@ for path in [*sorted((here / "cases").glob("*.fn")), here / "semantic/main.fn",
     if path.name == "inputs.fn":
         continue
     with TemporaryDirectory() as work:
-        direct = path.parent.name != "stream" or path.name == "typed.fn"
-        check(path, Path(work), [0, 1, 2, 3, 6, 10], direct)
+        check(path, Path(work), [0, 1, 2, 3, 6, 10])
         print(path, "ok")
 
 with TemporaryDirectory() as work:

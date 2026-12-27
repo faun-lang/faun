@@ -68,7 +68,7 @@ def compare(args, writer, name, workload, parameter):
         baseline = argparse.Namespace(timer=args.timer, tiny=args.baseline)
         modes = [("base-ssa", baseline), ("base-demand", baseline), ("ssa", args), ("demand", args)]
     else:
-        modes = [(mode, args) for mode in ("front-ssa", "front-stream", "ssa", "demand")]
+        modes = [(mode, args) for mode in ("ssa", "demand")]
     rng = Random(174)
     for kind, source in (("inferred", text), ("declared", annotate(text, parameter))):
         samples = {mode: [] for mode, _ in modes}
@@ -80,7 +80,7 @@ def compare(args, writer, name, workload, parameter):
                     schedule = mode.removeprefix("base-")
                     image, timing = compile_one(compiler, schedule, source, Path(work) / mode)
                     measure(args, [image], status)
-                    group = schedule if schedule.startswith("front-") else "direct"
+                    group = compiler.tiny
                     data = Path(image).read_bytes()
                     if data != images.setdefault(group, data):
                         raise ValueError("unexpected change in generated code", name, kind, mode)

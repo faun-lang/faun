@@ -6,7 +6,7 @@ use crate::{
 };
 use faun_syntax::lex::Kind::{Colon, Comma, Dot, Ident, LBrace, RBrace, Star};
 
-impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
+impl<'a> Front<'a, '_> {
     pub(super) fn record_space(&mut self) -> Option<usize> {
         let n = self.frame.file.fields.len();
         let zero = self.ssa.bind(Inst::Num(0));

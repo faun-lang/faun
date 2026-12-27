@@ -9,11 +9,12 @@ import os
 import subprocess
 from functools import cache
 from pathlib import Path
+from unittest.mock import patch
 from statistics import median
 from tempfile import TemporaryDirectory
 
 CASES = Path(__file__).with_name("adt")
-MODES = ("stock", "front-stream", "front-ssa", "demand")
+MODES = ("stock", "ssa", "demand")
 
 
 def scaled(levels):
@@ -168,13 +169,11 @@ def reject(args):
         for before, after in mutations:
             assert before in source
             path.write_text(source.replace(before, after))
-            for mode in (*MODES[1:], "ssa"):
-                # Direct recursive consumers reach the loop when fusion is disabled.
-                env = dict(os.environ, TINY_MATERIALIZE="1") if mode == "ssa" else None
-                result = subprocess.run([args.tiny, mode, path, "-o", image], capture_output=True, env=env)
+            for mode in MODES[1:]:
+                result = subprocess.run([args.tiny, mode, path, "-o", image], capture_output=True)
                 if result.returncode != 1 or image.exists() or b"panicked" in result.stderr:
                     raise ValueError(before, after, mode, result)
-    print("invalid programs rejected by all four schedules")
+    print("invalid programs rejected by both schedules")
 
 
 def check(args, writer):
@@ -185,8 +184,10 @@ def check(args, writer):
         name, text = source.stem, source.read_text()
         with TemporaryDirectory() as work:
             images = {m: compile_one(args, m, text, Path(work) / m)[0] for m in args.modes}
+            with patch.dict(os.environ, TINY_MATERIALIZE="1"):
+                plain = compile_one(args, "ssa", text, Path(work) / "plain")[0]
             for count in (1, 2, 3, 4, 7, 9):
-                for image in images.values():
+                for image in (*images.values(), plain):
                     measure(args, [image] + ["x"] * (count - 1), expected(name, count))
             print(name, "ok", flush=True)
             if name in heavy:

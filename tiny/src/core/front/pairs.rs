@@ -3,7 +3,7 @@ use super::{Arg, Front, Value};
 use crate::check::{FLAGS, PAIR, RANGE, RECORD};
 use faun_syntax::lex::Kind::{Comma, Eq, Ident, LBrace, LParen, RBrace, RParen, Wild};
 
-impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
+impl Front<'_, '_> {
     pub(super) fn pair(&mut self, a: Value, b: Value) -> Option<Value> {
         self.types.field(a.1, true)?;
         self.types.field(b.1, true)?;

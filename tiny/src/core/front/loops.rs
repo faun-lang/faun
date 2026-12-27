@@ -1,5 +1,5 @@
 //! A range travels as its length. A materialized list starts with its length.
-use super::{Arg, Front, Value};
+use super::{Arg, Front, Length::Local, Value};
 use crate::check::Ty;
 use crate::check::{BOOL, DOUBLES, EMPTY, F64, FLAGS, INT, LONGS, PAIR, RANGE, U64, WORDS};
 use crate::native::{ARG_NAT, REPEAT};
@@ -33,7 +33,7 @@ pub(super) fn list_of(t: Ty) -> Option<Ty> {
     }
 }
 
-impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
+impl Front<'_, '_> {
     pub(super) fn list(&mut self, op: Op, next: u16) -> Option<Value> {
         if op == Range {
             let n = self.typed(INT, next)?;
@@ -53,16 +53,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         };
         let list = self.ssa.call(fun, &[v, n]);
         if out != FLAGS {
-            self.bounds.insert(list, n);
+            self.bounds.insert(list, Local(n));
         }
         Some((list, out))
-    }
-
-    fn bound(&mut self, list: usize) -> usize {
-        self.bounds
-            .get(&list)
-            .copied()
-            .unwrap_or_else(|| self.ssa.bind(Inst::Length(list)))
     }
 
     pub(super) fn list_method(&mut self, v: Value, next: u16) -> Option<Value> {
@@ -73,7 +66,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         self.take(faun_syntax::lex::Kind::CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
         if let Some(op) = entry.optimized(self.recognize)
-            && self.types.root(v.1) != EMPTY
+            && (self.types.root(v.1) != EMPTY || matches!(op, Map | KeepIf | Sum))
         {
             return self.sequence_call(v, op, next);
         }
@@ -83,7 +76,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
 
     pub(super) fn sequence_call(&mut self, (v, t): Value, mut op: Op, next: u16) -> Option<Value> {
         let t = self.types.root(t);
-        let ty = item(t)?;
+        let ty = if t == EMPTY { INT } else { item(t)? };
         if matches!(op, Swap | Append) && matches!(t, WORDS..=LONGS) {
             let update = if op == Swap {
                 let i = self.typed(INT, next)?;
@@ -100,7 +93,9 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             self.end_args()?;
             return Some((update, t));
         }
-        let mut bound = if matches!(t, RANGE | INT) {
+        let mut bound = if t == EMPTY {
+            self.ssa.bind(Inst::Num(0))
+        } else if matches!(t, RANGE | INT) {
             v
         } else {
             self.bound(v)
@@ -179,8 +174,8 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         };
         let output = op.length().map(|length| {
             let dst = self.ssa.call(ARRAY, &[zero, bound]);
-            if matches!(length, Length::Input | Length::Minimum) {
-                self.bounds.insert(dst, bound);
+            if op != Map && matches!(length, Length::Input | Length::Minimum) {
+                self.bounds.insert(dst, Local(bound));
             }
             dst
         });
@@ -206,7 +201,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         } else {
             (i + 1, a.1)
         };
-        let mut x = if matches!(t, RANGE | INT) {
+        let mut x = if matches!(t, RANGE | INT | EMPTY) {
             (i, INT)
         } else {
             (self.ssa.read(v, i), ty)
@@ -214,42 +209,57 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         if indexed {
             x = self.pair((i, INT), x)?;
         }
-        if matches!(op, Map | KeepIf) {
-            let dst = output?;
-            let mut keep = None;
-            loop {
+        if matches!(op, Map | KeepIf | Sum) {
+            let mut filters = Vec::new();
+            while op != Sum {
                 let y = self.apply(&[x], next)?;
                 self.end_args()?;
                 if op == Map {
                     x = y;
                 } else {
                     self.types.unify(y.1, BOOL)?;
-                    keep = Some((y.0, self.ssa.start(None)));
+                    filters.push((y.0, self.ssa.start(None)));
                 }
-                match self.peek_method(ty::LIST) {
-                    Some(Map) => (),
-                    Some(KeepIf) if keep.is_none() => (),
-                    _ => break,
+                if !matches!(self.peek_method(ty::LIST), Some(Map | KeepIf | Sum)) {
+                    break;
                 }
                 op = self.method(ty::LIST)?;
             }
-            let list = list_of(self.types.root(x.1))?;
-            if let Some((test, yes)) = keep {
-                // A fused predicate invalidates the length of an earlier map.
-                self.bounds.remove(&dst);
-                self.ssa.store(dst, acc.0, x.0);
+            let ty = self.types.root(x.1);
+            let list = list_of(ty)?;
+            let filtered = !filters.is_empty();
+            let mut step = if op == Sum {
+                self.end_args()?;
+                if let Some(dst) = output {
+                    // Drop the tentative array allocation just before the loop.
+                    let before = &mut self.ssa.blocks[header - 1];
+                    before.code.end -= 1;
+                    debug_assert_eq!(self.ssa.code[crate::wide(before.code.end)].0, dst);
+                }
+                let add = if ty == F64 { Bin::FAdd } else { Bin::Add };
+                self.ssa.binary(add, acc.0, x.0)
+            } else if filtered {
+                self.ssa.store(output?, acc.0, x.0);
                 let one = self.ssa.bind(Inst::Num(1));
-                let len = self.ssa.binary(Bin::Add, acc.0, one);
-                let no = self.ssa.start(None);
-                let count = self.ssa.join(test, yes, len, no, acc.0);
-                self.ssa.loop_end(header, i, count, None);
-                let length = self.ssa.bind(Inst::Num(-1));
-                self.ssa.store(dst, length, acc.0);
+                self.ssa.binary(Bin::Add, acc.0, one)
             } else {
-                self.ssa.store(dst, i, x.0);
-                self.ssa.loop_end(header, i, acc.0, None);
+                self.bounds.insert(output?, Local(bound));
+                self.ssa.store(output?, i, x.0);
+                acc.0
+            };
+            for (test, yes) in filters.into_iter().rev() {
+                let no = self.ssa.start(None);
+                step = self.ssa.join(test, yes, step, no, acc.0);
             }
-            return Some((dst, list));
+            self.ssa.loop_end(header, i, step, None);
+            if op == Sum {
+                return Some((acc.0, ty));
+            }
+            if filtered {
+                let length = self.ssa.bind(Inst::Num(-1));
+                self.ssa.store(output?, length, acc.0);
+            }
+            return Some((output?, list));
         }
         if matches!(op, Count | Any | All) {
             let (test, ty) = self.apply(&[x], next)?;
@@ -273,10 +283,6 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             return Some(acc);
         }
         let result = match op {
-            Sum => {
-                let op = if ty == F64 { Bin::FAdd } else { Bin::Add };
-                (self.ssa.binary(op, acc.0, x.0), ty)
-            }
             Times => self.apply_into(&[acc], next, dest)?,
             TryEach | FlatMap => self.apply(&[x], next)?,
             Map2 => {

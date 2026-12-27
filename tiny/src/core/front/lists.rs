@@ -1,94 +1,56 @@
-//! Lower a chain of list operations when its final sum is known.
-use super::{Arg, Expr, Front, Length, Value};
-use crate::check::{BOOL, INT, ITEMS, RANGE};
-use crate::facts::Op;
-use crate::standard::ty;
-use faun_syntax::lex::Kind::{Bar, Comma, Ident, LBracket, Minus, Number, RBracket, RParen};
+//! A caller can reuse a constant length or substitute the corresponding argument.
+use super::{Front, Length, Length::*, Value};
+use crate::{
+    Inst,
+    check::{EMPTY, LONGS, WORDS},
+};
 
-impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
-    pub(super) fn literal(&mut self) -> Option<Value> {
-        if DIRECT {
-            return None;
-        }
-        self.take(LBracket)?;
-        let mut values = vec![];
-        while self.kind() != RBracket {
-            let start = self.frame.at;
-            self.take(Minus);
-            self.take(Number)?;
-            let number = self.frame.file.text(start, self.frame.at);
-            values.push(number.parse().ok()?);
-            if self.take(Comma).is_none() {
-                break;
-            }
-        }
-        self.take(RBracket)?;
-        Some((self.add(Expr::Literal(values)), ITEMS))
-    }
-
-    pub(super) fn range(&mut self, next: u16) -> Option<Value> {
-        if DIRECT {
-            return None;
-        }
-        self.expect_method(ty::LIST, Op::Range)?;
-        let (bound, ty) = self.expr(next)?;
-        self.types.unify(ty, INT)?;
-        self.take(RParen)?;
-        Some((self.add(Expr::Range(bound)), RANGE))
-    }
-
-    pub(super) fn sequence(&mut self, (mut input, ty): Value, next: u16) -> Option<Value> {
-        if DIRECT || self.frame.element.is_some() {
-            return None;
-        }
-        if self.types.root(ty) == ITEMS {
-            let length = match self.length(input) {
-                Some(Length::Exact(n)) => Some(n),
-                _ => None,
-            };
-            input = self.add(Expr::Items(input, length));
+impl Front<'_, '_> {
+    fn length(&self, v: usize) -> Option<Length> {
+        if v < self.ssa.arity {
+            Some(Parameter(v))
         } else {
-            self.types.unify(ty, RANGE)?;
+            self.bounds.get(&v).copied()
         }
-        for _ in 0..128 {
-            let op = self.method(ty::LIST)?;
-            if op == Op::Sum {
-                self.take(RParen)?;
-                return Some((self.add(Expr::Sum(input)), INT));
-            }
-            let (body, t) = self.callback(next)?;
-            self.take(RParen)?;
-            let step = match op {
-                Op::Map => {
-                    self.types.unify(t, INT)?;
-                    Expr::Map(input, body)
-                }
-                Op::KeepIf => {
-                    self.types.unify(t, BOOL)?;
-                    Expr::Filter(input, body)
-                }
-                _ => return None,
-            };
-            input = self.add(step);
-        }
-        None
     }
 
-    fn callback(&mut self, next: u16) -> Option<Value> {
-        if self.take(Bar).is_some() {
-            let name = self.take(Ident)?;
-            self.take(Bar)?;
-            self.frame.element = Some(name);
-            let body = self.expr(next);
-            self.frame.element = None;
-            return body;
+    pub(super) fn summarize_length(&mut self, id: usize, (v, t): Value) {
+        if matches!(self.types.root(t), WORDS..=LONGS | EMPTY)
+            && let Some(n @ (Exact(_) | Parameter(_))) = self.length(v)
+        {
+            if id >= self.lengths.len() {
+                self.lengths.resize(id + 1, None);
+            }
+            self.lengths[id] = Some(n);
         }
-        let name = self.take(Ident)?;
-        let (Arg::Callback(def), _) = self.lookup(name)? else {
-            return None;
+    }
+
+    pub(super) fn call_length(&mut self, id: usize, v: usize) {
+        let n = match self.lengths.get(id).copied().flatten() {
+            Some(Parameter(i)) => self
+                .ssa
+                .call_args(v)
+                .and_then(|(_, args)| self.length(args[i])),
+            n => n,
         };
-        let (target, ty) = self.instance(def, &[Arg::Data(INT)])?;
-        let value = self.add(Expr::Element);
-        Some((self.add(Expr::Resolved(target, vec![value])), ty))
+        if let Some(n) = n {
+            self.bounds.insert(v, n);
+        }
+    }
+
+    pub(super) fn join_length(&mut self, v: usize, a: usize, b: usize) {
+        if let Some(n) = self.length(a)
+            && self.length(b) == Some(n)
+        {
+            self.bounds.insert(v, n);
+        }
+    }
+
+    pub(super) fn bound(&mut self, v: usize) -> usize {
+        match self.length(v) {
+            Some(Local(n)) => n,
+            Some(Exact(n)) => self.ssa.bind(Inst::Num(n.try_into().unwrap())),
+            _ => self.ssa.bind(Inst::Length(v)),
+        }
     }
 }

@@ -162,8 +162,7 @@ impl<'a> Package<'a> {
 fn validate_unused_syntax_before_emitting() {
     let source = "Row = {value: Nat} first([]) -> 0 first([x, *]) -> x main!(h) -> h.exit!(1)";
     for mode in ["demand", "ssa"] {
-        let build =
-            |text: &str| crate::compile("test.fn", text, 1, mode, std::time::Instant::now());
+        let build = |text: &str| crate::compile("test.fn", text, mode, std::time::Instant::now());
         assert_eq!(build(source).unwrap().1, 1);
         assert!(build(&source.replace("[x, *]", "[x,")).is_err());
         assert!(build(&format!("{source} import missing")).is_err());
@@ -184,8 +183,7 @@ fn list_pattern_fallback_keeps_the_lexers_tokens() {
 #[test]
 fn validate_skipped_clauses_and_prioritize_syntax_errors() {
     for mode in ["demand", "ssa"] {
-        let compile =
-            |source| crate::compile("test.fn", source, 1, mode, std::time::Instant::now());
+        let compile = |source| crate::compile("test.fn", source, mode, std::time::Instant::now());
         let duplicate = "f(x) if True then x else 0 f(y) -> y main!(h) -> h.exit!(1)";
         assert!(compile(duplicate).unwrap_err().contains("duplicate"));
         let invalid = "f(x) -> (x + ) main!(h) -> h.exit!(U8.wrap(missing(1)))";
@@ -197,7 +195,7 @@ fn validate_skipped_clauses_and_prioritize_syntax_errors() {
 #[test]
 fn demand_matches_strict_on_reached_bodies() {
     let build = |mode, source: &str| {
-        crate::compile("test.fn", source, 1, mode, std::time::Instant::now()).map(|out| out.0)
+        crate::compile("test.fn", source, mode, std::time::Instant::now()).map(|out| out.0)
     };
     let pattern = "Tree : [Empty, Node(Tree, Tree)] f(True) -> 1 f(False) -> 0 main!(h) -> h.exit!(U8.wrap(f(True)))";
     assert_eq!(
@@ -242,7 +240,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
         2
     );
     let build = |mode, text: &str| {
-        crate::compile("test.fn", text, 1, mode, std::time::Instant::now()).map(|out| out.0)
+        crate::compile("test.fn", text, mode, std::time::Instant::now()).map(|out| out.0)
     };
     assert_eq!(
         build("demand", source).unwrap(),

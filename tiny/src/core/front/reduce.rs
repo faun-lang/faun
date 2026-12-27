@@ -1,11 +1,12 @@
-//! Interpret a small constructor-only builder directly in a reader's
-//! algebra. A split need not produce equal children or even equal depths.
+//! Turn each builder into a scalar function by replacing its constructors
+//! with the reader's combining operation. Keep its branches and calls.
 
-use super::{Bin, DATA, Expr, Front, Fun, INT};
-use Expr::{Binary, Empty, Field, If, Node, Num, Param, Resolved};
-use std::collections::HashMap;
+use super::{Bin, DATA, Data, Front, INT, Ssa};
+use crate::{Inst, wide};
+use Inst::{Alloc, Binary, Call, Field, Num};
+use rustc_hash::FxHashMap;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq)]
 enum Join {
     Call(usize),
     Add(usize, usize),
@@ -13,212 +14,166 @@ enum Join {
 
 #[derive(Default)]
 pub(super) struct Folds {
-    builders: HashMap<usize, (usize, Term)>,
-    readers: HashMap<usize, Join>,
-    views: HashMap<usize, Term>,
+    builders: FxHashMap<usize, Ssa>,
+    readers: FxHashMap<usize, Join>,
+    views: FxHashMap<usize, Vec<Inst>>,
 }
 
-// Only small trees of pure arithmetic and constructor calls are retained.
-enum Term {
-    Num(i64),
-    Param(usize),
-    Binary(Bin, Box<Self>, Box<Self>),
-    If(Box<Self>, Box<Self>, Box<Self>),
-    Make(Vec<Self>),
-    Call(usize, Vec<Self>),
-}
-
-fn term(e: &[Expr], v: usize, left: &mut usize) -> Option<Term> {
-    *left = left.checked_sub(1)?;
-    let mut sub = |i| term(e, i, left);
-    Some(match &e[v] {
-        Num(n) => Term::Num(*n),
-        Empty => Term::Num(0),
-        Param(i) => Term::Param(*i),
-        Binary(op, a, b) => Term::Binary(*op, Box::new(sub(*a)?), Box::new(sub(*b)?)),
-        If(test, a, b) => Term::If(
-            Box::new(sub(*test)?),
-            Box::new(sub(*a)?),
-            Box::new(sub(*b)?),
-        ),
-        Resolved(f, args) => Term::Call(*f, args.iter().copied().map(sub).collect::<Option<_>>()?),
-        Node(args, _) => Term::Make(args.iter().copied().map(sub).collect::<Option<_>>()?),
-        _ => return None,
-    })
-}
-
-impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
+impl Front<'_, '_> {
     pub(super) fn summarize(&mut self, id: usize, body: usize, owned: u64, arity: usize) {
-        self.facts[id] = self.fact(id, arity, body);
-        let e = &self.out.exprs;
+        let s = &self.ssa;
         let result = self.types.root(self.instances[id].result);
         if result == DATA
             && owned == 0
-            && let Some(rule) = term(e, body, &mut 24)
+            && s.values <= 24
+            && s.blocks.len() <= 16
+            && s.code
+                .iter()
+                .all(|&(_, i)| matches!(i, Alloc(..) | Call(..) | Num(_) | Binary(..)))
         {
-            self.folds.builders.insert(id, (arity, rule));
+            self.folds.builders.insert(id, s.clone());
         }
-        if arity != 1 || owned != 1 || result != INT {
+        if result != INT || arity != 1 || owned != 1 || s.code.len() > 12 {
             return;
         }
-        if let Expr::Case {
-            empty,
-            node,
-            mask,
-            fields,
-        } = e[body]
+        if let Some(join) = reader(s, self.data.unwrap(), id, body) {
+            self.folds.readers.insert(id, join);
+        } else if s.blocks.len() == 1
+            && body == s.code.len()
+            && s.code.iter().all(|&(_, i)| match i {
+                Num(_) => true,
+                Binary(_, a, b) => a != 0 && b != 0,
+                Call(_, args) => args.get(&s.operands) == [0],
+                _ => false,
+            })
         {
-            if matches!(e[empty], Num(0))
-                && let Some(join) = reader(e, id, node, mask, fields)
-            {
-                self.folds.readers.insert(id, join);
-            }
-        } else if let Some(rule) = term(e, body, &mut 12) {
-            self.folds.views.insert(id, rule);
+            self.folds
+                .views
+                .insert(id, s.code.iter().map(|&(_, i)| i).collect());
         }
     }
 
     pub(super) fn reduce(&mut self, body: usize) -> Option<usize> {
-        let Resolved(target, args) = &self.out.exprs[body] else {
+        let s = &mut self.ssa;
+        let &[.., (tree, Call(builder, inputs)), (ret, Call(target, args))] = s.code.as_slice()
+        else {
             return None;
         };
-        let Resolved(builder, inputs) = &self.out.exprs[*args.first()?] else {
-            return None;
-        };
-        if !inputs
-            .iter()
-            .all(|&v| matches!(self.out.exprs[v], Num(_) | Expr::Argc))
-        {
+        if s.blocks.len() != 1 || ret != body || args.get(&s.operands) != [tree] {
             return None;
         }
-        let (inputs, target, builder) = (inputs.clone(), *target, *builder);
-        let base = self.instances.len();
-        let mut plan = Plan::new(&self.folds, base, &mut self.out.exprs);
-        let result = if let Some(&join) = self.folds.readers.get(&target) {
-            plan.apply(builder, &inputs, join)?
-        } else {
-            plan.view(self.folds.views.get(&target)?, builder, &inputs)?
+
+        // The view's first instruction replaces the builder in main.
+        let mut view = self
+            .folds
+            .views
+            .get(&target)
+            .cloned()
+            .unwrap_or_else(|| vec![Call(target, args)]);
+        let mut plan = Plan {
+            folds: &self.folds,
+            base: self.instances.len(),
+            keys: vec![],
+            funs: vec![],
         };
-        // At least one traversal must visit every child. Otherwise
-        // discarding a branch could change termination.
-        plan.ids
-            .keys()
-            .find(|(_, join)| matches!(join, Join::Call(_)))?;
-        for (i, fun) in plan.funs.into_iter().enumerate() {
-            self.finish(base + i, fun);
+        for inst in &mut view {
+            if let Call(f, _) = *inst {
+                let join = *self.folds.readers.get(&f)?;
+                *inst = Call(plan.apply(builder, join)?, inputs);
+            }
         }
-        Some(result)
+        if plan.funs.is_empty() {
+            return None;
+        }
+        for (id, fun) in plan.funs {
+            (self.sink)(id, &fun);
+        }
+        s.code.truncate(s.code.len() - 2);
+        s.operands.truncate(wide(args.0));
+        s.values = tree;
+        let rename = |v| tree + wide(v) - 1;
+        for inst in view {
+            match inst {
+                Binary(op, a, b) => s.binary(op, rename(a), rename(b)),
+                _ => s.bind(inst),
+            };
+        }
+        Some(s.values - 1)
     }
 }
 
-fn reader(e: &[Expr], id: usize, node: usize, mask: u8, fields: u8) -> Option<Join> {
-    let field = |v: usize| match &e[v] {
-        Field(i) if mask & (1 << i) == 0 => Some(*i),
-        Resolved(f, args)
-            if *f == id
-                && let Field(i) = e[args[0]] =>
-        {
-            Some(i)
-        }
-        _ => None,
+fn reader(s: &Ssa, data: Data<'_>, id: usize, body: usize) -> Option<Join> {
+    let (empty, node) = s.case(body)?;
+    let Num(0) = s.inst(empty)? else { return None };
+    let fields = usize::from(data.fields);
+    let mut expected = fields + 3; // recycle, combine and empty
+    let mut field = |v| {
+        let (value, ty) = if let Some((f, &[x])) = s.call_args(v) {
+            (f == id).then_some(())?;
+            expected += 1;
+            (x, DATA)
+        } else {
+            (v, INT)
+        };
+        let Field(0, i) = s.inst(value)? else {
+            return None;
+        };
+        (data.field(wide(i)) == ty).then_some(wide(i))
     };
-    match &e[node] {
-        Resolved(f, args)
-            if args.len() == usize::from(fields)
-                && args
-                    .iter()
-                    .enumerate()
-                    .all(|(i, &arg)| field(arg) == Some(i)) =>
-        {
-            Some(Join::Call(*f))
+    let join = match s.inst(node)? {
+        Call(f, args) => {
+            let args = args.get(&s.operands);
+            if args.len() != fields || args.iter().enumerate().any(|(i, &v)| field(v) != Some(i)) {
+                return None;
+            }
+            Join::Call(f)
         }
         Binary(Bin::Add, a, b) => {
-            let (left, right) = (field(*a)?, field(*b)?);
-            (left != right).then_some(Join::Add(left, right))
+            let (i, j) = (field(wide(a))?, field(wide(b))?);
+            (i != j).then_some(Join::Add(i, j))?
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    (expected == s.code.len()).then_some(join)
 }
 
 struct Plan<'s> {
     folds: &'s Folds,
     base: usize,
-    ids: HashMap<(usize, Join), usize>,
-    funs: Vec<Fun>,
-    e: &'s mut Vec<Expr>,
+    keys: Vec<(usize, Join)>,
+    funs: Vec<(usize, Ssa)>,
 }
 
-impl<'s> Plan<'s> {
-    fn new(folds: &'s Folds, base: usize, e: &'s mut Vec<Expr>) -> Self {
-        Self {
-            folds,
-            base,
-            e,
-            ids: HashMap::new(),
-            funs: vec![],
-        }
-    }
-
-    fn add(&mut self, expr: Expr) -> usize {
-        self.e.push(expr);
-        self.e.len() - 1
-    }
-
-    fn view(&mut self, term: &Term, builder: usize, inputs: &[usize]) -> Option<usize> {
-        let expr = match term {
-            Term::Num(n) => Num(*n),
-            Term::Binary(op, l, r) => Binary(
-                *op,
-                self.view(l, builder, inputs)?,
-                self.view(r, builder, inputs)?,
-            ),
-            Term::Call(f, args) if matches!(args.as_slice(), [Term::Param(0)]) => {
-                return self.apply(builder, inputs, *self.folds.readers.get(f)?);
-            }
-            _ => return None,
-        };
-        Some(self.add(expr))
-    }
-
-    fn apply(&mut self, builder: usize, inputs: &[usize], join: Join) -> Option<usize> {
+impl Plan<'_> {
+    fn apply(&mut self, builder: usize, join: Join) -> Option<usize> {
         let key = (builder, join);
-        let id = if let Some(&id) = self.ids.get(&key) {
-            id
-        } else {
-            if self.ids.len() >= 16 {
-                return None;
-            }
-            let (arity, rule) = self.folds.builders.get(&builder)?;
-            let slot = self.funs.len();
-            let id = self.base + slot;
-            self.ids.insert(key, id);
-            self.funs.push(Fun {
-                arity: *arity,
-                body: 0,
-                owned: 0,
-            });
-            self.funs[slot].body = self.build(rule, join)?;
-            id
-        };
-        Some(self.add(Resolved(id, inputs.to_vec())))
-    }
-
-    fn build(&mut self, term: &Term, join: Join) -> Option<usize> {
-        let mut sub = |node: &Term| self.build(node, join);
-        let expr = match term {
-            Term::Num(n) => Num(*n),
-            Term::Param(i) => Param(*i),
-            Term::If(p, l, r) => If(sub(p)?, sub(l)?, sub(r)?),
-            Term::Binary(op, l, r) => Binary(*op, sub(l)?, sub(r)?),
-            Term::Call(f, args) => {
-                let inputs = args.iter().map(sub).collect::<Option<Vec<_>>>()?;
-                return self.apply(*f, &inputs, join);
-            }
-            Term::Make(fields) => match join {
-                Join::Call(f) => Resolved(f, fields.iter().map(sub).collect::<Option<_>>()?),
-                Join::Add(i, j) => Binary(Bin::Add, sub(&fields[i])?, sub(&fields[j])?),
-            },
-        };
-        Some(self.add(expr))
+        if let Some(i) = self.keys.iter().position(|&k| k == key) {
+            return Some(self.base + i);
+        }
+        if self.keys.len() >= 16 {
+            return None;
+        }
+        let mut s = self.folds.builders.get(&builder)?.clone();
+        let id = self.base + self.keys.len();
+        self.keys.push(key);
+        for (_, inst) in &mut s.code {
+            *inst = match *inst {
+                Call(f, args) => Call(self.apply(f, join)?, args),
+                Alloc(args, _) => match join {
+                    Join::Call(f) => Call(f, args),
+                    Join::Add(i, j) => {
+                        let fields = args.get(&s.operands);
+                        Binary(
+                            Bin::Add,
+                            fields[i].try_into().ok()?,
+                            fields[j].try_into().ok()?,
+                        )
+                    }
+                },
+                _ => continue,
+            };
+        }
+        self.funs.push((id, s));
+        Some(id)
     }
 }

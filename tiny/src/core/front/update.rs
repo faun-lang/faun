@@ -15,7 +15,7 @@ const fn bit(v: usize) -> u128 {
     if v < 128 { 1 << v } else { 0 }
 }
 
-impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
+impl Front<'_, '_> {
     fn returns(&self, id: usize) -> Option<(Ty, Option<Ty>)> {
         let (file, d) = self.definition(self.instances[id].def);
         match file.signature(d)?.result {

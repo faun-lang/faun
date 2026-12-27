@@ -24,14 +24,6 @@ const FILL: usize = ARG_NAT + 8;
 pub(crate) const WRITE_BYTES: usize = ARG_NAT + 16;
 pub(crate) const PRINT_FIXED: usize = ARG_NAT + 9;
 
-pub(crate) fn emit(functions: &[Ssa], entry: usize) -> Vec<u8> {
-    let mut code = Code::new(entry);
-    for (id, f) in functions.iter().enumerate() {
-        code.push(id, f);
-    }
-    code.finish()
-}
-
 #[derive(Default)]
 pub(crate) struct Code {
     out: Vec<u8>,

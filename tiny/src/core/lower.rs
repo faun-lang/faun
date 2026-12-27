@@ -1,20 +1,6 @@
-mod fusion;
-mod owned;
+pub(crate) mod owned;
 
-use super::{Args, Bin, Block, End, Expr, Fun, Inst, Module, Ssa, wide};
-
-pub(crate) fn lower(module: &Module, fun: &Fun) -> Ssa {
-    let mut ssa = Ssa::default();
-    ssa.build(module, fun);
-    ssa
-}
-
-// Both children are the same recursive result. Any label is parameter zero.
-fn twins(child: usize, mask: u8, count: u8, out: &mut Ssa) -> Inst {
-    out.bind(Inst::Retain(child));
-    let fields = (0..count).map(|i| if mask & (1 << i) == 0 { 0 } else { child });
-    Inst::Alloc(out.arguments(fields), mask)
-}
+use super::{Args, Bin, Block, End, Inst, Ssa, wide};
 
 pub(super) fn unpack(out: &mut Ssa, fields: u8) {
     for index in 0..usize::from(fields) {
@@ -22,66 +8,6 @@ pub(super) fn unpack(out: &mut Ssa, fields: u8) {
         debug_assert_eq!(id, out.arity + index);
     }
     out.code.push((usize::MAX, Inst::Recycle(0)));
-}
-
-fn expression(module: &Module, id: usize, out: &mut Ssa, element: Option<usize>) -> usize {
-    let mut emit = |id| expression(module, id, out, element);
-    let inst = match &module.exprs[id] {
-        Expr::Empty => Inst::Num(0),
-        Expr::Node(fields, mask) => Inst::Alloc(children(module, fields, out, element), *mask),
-        Expr::Uniform(v, mask, count) => twins(emit(*v), *mask, *count, out),
-        Expr::Field(index) => return out.arity + index,
-        Expr::Case {
-            empty,
-            node,
-            fields,
-            ..
-        } => {
-            return out.branch(0, |out, present| {
-                if present {
-                    unpack(out, *fields);
-                }
-                expression(module, if present { *node } else { *empty }, out, element)
-            });
-        }
-        Expr::Sum(input) => return fusion::sum(module, *input, out),
-        Expr::Element => return element.expect("inside a list callback"),
-        Expr::Literal(data) => return out.literal(data.iter().copied()),
-        Expr::Range(limit) => return emit(*limit),
-        Expr::Param(n) => return *n,
-        Expr::Num(n) => Inst::Num(*n),
-        Expr::Bool(b) => Inst::Num(i64::from(*b)),
-        Expr::Argc => Inst::Argc,
-        Expr::Binary(op, a, b) => {
-            let a = emit(*a);
-            let b = emit(*b);
-            return out.binary(*op, a, b);
-        }
-        Expr::Resolved(id, args) => Inst::Call(*id, children(module, args, out, element)),
-        Expr::If(test, yes, no) => {
-            let test = emit(*test);
-            return out.branch(test, |out, taken| {
-                expression(module, if taken { *yes } else { *no }, out, element)
-            });
-        }
-        _ => unreachable!("the checker resolves names and removes exit"),
-    };
-    out.bind(inst)
-}
-
-// Reserve a contiguous run before nested calls append their own operands.
-fn children(module: &Module, args: &[usize], out: &mut Ssa, element: Option<usize>) -> Args {
-    let run = out.arguments(std::iter::repeat_n(0, args.len()));
-    for (i, &id) in args.iter().enumerate() {
-        out.operands[run.first() + i] = expression(module, id, out, element);
-    }
-    run
-}
-
-#[derive(Clone, Copy)]
-enum Source {
-    Range(usize),                // exclusive bound
-    Items(usize, Option<usize>), // pointer to length followed by signed words
 }
 
 // Each call or constructor points at its operand count followed by the values.
@@ -142,22 +68,9 @@ impl Ssa {
         self.start(None);
     }
 
-    pub(super) fn build(&mut self, module: &Module, fun: &Fun) {
-        self.begin(fun.arity);
-        let result = expression(module, fun.body, self, None);
-        let pattern = match module.exprs[fun.body] {
-            Expr::Case { mask, fields, .. } => Some((mask, fields)),
-            _ => None,
-        };
-        self.finish(End::Return(result), fun.owned, pattern);
-    }
-
-    pub(super) fn finish(&mut self, end: End, owners: u64, pattern: Option<(u8, u8)>) {
+    pub(super) fn finish(&mut self, end: End) {
         self.current().end = end;
         self.current().code.end = id(self.code.len());
-        if owners != 0 {
-            owned::insert(self, owners, pattern);
-        }
     }
 
     pub(super) fn start(&mut self, param: Option<usize>) -> usize {
@@ -176,28 +89,6 @@ impl Ssa {
     fn current(&mut self) -> &mut Block {
         self.blocks.last_mut().unwrap()
     }
-    fn fold(
-        &mut self,
-        source: Source,
-        body: impl FnOnce(&mut Self, usize, usize) -> usize,
-    ) -> usize {
-        let bound = match source {
-            Source::Range(n) => n,
-            Source::Items(ptr, None) => self.bind(Inst::Length(ptr)),
-            Source::Items(_, Some(n)) => self.bind(Inst::Num(i64::try_from(n).unwrap())),
-        };
-        let zero = self.bind(Inst::Num(0));
-        let (header, index) = self.loop_start(bound, zero, zero, None);
-        let acc = index + 1;
-        let item = match source {
-            Source::Items(ptr, _) => self.read(ptr, index),
-            Source::Range(_) => index,
-        };
-        let total = body(self, item, acc);
-        self.loop_end(header, index, total, None);
-        acc
-    }
-
     pub(super) fn loop_start(
         &mut self,
         bound: usize,

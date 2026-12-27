@@ -6,7 +6,7 @@ use crate::{
 };
 use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident};
 
-impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
+impl Front<'_, '_> {
     pub(super) fn peano_tag(&mut self, tag: &str, next: u16) -> Option<Value> {
         let ty = self.frame.file.natural.as_ref()?;
         if tag == ty.zero {

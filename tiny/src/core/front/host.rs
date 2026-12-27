@@ -12,7 +12,7 @@ use faun_syntax::lex::Kind::{
     RParen, StrEnd, StrStart, StrText, TypeIdent,
 };
 
-impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
+impl Front<'_, '_> {
     pub(super) fn run_host(&mut self) -> Option<()> {
         self.take(Bar)?;
         self.take(LBrace)?;

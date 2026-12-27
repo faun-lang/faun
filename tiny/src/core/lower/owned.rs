@@ -12,7 +12,7 @@ struct Plan {
     start: usize,
 }
 
-pub(super) fn insert(ssa: &mut Ssa, params: u64, pattern: Option<(u8, u8)>) {
+pub(crate) fn insert(ssa: &mut Ssa, params: u64, pattern: Option<(u8, u8)>) {
     let params = u128::from(params);
     let children = pattern.map_or(0, |(mask, _)| u128::from(mask) << ssa.arity);
     let owned = params | children;

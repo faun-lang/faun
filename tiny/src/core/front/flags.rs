@@ -6,7 +6,7 @@ use crate::standard::ty;
 use crate::{Inst, facts::Op};
 use faun_syntax::lex::Kind::{Bar, Comma, Dot, Ident, RParen};
 
-impl<const DIRECT: bool> Front<'_, '_, DIRECT> {
+impl Front<'_, '_> {
     pub(super) fn flags_method(&mut self, mut list: usize, next: u16) -> Option<Value> {
         while self.kind() == Dot {
             let op = self.method(ty::LIST)?;

@@ -7,7 +7,6 @@ pub(super) const INT: Ty = 0;
 pub(super) const BOOL: Ty = 1;
 pub(super) const U64: Ty = 2;
 pub(super) const RANGE: Ty = 3;
-pub(super) const ITEMS: Ty = 4;
 pub(super) const FLAGS: Ty = 5;
 pub(super) const FOUND: Ty = 6;
 pub(super) const DATA: Ty = 7;
