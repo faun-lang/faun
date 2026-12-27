@@ -15,7 +15,8 @@ pub(super) const WORDS: usize = 9;
 pub(super) const DOUBLES: usize = 10;
 pub(super) const LONGS: usize = 11;
 pub(super) const PAIR: usize = 12;
-pub(super) const LAST: usize = PAIR;
+pub(super) const EMPTY: usize = 13;
+pub(super) const LAST: usize = EMPTY;
 
 pub(super) struct Types {
     parent: Vec<usize>,
@@ -57,7 +58,7 @@ impl Types {
                 DATA => return self.fail("incompatible recursive type"),
                 F64 => return self.fail("expected F64"),
                 PAIR => return self.fail("expected a pair"),
-                RANGE..=FOUND | WORDS..=LONGS => return self.fail("incompatible list types"),
+                RANGE..=FOUND | WORDS..=LONGS | EMPTY => return self.fail("incompatible list types"),
                 U64 => return self.fail("expected U64"),
                 BOOL => return self.fail("cannot mix Bool and integer"),
                 var => self.parent[var] = a.min(b),

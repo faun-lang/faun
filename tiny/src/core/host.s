@@ -4,6 +4,7 @@
 table:
   .long arg_nat-table, print_nat-table, print_int-table, print_text-table
   .long repeat_bool-table, set_bool-table, get_bool-table, count_true-table, fill-table
+  .long print_fixed-table, signed_div-table, unsigned_div-table
 
 # A leading plus is allowed. An absent or malformed argument uses the default.
 arg_nat:
@@ -172,3 +173,184 @@ fill:
   test rsi, rsi
   js 2b
   ret
+
+# rax / r14 returns the quotient in rax and the remainder in r14.
+signed_div:
+  test r14, r14
+  jz zero_divisor
+  cmp r14, -1
+  je negate
+  push rdx
+  cqo
+  idiv r14
+  test rdx, rdx
+  jns quotient
+  # Faun's remainder is nonnegative for either sign of the divisor.
+  test r14, r14
+  js 1f
+  add rdx, r14
+  dec rax
+  jmp quotient
+1:
+  sub rdx, r14
+  inc rax
+  jmp quotient
+negate:
+  neg rax
+  xor r14d, r14d
+  ret
+zero_divisor:
+  xchg rax, r14
+  ret
+unsigned_div:
+  test r14, r14
+  jz zero_divisor
+  push rdx
+  xor edx, edx
+  div r14
+quotient:
+  mov r14, rdx
+  pop rdx
+  ret
+
+# Print a binary64 value with rsi digits after the decimal point.
+# Multiply the significand by 2^e, or by 5^(-e) and shift the decimal point.
+print_fixed:
+  mov r8, rdi
+  mov r9, rsi
+  mov rax, rdi
+  btr rdi, 63
+  shr rdi, 52
+  cmp edi, 2047
+  je nonfinite
+  sub rsp, 2048
+  shl rax, 12
+  shr rax, 12
+  test edi, edi
+  jz 1f
+  bts rax, 52
+  jmp 2f
+1:
+  inc edi
+2:
+  sub edi, 1075
+  test edi, edi
+  mov r10d, 2
+  jns 3f
+  neg edi
+  mov r10d, 5
+  sub rsi, rdi
+3:
+  # Decimal digits, least significant first. rcx counts the digits.
+  xor ecx, ecx
+  mov r11d, 10
+1:
+  xor edx, edx
+  div r11
+  mov [rsp+rcx], dl
+  inc ecx
+  test rax, rax
+  jnz 1b
+  test edi, edi
+  jz rounded
+scale_digits:
+  xor ebx, ebx
+  xor edx, edx
+1:
+  movzx eax, byte ptr [rsp+rbx]
+  imul eax, r10d
+  add eax, edx
+  xor edx, edx
+  div r11d
+  mov [rsp+rbx], dl
+  mov edx, eax
+  inc ebx
+  cmp ebx, ecx
+  jb 1b
+  test edx, edx
+  jz 2f
+  mov [rsp+rcx], dl
+  inc ecx
+2:
+  dec edi
+  jnz scale_digits
+rounded:
+  # The kept digits begin at -rsi. Resolve exact ties towards even.
+  neg rsi
+  cmp rsi, rcx
+  jg print_digits
+  test rsi, rsi
+  jle print_digits
+  mov rdi, rsi
+  cmp byte ptr [rsp+rsi-1], 5
+  jb print_digits
+  ja increment
+  mov byte ptr [rsp+rcx], 0
+  test byte ptr [rsp+rsi], 1
+  jnz increment
+  dec rdi
+1:
+  test rdi, rdi
+  jz print_digits
+  dec rdi
+  cmp byte ptr [rsp+rdi], 0
+  je 1b
+  mov rdi, rsi
+increment:
+  cmp rdi, rcx
+  jne 1f
+  mov byte ptr [rsp+rcx], 0
+  inc ecx
+1:
+  inc byte ptr [rsp+rdi]
+  cmp byte ptr [rsp+rdi], 10
+  jb print_digits
+  mov byte ptr [rsp+rdi], 0
+  inc rdi
+  jmp increment
+print_digits:
+  lea rdi, [rsp+2048]
+  xor ebx, ebx
+1:
+  cmp rbx, r9
+  jne 2f
+  test ebx, ebx
+  jz 2f
+  dec rdi
+  mov byte ptr [rdi], '.'
+2:
+  mov al, '0'
+  cmp rsi, rcx
+  jae 3f
+  add al, [rsp+rsi]
+3:
+  dec rdi
+  mov [rdi], al
+  inc rsi
+  inc ebx
+  cmp rsi, rcx
+  jl 1b
+  cmp rbx, r9
+  jbe 1b
+  add rsp, 2048
+  jmp sign
+nonfinite:
+  lea rsi, [rip+nan_text]
+  mov edx, 3
+  shl rax, 12
+  jnz write_all
+  movabs rax, 0x7974696e69666e49
+  mov [rsp-8], rax
+  lea rdi, [rsp-8]
+sign:
+  mov rsi, rdi
+  test r8, r8
+  jns 2f
+  dec rsi
+  mov byte ptr [rsi], '-'
+2:
+  mov rdx, rsp
+  sub rdx, rsi
+  jmp write_all
+nan_text:
+  .ascii "NaN"

@@ -10,7 +10,7 @@ const REGS: [u8; 11] = [7, 6, 2, 1, 3, 8, 9, 10, 11, 12, 13];
 const ARGS: usize = 5;
 
 // Call targets reserved for the entries in host.s, in table order.
-pub(crate) const ARG_NAT: usize = usize::MAX - 8;
+pub(crate) const ARG_NAT: usize = usize::MAX - 32;
 pub(crate) const PRINT_NAT: usize = ARG_NAT + 1;
 pub(crate) const PRINT_INT: usize = ARG_NAT + 2;
 pub(crate) const PRINT_TEXT: usize = ARG_NAT + 3;
@@ -20,6 +20,7 @@ pub(crate) const GET: usize = ARG_NAT + 6;
 pub(crate) const COUNT: usize = ARG_NAT + 7;
 
 const FILL: usize = ARG_NAT + 8;
+pub(crate) const PRINT_FIXED: usize = ARG_NAT + 9;
 
 pub(crate) fn emit(functions: &[Ssa], entry: usize) -> Vec<u8> {
     let mut code = Code::new(entry);
