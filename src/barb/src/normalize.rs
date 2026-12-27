@@ -22,6 +22,7 @@ use super::budget::{Budget, FoldLimits, outgrows};
 use super::constant::{DecodedConstructor, OwnedConstant};
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
 use super::inline::{InlineLimits, Inlining};
+use super::partial::LONG_REST;
 use super::recognised::Recognised;
 use super::rules::{self, Step::Again, Step::Done};
 use super::{
@@ -30,8 +31,6 @@ use super::{
 
 /// The longest shape of a match worth looking up.
 const MOST_SHARED: usize = 4096;
-
-const LONG_REST: usize = 1024;
 
 #[derive(Clone, Copy)]
 enum Rules {
@@ -1047,6 +1046,7 @@ impl Rewrite<'_> {
             Prepend => return self.one_joined(called, args, scope),
             Drop if self.small(args[1]) == Some(0) => args[0],
             Drop | Take | Replace if empty(0) => args[0],
+            Drop => return self.suffix(called, args[0], self.number(scope, args[1])?),
             Replace => return self.overwritten(called, args, scope),
             _ => return None,
         })
