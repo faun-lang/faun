@@ -184,10 +184,7 @@ impl Evaluator<'_> {
         budget.spend(1)?;
         let scrutinee = env[value.0.index()].as_ref().map_err(|e| *e)?;
         let ctor = scrutinee.unpack(self.program.type_info(), budget, fields)?;
-        // Validation checks that the arms are exhaustive and in tag order.
-        let tag = usize::try_from(self.program.tag(ctor)).expect("an arm index");
-        let arm = &self.program.arms(arms)[tag];
-        debug_assert_eq!(arm.ctor, ctor);
+        let arm = self.program.arm(arms, ctor).expect("an exhaustive match");
         Self::bind_fields(env, fields);
         Ok(arm.body)
     }
@@ -234,7 +231,7 @@ impl Evaluator<'_> {
         if let Some(n) = op.calculate(&a, &b) {
             return Ok(OwnedConstant::number(self.program.type_info(), result, &n));
         }
-        let Some(ctor) = op.compare(&a, &b) else {
+        let Some(ctor) = op.compare(a.cmp(&b)) else {
             return Err(LimitExceeded::ValueSize.into());
         };
         self.construct(ctor, &[], budget)

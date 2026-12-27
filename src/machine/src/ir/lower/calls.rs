@@ -906,9 +906,11 @@ impl Lowering<'_> {
             && self.facts.is_exact_difference(expr)
             && word.bits() >= 32
             && class.fits(Class::Word, word)
-            && args.iter().all(|&value| b.class(value).fits(class, word))
+            && args
+                .iter()
+                .all(|&value| b.class(value).fits(Class::Word, word))
         {
-            b.binary_at(class, Binary::Sub, args[0], args[1])
+            word.exact(b, operation, class, args[0], args[1])
         } else {
             self.operation(b, operation, class, args)
         }

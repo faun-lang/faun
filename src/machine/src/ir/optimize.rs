@@ -106,13 +106,6 @@ const REDUCTION: &[Pass<Lowered>] = &[
     ("arm-sums", |program, _| {
         rewritten(program, |p| super::arm_sums::arm_sums(p, p.word().bits()))
     }),
-    // A natural that a loop doesn't change is converted to a word before the
-    // loop.
-    ("steady-words", |program, _| {
-        rewritten(program, |p| {
-            super::steady_words::steady_words(p, p.word().bits())
-        })
-    }),
     // A sum only compared with a number is not added.
     ("word-sums", |program, _| {
         swept(program, |p| super::word_sums::word_sums(p, p.word().bits()))
@@ -216,7 +209,7 @@ const REDUCTION: &[Pass<Lowered>] = &[
 /// calls and loops to run a second time.
 fn repeat_after_writing_out(name: &str, word_bits: u16) -> bool {
     match name {
-        "simplify" | "steady-words" | "common" | "prune" | "unread-params" | "join-ifs" => true,
+        "simplify" | "index-sums" | "common" | "prune" | "unread-params" | "join-ifs" => true,
         // On 32-bit targets, threading the newly adjacent branches
         // again saves tests. On 64-bit targets it rarely changes code.
         "thread" => word_bits == 32,

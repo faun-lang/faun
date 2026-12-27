@@ -19,12 +19,12 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::ConstId;
-use super::facts::Operation;
-use super::model::{Arm, Body, CtorId, FnId};
+use super::TypeShape;
+use super::model::{Arm, CtorId, FnId};
 use super::partial::{self, Branch, Call, Domain};
 use super::program::Program;
 use super::sequence::{self, SequenceConstructors as Sequence};
-use super::{TypeShape, type_shape};
+use Cell::{Empty, Large, Small};
 
 /// The value that a repeating function puts in front of its sequence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,70 +52,53 @@ pub struct SequenceEquality {
 pub(super) fn analyze(program: &Program, recognised: &Recognised) -> Vec<Option<Walk>> {
     program
         .function_ids()
-        .map(|id| {
-            let body = program.function(id).body()?;
-            match *program.params(id) {
-                [left, right] if left == right => {
-                    let shape = sequence::sequence(program, left)?;
-                    let proof = Proof::new(program, id, Some(recognised));
-                    let element = program.fields(shape.push)[1 - shape.recursive];
-                    let Value::Recursed =
-                        proof
-                            .clone()
-                            .run(body, shape, Pair::Heads(Ordering::Equal))?
-                    else {
-                        return None;
-                    };
-                    let results = has_natural_elements(program, element)
-                        .then(|| equality(&proof, body, shape))
+        .map(|id| match *program.params(id) {
+            [left, right] if left == right => {
+                let shape = sequence::sequence(program, left)?;
+                let proof = Proof::new(program, id, Some(recognised));
+                let element = program.fields(shape.push)[1 - shape.recursive];
+                if proof.clone().run(shape, [Small, Small])? != Value::Recursed {
+                    return None;
+                }
+                let results =
+                    matches!(program.bare_shape(element), Some(TypeShape::Natural { .. }))
+                        .then(|| equality(&proof, shape))
                         .flatten();
-                    Some(Walk::Prefix(results))
-                }
-                [element, count, list] if program.function(id).result == list => {
-                    let shape = sequence::sequence(program, list)?;
-                    if program.fields(shape.push)[1 - shape.recursive] != element {
-                        return None;
-                    }
-                    let (zero, succ) = super::arithmetic::natural(program, count)?;
-                    Proof::new(program, id, None)
-                        .repeat(body, shape, zero, succ)
-                        .map(Walk::Repeat)
-                }
-                _ => None,
+                Some(Walk::Prefix(results))
             }
+            [element, count, list] if program.function(id).result == list => {
+                let shape = sequence::sequence(program, list)?;
+                if program.fields(shape.push)[1 - shape.recursive] != element {
+                    return None;
+                }
+                let (zero, succ) = super::arithmetic::natural(program, count)?;
+                Proof::new(program, id, None)
+                    .repeat(shape, zero, succ)
+                    .map(Walk::Repeat)
+            }
+            _ => None,
         })
         .collect()
 }
 
-fn has_natural_elements(program: &Program, mut element: super::TypeId) -> bool {
-    for _ in 0..program.types().len() {
-        match type_shape(program, element) {
-            TypeShape::Wrapper { field, .. } => element = field,
-            TypeShape::Natural { .. } => return true,
-            _ => return false,
-        }
-    }
-    false
-}
-
-fn equality(proof: &Proof<'_>, body: Body, shape: Sequence) -> Option<SequenceEquality> {
-    let eval = |pair| proof.clone().run(body, shape, pair)?.tag(proof.program);
-    let equal = eval(Pair::Empty)?;
+fn equality(proof: &Proof<'_>, shape: Sequence) -> Option<SequenceEquality> {
+    let eval = |pair| proof.clone().run(shape, pair)?.tag(proof.program);
+    let equal = eval([Empty, Empty])?;
     let different = [
-        eval(Pair::LeftEmpty)?,
-        eval(Pair::RightEmpty)?,
-        eval(Pair::Heads(Ordering::Less))?,
-        eval(Pair::Heads(Ordering::Greater))?,
+        eval([Empty, Small])?,
+        eval([Small, Empty])?,
+        eval([Small, Large])?,
+        eval([Large, Small])?,
     ];
     (!different.contains(&equal)).then_some(SequenceEquality { equal, different })
 }
 
+/// Two symbolic heads suffice to test all three orderings.
 #[derive(Clone, Copy)]
-enum Pair {
+enum Cell {
     Empty,
-    LeftEmpty,
-    RightEmpty,
-    Heads(Ordering),
+    Small,
+    Large,
 }
 
 /// Store fields separately. Copying a symbol never copies the tree it names.
@@ -152,35 +135,34 @@ struct Proof<'a> {
     applied: HashMap<(FnId, Vec<Value>), Value>,
     symbols: u32,
     again: Option<Vec<Value>>,
-    heads: Option<ComparedHeads>,
+    heads: Option<[Value; 2]>,
 }
 
-#[derive(Clone, Copy)]
-struct ComparedHeads {
-    left: Value,
-    right: Value,
-    order: Ordering,
-}
+impl<'a> Proof<'a> {
+    fn new(program: &'a Program, id: FnId, recognised: Option<&'a Recognised>) -> Self {
+        Self {
+            program,
+            id,
+            recognised,
+            known: HashMap::new(),
+            applied: HashMap::new(),
+            symbols: 0,
+            again: None,
+            heads: None,
+        }
+    }
 
-impl Proof<'_> {
-    fn repeat(
-        mut self,
-        body: Body,
-        shape: Sequence,
-        zero: CtorId,
-        succ: CtorId,
-    ) -> Option<Repeated> {
+    fn repeat(mut self, shape: Sequence, zero: CtorId, succ: CtorId) -> Option<Repeated> {
         let element = self.fresh();
         let list = self.fresh();
         let mut base = self.clone();
         let args = vec![element, Value::Tag(zero), list];
-        if base.evaluate(body, args)? != list || base.again.is_some() {
+        if base.evaluate(args)? != list || base.again.is_some() {
             return None;
         }
-        let count = self.fresh();
         let less = self.fresh();
-        self.known.insert(count, (succ, vec![less]));
-        let Value::Recursed = self.evaluate(body, vec![element, count, list])? else {
+        let count = self.construct(succ, vec![less])?;
+        let Value::Recursed = self.evaluate(vec![element, count, list])? else {
             return None;
         };
         let &[same, next, pushed] = self.again.as_deref()? else {
@@ -198,36 +180,25 @@ impl Proof<'_> {
         }
     }
 
-    fn run(mut self, body: Body, shape: Sequence, pair: Pair) -> Option<Value> {
-        let [left, right, head] = [self.fresh(), self.fresh(), self.fresh()];
-        let other = match pair {
-            Pair::Heads(order) if order != Ordering::Equal => {
-                let right = self.fresh();
-                self.heads = Some(ComparedHeads {
-                    left: head,
-                    right,
-                    order,
-                });
-                right
-            }
-            _ => head,
-        };
+    fn run(mut self, shape: Sequence, pair: [Cell; 2]) -> Option<Value> {
+        let heads = [self.fresh(), self.fresh()];
+        self.heads = Some(heads);
         let rests = [self.fresh(), self.fresh()];
-        self.sequence(
-            left,
-            head,
-            rests[0],
-            shape,
-            matches!(pair, Pair::Empty | Pair::LeftEmpty),
-        );
-        self.sequence(
-            right,
-            other,
-            rests[1],
-            shape,
-            matches!(pair, Pair::Empty | Pair::RightEmpty),
-        );
-        let result = self.evaluate(body, vec![left, right])?;
+        let mut args = Vec::new();
+        for (cell, rest) in pair.into_iter().zip(rests) {
+            let head = match cell {
+                Empty => {
+                    args.push(Value::Tag(shape.empty));
+                    continue;
+                }
+                Small => heads[0],
+                Large => heads[1],
+            };
+            let mut fields = vec![head; 2];
+            fields[shape.recursive] = rest;
+            args.push(self.construct(shape.push, fields)?);
+        }
+        let result = self.evaluate(args)?;
         match (result, self.again) {
             (Value::Recursed, Some(args)) if args == rests => Some(result),
             (_, None) => Some(result),
@@ -235,60 +206,14 @@ impl Proof<'_> {
         }
     }
 
-    fn sequence(
-        &mut self,
-        sequence: Value,
-        head: Value,
-        rest: Value,
-        shape: Sequence,
-        is_empty: bool,
-    ) {
-        let value = if is_empty {
-            (shape.empty, Vec::new())
-        } else {
-            let mut fields = vec![head; 2];
-            fields[shape.recursive] = rest;
-            (shape.push, fields)
-        };
-        self.known.insert(sequence, value);
-    }
-
     const fn fresh(&mut self) -> Value {
         self.symbols += 1;
         Value::Opaque(self.symbols)
     }
 
-    fn evaluate(&mut self, body: Body, args: Vec<Value>) -> Option<Value> {
+    fn evaluate(&mut self, args: Vec<Value>) -> Option<Value> {
+        let body = self.program.function(self.id).body()?;
         partial::run(self.program, self, body, args, 256, 0)
-    }
-
-    /// Returns the constructor and fields of an opaque value. If no match has
-    /// destructured it before, this only works for a type with one constructor,
-    /// whose fields get new symbols.
-    fn taken_apart(&mut self, symbol: Value, arms: &[Arm]) -> Option<(CtorId, Vec<Value>)> {
-        if let Some(known) = self.known.get(&symbol) {
-            return Some(known.clone());
-        }
-        let &[arm] = arms else {
-            return None;
-        };
-        let count = self.program.fields(arm.ctor).len();
-        let fields: Vec<_> = (0..count).map(|_| self.fresh()).collect();
-        if let [field] = fields.as_slice()
-            && matches!(
-                type_shape(self.program, self.program.ctor(arm.ctor).owner),
-                TypeShape::Wrapper { .. }
-            )
-            && let Some(heads) = &mut self.heads
-        {
-            if heads.left == symbol {
-                heads.left = *field;
-            } else if heads.right == symbol {
-                heads.right = *field;
-            }
-        }
-        self.known.insert(symbol, (arm.ctor, fields.clone()));
-        Some((arm.ctor, fields))
     }
 
     fn compared(&self, args: &[Value]) -> Option<Ordering> {
@@ -296,28 +221,13 @@ impl Proof<'_> {
         if left == right {
             return Some(Ordering::Equal);
         }
-        let heads = self.heads?;
-        if (*left, *right) == (heads.left, heads.right) {
-            Some(heads.order)
-        } else if (*left, *right) == (heads.right, heads.left) {
-            Some(heads.order.reverse())
+        let [small, large] = self.heads?;
+        if args == [small, large] {
+            Some(Ordering::Less)
+        } else if args == [large, small] {
+            Some(Ordering::Greater)
         } else {
             None
-        }
-    }
-}
-
-impl<'a> Proof<'a> {
-    fn new(program: &'a Program, id: FnId, recognised: Option<&'a Recognised>) -> Self {
-        Self {
-            program,
-            id,
-            recognised,
-            known: HashMap::new(),
-            applied: HashMap::new(),
-            symbols: 0,
-            again: None,
-            heads: None,
         }
     }
 }
@@ -338,15 +248,33 @@ impl Domain for Proof<'_> {
         Some(value)
     }
 
-    fn branch(&mut self, value: &Value, arms: &[Arm]) -> Option<Branch<Value>> {
-        if let Some(tag) = value.tag(self.program) {
+    /// Returns the constructor and fields of an opaque value. If no match has
+    /// destructured it before, this only works for a type with one constructor,
+    /// whose fields get new symbols.
+    fn branch(&mut self, &symbol: &Value, arms: &[Arm]) -> Option<Branch<Value>> {
+        if let Some(tag) = symbol.tag(self.program) {
             return Some(Branch::Take(tag, vec![]));
         }
-        if *value == Value::Recursed {
+        if symbol == Value::Recursed {
             return None;
         }
-        let (ctor, fields) = self.taken_apart(*value, arms)?;
-        Some(Branch::Take(ctor, fields))
+        if let Some((ctor, fields)) = self.known.get(&symbol) {
+            return Some(Branch::Take(*ctor, fields.clone()));
+        }
+        let &[arm] = arms else {
+            return None;
+        };
+        let count = self.program.fields(arm.ctor).len();
+        let fields: Vec<_> = (0..count).map(|_| self.fresh()).collect();
+        if let [field] = fields.as_slice()
+            && let Some(heads) = &mut self.heads
+            && let Some(head) = heads.iter_mut().find(|v| **v == symbol)
+            && super::single_field(self.program, self.program.ctor(arm.ctor).owner).is_some()
+        {
+            *head = *field;
+        }
+        self.known.insert(symbol, (arm.ctor, fields.clone()));
+        Some(Branch::Take(arm.ctor, fields))
     }
 
     fn call(&mut self, callee: FnId, args: Vec<Value>, _: usize) -> Option<Call<Value>> {
@@ -361,19 +289,10 @@ impl Domain for Proof<'_> {
         if args.contains(&Value::Recursed) {
             return None;
         }
-        if let Some(order) = self.compared(&args) {
-            let decided = match operation {
-                Operation::Equals { yes, no } => {
-                    Some(if order == Ordering::Equal { yes } else { no })
-                }
-                Operation::LessThan { yes, no } => {
-                    Some(if order == Ordering::Less { yes } else { no })
-                }
-                _ => None,
-            };
-            if let Some(ctor) = decided {
-                return Some(Call::Return(Value::Tag(ctor)));
-            }
+        if let Some(order) = self.compared(&args)
+            && let Some(ctor) = operation.compare(order)
+        {
+            return Some(Call::Return(Value::Tag(ctor)));
         }
         let fresh = self.fresh();
         let symbol = *self.applied.entry((callee, args)).or_insert(fresh);

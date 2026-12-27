@@ -165,6 +165,34 @@ and list walks. Each proof chooses the values it needs to keep. If the
 evaluator runs out of work or reaches a call it cannot account for,
 Barb leaves the operation unrecognized.
 
+### When can Barb unfold a recursive call?
+
+A tree walk can stop at `Give(x)` and return `x` even when both `x` and
+the rest of the tree are unknown. The [partial evaluator](../src/barb/src/partial/step.rs)
+tracks fields by position. If a field was built with a known constructor,
+only its arm contributes calls. Otherwise Barb counts calls in every arm.
+Each recursive call must descend to a field of the original node.
+
+The [inliner](../src/barb/src/inline.rs) budgets for the whole walk,
+including repeated visits and extra copies of helpers. A short list needs
+one plan for its repeated step. The [rewriter](../src/barb/src/normalize/semantic.rs)
+preserves the order of effects.
+
+### What stays fixed in a loop?
+
+In `walk(left - 1, next, width)`, the third parameter keeps its value.
+Barb can prove that `[1, width, width + 1, width * 2]` stays fixed even
+when it has no value for `width`. The [partial evaluator](../src/barb/src/partial/closed.rs)
+checks that each input is fixed and each call is pure. The same check
+finds computations that can become shared constants in a helper.
+
+If the loop only reads the list with `steps.get(i)`, Barb can
+[match on the index](../src/barb/src/lift/lookup.rs) and return the
+corresponding element. The last arm handles an out-of-bounds index.
+The list then has no readers and cleanup removes it. This works for
+up to eight directly constructed elements, the same limit as unfolding
+a short fold. The loop body is never copied for this lookup.
+
 ### Why are floats recognized by a fingerprint?
 
 The compiler can't work out from the code that a routine rounds the way

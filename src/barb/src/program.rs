@@ -140,6 +140,11 @@ pub fn single_field_constant<'a>(program: &'a Program, mut value: Constant<'a>) 
 }
 
 impl Program {
+    /// Look through wrappers, declining a cycle of single-field types.
+    pub(super) fn bare_shape(&self, ty: TypeId) -> Option<TypeShape> {
+        Some(type_shape(self, peeled(self, ty)?))
+    }
+
     pub(super) fn type_info(&self) -> TypeInfo<'_> {
         TypeInfo::new(&self.types, &self.ctors, &self.types_pool)
     }
@@ -397,6 +402,13 @@ impl Program {
     #[must_use]
     pub fn arms(&self, range: Range) -> &[Arm] {
         self.terms.arms(range)
+    }
+
+    /// Validation puts arms in declaration order. Check the constructor
+    /// as well, since different types can share a tag.
+    pub(super) fn arm(&self, arms: Range, ctor: CtorId) -> Option<&Arm> {
+        let tag = usize::try_from(self.tag(ctor)).ok()?;
+        self.arms(arms).get(tag).filter(|arm| arm.ctor == ctor)
     }
 
     /// The constant's own type determines how its bytes are interpreted.

@@ -2944,3 +2944,99 @@ fn leaves_a_read_no_earlier_list_is_joined_to() {
         assert_eq!(read_places(&p), [crate::ReadPlace::Apart(why)]);
     }
 }
+
+#[derive(Clone, Copy)]
+enum Lookup {
+    Fixed,
+    Wrapped,
+    Changing,
+    Shared,
+    Effectful,
+}
+
+fn steps(b: &mut Builder<'_>, w: &Walks, mut item: Atom, length: usize) -> Atom {
+    let mut list = b.con(w.nil, &[]);
+    for _ in 0..length {
+        list = b.con(w.cons, &[item, list]);
+        item = b.con(w.succ, &[item]);
+    }
+    list
+}
+
+fn lookup(case: Lookup, length: usize) -> (Program, FnId, Walks) {
+    let (mut p, w) = walks();
+    let drop = lists::drop(&mut p, w.list, w.nat);
+    let miss = p.declare("miss!", &[], w.nat);
+    let hit = p.declare("hit!", &[], w.nat);
+    let observe = p.declare("observe!", &[w.list], w.nat);
+    let walk = p.declare("walk", &[w.nat; 3], w.nat);
+    p.define(walk, |b, args| {
+        b.match_(args[0], w.nat, |b, ctor, rest| {
+            if ctor == w.zero {
+                return args[1];
+            }
+            let first = if matches!(case, Lookup::Changing) {
+                args[0]
+            } else {
+                args[2]
+            };
+            let list = steps(b, &w, first, length);
+            if matches!(case, Lookup::Shared) {
+                b.call(observe, &[list]);
+            }
+            let suffix = b.call(drop, &[list, rest[0]]);
+            let value = b.match_(suffix, w.list, |b, tag, fields| {
+                if tag == w.nil {
+                    let zero = b.call(miss, &[]);
+                    return b.con(w.succ, &[zero]);
+                }
+                if matches!(case, Lookup::Effectful) {
+                    b.call(hit, &[]);
+                }
+                if matches!(case, Lookup::Wrapped) {
+                    return b.con(w.succ, &[fields[0]]);
+                }
+                fields[0]
+            });
+            let sum = b.call(w.add, &[args[1], value]);
+            b.call(walk, &[rest[0], sum, args[2]])
+        })
+    });
+    p.set_entry(walk);
+    (p, drop, w)
+}
+
+#[test]
+fn selects_from_a_fixed_list_and_runs_the_fallback_only_on_a_miss() {
+    use Lookup::{Changing, Effectful, Fixed, Shared, Wrapped};
+    for (case, length, eliminate) in [
+        (Fixed, 1, true),
+        (Wrapped, 4, true),
+        (Fixed, 8, true),
+        (Fixed, 9, false),
+        (Changing, 4, false),
+        (Shared, 4, false),
+        (Effectful, 4, false),
+    ] {
+        let (mut p, drop, w) = lookup(case, length);
+        let original = p.clone();
+        crate::lift::invariant::lift(&mut p);
+        validate(&p).unwrap();
+        crate::cleanup::cleanup(&mut p);
+        validate(&p).unwrap();
+        let walk = p.entry();
+        assert_eq!(super::calls_to(&p, walk, drop), usize::from(!eliminate));
+        let body = p.function(walk).body().unwrap();
+        let builds = crate::walk::within(&p, body).any(|e| p.constructor_of(e) == Some(w.cons));
+        assert_eq!(builds, !eliminate);
+        assert_eq!(p.functions().len(), original.functions().len());
+        for n in [0, 1, 2, 4, 8, 10] {
+            let args = [n, 0, 2].map(|i| crate::tests::nat(&p, w.nat, i)).to_vec();
+            let mut trace = vec![];
+            let expected = run(&original, walk, args.clone(), &mut trace);
+            let mut observed = vec![];
+            assert_eq!(run(&p, walk, args, &mut observed), expected);
+            assert_eq!(observed, trace);
+        }
+    }
+}

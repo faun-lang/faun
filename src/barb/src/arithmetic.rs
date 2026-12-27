@@ -419,7 +419,7 @@ fn simplify_known(op: Operation, args: Vec<Term>) -> Term {
             if let Some(n) = op.calculate(&x, &y) {
                 return Term::Number(n);
             }
-            if let Some(ctor) = op.compare(&x, &y) {
+            if let Some(ctor) = op.compare(x.cmp(&y)) {
                 return tag(ctor);
             }
         }
@@ -628,7 +628,7 @@ impl<'a> Equation<'a> {
 impl Domain for Equation<'_> {
     type Value = Term;
 
-    fn read(value: &Term, remaining: &mut usize) -> Option<Term> {
+    fn read(&mut self, value: &Term, remaining: &mut usize) -> Option<Term> {
         paid(value, remaining)?;
         Some(value.clone())
     }

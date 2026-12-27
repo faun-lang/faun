@@ -359,3 +359,44 @@ fn saves_a_constant_walk_but_keeps_a_changing_exit_and_its_effects() {
         assert_eq!(observed, trace);
     }
 }
+
+#[test]
+fn checks_every_arm_before_reusing_a_match_result() {
+    for input in [Input::Fixed, Input::Changing, Input::Effectful] {
+        let mut library = Library::new();
+        let score = score(&mut library, Input::Fixed);
+        let (mut program, nat, zero) = (library.program, library.nat, library.zero);
+        let tick = program.declare("tick!", &[], nat);
+        let walk = program.declare("walk", &[nat; 3], nat);
+        program.define(walk, |b, args| {
+            b.match_(args[0], nat, |b, ctor, rest| {
+                if ctor == zero {
+                    return args[1];
+                }
+                let x = b.match_(args[2], nat, |b, tag, fields| {
+                    if tag == zero {
+                        return args[2];
+                    }
+                    match input {
+                        Input::Effectful => {
+                            b.call(tick, &[]);
+                        }
+                        Input::Changing => return rest[0],
+                        Input::Fixed => {}
+                    }
+                    fields[0]
+                });
+                let value = b.call(score, &[x]);
+                b.call(walk, &[rest[0], value, args[2]])
+            })
+        });
+        program.set_entry(walk);
+        let count = program.functions().len();
+        invariant::lift(&mut program);
+        validate(&program).unwrap();
+        assert_eq!(
+            program.functions().len() - count,
+            usize::from(matches!(input, Input::Fixed))
+        );
+    }
+}

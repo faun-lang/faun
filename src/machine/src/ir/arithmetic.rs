@@ -110,6 +110,19 @@ impl WordWidth {
             return shifted_one(b, result, left, right)
                 .unwrap_or_else(|| self.power(b, result, left, right, None));
         }
+        self.exact(b, op, result, left, right)
+    }
+
+    /// Lowers arithmetic whose result fits its inferred range. For subtraction
+    /// the caller has also proved that the result cannot be negative.
+    pub(super) fn exact(
+        self,
+        b: &mut Builder,
+        op: Operation,
+        result: Class,
+        left: ValueId,
+        right: ValueId,
+    ) -> ValueId {
         // If the operands fit the class of the result, compute in that class.
         // The result then keeps the range that Barb proved. Otherwise compute
         // in a class with enough room, and narrow the result.
@@ -134,7 +147,8 @@ impl WordWidth {
             Operation::And => b.binary_at(class, Binary::And, left, right),
             Operation::Or => b.binary_at(class, Binary::Or, left, right),
             Operation::Xor => b.binary_at(class, Binary::Xor, left, right),
-            Operation::Monus | Operation::Pow => unreachable!("lowered above"),
+            Operation::Monus => b.binary_at(class, Binary::Sub, left, right),
+            Operation::Pow => unreachable!("lowered separately"),
             Operation::Equals { .. } | Operation::LessThan { .. } => {
                 unreachable!("comparison lowered separately")
             }

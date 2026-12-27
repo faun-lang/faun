@@ -457,26 +457,16 @@ impl Numeric {
                     self.sequence_params.push((id.index(), index));
                 }
             }
-            let result = unwrapped(program, program.function(id).result);
+            let result = super::peeled(program, program.function(id).result);
             self.result_length_limits
-                .push(sequence(result).then_some(limit));
+                .push(result.is_some_and(sequence).then_some(limit));
         }
     }
 }
 
 /// Whether `ty` is one number, however many constructors wrap it.
 pub(super) fn counts(program: &Program, ty: TypeId) -> bool {
-    matches!(shape(program, unwrapped(program, ty)), Shape::Spine { .. })
-}
-
-fn unwrapped(program: &Program, mut ty: TypeId) -> TypeId {
-    for _ in 0..program.types().len() {
-        match single_field(program, ty) {
-            Some(wrapper) => ty = wrapper.field,
-            None => break,
-        }
-    }
-    ty
+    super::peeled(program, ty).is_some_and(|ty| matches!(shape(program, ty), Shape::Spine { .. }))
 }
 
 fn tag_count(program: &Program, ty: TypeId) -> Option<u64> {

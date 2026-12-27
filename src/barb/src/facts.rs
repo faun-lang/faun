@@ -85,10 +85,10 @@ impl Operation {
         })
     }
 
-    pub(super) fn compare(self, a: &BigUint, b: &BigUint) -> Option<CtorId> {
+    pub(super) const fn compare(self, order: std::cmp::Ordering) -> Option<CtorId> {
         match self {
-            Self::Equals { yes, no } => Some(if a == b { yes } else { no }),
-            Self::LessThan { yes, no } => Some(if a < b { yes } else { no }),
+            Self::Equals { yes, no } => Some(if order.is_eq() { yes } else { no }),
+            Self::LessThan { yes, no } => Some(if order.is_lt() { yes } else { no }),
             _ => None,
         }
     }

@@ -306,11 +306,7 @@ impl Rewrite<'_> {
             Expr::Static(value) => self.opened(value, scope)?,
             Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => return None,
         };
-        let arm = *self
-            .program
-            .arms(site.arms)
-            .iter()
-            .find(|arm| arm.ctor == ctor)?;
+        let arm = self.program.arm(site.arms, ctor)?;
         Some(Done(self.arm_into(arm.body, locals, fields, scope)))
     }
 
@@ -742,18 +738,11 @@ impl Rewrite<'_> {
         if answer.0.index() != level || (call.operands != [a, b] && call.operands != [b, a]) {
             return None;
         }
-        let answers = self.program.arms(arms);
-        let answer = |ctor| {
-            answers
-                .iter()
-                .find(|arm| arm.ctor == ctor)
-                .map(|arm| arm.body)
-        };
         Some(AskedEqual {
             call,
             arms,
-            equal: answer(yes)?,
-            differ: answer(no)?,
+            equal: self.program.arm(arms, yes)?.body,
+            differ: self.program.arm(arms, no)?.body,
         })
     }
 
@@ -855,11 +844,7 @@ impl Rewrite<'_> {
     }
 
     pub(super) fn tag(&self, expr: ExprId) -> Option<CtorId> {
-        let ctor = match self.program.expr(expr) {
-            Expr::Con(ctor, fields) if fields.is_empty() => ctor,
-            Expr::Static(value) => self.program.constant(value).constructor(),
-            _ => return None,
-        };
+        let ctor = self.program.constructor_of(expr)?;
         self.program.fields(ctor).is_empty().then_some(ctor)
     }
 

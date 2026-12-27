@@ -7,6 +7,8 @@ use super::{clip, index_sums};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Reading {
     Index,
+    /// The low word of the same natural is used on the other arm.
+    LowWord,
     /// It converts the sum to a word even if the sum isn't below ten.
     Unguarded,
     /// It compares the sum with a natural that has no bound.
@@ -30,6 +32,7 @@ fn opaque(b: &mut Builder, word: u64, squared: bool) -> ValueId {
 fn past_ten(b: &mut Builder, reading: Reading, sum: ValueId, start: ValueId) -> ValueId {
     match reading {
         Reading::Index => b.constant(Class::Word, 0),
+        Reading::LowWord => b.convert(Class::Word, start),
         Reading::Unguarded => b.convert(Class::Word, sum),
         Reading::AgainstNatural => b.compare(Relation::Less, sum, start),
     }
@@ -132,4 +135,20 @@ fn leaves_a_sum_whose_size_is_read() {
         let p = indexed(7, false, reading);
         assert!(index_sums(&p, 64).is_none(), "{reading:?}");
     }
+}
+
+/// The square of the largest word has low word one. Clipping that
+/// natural before reading the low word would change the answer.
+#[test]
+fn keeps_the_low_word_separate_from_the_clipped_index() {
+    let p = indexed(u64::MAX, true, Reading::LowWord);
+    let summed = index_sums(&p, 64).expect("two reads of one fixed input");
+    validate(&summed).unwrap();
+    assert_eq!(natural_sums(&summed), 0);
+    assert_eq!(returned(&summed, summed.entry()), returned(&p, p.entry()));
+    let body = summed.function(summed.entry()).body().unwrap();
+    assert!(summed.walk(body).any(|(op, results)| {
+        matches!(op, Op::Convert { value } if summed.class(*value) == Class::Natural)
+            && summed.class(results[0]) == Class::Word
+    }));
 }

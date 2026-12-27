@@ -1384,12 +1384,13 @@ fn a_list_built_beside_state_keeps_the_product_it_was_counted_over() {
 }
 
 #[test]
-fn plain_subtraction_needs_ordered_operands_that_fit_the_result() {
-    for (guard, operation, high) in [
-        ("x <= y", Binary::Sub, 16),
-        ("x <= y + 1", Binary::Monus, 16),
+fn plain_subtraction_needs_ordered_operands_and_can_narrow_the_result() {
+    for (guard, operation) in [
+        ("x <= y", Binary::Sub),
+        ("x <= y + 1", Binary::Monus),
         // Each operand can need five bits, but their difference fits in four.
-        ("x >= 1 & x <= y", Binary::Monus, 15),
+        // Subtract at the wider class before narrowing the result.
+        ("x >= 1 & x <= y", Binary::Sub),
     ] {
         let emitted = Emitted::of(
             Stage::Claims,
@@ -1405,11 +1406,7 @@ fn plain_subtraction_needs_ordered_operands_that_fit_the_result() {
                 "
             ),
         );
-        assert_eq!(
-            emitted.count(Pattern::Bounded(operation, high)),
-            1,
-            "{guard}"
-        );
+        assert_eq!(emitted.count(Pattern::Bounded(operation, 16)), 1, "{guard}");
     }
 }
 

@@ -2,20 +2,13 @@
 use super::{Again, Atom, Called, Expr, FnId, Rewrite, Scope, Step};
 use super::{Budget, FoldLimits};
 use crate::float::{Float, Format, Operation};
+use crate::partial::{self, Input, MAX_CALLS};
 use crate::recognised::Meaning;
-use crate::sequence;
+use crate::sequence::{self, SequenceConstructors as Sequence};
 use crate::{
     Body, ConstId, Constant, ConstantView, CtorId, Program, SequenceOperation, TypeShape,
     type_shape, walk,
 };
-
-/// Eight steps and a final case, as for a fold over eight elements.
-const MAX_CALLS: usize = 9;
-
-struct FoldInput {
-    length: usize,
-    known: bool,
-}
 
 fn packed_length(value: Constant<'_>) -> Option<u64> {
     let ConstantView::Spine(spine) = value.view() else {
@@ -86,49 +79,43 @@ impl Rewrite<'_> {
 
     /// Unfold a recursive call only if its whole input fits. List walks
     /// have one repeating step, so length suffices even for a packed list.
-    pub(super) fn partial(&mut self, called: FnId, args: &[Atom]) -> Option<Body> {
-        let mut body = self.program.function(called).body()?;
-        let input = walk::top_match(self.program, body)?;
-        let ty = self.program.params(called)[input.subject];
-        let root = args[input.subject];
-        match type_shape(self.program, ty) {
-            TypeShape::Natural { .. } => return None,
-            TypeShape::Sequence {
-                empty,
-                push,
-                recursive,
-                ..
-            } => {
-                let FoldInput { length, known } = self.fold_input(root, empty, push, recursive)?;
-                let [done, step] = walk::split_arms(self.program, input.arms, empty, push)?;
-                let copies = std::iter::repeat_n(step.body, length.saturating_sub(1));
-                if !self.fold_base(done.body, known) || !self.fits_walk(called, length + 1, copies)
-                {
-                    return None;
-                }
-                let rest = args.len() + recursive;
-                match walk::fold_calls(self.program, called, step.body, input.subject, rest)? {
-                    1 => {}
-                    2 => body.tail = self.join_step(called, input, push, args.len() + 2)?,
-                    _ => return None,
-                }
-            }
-            _ => {
-                let arms = self.walk_known(called, args.len(), input, root)?;
-                if !self.fits_walk(called, arms.len(), arms.into_iter().skip(1)) {
-                    return None;
-                }
-            }
+    pub(super) fn partial(&mut self, called: FnId, args: &[Atom], limit: usize) -> Option<Body> {
+        if limit == 0 {
+            return None;
         }
-        Some(body)
-    }
-
-    fn fits_walk(&self, called: FnId, calls: usize, copies: impl Iterator<Item = Body>) -> bool {
-        let Some(inlining) = self.inlining.as_ref() else {
-            return false;
+        let limit = limit.min(MAX_CALLS);
+        let p = &*self.program;
+        let body = p.function(called).body()?;
+        let input = walk::top_match(p, body)?;
+        let subject = input.subject;
+        let ty = p.params(called)[subject];
+        let root = args[subject];
+        let Some(seq) = sequence::sequence(p, ty) else {
+            if matches!(type_shape(p, ty), TypeShape::Natural { .. }) {
+                return None;
+            }
+            self.walk_known(called, input, root, limit)?;
+            return Some(body);
         };
-        inlining.can_unfold(called, self.inline_depth, calls)
-            && inlining.fits_helpers(self.program, &self.recognised, copies)
+        let [done, step] = walk::split_arms(p, input.arms, seq.empty, seq.push)?;
+        // A fold returns its accumulator. A search may build a result such
+        // as Error(Missing), but then we must know the elements to simplify it.
+        let returns_arg =
+            done.body.bindings.is_empty() && matches!(p.expr(done.body.tail), Expr::Atom(_));
+        if !returns_arg && !p.expressions(done.body).all(|id| walk::builds_value(p, id)) {
+            return None;
+        }
+        let length = self.short_list(root, seq, !returns_arg, limit)?;
+        let mut charge = self.inlining.as_ref()?.helpers(&self.recognised);
+        let fold = Input::Fold(seq.recursive);
+        let children = partial::step(p, called, subject, step, fold, |f| {
+            charge(f, length.saturating_sub(1))
+        })?;
+        match children.len() {
+            1 => Some(body),
+            2 => join_calls(self.program, called, body, args.len(), Some(seq.push)),
+            _ => None,
+        }
     }
 
     /// A packed list already has a length. For a constructed prefix,
@@ -142,8 +129,7 @@ impl Rewrite<'_> {
             }
             Expr::Con(ctor, _) => {
                 let seq = sequence::sequence(self.program, self.program.ctor(ctor).owner)?;
-                let input = self.fold_input(list, seq.empty, seq.push, seq.recursive)?;
-                u64::try_from(input.length).ok()
+                u64::try_from(self.short_list(list, seq, false, MAX_CALLS)?).ok()
             }
             _ => None,
         }
@@ -151,24 +137,23 @@ impl Rewrite<'_> {
 
     /// Count the constructed prefix without collecting its elements. A
     /// constant tail must be small enough for `known_fields` to open it.
-    fn fold_input(
+    fn short_list(
         &self,
         mut list: Atom,
-        empty: CtorId,
-        push: CtorId,
-        recursive: usize,
-    ) -> Option<FoldInput> {
-        let mut known = true;
-        for length in 0..MAX_CALLS {
+        seq: Sequence,
+        require_known: bool,
+        limit: usize,
+    ) -> Option<usize> {
+        for length in 0..limit {
             match self.written_as(list)? {
-                Expr::Con(ctor, _) if ctor == empty => return Some(FoldInput { length, known }),
-                Expr::Con(ctor, fields) if ctor == push => {
+                Expr::Con(ctor, _) if ctor == seq.empty => return Some(length),
+                Expr::Con(ctor, fields) if ctor == seq.push => {
                     let fields = self.program.atoms(fields);
-                    let element = fields[1 - recursive];
-                    known = known
-                        && (self.known(element).is_some()
-                            || self.wrote(element).and_then(|id| self.tag(id)).is_some());
-                    list = fields[recursive];
+                    let head = fields[1 - seq.recursive];
+                    if require_known && self.known(head).is_none() {
+                        self.tag(self.wrote(head)?)?;
+                    }
+                    list = fields[seq.recursive];
                 }
                 Expr::Static(value) => {
                     let constant = self.program.constant(value);
@@ -177,7 +162,7 @@ impl Rewrite<'_> {
                     }
                     let tail = usize::try_from(packed_length(constant)?).ok()?;
                     let length = length.checked_add(tail)?;
-                    return (length < MAX_CALLS).then_some(FoldInput { length, known });
+                    return (length < limit).then_some(length);
                 }
                 _ => return None,
             }
@@ -185,18 +170,14 @@ impl Rewrite<'_> {
         None
     }
 
-    /// A fold returns its accumulator. A search can instead build a result
-    /// such as `Error(Missing)`. Expand that case only for known elements,
-    /// so tests on each element can simplify.
-    fn fold_base(&self, body: Body, known_elements: bool) -> bool {
-        if body.bindings.is_empty() && matches!(self.program.expr(body.tail), Expr::Atom(_)) {
-            return true;
+    /// A direct construction can always be opened by the rewriter.
+    /// For a constant, avoid assuming that its payload fits the decode budget.
+    fn field_tag(&self, field: Atom) -> Option<CtorId> {
+        let id = self.wrote(field)?;
+        match self.program.expr(id) {
+            Expr::Con(ctor, _) => Some(ctor),
+            _ => self.tag(id),
         }
-        known_elements
-            && self
-                .program
-                .expressions(body)
-                .all(|id| walk::builds_value(self.program, id))
     }
 
     /// Count each use of a shared subtree. Every recursive call must
@@ -204,10 +185,10 @@ impl Rewrite<'_> {
     fn walk_known(
         &mut self,
         called: FnId,
-        params: usize,
         input: walk::TopMatch,
         root: Atom,
-    ) -> Option<Vec<Body>> {
+        limit: usize,
+    ) -> Option<()> {
         enum Node<'a> {
             Built(CtorId, &'a [Atom]),
             Known(Constant<'a>),
@@ -222,51 +203,33 @@ impl Rewrite<'_> {
             _ => None,
         };
         let mut pending = vec![node(self.written_as(root)?)?];
-        let mut visited = vec![];
+        let mut charge = self.inlining.as_ref()?.helpers(&self.recognised);
+        // Reserve the root. Every subsequent visit copies its helpers.
+        let mut left = limit - 1;
+        let mut copies = 0;
         while let Some(value) = pending.pop() {
             let ctor = match value {
                 Node::Built(tag, _) => tag,
                 Node::Known(c) => c.constructor(),
             };
-            let arm = p.arms(input.arms).iter().find(|a| a.ctor == ctor)?.body;
-            visited.push(arm);
-            for id in walk::within(p, arm) {
-                if let Expr::Call(f, operands) = p.expr(id)
-                    && f == called
-                {
-                    if visited.len() + pending.len() >= MAX_CALLS {
-                        return None;
-                    }
-                    let subject = p.atoms(operands)[input.subject];
-                    let child = subject.0.index().checked_sub(params)?;
-                    pending.push(match value {
-                        Node::Built(_, fields) => node(self.written_as(*fields.get(child)?)?)?,
-                        Node::Known(c) => Node::Known(known_child(c, child, &mut self.budget)?),
-                    });
-                }
+            let arm = *p.arm(input.arms, ctor)?;
+            let tag = |at: usize| match value {
+                Node::Built(_, fields) => self.field_tag(fields[at]),
+                Node::Known(_) => None,
+            };
+            let tree = Input::Tree(&tag);
+            let children =
+                partial::step(p, called, input.subject, arm, tree, |f| charge(f, copies))?;
+            left = left.checked_sub(children.len())?;
+            copies = 1;
+            for child in children {
+                pending.push(match value {
+                    Node::Built(_, fields) => node(self.written_as(*fields.get(child)?)?)?,
+                    Node::Known(c) => Node::Known(known_child(c, child, &mut self.budget)?),
+                });
             }
         }
-        Some(visited)
-    }
-
-    // A fold may choose its accumulator in two arms. Join the calls
-    // before expanding, so the rest of the fold appears only once.
-    fn join_step(
-        &mut self,
-        called: FnId,
-        input: walk::TopMatch,
-        ctor: CtorId,
-        base: usize,
-    ) -> Option<crate::ExprId> {
-        let mut arms = self.program.arms(input.arms).to_vec();
-        let step = arms.iter_mut().find(|a| a.ctor == ctor)?;
-        step.body = join_calls(self.program, called, step.body, base)?;
-        let arms = self.program.terms.store_arms(&arms);
-        Some(
-            self.program
-                .terms
-                .push(Expr::Match(Atom::at(input.subject), arms)),
-        )
+        Some(())
     }
 
     fn float_bits(&self, atom: Atom) -> Option<u64> {
@@ -318,17 +281,25 @@ impl Rewrite<'_> {
 ///
 /// Inlining a call in both arms would double the remaining work at each level.
 /// Only the temporary body for inlining is changed.
-fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> Option<Body> {
+fn join_calls(
+    program: &mut Program,
+    called: FnId,
+    body: Body,
+    base: usize,
+    through: Option<CtorId>,
+) -> Option<Body> {
     let (on, arms) = program.expr(body.tail).matched()?;
     let level = base + body.bindings.len();
     let mut branches = program.arms(arms).to_vec();
-    if let [only] = &mut branches[..] {
-        only.body = join_calls(
-            program,
-            called,
-            only.body,
-            level + program.fields(only.ctor).len(),
-        )?;
+    // Follow the list step and any single-constructor matches inside it.
+    let next = match (through, &mut branches[..]) {
+        (Some(ctor), arms) => Some(arms.iter_mut().find(|arm| arm.ctor == ctor)?),
+        (None, [only]) => Some(only),
+        _ => None,
+    };
+    if let Some(arm) = next {
+        let base = level + program.fields(arm.ctor).len();
+        arm.body = join_calls(program, called, arm.body, base, None)?;
         let arms = program.terms.store_arms(&branches);
         let tail = program.terms.push(Expr::Match(on, arms));
         return Some(Body { tail, ..body });
@@ -342,7 +313,8 @@ fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> O
     };
     let mut a = args(left.body)?.to_vec();
     let b = args(right.body)?;
-    let (at, other) = varying(&a, b, level)?;
+    let at = varying(&a, b, level)?;
+    let other = b[at];
     left.body.tail = program.terms.push(Expr::Atom(a[at]));
     right.body.tail = program.terms.push(Expr::Atom(other));
     let arms = program.terms.store_arms(&branches);
@@ -354,17 +326,10 @@ fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> O
     Some(program.terms.store_body(&bindings, tail))
 }
 
-fn varying(a: &[Atom], b: &[Atom], level: usize) -> Option<(usize, Atom)> {
+fn varying(a: &[Atom], b: &[Atom], level: usize) -> Option<usize> {
     // Two arms can use the same level for different values, so an argument
     // bound inside an arm always counts as different.
-    let mut changed = a
-        .iter()
-        .zip(b)
-        .enumerate()
-        .filter(|(_, (x, y))| x != y || x.0.index() >= level);
-    let (at, (_, &other)) = changed.next()?;
-    if changed.next().is_some() {
-        return None;
-    }
-    Some((at, other))
+    let mut changed = (0..a.len()).filter(|&i| a[i] != b[i] || a[i].0.index() >= level);
+    let at = changed.next()?;
+    changed.next().is_none().then_some(at)
 }

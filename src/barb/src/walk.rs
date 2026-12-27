@@ -5,7 +5,7 @@
 //! can use these functions. It then doesn't have to walk the arms of matches
 //! itself.
 
-use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range};
+use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, TypeShape};
 
 /// Returns every expression in `roots` and in the arms of their matches, at any
 /// depth. A match comes before its arms, and everything else is in program
@@ -31,38 +31,14 @@ pub(super) fn within(program: &Program, body: Body) -> impl Iterator<Item = Expr
     nested(program, program.expressions(body))
 }
 
+/// Rewriting by expression ID is safe only when the site occurs once.
+pub(super) fn unique(p: &Program, body: Body, site: ExprId) -> bool {
+    within(p, body).filter(|&e| e == site).count() == 1
+}
+
 pub(super) fn calls(program: &Program, body: Body, id: FnId) -> bool {
     within(program, body)
         .any(|expr| matches!(program.expr(expr), Expr::Call(callee, _) if callee == id))
-}
-
-/// Counts recursive calls that take the tail as their next list. Decline
-/// if any call takes something else or any other operand reads the tail.
-/// Unfolding would duplicate work on suffixes, and walking from the end
-/// would give another reader the wrong suffix.
-pub(super) fn fold_calls(
-    program: &Program,
-    walk: FnId,
-    step: Body,
-    list: usize,
-    rest: usize,
-) -> Option<usize> {
-    let mut calls = 0;
-    let mut reads = 0;
-    for id in within(program, step) {
-        reads += operands(program, id)
-            .filter(|a| a.0.index() == rest)
-            .count();
-        if let Expr::Call(f, args) = program.expr(id)
-            && f == walk
-        {
-            if program.atoms(args)[list].0.index() != rest {
-                return None;
-            }
-            calls += 1;
-        }
-    }
-    (calls > 0 && reads == calls).then_some(calls)
 }
 
 /// Returns the locals that `id` reads directly, without those read in its arms.
@@ -106,6 +82,53 @@ pub(super) fn top_match(program: &Program, body: Body) -> Option<TopMatch> {
         subject: on.index(),
         arms,
     })
+}
+
+/// The initial match of a walk over a list or a natural number. Keep the
+/// original arm order for rewriting, and identify the base and step by tag.
+pub(super) struct Spine {
+    pub(super) subject: usize,
+    pub(super) arms: Range,
+    pub(super) done: Arm,
+    pub(super) step: Arm,
+    pub(super) recursive: usize,
+}
+
+pub(super) fn spine(p: &Program, id: FnId) -> Option<Spine> {
+    let TopMatch { subject, arms } = top_match(p, p.function(id).body()?)?;
+    let (TypeShape::Natural {
+        empty,
+        push,
+        recursive,
+    }
+    | TypeShape::Sequence {
+        empty,
+        push,
+        recursive,
+        ..
+    }) = super::type_shape(p, p.params(id)[subject])
+    else {
+        return None;
+    };
+    let [done, step] = split_arms(p, arms, empty, push)?;
+    Some(Spine {
+        subject,
+        arms,
+        done,
+        step,
+        recursive,
+    })
+}
+
+/// A match on a natural parameter, with the zero case first. The caller
+/// checks how the successor arm uses the predecessor.
+pub(super) fn countdown(p: &Program, id: FnId, body: Body) -> Option<(usize, [Body; 2])> {
+    let TopMatch { subject, arms } = top_match(p, body)?;
+    let (zero, succ) = super::arithmetic::natural(p, p.params(id)[subject])?;
+    Some((
+        subject,
+        split_arms(p, arms, zero, succ)?.map(|arm| arm.body),
+    ))
 }
 
 /// Returns the arms for `first` and `second`, in that order. Returns `None` if

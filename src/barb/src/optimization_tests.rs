@@ -1992,3 +1992,83 @@ fn unfold_a_constant_tree_with_a_dynamic_argument() {
     assert_eq!(run(&p, main, vec![x.clone()], &mut trace), x);
     assert_eq!(trace, [before, before, after, after]);
 }
+
+fn guarded_walk(lib: &mut crate::fixture::Library, decision: TypeId) -> (FnId, FnId) {
+    let p = &mut lib.program;
+    let steps = p.declare_type("Steps");
+    p.define_type(
+        steps,
+        &[
+            constructor("Stop", &[]),
+            constructor("Guard", &[decision, steps]),
+            constructor("Next", &[steps]),
+        ],
+    );
+    let finish = p.ctor_at(decision, 0);
+    let visit = p.declare("visit!", &[], lib.nat);
+    let walk = p.declare("walk!", &[steps, lib.nat], lib.nat);
+    p.define(walk, |b, args| {
+        b.match_(args[0], steps, |b, _, fields| match fields {
+            [] => args[1],
+            [rest] => b.call(walk, &[*rest, args[1]]),
+            [stop, rest] => {
+                b.call(visit, &[]);
+                b.match_(*stop, decision, |b, ctor, payload| {
+                    if let [value] = payload {
+                        *value
+                    } else if ctor == finish {
+                        args[1]
+                    } else {
+                        b.call(walk, &[*rest, args[1]])
+                    }
+                })
+            }
+            _ => unreachable!(),
+        })
+    });
+    (walk, visit)
+}
+
+/// A known decision can stop the walk even if its payload is dynamic.
+#[test]
+fn unfolds_only_when_the_known_arm_skips_the_unknown_tail() {
+    let mut lib = crate::fixture::Library::new();
+    let decision = lib.program.declare_type("Decision");
+    lib.program.define_type(
+        decision,
+        &[
+            constructor("Finish", &[]),
+            constructor("Continue", &[]),
+            constructor("Give", &[lib.nat]),
+        ],
+    );
+    let (walk, visit) = guarded_walk(&mut lib, decision);
+    let [finish, go, give] = [0, 1, 2].map(|i| lib.program.ctor_at(decision, i));
+    for flag in [Some(finish), Some(go), Some(give), None] {
+        let mut p = lib.program.clone();
+        let steps = p.params(walk)[0];
+        let params = [steps, lib.nat, decision, lib.nat];
+        let main = p.declare("main!", &params, lib.nat);
+        let guard = p.ctor_at(steps, 1);
+        p.define(main, |b, args| {
+            let stop = match flag {
+                Some(tag) if tag == give => b.con(give, &[args[3]]),
+                Some(tag) => b.con(tag, &[]),
+                None => args[2],
+            };
+            let root = b.con(guard, &[stop, args[0]]);
+            b.call(walk, &[root, args[1]])
+        });
+        p.set_entry(main);
+        normalize_with_limits(&mut p, InlineLimits::default());
+        validate(&p).unwrap();
+        let unfolds = flag == Some(finish) || flag == Some(give);
+        assert_eq!(calls_to(&p, main, walk), usize::from(!unfolds), "{flag:?}");
+        assert_eq!(calls_to(&p, main, visit), usize::from(unfolds));
+        if unfolds {
+            let tail = p.function(main).body().unwrap().tail;
+            let answer = if flag == Some(give) { 3 } else { 1 };
+            assert_eq!(p.expr(tail).atom(), Some(crate::Atom::at(answer)));
+        }
+    }
+}

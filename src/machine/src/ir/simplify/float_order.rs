@@ -398,7 +398,9 @@ impl Wrote<'_> {
         [negative, positive]: [ValueId; 2],
         truth: [bool; 3],
     ) -> Option<Rank> {
-        let Some((Binary::Monus | Binary::Sub, [left, seen])) = self.op(negative)?.binary() else {
+        let Some((Binary::Monus | Binary::Sub, [left, seen])) =
+            self.op(self.kept_from(source, negative))?.binary()
+        else {
             return None;
         };
         let Some((Binary::Add | Binary::Or | Binary::Xor, [a, c])) = self.op(positive)?.binary()

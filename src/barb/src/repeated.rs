@@ -5,9 +5,7 @@
 //! out of the loop. Dropping unread parameters removes the index of a fold over
 //! a range, if the fold never uses it.
 
-use crate::{
-    Atom, Body, Expr, ExprId, FnId, Operation, Program, arithmetic, recognised::Recognised, walk,
-};
+use crate::{Atom, Body, Expr, ExprId, FnId, Operation, Program, recognised::Recognised, walk};
 
 pub(super) fn reduce(p: &mut Program) {
     let known = p.recognised();
@@ -62,22 +60,19 @@ impl Sum {
 }
 
 fn repeated(p: &Program, known: &Recognised, id: FnId) -> Option<Sum> {
-    let input = walk::top_match(p, p.function(id).body()?)?;
-    let count = input.subject;
+    let (count, [done, step]) = walk::countdown(p, id, p.function(id).body()?)?;
     let ty = p.params(id)[count];
-    let (zero, succ) = arithmetic::natural(p, ty)?;
-    let [done, step] = walk::split_arms(p, input.arms, zero, succ)?;
-    let Atom(state) = p.expr(done.body.tail).atom()?;
+    let Atom(state) = p.expr(done.tail).atom()?;
     let state = state.index();
-    if !done.body.bindings.is_empty() || state == count || p.function(id).result != ty {
+    if !done.bindings.is_empty() || state == count || p.function(id).result != ty {
         return None;
     }
-    let (one, prefix) = p.bindings(step.body.bindings).split_last()?;
+    let (one, prefix) = p.bindings(step.bindings).split_last()?;
     let changing = [count, state, p.params(id).len()];
     if !fixed(p, known, prefix, changing) {
         return None;
     }
-    let (add, by) = advance(p, id, step.body, *one, count, state)?;
+    let (add, by) = advance(p, id, step, *one, count, state)?;
     if known.operation(add) != Some(Operation::Add) || changing.contains(&by) {
         return None;
     }
@@ -88,7 +83,7 @@ fn repeated(p: &Program, known: &Recognised, id: FnId) -> Option<Sum> {
         by,
         add,
         mul,
-        step: step.body,
+        step,
     })
 }
 

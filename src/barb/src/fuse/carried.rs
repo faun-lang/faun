@@ -720,11 +720,7 @@ fn callee(program: &Program, expr: ExprId) -> Option<FnId> {
 
 fn arm_of(program: &Program, expr: ExprId, ctor: CtorId) -> Option<Arm> {
     let (_, arms) = program.expr(expr).matched()?;
-    program
-        .arms(arms)
-        .iter()
-        .copied()
-        .find(|arm| arm.ctor == ctor)
+    program.arm(arms, ctor).copied()
 }
 
 fn exprs_of(program: &Program, body: Body) -> Vec<ExprId> {

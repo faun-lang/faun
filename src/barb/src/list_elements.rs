@@ -80,26 +80,16 @@ fn tracked_list(program: &Program, ty: TypeId) -> Option<(CtorId, CtorId, usize)
         empty,
         push,
         recursive,
-    } = bare(program, ty)?
+    } = program.bare_shape(ty)?
     else {
         return None;
     };
-    let item = bare(program, element)?;
+    let item = program.bare_shape(element)?;
     matches!(item, TypeShape::Sequence { .. } | TypeShape::Natural { .. }).then_some((
         empty,
         push,
         1 - recursive,
     ))
-}
-
-fn bare(program: &Program, mut ty: TypeId) -> Option<TypeShape> {
-    for _ in 0..program.types().len() {
-        match crate::type_shape(program, ty) {
-            TypeShape::Wrapper { field, .. } => ty = field,
-            other => return Some(other),
-        }
-    }
-    None
 }
 
 fn constant_elements(program: &Program, value: Constant<'_>) -> Option<Bounds> {

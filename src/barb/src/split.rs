@@ -537,12 +537,8 @@ fn counted_down(
     calls: &[Vec<RecursiveArgument>],
 ) -> Option<usize> {
     let params = program.params(id);
-    let walk::TopMatch { subject: on, arms } = walk::top_match(program, body)?;
-    let TypeShape::Natural { empty, push, .. } = type_shape(program, params[on]) else {
-        return None;
-    };
-    let [zero, _] = walk::split_arms(program, arms, empty, push)?;
-    let again = walk::calls(program, zero.body, id);
+    let (on, [zero, _]) = walk::countdown(program, id, body)?;
+    let again = walk::calls(program, zero, id);
     let stepped = calls
         .iter()
         .all(|call| call[on] == RecursiveArgument::Local(params.len()));

@@ -18,10 +18,11 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::partial::{self, Input};
 use super::recognised::Recognised;
 use super::scoped::{self, Origin, is_empty};
 use super::sequence;
-use super::walk::{self, TopMatch, split_arms, top_match};
+use super::walk;
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation, TypeId, TypeShape, parameter,
     type_shape,
@@ -168,7 +169,8 @@ fn write_from_end(
     walk: FnId,
     list: usize,
 ) -> Option<FromEnd> {
-    let shape = Walk::of(program, walk, list)?;
+    let shape = walk::spine(program, walk)?;
+    shape.check(program, walk, list)?;
     let ty = program.params(walk)[list];
     let count = sequence::count_type(program, recognised, ty)?;
     let length = sequence::find_or_write_length(program, recognised, ty, count);
@@ -208,28 +210,18 @@ fn by_tag(program: &mut Program, arms: [(super::CtorId, Body); 2]) -> super::Ran
     program.terms.store_arms(&arms)
 }
 
-/// The arms of a walk that starts by matching on its list. The empty arm never
-/// calls the walk. The step uses the rest only as the list of its recursive
-/// calls.
-struct Walk {
-    empty: Arm,
-    step: Arm,
-}
-
-impl Walk {
-    fn of(program: &Program, walk: FnId, list: usize) -> Option<Self> {
-        let body = program.function(walk).body()?;
-        let TopMatch { subject, arms } = top_match(program, body)?;
-        if subject != list {
+impl walk::Spine {
+    /// Only the initial match may read the list. The step may only pass
+    /// the tail to recursive calls, and the empty case must end the walk.
+    fn check(&self, p: &Program, walk: FnId, list: usize) -> Option<()> {
+        if self.subject != list || p.fields(self.step.ctor).len() != 2 {
             return None;
         }
-        let params = program.params(walk);
-        let seq = sequence::sequence(program, params[list])?;
-        let [empty, step] = split_arms(program, arms, seq.empty, seq.push)?;
-        walk::fold_calls(program, walk, step.body, list, params.len() + seq.recursive)?;
-        let reads_list = |arm: Arm| walk::reads(program, walk::within(program, arm.body), list) > 0;
-        (!reads_list(step) && !reads_list(empty) && !walk::calls(program, empty.body, walk))
-            .then_some(Self { empty, step })
+        let fold = Input::Fold(self.recursive);
+        partial::step(p, walk, list, self.step, fold, |_| Some(()))?;
+        let reads_list = |arm: Arm| walk::reads(p, walk::within(p, arm.body), list) > 0;
+        (!reads_list(self.step) && !reads_list(self.done) && !walk::calls(p, self.done.body, walk))
+            .then_some(())
     }
 
     /// Builds the body of the walk from the end. At zero it runs the empty arm.
@@ -291,12 +283,12 @@ impl Walk {
             Some(&mut again),
         );
         let empty = self.empty_at(program, arity, arity + 3);
-        by_tag(program, [(self.empty.ctor, empty), (self.step.ctor, step)])
+        by_tag(program, [(self.done.ctor, empty), (self.step.ctor, step)])
     }
 
     /// Copies the empty arm to a place where the next free local is `level`.
     fn empty_at(&self, program: &mut Program, arity: usize, level: usize) -> Body {
         let params = (0..arity).map(Atom::at).collect();
-        copy::body(program, self.empty.body, params, level, None)
+        copy::body(program, self.done.body, params, level, None)
     }
 }

@@ -28,10 +28,8 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::recognised::Recognised;
 use super::scoped::{self, Origin};
-use super::walk::{TopMatch, split_arms, top_match};
 use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Intrinsic, Operation, Program, TypeId, TypeShape,
-    type_shape,
+    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Intrinsic, Operation, Program, arithmetic, walk,
 };
 
 /// Puts each call of such a loop under a match on the parameter that it divides
@@ -99,7 +97,7 @@ fn entries(
             let Some(&by) = shape.divisors.iter().find(nought) else {
                 return;
             };
-            let Some(ctors) = naturals(program, program.params(walk)[by]) else {
+            let Some(ctors) = arithmetic::natural(program, program.params(walk)[by]) else {
                 return;
             };
             let entry = Entry {
@@ -107,7 +105,7 @@ fn entries(
                 by,
                 answer: shape.answer,
                 args: args.to_vec(),
-                ctors,
+                ctors: ctors.into(),
             };
             found.insert(expr, entry);
         },
@@ -131,14 +129,7 @@ impl Walk {
     fn of(program: &Program, recognised: &Recognised, id: FnId) -> Option<Self> {
         let body = program.function(id).body()?;
         let params = program.params(id);
-        let TopMatch {
-            subject: count,
-            arms,
-        } = top_match(program, body)?;
-        let TypeShape::Natural { empty, push, .. } = type_shape(program, params[count]) else {
-            return None;
-        };
-        let [done, _] = split_arms(program, arms, empty, push)?.map(|arm| arm.body);
+        let (count, [done, _]) = walk::countdown(program, id, body)?;
         let Atom(answer) = program.expr(done.tail).atom()?;
         let answer = answer.index();
         if answer >= params.len() {
@@ -146,7 +137,7 @@ impl Walk {
         }
         let divisors: Vec<usize> = divided_by(program, recognised, id, body)
             .into_iter()
-            .filter(|&at| at != count && is_natural(program, id, at))
+            .filter(|&at| at != count && arithmetic::natural(program, params[at]).is_some())
             .collect();
         (!divisors.is_empty()).then_some(Self {
             count,
@@ -154,18 +145,6 @@ impl Walk {
             divisors,
         })
     }
-}
-
-fn is_natural(program: &Program, id: FnId, at: usize) -> bool {
-    naturals(program, program.params(id)[at]).is_some()
-}
-
-/// Returns the zero and successor constructors if `ty` is a natural.
-fn naturals(program: &Program, ty: TypeId) -> Option<[CtorId; 2]> {
-    let TypeShape::Natural { empty, push, .. } = type_shape(program, ty) else {
-        return None;
-    };
-    Some([empty, push])
 }
 
 /// Returns the parameters that `body` divides by and that every recursive call

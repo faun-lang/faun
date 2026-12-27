@@ -2,7 +2,17 @@
 //! it can represent and decides which calls and matches can be reduced.
 //! Failure anywhere, including an unused binding, abandons the proof.
 
+mod closed;
+mod step;
+
+pub(super) use closed::{Level, closed};
+pub(super) use step::{Input, step};
+
 use super::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range};
+
+/// Eight steps and a final case, as for a fold over eight elements.
+pub(super) const MAX_CALLS: usize = 9;
+const STEP_WORK: usize = 1024;
 
 pub(super) enum Call<V> {
     Return(V),
@@ -13,13 +23,16 @@ pub(super) enum Branch<V> {
     Take(CtorId, Vec<V>),
     /// Keep a match on an unknown enum, with a result for every arm.
     Cases(fn(Box<V>, Vec<(CtorId, V)>) -> V),
+    /// Inspect reachable arms for calls. The tag can be known even
+    /// when the fields bound by its arm are all unknown.
+    Visit(Option<CtorId>, V),
 }
 
 pub(super) trait Domain {
     type Value: Clone;
 
     /// Trees charge for copying their nodes. Shared values copy a reference.
-    fn read(value: &Self::Value, _remaining: &mut usize) -> Option<Self::Value> {
+    fn read(&mut self, value: &Self::Value, _remaining: &mut usize) -> Option<Self::Value> {
         Some(value.clone())
     }
 
@@ -42,14 +55,7 @@ pub(super) fn run<D: Domain>(
     remaining: usize,
     depth: usize,
 ) -> Option<D::Value> {
-    Evaluation {
-        program,
-        domain,
-        remaining,
-        depth,
-        nesting: 64,
-    }
-    .body(body, &mut args)
+    Evaluation::new(program, domain, remaining, depth).body(body, &mut args)
 }
 
 struct Evaluation<'a, D> {
@@ -60,7 +66,17 @@ struct Evaluation<'a, D> {
     nesting: usize,
 }
 
-impl<D: Domain> Evaluation<'_, D> {
+impl<'a, D: Domain> Evaluation<'a, D> {
+    const fn new(program: &'a Program, domain: &'a mut D, remaining: usize, depth: usize) -> Self {
+        Self {
+            program,
+            domain,
+            remaining,
+            depth,
+            nesting: 64,
+        }
+    }
+
     fn body(&mut self, body: Body, scope: &mut Vec<D::Value>) -> Option<D::Value> {
         for &id in self.program.bindings(body.bindings) {
             let value = self.expr(id, scope)?;
@@ -75,15 +91,19 @@ impl<D: Domain> Evaluation<'_, D> {
             self.program
                 .atoms(range)
                 .iter()
-                .map(|a| D::read(&scope[a.0.index()], &mut self.remaining))
+                .map(|a| self.domain.read(&scope[a.0.index()], &mut self.remaining))
                 .collect::<Option<Vec<_>>>()
         };
         match self.program.expr(id) {
-            Expr::Atom(a) => D::read(&scope[a.0.index()], &mut self.remaining),
+            Expr::Atom(a) => self.domain.read(&scope[a.0.index()], &mut self.remaining),
             Expr::Static(id) => self.domain.constant(id),
-            Expr::Con(ctor, fields) => self.domain.construct(ctor, args(fields)?),
+            Expr::Con(ctor, fields) => {
+                let fields = args(fields)?;
+                self.domain.construct(ctor, fields)
+            }
             Expr::Call(callee, fields) => {
-                match self.domain.call(callee, args(fields)?, self.depth)? {
+                let args = args(fields)?;
+                match self.domain.call(callee, args, self.depth)? {
                     Call::Return(value) => Some(value),
                     Call::Expand(mut values) => {
                         self.depth = self.depth.checked_sub(1)?;
@@ -94,23 +114,43 @@ impl<D: Domain> Evaluation<'_, D> {
                     }
                 }
             }
-            Expr::Match(on, arms) => self.matched(on, arms, scope),
+            Expr::Match(on, arms) => {
+                self.nesting = self.nesting.checked_sub(1)?;
+                let result = self.matched(on, arms, scope)?;
+                self.nesting += 1;
+                Some(result)
+            }
         }
     }
 
     fn matched(&mut self, on: Atom, arms: Range, scope: &mut Vec<D::Value>) -> Option<D::Value> {
-        self.nesting = self.nesting.checked_sub(1)?;
         let mark = scope.len();
         let value = &scope[on.0.index()];
+        let selected = |ctor| self.program.arm(arms, ctor);
         let arms = self.program.arms(arms);
         let result = match self.domain.branch(value, arms)? {
             Branch::Take(ctor, fields) => {
-                let arm = arms.iter().find(|a| a.ctor == ctor)?;
+                let arm = selected(ctor)?;
                 scope.extend(fields);
                 self.body(arm.body, scope)?
             }
+            Branch::Visit(tag, unknown) => {
+                let reachable = match tag {
+                    Some(ctor) => std::slice::from_ref(selected(ctor)?),
+                    None => arms,
+                };
+                let mut result = unknown.clone();
+                for arm in reachable {
+                    let fields = self.program.fields(arm.ctor).len();
+                    self.remaining = self.remaining.checked_sub(fields)?;
+                    scope.resize(mark + fields, unknown.clone());
+                    result = self.body(arm.body, scope)?;
+                    scope.truncate(mark);
+                }
+                if tag.is_some() { result } else { unknown }
+            }
             Branch::Cases(build) => {
-                let subject = Box::new(D::read(value, &mut self.remaining)?);
+                let subject = Box::new(self.domain.read(value, &mut self.remaining)?);
                 let mut cases = Vec::new();
                 for arm in arms {
                     if !self.program.fields(arm.ctor).is_empty() {
@@ -123,7 +163,6 @@ impl<D: Domain> Evaluation<'_, D> {
             }
         };
         scope.truncate(mark);
-        self.nesting += 1;
         Some(result)
     }
 }
