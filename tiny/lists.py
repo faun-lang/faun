@@ -89,8 +89,13 @@ sum(n) -> if n == 0 then (1, 1) else (
 ''')
     check(stock, tiny, '''(a, b) = if n == 3 then (4, n) if n == 0 then (n, 7) else (1, n + 2)
   (x, y) = two(n)
-  "${a} ${b} ${x} ${y}"''', '''two : Nat -> (Nat, Nat)
+  (c, d) = walk(n + 500000, 3, 11)
+  "${a} ${b} ${x} ${y} ${c} ${d}"''', '''two : Nat -> (Nat, Nat)
 two(n) -> ((if n > 3 then n else 2), n)
+walk : (Nat, Nat, Nat) -> (Nat, Nat)
+walk(n, a, b) -> if n == 0 then (a, b)
+                 if n == 1 then (b, a)
+                 else walk(n - 2, b + 1, a)
 ''')
     step = '''step : (F64, Nat) -> F64
 step(x, n) -> (

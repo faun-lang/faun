@@ -779,9 +779,11 @@ impl Code {
                     }
                     looping |= to < i;
                     let join = &f.blocks[to];
-                    join.code.is_empty()
-                        && matches!(join.end,
-                        End::ReturnPair(a, b) if join.param == Some(a) && b == a + 1)
+                    to > i
+                        && self.returns[to]
+                        && join.code.is_empty()
+                        && matches!(join.end, End::ReturnPair(a, b) | End::Pair(_, a, b)
+                            if join.param == Some(a) && b == a + 1)
                 }
                 End::Jump(to, _) => {
                     let join = &f.blocks[to];
