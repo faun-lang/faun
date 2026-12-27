@@ -181,12 +181,16 @@ const SIMPLIFICATION: &[Pass] = &[
     ("inline", |program| {
         super::normalize::inline_with_identities(program, InlineLimits::for_program(program));
     }),
+    // Inlining strands definitions. Drop them before looking for walks
+    // to fuse and again when simplifying has decided branches.
+    ("after-inline", super::sweep::sweep),
     ("from-end", super::from_end::from_end),
     ("fuse", super::fuse::fuse),
     ("heads", super::head::heads),
     ("in-place", super::inplace::in_place),
     ("entered", super::entered::entered),
     ("simplify", super::normalize::simplify),
+    ("after-simplify", super::sweep::sweep),
 ];
 
 const LOOPS: &[Pass] = &[
@@ -219,6 +223,7 @@ const LAST: &[Pass] = &[
     ("grouped", super::grouped::reduce),
     // Cleanup would move what this writes past the change it is for.
     ("vacate", super::vacate::vacate),
+    ("after-cleanup", super::sweep::sweep),
 ];
 
 // Count callers only after sweeping unreachable definitions. Replacing a

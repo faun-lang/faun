@@ -511,6 +511,7 @@ impl Program {
     ///
     /// # Panics
     /// If an operand range is out of bounds.
+    #[inline]
     pub fn operands(&self, op: &Op) -> impl Iterator<Item = ValueId> + use<'_> {
         let mut op = *op;
         let (inline, run) = match op.reads() {
@@ -525,6 +526,14 @@ impl Program {
     pub fn ops(&self, region: RegionId) -> &[Op] {
         let ops = self.regions[region].ops;
         &self.ops[ops.range()]
+    }
+
+    /// Both merging and threading branches require two in the same region.
+    pub(super) fn branching_regions(&self) -> impl Iterator<Item = RegionId> {
+        self.regions.ids().filter(|&region| {
+            let branch = |op: &&Op| matches!(op, Op::If { .. });
+            self.ops(region).iter().filter(branch).nth(1).is_some()
+        })
     }
 
     /// Iterates over a region's operations and their results. A pass can go in

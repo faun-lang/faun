@@ -13,6 +13,11 @@ use faun_regalloc::selection::{Bitwise, Draft, FloatBits, Immediate, Inst, appen
 use super::invariants::is_float;
 use super::{Extra, FloatTest, Opcode, Reg, VReg};
 
+/// All the rewrites below start at an instruction that reads or writes floats.
+pub(super) fn present(draft: &Draft<Extra, Reg>) -> bool {
+    draft.instructions.iter().any(|inst| is_float(inst.opcode))
+}
+
 /// Does a bitwise operation on a float's bits in its vector register. `xorps`,
 /// `andps` and `orps` give the same bits as the integer instructions.
 ///

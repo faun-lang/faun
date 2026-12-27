@@ -132,8 +132,6 @@ struct Plans {
     /// The constants between the branches of each plan, by the first
     /// branch's first arm: written before it, as its arms may read them.
     hoisted: HashMap<RegionId, Vec<(Op, ValueId)>>,
-    /// Each value an instruction writes as a constant.
-    constants: Vec<Option<u64>>,
 }
 
 /// The program a plan is found in, and what writes each of its values.
@@ -192,20 +190,21 @@ impl Tally<'_> {
 
 impl Plans {
     fn of(source: &Program) -> Self {
+        let mut regions = source.branching_regions().peekable();
+        if regions.peek().is_none() {
+            return Self::default();
+        }
         let definitions = source.definitions();
         let reader = Reader {
             source,
             definitions: &definitions,
         };
         let uses = source.use_counts();
-        let mut plans = Self {
-            constants: (0..source.values_count())
-                .map(|at| source.constant_value(ValueId::at(at)))
-                .collect(),
-            ..Self::default()
-        };
-        for region in source.regions.ids() {
-            let ops: Vec<_> = source.walk(region).collect();
+        let mut plans = Self::default();
+        let mut ops = Vec::new();
+        for region in regions {
+            ops.clear();
+            ops.extend(source.walk(region));
             for at in 0..ops.len() {
                 plans.consider(&reader, &uses, &ops, at);
             }
@@ -304,7 +303,7 @@ impl Plans {
         // Every arm decides the later branch, and an arm of it that writes
         // anything but constants is reached from one arm of the earlier at
         // most: nothing is copied.
-        let reached = self.reached(reader.source, &taken, &arms)?;
+        let reached = Self::reached(reader.source, &taken, &arms)?;
         if tally
             .heavy
             .iter()
@@ -337,13 +336,13 @@ impl Plans {
 
     /// What the arms of the earlier branch reach in the later one, if every
     /// one decides it.
-    fn reached(&self, source: &Program, taken: &Plan, arms: &[Found]) -> Option<Reached> {
+    fn reached(source: &Program, taken: &Plan, arms: &[Found]) -> Option<Reached> {
         let mut reached = Reached::default();
         for found in arms
             .iter()
             .filter(|found| matches!(found.arm, Arm::Decided(_)))
         {
-            let known = self.known(taken, &found.yielded, &found.facts);
+            let known = Self::known(source, taken, &found.yielded, &found.facts);
             if taken
                 .tests
                 .iter()
@@ -351,7 +350,7 @@ impl Plans {
             {
                 return None;
             }
-            let path = self.path(source, taken, known)?;
+            let path = Self::path(source, taken, known)?;
             reached.comes_back |= path.iter().all(|&region| yields(source, region));
             for region in path {
                 *reached.times.entry(region).or_default() += 1;
@@ -697,14 +696,10 @@ impl<'a> Reader<'a> {
 impl Plans {
     /// The arms of `plan`'s later branch, and of the branches in them, that
     /// an earlier arm deciding `known` goes through, if it decides them.
-    fn path(&self, source: &Program, plan: &Plan, mut known: Known) -> Option<Vec<RegionId>> {
+    fn path(source: &Program, plan: &Plan, mut known: Known) -> Option<Vec<RegionId>> {
         let mut path = Vec::new();
-        let mut region = Some(known.choose(
-            &self.constants,
-            plan.condition,
-            plan.then_region,
-            plan.else_region,
-        )?);
+        let mut region =
+            Some(known.choose(source, plan.condition, plan.then_region, plan.else_region)?);
         while let Some(at) = region.take() {
             path.push(at);
             for (op, results) in source.walk(at) {
@@ -714,7 +709,7 @@ impl Plans {
                         left,
                         right,
                     } if plan.decided.contains(&results[0]) => {
-                        let holds = known.compared(&self.constants, relation, left, right)?;
+                        let holds = known.compared(source, relation, left, right)?;
                         known.numbers.insert(results[0], holds);
                     }
                     Op::If {
@@ -724,12 +719,7 @@ impl Plans {
                     } if plan.decided.contains(&condition) => {
                         // A decided branch is the last of its arm that
                         // decides anything: its arms are walked next.
-                        region = Some(known.choose(
-                            &self.constants,
-                            condition,
-                            then_region,
-                            else_region,
-                        )?);
+                        region = Some(known.choose(source, condition, then_region, else_region)?);
                     }
                     _ => {}
                 }
@@ -741,10 +731,10 @@ impl Plans {
     /// The tags `plan` tests, and the tests between its branches it
     /// decides, as an earlier arm answering `yielded` has them, where the
     /// branches enclosing it say `facts`.
-    fn known(&self, plan: &Plan, yielded: &[ValueId], facts: &[Fact]) -> Known {
+    fn known(source: &Program, plan: &Plan, yielded: &[ValueId], facts: &[Fact]) -> Known {
         let mut known = Known::default();
         for (&value, &was) in plan.answered.iter().zip(yielded) {
-            if let Some(number) = self.constants[was.index()] {
+            if let Some(number) = source.constant_value(was) {
                 known.numbers.insert(value, number);
             }
             for &(_, number, holds) in facts.iter().filter(|(about, ..)| *about == was) {
@@ -756,7 +746,7 @@ impl Plans {
             }
         }
         for &(test, relation, left, right) in &plan.tests {
-            if let Some(holds) = known.compared(&self.constants, relation, left, right) {
+            if let Some(holds) = known.compared(source, relation, left, right) {
                 known.numbers.insert(test, holds);
             }
         }
@@ -769,7 +759,7 @@ impl Known {
     /// known tag, if that is known.
     fn compared(
         &self,
-        constants: &[Option<u64>],
+        source: &Program,
         relation: Relation,
         left: ValueId,
         right: ValueId,
@@ -778,7 +768,7 @@ impl Known {
             self.numbers
                 .get(&value)
                 .copied()
-                .or_else(|| constants[value.index()])
+                .or_else(|| source.constant_value(value))
         };
         match (number(left), number(right), relation) {
             (Some(left), Some(right), Relation::Equal) => Some(u64::from(left == right)),
@@ -795,7 +785,7 @@ impl Known {
 
     fn choose(
         &self,
-        constants: &[Option<u64>],
+        source: &Program,
         condition: ValueId,
         then_region: RegionId,
         else_region: RegionId,
@@ -804,7 +794,7 @@ impl Known {
             .numbers
             .get(&condition)
             .copied()
-            .or_else(|| constants[condition.index()])?;
+            .or_else(|| source.constant_value(condition))?;
         Some(if holds == 0 { else_region } else { then_region })
     }
 }
@@ -894,14 +884,14 @@ impl Thread {
             for (&value, &was) in plan.answered.iter().zip(yielded) {
                 rebuild.stands_for(value, rebuild.value(was));
             }
-            let known = plans.known(plan, yielded, facts);
+            let known = Plans::known(rebuild.source(), plan, yielded, facts);
             // A test an arm reads as a number reads what it was decided as.
             for &(test, ..) in &plan.tests {
                 rebuild.stands_for(test, b.constant(Class::Word, known.numbers[&test]));
             }
             let region = known
                 .choose(
-                    &plans.constants,
+                    rebuild.source(),
                     plan.condition,
                     plan.then_region,
                     plan.else_region,
@@ -932,7 +922,7 @@ impl Thread {
                     right,
                 } if decided.contains(&results[0]) => {
                     let holds = known
-                        .compared(&self.plans.constants, relation, left, right)
+                        .compared(source, relation, left, right)
                         .expect("a decided test");
                     known.numbers.insert(results[0], holds);
                     rebuild.stands_for(results[0], b.constant(Class::Word, holds));
@@ -943,7 +933,7 @@ impl Thread {
                     else_region,
                 } if decided.contains(&condition) => {
                     let chosen = known
-                        .choose(&self.plans.constants, condition, then_region, else_region)
+                        .choose(source, condition, then_region, else_region)
                         .expect("a decided branch");
                     match self.decided(rebuild, b, plan, known, chosen) {
                         Some((Exit::Yield, values)) => rebuild.stand(results, &values),

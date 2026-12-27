@@ -493,6 +493,10 @@ impl rewrite::Pass for Simplify<'_> {
                 left,
                 right,
             } => {
+                if let Some(test) = self.overflows(rebuild, b, left, right) {
+                    rebuild.stands_for(results[0], test);
+                    return true;
+                }
                 if let Some((a, k)) = self.offset_sum(left)
                     && let Some((c, j)) = self.offset_sum(right)
                     && k == j

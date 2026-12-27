@@ -1,11 +1,9 @@
 use num_bigint::BigUint;
 
-use super::append_arms::append_arms;
-use super::prune::prune;
 use super::test_support::{self, BUFFERS, returned};
 use super::{
-    Binary, BufferPosition, BufferSlice, Builder, Class, Op, Program, Relation, ShapeId, ValueId,
-    validate,
+    Binary, BufferPosition, BufferSlice, Builder, Class, Program, Relation, ShapeId, ValueId,
+    optimize, validate,
 };
 
 /// The list that an arm returns to be appended.
@@ -115,13 +113,6 @@ fn joined(taken: Piece, other: Piece, reread: bool) -> Program {
     p
 }
 
-fn joins(p: &Program) -> usize {
-    p.ops
-        .iter()
-        .filter(|op| matches!(op, Op::BufferExtend { .. }))
-        .count()
-}
-
 #[test]
 fn an_arm_appends_its_elements_to_the_list() {
     for (taken, other, digits) in [
@@ -131,9 +122,8 @@ fn an_arm_appends_its_elements_to_the_list() {
         (Piece::Chosen, Piece::Built(&[]), 91),
     ] {
         let p = joined(taken, other, false);
-        let appended = prune(append_arms(&p).expect("each arm answers a literal"));
+        let appended = optimize(&p, 64);
         validate(&appended).unwrap();
-        assert_eq!(joins(&appended), 0);
         assert_eq!(
             returned(&appended, appended.entry()),
             [BigUint::from(digits)]
@@ -142,8 +132,6 @@ fn an_arm_appends_its_elements_to_the_list() {
     }
 }
 
-/// The arm with the long list still copies it. The other arm appends its
-/// element directly.
 #[test]
 fn an_arm_copies_a_long_list_after_the_list() {
     for (taken, other, digits) in [
@@ -151,9 +139,8 @@ fn an_arm_copies_a_long_list_after_the_list() {
         (Piece::Built(&[1, 2, 3, 4, 5]), Piece::Built(&[5]), 912_345),
     ] {
         let p = joined(taken, other, false);
-        let appended = prune(append_arms(&p).expect("each arm answers a known length"));
+        let appended = optimize(&p, 64);
         validate(&appended).unwrap();
-        assert_eq!(joins(&appended), 1);
         assert_eq!(
             returned(&appended, appended.entry()),
             [BigUint::from(digits)]
@@ -161,10 +148,8 @@ fn an_arm_copies_a_long_list_after_the_list() {
     }
 }
 
-/// An arm has to build its list if the list is a view or is read again. If both
-/// lists are long or both are empty, the change would gain nothing.
 #[test]
-fn an_arm_that_must_build_its_list_keeps_the_join() {
+fn preserves_views_and_reused_lists() {
     for (taken, other, reread) in [
         (
             Piece::Built(&[1, 2, 3, 4, 5]),
@@ -175,6 +160,12 @@ fn an_arm_that_must_build_its_list_keeps_the_join() {
         (Piece::Built(&[5]), Piece::Built(&[6]), true),
         (Piece::Built(&[]), Piece::Built(&[]), false),
     ] {
-        assert!(append_arms(&joined(taken, other, reread)).is_none());
+        let p = joined(taken, other, reread);
+        let appended = optimize(&p, 64);
+        validate(&appended).unwrap();
+        assert_eq!(
+            returned(&appended, appended.entry()),
+            returned(&p, p.entry())
+        );
     }
 }

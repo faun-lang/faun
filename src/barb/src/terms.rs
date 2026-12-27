@@ -34,6 +34,15 @@ impl TermArena {
         }
     }
 
+    /// Layout specialization rewrites every body, reusing the operand ranges.
+    /// Keep the buffers for the new terms and discard their old IDs.
+    pub(super) fn clear_bodies(&mut self) {
+        self.exprs.clear();
+        self.bindings.clear();
+        self.arms.clear();
+        self.placed.0.clear();
+    }
+
     pub(super) const fn places(&self) -> &Places {
         &self.places.0
     }

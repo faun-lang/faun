@@ -313,17 +313,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         Facts { numbers, entries }: &Facts,
         wanted: &mut Wanted,
     ) -> Option<Edge> {
-        let mut carried: Vec<Carried> = self.operands[args.range()]
-            .iter()
-            .map(|&value| match numbers.get(&value) {
-                Some(&number) => Carried::Number {
-                    number,
-                    holder: Some(value),
-                    width: self.widths[value.index()],
-                },
-                None => Carried::Value(value),
-            })
-            .collect();
+        let mut carried: Option<Vec<Carried>> = None;
         let mut at = target;
         let mut landing = None;
         let mut known: HashMap<VReg, Option<Carried>> = HashMap::default();
@@ -333,7 +323,27 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                 break;
             }
             let block = &self.blocks[at];
-            for (&param, &value) in block.params.iter().zip(&carried) {
+            if !matches!(
+                block.terminator,
+                Some(Terminator::Jump { .. } | Terminator::Branch { .. })
+            ) {
+                break;
+            }
+            let original = |value: VReg| {
+                numbers
+                    .get(&value)
+                    .map_or(Carried::Value(value), |&number| Carried::Number {
+                        number,
+                        holder: Some(value),
+                        width: self.widths[value.index()],
+                    })
+            };
+            // Read the first edge directly, then follow computed values.
+            for (i, &param) in block.params.iter().enumerate() {
+                let value = match &carried {
+                    Some(values) => values[i],
+                    None => original(self.operands[args.range()][i]),
+                };
                 known.insert(param, Some(value));
             }
             escaping.extend(block.params.iter().filter(|&&param| wanted.outside(param)));
@@ -359,17 +369,11 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             if !passable {
                 break;
             }
-            let read = |value: VReg| match known.get(&value) {
-                Some(&written) => written,
-                None => Some(
-                    numbers
-                        .get(&value)
-                        .map_or(Carried::Value(value), |&number| Carried::Number {
-                            number,
-                            holder: Some(value),
-                            width: self.widths[value.index()],
-                        }),
-                ),
+            let read = |value: VReg| {
+                known
+                    .get(&value)
+                    .copied()
+                    .unwrap_or_else(|| Some(original(value)))
             };
             let (next, edge, decides) = match block.terminator {
                 Some(Terminator::Jump { target, args }) => (target, args, false),
@@ -394,14 +398,14 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             else {
                 break;
             };
-            carried = next_carried;
             at = next;
             if decides && !escaping.iter().any(|&value| wanted.live_into(value, at)) {
                 landing = Some(Landing {
                     target: at,
-                    values: carried.clone(),
+                    values: next_carried.clone(),
                 });
             }
+            carried = Some(next_carried);
         }
         let Landing { target, values } = landing?;
         let args: Vec<VReg> = values

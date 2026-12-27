@@ -62,7 +62,6 @@
 mod accumulate;
 mod accumulators;
 mod agreed;
-mod append_arms;
 mod arithmetic;
 mod arm_sums;
 pub mod block;
@@ -86,7 +85,6 @@ mod echoes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
 mod fit;
-mod flat_rows;
 mod float_reads;
 mod frame;
 mod frame_calls;
@@ -145,7 +143,6 @@ mod unroll;
 mod validate;
 mod whole_rounds;
 pub mod word_rotates;
-mod word_sums;
 
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;
@@ -319,3 +316,6 @@ mod zero_width_tests;
 mod float_compare_tests;
 #[cfg(test)]
 mod float_reads_tests;
+
+#[cfg(test)]
+mod word_sums_tests;

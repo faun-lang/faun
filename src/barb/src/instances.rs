@@ -61,7 +61,7 @@ enum Site {
 #[derive(Clone, Debug)]
 struct Group {
     positions: Vec<usize>,
-    globals: Vec<Node>,
+    shared: bool,
     node: Node,
 }
 
@@ -84,92 +84,83 @@ enum Families {
     SequencesAndProducts,
 }
 
-struct LayoutConstraints<'a> {
-    stored: &'a [bool],
-    cyclic: &'a [bool],
-}
-
 impl Layouts {
     fn new(program: &Program, families: Families) -> Self {
         let count = program.types().len();
-        let tagged = tagged_numbers(program);
-        let mut stored = tagged.clone();
-        if matches!(families, Families::SequencesAndProducts) {
-            for (stored, product) in stored.iter_mut().zip(has_numeric_fields(program)) {
-                *stored |= product;
-            }
-        }
-        let graph: Vec<Vec<usize>> = (0..count)
-            .map(|at| {
+        let graph: Vec<Vec<TypeId>> = program
+            .types
+            .ids()
+            .map(|ty| {
                 program
-                    .ctors(TypeId::at(at))
+                    .ctors(ty)
                     .iter()
                     .flat_map(|ctor| program.types_of(ctor.fields))
-                    .map(|ty| ty.index())
+                    .copied()
                     .collect()
             })
             .collect();
-        let cyclic = cyclic(&graph);
-        let candidates = candidates(program);
         let mut layouts = Self {
             leaves: vec![Vec::new(); count],
             opaque: vec![false; count],
-            lists: candidates,
+            lists: vec![false; count],
             numbers: vec![false; count],
-            tagged,
+            tagged: vec![false; count],
             offsets: vec![Vec::new(); program.ctors.len()],
         };
-        let mut done = vec![false; count];
-        let constraints = LayoutConstraints {
-            stored: &stored,
-            cyclic: &cyclic,
-        };
-        for at in 0..count {
-            layouts.lay(program, &constraints, &mut done, TypeId::at(at));
+        // Each nonrecursive type comes after its fields. Of the recursive
+        // types only a list of naturals gets a family.
+        for round in super::calls::rounds(&graph) {
+            for &ty in &round {
+                let at = ty.index();
+                let shape = type_shape(program, ty);
+                if matches!(shape, TypeShape::Sequence { element, .. } if natural(program, element))
+                {
+                    layouts.lists[at] = true;
+                    layouts.leaves[at].push(ty);
+                } else if round.len() > 1 || graph[at].contains(&ty) {
+                    layouts.opaque[at] = true;
+                } else {
+                    layouts.lay(program, families, ty, shape);
+                }
+            }
         }
         layouts
     }
 
-    fn lay(
-        &mut self,
-        program: &Program,
-        constraints: &LayoutConstraints<'_>,
-        done: &mut [bool],
-        ty: TypeId,
-    ) {
-        if done[ty.index()] {
-            return;
-        }
-        done[ty.index()] = true;
-        if self.lists[ty.index()] {
-            self.leaves[ty.index()] = vec![ty];
-            return;
-        }
-        if constraints.cyclic[ty.index()] {
-            self.opaque[ty.index()] = true;
-            return;
-        }
-        let numbers = constraints.stored[ty.index()];
-        let mut leaves = if numbers { vec![ty] } else { Vec::new() };
-        let mut offsets = Vec::new();
-        for ctor in ctors_of(program, ty) {
-            let mut at = Vec::new();
-            for &field in program.fields(ctor) {
-                self.lay(program, constraints, done, field);
-                at.push(leaves.len());
-                leaves.extend_from_slice(&self.leaves[field.index()]);
+    fn lay(&mut self, program: &Program, families: Families, ty: TypeId, shape: TypeShape) {
+        let index = ty.index();
+        let numbers = match shape {
+            TypeShape::Sum => {
+                self.tagged[index] = ctors_of(program, ty).all(|ctor| {
+                    let fields = program.fields(ctor);
+                    !fields.is_empty() && fields.iter().all(|&field| natural(program, field))
+                });
+                self.tagged[index]
             }
-            offsets.push((ctor, at));
+            TypeShape::Product { constructor }
+                if matches!(families, Families::SequencesAndProducts) =>
+            {
+                program
+                    .fields(constructor)
+                    .iter()
+                    .any(|&field| natural(program, field))
+            }
+            _ => false,
+        };
+        let mut leaves = if numbers { vec![ty] } else { Vec::new() };
+        for ctor in ctors_of(program, ty) {
+            let offsets = &mut self.offsets[ctor.index()];
+            for &field in program.fields(ctor) {
+                offsets.push(leaves.len());
+                leaves.extend_from_slice(&self.leaves[field.index()]);
+                if leaves.len() > LEAVES {
+                    self.opaque[index] = true;
+                    return;
+                }
+            }
         }
-        if leaves.len() > LEAVES {
-            self.opaque[ty.index()] = true;
-            return;
-        }
-        for (ctor, at) in offsets {
-            self.offsets[ctor.index()] = at;
-        }
-        self.leaves[ty.index()] = leaves;
-        self.numbers[ty.index()] = numbers;
+        self.leaves[index] = leaves;
+        self.numbers[index] = numbers;
     }
 
     fn leaves(&self, ty: TypeId) -> &[TypeId] {
@@ -191,25 +182,8 @@ impl Layouts {
     }
 }
 
-fn ctors_of(program: &Program, ty: TypeId) -> Vec<CtorId> {
-    (0..program.ctors(ty).len())
-        .map(|tag| program.ctor_at(ty, u32::try_from(tag).expect("a tag fits")))
-        .collect()
-}
-
-fn cyclic(graph: &[Vec<usize>]) -> Vec<bool> {
-    let calls: Vec<Vec<FnId>> = graph
-        .iter()
-        .map(|next| next.iter().map(|&at| FnId::at(at)).collect())
-        .collect();
-    let mut cyclic = vec![false; graph.len()];
-    for round in super::calls::rounds(&calls) {
-        let looped = round.len() > 1 || graph[round[0].index()].contains(&round[0].index());
-        for id in round {
-            cyclic[id.index()] = looped;
-        }
-    }
-    cyclic
+fn ctors_of(program: &Program, ty: TypeId) -> impl Iterator<Item = CtorId> + use<> {
+    program.type_(ty).constructors().range().map(CtorId::at)
 }
 
 #[derive(Clone, Default)]
@@ -220,7 +194,7 @@ struct Interface {
 
 #[derive(Default)]
 struct Flow {
-    parent: Vec<Node>,
+    sets: Sets,
     types: Vec<TypeId>,
     globals: Vec<(Global, Node)>,
     global_nodes: HashMap<Global, Node>,
@@ -233,8 +207,9 @@ struct Flow {
 
 impl Flow {
     fn fresh(&mut self, ty: TypeId) -> Node {
-        let node = self.parent.len();
-        self.parent.push(node);
+        let node = self.types.len();
+        self.sets.parent.push(node);
+        self.sets.shared.push(false);
         self.types.push(ty);
         node
     }
@@ -246,19 +221,23 @@ impl Flow {
             .map(|&leaf| self.fresh(leaf))
             .collect()
     }
+}
 
-    fn find(&mut self, node: Node) -> Node {
-        let mut root = node;
-        while self.parent[root] != root {
-            root = self.parent[root];
+/// A family is shared if it contains any global. Since all its globals
+/// already have the same root, a caller only has to join that root once.
+#[derive(Default)]
+struct Sets {
+    parent: Vec<Node>,
+    shared: Vec<bool>,
+}
+
+impl Sets {
+    fn find(&mut self, mut node: Node) -> Node {
+        while self.parent[node] != node {
+            self.parent[node] = self.parent[self.parent[node]];
+            node = self.parent[node];
         }
-        let mut at = node;
-        while self.parent[at] != root {
-            let next = self.parent[at];
-            self.parent[at] = root;
-            at = next;
-        }
-        root
+        node
     }
 
     fn root(&self, mut node: Node) -> Node {
@@ -272,6 +251,7 @@ impl Flow {
         let (a, b) = (self.find(a), self.find(b));
         if a != b {
             self.parent[a.max(b)] = a.min(b);
+            self.shared[a.min(b)] = self.shared[a] || self.shared[b];
         }
     }
 
@@ -280,7 +260,9 @@ impl Flow {
             self.union(a, b);
         }
     }
+}
 
+impl Flow {
     /// Keep every list of one type in one family throughout a recognised
     /// operation, those it makes on the way with the one it answers: with two
     /// representations it would be written out, and copy what a target
@@ -296,7 +278,7 @@ impl Flow {
             let ty = self.types[node];
             if layouts.list(ty) {
                 let joined = *first.entry(ty).or_insert(node);
-                self.union(joined, node);
+                self.sets.union(joined, node);
             }
         }
     }
@@ -308,6 +290,7 @@ impl Flow {
         let node = self.fresh(ty);
         self.global_nodes.insert(global, node);
         self.globals.push((global, node));
+        self.sets.shared[node] = true;
         node
     }
 
@@ -325,7 +308,7 @@ impl Flow {
         for &node in leaves {
             let ty = self.types[node];
             let pinned = self.global(Global::Pinned(ty), ty);
-            self.union(node, pinned);
+            self.sets.union(node, pinned);
         }
     }
 }
@@ -523,51 +506,8 @@ fn bucket(bounds: Bounds, word: Option<u16>) -> u16 {
         .map_or(u16::MAX, |width| width.max(8).next_power_of_two())
 }
 
-fn candidates(program: &Program) -> Vec<bool> {
-    (0..program.types().len())
-        .map(|at| {
-            let TypeShape::Sequence { element, push, .. } = type_shape(program, TypeId::at(at))
-            else {
-                return false;
-            };
-            program.fields(push).len() == 2 && natural(program, element)
-        })
-        .collect()
-}
-
-/// Following single-field wrappers, and choices other than tagged numbers,
-/// has cost more than it saves.
-fn has_numeric_fields(program: &Program) -> Vec<bool> {
-    (0..program.types().len())
-        .map(|at| {
-            let TypeShape::Product { constructor } = type_shape(program, TypeId::at(at)) else {
-                return false;
-            };
-            program
-                .fields(constructor)
-                .iter()
-                .any(|&field| natural(program, field))
-        })
-        .collect()
-}
-
 fn natural(program: &Program, ty: TypeId) -> bool {
     matches!(type_shape(program, ty), TypeShape::Natural { .. })
-}
-
-/// A number in one of several forms: a choice whose every constructor holds
-/// naturals and nothing else.
-fn tagged_numbers(program: &Program) -> Vec<bool> {
-    (0..program.types().len())
-        .map(|at| {
-            let ty = TypeId::at(at);
-            matches!(type_shape(program, ty), TypeShape::Sum)
-                && ctors_of(program, ty).into_iter().all(|ctor| {
-                    let fields = program.fields(ctor);
-                    !fields.is_empty() && fields.iter().all(|&field| natural(program, field))
-                })
-        })
-        .collect()
 }
 
 fn solve(program: &Program, layouts: &Layouts) -> Flow {
@@ -607,12 +547,11 @@ fn followed(program: &Program, layouts: &Layouts, within: &[bool], flow: &mut Fl
     let Some(body) = program.function(id).body() else {
         return;
     };
-    let Interface { leaves, starts } = flow.interfaces[id.index()].clone();
+    let Interface { leaves, starts } = &flow.interfaces[id.index()];
     let mut locals: Vec<Leaves> = starts
         .windows(2)
         .map(|pair| leaves[pair[0]..pair[1]].to_vec())
         .collect();
-    let result = leaves[starts[starts.len() - 1]..].to_vec();
     let mut walker = Walker {
         program,
         layouts,
@@ -622,7 +561,9 @@ fn followed(program: &Program, layouts: &Layouts, within: &[bool], flow: &mut Fl
     };
     let returned = walker.body(body, &mut locals);
     let sites = std::mem::take(&mut walker.sites);
-    flow.unite(&returned, &result);
+    let Interface { leaves, starts } = &flow.interfaces[id.index()];
+    flow.sets
+        .unite(&returned, &leaves[starts[starts.len() - 1]..]);
     flow.sites[id.index()] = sites;
 }
 
@@ -644,7 +585,7 @@ fn interface(program: &Program, layouts: &Layouts, flow: &mut Flow, id: FnId, po
             let ty = flow.types[node];
             if policy == CopyPolicy::Shared || layouts.tagged[ty.index()] {
                 let shared = flow.global(Global::Shared(id, at), ty);
-                flow.union(node, shared);
+                flow.sets.union(node, shared);
             }
         }
     }
@@ -683,28 +624,17 @@ fn copy_policies(program: &Program) -> Vec<CopyPolicy> {
 fn summarize(flow: &mut Flow, id: FnId) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut by_root: HashMap<Node, usize> = HashMap::default();
-    for (at, node) in flow.interfaces[id.index()]
-        .leaves
-        .clone()
-        .into_iter()
-        .enumerate()
-    {
-        let root = flow.find(node);
+    for (at, &node) in flow.interfaces[id.index()].leaves.iter().enumerate() {
+        let root = flow.sets.find(node);
         let group = *by_root.entry(root).or_insert_with(|| {
             groups.push(Group {
                 positions: Vec::new(),
-                globals: Vec::new(),
+                shared: flow.sets.shared[root],
                 node,
             });
             groups.len() - 1
         });
         groups[group].positions.push(at);
-    }
-    for (_, node) in flow.globals.clone() {
-        let root = flow.find(node);
-        if let Some(&group) = by_root.get(&root) {
-            groups[group].globals.push(node);
-        }
     }
     groups
 }
@@ -783,10 +713,7 @@ impl Walker<'_> {
                 // A diverging arm contributes no list families to the match
                 // result.
                 Some(first) if first.len() < leaves.len() => returned = Some(leaves),
-                Some(first) => {
-                    let first = first.clone();
-                    self.flow.unite(&first, &leaves);
-                }
+                Some(first) => self.flow.sets.unite(first, &leaves),
                 None => returned = Some(leaves),
             }
         }
@@ -831,7 +758,7 @@ impl Walker<'_> {
                 if layouts.followed(types[at]) {
                     let stored = self.fit(&locals[field.0.index()], types[at]);
                     let global = self.flow.field(layouts, program, ctor, at);
-                    self.flow.unite(&stored, &global);
+                    self.flow.sets.unite(&stored, &global);
                 }
             }
             return Vec::new();
@@ -844,11 +771,11 @@ impl Walker<'_> {
             let stored = self.fit(&locals[field.0.index()], types[at]);
             if layouts.list(ty) {
                 if types[at] == ty {
-                    self.flow.unite(&leaves, &stored);
+                    self.flow.sets.unite(&leaves, &stored);
                 }
             } else {
-                let into = layouts.field(program, ctor, at, &leaves).to_vec();
-                self.flow.unite(&into, &stored);
+                let into = layouts.field(program, ctor, at, &leaves);
+                self.flow.sets.unite(into, &stored);
             }
         }
         self.sites.insert(id, Site::Value(leaves.clone()));
@@ -877,19 +804,16 @@ impl Walker<'_> {
         } else if function.body().is_none() {
             self.flow.pin(&nodes);
         } else if self.within[callee.index()] {
-            let interface = self.flow.interfaces[callee.index()].leaves.clone();
-            self.flow.unite(&nodes, &interface);
+            let interface = &self.flow.interfaces[callee.index()].leaves;
+            self.flow.sets.unite(&nodes, interface);
         } else {
-            for group in self.flow.summaries[callee.index()].clone() {
-                let mut stored = group
-                    .positions
-                    .iter()
-                    .map(|&at| nodes[at])
-                    .chain(group.globals.iter().copied());
-                if let Some(first) = stored.next() {
-                    for other in stored {
-                        self.flow.union(first, other);
-                    }
+            for group in &self.flow.summaries[callee.index()] {
+                let first = nodes[group.positions[0]];
+                for &at in &group.positions[1..] {
+                    self.flow.sets.union(first, nodes[at]);
+                }
+                if group.shared {
+                    self.flow.sets.union(first, group.node);
                 }
             }
         }
@@ -917,7 +841,7 @@ struct Walks {
 
 impl Walks {
     fn class(&self, flow: &Flow, round: usize, node: Node) -> Class {
-        let root = flow.root(node);
+        let root = flow.sets.root(node);
         if let Some(&class) = self.global.get(&root) {
             return class;
         }
@@ -987,12 +911,12 @@ fn global_classes(flow: &Flow) -> HashMap<Node, Class> {
     let mut global: HashMap<Node, Class> = HashMap::default();
     for &(key, node) in &flow.globals {
         if let Global::Pinned(ty) = key {
-            global.insert(flow.root(node), Class::Original(ty));
+            global.insert(flow.sets.root(node), Class::Original(ty));
         }
     }
     for &(key, node) in &flow.globals {
         if let Global::Field(..) | Global::Shared(..) = key {
-            let root = flow.root(node);
+            let root = flow.sets.root(node);
             global.entry(root).or_insert(Class::Global(root));
         }
     }
@@ -1028,7 +952,7 @@ impl Copier<'_> {
             .iter()
             .map(|group| {
                 (
-                    flow.root(group.node),
+                    flow.sets.root(group.node),
                     Class::Original(flow.types[group.node]),
                 )
             })
@@ -1045,10 +969,15 @@ impl Copier<'_> {
         let (program, flow) = (self.program, self.flow);
         let (id, round) = (self.walks.walked[at].id, self.walks.walked[at].round);
         let mut calls = HashMap::default();
-        let mut sites: Vec<_> = flow.sites[id.index()].iter().collect();
-        sites.sort_by_key(|(expr, _)| expr.index());
-        for (&expr, site) in sites {
-            let Site::Call(nodes) = site else { continue };
+        let mut sites: Vec<_> = flow.sites[id.index()]
+            .iter()
+            .filter_map(|(&expr, site)| match site {
+                Site::Call(nodes) => Some((expr, nodes)),
+                Site::Value(_) => None,
+            })
+            .collect();
+        sites.sort_unstable_by_key(|(expr, _)| expr.index());
+        for (expr, nodes) in sites {
             let Expr::Call(callee, _) = program.expr(expr) else {
                 unreachable!("a call site is a call");
             };
@@ -1079,7 +1008,7 @@ impl Copier<'_> {
         let inputs = flow.summaries[callee.index()]
             .iter()
             .zip(context)
-            .map(|(group, &class)| (flow.root(group.node), class))
+            .map(|(group, &class)| (flow.sets.root(group.node), class))
             .collect();
         let at = self.walks.round(inputs);
         self.entered.insert(key, at);
@@ -1196,6 +1125,7 @@ struct Emitted {
 
 fn emit(program: &Program, found: &Analysis, canon: &dyn Fn(Class) -> Class) -> Emitted {
     let mut out = program.clone();
+    out.terms.clear_bodies();
     let mut typed = Typed {
         canon,
         lists: HashMap::default(),
@@ -1408,13 +1338,13 @@ impl Writer<'_, '_> {
     }
 
     fn expr(&mut self, out: &mut Program, id: ExprId) -> ExprId {
-        let site = self.flow.sites[self.walked.id.index()].get(&id).cloned();
+        let site = self.flow.sites[self.walked.id.index()].get(&id);
         let expr = match (self.program.expr(id), site) {
             (Expr::Static(value), Some(Site::Value(leaves))) => {
-                Expr::Static(self.constant(out, value, &leaves))
+                Expr::Static(self.constant(out, value, leaves))
             }
             (Expr::Con(ctor, fields), Some(Site::Value(leaves))) => {
-                Expr::Con(self.ctor(out, ctor, &leaves), fields)
+                Expr::Con(self.ctor(out, ctor, leaves), fields)
             }
             (Expr::Call(_, args), Some(Site::Call(_))) => match self.walked.calls.get(&id) {
                 Some(&at) => Expr::Call(self.ids[at], args),
@@ -1423,7 +1353,7 @@ impl Writer<'_, '_> {
             (Expr::Match(on, arms), site) => {
                 let program = self.program;
                 let arms = program.arms(arms);
-                let matched = match (&site, arms.first()) {
+                let matched = match (site, arms.first()) {
                     (Some(Site::Value(leaves)), Some(arm)) => {
                         Some(self.ty(out, program.ctor(arm.ctor).owner, leaves))
                     }

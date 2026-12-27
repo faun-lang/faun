@@ -67,7 +67,7 @@ pub(crate) fn merge_if_needed(
             runs,
             merged: HashSet::default(),
             carried: HashSet::default(),
-            reads: reads(source),
+            reads: source.use_counts(),
         },
     ))
 }
@@ -154,11 +154,7 @@ fn runs(source: &Program, limits: Limits) -> HashMap<RegionId, Rc<Run>> {
     };
     let mut ops = Vec::new();
     let mut found = HashMap::default();
-    for (region, _) in source.regions.iter_enumerated() {
-        let branch = |op: &&Op| matches!(op, Op::If { .. });
-        if source.ops(region).iter().filter(branch).nth(1).is_none() {
-            continue;
-        }
+    for region in source.branching_regions() {
         ops.clear();
         ops.extend(source.walk(region));
         let mut at = 0;
@@ -361,26 +357,8 @@ fn arms(ops: &[(&Op, &[ValueId])], member: &Member) -> Branch {
     }
 }
 
-/// How many times each value is read, anywhere.
-fn reads(source: &Program) -> Vec<u32> {
-    let mut reads = vec![0; source.values_count()];
-    for (region, known) in source.regions.iter_enumerated() {
-        for (op, _) in source.walk(region) {
-            for value in source.operands(op) {
-                reads[value.index()] += 1;
-            }
-        }
-        if let Some(terminator) = known.terminator {
-            for value in source.values(terminator.values) {
-                reads[value.index()] += 1;
-            }
-        }
-    }
-    reads
-}
-
 /// How many times each value is read in `region` and what it holds.
-fn reads_within(source: &Program, region: RegionId, reads: &mut HashMap<ValueId, u32>) {
+fn reads_within(source: &Program, region: RegionId, reads: &mut HashMap<ValueId, usize>) {
     for (op, _) in source.walk(region) {
         reads_of(source, op, reads);
     }
@@ -392,7 +370,7 @@ fn reads_within(source: &Program, region: RegionId, reads: &mut HashMap<ValueId,
 }
 
 /// How many times each value is read by `op` and in what it holds.
-fn reads_of(source: &Program, op: &Op, reads: &mut HashMap<ValueId, u32>) {
+fn reads_of(source: &Program, op: &Op, reads: &mut HashMap<ValueId, usize>) {
     for value in source.operands(op) {
         *reads.entry(value).or_default() += 1;
     }
@@ -599,7 +577,7 @@ struct Merge {
     /// The first results of what a run already wrote in its arms.
     carried: HashSet<ValueId>,
     /// How many times each value is read, anywhere.
-    reads: Vec<u32>,
+    reads: Vec<usize>,
 }
 
 impl Merge {

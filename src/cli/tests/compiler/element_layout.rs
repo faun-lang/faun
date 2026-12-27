@@ -96,12 +96,12 @@ fn a_row_needs_a_start_only_if_it_can_shift() {
 /// Read across the rows in reverse order, including an out-of-bounds
 /// column and an empty row in the triangular case.
 #[test]
-fn indexed_rows_share_storage() {
-    for (width, change, buffers, expected) in [
-        ("n", "", 1, "294"),
-        ("24", "", 1, "294"),
-        ("y", "", 2, "198"),
-        ("n", ".set(1, U32.wrap(900))", 0, "1128"),
+fn indexes_rectangular_and_triangular_rows() {
+    for (width, change, expected) in [
+        ("n", "", "294"),
+        ("24", "", "294"),
+        ("y", "", "198"),
+        ("n", ".set(1, U32.wrap(900))", "1128"),
     ] {
         let source = format!(
             r"
@@ -118,20 +118,19 @@ fn indexed_rows_share_storage() {
         );
         let package = Package::new("indexed-rows", &source);
         let entry = package.entry();
-        for target in ["x86_64-linux", "aarch64-macos"] {
-            let command = ["emit", "machine", "--after=flat-rows", "--target", target];
-            let ir = faun(&command, &entry, &[], b"");
-            assert_eq!(ir.status, Some(0), "{}", ir.stderr);
-            assert_eq!(
-                ir.stdout.matches("buffer_room ").count(),
-                buffers,
-                "{target} {width} {change}"
-            );
-        }
-        for (n, total) in [("0", "0"), ("1", "0"), ("7", expected)] {
-            let run = faun(&["run", "--target=x86_64-linux"], &entry, &[n], b"");
-            assert_eq!(run.status, Some(0), "{}", run.stderr);
-            assert_eq!(run.stdout.trim_end(), total, "{width} {change} {n}");
+        let built = faun(
+            &["emit", "machine", "--target=aarch64-macos"],
+            &entry,
+            &[],
+            b"",
+        );
+        assert_eq!(built.status, Some(0), "{}", built.stderr);
+        for target in ["x86_64-linux", "wasm32-wasi"] {
+            for (n, total) in [("0", "0"), ("1", "0"), ("7", expected)] {
+                let run = faun(&["run", "--target", target], &entry, &[n], b"");
+                assert_eq!(run.status, Some(0), "{target}: {}", run.stderr);
+                assert_eq!(run.stdout.trim_end(), total, "{width} {change} {n}");
+            }
         }
     }
 }
@@ -162,27 +161,27 @@ const CELLS: &str = r"
 ";
 
 #[test]
-fn fixed_dimensions_share_storage_across_cell_updates() {
+fn cell_updates_respect_each_dimension_and_old_snapshots() {
     let snapshot = CELLS.replace(
         "s + row.get",
         "s + rows.get(i).ok_or([]).get(0).ok_or([]).get(0).ok_or(U32.wrap(0)).to_nat() + row.get",
     );
-    for (source, rooms, expected) in [(CELLS, 1, "3944"), (snapshot.as_str(), 0, "8296")] {
+    for (source, expected) in [(CELLS, "3944"), (snapshot.as_str(), "8296")] {
         let package = Package::new("fixed-dimensions", source);
         let entry = package.entry();
-        for target in ["x86_64-linux", "aarch64-macos"] {
-            let command = ["emit", "machine", "--after=reduce", "--target", target];
-            let ir = faun(&command, &entry, &[], b"");
-            assert_eq!(ir.status, Some(0), "{}", ir.stderr);
-            assert_eq!(ir.stdout.matches("buffer_room ").count(), rooms, "{target}");
-            if rooms == 1 {
-                assert_eq!(ir.stdout.matches("buffer_replace ").count(), 1, "{target}");
+        let built = faun(
+            &["emit", "machine", "--target=aarch64-macos"],
+            &entry,
+            &[],
+            b"",
+        );
+        assert_eq!(built.status, Some(0), "{}", built.stderr);
+        for target in ["x86_64-linux", "wasm32-wasi"] {
+            for (n, total) in [("0", "0"), ("1", "77"), ("17", expected)] {
+                let run = faun(&["run", "--target", target], &entry, &[n], b"");
+                assert_eq!(run.status, Some(0), "{target}: {}", run.stderr);
+                assert_eq!(run.stdout.trim_end(), total, "{n}");
             }
-        }
-        for (n, total) in [("0", "0"), ("1", "77"), ("17", expected)] {
-            let run = faun(&["run", "--target=x86_64-linux"], &entry, &[n], b"");
-            assert_eq!(run.status, Some(0), "{}", run.stderr);
-            assert_eq!(run.stdout.trim_end(), total, "{n}");
         }
     }
 }

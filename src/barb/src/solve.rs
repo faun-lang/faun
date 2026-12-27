@@ -4,8 +4,8 @@
 //! Recursive call groups stabilize before their callers are revisited.
 //! A finite set of widening thresholds ensures convergence.
 
+use rustc_hash::FxHashSet;
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::domain::{Bound, Constraint, INFINITE, Orders};
@@ -255,6 +255,10 @@ fn finished(
     let mut arguments = vec![Vec::new(); numeric.terms];
     let (mut apart, mut fresh, mut scratch) = (Vec::new(), Vec::new(), Scratch::default());
     let mut proofs = vec![Proof::default(); numeric.terms];
+    // Only entries, results and fields feed another walk. Collect term bounds
+    // from the final walks themselves, alongside their arguments and proofs.
+    let mut terms = vec![Bounds::NOTHING; numeric.terms];
+    let mut matched = vec![Bounds::NOTHING; numeric.terms];
     for at in 0..numeric.functions.len() {
         let cached = plan.final_walk(at, stored, last);
         let walked;
@@ -277,18 +281,17 @@ fn finished(
         if last == LastWalk::Checked && !stored.holds(plan, at, result.computed, &result.found) {
             return None;
         }
-        record_proofs(&mut proofs, &result.found.written);
+        record(&mut terms, &mut matched, &mut proofs, &result.found.written);
     }
-    let summaries = summaries(plan, stored, apart);
     Some(Solution {
-        terms: std::mem::take(&mut stored.terms),
-        matched: std::mem::take(&mut stored.matched),
+        terms,
+        matched,
         arguments,
         slots: std::mem::take(&mut stored.fields),
         omitted: proofs.iter().map(|p| p.omitted).collect(),
         #[cfg(test)]
         walks: plan.walks.take(),
-        ..summaries
+        ..summaries(plan, stored, apart)
     })
 }
 
@@ -316,14 +319,20 @@ struct Proof {
 
 // Keep a proof only when every context reaching the expression agrees.
 // A general call counts too.
-fn record_proofs(proofs: &mut [Proof], found: &[RecordedBounds]) {
+fn record(
+    terms: &mut [Bounds],
+    matched: &mut [Bounds],
+    proofs: &mut [Proof],
+    found: &[RecordedBounds],
+) {
     for &record in found {
         match record {
             RecordedBounds::Check { expr, omitted } => {
                 let proof = &mut proofs[expr];
                 agree(&mut proof.checked, &mut proof.omitted, omitted);
             }
-            RecordedBounds::Term { .. } | RecordedBounds::Scrutinee { .. } => {}
+            RecordedBounds::Term { expr, bounds } => terms[expr] = terms[expr].or(bounds),
+            RecordedBounds::Scrutinee { expr, bounds } => matched[expr] = matched[expr].or(bounds),
         }
     }
 }
@@ -1001,7 +1010,7 @@ impl Plan {
 
 /// Shared specializations contribute once, even if several paths reach them.
 fn flattened(mut flat: Found) -> Found {
-    let mut seen: HashSet<*const Kept> = HashSet::new();
+    let mut seen = FxHashSet::default();
     let mut next: Vec<Rc<Kept>> = std::mem::take(&mut flat.parts);
     while let Some(kept) = next.pop() {
         if !seen.insert(Rc::as_ptr(&kept)) {
@@ -1021,17 +1030,6 @@ fn flattened(mut flat: Found) -> Found {
         next.extend(found.parts.iter().cloned());
     }
     flat
-}
-
-fn replay(written: &[RecordedBounds], terms: &mut [Bounds], matched: &mut [Bounds]) {
-    for &record in written {
-        let (into, stored) = match record {
-            RecordedBounds::Scrutinee { expr, bounds } => (&mut matched[expr], bounds),
-            RecordedBounds::Term { expr, bounds, .. } => (&mut terms[expr], bounds),
-            RecordedBounds::Check { .. } => continue,
-        };
-        *into = into.or(stored);
-    }
 }
 
 /// A match precedes the terms in its arms.
@@ -1438,8 +1436,7 @@ struct Propagation {
     results: Vec<Option<Bounds>>,
     /// What each definition's answer was built as.
     result_shape: Vec<Shape>,
-    terms: Vec<Bounds>,
-    matched: Vec<Bounds>,
+    record_terms: bool,
     fields: Vec<Option<Bounds>>,
     grown: Growth,
     phase: Phase,
@@ -1664,8 +1661,7 @@ impl Propagation {
             entries,
             results: vec![None; count],
             result_shape: vec![Shape::Unseen; count],
-            terms: vec![Bounds::NOTHING; terms],
-            matched: vec![Bounds::NOTHING; terms],
+            record_terms: terms != 0,
             fields,
             grown,
             phase: Phase::Widening,
@@ -1687,8 +1683,6 @@ impl Propagation {
         }
         self.results.fill(None);
         self.result_shape.fill(Shape::Unseen);
-        self.terms.fill(Bounds::NOTHING);
-        self.matched.fill(Bounds::NOTHING);
         self.fields.fill(None);
         for &SlotBounds { slot, bounds } in &numeric.outside {
             self.fields[slot] = Some(bounds);
@@ -1710,12 +1704,6 @@ impl Propagation {
         }
         for (stored, found) in self.result_shape.iter_mut().zip(&other.result_shape) {
             grew |= stored.join(found);
-        }
-        let terms = self.terms.iter_mut().chain(&mut self.matched);
-        for (stored, &found) in terms.zip(other.terms.iter().chain(&other.matched)) {
-            let joined = stored.or(found);
-            grew |= joined != *stored;
-            *stored = joined;
         }
         grew
     }
@@ -1750,14 +1738,7 @@ impl Propagation {
             let mut held = self.fields[built.slot];
             !settle(&mut held, built.bounds, None)
         });
-        // A join fits exactly when every contribution fits.
-        passed
-            && built
-            && found.written.iter().all(|record| match *record {
-                RecordedBounds::Term { expr, bounds, .. } => bounds.within(self.terms[expr]),
-                RecordedBounds::Scrutinee { expr, bounds } => bounds.within(self.matched[expr]),
-                RecordedBounds::Check { .. } => true,
-            })
+        passed && built
     }
 
     /// Only climbing schedules readers and counts growth. Narrowing reads
@@ -1838,7 +1819,7 @@ fn once(
         plan.walks.borrow_mut()[at] += 1;
     }
     let mut arguments = Vec::new();
-    let keep = !stored.terms.is_empty() && !plan.reads.is_empty();
+    let keep = stored.record_terms && !plan.reads.is_empty();
     // Replay every effect in schedule order, even on a hit. Growth and
     // widening thresholds count scheduled visits, not interpretations.
     if keep && let Some(last) = plan.last_walk(at, stored) {
@@ -1874,7 +1855,6 @@ fn apply_walk(
 ) {
     let computed = walked.computed;
     let found = &walked.found;
-    replay(&found.written, &mut stored.terms, &mut stored.matched);
     stored.learn_walk(plan, at, found, waiting);
     let wide = stored
         .grown
@@ -1913,7 +1893,6 @@ fn narrowed(
         };
         let computed = last.result.computed;
         let found = &last.result.found;
-        replay(&found.written, &mut next.terms, &mut next.matched);
         next.results[at] = Some(computed);
         if !computed.is_nothing() {
             next.result_shape[at].take(found.result_shape.as_ref(), None);
