@@ -22,7 +22,7 @@ pub(crate) fn by_op(owner: &str, op: Op) -> Option<&'static Entry> {
 impl Entry {
     pub(crate) fn code(&self) -> (&'static str, &'static str) {
         let start =
-            self.start as usize + usize::from(self.name_len) + usize::from(self.signature_len);
+            crate::wide(self.start) + usize::from(self.name_len) + usize::from(self.signature_len);
         let end = start + usize::from(self.module_len);
         (
             &TEXT[start..end],

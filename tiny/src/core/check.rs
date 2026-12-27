@@ -1,5 +1,5 @@
 //! Scalar and recursive type constraints for a compilation.
-use super::Bin;
+use super::{Bin, wide};
 
 pub(crate) type Ty = u32;
 
@@ -48,9 +48,14 @@ impl Types {
         t
     }
     pub(super) fn root(&mut self, mut t: Ty) -> Ty {
-        while t > LAST && self.parent[t as usize] != t {
-            self.parent[t as usize] = self.parent[self.parent[t as usize] as usize];
-            t = self.parent[t as usize];
+        while t > LAST {
+            let i = wide(t);
+            let parent = self.parent[i];
+            if parent == t {
+                break;
+            }
+            t = self.parent[wide(parent)];
+            self.parent[i] = t;
         }
         t
     }
@@ -76,7 +81,7 @@ impl Types {
                 }
                 U64 => return self.fail("expected U64"),
                 BOOL => return self.fail("cannot mix Bool and integer"),
-                var => self.parent[var as usize] = a.min(b),
+                var => self.parent[wide(var)] = a.min(b),
             }
         }
         Some(())

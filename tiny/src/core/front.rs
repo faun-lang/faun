@@ -17,7 +17,7 @@ mod update;
 use super::check::{BOOL, DATA, EMPTY, INT, ITEMS, LONGS, PAIR, Types, U64, WORDS};
 use super::index::{Def, DefId, Index, Type};
 use super::{Bin, Expr, Fun, Module, Ssa};
-use crate::check::Ty;
+use crate::{check::Ty, wide};
 pub(crate) use data::Data;
 use rustc_hash::FxHashMap;
 
@@ -47,7 +47,7 @@ struct Instance {
 
 impl Instance {
     fn args(&self) -> std::ops::Range<usize> {
-        let start = self.start as usize;
+        let start = wide(self.start);
         start..start + usize::from(self.count)
     }
 }
@@ -230,7 +230,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     fn instance(&mut self, def: DefId, args: &[Arg]) -> Option<Value> {
         let id = self.instances.len();
         if let Some(first) = self.heads[def.index()].checked_sub(1) {
-            let first = first as usize;
+            let first = wide(first);
             if self.instances[self.frame.id].def == def {
                 return self.recursive(args);
             }
@@ -372,27 +372,27 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
     // type. Keep their identities through parameters, list heads and calls.
     fn check_callbacks(&mut self, id: usize, sig: super::index::Signature<'_>) -> Option<()> {
         use crate::Inst;
-        fn variable(ty: &Type) -> Option<u16> {
+        fn variable(ty: Type) -> Option<u16> {
             let Type::Variable(name, _) = ty else {
                 return None;
             };
-            Some(*name)
+            Some(name)
         }
         let args = &self.args[self.instances[id].args()];
-        if !sig.args.iter().any(|t| variable(t).is_some()) {
+        if !sig.args.iter().any(|t| variable(*t).is_some()) {
             return Some(());
         }
         let mut origin = vec![None; self.ssa.values];
         let mut slot = 0;
         for (&arg, ty) in args.iter().zip(sig.args) {
             if matches!(arg, Arg::Data(_)) {
-                origin[slot] = variable(ty);
+                origin[slot] = variable(*ty);
             }
             slot += self.slots(arg);
         }
         for (v, inst) in self.ssa.blocks.iter().flat_map(|b| &b.code) {
             if let Inst::Read(list, _) = inst {
-                origin[*v] = origin[crate::wide(*list)];
+                origin[*v] = origin[wide(*list)];
             }
             if let Inst::Call(callee, values) = inst
                 && let Some(f) = self.instances.get(*callee)
@@ -401,11 +401,11 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
             {
                 let (params, output) = sig.callback(start, n);
                 for (&x, ty) in values.get(&self.ssa.operands).iter().zip(params) {
-                    if origin[x] != variable(ty) {
+                    if origin[x] != variable(*ty) {
                         return self.types.fail("wrong generic callback argument");
                     }
                 }
-                origin[*v] = variable(&output);
+                origin[*v] = variable(output);
             }
         }
         Some(())

@@ -1,10 +1,10 @@
 //! Index clause heads, retaining token ranges instead of parsed bodies.
-use crate::check::Ty;
 mod peano;
 mod sequence;
 mod signature;
 
 pub(crate) use crate::front::Data;
+use crate::{check::Ty, wide};
 use faun_syntax::lex::Kind::{
     Arrow, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
     LBracket, Number, RBracket, RParen, TypeIdent, Wild,
@@ -25,8 +25,8 @@ impl DefId {
     pub(crate) fn new(i: usize) -> Option<Self> {
         u32::try_from(i).ok().map(Self)
     }
-    pub(crate) const fn index(self) -> usize {
-        self.0 as usize
+    pub(crate) fn index(self) -> usize {
+        wide(self.0)
     }
 }
 
@@ -57,17 +57,17 @@ pub(crate) struct Def {
 }
 
 impl Def {
-    pub(crate) const fn start(self) -> usize {
-        self.start as usize
+    pub(crate) fn start(self) -> usize {
+        wide(self.start)
     }
-    pub(crate) const fn end(self) -> usize {
-        self.end as usize
+    pub(crate) fn end(self) -> usize {
+        wide(self.end)
     }
-    pub(crate) const fn second(self) -> usize {
-        self.second as usize
+    pub(crate) fn second(self) -> usize {
+        wide(self.second)
     }
-    pub(crate) const fn arity(self) -> usize {
-        self.arity as usize
+    pub(crate) fn arity(self) -> usize {
+        usize::from(self.arity)
     }
 }
 
@@ -165,10 +165,7 @@ impl<'a> Index<'a> {
         let mut data = 0;
         let mut visit = |m: &Module| {
             if result.is_ok() {
-                result = file.add(m, &mut cursor, &mut data);
-                if callbacks && result.is_ok() && file.callbacks(m).is_none() {
-                    result = Err("too many lambda parameters".into());
-                }
+                result = file.add(m, &mut cursor, &mut data, callbacks);
             }
         };
         if let Some(m) = module {
@@ -181,7 +178,13 @@ impl<'a> Index<'a> {
         Ok(file)
     }
 
-    fn add(&mut self, module: &Module, cursor: &mut usize, data: &mut usize) -> Result<(), String> {
+    fn add(
+        &mut self,
+        module: &Module,
+        cursor: &mut usize,
+        data: &mut usize,
+        callbacks: bool,
+    ) -> Result<(), String> {
         let source = self.source;
         let mut continues = false;
         let mut items = module.items.iter();
@@ -256,6 +259,9 @@ impl<'a> Index<'a> {
             {
                 def.op = sequence::operation(source, &module.tree, sig, clause, items.as_slice());
             }
+        }
+        if callbacks {
+            self.callbacks(module).ok_or("too many lambda parameters")?;
         }
         Ok(())
     }

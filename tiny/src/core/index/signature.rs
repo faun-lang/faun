@@ -1,7 +1,7 @@
 //! Parameter types and the result occupy consecutive slots in the file.
 use super::{Def, Index};
 use crate::check::{BOOL, DATA, DOUBLES, F64, FLAGS, INT, LONGS, Ty, U64, WORDS};
-use crate::standard::ty;
+use crate::{standard::ty, wide};
 use faun_syntax::{ast, lex::Kind};
 
 pub(crate) struct Signature<'a> {
@@ -20,16 +20,14 @@ pub(crate) enum Type {
 
 impl Signature<'_> {
     pub(crate) fn callback(&self, start: u32, n: u16) -> (&[Type], Type) {
-        let types = &self.types[start as usize..];
+        let types = &self.types[wide(start)..];
         (&types[..usize::from(n)], types[usize::from(n)])
     }
 }
 
 impl<'a> Index<'a> {
     pub(crate) fn signature(&self, d: Def) -> Option<Signature<'_>> {
-        let types = self
-            .signatures
-            .get(d.signature.checked_sub(1)? as usize..)?;
+        let types = self.signatures.get(wide(d.signature.checked_sub(1)?)..)?;
         Some(Signature {
             args: &types[..d.arity()],
             result: types[d.arity()],
