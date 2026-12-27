@@ -6,8 +6,8 @@ mod signature;
 pub(crate) use crate::front::Data;
 use crate::{check::Ty, wide};
 use faun_syntax::lex::Kind::{
-    Arrow, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
-    LBracket, Number, RBracket, RParen, TypeIdent, Wild,
+    Arrow, Bar, CallParen, Colon, Comma, EffectIdent, Eq, Ident, KwExpect, KwIf, KwWhere, LBrace,
+    LBracket, Number, RBracket, RParen, StrStart, TypeIdent, Wild,
 };
 use faun_syntax::{
     Module,
@@ -42,7 +42,7 @@ pub(crate) struct Index<'a> {
     pub(crate) record: Option<&'a str>,
     pub(crate) fields: Vec<(&'a str, Ty)>,
     signatures: Vec<Type>,
-    validated: bool,
+    pub(super) unchecked: Option<&'a Path>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -72,16 +72,24 @@ impl Def {
 }
 
 // A file with more than simple heads can use the full parser.
-pub(crate) fn index<'a>(source: &'a str, tokens: &'a [Token], base: usize) -> Option<Index<'a>> {
+pub(crate) fn index<'a>(
+    source: &'a str,
+    tokens: &'a [Token],
+    base: usize,
+    path: &'a Path,
+) -> Option<Index<'a>> {
     let mut file = Index::new(source, tokens, base);
+    file.unchecked = Some(path);
     let mut signature = None;
     let mut guarded = false;
     for i in 1..file.tokens.len() {
         let prev = file.tokens[i - 1].kind;
         match file.tokens[i].kind {
+            // A final else closes a guard. Let the grammar settle nested cases.
+            faun_syntax::lex::Kind::KwElse => guarded = false,
             Colon if prev == Ident => signature = Some(i - 1),
             Colon if i != 1 => return None,
-            Eq | KwExpect | KwWhere | LBrace => return None,
+            Eq | KwExpect | KwWhere | LBrace | StrStart | Bar => return None,
             LBracket if prev == CallParen => return None,
             Arrow | KwIf if prev == RParen => {
                 // A parenthesized type before an arrow has no clause head.
@@ -158,7 +166,6 @@ impl<'a> Index<'a> {
         path: &Path,
     ) -> Result<Self, String> {
         let mut file = Self::new(source, tokens, base);
-        file.validated = true;
         let mut cursor = 0;
         let mut result = Ok(());
         let callbacks = source.contains('|');
@@ -310,7 +317,6 @@ impl<'a> Index<'a> {
             base,
             source,
             tokens: tokens.into(),
-            validated: true,
             defs: vec![def],
             ..Self::default()
         };
@@ -389,7 +395,7 @@ impl<'a> Index<'a> {
         signature: Option<usize>,
         continues: bool,
     ) -> Result<(), String> {
-        if !self.validated {
+        if self.unchecked.is_some() {
             d.end = (self.tokens.len() - 1).try_into().unwrap();
         }
         let name = self.tokens[d.start()].text(self.source);
@@ -399,7 +405,7 @@ impl<'a> Index<'a> {
                 let case = self.tokens[prev.start() + 2].kind == TypeIdent;
                 if signature.is_some()
                     || prev.arity != d.arity
-                    || !(continues || case && !self.validated && prev.second == 0)
+                    || !(continues || case && self.unchecked.is_some() && prev.second == 0)
                 {
                     return Err(format!("duplicate or incompatible clause for {name}"));
                 }
@@ -409,17 +415,17 @@ impl<'a> Index<'a> {
                 prev.end = d.end;
                 return Ok(());
             }
-            if !self.validated {
+            if self.unchecked.is_some() {
                 prev.end = first.try_into().unwrap();
             }
-        } else if !self.validated && first > 0 {
+        } else if self.unchecked.is_some() && first > 0 {
             self.data = Some(self.leading_type(first)?);
         }
         if let Some(start) = signature {
             (start + 2 < d.start() && self.tokens[start].text(self.source) == name)
                 .then_some(())
                 .ok_or_else(|| format!("signature does not match {name}"))?;
-            if !self.validated {
+            if self.unchecked.is_some() {
                 d.signature = self
                     .simple_signature(start, d)
                     .ok_or("expected a simple signature")?;
@@ -440,13 +446,5 @@ impl<'a> Index<'a> {
             return Err("expected one data declaration".into());
         };
         Data::read(text, &ast.tree, decl)
-    }
-
-    // Check syntax on uncalled bodies, leaving their types unconstrained.
-    pub(super) fn check_unused(&self, visited: &[u32]) -> Option<()> {
-        if !self.validated && visited[self.base..self.base + self.defs.len()].contains(&0) {
-            Index::parsed(self.source, &self.tokens, self.base, None, Path::new("")).ok()?;
-        }
-        Some(())
     }
 }

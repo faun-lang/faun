@@ -2,7 +2,7 @@
 //! cycles can refer to functions whose bodies have not yet been read.
 use crate::index::{Index, index};
 use faun_syntax::ast::{Export, Exposure, Imported, Item, Module, Name};
-use faun_syntax::lex::{self, Token};
+use faun_syntax::lex::{self, Kind, Token};
 use rustc_hash::FxHashMap;
 use std::{
     borrow::Cow,
@@ -51,12 +51,16 @@ pub(super) fn load<'a>(root: &str, text: &'a str, strict: bool) -> Result<Packag
 impl<'a> Package<'a> {
     fn add(&mut self, source: Cow<'a, str>) -> Result<()> {
         let id = self.sources.len();
-        let (tokens, module) = if source.contains("import") || source.contains("export") {
-            let (module, tokens) = syntax(&self.paths[id], &source)?;
+        let tokens = lex::lex(&source).map_err(|e| e.to_string())?;
+        let (tokens, module) = if tokens
+            .iter()
+            .any(|t| matches!(t.kind, Kind::KwImport | Kind::KwExport))
+        {
+            let (module, tokens) = faun_syntax::parse_tokens(&source, tokens)
+                .map_err(|errors| diagnostic(&self.paths[id], &errors))?;
             self.link_names(id, &source, &module)?;
             (tokens, Some(module))
         } else {
-            let tokens = lex::lex(&source).map_err(|e| e.to_string())?;
             (tokens, None)
         };
         self.sources.push(source);
@@ -102,17 +106,12 @@ impl<'a> Package<'a> {
             .zip(&self.tokens)
             .zip(std::mem::take(&mut self.modules))
         {
-            let fast = !self.strict && module.is_none() && !source.contains(['"', '|', '{']);
-            let scope = if fast && let Some(scope) = index(source, tokens, base) {
+            let path = &self.paths[scopes.len()];
+            let fast = !self.strict && module.is_none();
+            let scope = if fast && let Some(scope) = index(source, tokens, base, path) {
                 scope
             } else {
-                Index::parsed(
-                    source,
-                    tokens,
-                    base,
-                    module.as_ref(),
-                    &self.paths[scopes.len()],
-                )?
+                Index::parsed(source, tokens, base, module.as_ref(), path)?
             };
             base += scope.defs.len();
             scopes.push(scope);
@@ -157,14 +156,6 @@ impl<'a> Package<'a> {
         }
         Ok(())
     }
-
-    pub(super) fn error(&self, message: &str) -> String {
-        self.paths
-            .iter()
-            .zip(&self.sources)
-            .find_map(|(path, source)| syntax(path, source).err())
-            .unwrap_or_else(|| message.to_owned())
-    }
 }
 
 #[test]
@@ -188,4 +179,17 @@ fn list_pattern_fallback_keeps_the_lexers_tokens() {
     let files = package.index().unwrap();
     assert_eq!(files[0].tokens.as_ptr(), original);
     assert_eq!(files[0].defs.len(), 2);
+}
+
+#[test]
+fn validate_skipped_clauses_and_prioritize_syntax_errors() {
+    for mode in ["demand", "ssa"] {
+        let compile =
+            |source| crate::compile("test.fn", source, 1, mode, std::time::Instant::now());
+        let duplicate = "f(x) if True then x else 0 f(y) -> y main!(h) -> h.exit!(1)";
+        assert!(compile(duplicate).unwrap_err().contains("duplicate"));
+        let invalid = "f(x) -> (x + ) main!(h) -> h.exit!(U8.wrap(missing(1)))";
+        let expected = syntax(Path::new("test.fn"), invalid).err().unwrap();
+        assert_eq!(compile(invalid).unwrap_err(), expected);
+    }
 }

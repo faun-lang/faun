@@ -110,7 +110,7 @@ struct Front<'a, 's, const DIRECT: bool> {
 pub(super) fn check<const DIRECT: bool>(
     files: &[Index<'_>],
     sink: Option<Sink<'_>>,
-) -> Result<Module, String> {
+) -> Result<(Module, Vec<u32>), String> {
     let n = files.iter().map(|f| f.defs.len()).sum();
     let data = files.iter().find_map(|f| f.data);
     let file = &files[0];
@@ -151,7 +151,7 @@ pub(super) fn check<const DIRECT: bool>(
     if p.run(entry).is_none() {
         return Err(p.error());
     }
-    Ok(p.out)
+    Ok((p.out, p.heads))
 }
 
 impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
@@ -185,13 +185,7 @@ impl<'a, const DIRECT: bool> Front<'a, '_, DIRECT> {
         while let Some(id) = self.pending.pop() {
             self.function(id)?;
         }
-        self.types.finish()?;
-        if self.heads.contains(&0) {
-            for file in self.files {
-                file.check_unused(&self.heads)?;
-            }
-        }
-        Some(())
+        self.types.finish()
     }
 
     #[inline]

@@ -247,9 +247,26 @@ fn compile(
 ) -> Result<Output, String> {
     let mut package = modules::load(root, text, mode == "ssa")?;
     let files = package.index()?;
-    let result = emit(&files, jobs, mode, start);
-    drop(files);
-    result.map_err(|message| package.error(&message))
+    emit(&files, jobs, mode, start)
+}
+
+// Check any syntax the final schedule did not reach, including after a type error.
+fn checked(
+    files: &[index::Index<'_>],
+    result: Result<(Module, Vec<u32>), String>,
+) -> Result<Module, String> {
+    for file in files {
+        let Some(path) = file.unchecked else { continue };
+        let skipped = match &result {
+            Ok((_, heads)) => heads[file.base..file.base + file.defs.len()].contains(&0),
+            Err(_) => true,
+        };
+        if skipped {
+            faun_syntax::parse_batches(file.source, &file.tokens, |_| {})
+                .map_err(|errors| modules::diagnostic(path, &errors))?;
+        }
+    }
+    result.map(|(module, _)| module)
 }
 
 fn emit(
@@ -260,7 +277,7 @@ fn emit(
 ) -> Result<Output, String> {
     let parsed = start.elapsed();
     if mode == "front-ssa" {
-        let module = front::check::<false>(files, None)?;
+        let module = checked(files, front::check::<false>(files, None))?;
         let checked = start.elapsed();
         let workers = if module.funs.len() < 256 { 1 } else { jobs };
         let functions = parallel::map(&module.funs, workers, |f| lower::lower(&module, f));
@@ -272,15 +289,18 @@ fn emit(
         ));
     }
     let mut code = native::Code::new(0);
-    if mode == "front-stream" {
-        front::check::<false>(files, Some(&mut |id, f| code.push(id, f)))?;
-    } else if let Err(error) = front::check::<true>(files, Some(&mut |id, f| code.push(id, f))) {
-        if mode == "ssa" || env::var_os("TINY_NO_RECOGNITION").is_some() {
-            return Err(error);
+    let result = if mode == "front-stream" {
+        front::check::<false>(files, Some(&mut |id, f| code.push(id, f)))
+    } else {
+        let direct = front::check::<true>(files, Some(&mut |id, f| code.push(id, f)));
+        if direct.is_err() && mode == "demand" && env::var_os("TINY_NO_RECOGNITION").is_none() {
+            code = native::Code::new(0);
+            front::check::<false>(files, Some(&mut |id, f| code.push(id, f)))
+        } else {
+            direct
         }
-        code = native::Code::new(0);
-        front::check::<false>(files, Some(&mut |id, f| code.push(id, f)))?;
-    }
+    };
+    checked(files, result)?;
     let done = start.elapsed();
     let count = code.count();
     Ok((code.finish(), count, [parsed, done, done]))
@@ -317,7 +337,7 @@ mod tests {
         let mut package = modules::load(path, text, DIRECT).unwrap();
         let files = package.index().unwrap();
         let mut loads = (0, 0);
-        let module = front::check::<DIRECT>(
+        let (module, _) = front::check::<DIRECT>(
             &files,
             Some(&mut |_, fun| {
                 for block in &fun.blocks {
