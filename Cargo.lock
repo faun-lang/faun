@@ -422,6 +422,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "faun-tiny"
+version = "0.1.0"
+dependencies = [
+ "faun-barb",
+ "faun-driver",
+ "faun-frontend",
+ "faun-syntax",
+ "mimalloc",
+]
+
+[[package]]
 name = "faun-wasm32"
 version = "0.1.0"
 dependencies = [

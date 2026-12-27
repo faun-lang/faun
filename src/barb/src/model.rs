@@ -325,6 +325,12 @@ pub(super) struct Origin {
 }
 
 impl Function {
+    /// Whether this definition comes from the standard library or target package.
+    #[must_use]
+    pub const fn in_library(&self) -> bool {
+        self.in_library
+    }
+
     #[must_use]
     pub const fn body(&self) -> Option<Body> {
         match self.definition {
