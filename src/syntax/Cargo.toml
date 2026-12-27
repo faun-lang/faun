@@ -7,7 +7,7 @@ description = "Faun's syntax: its lexer, its parser, and the tree they read a so
 
 [dependencies]
 faun-diagnostics.workspace = true
-num-bigint = { workspace = true, features = ["serde"] }
+num-bigint.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
