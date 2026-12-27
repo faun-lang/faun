@@ -367,6 +367,18 @@ impl Facts {
     }
 }
 
+impl Program {
+    /// What each function computes, and nothing else about the program. This
+    /// costs far less than the whole analysis.
+    #[must_use]
+    pub fn meanings(&self) -> Facts {
+        Facts {
+            recognised: self.recognised(),
+            ..Facts::default()
+        }
+    }
+}
+
 #[must_use]
 pub(super) fn analyze(
     program: &Program,
